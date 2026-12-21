@@ -14,16 +14,19 @@ import type { Platform } from './platform.js';
 import {
   classifySandboxProcessStart,
   clearSandboxProcessSignal,
+  countLiveSandboxProcesses,
   deleteSandboxProcess,
   listSandboxProcesses,
-  liveSandboxProcesses,
   markSandboxProcessRunning,
+  nextRunningSandboxProcessSignalExpiry,
   pendingSandboxProcessSignals,
   readSandboxProcess,
+  readSandboxProcessStatus,
   recordSandboxProcessSignal,
   recordSandboxProcessStart,
   type SandboxProcessDatabase,
   type SandboxProcessRecord,
+  type SandboxProcessStatus,
 } from './sandbox-processes.js';
 import { workspaceCwd } from './workspace-placement.js';
 import { readWorkspaceSpec, workspaceMutable } from './workspace-spec.js';
@@ -160,10 +163,7 @@ export class WorkspaceProcesses {
         startedAt: Date.now(),
       };
       const existing = classifySandboxProcessStart(this.db, start);
-      if (
-        existing === null &&
-        liveSandboxProcesses(this.db).length >= SANDBOX_PROCESS_INVENTORY_MAX
-      )
+      if (existing === null && countLiveSandboxProcesses(this.db) >= SANDBOX_PROCESS_INVENTORY_MAX)
         return { kind: 'capacity' as const };
       if (
         existing === null &&
@@ -190,7 +190,7 @@ export class WorkspaceProcesses {
     if (recorded.kind === 'capacity') {
       logControlDiagnostic('sandbox_v1_process_capacity_refused', {
         sandboxId: this.platform.sandboxId,
-        live: liveSandboxProcesses(this.db).length,
+        live: countLiveSandboxProcesses(this.db),
       });
       return {
         ok: false,
@@ -332,16 +332,20 @@ export class WorkspaceProcesses {
     });
   }
 
+  get(processId: string): SandboxProcessRecord | null {
+    return readSandboxProcess(this.db, processId);
+  }
+
   list(): SandboxProcessRecord[] {
     return listSandboxProcesses(this.db);
   }
 
-  async readOutput(input: {
-    processId: string;
-    fromSeq: number;
-    maxBytes?: number;
-  }): Promise<
-    | { ok: true; chunks: Array<{ seq: number; stream: 'stdout' | 'stderr'; data: string }> }
+  async readOutput(input: { processId: string; fromSeq: number; maxBytes?: number }): Promise<
+    | {
+        ok: true;
+        chunks: Array<{ seq: number; stream: 'stdout' | 'stderr'; data: string }>;
+        process: SandboxProcessStatus | null;
+      }
     | { ok: false; error: ControlPlaneRequestError }
   > {
     const result = await this.owners.io.request({
@@ -354,7 +358,11 @@ export class WorkspaceProcesses {
     if (!result.ok) return { ok: false, error: result.error };
     const parsed = sandboxProcessOutputChunksSchema.safeParse(result.result);
     return parsed.success
-      ? { ok: true, chunks: parsed.data.chunks }
+      ? {
+          ok: true,
+          chunks: parsed.data.chunks,
+          process: readSandboxProcessStatus(this.db, input.processId),
+        }
       : {
           ok: false,
           error: { code: 'protocol_error', message: 'Invalid output result', retryable: true },
@@ -559,14 +567,7 @@ export class WorkspaceProcesses {
   }
 
   nextWorkspaceProcessSignalAt(): number | null {
-    const pending = liveSandboxProcesses(this.db).filter(
-      record => record.pendingSignal !== null && record.status === 'running'
-    );
-    if (pending.length === 0) return null;
-    const expiries = pending
-      .map(record => record.pendingSignalExpiresAt)
-      .filter((value): value is number => value !== null);
-    return expiries.length === 0 ? Date.now() + 10_000 : Math.min(...expiries);
+    return nextRunningSandboxProcessSignalExpiry(this.db);
   }
 
   /**

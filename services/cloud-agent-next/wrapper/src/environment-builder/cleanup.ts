@@ -56,9 +56,9 @@ export async function stopOtherProcesses(
 export const OWNED_STOP_DEADLINE_MS = 15_000;
 
 /**
- * Stop the processes this builder started. A Vercel builder is an exec process,
- * not PID 1, so `kill(-1)` is not available and cgroup delegation may be
- * absent. The owned-process scope preserves the provider-managed processes that
+ * Stop the processes this builder started. A builder can run as an exec
+ * process, not PID 1, so `kill(-1)` is not available and cgroup delegation may
+ * be absent. The owned-process scope preserves the provider-managed processes that
  * predated the build and stops every user process that appeared after them,
  * including descendants that daemonized into another group or reparented.
  */
@@ -83,17 +83,32 @@ export type CleanupInput = {
   /** Build-scoped values that must not remain in Git metadata. */
   canaries: readonly string[];
   logPath: string | undefined;
+  /**
+   * Whether to clean and verify the shared home credential record, home
+   * credential files and wrapper log as well. A multi-target build runs this
+   * once, on its first target, and leaves only each target's Git metadata to
+   * the other targets. Defaults to true for a single-target build.
+   */
+  includeSharedCleanup?: boolean;
 };
 
 /** Files whose text can carry a URL-bound credential after a clone and fetch. */
-function gitMetadataFiles(directory: string, home: string): string[] {
+function gitMetadataFiles(
+  directory: string,
+  home: string,
+  includeSharedCleanup: boolean
+): string[] {
   return [
     path.join(directory, '.git', 'config'),
     path.join(directory, '.git', 'FETCH_HEAD'),
     path.join(directory, '.git', 'packed-refs'),
-    path.join(home, '.gitconfig'),
-    path.join(home, '.config', 'git', 'config'),
-    ...HOME_CREDENTIAL_FILES.map(file => path.join(home, file)),
+    ...(includeSharedCleanup
+      ? [
+          path.join(home, '.gitconfig'),
+          path.join(home, '.config', 'git', 'config'),
+          ...HOME_CREDENTIAL_FILES.map(file => path.join(home, file)),
+        ]
+      : []),
   ];
 }
 
@@ -114,7 +129,8 @@ async function containsCanary(file: string, canaries: readonly string[]): Promis
  * workspace may be captured.
  */
 export async function removeBuildCredentials(input: CleanupInput): Promise<string | null> {
-  if (!(await clearGitCredentialRecord(input.home))) {
+  const includeSharedCleanup = input.includeSharedCleanup ?? true;
+  if (includeSharedCleanup && !(await clearGitCredentialRecord(input.home))) {
     return 'build Git credential record could not be removed';
   }
   const bare = await stripGitCredentials({
@@ -123,16 +139,18 @@ export async function removeBuildCredentials(input: CleanupInput): Promise<strin
     bareUrl: input.bareUrl,
   });
   if (!bare) return 'repository credential could not be removed';
-  try {
-    for (const file of HOME_CREDENTIAL_FILES) {
-      await fs.rm(path.join(input.home, file), { force: true });
+  if (includeSharedCleanup) {
+    try {
+      for (const file of HOME_CREDENTIAL_FILES) {
+        await fs.rm(path.join(input.home, file), { force: true });
+      }
+    } catch {
+      return 'home credential files could not be removed';
     }
-  } catch {
-    return 'home credential files could not be removed';
+    await truncateWrapperLog(input.logPath);
   }
-  await truncateWrapperLog(input.logPath);
   try {
-    for (const file of gitMetadataFiles(input.directory, input.home)) {
+    for (const file of gitMetadataFiles(input.directory, input.home, includeSharedCleanup)) {
       if (await containsCanary(file, input.canaries))
         return 'a credential remained in Git metadata';
     }

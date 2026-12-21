@@ -1,28 +1,17 @@
 import { z } from 'zod';
+import { analysisCreditAdmissionResultSchema } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { logger } from './logger.js';
 
-const PeerAnalysisCreditAdmissionSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('admitted') }),
-  z.object({ outcome: z.literal('insufficient_credits'), message: z.string() }),
-  z.object({ outcome: z.literal('unavailable'), message: z.string() }),
-]);
-
-/**
- * The peer's three answers plus `refused`, which this service produces itself
- * from a 403 answer so the caller gets a typed outcome instead of matching
- * message text.
- */
+/** The peer's three answers plus the locally-produced `refused` outcome. */
 export const AnalysisCreditAdmissionSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('admitted') }),
-  z.object({ outcome: z.literal('insufficient_credits'), message: z.string() }),
-  z.object({ outcome: z.literal('unavailable'), message: z.string() }),
+  ...analysisCreditAdmissionResultSchema.options,
   z.object({ outcome: z.literal('refused'), message: z.string() }),
 ]);
 
 export type AnalysisCreditAdmission = z.infer<typeof AnalysisCreditAdmissionSchema>;
 
 const CreditAdmissionResponseSchema = z.object({
-  result: z.object({ data: PeerAnalysisCreditAdmissionSchema }),
+  result: z.object({ data: analysisCreditAdmissionResultSchema }),
 });
 
 /**

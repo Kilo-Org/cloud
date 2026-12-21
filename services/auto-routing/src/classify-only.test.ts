@@ -25,6 +25,7 @@ const cacheRecordClassifierUsage = vi.fn();
 const cacheReadConversationState = vi.fn();
 const cachePutStickyDecision = vi.fn();
 const cachePutEntry = vi.fn();
+const cachePutConversationState = vi.fn();
 const cacheIdFromName = vi.fn(() => 'cache-do-id');
 const writeDataPoint = vi.fn();
 const benchmarkFetch = vi.fn();
@@ -32,7 +33,12 @@ const benchmarkFetch = vi.fn();
 const env = {
   INTERNAL_API_SECRET_PROD: { get: async () => 'classifier-token' },
   KILO_WEB_API_BASE_URL: 'https://web.example.test',
-  AUTO_ROUTING_CONFIG: { get: configGet, delete: vi.fn(), put: vi.fn() },
+  AUTO_ROUTING_CONFIG: {
+    get: configGet,
+    getWithMetadata: async (key: string) => ({ value: await configGet(key), metadata: null }),
+    delete: vi.fn(),
+    put: vi.fn(),
+  },
   BENCHMARK_SERVICE: { fetch: benchmarkFetch },
   AUTO_ROUTING_CLASSIFIER_METRICS_V2: { writeDataPoint },
   AUTO_ROUTING_DECISION_CACHE: {
@@ -42,6 +48,7 @@ const env = {
       recordClassifierUsage: cacheRecordClassifierUsage,
       putEntry: cachePutEntry,
       putStickyDecision: cachePutStickyDecision,
+      putConversationState: cachePutConversationState,
     }),
   },
   AUTO_ROUTING_MODE_CONFIG: { idFromName: vi.fn(), get: vi.fn() },

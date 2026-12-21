@@ -9,12 +9,7 @@ import {
   type UsageContext,
 } from '@kilocode/container-usage';
 import { z } from 'zod';
-import {
-  getSandboxAllocationResources,
-  type CloudflareContainersInstance,
-  type SandboxAllocation,
-  type VercelSandboxResources,
-} from '@kilocode/worker-utils/sandbox-allocation';
+import type { CloudflareContainersInstance } from '@kilocode/worker-utils/sandbox-allocation';
 import { isIsolatedSandboxId, isValidSandboxId, type SandboxIdClass } from './sandbox-id.js';
 import { resolveSandboxIdClass, sandboxKindSchema, type SandboxKind } from './sandbox-placement.js';
 import {
@@ -25,9 +20,11 @@ import type { SessionMetadata } from './persistence/session-metadata.js';
 import type { SandboxId } from './types.js';
 import {
   CLOUD_AGENT_CONTAINER_CLASSES,
+  CODE_REVIEW_CONTAINERS_BILLING_SERVICE,
   SANDBOX_USAGE_SKUS,
+  usageServiceForSandboxClass,
 } from '@kilocode/worker-utils/cloud-agent-compute';
-export { SANDBOX_USAGE_SKUS };
+export { CODE_REVIEW_CONTAINERS_BILLING_SERVICE, SANDBOX_USAGE_SKUS, usageServiceForSandboxClass };
 
 export type SandboxClassName = keyof typeof SANDBOX_USAGE_SKUS;
 
@@ -38,12 +35,7 @@ export type ContainersBillingClassName =
   | 'SandboxContainersStandard4'
   | 'SandboxContainersCodeReview';
 
-export type VercelBillingClassName = 'SandboxVercelSmall' | 'SandboxVercelLarge';
-
-export type LegacySandboxClassName = Exclude<
-  SandboxClassName,
-  ContainersBillingClassName | VercelBillingClassName
->;
+export type LegacySandboxClassName = Exclude<SandboxClassName, ContainersBillingClassName>;
 
 // Production values mirror this service's top-level wrangler.jsonc entries and
 // apps/web/src/lib/cloudflare/container-capacity.ts. Keep all three in sync manually.
@@ -65,32 +57,7 @@ export const CONTAINERS_BILLING_CAPACITIES: Record<ContainersBillingClassName, S
   },
 };
 
-/** Vercel presets have no disk; the session schema carries `vcpus` and `memory` only. */
-export type VercelBillingCapacity = { vcpu: number; memoryMiB: number };
-
-/** The Vercel preset each billing class measures; `sandbox-allocation` owns the dimensions. */
-const VERCEL_ALLOCATION_BY_CLASS: Record<VercelBillingClassName, SandboxAllocation> = {
-  SandboxVercelSmall: 'vercel-small',
-  SandboxVercelLarge: 'vercel-large',
-};
-
-export const VERCEL_BILLING_CAPACITIES: Record<VercelBillingClassName, VercelBillingCapacity> =
-  Object.fromEntries(
-    Object.entries(VERCEL_ALLOCATION_BY_CLASS).map(([className, allocation]) => {
-      const resources = getSandboxAllocationResources(allocation);
-      if (resources === undefined) {
-        throw new Error(`Vercel billing allocation has no resources: ${allocation}`);
-      }
-      return [className, { vcpu: resources.vcpus, memoryMiB: resources.memory }];
-    })
-  ) as Record<VercelBillingClassName, VercelBillingCapacity>;
-
 const USAGE_SERVICE_ROOT = 'cloud-agent-next';
-
-export function usageServiceForSandboxClass(sandboxClassName: SandboxClassName): string {
-  const suffix = sandboxClassName.replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase();
-  return `${USAGE_SERVICE_ROOT}-${suffix}`;
-}
 
 export function isContainersBillingClassName(
   sandboxClassName: SandboxClassName
@@ -98,18 +65,9 @@ export function isContainersBillingClassName(
   return Object.hasOwn(CONTAINERS_BILLING_CAPACITIES, sandboxClassName);
 }
 
-export function isVercelBillingClassName(
-  sandboxClassName: SandboxClassName
-): sandboxClassName is VercelBillingClassName {
-  return Object.hasOwn(VERCEL_BILLING_CAPACITIES, sandboxClassName);
-}
-
 export function billingCapacityForSandboxClass(
   sandboxClassName: SandboxClassName
-): SandboxCapacity | VercelBillingCapacity {
-  if (isVercelBillingClassName(sandboxClassName)) {
-    return VERCEL_BILLING_CAPACITIES[sandboxClassName];
-  }
+): SandboxCapacity {
   if (isContainersBillingClassName(sandboxClassName)) {
     return CONTAINERS_BILLING_CAPACITIES[sandboxClassName];
   }
@@ -146,32 +104,6 @@ export function containersBillingIdentity(instance: string): ContainersBillingId
   };
 }
 
-export type VercelBillingIdentity = {
-  className: VercelBillingClassName;
-  service: string;
-  sku: string;
-  capacity: VercelBillingCapacity;
-};
-
-export function vercelBillingIdentity(resources: VercelSandboxResources): VercelBillingIdentity {
-  const matchingClass = (Object.keys(VERCEL_BILLING_CAPACITIES) as VercelBillingClassName[]).find(
-    className =>
-      VERCEL_BILLING_CAPACITIES[className].vcpu === resources.vcpus &&
-      VERCEL_BILLING_CAPACITIES[className].memoryMiB === resources.memory
-  );
-  if (matchingClass === undefined) {
-    throw new Error(
-      `Vercel billing is unsupported for resources: ${resources.vcpus}:${resources.memory}`
-    );
-  }
-  return {
-    className: matchingClass,
-    service: usageServiceForSandboxClass(matchingClass),
-    sku: SANDBOX_USAGE_SKUS[matchingClass],
-    capacity: VERCEL_BILLING_CAPACITIES[matchingClass],
-  };
-}
-
 export type SandboxBillingInput = Omit<UsageContext, 'service' | 'instanceId' | 'sku'> & {
   sandboxId: SandboxId;
   /** Present for a placed key, whose prefix does not say which pool may bill it. */
@@ -201,7 +133,7 @@ export function buildWorkspaceSandboxBillingInput(input: {
   };
 }
 export type SandboxBillingAdmissionResult =
-  | { success: true }
+  | { success: true; billingGeneration?: string }
   | {
       success: false;
       code:

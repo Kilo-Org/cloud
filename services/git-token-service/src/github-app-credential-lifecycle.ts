@@ -1,4 +1,5 @@
 import {
+  classifyEnvelope,
   decryptKeyedEnvelope,
   encryptKeyedEnvelope,
   EncryptionConfigurationError,
@@ -6,11 +7,17 @@ import {
 } from '@kilocode/encryption';
 import { lockGitHubGrant } from '@kilocode/db/github-identity';
 import { getWorkerDb } from '@kilocode/db/client';
-import { user_github_app_tokens } from '@kilocode/db/schema';
+import { github_signing_key_cleanups, user_github_app_tokens } from '@kilocode/db/schema';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { readGitTokenServiceSecret } from './secrets';
+import type { KmsSigningEnv } from './github-commit-signing-kms.js';
+import { decryptGitTokenKmsEnvelope, prepareGitTokenKmsSeals } from './kms-envelope.js';
+import {
+  readDevRsaPrivateKey,
+  readGitTokenServiceSecret,
+  type DevRsaPrivateKeyEnv,
+} from './secrets';
 import { isPersonalCommitSigningEnabledForUser } from './github-personal-commit-signing.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
@@ -19,7 +26,7 @@ import {
   releaseRefreshLease,
 } from './lib/oauth-refresh-lease.js';
 
-const TOKEN_SCHEME = 'github-user-token-rsa-aes-256-gcm';
+const GITHUB_USER_TOKEN_SCHEME = 'github-user-token-rsa-aes-256-gcm';
 const EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 const RefreshResponseSchema = z.object({
   access_token: z.string().min(1),
@@ -32,26 +39,60 @@ const RefreshErrorResponseSchema = z.object({ error: z.literal('bad_refresh_toke
 export type AuthorizationRow = typeof user_github_app_tokens.$inferSelect;
 type WorkerDb = ReturnType<typeof getWorkerDb>;
 type WorkerTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
-export type GitHubUserAuthorizationEnv = CloudflareEnv & {
-  USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID?: string;
-  USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY?: string;
-  USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY?: string;
-  /** Optional decrypt-only ring from an earlier wrapping key: `[{ keyId, privateKey }]`. */
-  USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS?: string;
-  GITHUB_APP_CLIENT_ID?: string;
-  GITHUB_APP_CLIENT_SECRET?: string;
-  GITHUB_OAUTH_BASE_URL?: string;
-  // Dev-only override that points the REST API at a local stub; absent in
-  // production, where the probe uses real api.github.com.
-  GITHUB_API_BASE_URL?: string;
-  /** Comma-separated Kilo user ids allowed to use personal commit signing; `*` is every user. */
-  GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS?: string;
-  /** Comma-separated Kilo organization ids whose members may use personal commit signing. */
-  GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS?: string;
+export type GitHubUserAuthorizationEnv = CloudflareEnv &
+  KmsSigningEnv &
+  DevRsaPrivateKeyEnv & {
+    USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID?: string;
+    USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY?: string;
+    GITHUB_APP_CLIENT_ID?: string;
+    GITHUB_APP_CLIENT_SECRET?: string;
+    GITHUB_OAUTH_BASE_URL?: string;
+    // Dev-only override that points the REST API at a local stub; absent in
+    // production, where the probe uses real api.github.com.
+    GITHUB_API_BASE_URL?: string;
+    /** Comma-separated Kilo user ids allowed to use personal commit signing; `*` is every user. */
+    GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS?: string;
+    /** Comma-separated Kilo organization ids whose members may use personal commit signing. */
+    GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS?: string;
+  };
+type GitHubCredentialKind = 'access' | 'refresh' | 'signing_key';
+type RefreshedCredentialKind = 'access' | 'refresh';
+
+/**
+ * Seals one refresh's access and refresh tokens. It is prepared before the provider
+ * exchange, so a Cloud KMS failure never spends GitHub's single-use refresh token;
+ * `seal` then runs with no network call. `aads` is the row identity it is bound to.
+ */
+export type GitHubCredentialWriter = {
+  readonly aads: Readonly<Record<RefreshedCredentialKind, string>>;
+  seal(kind: RefreshedCredentialKind, value: string): Promise<string>;
+  wipe(): void;
 };
-type CredentialKind = 'access' | 'refresh' | 'signing_key';
+/**
+ * A writer prepared before any transaction, or the failure that prevented it. A
+ * failure is kept rather than thrown so a disconnect that needs no refresh still
+ * revokes; it surfaces only when a refresh would need the writer.
+ */
+export type PreparedGitHubCredentialWriter =
+  | { status: 'prepared'; writer: GitHubCredentialWriter }
+  | { status: 'failed'; error: unknown };
+/**
+ * A stored credential opened before any lock or lease, bound to the ciphertext it
+ * opened. A failure is kept and surfaces only where the plaintext is needed.
+ */
+export type PreopenedGitHubCredential = {
+  ciphertext: string | null;
+  result: { status: 'available'; token: string } | { status: 'failed'; error: unknown };
+};
 type RevokeResult = 'revoked' | 'token_invalid';
-type DisconnectRefreshResult = AuthorizationRow | 'terminal_refresh_token' | null;
+/**
+ * The refreshed row and, when this attempt wrote it, the plaintext access token it
+ * sealed, so the revocation that follows needs no Cloud KMS unwrap under its locks.
+ */
+type DisconnectRefreshResult =
+  | { authorization: AuthorizationRow; accessToken: string | null }
+  | 'terminal_refresh_token'
+  | null;
 type RefreshResult = 'refreshed' | 'transient_failure' | 'terminal_rejection';
 
 const GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS = 10_000;
@@ -73,6 +114,19 @@ export class CredentialSelectionError extends Error {
   constructor(readonly reason: 'credential_unreadable' | 'credential_configuration_error') {
     super(reason);
     this.name = 'CredentialSelectionError';
+  }
+}
+
+/**
+ * A stored credential cannot be opened right now (Cloud KMS outage or
+ * misconfiguration). It is not a verdict on the credential, so callers must not
+ * fall back, revoke, or report the key as gone. The message stays
+ * `temporarily_unavailable`, which the token route answers with a 503.
+ */
+export class GitHubCredentialTemporaryError extends Error {
+  constructor() {
+    super('temporarily_unavailable');
+    this.name = 'GitHubCredentialTemporaryError';
   }
 }
 
@@ -113,10 +167,59 @@ export class GitHubAppCredentialLifecycle {
     return `${this.getGitHubOAuthBaseUrl()}/login/oauth/access_token`;
   }
 
+  private storedCiphertext(
+    authorization: AuthorizationRow,
+    kind: GitHubCredentialKind
+  ): string | null {
+    return kind === 'access'
+      ? authorization.access_token_encrypted
+      : kind === 'refresh'
+        ? authorization.refresh_token_encrypted
+        : authorization.signing_key_encrypted;
+  }
+
+  /** Opens a credential outside any lock or lease; the caller matches it to the locked row. */
+  protected async preopenCredential(
+    authorization: AuthorizationRow,
+    kind: GitHubCredentialKind
+  ): Promise<PreopenedGitHubCredential> {
+    const ciphertext = this.storedCiphertext(authorization, kind);
+    try {
+      return {
+        ciphertext,
+        result: { status: 'available', token: await this.decryptCredential(authorization, kind) },
+      };
+    } catch (error) {
+      return { ciphertext, result: { status: 'failed', error } };
+    }
+  }
+
+  /**
+   * The pre-opened plaintext when the locked row still stores the ciphertext it opened.
+   * Only a row that changed concurrently is opened again here.
+   */
+  protected async openPreopened(
+    preopened: PreopenedGitHubCredential | null,
+    authorization: AuthorizationRow,
+    kind: GitHubCredentialKind
+  ): Promise<string> {
+    if (preopened && preopened.ciphertext === this.storedCiphertext(authorization, kind)) {
+      if (preopened.result.status === 'failed') throw preopened.result.error;
+      return preopened.result.token;
+    }
+    return this.decryptCredential(authorization, kind);
+  }
+
   protected async decryptCredential(
     authorization: AuthorizationRow,
-    kind: CredentialKind
+    kind: GitHubCredentialKind
   ): Promise<string> {
+    const encrypted = this.storedCiphertext(authorization, kind);
+    if (encrypted !== null && classifyEnvelope(encrypted) === 'gcp-kms') {
+      return this.decryptKmsCredential(encrypted, authorization, kind);
+    }
+    if (this.env.KMS_GCP) throw new CredentialSelectionError('credential_unreadable');
+
     let keys: Parameters<typeof decryptKeyedEnvelope>[2];
     try {
       keys = await this.getDecryptionKeys();
@@ -125,17 +228,10 @@ export class GitHubAppCredentialLifecycle {
     }
 
     try {
-      const encrypted =
-        kind === 'access'
-          ? authorization.access_token_encrypted
-          : kind === 'refresh'
-            ? authorization.refresh_token_encrypted
-            : authorization.signing_key_encrypted;
       if (encrypted === null) throw new CredentialSelectionError('credential_unreadable');
       return decryptKeyedEnvelope(
         encrypted,
-
-        TOKEN_SCHEME,
+        GITHUB_USER_TOKEN_SCHEME,
         keys,
         this.getCredentialAad(authorization, kind)
       );
@@ -144,12 +240,39 @@ export class GitHubAppCredentialLifecycle {
     }
   }
 
-  protected async getDecryptionKeys(): Promise<Parameters<typeof decryptKeyedEnvelope>[2]> {
-    const activeKeyId = this.env.USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID;
-    const activePrivateKeyEncoded = await readGitTokenServiceSecret(
+  /**
+   * A KMS row never loads the RSA keys. Neither a Cloud KMS outage nor a KMS
+   * misconfiguration (missing binding, refused identity, wrong CryptoKey) is a
+   * verdict on the credential, so both surface as `GitHubCredentialTemporaryError`:
+   * a `CredentialSelectionError` would silently fall back to the managed
+   * installation token.
+   */
+  private async decryptKmsCredential(
+    encrypted: string,
+    authorization: AuthorizationRow,
+    kind: GitHubCredentialKind
+  ): Promise<string> {
+    const result = await decryptGitTokenKmsEnvelope(
       this.env,
-      'USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY',
-      this.ctx
+      encrypted,
+      this.getCredentialAad(authorization, kind)
+    );
+    switch (result.status) {
+      case 'available':
+        return result.plaintext;
+      case 'configuration_error':
+      case 'temporarily_unavailable':
+        throw new GitHubCredentialTemporaryError();
+      case 'unreadable':
+        throw new CredentialSelectionError('credential_unreadable');
+    }
+  }
+
+  private async getDecryptionKeys(): Promise<Parameters<typeof decryptKeyedEnvelope>[2]> {
+    const activeKeyId = this.env.USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID;
+    const activePrivateKeyEncoded = await readDevRsaPrivateKey(
+      this.env,
+      'USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY'
     );
     if (!activeKeyId || !activePrivateKeyEncoded) {
       throw new EncryptionConfigurationError(
@@ -174,11 +297,7 @@ export class GitHubAppCredentialLifecycle {
   private async getPreviousDecryptionKeys(): Promise<EnvelopePrivateKeySlot[]> {
     let encoded: string;
     try {
-      encoded = await readGitTokenServiceSecret(
-        this.env,
-        'USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS',
-        this.ctx
-      );
+      encoded = await readDevRsaPrivateKey(this.env, 'USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS');
     } catch {
       return [];
     }
@@ -206,11 +325,50 @@ export class GitHubAppCredentialLifecycle {
     return result;
   }
 
-  protected encryptCredential(
-    value: string,
-    authorization: AuthorizationRow,
-    kind: CredentialKind
-  ): string {
+  /**
+   * With the production `KMS_GCP` binding, wraps both DEKs under `scm-oauth` now and
+   * never loads an RSA key; a KMS failure is a `GitHubCredentialTemporaryError` with no
+   * RSA fallback. Without the binding (dev, local), the legacy RSA writer runs, and a
+   * missing RSA key fails here too, before any refresh token is spent.
+   */
+  protected async prepareCredentialWriter(
+    authorization: AuthorizationRow
+  ): Promise<GitHubCredentialWriter> {
+    const aads = {
+      access: this.getCredentialAad(authorization, 'access'),
+      refresh: this.getCredentialAad(authorization, 'refresh'),
+    };
+    if (this.env.KMS_GCP) {
+      const prepared = await prepareGitTokenKmsSeals(this.env, aads);
+      if (prepared.status !== 'prepared') throw new GitHubCredentialTemporaryError();
+      return { aads, seal: prepared.seals.seal, wipe: prepared.seals.wipe };
+    }
+    const key = this.requireActiveEncryptionKey();
+    return {
+      aads,
+      async seal(kind, value) {
+        try {
+          return encryptKeyedEnvelope(value, GITHUB_USER_TOKEN_SCHEME, key, aads[kind]);
+        } catch {
+          throw new CredentialSelectionError('credential_configuration_error');
+        }
+      },
+      wipe() {},
+    };
+  }
+
+  /** Prepares outside any lock; the owner wipes a prepared writer in its `finally`. */
+  protected async tryPrepareCredentialWriter(
+    authorization: AuthorizationRow
+  ): Promise<PreparedGitHubCredentialWriter> {
+    try {
+      return { status: 'prepared', writer: await this.prepareCredentialWriter(authorization) };
+    } catch (error) {
+      return { status: 'failed', error };
+    }
+  }
+
+  private requireActiveEncryptionKey(): { keyId: string; publicKeyPem: string } {
     const keyId = this.env.USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID;
     const publicKeyEncoded = this.env.USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY;
     if (!keyId || !publicKeyEncoded) {
@@ -222,18 +380,31 @@ export class GitHubAppCredentialLifecycle {
       if (publicKey.asymmetricKeyType !== 'rsa') {
         throw new EncryptionConfigurationError('Active GitHub user-token public key must be RSA');
       }
-      return encryptKeyedEnvelope(
-        value,
-        TOKEN_SCHEME,
-        { keyId, publicKeyPem },
-        this.getCredentialAad(authorization, kind)
-      );
+      return { keyId, publicKeyPem };
     } catch {
       throw new CredentialSelectionError('credential_configuration_error');
     }
   }
 
-  protected getCredentialAad(authorization: AuthorizationRow, kind: CredentialKind): string {
+  private async sealRefreshedCredentials(
+    writer: GitHubCredentialWriter,
+    data: { access_token: string; refresh_token: string }
+  ): Promise<{ access: string; refresh: string }> {
+    const [access, refresh] = await Promise.all([
+      writer.seal('access', data.access_token),
+      writer.seal('refresh', data.refresh_token),
+    ]);
+    return { access, refresh };
+  }
+
+  private writerMatches(writer: GitHubCredentialWriter, authorization: AuthorizationRow): boolean {
+    return (
+      writer.aads.access === this.getCredentialAad(authorization, 'access') &&
+      writer.aads.refresh === this.getCredentialAad(authorization, 'refresh')
+    );
+  }
+
+  private getCredentialAad(authorization: AuthorizationRow, kind: GitHubCredentialKind): string {
     return `github-user-authorization:v1:${authorization.kilo_user_id}:${authorization.github_app_type}:${authorization.github_user_id}:${kind}`;
   }
 
@@ -263,21 +434,40 @@ export class GitHubAppCredentialLifecycle {
     candidate: AuthorizationRow,
     options: { force?: boolean } = {}
   ): Promise<RefreshResult> {
-    const attemptId = newRefreshLeaseAttemptId();
-    const decision = await db.transaction(tx =>
-      this.readRefreshDecision(tx, candidate, attemptId, options)
-    );
-    if (typeof decision !== 'object') return decision;
-
-    const refreshed = await this.requestAuthorizationRefresh(decision.inputs);
-    return db.transaction(tx => this.commitRefresh(tx, candidate, refreshed, attemptId));
+    // Every Cloud KMS call runs before the exchange lease is claimed: wrapping the new
+    // DEKs (GitHub refresh tokens are single-use, so a failure after the exchange would
+    // discard the rotated grant) and unwrapping the stored refresh token. KMS latency
+    // inside the lease would eat the window the exchange needs.
+    const [prepared, refreshToken] = await Promise.all([
+      this.tryPrepareCredentialWriter(candidate),
+      this.preopenCredential(candidate, 'refresh'),
+    ]);
+    if (prepared.status === 'failed') {
+      if (prepared.error instanceof GitHubCredentialTemporaryError) return 'transient_failure';
+      throw prepared.error;
+    }
+    const writer = prepared.writer;
+    try {
+      const attemptId = newRefreshLeaseAttemptId();
+      const decision = await db.transaction(tx =>
+        this.readRefreshDecision(tx, candidate, attemptId, options, refreshToken)
+      );
+      if (typeof decision !== 'object') return decision;
+      const refreshed = await this.requestAuthorizationRefresh(decision.inputs);
+      return await db.transaction(tx =>
+        this.commitRefresh(tx, candidate, refreshed, attemptId, writer)
+      );
+    } finally {
+      writer.wipe();
+    }
   }
 
   protected async readRefreshDecision(
     tx: WorkerTransaction,
     candidate: AuthorizationRow,
     attemptId: string,
-    options: { force?: boolean }
+    options: { force?: boolean },
+    refreshToken: PreopenedGitHubCredential
   ): Promise<{ status: 'refresh'; inputs: AuthorizationRefreshInputs } | RefreshResult> {
     const lease = { kind: 'user-github-app-token' as const, credentialId: candidate.id };
     const initial = await this.selectAuthorizationForRefresh(tx, candidate, options);
@@ -308,6 +498,16 @@ export class GitHubAppCredentialLifecycle {
       await releaseRefreshLease(tx, { ...lease, attemptId });
       return current;
     }
+    // The refresh token was opened before the lease; a row that now stores another one
+    // changed concurrently, so give the lease back rather than unwrap inside it.
+    if (refreshToken.ciphertext !== current.authorization.refresh_token_encrypted) {
+      await releaseRefreshLease(tx, { ...lease, attemptId });
+      return 'transient_failure';
+    }
+    if (refreshToken.result.status === 'failed') {
+      await releaseRefreshLease(tx, { ...lease, attemptId });
+      throw refreshToken.result.error;
+    }
 
     return {
       status: 'refresh',
@@ -315,7 +515,7 @@ export class GitHubAppCredentialLifecycle {
         authorization: current.authorization,
         clientId,
         clientSecret,
-        refreshToken: await this.decryptCredential(current.authorization, 'refresh'),
+        refreshToken: refreshToken.result.token,
       },
     };
   }
@@ -390,7 +590,8 @@ export class GitHubAppCredentialLifecycle {
     tx: WorkerTransaction,
     candidate: AuthorizationRow,
     refreshed: GitHubProviderRefreshResult,
-    attemptId: string
+    attemptId: string,
+    writer: GitHubCredentialWriter
   ): Promise<RefreshResult> {
     await lockGitHubGrant(tx, candidate.github_user_id);
     // Losing the lease means it expired mid-exchange and another attempt owns
@@ -416,22 +617,23 @@ export class GitHubAppCredentialLifecycle {
       return 'refreshed';
     }
     if (refreshed.status !== 'available') return refreshed.status;
+    if (!this.writerMatches(writer, authorization)) return 'transient_failure';
 
+    let sealed: { access: string; refresh: string };
+    try {
+      // Local AES-GCM only: no Cloud KMS call runs under the grant lock.
+      sealed = await this.sealRefreshedCredentials(writer, refreshed.data);
+    } catch {
+      // The lease release above commits and the stored generation stays untouched.
+      return 'transient_failure';
+    }
     const now = Date.now();
     const [updated] = await tx
       .update(user_github_app_tokens)
       .set({
-        access_token_encrypted: this.encryptCredential(
-          refreshed.data.access_token,
-          authorization,
-          'access'
-        ),
+        access_token_encrypted: sealed.access,
         access_token_expires_at: new Date(now + refreshed.data.expires_in * 1000).toISOString(),
-        refresh_token_encrypted: this.encryptCredential(
-          refreshed.data.refresh_token,
-          authorization,
-          'refresh'
-        ),
+        refresh_token_encrypted: sealed.refresh,
         refresh_token_expires_at: new Date(
           now + refreshed.data.refresh_token_expires_in * 1000
         ).toISOString(),
@@ -489,9 +691,15 @@ export class GitHubAppCredentialLifecycle {
     throw new Error(`GitHub authorization revocation failed (${response.status})`);
   }
 
+  /**
+   * `prepared` was built before the caller opened its transaction, so no Cloud KMS
+   * call runs under the identity or grant lock. The caller owns and wipes it.
+   */
   protected async refreshAuthorizationForDisconnect(
     db: WorkerTransaction,
-    authorization: AuthorizationRow
+    authorization: AuthorizationRow,
+    prepared: PreparedGitHubCredentialWriter | null,
+    preopenedRefresh: PreopenedGitHubCredential | null
   ): Promise<DisconnectRefreshResult> {
     const clientId = this.env.GITHUB_APP_CLIENT_ID;
     const clientSecret = await readGitTokenServiceSecret(
@@ -503,6 +711,16 @@ export class GitHubAppCredentialLifecycle {
     if (new Date(authorization.refresh_token_expires_at ?? 0).getTime() <= Date.now()) {
       return 'terminal_refresh_token';
     }
+    // Fail before the exchange: a Cloud KMS outage, or a grant that changed identity
+    // since the writer was prepared, must not spend GitHub's single-use refresh token.
+    if (prepared?.status === 'failed') throw prepared.error;
+    if (!prepared || !this.writerMatches(prepared.writer, authorization)) {
+      throw new GitHubCredentialTemporaryError();
+    }
+    const writer = prepared.writer;
+    // Opened before the caller's transaction; only a row that changed since is opened
+    // here, and still before the lease is claimed.
+    const refreshToken = await this.openPreopened(preopenedRefresh, authorization, 'refresh');
     // Only an attempt that holds the provider exchange lease may use the stored
     // refresh credential, for the same reason the session refresh path
     // documents: exchanges are serialized so each attempt sees a consistent
@@ -519,31 +737,25 @@ export class GitHubAppCredentialLifecycle {
       authorization,
       clientId,
       clientSecret,
-      refreshToken: await this.decryptCredential(authorization, 'refresh'),
+      refreshToken,
     });
     // Release inside the caller's transaction, so the lease never outlives it.
     const holdsLease = await releaseRefreshLease(db, { ...lease, attemptId });
     if (!holdsLease) return null;
     if (refreshed.status === 'terminal_rejection') return 'terminal_refresh_token';
     if (refreshed.status !== 'available') return null;
-
+    const data = refreshed.data;
+    // Local AES-GCM only: no Cloud KMS call runs under the identity or grant lock.
+    const sealed = await this.sealRefreshedCredentials(writer, data);
     const now = Date.now();
     const [updated] = await db
       .update(user_github_app_tokens)
       .set({
-        access_token_encrypted: this.encryptCredential(
-          refreshed.data.access_token,
-          authorization,
-          'access'
-        ),
-        access_token_expires_at: new Date(now + refreshed.data.expires_in * 1000).toISOString(),
-        refresh_token_encrypted: this.encryptCredential(
-          refreshed.data.refresh_token,
-          authorization,
-          'refresh'
-        ),
+        access_token_encrypted: sealed.access,
+        access_token_expires_at: new Date(now + data.expires_in * 1000).toISOString(),
+        refresh_token_encrypted: sealed.refresh,
         refresh_token_expires_at: new Date(
-          now + refreshed.data.refresh_token_expires_in * 1000
+          now + data.refresh_token_expires_in * 1000
         ).toISOString(),
         credential_version: sql`${user_github_app_tokens.credential_version} + 1`,
         last_used_at: new Date().toISOString(),
@@ -565,15 +777,20 @@ export class GitHubAppCredentialLifecycle {
         .from(user_github_app_tokens)
         .where(eq(user_github_app_tokens.id, authorization.id))
         .limit(1);
-      return current ?? null;
+      return current ? { authorization: current, accessToken: null } : null;
     }
-    return updated;
+    return { authorization: updated, accessToken: data.access_token };
   }
 
   protected async deleteCurrentAuthorization(
     db: WorkerTransaction,
     authorization: AuthorizationRow
   ): Promise<void> {
+    const [current] = await db
+      .select({ kmsKeyArn: user_github_app_tokens.signing_key_kms_key_arn })
+      .from(user_github_app_tokens)
+      .where(eq(user_github_app_tokens.id, authorization.id))
+      .for('update');
     const deleted = await db
       .delete(user_github_app_tokens)
       .where(
@@ -584,12 +801,19 @@ export class GitHubAppCredentialLifecycle {
       )
       .returning({ id: user_github_app_tokens.id });
     if (deleted.length === 0) {
-      const [current] = await db
+      const [remaining] = await db
         .select()
         .from(user_github_app_tokens)
         .where(eq(user_github_app_tokens.id, authorization.id))
         .limit(1);
-      if (current) throw new Error('GitHub authorization changed during disconnect');
+      if (remaining) throw new Error('GitHub authorization changed during disconnect');
+      return;
+    }
+    if (current?.kmsKeyArn) {
+      await db
+        .insert(github_signing_key_cleanups)
+        .values({ kms_key_arn: current.kmsKeyArn, reason: 'disconnected' })
+        .onConflictDoNothing();
     }
   }
 
@@ -598,23 +822,38 @@ export class GitHubAppCredentialLifecycle {
     authorization: AuthorizationRow,
     reason: string
   ): Promise<void> {
-    await db
-      .update(user_github_app_tokens)
-      .set({
-        revoked_at: new Date().toISOString(),
-        revocation_reason: reason,
-        // A later same-account reconnect must not silently reactivate the old key.
-        signing_key_encrypted: null,
-        signing_public_key: null,
-        signing_key_updated_at: null,
-        signing_key_version: sql`${user_github_app_tokens.signing_key_version} + 1`,
-      })
-      .where(
-        and(
-          eq(user_github_app_tokens.id, authorization.id),
-          eq(user_github_app_tokens.credential_version, authorization.credential_version),
-          isNull(user_github_app_tokens.revoked_at)
+    await db.transaction(async tx => {
+      const [current] = await tx
+        .select({ kmsKeyArn: user_github_app_tokens.signing_key_kms_key_arn })
+        .from(user_github_app_tokens)
+        .where(eq(user_github_app_tokens.id, authorization.id))
+        .for('update');
+      const revoked = await tx
+        .update(user_github_app_tokens)
+        .set({
+          revoked_at: new Date().toISOString(),
+          revocation_reason: reason,
+          // A later same-account reconnect must not silently reactivate the old key.
+          signing_key_encrypted: null,
+          signing_key_kms_key_arn: null,
+          signing_public_key: null,
+          signing_key_updated_at: null,
+          signing_key_version: sql`${user_github_app_tokens.signing_key_version} + 1`,
+        })
+        .where(
+          and(
+            eq(user_github_app_tokens.id, authorization.id),
+            eq(user_github_app_tokens.credential_version, authorization.credential_version),
+            isNull(user_github_app_tokens.revoked_at)
+          )
         )
-      );
+        .returning({ id: user_github_app_tokens.id });
+      if (revoked.length > 0 && current?.kmsKeyArn) {
+        await tx
+          .insert(github_signing_key_cleanups)
+          .values({ kms_key_arn: current.kmsKeyArn, reason: 'revoked' })
+          .onConflictDoNothing();
+      }
+    });
   }
 }

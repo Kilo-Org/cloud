@@ -159,7 +159,7 @@ Control-plane sessions upload a bounded wrapper/Kilo file archive plus JSON reco
 
 The process is `kilocode-control-plane-wrapper.js`, started by `kilocode-control-plane-supervisor.sh`. Its log file is `/opt/kilo-cloud/logs/kilocode-control-wrapper.log` (`CONTROL_WRAPPER_LOG_PATH`). The wrapper uploads JSON batches to the existing R2 bucket every five seconds and when a batch fills.
 
-Cold agent board reads emit `control.request` records with `boardRead`: `startup_retry`, `recovered`, `unsupported`, `readiness_failed`, or `retry_failed`. An abort while reading the first HTTP 400 error type emits `initial_discriminator_aborted`. Warm reads do not emit these records. After a new batch is stored, the Worker logs these outcomes with `logTag: agent_board_startup`. It logs only the outcome, elapsed time, validated session ID, and authorized sandbox ID. In Axiom, count the Worker records by `boardRead`. Buffer pressure or abrupt shutdown before upload can lose records.
+Cold agent board reads emit `control.request` records with `boardRead`: `startup_retry`, `recovered`, `unsupported`, `readiness_failed`, or `retry_failed`. An abort while reading the first HTTP 400 error type emits `initial_discriminator_aborted`. Repeated reads served from the cached unavailable result emit `unsupported`. Warm reads do not emit these records. After a new batch is stored, the Worker logs these outcomes with `logTag: agent_board_startup`. It logs only the outcome, elapsed time, validated session ID, and authorized sandbox ID. In Axiom, count the Worker records by `boardRead`. Buffer pressure or abrupt shutdown before upload can lose records.
 
 An expired quiet drain (the turn settles as `completion_quiet_drain`) emits one `session.execution` record with `status` `ok`, `timeout`, `error`, or `unavailable`. An `ok` record also carries the bounded counts `runningJobs`, `shellJobs`, `subagentJobs`, `sessionsInTree`, `waits`, and `atLimit`. After a new batch is stored, the Worker logs these records with `logTag: quiet_drain_inventory`, the turn's `sessionId`, `kiloSessionId`, `messageId`, optional `attemptId`, and the authorized `sandboxId`. In Axiom, count the `completion_quiet_drain` background kinds from these records. Buffer pressure or abrupt shutdown before upload can lose records.
 
@@ -217,7 +217,7 @@ To go from a log line to the code, search the folder for the `diagnosticEvent` v
 
 | Module | Owns | Diagnostic events and messages |
 |---|---|---|
-| `allocation-events.ts`, `allocation-store.ts`, `allocation.ts` | The allocation row, its transitions and effects | `allocation_transition`, `native_startup_exhausted`, `runtime_startup_exhausted` |
+| `allocation-events.ts`, `allocation-store.ts`, `allocation.ts` | The allocation row, its transitions and effects | `allocation_transition`, `native_startup_exhausted`, `runtime_startup_exhausted`, `retained_workspace_release_schedule_failed` |
 | `provider-pin.ts`, `provider-runtime.ts` | The provider pin, the provider binding, lease renewal, provider stop | `lease_renewal_failed`, `stop_origin` |
 | `launch.ts`, `snapshot-start.ts` | One container launch, snapshot starts and their retry | `container_launch_identity`, `create_failed`, `launch_interrupted`, `provider_launch_reconciliation_failed`, `snapshot_launch`, `snapshot_launch_failed`, `snapshot_launch_retry`, `snapshot_restore_attempt_finished`, `snapshot_start`, `snapshot_start_blocked`, `workspace_snapshot_launch`, `workspace_snapshot_restore` |
 | `wrapper-link.ts` | Wrapper socket admission, hello and socket attachments | `hello_admission`, `preview_tunnel_admission` |
@@ -225,7 +225,7 @@ To go from a log line to the code, search the folder for the `diagnosticEvent` v
 | `control-requests.ts` | Pending control requests and uploads to the wrapper | (none; timeouts surface to the caller) |
 | `routes.ts`, `route-prepare.ts` | Session routes, `session.prepare` and delivery | `route_attempt`, `route_progress`, `route_ready`, `route_failed`, `route_prepare_refused`, `allocation_stopped`, `sandbox_v1_chat_pin_conflict`, `MCP materialization failed before session.prepare`, `Materialized session.prepare secrets` |
 | `route-credentials.ts` | Route grants, scope handles, credential renewal and retry, workspace Git signing | `session.prepare dispatch failed`, `session.prepare frame materialization failed`, `Control-plane scope handle maintenance` |
-| `sandbox-do.ts` | Commit signing admission, credential admission, adoption | `cloud_agent_git_commit_sign_denied`, `runtime_proxy_origin_unverified`, `runtime_startup_failed`, `sandbox_v1_adopt_refused`, `sandbox_v1_workspace_adopted` |
+| `sandbox-do.ts` | Commit signing admission, credential admission, adoption, session release | `cloud_agent_git_commit_sign_denied`, `runtime_proxy_origin_unverified`, `runtime_startup_failed`, `sandbox_v1_adopt_refused`, `sandbox_v1_workspace_adopted`, `retained_workspace_release_schedule_failed` |
 | `session-peers.ts` | Session DO peers, notifications, Session Sync leases, review publication | `session_sync_lease_advance_failed`, `session_sync_lease_bind_deadline`, `Sandbox notification retry`, `Sandbox notification loss`, `GitHub review publication *` |
 | `status-sockets.ts` | Status sockets and their snapshots | `Sandbox status recheck failed` |
 | `workspace-snapshot.ts` | Workspace snapshot eligibility, capture and selection | `workspace_snapshot_*` |
@@ -233,10 +233,41 @@ To go from a log line to the code, search the folder for the `diagnosticEvent` v
 | `workspace-prepare.ts` | Sandbox v1 prepare and wake | `sandbox_v1_prepare_started`, `sandbox_v1_prepare_finished`, `sandbox_v1_prepare_failed`, `sandbox_v1_prepare_error`, `sandbox_v1_prepare_refused`, `sandbox_v1_layers_required`, `workspace_credential_expired` |
 | `workspace-lease.ts` | Sandbox v1 compute admission and its lease | `sandbox_v1_compute_refused`, `sandbox_v1_compute_stop_requested`, `lease_renewal_failed` |
 | `workspace-stop.ts` | Sandbox v1 stop, reconnect and idle stop | `sandbox_v1_stop_requested`, `sandbox_v1_stop_capture_failed`, `sandbox_v1_reconnect_disk_unverified` |
-| `workspace-teardown.ts` | Sandbox v1 delete and worktree deletion | `sandbox_v1_workspace_delete_started`, `sandbox_v1_workspace_delete_pending`, `retained_workspace_deletion_failed`, `worktree_deletion_refused` |
-| `workspace-processes.ts`, `workspace-io.ts`, `workspace-placement.ts` | Sandbox v1 processes, files and paths | `sandbox_v1_process_*`, `sandbox_v1_exec_*`, `sandbox_v1_signal_*`, `sandbox_v1_file_refused`, `sandbox_v1_placement_conflict` |
+| `workspace-teardown.ts` | Sandbox v1 delete, worktree deletion, the retained-disk release and its reset notice | `sandbox_v1_workspace_delete_started`, `sandbox_v1_workspace_delete_pending`, `retained_workspace_deletion_failed`, `retained_workspace_release_scheduled`, `retained_workspace_release_cancelled`, `retained_workspace_release_succeeded`, `retained_workspace_release_failed`, `worktree_deletion_refused` |
+| `workspace-processes.ts`, `workspace-io.ts`, `workspace-placement.ts` | Sandbox v1 processes, files and paths | `sandbox_v1_process_*`, `sandbox_v1_exec_*`, `sandbox_v1_signal_*`, `sandbox_v1_file_refused` |
 
 Helper modules such as `notifications.ts`, `accepted-handles.ts` and `scope-handle-*.ts` are not in the table. Search the folder for their messages. Tests that need the DO's private fields use `test/integration/helpers/sandbox-seams.ts`.
+
+### AWS BYOC EC2 Teardown
+
+`src/sandbox-control/aws-ec2-lifecycle.ts` stops, terminates and deletes the volumes of one EC2
+workspace. The environment-builder VM uses the same controller, so its teardown reports the same
+events. The teardown is re-driven by later alarm passes, so each event below is written once per
+step transition, not once per pass. They are Worker records with `logTag: sandbox_control` and the
+field `sandboxId`, because the provider call can run outside the DO log context. Filter on
+`diagnosticEvent` to read one series.
+
+Every event carries `sandboxId`, `generation`, `step`, `outcome`, `vmState` and `volumeCount` when
+the step observed them. `volumeCount` is the instance's block device count before the
+generation-volume step, and the count of volumes tagged for the generation at and after it. No
+account, instance or volume id is logged. An unchanged observation on a later pass writes nothing;
+the line written when it changes carries `occurrences` for the closed observation. A line with
+`occurrences` is a closing summary, not a new request or skip; exclude it when counting volume
+events.
+
+| Event | Steps | Answers |
+|---|---|---|
+| `aws_ec2_workspace_retained` | `retain` | Did this stop keep a disk instead of terminating it, and how big is it? `diskSizeGiB` is the pinned root size. Distinct `sandboxId`+`generation` pairs in a time window are a historical count of generations that entered `retained`, not current inventory: a resumed and stopped generation logs again, and a later destroyed disk stays in the window. Subtract pairs with a later `aws_ec2_destroy_finished` to drop destroyed disks. |
+| `aws_ec2_terminate_requested` | `terminate` | Did we ask AWS to terminate the instance, or is the teardown stuck before that? |
+| `aws_ec2_terminate_observed` | `terminate` | Did this pass see the instance as terminated? A missing line does not prove the termination failed: if the instance disappears between passes, `aws_ec2_destroy_pending` may show `instance_absent` while the absence settles, and `aws_ec2_destroy_finished` confirms the disk and record are gone. |
+| `aws_ec2_volume_delete` | `volume_delete` | What did this pass ask for each volume: `outcome=requested` after a successful `DeleteVolume` call (which also treats `InvalidVolume.NotFound` as success), or `outcome=skipped` with `reason=attached` (another instance still holds it) or `reason=not_available` (not `available` yet), plus `volumeState`? Events are keyed per volume without logging its id, so two volumes with the same state each write a line and a repeated listing writes nothing. |
+| `aws_ec2_destroy_pending` | `egress_revoke`, `terminate`, `instance_absent`, `volume_delete`, `root_volume` | Where is the destroy waiting now? A step that never advances is the leak or the stuck teardown. |
+| `aws_ec2_destroy_finished` | `destroy` | Did the instance, every generation volume and the workspace record actually go away? |
+| `aws_ec2_teardown_error` | `find_instance`, `verify_root`, `stop`, `read_clean_stop`, `delete_launch`, `terminate`, `delete_clean_stop`, `list_volumes`, `volume_delete`, `root_volume` | Did AWS reject a teardown step? It carries `statusCode` (omitted when AWS did not answer with an error status, for example a transport failure) and the AWS `errorCode`. An ownership mismatch or another guard failure of our own is not reported here, although the AWS read that produced the instance still is. |
+
+`aws_ec2_workspace_retained` and `aws_ec2_destroy_finished` answer the provider question. The
+`retained_workspace_release_*` events in `workspace-teardown.ts` answer the policy question that
+reuses this teardown, so a release shows both.
 
 ## Interpreting Common States
 

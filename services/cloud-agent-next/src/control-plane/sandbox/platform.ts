@@ -2,6 +2,13 @@ import type { Env } from '../../types.js';
 import type { AllocationEvent, AllocationState, SandboxTimers } from './allocation.js';
 
 /**
+ * A hook that runs inside the transaction that writes the allocation row. It must be synchronous:
+ * it may only perform synchronous storage mutations. An event that leaves the allocation unchanged
+ * skips it.
+ */
+export type AllocationCommit = () => void;
+
+/**
  * What every Sandbox DO owner and flow may use besides the owners it asks: the object's identity,
  * its clock settings, its serial queue and the two event wires. It holds no storage; owners get
  * that when they are built.
@@ -14,8 +21,14 @@ export type Platform = {
   waitUntil(work: Promise<unknown>): void;
   /** The serial queue. Not re-entrant: a queued task must not enqueue. */
   enqueue<T>(task: () => Promise<T>): Promise<T>;
-  /** "This happened to the allocation." Call it on the queue. */
-  dispatch(event: AllocationEvent): Promise<AllocationState>;
+  /**
+   * "This happened to the allocation." Call it on the queue. `commit` runs inside
+   * the same synchronous SQLite/KV transaction as the allocation row write and
+   * must be synchronous. It is skipped when the event leaves the allocation
+   * unchanged, such as a refused `ensure` or a holding `tick`.
+   */
+  dispatch(event: AllocationEvent, commit?: AllocationCommit): Promise<AllocationState>;
+
   /**
    * "One of my deadlines changed." Rearms the alarm from the stored allocation, so write the
    * allocation first, or from `state` when the caller already holds the stored one. Does not

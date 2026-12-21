@@ -1,28 +1,19 @@
-import { and, gte, lte, sql } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
+import { and, eq, gte, isNull, lte, sql } from 'drizzle-orm';
 
-import { usage_hourly, usage_hourly_hours } from '@kilocode/db/schema';
+import { usage_hourly, usage_hourly_hours, usage_hourly_late_arrivals } from '@kilocode/db/schema';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
+import { USAGE_HOURLY_START } from '@kilocode/web-shared/lib/usage-rollup';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
-import { resolveLookupIds } from '@/lib/usage-analytics/lookup-ids';
+import { resolveLookupIds } from '@kilocode/db/lookup-ids';
 import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
 
-/**
- * The first hour built into `usage_hourly`. Hours before it are never built.
- * Migration 0399 created the `usage_hourly` partitions from 2025-04; to
- * backfill earlier months, move this back and make sure their partitions exist.
- */
-export const USAGE_HOURLY_START = '2025-04-01T00:00:00.000Z';
+export { USAGE_HOURLY_START };
 
-/**
- * How long after an hour ends before it is built. This must stay longer than
- * the usage-ingest queue's whole retry window (`max_retries` in
- * `services/usage-ingest/wrangler.jsonc` with the backoff in
- * `services/usage-ingest/src/retry-policy.ts`, about 2h15m worst case), or the
- * hour is built before its retried rows land. Rows later than that, such as
- * dead-letter-queue replays, are still not counted.
- */
-export const HOUR_SETTLE_MS = 3 * 60 * 60 * 1000;
+// Allow routine in-flight writes to finish before the :07 run. Later queue
+// deliveries and replays mark the original UTC hour for repair at ingestion.
+const HOUR_SETTLE_MS = 5 * 60 * 1000;
 
 const HOUR_MS = 60 * 60 * 1000;
 const INSERT_BATCH_SIZE = 1_000;
@@ -275,8 +266,8 @@ export type UsageHourlyHourBuild = {
   slowestSliceMs: number;
 };
 
-/** An hour left unbuilt without writing anything, because `deadline` passed. */
-export type UsageHourlyHourStop = { stopped: 'deadline' };
+/** Leave the previous build intact if the budget expires or a newer build won. */
+export type UsageHourlyHourStop = { stopped: 'deadline' | 'superseded' };
 
 function postgresErrorCode(error: unknown): string | null {
   let current = error;
@@ -324,6 +315,17 @@ export async function rebuildUsageHourlyHour(
   let stage: { name: 'read'; sliceStart: string } | { name: 'write' } | null = null;
 
   try {
+    // Claim only signals visible before the first slice. A failed build leaves its
+    // claims in the queue, so the next attempt can take them over without a lease.
+    const claimId = randomUUID();
+    const {
+      rows: [prior],
+    } = await db.execute<{ built_at: string | null }>(sql`
+      WITH claimed AS (
+        UPDATE usage_hourly_late_arrivals SET claim_id = ${claimId} WHERE hour = ${hourStart}
+      )
+      SELECT (SELECT built_at::text FROM usage_hourly_hours WHERE hour = ${hourStart}) AS built_at
+    `);
     for (let sliceStartMs = hourStartMs; sliceStartMs < hourStartMs + HOUR_MS;) {
       const start = new Date(sliceStartMs).toISOString();
       sliceStartMs += SLICE_MS;
@@ -355,13 +357,21 @@ export async function rebuildUsageHourlyHour(
     const merged = [...rows.values()];
 
     stage = { name: 'write' };
-    await db.transaction(async tx => {
-      // Serializes concurrent rebuilds of the same hour, so an overlapping run
-      // replaces the first run's committed rows instead of duplicating them.
+    const published = await db.transaction(async tx => {
+      // Serialize publication and check the marker again after acquiring the lock.
       // The key is the hour number since the epoch.
       await tx.execute(
         sql`SELECT pg_advisory_xact_lock(hashtext('usage_hourly'), (extract(epoch FROM ${hourStart}::timestamptz) / 3600)::int)`
       );
+      // An overlapping build can have seen different slice contents even with
+      // the same initial signals. Compare in PostgreSQL at full precision.
+      const {
+        rows: [current],
+      } = await tx.execute<{ superseded: boolean }>(sql`
+        SELECT (SELECT built_at FROM usage_hourly_hours WHERE hour = ${hourStart})
+          IS DISTINCT FROM ${prior.built_at}::timestamptz AS superseded
+      `);
+      if (current.superseded) return false;
       const modelIds = await resolveLookupIds(
         tx,
         'usage_model',
@@ -430,14 +440,25 @@ export async function rebuildUsageHourlyHour(
       await tx.execute(
         sql`SELECT pg_advisory_xact_lock_shared(hashtext('usage_daily'), (${hourStart}::timestamptz AT TIME ZONE 'UTC')::date - '1970-01-01'::date)`
       );
+      const completion = { rows: values.length, built_at: sql`clock_timestamp()` };
       await tx
         .insert(usage_hourly_hours)
-        .values({ hour: hourStart, rows: values.length, built_at: sql`clock_timestamp()` })
+        .values({ hour: hourStart, ...completion })
         .onConflictDoUpdate({
           target: usage_hourly_hours.hour,
-          set: { rows: values.length, built_at: sql`clock_timestamp()` },
+          set: completion,
         });
+      await tx
+        .delete(usage_hourly_late_arrivals)
+        .where(
+          and(
+            eq(usage_hourly_late_arrivals.hour, hourStart),
+            eq(usage_hourly_late_arrivals.claim_id, claimId)
+          )
+        );
+      return true;
     });
+    if (!published) return { stopped: 'superseded' };
 
     const build = {
       rows: merged.length,
@@ -486,13 +507,13 @@ export type UsageHourlyBuildSummary = {
 };
 
 /**
- * Builds the eligible hours that are not recorded in `usage_hourly_hours` yet,
+ * Builds missing hours and hours marked for repair by a late usage write,
  * newest first, stopping at `deadline`, even partway through an hour. An hour
  * is only started with at least `MIN_HOUR_START_BUDGET_MS` left before it.
  * Newest first means a backlog of missed hours, or of unbuilt months during the
  * backfill, never delays the latest hour. It also finishes whole months newest
  * first, which is how the usage dashboard's coverage grows.
- * Each hour is built once and written whole, so readers never see a partly
+ * Each hour is replaced whole, so readers never see a partly
  * built hour. Neither a failed hour nor one that runs out of `HOUR_BUDGET_MS`
  * stops the run, so one bad hour cannot keep the other hours from being built.
  * Reads and writes go to `db`, the primary.
@@ -514,8 +535,13 @@ export async function buildUsageHourlyHours({
       : await db
           .select({ hour: usage_hourly_hours.hour })
           .from(usage_hourly_hours)
+          .leftJoin(
+            usage_hourly_late_arrivals,
+            eq(usage_hourly_late_arrivals.hour, usage_hourly_hours.hour)
+          )
           .where(
             and(
+              isNull(usage_hourly_late_arrivals.hour),
               gte(usage_hourly_hours.hour, eligible[eligible.length - 1]),
               lte(usage_hourly_hours.hour, eligible[0])
             )
@@ -549,6 +575,10 @@ export async function buildUsageHourlyHours({
       continue;
     }
     if ('stopped' in build) {
+      if (build.stopped === 'superseded') {
+        attempted++;
+        continue;
+      }
       if (Date.now() >= deadline) {
         stoppedBy = 'deadline';
         break;

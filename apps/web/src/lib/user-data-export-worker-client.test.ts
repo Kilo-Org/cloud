@@ -10,7 +10,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
     return mockWorkerUrl;
   },
   NEXTAUTH_URL: 'http://localhost:3000',
-  isBoundedInternalServiceTokenIssuanceEnabled: () => false,
 }));
 
 jest.mock('@/lib/auth/kilo-token-signing', () => {
@@ -424,7 +423,7 @@ describe('personal export download from a UTS browser session', () => {
       expect(fetchImpl).not.toHaveBeenCalled();
     });
 
-    it.each(['fixed cookie', 'no session'] as const)('keeps the legacy bearer: %s', async arm => {
+    it.each(['fixed cookie', 'no session'] as const)('sends a bounded bearer: %s', async arm => {
       const browserSession =
         arm === 'fixed cookie'
           ? { ...dispatchInput.browserSession, scopedUtsBrowserSession: undefined }
@@ -440,6 +439,8 @@ describe('personal export download from a UTS browser session', () => {
       expect(jwt.decode(bearer?.slice(7) ?? '')).toMatchObject({
         kiloUserId: userId,
         aud: 'user-data-export',
+        tokenPurpose: 'internal-service',
+        credentialExchange: false,
       });
     });
 
@@ -529,7 +530,7 @@ describe('personal export download from a UTS browser session', () => {
     );
   });
 
-  it('keeps the legacy user assertion: no browser grant', async () => {
+  it('sends a bounded user assertion without a browser grant', async () => {
     const fetchImpl = jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(artifact));
     await expect(requestUserDataExportDownload({ exportId, kiloUserId: userId })).resolves.toEqual({
       kind: 'available',
@@ -540,6 +541,8 @@ describe('personal export download from a UTS browser session', () => {
     expect(jwt.decode(bearer?.slice(7) ?? '')).toMatchObject({
       kiloUserId: userId,
       aud: 'user-data-export',
+      tokenPurpose: 'internal-service',
+      credentialExchange: false,
     });
   });
 

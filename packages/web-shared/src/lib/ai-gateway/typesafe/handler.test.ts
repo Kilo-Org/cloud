@@ -36,6 +36,7 @@ import {
   extractHeaderAndLimitLength,
 } from '@kilocode/web-shared/lib/ai-gateway/request-headers';
 import { getOrganizationProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
+import { withOpenRouterTrainingPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
 import type * as CreditsBlockedResponses from '@kilocode/web-shared/lib/ai-gateway/credits-blocked-responses';
 import type * as ModelRoutingResponses from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import type * as UpstreamResponseHeaders from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
@@ -172,6 +173,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/request-headers', () => ({
   extractFraudAndProjectHeaders: jest.fn(),
   extractHeaderAndLimitLength: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy', () => ({
+  withOpenRouterTrainingPolicy: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/provider-privacy', () => ({
   ...jest.requireActual<typeof ProviderPrivacy>(
     '@kilocode/web-shared/lib/ai-gateway/provider-privacy'
@@ -243,7 +247,8 @@ const METERED_LATENCY_MS = 3 * CLOCK_STEP_MS;
 const METERED_COMPLETE_REQUEST_MS = 4 * CLOCK_STEP_MS;
 const OTHER_SYSTEM_ONE_MODEL = 'respan/span-01-lite:free';
 const SYSTEM_ONE_ALIAS = '~typesafe/jev-latest';
-const FREE_SYSTEM_ONE_ALIAS = '~respan/span-latest';
+const SYSTEM_ONE_ALIAS_TO_FREE_MODEL = '~respan/span-latest';
+const FREE_SYSTEM_ONE_ALIAS = '~respan/span-latest-free';
 const pricedSystemOneModels: Record<string, GatewayModelWithEndpoints> = {
   [TYPESAFE_MODEL]: {
     id: TYPESAFE_MODEL,
@@ -446,6 +451,9 @@ function mockMeteredClock() {
 describe('handleSystemOneRequest', () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    jest
+      .mocked(withOpenRouterTrainingPolicy)
+      .mockImplementation(async (_provider, _model, preferences) => preferences);
     // The OAuth-discovery challenge asks the transport for its deployment; unconfigured here.
     jest
       .mocked(utsEnvironmentTransport)
@@ -460,13 +468,20 @@ describe('handleSystemOneRequest', () => {
     jest
       .mocked(getOpenRouterSystemOneModelIdsFromDatabase)
       .mockResolvedValue(
-        new Set([TYPESAFE_MODEL, OTHER_SYSTEM_ONE_MODEL, SYSTEM_ONE_ALIAS, FREE_SYSTEM_ONE_ALIAS])
+        new Set([
+          TYPESAFE_MODEL,
+          OTHER_SYSTEM_ONE_MODEL,
+          SYSTEM_ONE_ALIAS,
+          SYSTEM_ONE_ALIAS_TO_FREE_MODEL,
+          FREE_SYSTEM_ONE_ALIAS,
+        ])
       );
     jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue(pricedSystemOneModels);
     jest.mocked(getCachedVercelInferenceProviderIdsForModel).mockResolvedValue(null);
     jest.mocked(resolveOpenRouterModelAlias).mockImplementation(async modelId => {
       if (modelId === SYSTEM_ONE_ALIAS) return TYPESAFE_MODEL;
-      if (modelId === FREE_SYSTEM_ONE_ALIAS) return OTHER_SYSTEM_ONE_MODEL;
+      if (modelId === SYSTEM_ONE_ALIAS_TO_FREE_MODEL || modelId === FREE_SYSTEM_ONE_ALIAS)
+        return OTHER_SYSTEM_ONE_MODEL;
       return modelId;
     });
     jest.mocked(generateProviderSpecificHash).mockReturnValue('hashed-user');
@@ -698,6 +713,26 @@ describe('handleSystemOneRequest', () => {
       expect(upstreamRequest().body.provider).toEqual(expected);
     }
   );
+
+  it('applies the training restriction to the resolved OpenRouter model', async () => {
+    jest
+      .mocked(withOpenRouterTrainingPolicy)
+      .mockImplementationOnce(async (_provider, _model, preferences) => ({
+        ...preferences,
+        data_collection: 'deny',
+      }));
+    const provider = { data_collection: 'allow', zdr: true } as const;
+    const response = await handleSystemOneRequest(
+      makeRequest({ ...requestBody, model: SYSTEM_ONE_ALIAS, provider })
+    );
+    expect(response.status).toBe(200);
+    expect(withOpenRouterTrainingPolicy).toHaveBeenCalledWith(
+      'openrouter',
+      TYPESAFE_MODEL,
+      provider
+    );
+    expect(upstreamRequest().body.provider).toEqual({ data_collection: 'deny', zdr: true });
+  });
 
   it.each([undefined, { only: ['attacker'] }])(
     'omits provider without effective settings: %j',
@@ -1036,50 +1071,88 @@ describe('handleSystemOneRequest', () => {
     expect(mockedFetch).not.toHaveBeenCalled();
   });
 
-  it('limits a free System One model per account before reading the balance', async () => {
-    jest.mocked(isFreeModelRateLimited).mockResolvedValue(true);
+  it.each([OTHER_SYSTEM_ONE_MODEL, FREE_SYSTEM_ONE_ALIAS])(
+    'limits the requested free model %s per account before reading the balance',
+    async model => {
+      jest.mocked(isFreeModelRateLimited).mockResolvedValue(true);
 
-    const response = await handleSystemOneRequest(
-      makeRequest({ ...requestBody, model: OTHER_SYSTEM_ONE_MODEL })
+      const response = await handleSystemOneRequest(makeRequest({ ...requestBody, model }));
+
+      expect(response.status).toBe(429);
+      expect(response.headers.get('x-should-retry')).toBe('false');
+      await expect(response.json()).resolves.toMatchObject({ error_type: 'rate_limit_exceeded' });
+      expect(isFreeModelRateLimited).toHaveBeenCalledWith(expect.anything(), {
+        kind: 'account',
+        kiloUserId: user.id,
+      });
+      expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
+      expect(mockedFetch).not.toHaveBeenCalled();
+    }
+  );
+
+  it('treats an ordinary alias to a free target as paid', async () => {
+    jest.mocked(isFreeModelRateLimited).mockResolvedValue(true);
+    mockedFetch.mockImplementation(async () =>
+      Response.json({ ...upstreamBody, model: OTHER_SYSTEM_ONE_MODEL })
     );
 
-    expect(response.status).toBe(429);
-    expect(response.headers.get('x-should-retry')).toBe('false');
-    await expect(response.json()).resolves.toMatchObject({ error_type: 'rate_limit_exceeded' });
-    expect(isFreeModelRateLimited).toHaveBeenCalledWith(expect.anything(), {
-      kind: 'account',
-      kiloUserId: user.id,
-    });
-    expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
-    expect(mockedFetch).not.toHaveBeenCalled();
+    const response = await handleSystemOneRequest(
+      makeRequest({ ...requestBody, model: SYSTEM_ONE_ALIAS_TO_FREE_MODEL })
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ usage: { cost: 0.000124 } });
+    expect(isFreeModelRateLimited).not.toHaveBeenCalled();
+    expect(jest.mocked(getBalanceAndOrgSettings).mock.lastCall?.[3]).toBe('usage');
+    expect(upstreamRequest().body.model).toBe(OTHER_SYSTEM_ONE_MODEL);
+    await runAfter();
+    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+      expect.objectContaining({ cost_mUsd: 124, market_cost: 124 }),
+      expect.objectContaining({ requested_model: SYSTEM_ONE_ALIAS_TO_FREE_MODEL, is_free: false })
+    );
   });
 
-  it('classifies a latest alias by the free System One model it serves', async () => {
-    jest.mocked(isFreeModelRateLimited).mockResolvedValue(true);
+  it('rejects a free alias to a paid target before reading the balance', async () => {
+    jest.mocked(resolveOpenRouterModelAlias).mockResolvedValueOnce(TYPESAFE_MODEL);
 
     const response = await handleSystemOneRequest(
       makeRequest({ ...requestBody, model: FREE_SYSTEM_ONE_ALIAS })
     );
 
-    expect(response.status).toBe(429);
-    await expect(response.json()).resolves.toMatchObject({ error_type: 'rate_limit_exceeded' });
-    expect(isFreeModelRateLimited).toHaveBeenCalledWith(expect.anything(), {
-      kind: 'account',
-      kiloUserId: user.id,
-    });
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error_type: 'invalid_request' });
+    expect(isFreeModelRateLimited).not.toHaveBeenCalled();
+    expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
+    expect(mockedFetch).not.toHaveBeenCalled();
+    expect(deferredUsageCallbacks()).toHaveLength(0);
   });
 
-  it('records the free class of the model a latest alias serves', async () => {
-    jest.mocked(isFreeModelRateLimited).mockResolvedValue(false);
+  it.each([0, -1])('serves a free model at balance %s without usage funding', async balance => {
+    jest.mocked(getBalanceAndOrgSettings).mockResolvedValue({ balance });
+
+    const response = await handleSystemOneRequest(
+      makeRequest({ ...requestBody, model: OTHER_SYSTEM_ONE_MODEL })
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ usage: { cost: 0 } });
+    expect(creditsBlockedResponse).not.toHaveBeenCalled();
+    expect(getBalanceAndOrgSettings).toHaveBeenCalledTimes(1);
+    expect(jest.mocked(getBalanceAndOrgSettings).mock.lastCall?.[3]).toBeUndefined();
+  });
+
+  it('records a free alias as free even when there is no pricing metadata', async () => {
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({});
 
     const response = await handleSystemOneRequest(
       makeRequest({ ...requestBody, model: FREE_SYSTEM_ONE_ALIAS })
     );
 
     expect(response.status).toBe(200);
+    expect(upstreamRequest().body.model).toBe(OTHER_SYSTEM_ONE_MODEL);
     await runAfter();
     expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
-      expect.objectContaining({ cost_mUsd: 0 }),
+      expect.objectContaining({ cost_mUsd: 0, market_cost: 124 }),
       expect.objectContaining({ requested_model: FREE_SYSTEM_ONE_ALIAS, is_free: true })
     );
   });
@@ -1223,43 +1296,52 @@ describe('handleSystemOneRequest', () => {
     expect(mockedFetch).not.toHaveBeenCalled();
   });
 
-  it.each([0, -1])('blocks balance %s using the shared credits response', async balance => {
-    setAuth('org-123');
-    jest.mocked(getBalanceAndOrgSettings).mockResolvedValue({
-      balance,
-      balanceLimitedByUserAllowance: true,
-    });
-    const blockedResponse = NextResponse.json(
-      {
-        error_type: 'usage_limit_exceeded' as const,
-        error: {
-          title: 'Credits exhausted',
-          message: 'Credits exhausted',
-          balance,
-          buyCreditsUrl: '',
+  it.each([
+    { model: TYPESAFE_MODEL, balance: 0 },
+    { model: TYPESAFE_MODEL, balance: -1 },
+    { model: SYSTEM_ONE_ALIAS_TO_FREE_MODEL, balance: 0 },
+  ])(
+    'blocks $model at balance $balance using the shared credits response',
+    async ({ model, balance }) => {
+      setAuth('org-123');
+      jest.mocked(getBalanceAndOrgSettings).mockResolvedValue({
+        balance,
+        balanceLimitedByUserAllowance: true,
+      });
+      const blockedResponse = NextResponse.json(
+        {
+          error_type: 'usage_limit_exceeded' as const,
+          error: {
+            title: 'Credits exhausted',
+            message: 'Credits exhausted',
+            balance,
+            buyCreditsUrl: '',
+          },
         },
-      },
-      { status: 402 }
-    );
-    jest.mocked(creditsBlockedResponse).mockResolvedValue(blockedResponse);
+        { status: 402 }
+      );
+      jest.mocked(creditsBlockedResponse).mockResolvedValue(blockedResponse);
 
-    expect(await handleSystemOneRequest(makeRequest())).toBe(blockedResponse);
-    const [organizationId, balanceUser, fromDb, funding] =
-      jest.mocked(getBalanceAndOrgSettings).mock.lastCall ?? [];
-    expect(organizationId).toBe('org-123');
-    expect(balanceUser).toEqual(user);
-    expect(fromDb).toBe(readDb);
-    expect(funding).toBe('usage');
-    expect(creditsBlockedResponse).toHaveBeenCalledWith({
-      user,
-      balance,
-      organizationId: 'org-123',
-      balanceLimitedByUserAllowance: true,
-    });
-    expect(getOrganizationProviderPrivacy).not.toHaveBeenCalled();
-    expect(mockedFetch).not.toHaveBeenCalled();
-    expect(deferredUsageCallbacks()).toHaveLength(0);
-  });
+      expect(await handleSystemOneRequest(makeRequest({ ...requestBody, model }))).toBe(
+        blockedResponse
+      );
+      const [organizationId, balanceUser, fromDb, funding] =
+        jest.mocked(getBalanceAndOrgSettings).mock.lastCall ?? [];
+      expect(organizationId).toBe('org-123');
+      expect(balanceUser).toEqual(user);
+      expect(fromDb).toBe(readDb);
+      expect(funding).toBe('usage');
+      expect(creditsBlockedResponse).toHaveBeenCalledWith({
+        user,
+        balance,
+        organizationId: 'org-123',
+        balanceLimitedByUserAllowance: true,
+      });
+      expect(getOrganizationProviderPrivacy).not.toHaveBeenCalled();
+      expect(mockedFetch).not.toHaveBeenCalled();
+      expect(deferredUsageCallbacks()).toHaveLength(0);
+    }
+  );
 
   it('denies a model rejected by the effective organization member decision', async () => {
     setAuth('org-123');
@@ -1349,23 +1431,22 @@ describe('handleSystemOneRequest', () => {
     expect(startBouncerDecide).not.toHaveBeenCalled();
   });
 
-  it('answers data_collection_required under a request data collection policy', async () => {
-    const response = await handleSystemOneRequest(
-      makeRequest({
-        ...requestBody,
-        model: OTHER_SYSTEM_ONE_MODEL,
-        provider: { data_collection: 'deny' },
-      })
-    );
+  it.each([OTHER_SYSTEM_ONE_MODEL, SYSTEM_ONE_ALIAS_TO_FREE_MODEL])(
+    'answers data_collection_required for %s under a request data collection policy',
+    async model => {
+      const response = await handleSystemOneRequest(
+        makeRequest({ ...requestBody, model, provider: { data_collection: 'deny' } })
+      );
 
-    expect(response.status).toBe(400);
-    await expect(response.json()).resolves.toMatchObject({
-      error_type: 'data_collection_required',
-    });
-    expect(mockedFetch).not.toHaveBeenCalled();
-    expect(logMicrodollarUsageAndReportToBouncer).not.toHaveBeenCalled();
-    expect(startBouncerDecide).not.toHaveBeenCalled();
-  });
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toMatchObject({
+        error_type: 'data_collection_required',
+      });
+      expect(mockedFetch).not.toHaveBeenCalled();
+      expect(logMicrodollarUsageAndReportToBouncer).not.toHaveBeenCalled();
+      expect(startBouncerDecide).not.toHaveBeenCalled();
+    }
+  );
 
   it('answers data_collection_required under a zero data retention policy', async () => {
     const response = await handleSystemOneRequest(
@@ -2436,7 +2517,7 @@ describe('handleSystemOneRequest', () => {
         expect(response.status).toBe(404);
         await expect(response.json()).resolves.toMatchObject({
           error:
-            'No eligible provider can serve the selected model. Please enable provider: typesafe-ai, digitalocean',
+            'No eligible provider can serve the selected model. Select another model, update your provider routing settings, or ask an organization admin to enable provider: typesafe-ai, digitalocean.',
           error_type: 'provider_not_allowed',
         });
         expect(getCachedVercelInferenceProviderIdsForModel).toHaveBeenCalledWith(

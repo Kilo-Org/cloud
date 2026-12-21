@@ -48,7 +48,9 @@ export const storedMessageIdSchema = z
   });
 
 // Shifting the ms timestamp left by 12 bits hex-encodes it as a fixed-width
-// prefix that preserves chronological sort order.
+// 48-bit prefix. Because only the low 36 bits of the millisecond timestamp fit
+// in that prefix (the 12 shifted-in low bits are zero padding), sort order
+// matches timestamp order within each period but wraps every 2^36 ms (~795 days).
 function createTimePrefix(now: number): string {
   const timeBytes = new Uint8Array(MESSAGE_ID_TIME_LENGTH / 2);
   const timestamp = BigInt(now) * BigInt(0x1000);

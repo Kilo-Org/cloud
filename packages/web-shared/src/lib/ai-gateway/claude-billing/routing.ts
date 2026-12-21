@@ -1,6 +1,10 @@
 import 'server-only';
 import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/claude-model';
 import { appendAnthropicBetaHeader } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/beta-header';
+import {
+  ANTHROPIC_OAUTH_BETA,
+  ANTHROPIC_VERSION,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/request-headers';
 import { dropThinkingBlocksOnPrefixMismatch } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/thinking-block-binding';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type {
@@ -57,9 +61,6 @@ export const CLAUDE_BILLING_OPERATOR_UNAVAILABLE_MESSAGE =
 export const CLAUDE_BILLING_RECONNECT_MESSAGE =
   'The account that linked Claude billing for this organization is no longer available, so requests in this organization cannot bill through it.';
 
-const ANTHROPIC_VERSION = '2023-06-01';
-/** Marks a request as authenticated by an OAuth token rather than an API key. */
-const OAUTH_API_BETA = 'oauth-2025-04-20';
 const ANTHROPIC_MODEL_PREFIX = /^anthropic\//i;
 
 /** Billing connections serve only the Messages API. Anthropic's OpenAI-compatible endpoint ignores prompt caching and drops reasoning output. */
@@ -113,8 +114,13 @@ async function connectorGone(
   connection: ClaudeBillingPayerState
 ): Promise<boolean> {
   if (owner.kind !== 'organization' || !connection.created_by) return false;
+  if (connection.connector !== undefined) return connection.connector.kind === 'gone';
   const connector = await resolveConnectionConnector(connection.created_by, readDb);
   return connector.kind === 'gone';
+}
+
+export function claudeBillingSupportsApiKind(kind: GatewayChatApiKind): boolean {
+  return CLAUDE_BILLING_SUPPORTED_CHAT_APIS.some(served => served === kind);
 }
 
 /**
@@ -124,7 +130,7 @@ async function connectorGone(
 function servesApiKind(
   request: GatewayRequest
 ): request is Extract<GatewayRequest, { kind: ClaudeBillingChatApiKind }> {
-  return CLAUDE_BILLING_SUPPORTED_CHAT_APIS.some(served => served === request.kind);
+  return claudeBillingSupportsApiKind(request.kind);
 }
 
 /**
@@ -192,7 +198,7 @@ export function buildClaudeBillingProvider(
       // Only the Messages API reaches this provider.
       if (!servesApiKind(context.request)) return;
       context.extraHeaders['anthropic-version'] ??= ANTHROPIC_VERSION;
-      appendAnthropicBetaHeader(context.extraHeaders, OAUTH_API_BETA);
+      appendAnthropicBetaHeader(context.extraHeaders, ANTHROPIC_OAUTH_BETA);
       appendAnthropicBetaHeader(context.extraHeaders, CLAUDE_BILLING_BETA);
       dropThinkingBlocksOnPrefixMismatch(context);
       context.extraHeaders['anthropic-user-profile-id'] = userProfileId;
@@ -278,6 +284,7 @@ export async function checkClaudeBilling(
     provider: {
       ...buildClaudeBillingProvider(accessToken, upstreamModel, owner, connection.user_profile_id),
       claudeBillingConnectedAt: connection.connected_at ?? undefined,
+      claudeBillingHasRefusal: connection.has_refusal,
     },
     userByok: null,
     skipBalanceCheck: true,

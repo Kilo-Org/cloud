@@ -339,6 +339,10 @@ describe('classifier input normalization', () => {
     'cookievalue',
     'authorizationheader',
     'keyid',
+    'MYSQLPASSWORD',
+    'mytoken',
+    'customsecret',
+    'userpassword',
     'mysql_pwd',
     'db_pass',
     'dbpass',
@@ -359,6 +363,35 @@ describe('classifier input normalization', () => {
       provider: { order: ['openai'], [key]: '[REDACTED]' },
       providerOptions: { openrouter: { sort: 'price', [key]: '[REDACTED]' } },
     });
+  });
+
+  it('keeps ordinary non-credential provider hint keys', () => {
+    for (const key of [
+      'tokenizer',
+      'tokenize',
+      'tokenized',
+      'tokenization',
+      'keywords',
+      'keyboard',
+      'turnkey',
+      'monkey',
+      'hockey',
+      'compass',
+      'overpass',
+      'passage',
+      'passthrough',
+      'bypassed',
+      'trespasses',
+    ]) {
+      const hints = redactProviderHints({
+        provider: { order: ['openai'], [key]: 'value' },
+        providerOptions: undefined,
+      });
+      expect(hints).toEqual({
+        provider: { order: ['openai'], [key]: 'value' },
+        providerOptions: null,
+      });
+    }
   });
 
   it('redacts credential keys beside a long property name', () => {

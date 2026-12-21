@@ -36,7 +36,7 @@ async function fixture(): Promise<string> {
 }
 
 describe('Cloud Agent Sentry build artifacts', () => {
-  it('keeps built image, Vercel, and published runtime bytes identical to injected artifacts', async () => {
+  it('keeps built image, dist, and published runtime bytes identical to injected artifacts', async () => {
     execFileSync('bun', ['run', 'build.ts'], {
       cwd: resolve('wrapper'),
       timeout: 30_000,
@@ -137,6 +137,42 @@ describe('Cloud Agent Sentry build artifacts', () => {
       JSON.stringify({ debug_id: '2f361bcc-1d43-4fa2-b8d4-c6db9a131c85' })
     );
     await expect(readSentryArtifact(directory, 'index.js')).rejects.toThrow('registration');
+  });
+
+  it('injects the release banner after a shebang without shifting source map lines', async () => {
+    const directory = await fixture();
+    const entry = join(directory, 'index.ts');
+    await writeFile(
+      entry,
+      '#!/usr/bin/env bun\nexport function fixtureCrash() { throw new Error("banner-fixture"); }\nfixtureCrash();\n'
+    );
+    execFileSync('bun', [
+      'build',
+      entry,
+      '--target=bun',
+      '--minify',
+      '--sourcemap=external',
+      '--outdir',
+      directory,
+    ]);
+    const original = await readFile(join(directory, 'index.js'), 'utf8');
+    const release = `cloud-agent-wrapper@${sha256(original)}`;
+    await prepareBunSentryArtifact(directory, 'index.js', release);
+    const code = await readFile(join(directory, 'index.js'), 'utf8');
+    const lines = code.split('\n');
+    expect(lines[0]).toBe('#!/usr/bin/env bun');
+    expect(lines[1]).toBe(`globalThis.SENTRY_RELEASE = { id: ${JSON.stringify(release)} };`);
+    const position = code.indexOf('"banner-fixture"');
+    expect(position).toBeGreaterThan(code.indexOf('SENTRY_RELEASE'));
+    const preceding = code.slice(0, position).split('\n');
+    const entryLocation = new SourceMap(
+      JSON.parse(await readFile(join(directory, 'index.js.map'), 'utf8')) as SourceMapPayload
+    ).findEntry(preceding.length - 1, preceding.at(-1)?.length ?? 0);
+    if (!('originalSource' in entryLocation) || !('originalLine' in entryLocation)) {
+      throw new Error('Missing banner fixture source mapping');
+    }
+    expect(entryLocation.originalSource).toMatch(/index\.ts$/);
+    expect(entryLocation.originalLine).toBe(1);
   });
 
   it('injects registration into actual Bun output and rejects later byte changes', async () => {

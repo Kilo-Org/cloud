@@ -167,6 +167,18 @@ describe('getAutoRoutingUsageCoverage', () => {
     });
   });
 
+  test('reads only routing hours, even when general hours fill the routing gap', async () => {
+    await recordUsageHours('2026-11-01T00:00:00.000Z', '2026-11-10T00:00:00.000Z');
+    await recordAutoRoutingUsageHours('2026-11-01T00:00:00.000Z', '2026-11-01T06:00:00.000Z');
+    await recordAutoRoutingUsageHours('2026-11-01T07:00:00.000Z', '2026-11-01T10:00:00.000Z');
+
+    await expect(getAutoRoutingUsageCoverage()).resolves.toEqual({
+      startDate: '2026-11-01T07:00:00.000Z',
+      endDate: '2026-11-01T10:00:00.000Z',
+    });
+    expect(loggedQueryLabels()).toEqual(['routing_usage_coverage']);
+  });
+
   test('is read fresh and leaves the general coverage cache untouched', async () => {
     await recordUsageHours('2026-11-01T00:00:00.000Z', '2026-11-02T00:00:00.000Z');
     await expect(getUsageCoverage()).resolves.toMatchObject({

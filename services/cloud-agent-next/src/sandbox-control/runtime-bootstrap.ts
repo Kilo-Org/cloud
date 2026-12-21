@@ -6,6 +6,7 @@ import {
   CONTROL_PLANE_SUPERVISOR,
   GIT_CREDENTIAL_HELPER,
   GIT_SIGNING_HELPER,
+  RUNTIME_BUN_PATH,
   RUNTIME_DISTRIBUTION,
   RUNTIME_PROCESS_PATH,
   RUNTIME_RESERVED_ROOT,
@@ -13,6 +14,7 @@ import {
   WRAPPER_BUNDLES,
   runtimeInstallPath,
 } from '../shared/runtime-distribution.js';
+import { CONTROL_SUPERVISOR_PATH, ENVIRONMENT_BUILDER_PATH } from './container-paths.js';
 import type { ProviderStartupCommand } from './provider.js';
 import { RUNTIME_ARCHIVE_SCANNER_SOURCE } from './runtime-archive.js';
 import {
@@ -140,7 +142,7 @@ function prepare() {
 function compatible() {
   step('compatible');
   const d = C.descriptor;
-  const bun = spawnSync('/usr/local/bin/bun', ['--version'], { encoding: 'utf8', timeout: Math.max(1, C.deadlineAt - Date.now()) });
+  const bun = spawnSync(C.bunPath, ['--version'], { encoding: 'utf8', timeout: Math.max(1, C.deadlineAt - Date.now()) });
   deadline();
   let libc;
   try { libc = process.report.getReport().header.glibcVersionRuntime ? 'glibc' : 'musl'; }
@@ -478,11 +480,11 @@ export function renderRuntimeBootstrap(input: {
   if (!Number.isSafeInteger(input.deadlineAt)) throw new Error('Invalid runtime deadline');
   const mainPath =
     input.mainProcess === 'environment-builder'
-      ? runtimeInstallPath('kilocode-environment-builder.js')
-      : runtimeInstallPath(CONTROL_PLANE_SUPERVISOR.installName);
+      ? ENVIRONMENT_BUILDER_PATH
+      : CONTROL_SUPERVISOR_PATH;
   const mainArgv =
     input.mainProcess === 'environment-builder'
-      ? `/usr/local/bin/bun ${shellQuote(mainPath)}`
+      ? `${RUNTIME_BUN_PATH} ${shellQuote(mainPath)}`
       : `/bin/sh ${shellQuote(mainPath)}`;
   const config = JSON.stringify({
     ...input,
@@ -493,6 +495,7 @@ export function renderRuntimeBootstrap(input: {
     exitCodes,
     nodeMajor: RUNTIME_DISTRIBUTION.nodeMajor,
     bun: RUNTIME_BASE_BUN_VERSION,
+    bunPath: RUNTIME_BUN_PATH,
     baseAbi: RUNTIME_BASE_ABI,
     fetchAttempts: RUNTIME_FETCH_ATTEMPTS,
     fetchRetryDelayMs: RUNTIME_FETCH_RETRY_DELAY_MS,

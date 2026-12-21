@@ -8,7 +8,7 @@
     "typecheck": "tsgo --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/github-egress/src services/github-egress/test",
     "test": "vitest run",
-    "test:aws-templates": "node --test deploy/aws/template.egress.test.mjs"
+    "test:aws-templates": "node --test deploy/aws/template.egress.test.mjs deploy/aws/template.ci-bootstrap.test.mjs deploy/aws/deploy-scripts.test.mjs"
   },
   "dependencies": {
     "@kilocode/github-egress-client": "workspace:*",

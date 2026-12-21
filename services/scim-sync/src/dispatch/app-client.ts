@@ -49,22 +49,12 @@ export type AppCallContext = {
   /** `BACKEND_API_URL`. */
   origin: string;
   /**
-   * The credential header for one call (`webInternalCredential`): the
-   * `INTERNAL_API_SECRET` as `x-internal-api-key`, or under
-   * `WEB_INTERNAL_AUTH=sts` an STS `web:scim.sync` bearer. Resolved per call,
-   * so a drain that outlives one token presents a fresh one.
+   * The credential header for one call (`webInternalCredential`): in
+   * production and the local stack an STS `web:scim.sync` bearer, elsewhere the
+   * `INTERNAL_API_SECRET` as `x-internal-api-key`. Resolved per call, so a
+   * drain that outlives one token presents a fresh one.
    */
   credential: () => Promise<WebInternalCredential>;
-  /**
-   * Vercel's automation bypass for the origin, sent as
-   * `x-vercel-protection-bypass` when set.
-   *
-   * `app.kilo.ai` is unprotected and needs nothing. Optional, and absent means
-   * the header is omitted rather than sent empty: production binds no such
-   * secret, and an empty value would be a rejected bypass rather than no
-   * bypass. Mirrors `packages/worker-utils/src/usage-writer-client.ts`.
-   */
-  protectionBypass?: string;
 };
 
 type CallInit = {
@@ -146,11 +136,6 @@ export async function callApp(ctx: AppCallContext, init: CallInit): Promise<Atte
       method: init.method,
       headers: {
         [credential.header]: credential.value,
-        // Only when configured: an empty value is a *rejected* bypass rather
-        // than no bypass, and the unprotected origin needs none.
-        ...(ctx.protectionBypass === undefined || ctx.protectionBypass === ''
-          ? {}
-          : { 'x-vercel-protection-bypass': ctx.protectionBypass }),
         ...(init.body === undefined ? {} : { 'content-type': 'application/json' }),
       },
       ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),

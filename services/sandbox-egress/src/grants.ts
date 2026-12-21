@@ -6,7 +6,7 @@ import {
 import type { EgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
 import {
   connectionInvalidated,
-  ControlPlaneUnavailable,
+  EgressLeaseError,
   type EgressLease,
   type EgressLeases,
 } from './egress-lease.js';
@@ -117,22 +117,30 @@ export function createGrantRegistry(
       signal.throwIfAborted();
       const address = sourceAddress(source);
       const found = address ? entries.get(address) : undefined;
-      if (!address || !found || !fresh() || found.connections.size >= maxConnections)
-        throw new ControlPlaneUnavailable();
+      if (!address || !found || !fresh()) throw new EgressLeaseError('grant_unavailable');
+      if (found.connections.size >= maxConnections)
+        throw new EgressLeaseError('grant_connection_limit');
       const entry = found;
       const connection = { hostname, close };
       entry.connections.add(connection);
       let released = false;
       function current() {
         if (released || entries.get(entry.grant.address) !== entry || !fresh())
-          throw new ControlPlaneUnavailable();
+          throw new EgressLeaseError('grant_unavailable');
         return entry.grant;
       }
       return {
         policy: current,
         // The link pushes every change in order, so the current grant is already the newest one.
         refresh: async () => current(),
-        audit: async (row, auditSignal) => input.audit(current(), row, auditSignal),
+        audit: async (row, auditSignal) => {
+          const grant = current();
+          try {
+            return await input.audit(grant, row, auditSignal);
+          } catch {
+            throw new EgressLeaseError('audit_failed');
+          }
+        },
         forwardScm: async (request, scmSignal) => input.forwardScm(current(), request, scmSignal),
         resolveSecret: async (alias, request, secretSignal) =>
           input.resolveSecret(current(), alias, request, secretSignal),

@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "እንኳን ደህና መጡ",
+    "subtitle": "ወደ Kilo ለመቀጠል ይግቡ።",
     "logo": "የKilo አርማ",
-    "openSignInPageInBrowser": "የመግቢያ ገጹን በአሳሽ ውስጥ ይክፈቱ",
     "organizationUsesSso": "ድርጅትዎ ነጠላ መግቢያ ይጠቀማል።",
     "continueWithSso": "በSSO ይቀጥሉ",
     "useDifferentEmail": "ሌላ ኢሜይል ይጠቀሙ",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "ይህ አድራሻ መስፈርቶቹን የሚያሟላ ከሆነ፣ ኮዱ በአንድ ደቂቃ ውስጥ ይደርሳል።",
     "verifyCode": "ኮዱን ያረጋግጡ",
     "resendCode": "ኮዱን እንደገና ይላኩ",
-    "termsPrefix": "ሲቀጥሉ የሚከተሉትን ይቀበላሉ፦ ",
-    "termsInSentence": "የአገልግሎት ውሎች",
-    "terms": "ውሎች",
-    "termsConnector": " እና ",
-    "termsSuffix": "።",
     "moreSignInOptions": "ተጨማሪ የመግቢያ አማራጮች",
     "passkeyCancelled": "በፓስኪ መግባት ተሰርዟል። እባክዎ እንደገና ይሞክሩ።",
     "passkeyNotFound": "ለዚህ መሣሪያ ምንም ፓስኪ አልተቀመጠም። በምትኩ በApple፣ በGoogle ወይም በኢሜይልዎ ይግቡ።",
@@ -258,7 +253,8 @@
     "codeSent": "ኮድ ተልኳል",
     "pleaseEnterEmail": "እባክዎ የኢሜይል አድራሻዎን ያስገቡ።",
     "signInCodeField": "የመግቢያ ኮድ",
-    "or": "ወይም"
+    "or": "ወይም",
+    "termsLeadIn": "ሲቀጥሉ የሚከተሉትን ይቀበላሉ፦"
   },
   "pendingLink": {
     "description": "{{email}} ቀድሞውኑ በአንድ መለያ ጥቅም ላይ ውሏል። {{provider}}ን ለማከል ከመለያው የመግቢያ ዘዴዎች በአንዱ ይግቡ።",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "የመግቢያ ዘዴዎች",
-      "unlink": "ግንኙነቱን አቋርጥ",
-      "unlinkProvider": "የ{{provider}} ግንኙነትን አቋርጥ",
-      "unlinkTitle": "የ{{provider}} ግንኙነት ይቋረጥ?",
-      "unlinkMessage": "ከእንግዲህ በ{{provider}} መግባት አይችሉም። ሌሎች ዘዴዎችዎ እንዳሉ ይቆያሉ።",
-      "unlinked": "የ{{provider}} ግንኙነት ተቋርጧል",
-      "lastMethod": "ብቸኛውን የመግቢያ ዘዴዎን ማቋረጥ አይችሉም። በመጀመሪያ ሌላ ዘዴ ያገናኙ።",
-      "notLinked": "{{provider}} ከእንግዲህ ከመለያዎ ጋር አልተገናኘም።",
       "linkAnother": "ሌላ አቅራቢ ያገናኙ",
       "linkAnotherSubtitle": "በkilo.ai ላይ የተገናኙ መለያዎች ገጽን ይከፍታል",
       "emptyTitle": "ምንም የመግቢያ ዘዴ የለም",
@@ -431,7 +420,6 @@
       "testIncomplete": "አቅራቢው ሙከራው ከመጠናቀቁ በፊት አቆመው። እንደገና ይሞክሩ።",
       "testUnsupportedProvider": "ይህ አቅራቢ ከእንግዲህ አይደገፍም። ቁልፉን ይወግዱ።",
       "testUnreadableKey": "የተቀመጠው ቁልፍ ሊነበብ አልቻለም። በኋላ እንደገና ይሞክሩ።",
-      "testDeprecatedProvider": "ይህ አቅራቢ ጊዜው ያለፈበት ነው፣ ስለዚህ ቁልፉ ሊሞከር አይችልም።",
       "keyManagedByCodingPlan": "የዚህ አቅራቢ ቁልፍ በኮዲንግ ዕቅድ የሚተዳደር ሲሆን ቁልፉ ለንባብ ብቻ ነው። የራስዎን ቁልፍ ለመጨመር የኮዲንግ ዕቅዱን ይሰርዙ።",
       "providerUnavailable": "ይህ አቅራቢ ገና አይገኝም፣ ስለዚህ ለእሱ ቁልፍ መጨመር አይቻልም።",
       "testFailed": "የቁልፍ ሙከራው አልተሳካም። እንደገና ይሞክሩ።",
@@ -448,7 +436,6 @@
       "privateKeyBlockRequired": "ሙሉውን የቁልፍ ብሎክ ከBEGIN መስመር እስከ END መስመር ይለጥፉ።",
       "privateKeyEncrypted": "ይህ የቁልፍ ብሎክ በፓስፍሬዝ የተጠበቀ ነው። ፓስፍሬዝ የሌለው የአገልግሎት መለያ ቁልፍ ይለጥፉ።",
       "names": {
-        "codestral": "የቆየ Codestral-ብቻ",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (በChatGPT ይግቡ)",
         "xiaomi": "Xiaomi (በአጠቃቀም መጠን ይክፈሉ)",
@@ -3337,11 +3324,9 @@
     "aiProvidersTitle": "የAI ሞዴል አቅራቢዎች",
     "gatewayTitle": "Kilo Gateway (የአገልጋይ ስርዓታችን)",
     "crashReportingTitle": "የብልሽት ሪፖርት",
-    "crashReportingNote": "አማራጭ ማጋራትን ካላበሩ፣ የብልሽት ሪፖርቶች የማያ ገጽ ቀረጻ አያካትቱም (ከታች ይመልከቱ)። በማያ ገጽዎ ላይ ያሉ የእይታ ክፍሎችን ተዋረድ በፍጹም አንመዘግብም።",
+    "crashReportingNote": "የብልሽት ሪፖርቶች የማያ ገጽ ቀረጻዎችን ወይም በማያ ገጽዎ ላይ ያሉ የእይታ ክፍሎችን ተዋረድ በፍጹም አያካትቱም።",
     "productAnalyticsTitle": "የአጠቃቀም ትንታኔ",
     "productAnalyticsNote": "የጥያቄ ወይም የውይይት ይዘት ለአጠቃቀም ትንታኔ አይላክም።",
-    "errorScreenshotsTitle": "የስህተት ማያ ገጽ ምስሎችና የክፍለ ጊዜ ዳግም እይታ",
-    "errorScreenshotsNote": "ጽሑፍ እና ምስሎች ማንኛውም ነገር ከመላኩ በፊት በመሣሪያዎ ላይ ይደበቃሉ።",
     "installAttributionTitle": "የመተግበሪያውን ምንጭ መለየት",
     "voiceTranscriptionTitle": "ድምጽን ወደ ጽሑፍ መቀየር",
     "retentionPrefix": "ስለ ውሂብ ማቆያ ጊዜዎች፣ መብቶችዎና የመገናኛ መረጃ ሙሉ ዝርዝር እዚህ ያገኛሉ፦",
@@ -3379,12 +3364,6 @@
     "productAnalyticsWhat": "የመተግበሪያ ክስተቶች (መከፈት፣ የታዩ ገጾች፣ የተግባር አጠቃቀም)፣ የመሣሪያ ዓይነት፣ የመተግበሪያ ስሪት።",
     "productAnalyticsWhy": "የመተግበሪያውን አፈጻጸም ለመለካትና ተግባሮቹ እንዴት ጥቅም ላይ እንደሚውሉ ለመረዳት።",
     "productAnalyticsWho": "PostHog።",
-    "errorScreenshotsWhat": "ስህተት ሲከሰት የሚነሱ ይዘታቸው የተሸፈነ የማያ ገጽ ምስሎች፣ እና ከጥቂት ናሙና ክፍለ ጊዜዎች የተወሰዱ ይዘታቸው የተሸፈነ ቀረጻዎች።",
-    "errorScreenshotsWhy": "ችግር ሲከሰት መተግበሪያው ምን እንዳሳየ ለማየት።",
-    "performanceProfilingTitle": "የአፈጻጸም መገለጫ",
-    "performanceProfilingWhat": "ከጥቂት ናሙና ክፍለ ጊዜዎች የተወሰዱ የCPU መገለጫዎች፣ የተግባር ስሞችንና የጥሪ ስታኮችን ጨምሮ።",
-    "performanceProfilingWhy": "መተግበሪያውን የሚያዘገይን ኮድ ለማግኘትና ለማስተካከል።",
-    "performanceProfilingNote": "መገለጫዎች የተግባር ስሞችንና የጥሪ ስታኮችን ብቻ ይይዛሉ፤ የጥያቄዎችዎንም ሆነ የውይይት ይዘትን አይይዙም።",
     "installAttributionWhat": "መተግበሪያውን ያገኙበት ምንጭ እና የማስታወቂያ ዘመቻ መለያዎች።",
     "installAttributionWhy": "አዲስ ተጠቃሚዎች በየትኞቹ መንገዶች እንደሚመጡ ለማወቅ።",
     "installAttributionWho": "AppsFlyer።",
@@ -3897,7 +3876,8 @@
     "signInTimedOut": "ለመግባት የተፈቀደው ጊዜ አልቋል። እንደገና ሞክር።",
     "tooManySignInAttempts": "በጣም ብዙ የመግቢያ ሙከራዎች ተደርገዋል። ትንሽ ጠብቅና እንደገና ሞክር።",
     "emailLinkSent": "የመግቢያ አገናኝ ወደ ኢሜይልህ ልከናል። ለመግባት ክፈተው፣ ወይም '$t(login.moreSignInOptions)'ን ተጠቀም።",
-    "emailCodesStopped": "የመግቢያ ኮዶች ለዚህ ኢሜይል ለጊዜው አይገኙም። በመግቢያ ሳጥንህ ውስጥ ያለውን የመግቢያ አገናኝ ተጠቀም ወይም '$t(login.moreSignInOptions)'ን ተጠቀም።"
+    "emailCodesStopped": "የመግቢያ ኮዶች ለዚህ ኢሜይል ለጊዜው አይገኙም። በመግቢያ ሳጥንህ ውስጥ ያለውን የመግቢያ አገናኝ ተጠቀም ወይም '$t(login.moreSignInOptions)'ን ተጠቀም።",
+    "grantLimit": "በጣም ብዙ ንቁ መግቢያዎች አሉ። በ app.kilo.ai/account/sessions ላይ ከአንድ መሣሪያ ውጣና ከ20 ደቂቃ ገደማ በኋላ እንደገና ሞክር።"
   },
   "models": {
     "auto": {
@@ -4978,7 +4958,23 @@
     "historyPartialNotice": "ከ{{date}} በፊት ያለው አጠቃቀም እስካሁን አይገኝም፣ ስለዚህ እነዚህ ድምሮች ያልተሟሉ ሊሆኑ ይችላሉ።",
     "historyNotBuiltNotice": "የአጠቃቀም ታሪክ እስካሁን አይገኝም።",
     "viewDetails": "የአጠቃቀም ዝርዝሮችን ይመልከቱ",
-    "orgSelfEntryTitle": "የእርስዎ አጠቃቀም"
+    "orgSelfEntryTitle": "የእርስዎ አጠቃቀም",
+    "viewPicker": "የአጠቃቀም እይታ",
+    "compute": {
+      "title": "የኮምፒዩት ክፍያዎች",
+      "groupPicker": "የኮምፒዩት ክፍያዎችን በቡድን አሳይ",
+      "byDay": "በቀን",
+      "bySession": "በክፍለ ጊዜ",
+      "payerPersonal": "የግል መለያ",
+      "payerNotice": "የተከፈለው በ፦ {{payer}}። የሞዴል ክፍያዎች ለየብቻ ተዘርዝረዋል። ቀኖች በUTC ናቸው።",
+      "emptyTitle": "በዚህ ጊዜ ውስጥ ምንም የኮምፒዩት ክፍያዎች የሉም።",
+      "truncated": "ተጨማሪ ክፍያዎች አሉ። እነሱን ለማየት አጭር የቀን ክልል ይምረጡ።",
+      "sharedSession": "የጋራ ወይም ያልተመደበ ኮምፒዩት",
+      "unassignedMember": "ያልተመደበ",
+      "page": "ገጽ {{page}} · እስከ 100 ረድፎች",
+      "previous": "ቀዳሚ",
+      "next": "ቀጣይ"
+    }
   },
   "integrations": {
     "title": "ውህደቶች",
@@ -5178,17 +5174,20 @@
         "description": "መመሪያዎችን ለመሻር ወይም ሞዴሉን ጄልብሬክ ለማድረግ የሚደረጉ ሙከራዎችን ይለያል።"
       },
       "pii": {
-        "label": "የግል መረጃ እና ሚስጥሮች"
+        "label": "የግል መረጃ እና ሚስጥሮች",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "የAPI ቁልፎች",
+      "contactInformation": "የመገናኛ መረጃ",
       "personalData": {
         "label": "የግል ውሂብ",
         "description": "ስሞች፣ የኢሜይል አድራሻዎች፣ የስልክ ቁጥሮች።"
       },
       "secrets": {
         "label": "ሚስጥሮች",
-        "description": "የAPI ቁልፎች፣ ቶከኖች፣ የይለፍ ቃላት።"
+        "description": "የAPI ቁልፎች፣ ቶከኖች።"
       }
     }
   },
@@ -5243,5 +5242,24 @@
       "notifications": "ማንቂያዎች|ማሳወቂያዎች",
       "privacy": "ትንታኔ|ክትትል"
     }
+  },
+  "codingPlans": {
+    "title": "የኮድ እቅዶች",
+    "profileSubtitle": "የእርስዎን የኮድ እቅድ ምዝገባዎች ይመልከቱ",
+    "intro": "በኪሎ ክሬዲቶች የሚከፈሉ የአቅራቢ እቅዶች።",
+    "emptyTitle": "ምንም የኮድ እቅዶች የሉም",
+    "emptyDescription": "የሚመዘገቡት የኮድ እቅዶች እዚህ ይታያሉ።",
+    "sectionLive": "ንቁ እቅዶች",
+    "sectionEnded": "ያለቁ እቅዶች",
+    "statusCanceled": "ተሰርዟል",
+    "priceMonthly": "{{amount}} በወር",
+    "priceForDays": "{{amount}} በየ{{days}} ቀናት",
+    "billingDateEndedAt": "ያበቃበት ቀን",
+    "billingDateGraceExpires": "የእፎይታ ጊዜ ያበቃል",
+    "billingDateAccessEnds": "መዳረሻ ያበቃል",
+    "billingDateRenewsAt": "የሚታደስበት ቀን",
+    "attentionPastDue": "ክፍያ መልሶ ማግኘት ከ{{date}} በፊት ያስፈልጋል።",
+    "attentionPendingCancellation": "መዳረሻ እስከ {{date}} ድረስ ንቁ ሆኖ ይቆያል።",
+    "staleRefresh": "የእርስዎን የኮድ እቅዶች ማደስ አልተቻለም።"
   }
 }

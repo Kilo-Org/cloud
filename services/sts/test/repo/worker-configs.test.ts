@@ -198,6 +198,25 @@ describe('repository Worker configs', () => {
     });
     expect(stale).toEqual([]);
   });
+
+  it('disable invocation_logs on the Workers that already ship full Logpush telemetry', () => {
+    const paths = [
+      'services/event-service/wrangler.jsonc',
+      'services/session-ingest/wrangler.jsonc',
+      'services/usage-ingest/wrangler.jsonc',
+      'services/sts/wrangler.jsonc',
+      'services/session-sync/wrangler.jsonc',
+      'services/o11y/wrangler.jsonc',
+    ];
+    for (const path of paths) {
+      const { config } = readWorkerConfig(repoRoot, path);
+      expect(config.observability?.logs?.enabled, path).toBe(true);
+      expect(config.observability?.logs?.invocation_logs, path).toBe(false);
+      expect(config.observability?.traces?.enabled, path).toBe(false);
+      expect(config.logpush, path).toBe(true);
+      expect(logpushProblems({ path, config }), path).toEqual([]);
+    }
+  });
 });
 
 describe('logpush rule', () => {
@@ -307,6 +326,13 @@ describe("Wrangler's config schema", () => {
     ],
     'secrets_store_secrets[]': keysOf(environment('secrets_store_secrets', 'items')),
     'hyperdrive[]': keysOf(environment('hyperdrive', 'items')),
+    'federated_credentials[]': [
+      'AwsFederatedCredential',
+      'GcpFederatedCredential',
+      'AnthropicFederatedCredential',
+      'OpenAiFederatedCredential',
+    ].flatMap(name => keysOf(definition(name))),
+    'oidc_tokens[]': keysOf(environment('oidc_tokens', 'items')),
   };
 
   it('has no key the check leaves unclassified, at any level the check models', () => {
@@ -350,6 +376,62 @@ describe('reading a Worker config', () => {
   });
 });
 
+describe('federated credential and OIDC token bindings', () => {
+  const identity = {
+    federated_credentials: [
+      {
+        binding: 'KMS',
+        provider: 'aws',
+        role_arn: 'arn:aws:iam::000000000000:role/signer',
+        region: 'eu-central-1',
+      },
+    ],
+    oidc_tokens: [{ binding: 'OIDC', audience: 'https://example.test' }],
+  };
+  const problems = (where: string) => [
+    `${where}: federated credential KMS binds a Worker identity outside the top level of a deployed wrangler.jsonc`,
+    `${where}: OIDC token OIDC binds a Worker identity outside the top level of a deployed wrangler.jsonc`,
+  ];
+
+  it("fails the parse on a field from another provider's credential", () => {
+    expect(() =>
+      consumer({
+        federated_credentials: [
+          {
+            binding: 'KMS',
+            provider: 'aws',
+            region: 'eu-central-1',
+            service_account: 'signer@example.iam.gserviceaccount.com',
+          },
+        ],
+      })
+    ).toThrow(/Unrecognized key: "service_account"/);
+  });
+
+  it('allows them on the top level of a deployed config', () => {
+    expect(problemsOf(consumer(identity))).toEqual([]);
+  });
+
+  it('refuses them in previews', () => {
+    expect(problemsOf(consumer({ previews: identity }))).toEqual(
+      problems(`${PATH} (top level) previews`)
+    );
+  });
+
+  it('refuses them in a named environment', () => {
+    expect(problemsOf(consumer({ env: { local: identity } }))).toEqual(
+      problems(`${PATH} (env.local)`)
+    );
+  });
+
+  it.each(['services/consumer/wrangler.dev.jsonc', 'services/consumer/wrangler.test.jsonc'])(
+    'refuses them in %s',
+    path => {
+      expect(problemsOf(consumer(identity, path))).toEqual(problems(`${path} (top level)`));
+    }
+  );
+});
+
 describe('Worker-to-Worker caller props', () => {
   const admission = { ...utsAdmission, props: { caller: 'cloud-agent-next' } };
   const uts = (services: unknown[]) =>
@@ -383,13 +465,15 @@ describe('Worker-to-Worker caller props', () => {
     });
 
   it('accepts the required top-level and dev bindings', () => {
+    expect(problemsOf(agent(), uts([utsAdmission]))).toEqual([]);
+  });
+
+  it('rejects the retired Code Review caller binding to Cloud Agent Next', () => {
     expect(
-      problemsOf(
-        agent(),
-        uts([utsAdmission]),
-        consumer({ name: 'kilo-code-review-worker', services: [codeReview] })
-      )
-    ).toEqual([]);
+      problemsOf(consumer({ name: 'kilo-code-review-worker', services: [codeReview] }))
+    ).toContain(
+      `${PATH} (top level): CLOUD_AGENT_NEXT: caller kilo-code-review-worker is not allowed by cloud-agent-next`
+    );
   });
 
   it.each([admission, security, session, codeReview])(
@@ -566,7 +650,7 @@ describe('worker config rules', () => {
   it('refuses an STS block whose vars readConfig would refuse or whose issuer differs', () => {
     const vars = {
       STS_ENVIRONMENT: 'production',
-      STS_ISSUER: 'https://sts.kiloapps.io',
+      STS_ISSUER: 'https://sts.kilo-sts.dev',
       MANAGER_BASE_URL: 'https://eu.infisical.com',
       MANAGER_PROJECT_ID: 'project',
       MANAGER_ENVIRONMENT_SLUG: 'production',
@@ -610,11 +694,11 @@ describe('worker config rules', () => {
       ]);
     }
     expect(stsVarProblems([sts({ ...vars, STS_ISSUER: 'https://sts.example.test' })])).toEqual([
-      'services/sts/wrangler.jsonc (top level): STS_ISSUER is https://sts.example.test, expected https://sts.kiloapps.io',
+      'services/sts/wrangler.jsonc (top level): STS_ISSUER is https://sts.example.test, expected https://sts.kilo-sts.dev',
     ]);
     // Only the local block names the loopback issuer; a deployed block never does.
     expect(stsVarProblems([sts({ ...vars, STS_ISSUER: 'http://localhost:8825' })])).toEqual([
-      'services/sts/wrangler.jsonc (top level): STS_ISSUER is http://localhost:8825, expected https://sts.kiloapps.io',
+      'services/sts/wrangler.jsonc (top level): STS_ISSUER is http://localhost:8825, expected https://sts.kilo-sts.dev',
     ]);
   });
 
@@ -1009,7 +1093,7 @@ describe('worker config rules', () => {
     const config = consumer({
       durable_object_bindings: [{ name: 'SIGNER', class_name: 'SignerDO', script_name: 'sts' }],
       env: { qa: { dev: { port: 1 }, legacy_env: true } },
-      previews: { routes: ['sts.kiloapps.io'] },
+      previews: { routes: ['sts.kilo-sts.dev'] },
     });
     const hint = 'classify it in test/repo/worker-configs.ts';
     expect(problemsOf(config)).toEqual([
@@ -1121,7 +1205,8 @@ describe('worker config rules', () => {
   it('refuses a route that covers an STS or relay hostname from another config', () => {
     const config = consumer({
       routes: [
-        { pattern: 'sts.kiloapps.io/v1/*', zone_name: 'kiloapps.io' },
+        { pattern: 'sts.kilo-sts.dev/v1/*', zone_name: 'kilo-sts.dev' },
+        '*.kilo-sts.dev/*',
         '*.kiloapps.io/*',
         'o11y.kiloapps.io',
       ],
@@ -1130,8 +1215,8 @@ describe('worker config rules', () => {
     const covers = (pattern: string, host: string, owner: string) =>
       `route ${pattern} covers ${host}, which only the ${owner} config serves`;
     expect(problemsOf(config)).toEqual([
-      `${PATH} (top level): ${covers('sts.kiloapps.io/v1/*', 'sts.kiloapps.io', 'sts')}`,
-      `${PATH} (top level): ${covers('*.kiloapps.io/*', 'sts.kiloapps.io', 'sts')}`,
+      `${PATH} (top level): ${covers('sts.kilo-sts.dev/v1/*', 'sts.kilo-sts.dev', 'sts')}`,
+      `${PATH} (top level): ${covers('*.kilo-sts.dev/*', 'sts.kilo-sts.dev', 'sts')}`,
       `${PATH} (top level): ${covers('*.kiloapps.io/*', 'audit-relay.kiloapps.io', 'audit-relay')}`,
       `${PATH} (env.qa): ${covers('audit-relay.kiloapps.io', 'audit-relay.kiloapps.io', 'audit-relay')}`,
     ]);

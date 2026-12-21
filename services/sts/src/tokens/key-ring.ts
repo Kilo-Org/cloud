@@ -1,4 +1,4 @@
-import { ACCESS_TOKEN_ALGORITHM } from '@kilocode/sts-contracts';
+import { ACCESS_TOKEN_ALGORITHM, MlDsa87PublicJwkSchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import {
   TOKEN_KEY_CURRENT_MS,
@@ -16,7 +16,7 @@ import {
  */
 export type TokenKeyState = 'next' | 'current' | 'retired';
 
-const TokenKeyFieldsSchema = z.strictObject({
+const Ed25519TokenKeyFieldsSchema = z.strictObject({
   kid: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
   /**
    * The Ed25519 private key, PKCS#8, base64url; null once retired, since a retired key never
@@ -34,8 +34,28 @@ const TokenKeyFieldsSchema = z.strictObject({
   maxExp: z.number().int().nonnegative(),
 });
 
+const MlDsa87TokenKeyFieldsSchema = z.strictObject({
+  kid: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  alg: z.literal('ML-DSA-87'),
+  /** Base64url JWK `priv`; null once retired, since a retired key never signs again. */
+  priv: z.string().min(1).nullable(),
+  /** Base64url JWK `pub` (RFC 9964 AKP). */
+  pub: MlDsa87PublicJwkSchema.shape.pub,
+  state: z.enum(['next', 'current', 'retired']),
+  createdAt: z.number().int().nonnegative(),
+  activatesAt: z.number().int().nonnegative(),
+  retiredAt: z.number().int().nonnegative().nullable(),
+  maxExp: z.number().int().nonnegative(),
+});
+
+const TokenKeyFieldsSchema = z.union([Ed25519TokenKeyFieldsSchema, MlDsa87TokenKeyFieldsSchema]);
+
+export function hasPrivateKey(key: z.infer<typeof TokenKeyFieldsSchema>): boolean {
+  return 'alg' in key ? key.priv !== null : key.pkcs8 !== null;
+}
+
 const TokenKeySchema = TokenKeyFieldsSchema.refine(
-  key => (key.pkcs8 === null) === (key.state === 'retired'),
+  key => !hasPrivateKey(key) === (key.state === 'retired'),
   { message: 'a retired key, and only a retired key, has no private key' }
 );
 export type TokenKey = z.infer<typeof TokenKeySchema>;
@@ -54,15 +74,21 @@ export function readStoredKeyRing(stored: unknown): { ring: KeyRing; cleaned: bo
   const { keys } = StoredKeyRingSchema.parse(stored);
   let cleaned = false;
   for (const key of keys) {
-    if (key.state === 'retired' && key.pkcs8 !== null) {
-      key.pkcs8 = null;
+    if (key.state === 'retired' && hasPrivateKey(key)) {
+      if ('alg' in key) {
+        key.priv = null;
+      } else {
+        key.pkcs8 = null;
+      }
       cleaned = true;
     }
   }
   return { ring: KeyRingSchema.parse({ keys }), cleaned };
 }
 
-export type GeneratedKey = { kid: string; pkcs8: string; x: string };
+export type GeneratedKey =
+  | { kid: string; pkcs8: string; x: string }
+  | { kid: string; alg: 'ML-DSA-87'; priv: string; pub: string };
 
 /** One scheduled change, audited as `ai.kilo.sts.token_key.rotated`. */
 export type KeyRingChange =
@@ -217,7 +243,11 @@ export async function advanceKeyRing(
     if (now < next.activatesAt) break;
     current.state = 'retired';
     current.retiredAt = now;
-    current.pkcs8 = null;
+    if ('alg' in current) {
+      current.priv = null;
+    } else {
+      current.pkcs8 = null;
+    }
     next.state = 'current';
     changes.push({ change: 'activated', kid: next.kid, retiredKid: current.kid });
   }
@@ -296,27 +326,38 @@ export function keepLatestSignedExp(next: KeyRing, latest: KeyRing): void {
   }
 }
 
-/**
- * One published key, as `Ed25519PublicJwkSchema` accepts it. Closed, unlike that loose schema's
- * type, so it survives the RPC type mapping of a Durable Object method.
- */
-export type TokenJwk = {
-  kty: 'OKP';
-  crv: 'Ed25519';
-  x: string;
-  kid: string;
-  alg: typeof ACCESS_TOKEN_ALGORITHM;
-  use: 'sig';
-};
+/** Only public fields can cross the RPC boundary or enter a persisted document. */
+export const PublicTokenJwkSchema = z.discriminatedUnion('kty', [
+  z.strictObject({
+    kty: z.literal('OKP'),
+    crv: z.literal('Ed25519'),
+    x: z.string().min(1),
+    kid: z.string().min(1),
+    alg: z.literal(ACCESS_TOKEN_ALGORITHM),
+    use: z.literal('sig'),
+  }),
+  MlDsa87PublicJwkSchema,
+]);
+export type TokenJwk = z.infer<typeof PublicTokenJwkSchema>;
 
 /** The public keys verifiers accept: next, current and retired keys inside their grace period. */
 export function publishedKeys(ring: KeyRing): TokenJwk[] {
-  return ring.keys.map(key => ({
-    kty: 'OKP',
-    crv: 'Ed25519',
-    x: key.x,
-    kid: key.kid,
-    alg: ACCESS_TOKEN_ALGORITHM,
-    use: 'sig',
-  }));
+  return ring.keys.map(key =>
+    'alg' in key
+      ? {
+          kty: 'AKP',
+          alg: 'ML-DSA-87',
+          pub: key.pub,
+          kid: key.kid,
+          use: 'sig',
+        }
+      : {
+          kty: 'OKP',
+          crv: 'Ed25519',
+          x: key.x,
+          kid: key.kid,
+          alg: ACCESS_TOKEN_ALGORITHM,
+          use: 'sig',
+        }
+  );
 }

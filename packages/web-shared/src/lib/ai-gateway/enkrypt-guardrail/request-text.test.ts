@@ -3,6 +3,7 @@ import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/provide
 import {
   extractRequestParts,
   joinSegments,
+  renderedSegmentLength,
   renderSegment,
   segmentHeaderLine,
 } from './request-text';
@@ -39,6 +40,19 @@ describe('rendering', () => {
     expect(renderSegment({ header: 'user', body: 'hello' })).toBe('[user]\nhello');
     expect(renderSegment({ header: 'user image', body: null })).toBe('[user image omitted]');
     expect(joinSegments(['a', 'b'])).toBe('a\n\nb');
+  });
+
+  it('computes the rendered length without allocating the rendered text', () => {
+    for (const segment of [
+      { header: 'user', body: 'hello' },
+      { header: '', body: '' },
+      { header: 'user image', body: null },
+      { header: '', body: null },
+      { header: 'emoji 😀', body: 'a😀b' },
+      { header: 'h'.repeat(12_000), body: 'x'.repeat(100) },
+    ]) {
+      expect(renderedSegmentLength(segment)).toBe(renderSegment(segment).length);
+    }
   });
 });
 

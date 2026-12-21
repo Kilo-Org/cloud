@@ -9,21 +9,16 @@ import { getBundleStub, getDenialStub } from '../../src/dos/stubs';
 import { servedPolicies } from '../fixtures/served-policies';
 import { stubOfflineNetwork } from './manager';
 import { resetBundleObject, resetDenialObject } from './reset';
-import { config, env } from './test-env';
+import { config, env, fixtureBrokerEnv, fixtureBrokerProof } from './test-env';
 import type { Env } from '../../src/env';
 
 const O11Y_BROKER_KEY = 'o11y-broker-key-that-is-long-enough-0123456789';
 
-function brokerEnv(overrides: Partial<Env>): Env {
+function callerKeysEnv(keys: Record<string, string>): Env {
   // Copy through descriptors so a non-enumerable binding of the runtime env survives.
-  return Object.assign(
-    Object.defineProperties({}, Object.getOwnPropertyDescriptors(env)),
-    overrides
-  ) as Env;
-}
-
-function callerKeysEnv(keys: Record<string, string>, overrides: Partial<Env> = {}): Env {
-  return brokerEnv({ STS_BROKER_CALLER_HMAC_KEYS: JSON.stringify(keys), ...overrides });
+  return Object.assign(Object.defineProperties({}, Object.getOwnPropertyDescriptors(env)), {
+    STS_BROKER_CALLER_HMAC_KEYS: JSON.stringify(keys),
+  }) as Env;
 }
 
 beforeEach(async () => {
@@ -68,6 +63,9 @@ function bindingContext(caller: string): ExecutionContext {
   return ctx as ExecutionContext;
 }
 
+const bundleBrokerEnv = fixtureBrokerEnv('o11y', 'not-a-workload');
+const bundleProof = () => fixtureBrokerProof('getBundle', 'o11y');
+
 describe('SecretsBroker', () => {
   it('answers a plain copy and disposes the bundle object result', async () => {
     await getBundleStub(env, config, 'o11y').putBundleV2({
@@ -99,8 +97,8 @@ describe('SecretsBroker', () => {
       return wrapper as unknown as DurableObjectStub<BundleDO>;
     });
 
-    const broker = new SecretsBroker(bindingContext('o11y'), env);
-    const result = await broker.getBundle({});
+    const broker = new SecretsBroker(bindingContext('o11y'), bundleBrokerEnv);
+    const result = await broker.getBundle({}, await bundleProof());
 
     if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
     expect(result.secrets.O11Y_CF_AE_API_TOKEN).toEqual({ value: 'ae-token', version: 7 });
@@ -113,14 +111,22 @@ describe('SecretsBroker', () => {
   it('answers unavailable at the deadline when the bundle object never answers', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const pending = Promise.withResolvers<BundleResult>();
-    standInBundleObject(() => pending.promise);
+    const started = Promise.withResolvers<void>();
+    standInBundleObject(() => {
+      started.resolve();
+      return pending.promise;
+    });
     vi.useFakeTimers();
 
-    const answer = new SecretsBroker(bindingContext('o11y'), env).getBundle({});
+    const answer = new SecretsBroker(bindingContext('o11y'), bundleBrokerEnv).getBundle(
+      {},
+      await bundleProof()
+    );
     let settled = false;
     void answer.then(() => {
       settled = true;
     });
+    await started.promise;
     await vi.advanceTimersByTimeAsync(BUNDLE_OBJECT_DEADLINE_MS - 1);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
@@ -143,7 +149,10 @@ describe('SecretsBroker', () => {
     });
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    const result = await new SecretsBroker(bindingContext('o11y'), env).getBundle({});
+    const result = await new SecretsBroker(bindingContext('o11y'), bundleBrokerEnv).getBundle(
+      {},
+      await bundleProof()
+    );
 
     expect(result).toEqual({
       status: 'unavailable',
@@ -159,15 +168,58 @@ describe('SecretsBroker', () => {
     });
   });
 
+  it('hints a 5 second retry when an unconditional read loses its bundle object connection', async () => {
+    let hops = 0;
+    standInBundleObject(() => {
+      hops++;
+      throw new Error('Network connection lost.');
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const result = await new SecretsBroker(bindingContext('o11y'), bundleBrokerEnv).getBundle(
+      {},
+      await bundleProof()
+    );
+
+    expect(result).toEqual({
+      status: 'unavailable',
+      reason: 'internal',
+      retryAfterSeconds: 5,
+    });
+    // One hop only: a delivery can already have committed its audit row, so the broker
+    // must not retry inline and audit the same read twice.
+    expect(hops).toBe(1);
+  });
+
+  it('keeps the 30 second hint for a conditional revalidation that loses its connection', async () => {
+    standInBundleObject(() => {
+      throw new Error('Network connection lost.');
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    // A caller sending ifNoneMatch still holds a bundle, so it is not cold and keeps 30 s.
+    const result = await new SecretsBroker(bindingContext('o11y'), bundleBrokerEnv).getBundle(
+      { ifNoneMatch: '"0123456789abcdef"' },
+      await bundleProof()
+    );
+
+    expect(result).toEqual({
+      status: 'unavailable',
+      reason: 'internal',
+      retryAfterSeconds: BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
+    });
+  });
+
   it('refuses malformed Worker RPC input before the bundle hop', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     const warns = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const getByName = vi.spyOn(env.STS_BUNDLE_DO, 'getByName');
 
     // A Worker binding's request crosses RPC unchecked: the entry point parses it itself.
-    const result = await new SecretsBroker(bindingContext('o11y'), env).getBundle({
-      ifNoneMatch: 'not-an-etag',
-    });
+    const result = await new SecretsBroker(bindingContext('o11y'), bundleBrokerEnv).getBundle(
+      { ifNoneMatch: 'not-an-etag' },
+      await bundleProof()
+    );
     expect(result).toEqual({
       status: 'unavailable',
       reason: 'internal',
@@ -193,7 +245,10 @@ describe('SecretsBroker', () => {
     } as unknown as ExecutionContext;
 
     // The policy refusal comes first, so the malformed body is never read and still costs no hop.
-    const result = await new SecretsBroker(ctx, env).getBundle({ ifNoneMatch: 'not-an-etag' });
+    const result = await new SecretsBroker(ctx, bundleBrokerEnv).getBundle(
+      { ifNoneMatch: 'not-an-etag' },
+      await fixtureBrokerProof('getBundle', 'not-a-workload')
+    );
     await Promise.all(hops);
 
     expect(result).toEqual({ status: 'denied', reason: 'unknown_workload' });
@@ -221,7 +276,10 @@ describe('SecretsBroker', () => {
   it('clears the deadline timer when the bundle object answers in time', async () => {
     standInBundleObject(async () => OK_BUNDLE);
     vi.useFakeTimers();
-    const answer = await new SecretsBroker(bindingContext('o11y'), env).getBundle({});
+    const answer = await new SecretsBroker(bindingContext('o11y'), bundleBrokerEnv).getBundle(
+      {},
+      await bundleProof()
+    );
     expect(answer).toEqual(OK_BUNDLE);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -271,25 +329,19 @@ describe('SecretsBroker caller proof', () => {
     );
   });
 
-  it('admits a valid proof and, in dual-accept, an absent one to the bundle hop', async () => {
+  it('admits a valid proof to the bundle hop', async () => {
     standInBundleObject(async () => OK_BUNDLE);
     const brokerCallerEnv = callerKeysEnv({ o11y: O11Y_BROKER_KEY });
     const proof = await mintBrokerCallerProof(O11Y_BROKER_KEY, 'getBundle', 'development', 'o11y');
     await expect(
       new SecretsBroker(bindingContext('o11y'), brokerCallerEnv).getBundle({}, proof)
     ).resolves.toEqual(OK_BUNDLE);
-    await expect(
-      new SecretsBroker(bindingContext('o11y'), brokerCallerEnv).getBundle({})
-    ).resolves.toEqual(OK_BUNDLE);
   });
 
-  it('refuses an absent proof under enforce without a bundle hop', async () => {
+  it('refuses an unsigned call with configured keys before the bundle hop', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const getByName = vi.spyOn(env.STS_BUNDLE_DO, 'getByName');
-    const brokerCallerEnv = callerKeysEnv(
-      { o11y: O11Y_BROKER_KEY },
-      { STS_BROKER_CALLER_AUTH_MODE: 'enforce' }
-    );
+    const brokerCallerEnv = callerKeysEnv({ o11y: O11Y_BROKER_KEY });
     await expect(
       new SecretsBroker(bindingContext('o11y'), brokerCallerEnv).getBundle({})
     ).resolves.toEqual({

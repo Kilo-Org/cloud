@@ -10,7 +10,10 @@ import { CONTROL_PLANE_PROTOCOL_VERSION } from '../src/shared/control-plane-prot
 import { localR2ArtifactStore, remoteArtifactStore } from './runtime-publish-store.js';
 import { verifyRuntimeSourceCheckout } from './runtime-source.js';
 import { PINNED_CLIS, downloadVerified } from './runtime-cli-artifact.js';
-import type { RuntimeHarness } from '../src/shared/control-plane-runtime-contract.js';
+import {
+  FRESH_ALLOCATION_VERSION,
+  type RuntimeHarness,
+} from '../src/shared/control-plane-runtime-contract.js';
 import { fileURLToPath } from 'node:url';
 import {
   CONTROL_PLANE_SUPERVISOR,
@@ -211,6 +214,7 @@ export async function packageRuntimeRelease(input: {
   cliExecutable: string;
   wrapperSdkVersion: string;
   protocol: string;
+  freshAllocation?: RuntimeReleaseDescriptor['freshAllocation'];
   abi: string;
   platform: RuntimeReleaseDescriptor['platform'];
   caps: RuntimeReleaseDescriptor['caps'];
@@ -244,6 +248,7 @@ export async function packageRuntimeRelease(input: {
     cliExecutable: input.cliExecutable,
     wrapperSdkVersion: input.wrapperSdkVersion,
     protocol: input.protocol,
+    ...(input.freshAllocation === undefined ? {} : { freshAllocation: input.freshAllocation }),
     artifacts: [
       {
         role: 'cli',
@@ -391,6 +396,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
           cliExecutable: cli.executable,
           wrapperSdkVersion: wrapperManifest.dependencies['@kilocode/sdk'],
           protocol: String(CONTROL_PLANE_PROTOCOL_VERSION),
+          freshAllocation: FRESH_ALLOCATION_VERSION,
           abi: RUNTIME_BASE_ABI,
           platform: { os: 'linux', arch: 'x64', libc: 'glibc', cpu: 'baseline' },
           caps: {

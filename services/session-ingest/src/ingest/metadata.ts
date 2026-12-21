@@ -10,7 +10,11 @@ import { hasOrganizationAccess, normalizeGitUrl } from '@kilocode/worker-utils';
 import type { Env } from '../env';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { isNeedsInputStatus } from '../dos/session-ingest-attention';
-import { mapSessionEventRow, notifyUserSessionEvent } from '../session-events';
+import {
+  mapSessionEventRow,
+  notifyUserSessionEvent,
+  type SessionEventDbRow,
+} from '../session-events';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
 import { SessionStatusSchema } from '../types/user-connection-protocol';
 import { dbFailureFields } from '../util/db-failure';
@@ -33,6 +37,21 @@ export const CLI_DISCONNECT_ATTENTION_RESET_STATUS = 'retry' as const;
  * of defence for the re-attach/cancel race, not the primary guard.
  */
 export const CLI_DISCONNECT_STALE_BUSY_WINDOW_MS = 60_000;
+
+const sessionEventRowColumns = {
+  session_id: cli_sessions_v2.session_id,
+  created_at: cli_sessions_v2.created_at,
+  updated_at: cli_sessions_v2.updated_at,
+  title: cli_sessions_v2.title,
+  created_on_platform: cli_sessions_v2.created_on_platform,
+  organization_id: cli_sessions_v2.organization_id,
+  git_url: cli_sessions_v2.git_url,
+  git_branch: cli_sessions_v2.git_branch,
+  parent_session_id: cli_sessions_v2.parent_session_id,
+  cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
+  status: cli_sessions_v2.status,
+  status_updated_at: cli_sessions_v2.status_updated_at,
+};
 
 type SessionMetadataUpdates = Partial<
   Pick<
@@ -463,8 +482,9 @@ export async function applyMetadataChanges(
       updates.briefing_excerpt_scope_changed_at = new Date().toISOString();
     }
 
+    let persistedRow: SessionEventDbRow | null = null;
     if (Object.keys(updates).length > 0) {
-      await tx
+      const [updatedRow] = await tx
         .update(cli_sessions_v2)
         .set(updates)
         .where(
@@ -472,7 +492,9 @@ export async function applyMetadataChanges(
             eq(cli_sessions_v2.session_id, sessionId),
             eq(cli_sessions_v2.kilo_user_id, kiloUserId)
           )
-        );
+        )
+        .returning(sessionEventRowColumns);
+      if (updatedRow) persistedRow = updatedRow;
     }
 
     const effectiveGitUrl = updates.git_url !== undefined ? updates.git_url : currentRow.gitUrl;
@@ -537,7 +559,7 @@ export async function applyMetadataChanges(
                 `)
               : null;
             if (parent && !cycleResult?.rows[0]?.creates_cycle) {
-              await tx
+              const [updatedRow] = await tx
                 .update(cli_sessions_v2)
                 .set({ parent_session_id: parentSessionId })
                 .where(
@@ -546,8 +568,12 @@ export async function applyMetadataChanges(
                     eq(cli_sessions_v2.kilo_user_id, kiloUserId),
                     sql`${cli_sessions_v2.parent_session_id} IS DISTINCT FROM ${parentSessionId}`
                   )
-                );
-              parentSessionIdWriteApplied = true;
+                )
+                .returning(sessionEventRowColumns);
+              if (updatedRow) {
+                persistedRow = updatedRow;
+                parentSessionIdWriteApplied = true;
+              }
             }
           } else {
             console.warn('Refusing Cloud Agent reparent without a session scope root', {
@@ -570,7 +596,7 @@ export async function applyMetadataChanges(
           .limit(1);
 
         if (parentRows[0]) {
-          await tx
+          const [updatedRow] = await tx
             .update(cli_sessions_v2)
             .set({ parent_session_id: parentSessionId })
             .where(
@@ -579,11 +605,15 @@ export async function applyMetadataChanges(
                 eq(cli_sessions_v2.kilo_user_id, kiloUserId),
                 sql`${cli_sessions_v2.parent_session_id} IS DISTINCT FROM ${parentSessionId}`
               )
-            );
-          parentSessionIdWriteApplied = parentSessionId !== currentRow.parentSessionId;
+            )
+            .returning(sessionEventRowColumns);
+          if (updatedRow) {
+            persistedRow = updatedRow;
+            parentSessionIdWriteApplied = true;
+          }
         }
       } else if (parentSessionId === null) {
-        await tx
+        const [updatedRow] = await tx
           .update(cli_sessions_v2)
           .set({ parent_session_id: null })
           .where(
@@ -592,8 +622,12 @@ export async function applyMetadataChanges(
               eq(cli_sessions_v2.kilo_user_id, kiloUserId),
               sql`${cli_sessions_v2.parent_session_id} IS DISTINCT FROM ${parentSessionId}`
             )
-          );
-        parentSessionIdWriteApplied = currentRow.parentSessionId !== null;
+          )
+          .returning(sessionEventRowColumns);
+        if (updatedRow) {
+          persistedRow = updatedRow;
+          parentSessionIdWriteApplied = true;
+        }
       }
     }
 
@@ -608,27 +642,6 @@ export async function applyMetadataChanges(
       parentSessionIdWriteApplied;
 
     if (!changedNonStatus && !statusChange.changed) return null;
-
-    const [persistedRow] = await tx
-      .select({
-        session_id: cli_sessions_v2.session_id,
-        created_at: cli_sessions_v2.created_at,
-        updated_at: cli_sessions_v2.updated_at,
-        title: cli_sessions_v2.title,
-        created_on_platform: cli_sessions_v2.created_on_platform,
-        organization_id: cli_sessions_v2.organization_id,
-        git_url: cli_sessions_v2.git_url,
-        git_branch: cli_sessions_v2.git_branch,
-        parent_session_id: cli_sessions_v2.parent_session_id,
-        cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
-        status: cli_sessions_v2.status,
-        status_updated_at: cli_sessions_v2.status_updated_at,
-      })
-      .from(cli_sessions_v2)
-      .where(
-        and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, kiloUserId))
-      )
-      .limit(1);
 
     if (!persistedRow) return null;
 

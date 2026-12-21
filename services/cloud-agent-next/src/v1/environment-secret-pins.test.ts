@@ -163,6 +163,36 @@ describe('environmentSecretPins', () => {
     expect(pins).not.toHaveBeenCalled();
   });
 
+  it('reads no workspace pin when a legacy workspace is mixed with placed workspaces', async () => {
+    const result = await collectEnvironmentSecretPins(
+      env,
+      dbOf([
+        { version: 2, runtimeLocations: placed('sbx-placed-1') },
+        { version: 1, runtimeLocations: placed('sbx-legacy-1') },
+      ]),
+      owner,
+      environmentId
+    );
+    expect(result).toEqual({ safe: false, parameters: [] });
+    expect(getStub).not.toHaveBeenCalled();
+    expect(pins).not.toHaveBeenCalled();
+  });
+
+  it('reads no workspace pin when an unplaced workspace is mixed with placed', async () => {
+    const result = await collectEnvironmentSecretPins(
+      env,
+      dbOf([
+        { version: 2, runtimeLocations: placed('sbx-placed-1') },
+        { version: 2, runtimeLocations: [] },
+      ]),
+      owner,
+      environmentId
+    );
+    expect(result).toEqual({ safe: false, parameters: [] });
+    expect(getStub).not.toHaveBeenCalled();
+    expect(pins).not.toHaveBeenCalled();
+  });
+
   it('protects every candidate when a workspace pin read fails', async () => {
     pins.mockRejectedValue(new Error('Durable Object unavailable'));
     const result = await collectEnvironmentSecretPins(

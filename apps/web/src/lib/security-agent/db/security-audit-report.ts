@@ -10,21 +10,7 @@ import {
   isDisallowedAuditJsonKey,
   REPORTABLE_SECURITY_FINDING_AUDIT_ACTIONS,
 } from '@kilocode/worker-utils/security-finding-audit';
-import {
-  and,
-  asc,
-  count,
-  desc,
-  eq,
-  gt,
-  gte,
-  inArray,
-  isNotNull,
-  lt,
-  lte,
-  or,
-  sql,
-} from 'drizzle-orm';
+import { and, asc, count, eq, gt, gte, inArray, isNotNull, lt, lte, or, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 
@@ -98,28 +84,7 @@ export const SecurityAgentAuditReportInputSchema = z.object({
   endDate: DateOnlySchema.optional(),
 });
 
-const ReliableCoverageStartSchema = z.string().datetime({ offset: true });
-
-export function resolveSecurityAgentAuditReliableCoverageStart(
-  value = process.env.SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START
-): string {
-  if (!value) {
-    throw new SecurityAgentAuditReportQueryError(
-      'SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START is required',
-      'request'
-    );
-  }
-
-  const parsed = ReliableCoverageStartSchema.safeParse(value);
-  if (!parsed.success) {
-    throw new SecurityAgentAuditReportQueryError(
-      'SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START must be an ISO timestamp',
-      'request'
-    );
-  }
-
-  return new Date(parsed.data).toISOString();
-}
+export const SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START = '2026-06-22T00:00:00.000Z';
 
 export type SecurityAgentAuditReportInput = z.infer<typeof SecurityAgentAuditReportInputSchema>;
 
@@ -622,7 +587,7 @@ export function buildSecurityAgentAuditReportFromRows(params: {
     period: params.period,
     generatedAt: params.generatedAt,
     dataThrough: params.dataThrough,
-    reliableCoverageStart: resolveSecurityAgentAuditReliableCoverageStart(),
+    reliableCoverageStart: SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START,
     evidenceBasis: 'recorded_by_kilo',
     hasLegacySupplementalActivity: findings.some(finding => finding.hasLegacySupplementalActivity),
     summary: {
@@ -788,37 +753,30 @@ async function loadReportFindingCutoffStates(
     findingIdentityCondition,
   ];
 
-  const latestRows = await runAuditReportQuery(tx, budget, 'scan', () =>
+  const rows = await runAuditReportQuery(tx, budget, 'scan', () =>
     tx
-      .selectDistinctOn([findingId], {
+      .select({
         findingId,
-        snapshot: security_audit_log.finding_snapshot,
+        snapshot: sql<Record<
+          string,
+          unknown
+        > | null>`(array_agg(${security_audit_log.finding_snapshot} ORDER BY ${effectiveAt} DESC, ${security_audit_log.created_at} DESC, ${security_audit_log.id} DESC) FILTER (WHERE ${security_audit_log.finding_snapshot} IS NOT NULL))[1]`,
+        deleted: sql<boolean>`coalesce(bool_or(${security_audit_log.action} = ${SecurityAuditLogAction.FindingDeleted}), false)`,
       })
       .from(security_audit_log)
-      .where(and(...conditions, isNotNull(security_audit_log.finding_snapshot)))
-      .orderBy(
-        asc(findingId),
-        desc(effectiveAt),
-        desc(security_audit_log.created_at),
-        desc(security_audit_log.id)
-      )
+      .where(and(...conditions))
+      .groupBy(findingId)
   );
-  const deletionRows = await runAuditReportQuery(tx, budget, 'scan', () =>
-    tx
-      .select({ findingId })
-      .from(security_audit_log)
-      .where(
-        and(...conditions, eq(security_audit_log.action, SecurityAuditLogAction.FindingDeleted))
-      )
-  );
-  const latestSnapshotByFindingId = new Map(latestRows.map(row => [row.findingId, row.snapshot]));
-  const deletedFindingIds = new Set(deletionRows.map(row => row.findingId));
+  const stateByFindingId = new Map(rows.map(row => [row.findingId, row]));
 
-  return findingIds.map(findingId => ({
-    findingId,
-    snapshot: latestSnapshotByFindingId.get(findingId) ?? null,
-    deleted: deletedFindingIds.has(findingId),
-  }));
+  return findingIds.map(findingId => {
+    const state = stateByFindingId.get(findingId);
+    return {
+      findingId,
+      snapshot: state?.snapshot ?? null,
+      deleted: state?.deleted ?? false,
+    };
+  });
 }
 
 async function loadCurrentReportFindings(
@@ -954,19 +912,135 @@ export function securityAgentAuditReportEventCountBucket(eventCount: number | nu
   return 'over-budget';
 }
 
+type JsonByteLengthWalk = {
+  bytes: number;
+  exceeded: boolean;
+};
+
+type PreparedJsonValue = { serializable: true; value: unknown } | { serializable: false };
+
+function addJsonBytes(walk: JsonByteLengthWalk, bytes: number, stopAt: number): void {
+  if (walk.exceeded) return;
+  walk.bytes += bytes;
+  if (walk.bytes > stopAt) walk.exceeded = true;
+}
+
+function jsonStringByteLength(value: string): number {
+  let bytes = 2;
+  for (const character of value) {
+    const codePoint = character.codePointAt(0) as number;
+    if (
+      codePoint === 0x22 ||
+      codePoint === 0x5c ||
+      codePoint === 0x08 ||
+      codePoint === 0x09 ||
+      codePoint === 0x0a ||
+      codePoint === 0x0c ||
+      codePoint === 0x0d
+    ) {
+      bytes += 2;
+    } else if (codePoint < 0x20) {
+      bytes += 6;
+    } else if (codePoint < 0x80) {
+      bytes += 1;
+    } else if (codePoint < 0x800) {
+      bytes += 2;
+    } else if (codePoint < 0x10000) {
+      bytes += codePoint >= 0xd800 && codePoint <= 0xdfff ? 6 : 3;
+    } else {
+      bytes += 4;
+    }
+  }
+  return bytes;
+}
+
+function prepareJsonValue(value: unknown, key: string): PreparedJsonValue {
+  let current = value;
+  if (current !== null && (typeof current === 'object' || typeof current === 'function')) {
+    const toJSON = (current as { toJSON?: unknown }).toJSON;
+    if (typeof toJSON === 'function') {
+      current = (toJSON as (key: string) => unknown).call(current, key);
+    }
+  }
+  if (current === undefined) return { serializable: false };
+  const type = typeof current;
+  if (type === 'function' || type === 'symbol') return { serializable: false };
+  return { serializable: true, value: current };
+}
+
+function writeJsonValue(value: unknown, walk: JsonByteLengthWalk, stopAt: number): void {
+  if (walk.exceeded) return;
+  if (value === null) {
+    addJsonBytes(walk, 4, stopAt);
+    return;
+  }
+  const type = typeof value;
+  if (type === 'boolean') {
+    addJsonBytes(walk, value ? 4 : 5, stopAt);
+    return;
+  }
+  if (type === 'string') {
+    addJsonBytes(walk, jsonStringByteLength(value as string), stopAt);
+    return;
+  }
+  if (type === 'number') {
+    const numberValue = value as number;
+    addJsonBytes(walk, Number.isFinite(numberValue) ? String(numberValue).length : 4, stopAt);
+    return;
+  }
+  if (type === 'bigint') {
+    throw new TypeError('Do not know how to serialize a BigInt');
+  }
+  if (Array.isArray(value)) {
+    addJsonBytes(walk, 1, stopAt);
+    const length = value.length;
+    for (let index = 0; index < length; index += 1) {
+      if (walk.exceeded) return;
+      if (index > 0) addJsonBytes(walk, 1, stopAt);
+      if (walk.exceeded) return;
+      const prepared = prepareJsonValue(value[index], String(index));
+      if (!prepared.serializable) {
+        addJsonBytes(walk, 4, stopAt);
+        continue;
+      }
+      writeJsonValue(prepared.value, walk, stopAt);
+    }
+    addJsonBytes(walk, 1, stopAt);
+    return;
+  }
+
+  addJsonBytes(walk, 1, stopAt);
+  let firstProperty = true;
+  for (const propertyKey of Object.keys(value as Record<string, unknown>)) {
+    if (walk.exceeded) return;
+    const prepared = prepareJsonValue((value as Record<string, unknown>)[propertyKey], propertyKey);
+    if (!prepared.serializable) continue;
+    if (!firstProperty) addJsonBytes(walk, 1, stopAt);
+    firstProperty = false;
+    addJsonBytes(walk, jsonStringByteLength(propertyKey) + 1, stopAt);
+    writeJsonValue(prepared.value, walk, stopAt);
+  }
+  addJsonBytes(walk, 1, stopAt);
+}
+
+function walkJsonByteLength(value: unknown, stopAt: number): JsonByteLengthWalk {
+  const walk: JsonByteLengthWalk = { bytes: 0, exceeded: false };
+  const prepared = prepareJsonValue(value, '');
+  if (prepared.serializable) writeJsonValue(prepared.value, walk, stopAt);
+  return walk;
+}
+
 export function securityAgentAuditReportSerializedByteLength(
   report: SecurityAgentAuditReport
 ): number {
-  return Buffer.byteLength(JSON.stringify(report), 'utf8');
+  return walkJsonByteLength(report, Number.POSITIVE_INFINITY).bytes;
 }
 
 export function assertSecurityAgentAuditReportSerializedByteBudget(
   report: SecurityAgentAuditReport
 ): void {
-  if (
-    securityAgentAuditReportSerializedByteLength(report) >
-    SECURITY_AGENT_AUDIT_REPORT_MAX_SERIALIZED_BYTES
-  ) {
+  const walk = walkJsonByteLength(report, SECURITY_AGENT_AUDIT_REPORT_MAX_SERIALIZED_BYTES);
+  if (walk.exceeded) {
     throw new SecurityAgentAuditReportQueryError(
       'Report serialized size exceeds v1 tested budget',
       'budget'
@@ -1234,19 +1308,19 @@ function selectReportEvidence(
   value: Record<string, unknown> | null,
   allowedFields: readonly string[]
 ): Record<string, unknown> | null {
-  const sanitized = sanitizeJsonObject(value);
-  if (!sanitized) return null;
+  if (!value || allowedFields.length === 0) return null;
 
   const selected: Record<string, unknown> = {};
   for (const field of allowedFields) {
-    if (Object.prototype.hasOwnProperty.call(sanitized, field)) selected[field] = sanitized[field];
+    if (
+      !Object.prototype.propertyIsEnumerable.call(value, field) ||
+      isDisallowedAuditJsonKey(field)
+    ) {
+      continue;
+    }
+    selected[field] = sanitizeJson(value[field]);
   }
   return Object.keys(selected).length > 0 ? selected : null;
-}
-
-function sanitizeJsonObject(value: Record<string, unknown> | null): Record<string, unknown> | null {
-  if (!value) return null;
-  return sanitizeJson(value) as Record<string, unknown>;
 }
 
 function sanitizeJson(value: unknown): unknown {

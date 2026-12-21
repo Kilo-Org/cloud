@@ -125,8 +125,8 @@ public routing: the `global_fetch_strictly_public` compatibility flag and
 `PAGES_OAUTH_METADATA_EGRESS=public-https` are both required, and without the
 variable every new metadata authorization gets a 503. The flag covers every
 `fetch` the Worker makes, including the sign-in exchange with the web app.
-`PAGES_OAUTH_ANY_CLIENT_DOCUMENT` is obsolete and has no effect. Read "Outbound
-requests" in nteract's `apps/pages/DEPLOYMENT.md` for the boundary.
+Read "Outbound requests" in nteract's `apps/pages/DEPLOYMENT.md` for the
+boundary.
 
 `/llms.txt` and `/connect` describe these routes to agents and to people.
 

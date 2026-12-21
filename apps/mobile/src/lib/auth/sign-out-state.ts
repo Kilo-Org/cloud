@@ -1,13 +1,15 @@
-// The one "a sign-out is in progress" flag for the whole app. Set
-// synchronously at the start of sign-out (before any await) and cleared only
-// after a sign-in's credential publication succeeds.
+// The one "an auth transition is in progress" flag for the whole app. Set
+// synchronously when sign-out or sign-in starts (before any await) and cleared
+// only after a sign-in's credential publication succeeds. Every auth-transition
+// consumer reads this single flag, so a new sign-out path cannot set one
+// duplicate and forget another.
 //
-// Two consumers read this single flag, so a new sign-out path cannot set one
-// and forget the other:
-//   - the read-cache publication fence (`createReadCachePersister`), which
-//     refuses a cache write while sign-out is clearing the scope;
+// This module stays dependency-free so pure-logic and telemetry-adjacent
+// consumers can read the window without pulling in SecureStore or React.
 //   - the auth context's `isSigningOut`, subscribed through
-//     `useSyncExternalStore`, which stops the cache mount from resubscribing.
+//     `useSyncExternalStore`, which stops the cache mount from resubscribing;
+//   - the credential refresh/store, request-token, session-ingest, glanceable,
+//     blocked-account, and organization-selection fences.
 
 let signOutActive = false;
 const listeners = new Set<() => void>();

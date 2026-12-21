@@ -35,6 +35,7 @@ const FIXED_CLOCK: SessionShareTokenOptions = { now: () => NOW };
 
 function makeEnv(minIat = '0'): SessionShareTokenEnv {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: testSts({ SESSION_SHARE_JWT_SECRET: SECRET }),
     SESSION_SHARE_TOKEN_MIN_IAT: minIat,
     HYPERDRIVE: { connectionString: 'postgres://test' },
@@ -770,6 +771,39 @@ describe('session share tokens', () => {
     );
     expect(rendered.params).toContain(PUBLIC_ID);
     expect(rendered.params).toContain(SESSION_ID);
+  });
+
+  it('rejects blocked, erasure-disabled, and missing owners in both share lookups', async () => {
+    const whereConditions: unknown[] = [];
+    const select = {
+      from: vi.fn(() => select),
+      leftJoin: vi.fn(() => select),
+      where: vi.fn((condition: unknown) => {
+        whereConditions.push(condition);
+        return select;
+      }),
+      limit: vi.fn(() => select),
+      then: vi.fn((resolve: (value: unknown) => unknown) => resolve([])),
+    };
+    vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => select) } as never);
+
+    const token = await signSessionShareToken(
+      makeEnv(),
+      { sessionId: SESSION_ID, publicId: PUBLIC_ID, nativePublication: true },
+      FIXED_CLOCK
+    );
+    await expect(resolveSessionShareToken(makeEnv(), token, FIXED_CLOCK)).resolves.toBeNull();
+    expect(whereConditions).toHaveLength(2);
+
+    for (const condition of whereConditions) {
+      if (!(condition instanceof SQL)) {
+        throw new Error('Expected a share lookup predicate');
+      }
+      const sql = new PgDialect().sqlToQuery(condition).sql.toLowerCase();
+      expect(sql).toContain('"kilocode_users"."id" is not null');
+      expect(sql).toContain('"kilocode_users"."blocked_at" is null');
+      expect(sql).toContain('"kilocode_users"."blocked_reason" is null');
+    }
   });
 
   it('propagates database failures as operational errors', async () => {

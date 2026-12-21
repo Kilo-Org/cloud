@@ -87,4 +87,20 @@ describe('adminMaintenanceRouter', () => {
       caller.admin.maintenance.cancel({ id: '00000000-0000-4000-8000-000000000000' })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
+
+  it('reflects created and cancelled windows immediately in the same instance', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    expect(await caller.maintenance.active()).toEqual([]);
+
+    const created = await caller.admin.maintenance.create({
+      ...windowInput,
+      starts_at: new Date(Date.now() - 1_000).toISOString(),
+      ends_at: new Date(Date.now() + 3_600_000).toISOString(),
+      notice_lead_hours: 0,
+    });
+    expect((await caller.maintenance.active()).map(w => w.id)).toEqual([created.id]);
+
+    await caller.admin.maintenance.cancel({ id: created.id });
+    expect(await caller.maintenance.active()).toEqual([]);
+  });
 });

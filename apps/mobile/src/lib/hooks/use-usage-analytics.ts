@@ -54,7 +54,7 @@ function scopeFilters(scope: UsageScope, window: UsageWindow) {
  * drop to its skeleton and start four reads the route's foreground refresh is
  * already doing in place.
  */
-function useNow(): Date {
+export function useUsageNow(): Date {
   const { isActive } = useAppLifecycle();
   const [now, setNow] = useState(() => new Date());
 
@@ -106,7 +106,7 @@ function useNow(): Date {
  */
 export function useUsageAnalytics(scope: UsageScope, range: UsageRange, metric: UsageMetric) {
   const trpc = useTRPC();
-  const now = useNow();
+  const now = useUsageNow();
   // The window is memoized on the range and the moment it was measured: a
   // window rebuilt on every render would change the query key and refetch
   // without end, while a window pinned at mount would keep yesterday as its end.

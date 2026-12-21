@@ -68,6 +68,7 @@ import { listHostedRootSessions } from './session-sync-root-sessions.js';
 
 const env = {
   SESSION_SYNC: { fetch: async () => Response.json({}) },
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
   STS: { mintTokens: async () => ({ status: 'unavailable' }) },
   HYPERDRIVE: { connectionString: 'postgres://fixture' },
 } as never;
@@ -141,6 +142,30 @@ describe('listHostedRootSessions discovery', () => {
         limit: 200,
       },
     ]);
+  });
+
+  it('requires live organization membership on bound organization queries', async () => {
+    const ORG_ID = '11111111-1111-4111-8111-111111111111';
+    pgResults.rows = [[], []];
+
+    await listHostedRootSessions(env, undefined, {
+      userId: USER_ID,
+      organizationId: ORG_ID,
+      limit: 100,
+    });
+
+    expect(pgConditions.values).toHaveLength(2);
+    for (const condition of pgConditions.values) {
+      if (!(condition instanceof SQL)) throw new Error('Expected a SQL condition');
+      const rendered = new PgDialect().sqlToQuery(condition).sql;
+      expect(rendered).toContain('"organization_id" = ');
+      expect(rendered).toContain('active_member_membership');
+      expect(rendered).toContain('active_parent_membership');
+      expect(rendered).toContain('"deleted_at" is null');
+      const query = new PgDialect().sqlToQuery(condition);
+      expect(query.params).toContain(ORG_ID);
+      expect(query.params).toContain(USER_ID);
+    }
   });
 
   it('skips an inherited organization tenant Session Sync refuses and keeps the personal list', async () => {

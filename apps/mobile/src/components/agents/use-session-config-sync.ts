@@ -77,11 +77,15 @@ export function resolveSessionConfigSelection({
     };
   }
 
-  const configuredModel = sessionConfig?.model ?? fetchedData?.model ?? '';
+  // A live sessionConfig snapshot is authoritative for every field: once it
+  // exists, a cleared variant or missing model must never revive stale fetched
+  // metadata. Fetched metadata is only the fallback when no live config exists.
+  const config = sessionConfig ?? fetchedData;
+  const configuredModel = config?.model ?? '';
   if (configuredModel) {
     return {
       model: configuredModel,
-      variant: sessionConfig?.variant ?? fetchedData?.variant ?? '',
+      variant: config?.variant ?? '',
     };
   }
 
@@ -93,6 +97,16 @@ export function resolveSessionConfigSelection({
   return firstModel
     ? { model: firstModel.id, variant: firstModel.variants[0] ?? '' }
     : { model: '', variant: '' };
+}
+
+function resolveInitialMode(
+  sessionMode: string | null | undefined,
+  spawnedMode: string | undefined
+): AgentMode {
+  if (sessionMode) {
+    return normalizeAgentMode(sessionMode);
+  }
+  return normalizeAgentMode(spawnedMode);
 }
 
 export function useSessionConfigSync({
@@ -115,16 +129,16 @@ export function useSessionConfigSync({
     selectedVariant,
     cloudAgentModelOverride,
   });
+  const sessionMode = sessionConfig != null ? sessionConfig.mode : fetchedData?.mode;
   const [modeChoice, setModeChoice] = useState<ModeChoice>(() => ({
     kind: 'session',
-    mode: normalizeAgentMode(fetchedData?.mode ?? spawnedMode),
+    mode: resolveInitialMode(sessionMode, spawnedMode),
   }));
   const [currentModel, setCurrentModel] = useState(initialSelection.model);
   const [currentVariant, setCurrentVariant] = useState(initialSelection.variant);
 
   useEffect(() => {
-    const mode = sessionConfig?.mode ?? fetchedData?.mode;
-    if (mode) {
+    if (sessionMode) {
       /* A row that lands after a pick may not replace it: the pick is the person
          answering, and the row is about the session as it was before they did.
          The pick names its session, so another session's row replaces the seed
@@ -132,10 +146,10 @@ export function useSessionConfigSync({
       setModeChoice(held =>
         held.kind === 'picked' && held.sessionId === sessionId
           ? held
-          : { kind: 'session', mode: normalizeAgentMode(mode) }
+          : { kind: 'session', mode: normalizeAgentMode(sessionMode) }
       );
     }
-  }, [sessionConfig?.mode, fetchedData?.mode, sessionId]);
+  }, [sessionMode, sessionId]);
 
   const setCurrentMode = useCallback(
     (mode: AgentMode) => {
@@ -154,11 +168,11 @@ export function useSessionConfigSync({
       selectedVariant,
       cloudAgentModelOverride,
     });
+    const storedModel = (sessionConfig ?? fetchedData)?.model;
     const isAutoSelectingFirstModel =
       activeSessionType === 'cloud-agent' &&
       fetchedData !== null &&
-      !sessionConfig?.model &&
-      !fetchedData.model &&
+      !storedModel &&
       !cloudAgentModelOverride?.model &&
       selection.model === modelOptions[0]?.id;
     if (isAutoSelectingFirstModel && currentModel) {

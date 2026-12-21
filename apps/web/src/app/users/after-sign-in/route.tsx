@@ -1,5 +1,10 @@
 import { getProfileRedirectPath } from '@/lib/user/profile-redirect-path';
 import { PRESERVED_SIGN_IN_QUERY_PARAMS } from '@/lib/auth/sign-in-navigation';
+import {
+  AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE,
+  clearAfterSignInAttributionProofCookie,
+  verifyAfterSignInAttributionProofForRequest,
+} from '@/lib/auth/after-sign-in-attribution-proof';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
@@ -148,6 +153,16 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  const proofCookieValue = request.cookies.get(AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE)?.value;
+  let attributionProofValid = false;
+  if (user && !isBlockedAccount(user)) {
+    attributionProofValid = await verifyAfterSignInAttributionProofForRequest({
+      token: proofCookieValue,
+      userId: user.id,
+      requestUrl: url,
+    });
+  }
+
   const referralTouch = parseImpactReferralTouchFromUrl(url);
   const urlImRefParam = url.searchParams.get('im_ref')?.trim() || null;
   const ignoreUrlImRefForReferralTouch = Boolean(
@@ -181,7 +196,7 @@ export async function GET(request: NextRequest) {
     callbackPath: redactLandingPathForLogs(url.searchParams.get('callbackPath')),
   });
 
-  if (user && affiliateTouch) {
+  if (user && attributionProofValid && affiliateTouch) {
     try {
       logImpactReferralDebug('After sign-in recording Impact affiliate touch', {
         userId: user.id,
@@ -202,7 +217,7 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  if (user && referralTouch) {
+  if (user && attributionProofValid && referralTouch) {
     try {
       logImpactReferralDebug('After sign-in recording Impact Advocate referral touch', {
         userId: user.id,
@@ -244,7 +259,7 @@ export async function GET(request: NextRequest) {
   }
 
   let impactAffiliateAttributionProcessed = false;
-  if (user && affiliateTrackingId) {
+  if (user && attributionProofValid && affiliateTrackingId) {
     try {
       const existingAttribution = await getAffiliateAttribution(user.id, 'impact');
 
@@ -279,7 +294,7 @@ export async function GET(request: NextRequest) {
   // because one already existed). Without this guard, an unauthenticated
   // hit would burn the marker and suppress the fallback on the next real
   // sign-in.
-  if (user && impactCookieValue && impactAffiliateAttributionProcessed) {
+  if (user && attributionProofValid && impactCookieValue && impactAffiliateAttributionProcessed) {
     logImpactReferralDebug('After sign-in setting app-tracked Impact click cookie marker', {
       userId: user.id,
       impactCookieValueLength: impactCookieValue.length,
@@ -291,6 +306,15 @@ export async function GET(request: NextRequest) {
       sameSite: 'lax',
       maxAge: 365 * 24 * 60 * 60, // 1 year
     });
+  }
+
+  if (user && proofCookieValue !== undefined) {
+    response.headers.append(
+      'set-cookie',
+      clearAfterSignInAttributionProofCookie(
+        APP_URL.startsWith('https://') || url.protocol === 'https:'
+      )
+    );
   }
 
   return response;

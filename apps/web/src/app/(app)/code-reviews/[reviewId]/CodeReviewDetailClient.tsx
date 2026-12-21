@@ -9,6 +9,7 @@ import { CouncilGovernancePanel } from '@/components/code-reviews/CouncilGoverna
 import { formatTokenCount } from '@/lib/code-reviews/summary/usage-footer';
 import { getCodeReviewJobsHref } from '@/lib/code-reviews/code-review-links';
 import { getCodeReviewCancellationCopy } from '@/lib/code-reviews/cancellation-copy';
+import { getCodeReviewFailureRecovery } from '@/lib/code-reviews/error-recovery';
 import { getCodeReviewTerminalReasonCopy } from '@/lib/code-reviews/terminal-reason-copy';
 import {
   formatSessionCost,
@@ -137,6 +138,12 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
   const showStreamView = status !== 'pending';
   const canRetry = canRetriggerReview(review);
   const canCancel = isCancellableReviewStatus(status);
+  const failureRecovery = canRetry
+    ? getCodeReviewFailureRecovery(
+        review.error_message,
+        review.owned_by_organization_id ?? undefined
+      )
+    : null;
   const prLabel = review.platform === 'gitlab' ? 'MR' : 'PR';
   const jobsHref = getCodeReviewJobsHref(review.platform, review.owned_by_organization_id);
   // Billing-derived session cost is authoritative when available; fall back to the
@@ -315,7 +322,7 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
           )}
 
           {/* Action buttons */}
-          {(canCancel || canRetry) && (
+          {(canCancel || canRetry || failureRecovery) && (
             <div className="mt-4 flex gap-2">
               {canCancel && (
                 <Button
@@ -341,6 +348,14 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
                     className={`h-3 w-3 ${retriggerMutation.isPending ? 'animate-spin [animation-direction:reverse]' : ''}`}
                   />
                   {retriggerMutation.isPending ? 'Retrying...' : 'Retry'}
+                </Button>
+              )}
+              {failureRecovery && (
+                <Button variant="outline" size="sm" asChild className="gap-2">
+                  <Link href={failureRecovery.href}>
+                    {failureRecovery.label}
+                    <ExternalLink className="h-3 w-3" />
+                  </Link>
                 </Button>
               )}
             </div>

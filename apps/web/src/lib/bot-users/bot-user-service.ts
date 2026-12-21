@@ -1,14 +1,16 @@
 import 'server-only';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { kilocode_users, organization_memberships, type User } from '@kilocode/db/schema';
-import { eq, and, isNull, like } from 'drizzle-orm';
+import { eq, and, isNull, inArray, like } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import { logExceptInTest, errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import crypto from 'crypto';
 import { isUniqueViolation } from '@/lib/db-errors';
 import type { BotType } from './types';
 import {
+  BOT_EMAIL_DOMAIN,
   generateBotUserId,
   generateBotUserEmail,
   getBotDisplayName,
@@ -93,6 +95,61 @@ export async function getUnblockedBotUserForOrg(
   return bot?.user ?? null;
 }
 
+export type BotUserOrgStatus =
+  | { status: 'ready'; botUser: User }
+  | { status: 'blocked'; botUserId: string };
+
+/**
+ * Batch-load bot-user readiness for a set of organizations in one query.
+ * Ready means the organization's bot user exists, is unblocked, and is a member
+ * of that exact organization. Blocked bots are reported separately so callers
+ * can reject them without another lookup or membership write. Organizations
+ * missing a bot row or a membership are omitted so callers can provision them.
+ */
+export async function getBotUserStatusesForOrgs(
+  organizationIds: string[],
+  botType: BotType
+): Promise<Map<string, BotUserOrgStatus>> {
+  const statuses = new Map<string, BotUserOrgStatus>();
+  const uniqueOrganizationIds = [...new Set(organizationIds)];
+  if (uniqueOrganizationIds.length === 0) {
+    return statuses;
+  }
+
+  const botIdByOrgId = new Map(
+    uniqueOrganizationIds.map(orgId => [generateBotUserId(orgId, botType), orgId])
+  );
+  const rows = await db
+    .select({
+      botUser: kilocode_users,
+      membershipOrganizationId: organization_memberships.organization_id,
+    })
+    .from(kilocode_users)
+    .leftJoin(
+      organization_memberships,
+      eq(organization_memberships.kilo_user_id, kilocode_users.id)
+    )
+    .where(
+      and(eq(kilocode_users.is_bot, true), inArray(kilocode_users.id, [...botIdByOrgId.keys()]))
+    );
+
+  for (const row of rows) {
+    const organizationId = botIdByOrgId.get(row.botUser.id);
+    if (!organizationId) continue;
+
+    if (isBlockedBotUser(row.botUser)) {
+      statuses.set(organizationId, { status: 'blocked', botUserId: row.botUser.id });
+      continue;
+    }
+
+    if (row.membershipOrganizationId === organizationId) {
+      statuses.set(organizationId, { status: 'ready', botUser: row.botUser });
+    }
+  }
+
+  return statuses;
+}
+
 type BotUserIdentity = { id: string; email: string; displayName: string };
 
 /**
@@ -107,6 +164,8 @@ async function insertBotUser({ id, email, displayName }: BotUserIdentity): Promi
     .values({
       id,
       google_user_email: email,
+      normalized_email: normalizeEmail(email),
+      email_domain: BOT_EMAIL_DOMAIN,
       google_user_name: displayName,
       google_user_image_url:
         'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDgiIGhlaWdodD0iNDgiIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48Y2lyY2xlIGN4PSIyNCIgY3k9IjI0IiByPSIyNCIgZmlsbD0iIzY2NjY2NiIvPjwvc3ZnPg==', // Gray circle placeholder

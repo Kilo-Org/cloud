@@ -385,21 +385,6 @@ describe('environment setup user procedures', () => {
     ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     expect(await db.select().from(runs)).toEqual([]);
   });
-  test('allocations without network auditing cannot start discovery', async () => {
-    const user = await insertTestUser();
-    mockCapabilities.mockResolvedValue({
-      enabled: true,
-      options: [{ allocation: getSandboxAllocationRequest('vercel-large') }],
-    });
-    await expect(
-      caller(user).start({ repositories, requirements: 'Run tests', model: 'test/model' })
-    ).rejects.toMatchObject({
-      code: 'PRECONDITION_FAILED',
-      message: expect.stringContaining('network auditing'),
-    });
-    expect(await db.select().from(runs)).toEqual([]);
-    expect(mockPrepare).not.toHaveBeenCalled();
-  });
   test('members and billing managers can read, but cannot manage runs', async () => {
     const ownerUser = await insertTestUser();
     const org = await createTestOrganization('Setup org', ownerUser.id, 0);

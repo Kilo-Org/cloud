@@ -9,6 +9,7 @@ import { resolveFindingRepository } from './repository-identity';
 
 const ORGANIZATION = '11111111-1111-4111-8111-11111111111a';
 const REPOSITORY_ID = '4242';
+const DB = {} as never;
 
 function env(): CloudflareEnv {
   return {
@@ -44,13 +45,19 @@ describe('resolveFindingRepository egress routing', () => {
     await expect(
       resolveFindingRepository({
         env: env(),
+        db: DB,
         providerRepositoryId: REPOSITORY_ID,
         userId: 'user-1',
         expectedIntegrationId: 'integration-1',
       })
-    ).resolves.toEqual({ status: 'ok', fullName: 'o/r', token: 'installation-token' });
+    ).resolves.toEqual({
+      status: 'ok',
+      fullName: 'o/r',
+      token: 'installation-token',
+      githubFetch: null,
+    });
 
-    expect(egressForOrganizationMock).toHaveBeenCalledWith(expect.anything(), undefined);
+    expect(egressForOrganizationMock).toHaveBeenCalledWith(expect.anything(), DB, undefined);
     expect(globalFetch).toHaveBeenCalledWith(
       `https://api.github.com/repositories/${REPOSITORY_ID}`,
       expect.anything()
@@ -64,14 +71,20 @@ describe('resolveFindingRepository egress routing', () => {
     await expect(
       resolveFindingRepository({
         env: env(),
+        db: DB,
         providerRepositoryId: REPOSITORY_ID,
         userId: 'user-1',
         orgId: ORGANIZATION,
         expectedIntegrationId: 'integration-1',
       })
-    ).resolves.toEqual({ status: 'ok', fullName: 'o/r', token: 'installation-token' });
+    ).resolves.toEqual({
+      status: 'ok',
+      fullName: 'o/r',
+      token: 'installation-token',
+      githubFetch: egressFetch,
+    });
 
-    expect(egressForOrganizationMock).toHaveBeenCalledWith(expect.anything(), ORGANIZATION);
+    expect(egressForOrganizationMock).toHaveBeenCalledWith(expect.anything(), DB, ORGANIZATION);
     expect(egressFetch).toHaveBeenCalledWith(
       `https://api.github.com/repositories/${REPOSITORY_ID}`,
       expect.objectContaining({

@@ -71,29 +71,27 @@ export function writeSessionMetricsDataPoint(
   //   ./pipelines/recreate-stream.sh o11y_session_metrics_stream pipelines/session-metrics-schema.json \
   //     o11y_session_metrics_pipeline o11y_session_metrics_sink
   scheduleStreamSend(
+    env.SESSION_METRICS_STREAM,
     'session_metrics',
-    () =>
-      env.SESSION_METRICS_STREAM.send([
-        {
-          platform: params.platform,
-          termination_reason: params.terminationReason,
-          organization_id: params.organizationId,
-          kilo_user_id: params.kiloUserId,
-          model: params.model,
-          session_duration_ms: params.sessionDurationMs,
-          time_to_first_response_ms: params.timeToFirstResponseMs ?? -1,
-          total_turns: params.totalTurns,
-          total_steps: params.totalSteps,
-          total_errors: params.totalErrors,
-          total_tokens: totalTokensSum,
-          total_cost: params.totalCost,
-          compaction_count: params.compactionCount,
-          stuck_tool_call_count: params.stuckToolCallCount,
-          auto_compaction_count: params.autoCompactionCount,
-          ingest_version: params.ingestVersion,
-          created_at: Date.now(),
-        },
-      ]),
+    {
+      platform: params.platform,
+      termination_reason: params.terminationReason,
+      organization_id: params.organizationId,
+      kilo_user_id: params.kiloUserId,
+      model: params.model,
+      session_duration_ms: params.sessionDurationMs,
+      time_to_first_response_ms: params.timeToFirstResponseMs ?? -1,
+      total_turns: params.totalTurns,
+      total_steps: params.totalSteps,
+      total_errors: params.totalErrors,
+      total_tokens: totalTokensSum,
+      total_cost: params.totalCost,
+      compaction_count: params.compactionCount,
+      stuck_tool_call_count: params.stuckToolCallCount,
+      auto_compaction_count: params.autoCompactionCount,
+      ingest_version: params.ingestVersion,
+      created_at: Date.now(),
+    },
     waitUntil
   );
 }

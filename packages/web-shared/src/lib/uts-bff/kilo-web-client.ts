@@ -1,14 +1,15 @@
 import 'server-only';
-import { STS_SECRET_CRUD, STS_SECRET_CRUD_APPROVE } from '@kilocode/sts-contracts/service-names';
 import {
   KILO_API_DEV_FIXTURES_WRITE_SCOPE,
-  GITHUB_USER_DISCONNECT_SCOPE,
+  BROWSER_SESSION_MINT_SCOPES,
   BrowserSessionEndAllSchema,
   BrowserSessionEndSchema,
   UTS_WORKFLOW_GRANTS_PATH,
   WorkflowGrantResponseSchema,
   type WorkflowGrantRequest,
   BrowserSessionGrantSchema,
+  BrowserSessionMethodAddSchema,
+  type BrowserSessionMethodAdd,
   BrowserSessionReadSchema,
   BrowserSessionTicketSchema,
   BrowserSessionTokenSchema,
@@ -30,18 +31,23 @@ import {
   UTS_BROWSER_SESSION_END_ALL_PATH,
   UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
   UTS_BROWSER_SESSION_END_PATH,
+  UTS_BROWSER_METHOD_ADD_PROVIDER_PARAM,
+  UTS_BROWSER_METHOD_ADD_RETURN_PATH_PARAM,
+  UTS_BROWSER_SESSION_METHOD_ADD_PATH,
   UTS_BROWSER_SESSION_READ_PATH,
-  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_BROWSER_SESSION_TICKET_PATH,
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_DEVICE_LIST_PATH,
   UTS_DEVICE_REVOKE_PATH,
+  UTS_LINK_HANDOFF_PARAM,
   UTS_TOKEN_PATH,
   type UtsEnvironment,
+  type UtsOAuthProvider,
   audienceOfScope,
   resourceOriginOf,
+  utsProviderStartPath,
 } from '@kilocode/uts-contracts';
 import { USER_DATA_EXPORT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { z } from 'zod';
@@ -56,8 +62,9 @@ import {
 /**
  * The server-side `kilo-web` client of UTS (design 5.1, 5.5; `@kilocode/uts-contracts`
  * `browser-sessions.ts`): code exchange, `read`, `token` (bootstrap or account API), and `end`.
- * Every call is a form POST with its own client assertion for the exact URL called, and never
- * follows a redirect, so a handle or an assertion reaches only the environment's issuer.
+ * Every call is a form POST with its own `private_key_jwt` client assertion targeting the
+ * environment's issuer identifier (RFC 7523 / RFC 10070 section 4), and never follows a redirect,
+ * so a handle or an assertion reaches only the environment's issuer.
  * The BFF holds no refresh token: the opaque
  * session handle plus this client's key is the only way to use a session.
  */
@@ -138,78 +145,6 @@ export const USER_DATA_EXPORT_DISPATCH_SCOPE =
 export const BITBUCKET_REPOSITORIES_READ_SCOPE =
   'git-token-service:bitbucket.repositories.read' as const;
 
-/** Every scope a browser session mints for its account; any other registered scope is refused. */
-const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
-  'uts:pats.manage',
-  'uts:bot-keys.manage',
-  // The emergency signing-key removal's operator token: a staff scope behind a passkey step-up
-  // that the admin console mints from the operator's own browser session and forwards to UTS
-  // beside the `web` STS caller (`X-Uts-Staff-Authorization`).
-  'uts:keys.revoke-kid',
-  // The credential-recovery clear's operator token: the same staff shape, minted from the
-  // operator's own browser session after the admin guard's target-bound step-up, and forwarded to
-  // UTS beside the `web` STS caller.
-  'uts:recovery.clear',
-  'kilo-api:organizations.mcp-guardrails.write',
-  'kilo-chat:chat.use',
-  'event-service:events.subscribe',
-  'cloud-agent-next:sessions.read',
-  'cloud-agent-next:sessions.write',
-  'cloud-agent-next:sessions.terminal',
-  'cloud-agent-next:sessions.preview',
-  'cloud-agent-next:sessions.delete',
-  'cloud-agent-next:sessions.interrupt',
-  'cloud-agent-next:queue.cancel',
-  'cloud-agent-next:questions.answer',
-  'cloud-agent-next:questions.reject',
-  'cloud-agent-next:permissions.answer',
-  'cloud-agent-next:pending-interactions.read',
-  'cloud-agent-next:preview-options.read',
-  'cloud-agent-next:message-result.read',
-  'cloud-agent-next:session-history.hydrate',
-  'cloud-agent-next:worktrees.delete-sole-session',
-  'cloud-agent-next:hosted-workspace-sessions.delete-personal',
-  'cloud-agent-next:worktrees.chat.create',
-  'cloud-agent-next:workspaces.parent.register',
-  'cloud-agent-next:allocation-offers.read',
-  'cloud-agent-next:org-message-result.read',
-  'cloud-agent-next:environment-build.read',
-  'session-ingest:sessions.read',
-  'session-ingest:sessions.share',
-  'session-ingest:sessions.rename-notify',
-  'session-ingest:sessions.delete-personal',
-  'session-ingest:live.connect',
-  'session-ingest:instances.read',
-  'session-ingest:active-sessions.read',
-  'session-ingest:live.command',
-  USER_DATA_EXPORT_DOWNLOAD_SCOPE,
-  USER_DATA_EXPORT_DISPATCH_SCOPE,
-  'kilo-api:notifications.read',
-  'kilo-api:organizations.read',
-  'kilo-api:organizations.write',
-  'kilo-api:auto-routing.read',
-  'kilo-api:auto-routing.write',
-  'kilo-api:sessions.write',
-  'kilo-api:shell-security.analyze',
-  'kilo-api:feedback.write',
-  'kilo-api:credits.redeem',
-  'kilo-api:indexing.enabled',
-  'kilo-api:indexing.manifest',
-  'kilo-api:indexing.search',
-  'kilo-api:indexing.upsert',
-  'kilo-api:indexing.delete',
-  'kilo-gateway:inference',
-  'ai-attribution:identity.read',
-  'ai-attribution:attributions.write',
-  GITHUB_USER_DISCONNECT_SCOPE,
-  'git-token-service:bitbucket.repositories.read',
-  // Staff secret CRUD: forwarded to STS, which verifies the staff member itself (Step 14).
-  STS_SECRET_CRUD.scope,
-  STS_SECRET_CRUD_APPROVE.scope,
-  // Self-serve internal read-proxy token management: issuer-enforced passkey step-up.
-  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
-]);
-
 /**
  * One access token for the browser session's subject: the exact registered scope, the
  * organization only for a scope the registry binds to one and, for an inherited role, the
@@ -275,6 +210,15 @@ export type KiloWebClient = {
       org?: string;
     }
   ): Promise<KiloWebOutcome<BrowserSessionTicket>>;
+  /**
+   * Opens the Tier A `method_add` pass of this session and answers the issuer's link-start URL
+   * for `provider`, returning to `returnPath` on the app. Call it only after the emailed change
+   * code of this very session was verified.
+   */
+  startMethodAdd(
+    handle: string,
+    target: { provider: UtsOAuthProvider; returnPath: string }
+  ): Promise<KiloWebOutcome<BrowserSessionMethodAdd>>;
   /** Ends only this session (its `sid` goes to the revocation feed). Safe to repeat. */
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
   createWorkflowGrant(handle: string, grant: WorkflowGrantRequest): Promise<KiloWebOutcome<string>>;
@@ -409,7 +353,7 @@ export function createKiloWebClient(config: {
       const url = `${config.issuer}${path}`;
       let assertion: string;
       try {
-        assertion = await signClientAssertion(key.value, url, recovery);
+        assertion = await signClientAssertion(key.value, config.issuer, recovery);
       } catch {
         return { kind: 'failed', reason: 'client_key_invalid', error: null, httpStatus: null };
       }
@@ -573,7 +517,7 @@ export function createKiloWebClient(config: {
       target.scope === 'session-sync:grants.exchange';
     const allowed = developmentOnly
       ? config.environment === 'development'
-      : ACCOUNT_MINT_SCOPES.has(target.scope);
+      : BROWSER_SESSION_MINT_SCOPES.has(target.scope);
     const resource = allowed
       ? resourceOriginOf(config.environment, audienceOfScope(target.scope))
       : null;
@@ -726,9 +670,35 @@ export function createKiloWebClient(config: {
         const form = new URLSearchParams({ session_handle: handle, purpose: grant.purpose });
         for (const scope of grant.scopes) form.append('scope', scope);
         if (grant.org !== undefined) form.set('org', grant.org);
-        if (grant.target !== undefined) form.set('target', grant.target);
+        if (grant.purpose === 'factory-workflow') {
+          form.set('factory', JSON.stringify(grant.factory));
+          form.set('idempotency_key', grant.idempotency_key);
+        } else if (grant.target !== undefined) form.set('target', grant.target);
         const answer = await call(UTS_WORKFLOW_GRANTS_PATH, form, WorkflowGrantResponseSchema);
         return answer.kind === 'ok' ? { kind: 'ok', value: answer.value.grant_id } : answer;
+      }),
+
+    startMethodAdd: (handle, target) =>
+      onHandle(handle, async () => {
+        const answer = await call(
+          UTS_BROWSER_SESSION_METHOD_ADD_PATH,
+          {
+            session_handle: handle,
+            [UTS_BROWSER_METHOD_ADD_PROVIDER_PARAM]: target.provider,
+            [UTS_BROWSER_METHOD_ADD_RETURN_PATH_PARAM]: target.returnPath,
+          },
+          BrowserSessionMethodAddSchema
+        );
+        if (answer.kind !== 'ok') return answer;
+        // The browser follows this URL, so only this issuer's start for this provider passes.
+        const start = new URL(answer.value.link_start_url);
+        const expected = new URL(utsProviderStartPath(target.provider), config.issuer);
+        return start.origin === expected.origin &&
+          start.pathname === expected.pathname &&
+          start.searchParams.get('intent') === 'link' &&
+          start.searchParams.has(UTS_LINK_HANDOFF_PARAM)
+          ? answer
+          : malformed();
       }),
 
     endSession: handle =>

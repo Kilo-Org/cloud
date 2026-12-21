@@ -1,32 +1,11 @@
 import { createPublicKey } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { readCloudAgentNextSecret } from '../secrets.js';
+import type { SecretEncryption } from '@kilocode/cloud-agent-profile';
+import { GcpKmsError } from '@kilocode/encryption';
+import { readLegacyBinding } from '@kilocode/secrets-client';
+import { createCloudAgentKmsSealer } from '../kms-envelope.js';
 import type { Env } from '../types.js';
 import { V1Failure } from './errors.js';
-
-/**
- * The public-key form the environment and profile writers accept: base64 of the SPKI PEM,
- * the same value the Web app's `AGENT_ENV_VARS_PUBLIC_KEY` carries. The Worker holds only the
- * private key, so it derives the public half of the same pair.
- */
-export async function agentPublicKeyBase64(
-  env: Env,
-  ctx?: SecretsExecutionContext
-): Promise<string> {
-  let privateKey: string;
-  try {
-    privateKey = await readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', ctx);
-  } catch {
-    throw encryptionUnavailable();
-  }
-  try {
-    const publicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'pem' });
-    return Buffer.from(publicKey).toString('base64');
-  } catch {
-    throw encryptionUnavailable();
-  }
-}
 
 function encryptionUnavailable(): V1Failure {
   return new V1Failure(503, 'encryption_unavailable', 'Agent secret encryption is unavailable', {
@@ -36,20 +15,24 @@ function encryptionUnavailable(): V1Failure {
 }
 
 /**
- * The public key is only needed to seal a value. A configuration write with no secret keeps
- * working while the encryption key is unavailable, so a plain environment or profile can still
- * be managed; a write that must seal a value answers the key's own retryable 503.
+ * How a profile or environment write seals its secrets. Where `KMS_GCP` is bound (production)
+ * they are sealed with Cloud KMS and the legacy RSA key is never read. Elsewhere the RSA public
+ * key is only needed to seal a value: a configuration write with no secret keeps working while
+ * the key is unavailable, and a write that must seal a value answers the key's retryable 503.
  */
-export async function agentPublicKeyForWrite(
-  env: Env,
-  ctx: SecretsExecutionContext | undefined,
+export async function agentSecretEncryptionForWrite(
+  env: Pick<Env, 'KMS_GCP' | 'AGENT_ENV_VARS_PRIVATE_KEY'>,
   needed: boolean
-): Promise<string> {
+): Promise<SecretEncryption> {
+  const sealer = createCloudAgentKmsSealer(env);
+  if (sealer) return sealer;
+  if (!needed) return '';
   try {
-    return await agentPublicKeyBase64(env, ctx);
-  } catch (error) {
-    if (needed) throw error;
-    return '';
+    const privateKey = await readLegacyBinding(env, 'AGENT_ENV_VARS_PRIVATE_KEY');
+    const publicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'pem' });
+    return Buffer.from(publicKey).toString('base64');
+  } catch {
+    throw encryptionUnavailable();
   }
 }
 
@@ -59,6 +42,8 @@ export async function agentPublicKeyForWrite(
  * input is 400. Anything else stays an internal error the route logger records.
  */
 export function mapConfigServiceFailure(error: unknown): never {
+  // A Cloud KMS outage fails the write with the same retryable 503 as a missing key.
+  if (error instanceof GcpKmsError && error.retryable) throw encryptionUnavailable();
   if (!(error instanceof TRPCError)) throw error;
   switch (error.code) {
     case 'NOT_FOUND':

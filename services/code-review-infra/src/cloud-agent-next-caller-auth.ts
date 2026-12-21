@@ -13,7 +13,7 @@ import {
   createCloudAgentNextFetchClient,
   type CloudAgentNextFetchClient,
 } from '@kilocode/worker-utils/cloud-agent-next-client';
-import { readCodeReviewInfraSecret } from './secrets';
+import { stsBrokerProof, readCodeReviewInfraSecret } from './secrets';
 import type { Env } from './types';
 
 /**
@@ -63,35 +63,12 @@ function isProductionCloudAgentNextUrl(url: string): boolean {
   }
 }
 
-/**
- * `CLOUD_AGENT_NEXT_CALLER_AUTH` selects one credential per request (D59):
- * - absent, empty or `legacy`: the URL transport plus `x-internal-api-key`;
- * - `binding`: the native service binding, whose props identify this Worker;
- * - `sts`: the URL transport plus the scoped service token for the procedure, minted over the
- *   `STS` binding. A `balance` token accompanies a skipped balance check; a `prepareSession`
- *   skip needs both tokens, since the authority preflight requires the bypass workload to match
- *   the action's. The user Bearer and the skip-balance flag stay in the caller's headers.
- *
- * The binding props travel in the caller's own deployment, so a rollout of the callee can leave
- * a window where they are not delivered; the STS token travels in the request instead, so it is
- * unaffected by either Worker's rollout. The confirmed production deployment (`ENVIRONMENT`) is
- * therefore pinned to `sts`, whatever the switch says; only a non-production deployment reads it.
- */
+/** Production uses scoped STS tokens over HTTP; local development keeps its shared-key flow. */
 export function createCloudAgentNextCaller(env: Env): CloudAgentNextCaller {
-  const configured = env.ENVIRONMENT === 'production' ? 'sts' : env.CLOUD_AGENT_NEXT_CALLER_AUTH;
-  const mode = configured === undefined || configured === '' ? 'legacy' : configured;
-  if (mode !== 'legacy' && mode !== 'binding' && mode !== 'sts') {
-    throw new Error('CLOUD_AGENT_NEXT_CALLER_AUTH must be legacy, binding or sts');
-  }
-  if (mode !== 'sts') {
-    const fetcher = mode === 'binding' ? env.CLOUD_AGENT_NEXT : undefined;
-    if (mode === 'binding' && fetcher === undefined) {
-      throw new Error('The CLOUD_AGENT_NEXT service binding is required in binding mode');
-    }
+  if (env.ENVIRONMENT !== 'production') {
     return {
-      client: createCloudAgentNextFetchClient(env.CLOUD_AGENT_NEXT_URL, fetcher),
+      client: createCloudAgentNextFetchClient(env.CLOUD_AGENT_NEXT_URL),
       async credential(_kind, ctx): Promise<Record<string, string>> {
-        if (mode === 'binding') return {};
         return {
           'x-internal-api-key': await readCodeReviewInfraSecret(env, 'INTERNAL_API_SECRET', ctx),
         };
@@ -102,10 +79,7 @@ export function createCloudAgentNextCaller(env: Env): CloudAgentNextCaller {
   if (sts === undefined) {
     throw new Error('The STS service binding is required in sts mode');
   }
-  if (
-    env.ENVIRONMENT === 'production' &&
-    !isProductionCloudAgentNextUrl(env.CLOUD_AGENT_NEXT_URL)
-  ) {
+  if (!isProductionCloudAgentNextUrl(env.CLOUD_AGENT_NEXT_URL)) {
     throw new Error(
       'CLOUD_AGENT_NEXT_URL must be https://cloud-agent-next.kilosessions.ai in production sts mode'
     );
@@ -113,7 +87,8 @@ export function createCloudAgentNextCaller(env: Env): CloudAgentNextCaller {
   return {
     client: createCloudAgentNextFetchClient(env.CLOUD_AGENT_NEXT_URL),
     async credential(kind, ctx): Promise<Record<string, string>> {
-      const token = await workerServiceTokensFor(sts).get(SCOPES[kind], ctx);
+      const tokens = workerServiceTokensFor(sts, { brokerProof: stsBrokerProof(env) });
+      const token = await tokens.get(SCOPES[kind], ctx);
       return { [HEADERS[kind]]: `Bearer ${token}` };
     },
   };

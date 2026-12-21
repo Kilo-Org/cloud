@@ -1,22 +1,25 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
+import { pushRegistrationVersionSql } from '@kilocode/db';
 import { getWorkerDb } from '@kilocode/db/client';
 import { user_notification_preferences, user_push_tokens } from '@kilocode/db/schema';
 import {
   androidChannelIdForPushData,
   androidChannelIdForPushDataToAppVersion,
-  genericPushContentForPushData,
   iosInterruptionLevelForPushData,
   iosMutableContentForPushData,
-  localizedPushParams,
   pushBodyCatalogKey,
   pushTitleCatalogKey,
-  resolvePushLocale,
-  translatePush,
   type DispatchPushInput,
   type DispatchPushOutcome,
 } from '@kilocode/notifications';
-import { eq, sql } from 'drizzle-orm';
+import {
+  genericPushContentForPushData,
+  localizedPushParams,
+  resolvePushLocale,
+  translatePush,
+} from '@kilocode/notifications/i18n';
+import { eq } from 'drizzle-orm';
 
 import { isPushSinkEnabled } from '../lib/push-sink';
 import type { ExpoPushMessage, SendResult, TicketTokenPair } from '../lib/expo-push';
@@ -33,6 +36,7 @@ import { expoPushExtrasForPushData } from '../lib/push-message-extras';
 import { agentBriefingDispatchGate, pushIdempotencyTtlMs } from '../lib/agent-briefing-push';
 import { recordNotificationHistory } from '../lib/notification-history';
 import { toDiagnosticError, withDiagnosticStage } from '../lib/diagnostic-error';
+import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
 import { readNotificationsSecret } from '../secrets';
 
 type ReceiptCheckMessage = { ticketTokenPairs: TicketTokenPair[] };
@@ -262,7 +266,7 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
    */
   protected async requestAlarmAt(deadline: number): Promise<void> {
     const current = await this.ctx.storage.getAlarm();
-    if (current === null || deadline < current) {
+    if (shouldReplaceAlarm(current, deadline)) {
       await this.ctx.storage.setAlarm(deadline);
     }
   }
@@ -440,7 +444,7 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
           app_version: user_push_tokens.app_version,
           locale: user_push_tokens.locale,
           utsSid: user_push_tokens.uts_sid,
-          updatedAt: sql<string>`extract(epoch from ${user_push_tokens.updated_at})::text`,
+          updatedAt: pushRegistrationVersionSql,
         })
         .from(user_push_tokens)
         .where(eq(user_push_tokens.user_id, input.userId))
@@ -843,7 +847,7 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
   private async requestAcceptedBookkeepingRepair(): Promise<void> {
     const repairAt = Date.now() + RETRY_AFTER_MS;
     const currentAlarm = await this.ctx.storage.getAlarm();
-    if (currentAlarm === null || currentAlarm > repairAt) {
+    if (shouldReplaceAlarm(currentAlarm, repairAt)) {
       await this.ctx.storage.setAlarm(repairAt);
     }
   }
@@ -1041,7 +1045,8 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
   // (`alarm()`) reschedules to the earliest unexpired record across both
   // `idem:` and `rl:` prefixes.
   protected async ensureCleanupAlarm(refTs: number): Promise<void> {
-    if ((await this.ctx.storage.getAlarm()) === null) {
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || isStalePastAlarm(current)) {
       await this.ctx.storage.setAlarm(refTs + IDEM_TTL_MS);
     }
   }

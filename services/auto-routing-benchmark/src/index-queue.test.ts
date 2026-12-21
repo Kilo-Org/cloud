@@ -38,6 +38,7 @@ vi.mock('./run', async importOriginal => {
     processJob: vi.fn(),
     sweepStaleRunsAndDrain: vi.fn(),
     sweepStaleRuns: vi.fn(),
+    dispatchScheduler: vi.fn(),
     syncPlatformRegistry: vi.fn(),
     drainQueues: vi.fn(),
     publishPlatformRoutingTable: vi.fn(),
@@ -49,6 +50,7 @@ import {
   processJob,
   sweepStaleRunsAndDrain,
   sweepStaleRuns,
+  dispatchScheduler,
   syncPlatformRegistry,
   drainQueues,
   publishPlatformRoutingTable,
@@ -94,6 +96,9 @@ beforeEach(() => {
   vi.mocked(continueDailyReconcile).mockResolvedValue(null);
   vi.mocked(fetchProductionAutoMetrics).mockResolvedValue(null);
   vi.mocked(reevaluateSystemOptimalSettings).mockResolvedValue(null);
+  vi.mocked(sweepStaleRuns).mockResolvedValue([]);
+  vi.mocked(sweepStaleRunsAndDrain).mockResolvedValue({ staleRunIds: [], drained: [] });
+  vi.mocked(dispatchScheduler).mockResolvedValue(undefined);
 });
 
 describe('queue handler — DLQ branch', () => {
@@ -185,8 +190,18 @@ describe('scheduled router queues', () => {
   it('drains both routers on frequent ticks', async () => {
     vi.mocked(sweepStaleRunsAndDrain).mockResolvedValue({ staleRunIds: [], drained: [] });
     await worker.scheduled({ cron: '*/5 * * * *' } as ScheduledController, env, executionCtx);
-    expect(sweepStaleRunsAndDrain).toHaveBeenCalledWith(env, 'efficient', executionCtx);
-    expect(sweepStaleRunsAndDrain).toHaveBeenCalledWith(env, 'frontier', executionCtx);
+    expect(sweepStaleRuns).toHaveBeenCalledTimes(1);
+    expect(sweepStaleRuns).toHaveBeenCalledWith(env, executionCtx);
+    expect(sweepStaleRunsAndDrain).toHaveBeenCalledWith(env, 'efficient', executionCtx, {
+      skipStaleSweep: true,
+      skipSchedulerDispatch: true,
+    });
+    expect(sweepStaleRunsAndDrain).toHaveBeenCalledWith(env, 'frontier', executionCtx, {
+      skipStaleSweep: true,
+      skipSchedulerDispatch: true,
+    });
+    expect(dispatchScheduler).toHaveBeenCalledTimes(1);
+    expect(dispatchScheduler).toHaveBeenCalledWith(env, executionCtx);
     expect(continueDailyReconcile).toHaveBeenCalledWith(env, 'efficient', { ctx: executionCtx });
     expect(continueDailyReconcile).toHaveBeenCalledWith(env, 'frontier', { ctx: executionCtx });
     expect(dailyReconcileSubscriptions).not.toHaveBeenCalled();
@@ -199,7 +214,8 @@ describe('scheduled router queues', () => {
     vi.mocked(publishPlatformRoutingTable).mockResolvedValue(null);
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await worker.scheduled({ cron: '0 5 * * *' } as ScheduledController, env, executionCtx);
-    expect(sweepStaleRuns).toHaveBeenCalledTimes(2);
+    expect(sweepStaleRuns).toHaveBeenCalledTimes(1);
+    expect(sweepStaleRuns).toHaveBeenCalledWith(env, executionCtx);
     expect(dailyReconcileSubscriptions).toHaveBeenCalledTimes(2);
     for (const router of ['efficient', 'frontier'] as const) {
       expect(syncPlatformRegistry).toHaveBeenCalledWith(env, fetch, router, executionCtx);
@@ -283,7 +299,7 @@ describe('scheduled router queues', () => {
     vi.mocked(sweepStaleRunsAndDrain).mockResolvedValue({ staleRunIds: [], drained: [] });
     vi.mocked(continueDailyReconcile).mockResolvedValue({
       ...dailyResult,
-      owners: { status: 'pending', reconciled: 200, pages: 2 },
+      platform: { status: 'pending', attempts: 2, error: 'Model resolution is unavailable.' },
     });
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await worker.scheduled({ cron: '* * * * *' } as ScheduledController, env, executionCtx);
@@ -291,8 +307,8 @@ describe('scheduled router queues', () => {
       .map(([message]) => JSON.parse(String(message)) as Record<string, unknown>)
       .find(entry => entry.event === 'benchmark_queue_drain_tick_completed');
     expect(tick?.dailyAliasSync).toEqual({
-      platform: dailyResult.platform,
-      owners: { status: 'pending', reconciled: 200, pages: 2 },
+      platform: { status: 'pending', attempts: 2, error: 'Model resolution is unavailable.' },
+      owners: dailyResult.owners,
     });
     log.mockRestore();
   });
@@ -304,6 +320,10 @@ describe('scheduled router queues', () => {
     await expect(
       worker.scheduled({ cron: '*/5 * * * *' } as ScheduledController, env, executionCtx)
     ).rejects.toThrow('Benchmark scheduled routers failed');
-    expect(sweepStaleRunsAndDrain).toHaveBeenCalledWith(env, 'frontier', executionCtx);
+    expect(sweepStaleRunsAndDrain).toHaveBeenCalledWith(env, 'frontier', executionCtx, {
+      skipStaleSweep: true,
+      skipSchedulerDispatch: true,
+    });
+    expect(dispatchScheduler).toHaveBeenCalledTimes(1);
   });
 });

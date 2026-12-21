@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync, statSync } from 'fs';
 import { extname, join, relative } from 'path';
-import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
+import { SECURITY_EMAIL, SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 
 const REPOSITORY_ROOT = join(process.cwd(), '../..');
 const SOURCE_ROOTS = [join(process.cwd(), 'src'), join(REPOSITORY_ROOT, 'packages/web-shared/src')];
@@ -102,9 +102,10 @@ describe('email literal guardrail', () => {
     expect(findings).toEqual([]);
   });
 
-  it('defines the support email only in the shared support module', () => {
+  it('defines shared support and security emails only in the shared support module', () => {
     const extensions = new Set([...SOURCE_EXTENSIONS, '.html', '.json']);
     const definition = join(REPOSITORY_ROOT, 'packages/app-shared/src/support.ts');
+    const sharedEmails = new Set([SUPPORT_EMAIL, SECURITY_EMAIL].map(email => email.toLowerCase()));
     const findings = SUPPORT_SOURCE_ROOTS.flatMap(root =>
       listProductionSourceFiles(root, extensions)
     )
@@ -112,7 +113,7 @@ describe('email literal guardrail', () => {
       .flatMap(file => {
         const emails = Array.from(readFileSync(file, 'utf8').matchAll(EMAIL_REGEX));
         return emails
-          .filter(match => match[0].toLowerCase() === SUPPORT_EMAIL.toLowerCase())
+          .filter(match => sharedEmails.has(match[0].toLowerCase()))
           .map(match => `${relative(REPOSITORY_ROOT, file)}: ${match[0]}`);
       });
 

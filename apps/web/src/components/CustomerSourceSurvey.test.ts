@@ -20,6 +20,27 @@ describe('shouldShowCustomerSourceSurvey', () => {
     ).toBe(false);
   });
 
+  it('does not cover the credits purchase surface', () => {
+    expect(shouldShowCustomerSourceSurvey(null, '/credits')).toBe(false);
+    expect(shouldShowCustomerSourceSurvey(null, '/credits/')).toBe(false);
+  });
+
+  it('does not cover the usage analytics surface', () => {
+    expect(shouldShowCustomerSourceSurvey(null, '/usage')).toBe(false);
+    expect(shouldShowCustomerSourceSurvey(null, '/usage/')).toBe(false);
+  });
+
+  it('does not cover the BYOK key and connection surfaces', () => {
+    expect(shouldShowCustomerSourceSurvey(null, '/byok')).toBe(false);
+    expect(shouldShowCustomerSourceSurvey(null, '/byok/')).toBe(false);
+    expect(
+      shouldShowCustomerSourceSurvey(
+        null,
+        '/organizations/2dce8b38-32dc-4b71-b0ec-0e3d646cbdc4/byok'
+      )
+    ).toBe(false);
+  });
+
   it('shows on routes adjacent to product setup flows', () => {
     expect(
       shouldShowCustomerSourceSurvey(

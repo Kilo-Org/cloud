@@ -2,7 +2,6 @@ import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   ENKRYPT_DETECTOR_IDS,
   EnkryptInputDetectorsSchema,
-  EnkryptInputDetectorsUpdateSchema,
   EnkryptInputGuardrailSettingsSchema,
   EnkryptOutputDetectorsSchema,
   type OrganizationSettings,
@@ -59,14 +58,12 @@ const OrganizationGuardrailsConfigSchema = z.object({
 });
 
 /**
- * Saves limit PII detection to the entities admins can select. Omitting `group_id` preserves the
- * saved value, for clients from before groups could be chosen. `output` is accepted only for
- * released mobile builds that still send it: it is ignored unless it enables output guardrails,
- * which are no longer supported. Its detectors are not validated.
+ * Omitting `group_id` preserves the saved value for clients from before groups could be chosen.
+ * Older clients may still send `output`. Only its enabled flag is checked, since output
+ * guardrails are no longer supported.
  */
 const OrganizationGuardrailsUpdateSchema = OrganizationGuardrailsConfigSchema.extend({
   group_id: z.uuid().nullable().optional(),
-  detectors: EnkryptInputDetectorsUpdateSchema,
   output: z.object({ enabled: z.boolean(), detectors: z.unknown() }).optional(),
 });
 
@@ -93,7 +90,7 @@ const OrganizationGuardrailsResponseSchema = OrganizationGuardrailsConfigSchema.
 type DescribedDetector = {
   enabled: boolean;
   action?: string;
-  entities?: string[];
+  groups?: string[];
   banned_keywords?: string[];
   topic?: string[];
   format?: string;
@@ -109,7 +106,7 @@ function describeDetectors<Id extends string>(
     if (!detector.enabled) return [];
     const details: string[] = [];
     if (detector.action) details.push(detector.action);
-    if (detector.entities) details.push(detector.entities.join('/'));
+    if (detector.groups) details.push(detector.groups.join('/'));
     if (detector.banned_keywords) details.push(`${detector.banned_keywords.length} keywords`);
     if (detector.topic) details.push(`${detector.topic.length} topics`);
     if (detector.format) {

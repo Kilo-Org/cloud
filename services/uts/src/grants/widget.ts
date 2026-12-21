@@ -7,14 +7,14 @@ import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { refreshGrants } from '../db/schema';
 import { feedEntriesOfTransaction } from '../revocation/store';
-import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockAccount } from '../subjects/authority-locks';
 import {
   assertAuthorityFence,
   authorityForBoundRow,
   orgAuthorityRole,
+  originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
-  storedOrgAuthority,
 } from '../subjects/selected-sso';
 import { base64url } from '../token/credentials';
 import { claimDeniedAudit } from '../token/denied-audit';
@@ -32,6 +32,7 @@ export async function exchangeWidget(
   tx: UtsDb,
   input: HomeWidgetExchangeInput,
   authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null,
   personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<HomeWidgetExchangeResult> {
   const [located] = await tx
@@ -39,9 +40,6 @@ export async function exchangeWidget(
       accountId: refreshGrants.accountId,
       orgId: refreshGrants.orgId,
       scopes: refreshGrants.allowedScopes,
-      connection: refreshGrants.selectedSsoConnection,
-      organization: refreshGrants.selectedSsoOrganization,
-      activation: refreshGrants.selectedSsoActivation,
     })
     .from(refreshGrants)
     .where(sql`${refreshGrants.tokenHash} = ${input.parentTokenHash}`);
@@ -90,16 +88,16 @@ export async function exchangeWidget(
   // The organization check runs only after the grant proved live and the proof's key matched it:
   // a leaked or revoked refresh token without its key must never learn an org's membership or SSO.
   const requestedOrg = input.orgId;
-  const targetOrg = located.orgId ?? requestedOrg;
+  const targetOrg = parent.orgId ?? requestedOrg;
   authorityForBoundRow(targetOrg, authority);
   if (
     targetOrg !== null &&
     !selectedOrgAuthorityIsCurrent(authority, {
-      connection: located.connection,
-      organization: located.organization,
+      connection: parent.selectedSsoConnection,
+      organization: parent.selectedSsoOrganization,
     })
   )
-    return { outcome: located.orgId === null ? 'org_denied' : 'invalid_grant' };
+    return { outcome: parent.orgId === null ? 'org_denied' : 'invalid_grant' };
   // A prepared hold that began on an active account masks it as blocked while the removal is in
   // flight. The hold clears on its own, so the exchange answers a retryable 503 instead of the
   // terminal refusal that would make the app latch a widget-grant refusal. A hold that began
@@ -122,22 +120,24 @@ export async function exchangeWidget(
     const decision = personalGrantSsoDecision(personal, proof, {
       flow: 'home_widget',
       clientKind: 'first_party',
+      grantId: parent.id,
     });
     if (!decision.ok) {
       if (decision.reason === 'domain_sso' && requestedOrg !== null)
         return { outcome: 'org_denied' };
       return { outcome: 'invalid_grant' };
     }
-  }
-  if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
-  authorityForBoundRow(parent.orgId ?? requestedOrg, authority);
-  if (
-    !storedOrgAuthority(authority, {
+  } else if (
+    !originalConnectionLive(sessionSso, {
       connection: parent.selectedSsoConnection,
       organization: parent.selectedSsoOrganization,
-    }).allowed
-  )
+    })
+  ) {
+    // An organization-bound parent keeps its original WorkOS connection check even where the
+    // organization does not require SSO: disabling that connection revokes the widget exchange.
     return { outcome: 'invalid_grant' };
+  }
+  if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
   const { scope } = input;
   if (scope !== 'kilo-api:home-widget.use' || !parent.scopes.includes(scope))
     return { outcome: 'invalid_scope' };

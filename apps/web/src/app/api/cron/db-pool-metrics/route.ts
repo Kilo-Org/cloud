@@ -1,4 +1,4 @@
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
@@ -65,11 +65,8 @@ async function scrapeDatabase(
 }
 
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  const authHeader = request.headers.get('authorization');
-  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) return refusal;
 
   const serviceRoleKey = await readServerSecret('SUPABASE_SERVICE_ROLE_KEY').catch(() => '');
   if (!serviceRoleKey) {

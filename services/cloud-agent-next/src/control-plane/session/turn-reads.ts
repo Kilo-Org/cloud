@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, lt, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, lt, sql } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import {
   kilo2ConversationMessageSchema,
@@ -31,12 +31,20 @@ function parseRootMessage(row: StoredEvent | null, scope: Scope): NativeMessage 
   return { message: parsed.data.message, parentID: parsed.data.parentID };
 }
 
-function readRootMessage(queries: EntityReader, scope: Scope, messageId: string) {
-  const parsed = parseRootMessage(queries.findByEntityId(`message/${messageId}`), scope);
+function rootMessageFromRow(row: StoredEvent | null, scope: Scope, messageId: string) {
+  const parsed = parseRootMessage(row, scope);
   return parsed?.message.id === messageId ? parsed : null;
 }
 
-const messageRows = and(gte(events.entity_id, 'message/'), lt(events.entity_id, 'message0'));
+function readRootMessage(queries: EntityReader, scope: Scope, messageId: string) {
+  return rootMessageFromRow(queries.findByEntityId(`message/${messageId}`), scope, messageId);
+}
+
+// Literal bounds (not bound parameters) so SQLite can match idx_events_messages_session_id.
+const messageRows = and(
+  sql`${events.entity_id} >= 'message/'`,
+  sql`${events.entity_id} < 'message0'`
+);
 const rootSession = (kiloSessionId: string) =>
   sql`json_extract(${events.payload}, '$.properties.sessionID') = ${kiloSessionId}`;
 
@@ -46,12 +54,11 @@ const rootSession = (kiloSessionId: string) =>
  */
 function turnStartRow(
   db: DrizzleSqliteDODatabase,
-  queries: EntityReader,
+  targetRow: StoredEvent | null,
   scope: Scope,
   messageId: string
 ): number | null {
-  const user = queries.findByEntityId(`message/${messageId}`);
-  if (user !== null && user.session_id === scope.sessionId) return user.id;
+  if (targetRow !== null && targetRow.session_id === scope.sessionId) return targetRow.id;
   const answer = db
     .select({ id: events.id })
     .from(events)
@@ -67,6 +74,51 @@ function turnStartRow(
     .limit(1)
     .get();
   return answer?.id ?? null;
+}
+
+const NEXT_TURN_BATCH_SIZE = 64;
+
+/**
+ * The row id of the first later control-plane message that belongs to this session and starts
+ * after `fromId`. Looks up the message ids in bounded batches with a projection that skips the
+ * payload and preserves the caller's iteration order.
+ */
+function findNextTurnBoundaryId(
+  db: DrizzleSqliteDODatabase,
+  scope: Scope,
+  fromId: number,
+  laterMessageIds: Iterable<string>
+): number | null {
+  let batch: string[] = [];
+  const flush = (): number | null => {
+    if (batch.length === 0) return null;
+    const rows = db
+      .select({ entity_id: events.entity_id, id: events.id })
+      .from(events)
+      .where(
+        and(
+          eq(events.session_id, scope.sessionId),
+          gt(events.id, fromId),
+          inArray(events.entity_id, batch)
+        )
+      )
+      .all();
+    if (rows.length === 0) {
+      batch = [];
+      return null;
+    }
+    const byEntityId = new Map(rows.map(row => [row.entity_id, row.id]));
+    const found = batch.find(entityId => byEntityId.has(entityId));
+    batch = [];
+    return found === undefined ? null : (byEntityId.get(found) ?? null);
+  };
+  for (const laterId of laterMessageIds) {
+    batch.push(`message/${laterId}`);
+    if (batch.length < NEXT_TURN_BATCH_SIZE) continue;
+    const found = flush();
+    if (found !== null) return found;
+  }
+  return flush();
 }
 
 /**
@@ -141,18 +193,11 @@ export function readTurnDigest(input: {
 }): { text: string; truncated: boolean } {
   const scope = { sessionId: input.sessionId, kiloSessionId: input.kiloSessionId };
   const { messageId } = input.message;
-  const user = readRootMessage(input.queries, scope, messageId);
-  const fromId = turnStartRow(input.db, input.queries, scope, messageId);
-  let beforeId: number | null = null;
-  if (fromId !== null) {
-    for (const laterId of input.laterMessageIds) {
-      const row = input.queries.findByEntityId(`message/${laterId}`);
-      if (row !== null && row.session_id === scope.sessionId && row.id > fromId) {
-        beforeId = row.id;
-        break;
-      }
-    }
-  }
+  const targetRow = input.queries.findByEntityId(`message/${messageId}`);
+  const user = rootMessageFromRow(targetRow, scope, messageId);
+  const fromId = turnStartRow(input.db, targetRow, scope, messageId);
+  const beforeId =
+    fromId === null ? null : findNextTurnBoundaryId(input.db, scope, fromId, input.laterMessageIds);
   const answers = peek(
     fromId === null
       ? ([] as Kilo2Message[])[Symbol.iterator]()
@@ -169,7 +214,7 @@ export function readTurnDigest(input: {
   // message of the batch. An earlier message of the batch names it only through its settlement.
   const settled = input.message.settlement?.assistantMessageId;
   if (answers.first === undefined && settled !== undefined) {
-    const shared = readRootMessage(input.queries, scope, settled);
+    const shared = settled === messageId ? user : readRootMessage(input.queries, scope, settled);
     if (shared !== null && shared.message.type === 'assistant') {
       source = [shared.message];
       answeredWithLaterMessage = shared.parentID !== messageId;

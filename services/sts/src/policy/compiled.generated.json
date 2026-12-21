@@ -75,8 +75,7 @@
       "kind": "worker-binding"
     },
     "secrets": [
-      "AUDIT_RELAY_AXIOM_TOKEN",
-      "INFISICAL_EU_AUDIT_READ_TOKEN"
+      "AUDIT_RELAY_AXIOM_TOKEN"
     ],
     "environmentGrants": {
       "production": {
@@ -125,7 +124,8 @@
       "web:usage.classifier.record",
       "auto-routing-benchmark:routing-tables.read",
       "auto-routing-benchmark:client-eval.execute",
-      "ai-gateway:auto-routing.denied-models.read"
+      "ai-gateway:auto-routing.denied-models.read",
+      "uts-feed:revocation.read"
     ]
   },
   "bouncer-watch.yaml": {
@@ -160,6 +160,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/cloud-agent-sentry-sourcemaps.yml@refs/heads/main"
       ],
@@ -192,6 +193,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/kilo-mcp-catalog.yml@refs/heads/main"
       ],
@@ -218,6 +220,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/extension-store-release.yml@refs/heads/main"
       ],
@@ -290,6 +293,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main"
       ],
@@ -324,6 +328,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/deploy-audit-relay.yml@refs/heads/main"
       ],
@@ -460,6 +465,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/deploy-cloud-agent-next.yml@refs/heads/main"
       ],
@@ -545,6 +551,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/kilo-mcp-catalog.yml@refs/heads/main"
       ],
@@ -600,6 +607,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/cloud-agent-runtime-publish.yml@refs/heads/main"
       ],
@@ -628,7 +636,7 @@
         "intendedScripts": [],
         "ttlSeconds": 3600,
         "maxActive": 1,
-        "maxPerHour": 12
+        "maxPerHour": 30
       }
     ]
   },
@@ -646,6 +654,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main"
       ],
@@ -856,6 +865,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/deploy-internal-read-proxy.yml@refs/heads/main"
       ],
@@ -1003,6 +1013,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/deploy-o11y.yml@refs/heads/main"
       ],
@@ -1067,6 +1078,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/deploy-sts.yml@refs/heads/main"
       ],
@@ -1109,7 +1121,7 @@
           }
         ],
         "zones": [
-          "9f7103cbcadbe93a052c120f231e8507"
+          "9015982a6cbafaed20fc9ed84b5fdaca"
         ],
         "intendedScripts": [
           "sts"
@@ -1139,6 +1151,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/deploy-uts-feed.yml@refs/heads/main"
       ],
@@ -1206,6 +1219,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/deploy-uts.yml@refs/heads/main"
       ],
@@ -1259,6 +1273,81 @@
         "intendedRoutes": [],
         "ttlSeconds": 3600,
         "maxActive": 1,
+        "maxPerHour": 12,
+        "maxPerRun": 2
+      }
+    ]
+  },
+  "ci-eas-env-sync.yaml": {
+    "workload": "ci-eas-env-sync",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/cloud",
+      "repositoryId": "1145038391",
+      "repositoryOwnerId": "201822503",
+      "environment": "production-eas-env-sync",
+      "refs": [
+        "refs/heads/main"
+      ],
+      "requireRefProtected": true,
+      "jobWorkflowRefs": [
+        "Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main"
+      ],
+      "callerWorkflowRefs": [
+        "Kilo-Org/cloud/.github/workflows/sync-env-vars.yml@refs/heads/main"
+      ],
+      "events": [
+        "push",
+        "schedule",
+        "workflow_dispatch"
+      ]
+    },
+    "secrets": [
+      "EXPO_TOKEN",
+      "SENTRY_AUTH_TOKEN"
+    ]
+  },
+  "ci-env-sync-github.yaml": {
+    "workload": "ci-env-sync-github",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/cloud",
+      "repositoryId": "1145038391",
+      "repositoryOwnerId": "201822503",
+      "environment": "production-env-sync",
+      "refs": [
+        "refs/heads/main"
+      ],
+      "requireRefProtected": true,
+      "jobWorkflowRefs": [
+        "Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main"
+      ],
+      "callerWorkflowRefs": [
+        "Kilo-Org/cloud/.github/workflows/sync-env-vars.yml@refs/heads/main"
+      ],
+      "events": [
+        "push",
+        "schedule",
+        "workflow_dispatch"
+      ]
+    },
+    "secrets": [],
+    "dynamic": [
+      {
+        "grant": "github-app-token",
+        "installation": "kilo-env-sync",
+        "repositories": [
+          "Kilo-Org/cloud"
+        ],
+        "permissions": {
+          "actions_variables": "write"
+        },
         "maxPerHour": 12,
         "maxPerRun": 2
       }
@@ -1374,6 +1463,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/kilo-app-changelog-history.yml@refs/heads/main"
       ],
@@ -1400,6 +1490,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/kilo-app-changelog-history.yml@refs/heads/main"
       ],
@@ -1437,6 +1528,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/kilo-app-release.yml@refs/heads/main"
       ],
@@ -1464,6 +1556,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/kilo-app-release.yml@refs/heads/main"
       ],
@@ -1490,6 +1583,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/kilo-app-release.yml@refs/heads/main"
       ],
@@ -1811,6 +1905,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main"
       ],
@@ -1894,19 +1989,12 @@
       "environment": "automation",
       "jobWorkflowRefs": [
         "Kilo-Org/kilocode/.github/workflows/nix-hashes.yml@refs/heads/main",
-        "Kilo-Org/kilocode/.github/workflows/prepare-jetbrains-release.yml@refs/heads/main",
-        "Kilo-Org/kilocode/.github/workflows/docs-sync.yml@refs/heads/main"
+        "Kilo-Org/kilocode/.github/workflows/prepare-jetbrains-release.yml@refs/heads/main"
       ],
       "events": [
         "push",
         "workflow_dispatch"
-      ],
-      "jobWorkflowEvents": {
-        "Kilo-Org/kilocode/.github/workflows/docs-sync.yml@refs/heads/main": [
-          "schedule",
-          "workflow_dispatch"
-        ]
-      }
+      ]
     },
     "secrets": [],
     "dynamic": [
@@ -1976,35 +2064,6 @@
       }
     ]
   },
-  "ci-kilocode-docs-sync.yaml": {
-    "workload": "ci-kilocode-docs-sync",
-    "environments": [
-      "production"
-    ],
-    "identity": {
-      "kind": "github-oidc",
-      "repository": "Kilo-Org/kilocode",
-      "repositoryId": "946087422",
-      "repositoryOwnerId": "201822503",
-      "environment": "agent",
-      "refs": [
-        "refs/heads/main"
-      ],
-      "jobWorkflowRefs": [
-        "Kilo-Org/kilocode/.github/workflows/docs-sync.yml@refs/heads/main"
-      ],
-      "events": [
-        "schedule",
-        "workflow_dispatch"
-      ],
-      "directWorkflow": true,
-      "legacySubject": true
-    },
-    "scopes": [
-      "uts:bot-token.mint"
-    ],
-    "secrets": []
-  },
   "ci-kilocode-landing-review-bot.yaml": {
     "workload": "ci-kilocode-landing-review-bot",
     "environments": [
@@ -2046,6 +2105,7 @@
       "environment": "automation",
       "jobWorkflowRefs": [
         "Kilo-Org/kilocode/.github/workflows/outdated-kilo-deps.yml@refs/heads/main",
+        "Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main",
         "Kilo-Org/kilocode/.github/workflows/stale-alerts-report.yml@refs/heads/main",
         "Kilo-Org/kilocode/.github/workflows/stale-bot-pr-notify.yml@refs/heads/main",
         "Kilo-Org/kilocode/.github/workflows/v2-upstream-release-notify.yml@refs/heads/main"
@@ -2113,6 +2173,20 @@
       "KILOCODE_JETBRAINS_PRIVATE_KEY",
       "KILOCODE_JETBRAINS_PRIVATE_KEY_PASSWORD",
       "KILOCODE_JETBRAINS_CERTIFICATE_CHAIN"
+    ],
+    "dynamic": [
+      {
+        "grant": "github-app-token",
+        "installation": "kilo-maintainer",
+        "repositories": [
+          "Kilo-Org/kilocode"
+        ],
+        "permissions": {
+          "members": "read"
+        },
+        "maxPerHour": 12,
+        "maxPerRun": 4
+      }
     ]
   },
   "ci-kilocode-release-macos.yaml": {
@@ -2137,6 +2211,41 @@
     "secrets": [
       "OSX_BUILD_CERTIFICATE_BASE64",
       "OSX_P12_PASSWORD"
+    ]
+  },
+  "ci-kilocode-release-push.yaml": {
+    "workload": "ci-kilocode-release-push",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/kilocode",
+      "repositoryId": "946087422",
+      "repositoryOwnerId": "201822503",
+      "legacySubject": true,
+      "environment": "release-commit-push",
+      "jobWorkflowRefs": [
+        "Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main"
+      ],
+      "events": [
+        "workflow_dispatch"
+      ]
+    },
+    "secrets": [],
+    "dynamic": [
+      {
+        "grant": "github-app-token",
+        "installation": "kilo-release-committer",
+        "repositories": [
+          "Kilo-Org/kilocode"
+        ],
+        "permissions": {
+          "contents": "write"
+        },
+        "maxPerHour": 6,
+        "maxPerRun": 2
+      }
     ]
   },
   "ci-kilocode-release.yaml": {
@@ -2244,6 +2353,46 @@
     ],
     "secrets": []
   },
+  "ci-kwf-deps-bump.yaml": {
+    "workload": "ci-kwf-deps-bump",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/kilo-workflow",
+      "repositoryId": "1318016543",
+      "repositoryOwnerId": "201822503",
+      "environment": "kwf-deps-bump",
+      "refs": [
+        "refs/heads/main"
+      ],
+      "requireRefProtected": true,
+      "jobWorkflowRefs": [
+        "Kilo-Org/kilo-workflow/.github/workflows/weekly-deps-bump.yml@refs/heads/main"
+      ],
+      "directWorkflow": true,
+      "events": [
+        "schedule",
+        "workflow_dispatch"
+      ]
+    },
+    "secrets": [],
+    "dynamic": [
+      {
+        "grant": "github-app-token",
+        "installation": "kwf-publisher",
+        "repositories": [
+          "Kilo-Org/kilo-workflow"
+        ],
+        "permissions": {
+          "contents": "write",
+          "pull_requests": "write"
+        },
+        "maxPerHour": 4
+      }
+    ]
+  },
   "ci-kwf-infra-drift.yaml": {
     "workload": "ci-kwf-infra-drift",
     "environments": [
@@ -2285,6 +2434,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/meta-janitor-approve.yml@refs/heads/main"
       ],
@@ -2321,6 +2471,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/prod-operator-script.yml@refs/heads/main"
       ],
@@ -2329,6 +2480,9 @@
       ]
     },
     "secrets": [],
+    "scopes": [
+      "web:operator.read"
+    ],
     "dynamic": [
       {
         "grant": "db-migration-lease",
@@ -2355,6 +2509,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/prod-operator-script.yml@refs/heads/main"
       ],
@@ -2363,6 +2518,9 @@
       ]
     },
     "secrets": [],
+    "scopes": [
+      "web:operator.write"
+    ],
     "dynamic": [
       {
         "grant": "db-migration-lease",
@@ -2389,6 +2547,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/uts-production-migrations.yml@refs/heads/main"
       ],
@@ -2426,6 +2585,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/cloud/.github/workflows/promote-vercel-deployment.yml@refs/heads/main"
       ],
@@ -2487,7 +2647,13 @@
       "uts:delegation-renew",
       "uts:work-grant.runtime",
       "uts:discord-stream.register",
-      "uts:discord-stream.redeem"
+      "uts:discord-stream.redeem",
+      "uts-feed:revocation.read",
+      "git-token-service:rpc.tokens.read",
+      "git-token-service:rpc.cloud-agent",
+      "session-ingest:rpc.cloud-agent",
+      "uts:tickets.redeem",
+      "webhook-agent-ingest:runtime-admission.authorize"
     ]
   },
   "cloudflare-gmail-push.yaml": {
@@ -2498,9 +2664,7 @@
     "identity": {
       "kind": "worker-binding"
     },
-    "secrets": [
-      "INTERNAL_API_SECRET"
-    ],
+    "secrets": [],
     "scopes": [
       "kiloclaw:platform.status.read",
       "kiloclaw:platform.gateway-token.read",
@@ -2538,7 +2702,8 @@
     "scopes": [
       "web:security-notifications.dispatch",
       "github-egress-rest:cloudflare-security-sync",
-      "github-egress-git:cloudflare-security-sync"
+      "github-egress-git:cloudflare-security-sync",
+      "git-token-service:rpc.tokens.read"
     ]
   },
   "cloudflare-webhook-agent-ingest.yaml": {
@@ -2557,7 +2722,8 @@
       "cloud-agent-next:session.prepare",
       "cloud-agent-next:balance.bypass",
       "uts:token-exchange",
-      "uts:work-grant.revoke"
+      "uts:work-grant.revoke",
+      "kilo-chat:messages.post-as-user"
     ]
   },
   "community-contributions-dashboard.yaml": {
@@ -2603,9 +2769,7 @@
     "identity": {
       "kind": "worker-binding"
     },
-    "secrets": [
-      "CONTAINER_BILLING_CLOUD_AGENT_USER_IDS"
-    ],
+    "secrets": [],
     "scopes": [
       "web:compute-balance-alert.send"
     ]
@@ -2620,6 +2784,9 @@
     },
     "secrets": [
       "NEXTAUTH_SECRET"
+    ],
+    "scopes": [
+      "uts-feed:revocation.read"
     ]
   },
   "factory-vault.yaml": {
@@ -2660,14 +2827,12 @@
       "GITHUB_APP_PRIVATE_KEY",
       "GITHUB_LITE_APP_PRIVATE_KEY",
       "GITHUB_APP_CLIENT_SECRET",
-      "GITLAB_CLIENT_SECRET",
-      "BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY",
-      "USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY",
-      "USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS"
+      "GITLAB_CLIENT_SECRET"
     ],
     "scopes": [
       "github-egress-rest:git-token-service",
-      "github-egress-git:git-token-service"
+      "github-egress-git:git-token-service",
+      "uts-feed:revocation.read"
     ]
   },
   "internal-read-proxy.yaml": {
@@ -2681,14 +2846,23 @@
     "secrets": [
       "IRP_AXIOM_QUERY_TOKEN",
       "IRP_SENTRY_READ_TOKEN",
+      "IRP_POSTHOG_READ_TOKEN",
       "IRP_R2_ACCESS_KEY_ID",
       "IRP_R2_SECRET_ACCESS_KEY",
       "IRP_CF_AE_READ_TOKEN",
+      "IRP_CF_BILLING_READ_TOKEN",
+      "IRP_CF_PPROF_READ_TOKEN",
+      "IRP_VERCEL_BILLING_TOKEN",
+      "IRP_AWS_COST_ACCESS_KEY_ID",
+      "IRP_AWS_COST_SECRET_ACCESS_KEY",
+      "IRP_AXIOM_AUDIT_READ_TOKEN",
+      "IRP_PYLON_READ_TOKEN",
       "IRP_DO_RPC_HMAC_KEY",
       "IRP_DO_RPC_HMAC_KEY_PREVIOUS"
     ],
     "scopes": [
-      "web:internal-read-proxy.eligibility.read"
+      "web:internal-read-proxy.eligibility.read",
+      "uts-feed:revocation.read"
     ]
   },
   "kilo-ai-attribution.yaml": {
@@ -2701,6 +2875,9 @@
     },
     "secrets": [
       "NEXTAUTH_SECRET"
+    ],
+    "scopes": [
+      "uts-feed:revocation.read"
     ]
   },
   "kilo-chat.yaml": {
@@ -2721,6 +2898,9 @@
       "R2_ACCESS_KEY_ID",
       "R2_SECRET_ACCESS_KEY",
       "GATEWAY_TOKEN_SECRET"
+    ],
+    "scopes": [
+      "uts-feed:revocation.read"
     ]
   },
   "kilo-code-review-worker.yaml": {
@@ -2754,7 +2934,8 @@
     },
     "secrets": [],
     "scopes": [
-      "uts:token-exchange"
+      "uts:token-exchange",
+      "uts-feed:revocation.read"
     ]
   },
   "kilo-ops.yaml": {
@@ -2778,9 +2959,7 @@
     "identity": {
       "kind": "worker-binding"
     },
-    "secrets": [
-      "INTERNAL_API_SECRET"
-    ],
+    "secrets": [],
     "scopes": [
       "kiloclaw:platform.lifecycle.write",
       "web:kiloclaw.billing-side-effects.write"
@@ -2794,9 +2973,7 @@
     "identity": {
       "kind": "worker-binding"
     },
-    "secrets": [
-      "INTERNAL_API_SECRET"
-    ],
+    "secrets": [],
     "scopes": [
       "kiloclaw:platform.inbound-email.deliver"
     ]
@@ -2812,7 +2989,8 @@
     "secrets": [],
     "scopes": [
       "web:kiloclaw.instance-ready.write",
-      "web:kiloclaw.scheduled-actions.write"
+      "web:kiloclaw.scheduled-actions.write",
+      "kilo-chat:sandbox.destroy"
     ]
   },
   "kilocode-landing.yaml": {
@@ -2841,6 +3019,45 @@
       "LAUNCH_PARTNER_WEBHOOK_URL"
     ]
   },
+  "kwf-e2e-runner.yaml": {
+    "workload": "kwf-e2e-runner",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "gcp-oidc",
+      "serviceAccountEmail": "kwf-e2e-runner@kilocode.iam.gserviceaccount.com",
+      "subject": "109949975672859945241"
+    },
+    "secrets": [
+      "KWF_E2E_WEB_PASSKEY_JSON",
+      "KWF_E2E_EXT_PASSKEY_JSON",
+      "KWF_E2E_MOBILE_ATTESTATION_PRIVATE_KEY_PEM"
+    ],
+    "localOnlySecrets": [
+      "KWF_E2E_WEB_PASSKEY_JSON",
+      "KWF_E2E_EXT_PASSKEY_JSON",
+      "KWF_E2E_MOBILE_ATTESTATION_PRIVATE_KEY_PEM"
+    ],
+    "scopes": [
+      "uts:bot-token.mint"
+    ],
+    "dynamic": [
+      {
+        "grant": "github-app-token",
+        "installation": "kwf-readonly",
+        "repositories": [
+          "Kilo-Org/cloud"
+        ],
+        "permissions": {
+          "actions": "read",
+          "contents": "read",
+          "pull_requests": "read"
+        },
+        "maxPerHour": 30
+      }
+    ]
+  },
   "kwf-fixer-launcher.yaml": {
     "workload": "kwf-fixer-launcher",
     "environments": [
@@ -2853,9 +3070,13 @@
       "subject": "100757197578204354553"
     },
     "secrets": [
-      "KWF_SLACK_ALERT_WEBHOOK_URL"
+      "KWF_EVGENY_REVIEW_SECRET",
+      "KWF_SLACK_ALERT_WEBHOOK_URL",
+      "KWF_SLACK_FEED_WEBHOOK_URL"
     ],
-    "scopes": [],
+    "scopes": [
+      "internal-read-proxy:posthog.read"
+    ],
     "dynamic": [
       {
         "grant": "github-app-token",
@@ -2864,12 +3085,13 @@
           "Kilo-Org/cloud"
         ],
         "permissions": {
+          "actions": "read",
           "contents": "read",
           "pull_requests": "read",
           "checks": "read",
           "statuses": "read"
         },
-        "maxPerHour": 30
+        "maxPerHour": 120
       },
       {
         "grant": "github-app-token",
@@ -2878,12 +3100,13 @@
           "Kilo-Org/bouncer"
         ],
         "permissions": {
+          "actions": "read",
           "contents": "read",
           "pull_requests": "read",
           "checks": "read",
           "statuses": "read"
         },
-        "maxPerHour": 30
+        "maxPerHour": 120
       },
       {
         "grant": "github-app-token",
@@ -2897,7 +3120,7 @@
           "checks": "read",
           "statuses": "read"
         },
-        "maxPerHour": 30
+        "maxPerHour": 120
       }
     ]
   },
@@ -2926,12 +3149,13 @@
           "Kilo-Org/cloud"
         ],
         "permissions": {
+          "actions": "read",
           "contents": "read",
           "pull_requests": "read",
           "checks": "read",
           "statuses": "read"
         },
-        "maxPerHour": 30
+        "maxPerHour": 240
       },
       {
         "grant": "github-app-token",
@@ -2940,12 +3164,13 @@
           "Kilo-Org/bouncer"
         ],
         "permissions": {
+          "actions": "read",
           "contents": "read",
           "pull_requests": "read",
           "checks": "read",
           "statuses": "read"
         },
-        "maxPerHour": 30
+        "maxPerHour": 240
       },
       {
         "grant": "github-app-token",
@@ -2959,7 +3184,7 @@
           "checks": "read",
           "statuses": "read"
         },
-        "maxPerHour": 30
+        "maxPerHour": 240
       }
     ]
   },
@@ -2975,12 +3200,60 @@
       "subject": "105242345012212103847"
     },
     "secrets": [
-      "KWF_GITHUB_PAT",
       "KWF_GPG_SIGNING_KEY",
       "KWF_SLACK_ALERT_WEBHOOK_URL"
     ],
     "scopes": [
       "uts:bot-token.mint"
+    ],
+    "dynamic": [
+      {
+        "grant": "github-app-token",
+        "installation": "kwf-publisher",
+        "repositories": [
+          "Kilo-Org/cloud"
+        ],
+        "permissions": {
+          "contents": "write",
+          "pull_requests": "write",
+          "issues": "write",
+          "checks": "read",
+          "statuses": "read",
+          "workflows": "write"
+        },
+        "maxPerHour": 240
+      },
+      {
+        "grant": "github-app-token",
+        "installation": "kwf-publisher",
+        "repositories": [
+          "Kilo-Org/bouncer"
+        ],
+        "permissions": {
+          "contents": "write",
+          "pull_requests": "write",
+          "issues": "write",
+          "checks": "read",
+          "statuses": "read",
+          "workflows": "write"
+        },
+        "maxPerHour": 240
+      },
+      {
+        "grant": "github-app-token",
+        "installation": "kwf-publisher",
+        "repositories": [
+          "Kilo-Org/kilocode"
+        ],
+        "permissions": {
+          "contents": "write",
+          "pull_requests": "write",
+          "issues": "write",
+          "checks": "read",
+          "statuses": "read"
+        },
+        "maxPerHour": 240
+      }
     ]
   },
   "kwf-scanner.yaml": {
@@ -2995,10 +3268,18 @@
       "subject": "106644449633204944029"
     },
     "secrets": [
+      "KWF_ORCAROUTER_API_KEY",
       "KWF_SLACK_ALERT_WEBHOOK_URL"
     ],
     "scopes": [
-      "uts:bot-token.mint"
+      "uts:bot-token.mint",
+      "internal-read-proxy:axiom.read",
+      "internal-read-proxy:billing.read",
+      "internal-read-proxy:db.explain",
+      "internal-read-proxy:sentry.read",
+      "internal-read-proxy:posthog.read",
+      "internal-read-proxy:pylon.read",
+      "internal-read-proxy:perf-profile.read"
     ],
     "dynamic": [
       {
@@ -3008,10 +3289,11 @@
           "Kilo-Org/cloud"
         ],
         "permissions": {
+          "actions": "read",
           "contents": "read",
           "pull_requests": "read"
         },
-        "maxPerHour": 30
+        "maxPerHour": 60
       },
       {
         "grant": "github-app-token",
@@ -3020,10 +3302,11 @@
           "Kilo-Org/bouncer"
         ],
         "permissions": {
+          "actions": "read",
           "contents": "read",
           "pull_requests": "read"
         },
-        "maxPerHour": 30
+        "maxPerHour": 60
       },
       {
         "grant": "github-app-token",
@@ -3035,7 +3318,7 @@
           "contents": "read",
           "pull_requests": "read"
         },
-        "maxPerHour": 30
+        "maxPerHour": 60
       }
     ]
   },
@@ -3064,6 +3347,9 @@
     },
     "secrets": [
       "NEXTAUTH_SECRET"
+    ],
+    "scopes": [
+      "uts-feed:revocation.read"
     ]
   },
   "models-health-check.yaml": {
@@ -3094,7 +3380,9 @@
     ],
     "scopes": [
       "web:glanceable-snapshot.read",
-      "uts:grants.live.read"
+      "uts:grants.live.read",
+      "uts-feed:revocation.read",
+      "uts-feed:widget-revocations.read"
     ]
   },
   "o11y.yaml": {
@@ -3156,7 +3444,8 @@
       "github-egress-git:security-auto-analysis",
       "uts:token-exchange",
       "uts:work-grant.revoke",
-      "uts:work-grant.derive"
+      "uts:work-grant.derive",
+      "git-token-service:rpc.tokens.read"
     ]
   },
   "session-ingest.yaml": {
@@ -3174,7 +3463,8 @@
     "scopes": [
       "session-sync:hosted-lifecycle.write",
       "session-sync:summaries.read",
-      "session-sync:transcript.read"
+      "session-sync:transcript.read",
+      "uts-feed:revocation.read"
     ]
   },
   "session-sync.yaml": {
@@ -3189,6 +3479,23 @@
       "NEXTAUTH_SECRET",
       "SESSION_SYNC_SECRET",
       "CLIENT_GEO_HASH_KEY"
+    ],
+    "scopes": [
+      "uts-feed:revocation.read",
+      "uts:tickets.redeem"
+    ]
+  },
+  "sts.yaml": {
+    "workload": "sts",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "worker-binding"
+    },
+    "secrets": [],
+    "scopes": [
+      "uts-feed:revocation.read"
     ]
   },
   "usage-ingest.yaml": {
@@ -3220,8 +3527,13 @@
       "R2_ACCESS_KEY_ID",
       "R2_SECRET_ACCESS_KEY"
     ],
+    "localOnlySecrets": [
+      "R2_ACCESS_KEY_ID",
+      "R2_SECRET_ACCESS_KEY"
+    ],
     "scopes": [
-      "web:user-data-exports.ready"
+      "web:user-data-exports.ready",
+      "uts-feed:revocation.read"
     ]
   },
   "uts.yaml": {
@@ -3247,7 +3559,6 @@
       "SIGNIN_WORKOS_API_KEY",
       "UTS_MAILGUN_SENDING_KEY",
       "UTS_TURNSTILE_SECRET_KEY",
-      "ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY",
       "CLIENT_GEO_HASH_KEY",
       "UTS_DO_RPC_HMAC_KEY",
       "UTS_DO_RPC_HMAC_KEY_PREVIOUS"
@@ -3260,8 +3571,10 @@
           "web:bot-link.validate",
           "web:uts-sign-in.resolve",
           "web:uts-sign-in.create",
+          "web:uts-sign-in.link",
           "web:uts-sso.resolve",
-          "web:uts-orgs.list"
+          "web:uts-orgs.list",
+          "webhook-agent-ingest:runtime-admission.authorize"
         ],
         "secrets": [
           "UTS_RUNTIME_DELEGATION_PEPPER"
@@ -3349,6 +3662,7 @@
           "auto-routing-benchmark:admin.write",
           "auto-routing-benchmark:routing-tables.read",
           "kilo-chat:messages.post-as-user",
+          "kiloclaw:platform.web.call",
           "cloud-agent-next:session.prepare",
           "cloud-agent-next:session.cleanup",
           "cloud-agent-next:balance.bypass",
@@ -3368,7 +3682,6 @@
           "uts:work-grant.revoke",
           "uts:grants.live.read",
           "uts:workflow-token.mint",
-          "uts:workflow-grant.migrate-git-forge",
           "uts:keys.revoke-kid",
           "uts:recovery.clear",
           "uts:browser-sessions.end",
@@ -3418,7 +3731,6 @@
           "POSTGRES_REPLICA_US_URL",
           "POSTGRES_REPLICA_EU_URL",
           "POSTGRES_REPLICA_EU_URL_2",
-          "CLOUD_AGENT_DISPATCH_HEALTH_SECRET",
           "CLOUD_AGENT_STREAM_TICKET_SECRET",
           "CODE_REVIEW_HEALTH_SECRET",
           "UPTIME_PROBE_SECRET",
@@ -3432,12 +3744,14 @@
           "BITBUCKET_CLIENT_SECRET",
           "BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS",
           "BYOK_ENCRYPTION_KEY",
+          "BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID",
           "BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY",
           "CALLBACK_TOKEN_SECRET",
           "CF_ANALYTICS_ENGINE_TOKEN",
           "CHURNKEY_API_SECRET",
           "CLAUDE_FEDERATION_PRIVATE_KEY",
           "CLOUDFLARE_ANALYTICS_API_TOKEN",
+          "CONTRIBUTOR_CHAMPION_TEAM_EMAILS",
           "CREDIT_CATEGORIES_ENCRYPTION_KEY",
           "CREDIT_CATEGORIES_ENCRYPTION_KEY_V2",
           "CRON_SECRET",
@@ -3454,17 +3768,20 @@
           "GITHUB_APP_CLIENT_SECRET",
           "GITHUB_APP_PRIVATE_KEY",
           "GITHUB_APP_WEBHOOK_SECRET",
+          "GITHUB_APP_WEBHOOK_SECRET_PREVIOUS",
           "GITHUB_CLIENT_SECRET",
           "GITHUB_LITE_APP_CLIENT_SECRET",
           "GITHUB_LITE_APP_PRIVATE_KEY",
           "GITHUB_LITE_APP_WEBHOOK_SECRET",
+          "GITHUB_LITE_APP_WEBHOOK_SECRET_PREVIOUS",
           "GITLAB_CLIENT_SECRET",
           "GITLAB_PROJECT_WEBHOOK_SIGNING_KEY",
           "GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY",
           "GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY",
           "GOOGLE_CLIENT_SECRET",
-          "GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET",
           "GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY",
+          "IMPACT_ACCOUNT_SID",
+          "IMPACT_ADVOCATE_ACCOUNT_SID",
           "IMPACT_ADVOCATE_AUTH_TOKEN",
           "IMPACT_AUTH_TOKEN",
           "ITERABLE_API_KEY",
@@ -3482,7 +3799,6 @@
           "POSTHOG_QUERY_API_KEY",
           "PYLON_API_KEY",
           "PYLON_IDENTITY_SECRET",
-          "QDRANT_API_KEY",
           "R2_ACCESS_KEY_ID",
           "R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID",
           "R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY",
@@ -3494,7 +3810,6 @@
           "REDIS_URL",
           "SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL",
           "SLACK_CLIENT_SECRET",
-          "SLACK_CREDENTIAL_KEYSET_JSON",
           "SLACK_ENCRYPTION_KEY",
           "SLACK_SIGNING_SECRET",
           "SLACK_USER_FEEDBACK_WEBHOOK_URL",

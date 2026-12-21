@@ -6,6 +6,7 @@ import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { WorkspaceSummary } from '@/lib/cloud-agent/workspace-read-model';
+import { sidebarUserQueryKey } from './sidebar-queries';
 import { sidebarQueryInput } from './sidebar-query-scope';
 import { refreshWorkspaceTabQueries } from './workspace-refresh';
 import {
@@ -27,10 +28,20 @@ type PendingAction = {
 };
 type Options = {
   organizationId: string | null;
+  userId?: string;
   workspaces: readonly WorkspaceChatTabSummary[];
   syncedWorktreeBySessionId?: ReadonlyMap<string, string>;
   onChanged?: (worktreeIds: readonly string[]) => void | Promise<void>;
 };
+
+function matchesScope(
+  queryKey: readonly unknown[],
+  organizationId: string | null,
+  userId?: string
+): boolean {
+  const input = sidebarQueryInput(queryKey);
+  return !!input && input.organizationId === organizationId && input.userId === userId;
+}
 
 function cachedWorkspaces(data: WorkspaceCacheData | undefined): WorkspaceSummary[] {
   if (!data) return [];
@@ -82,11 +93,11 @@ function actionWorkspace(
 
 export function useClosedWorktreeChatTabs(
   storageKey: string | null,
-  { organizationId, workspaces, syncedWorktreeBySessionId, onChanged }: Options
+  { organizationId, userId, workspaces, syncedWorktreeBySessionId, onChanged }: Options
 ) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const scopeKey = JSON.stringify([storageKey, organizationId]);
+  const scopeKey = JSON.stringify([storageKey, organizationId, userId ?? null]);
   const { mutateAsync: closeTab } = useMutation(
     trpc.cliSessionsV2.closeWorkspaceTab.mutationOptions()
   );
@@ -124,16 +135,19 @@ export function useClosedWorktreeChatTabs(
         predicate: query => {
           const input = sidebarQueryInput(query.queryKey);
           return (
-            input?.organizationId === organizationId && ids.some(id => id === input.worktreeId)
+            matchesScope(query.queryKey, organizationId, userId) &&
+            ids.some(id => id === input?.worktreeId)
           );
         },
       });
       for (let offset = 0; offset < ids.length; offset += 200) {
+        const queryOptions = trpc.cliSessionsV2.workspaceSummaries.queryOptions({
+          organizationId,
+          worktreeIds: ids.slice(offset, offset + 200),
+        });
         const options = {
-          ...trpc.cliSessionsV2.workspaceSummaries.queryOptions({
-            organizationId,
-            worktreeIds: ids.slice(offset, offset + 200),
-          }),
+          ...queryOptions,
+          queryKey: sidebarUserQueryKey(queryOptions.queryKey, userId),
           staleTime: 0,
         };
         await queryClient.cancelQueries({ queryKey: options.queryKey, exact: true });
@@ -144,7 +158,11 @@ export function useClosedWorktreeChatTabs(
           trpc.cliSessionsV2.workspaceSummaries.pathFilter(),
         ]) {
           for (const [queryKey, data] of queryClient.getQueriesData<WorkspaceCacheData>(filter)) {
-            if (!data || !cachedWorkspaces(data).some(workspace => byId.has(workspace.worktreeId)))
+            if (
+              !matchesScope(queryKey, organizationId, userId) ||
+              !data ||
+              !cachedWorkspaces(data).some(workspace => byId.has(workspace.worktreeId))
+            )
               continue;
             queryClient.setQueryData(
               queryKey,
@@ -155,7 +173,7 @@ export function useClosedWorktreeChatTabs(
       }
       if (current.current.scopeKey === scopeKey) await current.current.onChanged?.(worktreeIds);
     },
-    [organizationId, queryClient, scopeKey, trpc]
+    [organizationId, queryClient, scopeKey, trpc, userId]
   );
 
   const removePending = useCallback(
@@ -183,9 +201,9 @@ export function useClosedWorktreeChatTabs(
         return;
       const input = sidebarQueryInput(event.query.queryKey);
       if (
-        input?.organizationId !== organizationId ||
-        typeof input.worktreeId !== 'string' ||
-        input.tabState !== 'open'
+        !matchesScope(event.query.queryKey, organizationId, userId) ||
+        typeof input?.worktreeId !== 'string' ||
+        input?.tabState !== 'open'
       )
         return;
       const mutationKey = JSON.stringify([scopeKey, input.worktreeId]);
@@ -195,7 +213,7 @@ export function useClosedWorktreeChatTabs(
       removePending(applied);
       appliedActions.current.delete(mutationKey);
     });
-  }, [organizationId, queryClient, removePending, scopeKey, trpc]);
+  }, [organizationId, queryClient, removePending, scopeKey, trpc, userId]);
 
   const run = useCallback(
     async ({ action, id }: PendingAction, workspace: WorkspaceChatTabSummary) => {

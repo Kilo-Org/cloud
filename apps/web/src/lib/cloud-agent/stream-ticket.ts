@@ -1,7 +1,6 @@
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { readDedicatedOrNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
-import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
 
 type StreamTicketCommon = {
   userId: string;
@@ -14,30 +13,10 @@ type StreamTicketCommon = {
   utsGrantKid?: string;
 };
 
-export type StreamTicketPayload =
-  | (StreamTicketCommon & {
-      purpose?: 'stream';
-      cloudAgentSessionId: string;
-    })
-  | (StreamTicketCommon & {
-      purpose: 'preview';
-      port: number;
-    } & PreviewTarget);
-
-type WorktreePreviewTarget = Extract<PreviewTarget, { worktreeId: string }>;
-
-function isWorktreePreviewTarget(target: PreviewTarget): target is WorktreePreviewTarget {
-  return target.worktreeId !== undefined;
-}
-
-function audienceForPurpose(purpose: StreamTicketPayload['purpose']): string {
-  switch (purpose ?? 'stream') {
-    case 'stream':
-      return 'cloud-agent-stream';
-    case 'preview':
-      return 'cloud-agent-preview';
-  }
-}
+export type StreamTicketPayload = StreamTicketCommon & {
+  purpose?: 'stream';
+  cloudAgentSessionId: string;
+};
 
 export async function signStreamTicket(
   payload: StreamTicketPayload,
@@ -57,42 +36,11 @@ export async function signStreamTicket(
     },
     await readDedicatedOrNextAuthSecret('CLOUD_AGENT_STREAM_TICKET_SECRET'),
     {
-      algorithm: 'HS256',
+      algorithm: 'HS384',
       expiresIn: expiresInSeconds,
-      audience: audienceForPurpose(payload.purpose),
+      audience: 'cloud-agent-stream',
     }
   );
 
   return { ticket, expiresAt };
-}
-
-const PREVIEW_TICKET_TTL_SECONDS = 60;
-
-/**
- * Mints the short-lived entry ticket for the preview host. The preview TTL and
- * audience are owned here so both routers mint identically; the caller builds
- * the entry URL from the returned ticket. The Worker consumes its nonce at the
- * preview host entry, so each ticket opens one preview session.
- */
-export async function signPreviewTicket(
-  params: {
-    userId: string;
-    port: number;
-    organizationId?: string;
-  } & PreviewTarget
-): Promise<{ ticket: string; expiresAt: number }> {
-  const target = isWorktreePreviewTarget(params)
-    ? { worktreeId: params.worktreeId }
-    : { cloudAgentSessionId: params.cloudAgentSessionId };
-
-  return await signStreamTicket(
-    {
-      purpose: 'preview',
-      userId: params.userId,
-      ...target,
-      port: params.port,
-      ...(params.organizationId !== undefined ? { organizationId: params.organizationId } : {}),
-    },
-    PREVIEW_TICKET_TTL_SECONDS
-  );
 }

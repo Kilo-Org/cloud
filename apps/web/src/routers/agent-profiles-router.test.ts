@@ -34,14 +34,15 @@ import { DrizzleQueryError } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 
 /**
- * The router reaches `createProfileWithContent` through the package namespace,
- * so replacing that one export puts a driver-shaped failure at the service
- * boundary. Every other export stays the real module, and the default
- * implementation is the real create, so no other case in this file changes.
+ * The router reaches `createProfileWithContent`, `createCustomSkill` and
+ * `updateSkill` through the package namespace, so replacing those exports puts
+ * a driver-shaped failure at the service boundary. Every other export stays the
+ * real module, and the default implementations are the real services, so no
+ * other case in this file changes.
  *
- * The factory delegates through an arrow closure, so it reads no `const`
- * binding while the mock registers: the module is first required during this
- * file's own imports, before the declarations below have run.
+ * The factory delegates through arrow closures, so it reads no `const` binding
+ * while the mock registers: the module is first required during this file's own
+ * imports, before the declarations below have run.
  */
 jest.mock('@kilocode/cloud-agent-profile', () => {
   const actual: Record<string, unknown> = jest.requireActual('@kilocode/cloud-agent-profile');
@@ -49,19 +50,29 @@ jest.mock('@kilocode/cloud-agent-profile', () => {
     ...actual,
     createProfileWithContent: (...args: Parameters<typeof realCreateProfileWithContent>) =>
       createProfileWithContentMock(...args),
+    createCustomSkill: (...args: Parameters<typeof realCreateCustomSkill>) =>
+      createCustomSkillMock(...args),
+    updateSkill: (...args: Parameters<typeof realUpdateSkill>) => updateSkillMock(...args),
   };
 });
 
-const realCreateProfileWithContent = jest.requireActual<typeof ProfileModule>(
-  '@kilocode/cloud-agent-profile'
-).createProfileWithContent;
+const realProfileModule = jest.requireActual<typeof ProfileModule>('@kilocode/cloud-agent-profile');
+const realCreateProfileWithContent = realProfileModule.createProfileWithContent;
+const realCreateCustomSkill = realProfileModule.createCustomSkill;
+const realUpdateSkill = realProfileModule.updateSkill;
 
 const createProfileWithContentMock = jest.fn(realCreateProfileWithContent);
+const createCustomSkillMock = jest.fn(realCreateCustomSkill);
+const updateSkillMock = jest.fn(realUpdateSkill);
 
 // A queued once-value that a case never reached would fire inside the next one.
 afterEach(() => {
   createProfileWithContentMock.mockReset();
   createProfileWithContentMock.mockImplementation(realCreateProfileWithContent);
+  createCustomSkillMock.mockReset();
+  createCustomSkillMock.mockImplementation(realCreateCustomSkill);
+  updateSkillMock.mockReset();
+  updateSkillMock.mockImplementation(realUpdateSkill);
 });
 
 /** A `pg` driver error: SQLSTATE and index name on the same object. */
@@ -714,6 +725,93 @@ describe('Agent Profiles Router', () => {
             message: 'A profile with this name already exists',
           });
         });
+      });
+    });
+
+    describe('skill name conflicts', () => {
+      const SKILL_NAME_CONSTRAINT = 'UQ_agent_env_profile_skills_profile_name';
+      const SKILL_ID = '11111111-1111-4111-8111-111111111111';
+
+      for (const [label, makeError] of [
+        ['direct PG error', () => postgresConstraintError('23505', SKILL_NAME_CONSTRAINT)],
+        ['Drizzle-wrapped error', () => wrappedConstraintError('23505', SKILL_NAME_CONSTRAINT)],
+      ] as const) {
+        test(`createCustomSkill maps a ${label} to CONFLICT`, async () => {
+          const caller = await createCallerForUser(ownerUser.id);
+          const { id: profileId } = await caller.agentProfiles.create({
+            name: 'Skill Create Conflict',
+          });
+          createCustomSkillMock.mockRejectedValueOnce(makeError());
+
+          await expect(
+            caller.agentProfiles.createCustomSkill({
+              profileId,
+              name: 'deploy',
+              rawMarkdown: '# deploy',
+            })
+          ).rejects.toMatchObject({
+            code: 'CONFLICT',
+            message: "A skill named 'deploy' already exists in this profile",
+          });
+        });
+
+        test(`updateSkill maps a ${label} to CONFLICT`, async () => {
+          const caller = await createCallerForUser(ownerUser.id);
+          const { id: profileId } = await caller.agentProfiles.create({
+            name: 'Skill Rename Conflict',
+          });
+          updateSkillMock.mockRejectedValueOnce(makeError());
+
+          await expect(
+            caller.agentProfiles.updateSkill({
+              profileId,
+              skillId: SKILL_ID,
+              name: 'deploy',
+            })
+          ).rejects.toMatchObject({
+            code: 'CONFLICT',
+            message: "A skill named 'deploy' already exists in this profile",
+          });
+        });
+      }
+
+      test('skill writes propagate unrelated database errors', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const { id: profileId } = await caller.agentProfiles.create({
+          name: 'Skill Unrelated Error',
+        });
+        const databaseError = Object.assign(new Error('connection terminated'), {
+          code: '08006',
+        });
+
+        createCustomSkillMock.mockRejectedValueOnce(databaseError);
+        await expect(
+          caller.agentProfiles.createCustomSkill({
+            profileId,
+            name: 'deploy',
+            rawMarkdown: '# deploy',
+          })
+        ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+
+        createCustomSkillMock.mockRejectedValueOnce(
+          postgresConstraintError('23505', 'UQ_agent_env_profile_vars_profile_key')
+        );
+        await expect(
+          caller.agentProfiles.createCustomSkill({
+            profileId,
+            name: 'deploy',
+            rawMarkdown: '# deploy',
+          })
+        ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+
+        updateSkillMock.mockRejectedValueOnce(databaseError);
+        await expect(
+          caller.agentProfiles.updateSkill({
+            profileId,
+            skillId: SKILL_ID,
+            name: 'deploy',
+          })
+        ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
       });
     });
 

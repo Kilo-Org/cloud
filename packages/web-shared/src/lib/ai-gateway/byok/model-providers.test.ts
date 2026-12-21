@@ -44,8 +44,6 @@ describe('addUserByokAvailability', () => {
   const sonnet = { id: SONNET } as OpenRouterCatalogModel;
 
   test('marks a Vercel AI Gateway key available only when Vercel honors the allowed providers', async () => {
-    jest.mocked(canRouteToVercel).mockResolvedValue(false);
-
     const [restricted] = await addUserByokAvailability(
       [sonnet],
       ['vercel-ai-gateway'],
@@ -55,12 +53,35 @@ describe('addUserByokAvailability', () => {
 
     expect(restricted.hasUserByokAvailable).toBe(false);
     expect(unrestricted.hasUserByokAvailable).toBe(true);
-    expect(canRouteToVercel).toHaveBeenCalledTimes(1);
+    expect(getVercelModelsMetadataFromDatabase).toHaveBeenCalledTimes(1);
+    expect(canRouteToVercel).not.toHaveBeenCalled();
+  });
+
+  test('maps vertexAnthropic endpoints to vertex for restricted allow-lists', async () => {
+    jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue({
+      [SONNET]: {
+        id: SONNET,
+        name: SONNET,
+        endpoints: [{ provider_name: 'vertexAnthropic' }],
+      } as GatewayModelWithEndpoints,
+    });
+
+    const [allowed] = await addUserByokAvailability(
+      [sonnet],
+      ['vercel-ai-gateway'],
+      () => new Set(['google-vertex'])
+    );
+    const [blocked] = await addUserByokAvailability(
+      [sonnet],
+      ['vercel-ai-gateway'],
+      () => new Set(['groq'])
+    );
+
+    expect(allowed.hasUserByokAvailable).toBe(true);
+    expect(blocked.hasUserByokAvailable).toBe(false);
   });
 
   test('marks an OpenRouter key available regardless of allowed providers', async () => {
-    jest.mocked(canRouteToVercel).mockResolvedValue(false);
-
     const [model] = await addUserByokAvailability([sonnet], ['openrouter'], () => ROUTES);
 
     expect(model.hasUserByokAvailable).toBe(true);

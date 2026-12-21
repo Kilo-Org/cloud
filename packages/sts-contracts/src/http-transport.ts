@@ -1,4 +1,4 @@
-import { RetryAfterSchema } from './ci-route';
+import { RetryAfterSchema } from './bundle';
 
 /**
  * The HTTP machinery the STS clients outside the Cloudflare account share:
@@ -34,7 +34,11 @@ export class StsTransportError extends Error {
   constructor(
     code: StsFailureCode,
     message: string,
-    detail: { status?: number; retryAfterSeconds?: number; cause?: unknown } = {}
+    detail: {
+      status?: number | undefined;
+      retryAfterSeconds?: number | undefined;
+      cause?: unknown;
+    } = {}
   ) {
     super(message, detail.cause === undefined ? undefined : { cause: detail.cause });
     this.name = 'StsTransportError';

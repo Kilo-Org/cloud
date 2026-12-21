@@ -49,10 +49,9 @@ async function cancelBody(response: Response): Promise<void> {
 
 /** A manager JSON answer read to a byte cap, so a faulty upstream cannot exhaust the isolate. */
 async function boundedJson(response: Response): Promise<unknown> {
-  const text = await readBoundedText(response.body, 64 * 1024).catch(() => null);
-  if (text === null) return null;
   try {
-    return JSON.parse(text) as unknown;
+    const text = await readBoundedText(response.body, 64 * 1024);
+    return text === null ? null : JSON.parse(text);
   } catch {
     return null;
   }
@@ -95,17 +94,21 @@ export class ManagerClient {
     return await this.#guard(async () => {
       const token = await this.#login();
       // https://infisical.com/docs/api-reference/endpoints/secrets/create
-      const response = await this.#fetch(`${this.config.baseUrl}/api/v4/secrets/${secretName}`, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        body: JSON.stringify({
-          projectId: this.config.projectId,
-          environment: this.config.environmentSlug,
-          secretPath: IDENTITY_STORE_FOLDER,
-          secretValue: value,
-          type: 'shared',
-        }),
-      });
+      const response = await this.#fetch(
+        `${this.config.baseUrl}/api/v4/secrets/${secretName}`,
+        {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            projectId: this.config.projectId,
+            environment: this.config.environmentSlug,
+            secretPath: IDENTITY_STORE_FOLDER,
+            secretValue: value,
+            type: 'shared',
+          }),
+        },
+        'create'
+      );
       this.#dropTokenOnAuthFailure(response);
       if (!response.ok) {
         await cancelBody(response);
@@ -165,7 +168,11 @@ export class ManagerClient {
     if (response.status === 401 || response.status === 403) this.#token = null;
   }
 
-  async #fetch(input: URL | string, init: RequestInit): Promise<Response> {
+  async #fetch(
+    input: URL | string,
+    init: RequestInit,
+    action?: 'login' | 'create'
+  ): Promise<Response> {
     try {
       // Workerd rejects the error redirect mode ("Invalid redirect value") before sending. `manual` is
       // the strongest mode it has: a redirect arrives as a 3xx answer, which every caller refuses as
@@ -179,9 +186,10 @@ export class ManagerClient {
       );
     } catch (error) {
       const timedOut = error instanceof Error && error.name === 'TimeoutError';
+      const source = action === undefined ? 'manager' : `manager ${action}`;
       throw new ManagerError({
         status: 'unreachable',
-        detail: timedOut ? 'manager request timed out' : 'manager request failed',
+        detail: timedOut ? `${source} request timed out` : `${source} request failed`,
         retryAfterMs: null,
       });
     }
@@ -223,11 +231,15 @@ export class ManagerClient {
       throw new ManagerError({ status: 'refused', detail: 'login key object refused its name' });
     }
     // https://infisical.com/docs/api-reference/endpoints/jwt-auth/login
-    const response = await this.#fetch(`${this.config.baseUrl}${MANAGER_LOGIN_PATH}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ identityId: this.config.identityId, jwt: signed.jwt }),
-    });
+    const response = await this.#fetch(
+      `${this.config.baseUrl}${MANAGER_LOGIN_PATH}`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ identityId: this.config.identityId, jwt: signed.jwt }),
+      },
+      'login'
+    );
     if (!response.ok) {
       await cancelBody(response);
       throw failureFor(response, 'login');

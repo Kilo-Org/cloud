@@ -17,6 +17,7 @@ import {
   MAX_NAMED_POLICY_DRAFTS,
   NamedPolicyDraftSchema,
   NamedPolicyKindSchema,
+  NamedPolicyV2DraftDocumentSchema,
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
 import {
   createNamedOrganizationPolicy,
@@ -32,6 +33,7 @@ import * as z from 'zod';
 import {
   createOrganizationGroup,
   deleteOrganizationGroup,
+  getOrganizationGroupForManager,
   getOrganizationGroupPolicySettings,
   listOrganizationGroupsForManager,
   listOrganizationGroupsForMember,
@@ -47,8 +49,8 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { createTRPCRouter, type TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
-  ensureOrganizationAccess,
   OrganizationIdInputSchema,
+  organizationAccessRole,
   organizationBillingProcedure,
   organizationMemberProcedure,
   organizationAdminMutationProcedure,
@@ -138,13 +140,13 @@ const NamedPolicyLinkSchema = OrganizationIdInputSchema.extend({
 const NamedPolicyCreateSchema = OrganizationIdInputSchema.extend({
   kind: NamedPolicyKindSchema,
   name: z.string().min(1).max(80),
-  document: z.unknown(),
+  document: NamedPolicyV2DraftDocumentSchema,
   restrictToOrganization: z.boolean().optional(),
 }).strict();
 
 const NamedPolicyUpdateSchema = NamedPolicyTargetSchema.extend({
   name: z.string().min(1).max(80).optional(),
-  document: z.unknown().optional(),
+  document: NamedPolicyV2DraftDocumentSchema.optional(),
   restrictToOrganization: z.boolean().optional(),
 }).strict();
 
@@ -256,7 +258,7 @@ export const organizationGroupsRouter = createTRPCRouter({
         assertPermissionPolicyAdminSession(ctx);
         return await getNamedPolicyDiagnostics(namedPolicyAccess(ctx, input.organizationId), {
           kiloUserId: input.userId,
-          executionOs: input.executionOs === 'other' ? undefined : input.executionOs,
+          executionOs: input.executionOs,
         });
       }),
 
@@ -272,7 +274,7 @@ export const organizationGroupsRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .input(OrganizationIdInputSchema)
     .query(async ({ input, ctx }) => {
-      const role = await ensureOrganizationAccess(ctx, input.organizationId);
+      const role = organizationAccessRole(ctx, ctx.organizationAccess);
       // The manager shape follows the roles the group writes admit: an admin
       // creates, updates and deletes a group like an owner, so it must also see
       // and open the groups it may change. A billing manager reads the same
@@ -297,8 +299,7 @@ export const organizationGroupsRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .input(GroupIdInputSchema)
     .query(async ({ input }) => {
-      const groups = await listOrganizationGroupsForManager(input.organizationId);
-      const group = groups.find(candidate => candidate.id === input.groupId);
+      const group = await getOrganizationGroupForManager(input.organizationId, input.groupId);
       if (!group) throw new TRPCError({ code: 'NOT_FOUND', message: 'Group not found' });
       return { group: modelOnlyGroup(group) };
     }),

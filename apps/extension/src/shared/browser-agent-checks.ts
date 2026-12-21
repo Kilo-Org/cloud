@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- One policy module owns grant classes, origin matching, sensitive classification, tokens and masking helpers. */
 import { z } from 'zod';
+import { SAFE_BROWSER_TOOL_NAMES } from './browser-tool-contract';
 
 /**
  * What an agent caller may do with an origin. The CLI holds the matching
@@ -70,53 +71,22 @@ export interface BrowserGrant {
 
 const grantClassSchema = z.enum(['read', 'act', 'navigate']);
 
-/** Validates the `authorized` array a `tools.call` carries, dropping malformed entries. */
+/** Validates the `authorized` array a `tools.call` carries; `z.array` rejects the entire array if any entry is malformed. */
 export const authorizedGrantsSchema = z.array(
   z.object({ class: grantClassSchema, origin: z.string().min(1) })
 );
 
-/** The browser tools grouped by the grant each one needs. Every contract tool appears exactly once. */
-const READ_TOOL_NAMES: readonly string[] = [
-  'browser_console_messages',
-  'browser_find',
-  'browser_network_request',
-  'browser_network_requests',
-  'browser_snapshot',
-  'browser_take_screenshot',
-  'browser_wait_for',
-  'browser_webmcp_list',
-];
-
 const NAVIGATE_TOOL_NAMES: readonly string[] = ['browser_navigate', 'browser_navigate_back'];
 
 /**
- * Everything that changes the page or the browser, including the two tools
- * that run model-authored code: `browser_evaluate` and
- * `browser_run_code_unsafe` need the `act` grant (D11).
+ * Read-grant classification derives from the generated contract's read-only
+ * tools. Everything else — including the two tools that run model-authored
+ * code, `browser_evaluate` and `browser_run_code_unsafe` (D11) — defaults to
+ * the `act` grant.
  */
-const ACT_TOOL_NAMES: readonly string[] = [
-  'browser_click',
-  'browser_close',
-  'browser_drag',
-  'browser_drop',
-  'browser_evaluate',
-  'browser_file_upload',
-  'browser_fill_form',
-  'browser_handle_dialog',
-  'browser_hover',
-  'browser_press_key',
-  'browser_resize',
-  'browser_run_code_unsafe',
-  'browser_select_option',
-  'browser_tabs',
-  'browser_type',
-  'browser_webmcp_call',
-];
-
 const CLASS_BY_TOOL: ReadonlyMap<string, BrowserGrantClass> = new Map([
-  ...READ_TOOL_NAMES.map((name): [string, BrowserGrantClass] => [name, 'read']),
+  ...SAFE_BROWSER_TOOL_NAMES.map((name): [string, BrowserGrantClass] => [name, 'read']),
   ...NAVIGATE_TOOL_NAMES.map((name): [string, BrowserGrantClass] => [name, 'navigate']),
-  ...ACT_TOOL_NAMES.map((name): [string, BrowserGrantClass] => [name, 'act']),
 ]);
 
 /** The grant one browser tool needs; an unknown tool is treated as `act`, the strictest class. */
@@ -137,15 +107,21 @@ const DOWNLOAD_CAPABLE_TOOLS: ReadonlySet<string> = new Set([
   'browser_drag',
   'browser_drop',
   'browser_evaluate',
+  // The file input's `input`/`change` handler runs on the upload and can answer with an attachment.
+  'browser_file_upload',
   // Fills each field through the page's own `input`/`change` handler, and clicks a checkbox or radio into place.
   'browser_fill_form',
   // The dialog's owner resumes in this call: the click that opened it has already answered.
   'browser_handle_dialog',
+  // Hovering fires the page's pointer/mouse handlers, which can start a download.
+  'browser_hover',
   'browser_navigate',
   'browser_navigate_back',
   'browser_navigate_forward',
   'browser_press_key',
   'browser_reload',
+  // Resizing fires the page's `resize` handler, which can start a download.
+  'browser_resize',
   'browser_run_code_unsafe',
   // Dispatches `change` on the element, and an export-style handler can answer with an attachment.
   'browser_select_option',
@@ -171,23 +147,27 @@ export const canStartDownload = (toolName: string, args: Record<string, unknown>
  * same item and the later one would only overrule the earlier. The one file an
  * approval buys is exempted by the guard's own exempt predicate, so a guard that
  * has none decides every file of the call alike.
- * - `hold`: `chrome.downloads.onDeterminingFilename` exists, so the item is held before its file exists.
- * - `intercept`: Chrome without the permission, so the response that would become a file is failed.
- * - `legacy`: neither the event nor a permission to hold with (`downloadsApi` is `undefined` only on a browser
- *   whose `chrome.downloads` cannot be read), so the item is cancelled after it starts.
- * - `none`: this call cannot start a download, or this browser offers no guard it can arm for it.
+ * - `hold`: the `downloads` permission (`hasPermission`) and `onDeterminingFilename` (`hasHold`) are both
+ *   available, so the item is held before its file exists.
+ * - `intercept`: the permission is absent (`!hasPermission`) and `canIntercept` is true, so the response that would
+ *   become a file is failed.
+ * - `legacy`: the permission is granted (`hasPermission`), `onDeterminingFilename` is unavailable (`!hasHold`), and
+ *   `legacyGuardCanExempt` is true, so the item is cancelled after it starts.
+ * - `none`: this call cannot start a download (`!canDownload`), the permission is absent and `canIntercept` is false
+ *   (`!hasPermission && !canIntercept`), or the permission is present, `onDeterminingFilename` is unavailable, and
+ *   `legacyGuardCanExempt` is false (`hasPermission && !hasHold && !legacyGuardCanExempt`).
  *
- * `holdsDownloads` is whether this browser has the event at all, which is what the hold object exists for; a hold
- * without the permission cannot answer it, so the permission picks `intercept` there and never `hold`.
+ * `hasHold` is whether this browser has the event at all, which is what the hold object exists for; a hold without
+ * the permission cannot answer it, so the permission picks `intercept` there and never `hold`.
  */
 export type DownloadTier =
-  /** `onDeterminingFilename` holds the item before its file exists. */
+  /** `hasPermission` and `hasHold`: `onDeterminingFilename` holds the item before its file exists. */
   | 'hold'
-  /** The response that would become a file is failed, because the permission to hold it is not granted. */
+  /** `!hasPermission` and `canIntercept`: the response that would become a file is failed. */
   | 'intercept'
-  /** The item is cancelled after it starts: a browser with neither the event nor the permission. */
+  /** `hasPermission`, `!hasHold`, and `legacyGuardCanExempt`: the item is cancelled after it starts. */
   | 'legacy'
-  /** This call cannot start a download, or this browser offers no guard it can arm for it. */
+  /** `!canDownload`, `!hasPermission && !canIntercept`, or `hasPermission && !hasHold && !legacyGuardCanExempt`. */
   | 'none';
 
 export const downloadTierOf = ({
@@ -254,6 +234,17 @@ export const DOWNLOAD_PERMISSION_MISSING_ERROR =
  */
 export const downloadStoppedWithoutPermissionError = (filename: string): string =>
   `The download of ${filename} was stopped before it was saved. Granting the optional Downloads permission lets this download be approved and repeated.`;
+
+/** The same refusal when one call or one armed interceptor stopped more than one file: every name is reported. */
+export const downloadsStoppedWithoutPermissionError = (filenames: readonly string[]): string => {
+  const names = [...new Set(filenames)];
+
+  if (names.length <= 1) {
+    return downloadStoppedWithoutPermissionError(names[0] ?? 'the downloaded file');
+  }
+
+  return `The downloads of ${names.join(', ')} were stopped before they were saved. Granting the optional Downloads permission lets these downloads be approved and repeated.`;
+};
 
 /**
  * The line for the files one call started besides the file its approval bought:
@@ -407,8 +398,8 @@ export const UNSERVED_BROWSER_TOOL_NAMES: ReadonlySet<string> = new Set([
 /**
  * The tools that run code in the page: model-authored code (`browser_evaluate`
  * and `browser_run_code_unsafe`) and page-registered code (`browser_webmcp_call`
- * runs a tool the page registered). The D11 `act` grant class is expressed by
- * `ACT_TOOL_NAMES`; this predicate decides which calls probe the page for a
+ * runs a tool the page registered). They all fall through to the D11 `act`
+ * grant class; this predicate decides which calls probe the page for a
  * sensitive field, not which grant class they need.
  */
 export const runsPageCode = (toolName: string): boolean =>
@@ -467,6 +458,38 @@ const OAUTH_CONSENT_ROUTES: readonly {
   { host: 'www.facebook.com', pathPrefixes: ['/dialog/oauth'] },
 ];
 
+const decodeAsciiPercentEscapes = (path: string): string =>
+  path.replaceAll(/%([0-9A-Fa-f]{2})/g, (match, hex: string) => {
+    const code = Number.parseInt(hex, 16);
+    return code <= 127 ? String.fromCodePoint(code) : match;
+  });
+
+const canonicalOAuthPath = (pathname: string): string => {
+  let decoded = pathname;
+
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    decoded = decodeAsciiPercentEscapes(pathname);
+  }
+
+  const resolved: string[] = [];
+
+  for (const segment of decoded.replaceAll(/\/{2,}/g, '/').split('/')) {
+    if (segment === '.') {
+      // A current-directory segment adds nothing.
+    } else if (segment === '..') {
+      if (resolved.length > 1) {
+        resolved.pop();
+      }
+    } else {
+      resolved.push(segment);
+    }
+  }
+
+  return resolved.join('/').toLowerCase();
+};
+
 /**
  * True on an OAuth consent screen. `login.microsoftonline.com` puts the tenant
  * id in the path (`/<tenant>/oauth2/v2.0/authorize`), so its prefix is matched
@@ -484,7 +507,7 @@ export const isOAuthConsentUrl = (url: string | undefined): boolean => {
   }
 
   const host = parsed.hostname.toLowerCase();
-  const path = parsed.pathname.toLowerCase();
+  const path = canonicalOAuthPath(parsed.pathname);
 
   return OAUTH_CONSENT_ROUTES.some(route => {
     if (host !== route.host) {
@@ -792,13 +815,15 @@ export const createStepTokenStore = ({
 export const MASKED_VALUE = '[masked]';
 
 export const maskSensitiveValues = (text: string, values: readonly string[]): string =>
-  values.reduce((masked, value) => {
-    if (value === '') {
-      return masked;
-    }
+  values
+    .toSorted((left, right) => right.length - left.length)
+    .reduce((masked, value) => {
+      if (value === '') {
+        return masked;
+      }
 
-    return masked.split(value).join(MASKED_VALUE);
-  }, text);
+      return masked.split(value).join(MASKED_VALUE);
+    }, text);
 
 /** The snapshot line shape the masking and hidden-text filters touch. */
 export interface AgentSnapshotLine {

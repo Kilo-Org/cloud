@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { NextRequest } from 'next/server';
+import { captureException } from '@sentry/nextjs';
 import {
   browserProblemResponse,
   browserSessionResponse,
@@ -9,9 +10,18 @@ import {
   signInNotConfirmedResponse,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { runAfterResponse } from '@/lib/after-response';
+import { createAfterSignInAttributionProofCookie } from '@/lib/auth/after-sign-in-attribution-proof';
 import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
-import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  DBSC_REGISTRATION_HEADER,
+  dbscOriginSupported,
+  dbscRegistrationEnabled,
+  dbscRegistrationHeader,
+  dbscRegistrationScope,
+  mintDbscChallenge,
+} from '@kilocode/web-shared/lib/uts-bff/dbsc';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import {
   consumeBrowserContinuation,
   ownsBrowserReservation,
@@ -28,6 +38,60 @@ import {
   reconcileBrowserSessionRetirements,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-retirement';
 const ROUTE = '/api/auth/uts/callback';
+
+type CallbackOperation =
+  | 'complete_sign_in'
+  | 'publish_authority'
+  | 'restore_continuation'
+  | 'release_authority'
+  | 'reconcile_retirements'
+  | 'record_auth_event'
+  | 'attribution_proof'
+  | 'dbsc_registration';
+
+const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+
+function sanitizedErrorName(error: unknown): string {
+  if (!(error instanceof Error)) return 'NonError';
+  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
+}
+
+/** One structured line per unexpected callback exception: bounded operation and error name only. */
+function reportCallbackError(operation: CallbackOperation, error: unknown): void {
+  console.error(
+    JSON.stringify({
+      event: 'uts.callback.error',
+      route: ROUTE,
+      operation,
+      errorName: sanitizedErrorName(error),
+    })
+  );
+  captureException(error, { tags: { route: ROUTE, operation } });
+}
+
+/** One structured line per retryable 503: a fixed reason code only, never request values. */
+function warnCallbackRetry503(reason: string, retryAfterSeconds: number | null = null): void {
+  console.warn(JSON.stringify({ event: 'uts.callback.retry_503', reason, retryAfterSeconds }));
+}
+
+/**
+ * Chrome carries the callback's initiator into its registration POST. A cross-site issuer
+ * navigation can leave that POST without Lax cookies. Keep the existing cookie policy: this
+ * attempt then gets 401 and the original sign-in still works. Verify registration and refresh
+ * on real Chrome before turning on `UTS_BROWSER_DBSC` in a deployment.
+ */
+async function dbscRegistration(appOrigin: string, generation: string): Promise<string | null> {
+  if (!dbscRegistrationEnabled() || !dbscOriginSupported(appOrigin)) return null;
+  try {
+    const secret = await readNextAuthSecret();
+    return dbscRegistrationHeader(
+      mintDbscChallenge(secret, dbscRegistrationScope(appOrigin, generation))
+    );
+  } catch (error) {
+    reportCallbackError('dbsc_registration', error);
+    return null;
+  }
+}
 
 /**
  * The `kilo-web` redirect URI (`KILO_WEB_CALLBACK_PATH`): checks the transaction's `state` and
@@ -73,7 +137,9 @@ export async function GET(request: NextRequest): Promise<Response> {
       const scopeMatches = (row: BrowserContinuation) =>
         row.facts === null && row.user_id === reauthSubject;
       const consumed = await consumeBrowserContinuation(state, authority, 'uts_start', 'issue', {
-        onClaim: row => (scopeMatches(row) ? operation : null),
+        operation,
+        facts: null,
+        userId: reauthSubject,
       });
       if (consumed === undefined) {
         const pending = await readBrowserContinuation(state, 'uts_start');
@@ -104,12 +170,15 @@ export async function GET(request: NextRequest): Promise<Response> {
             : null,
     };
   };
-  const outcome = await completeBrowserSignIn(setup, request, undefined, reserve).catch(() => ({
-    kind: 'retry' as const,
-    retryAfterSeconds: null,
-    setCookies: [],
-    reason: 'browser_authority_unavailable',
-  }));
+  const outcome = await completeBrowserSignIn(setup, request, undefined, reserve).catch(error => {
+    reportCallbackError('complete_sign_in', error);
+    return {
+      kind: 'retry' as const,
+      retryAfterSeconds: null,
+      setCookies: [],
+      reason: 'browser_authority_unavailable',
+    };
+  });
   const claim = reservation;
   const audit = authAuditRequestFromHeaders(request.headers, ROUTE);
 
@@ -140,8 +209,9 @@ export async function GET(request: NextRequest): Promise<Response> {
             cookieHeader
           );
         }
-      } catch {
+      } catch (error) {
         // The retirement receipt and the new authority either both commit or neither does.
+        reportCallbackError('publish_authority', error);
       }
       if (setCookies === null) {
         // Publication failed after the exchange consumed the continuation: put the claim back, so
@@ -156,13 +226,17 @@ export async function GET(request: NextRequest): Promise<Response> {
           try {
             await restoreBrowserContinuation(claim.continuation);
             restored = true;
-          } catch {
+          } catch (error) {
             // The proof never came back; the reservation is the only remaining record.
+            reportCallbackError('restore_continuation', error);
           }
           if (restored) {
-            await releaseBrowserAuthority(claim.authority, claim.operation).catch(() => undefined);
+            await releaseBrowserAuthority(claim.authority, claim.operation).catch(error =>
+              reportCallbackError('release_authority', error)
+            );
           }
         }
+        warnCallbackRetry503('publish_failed');
         return signInNotConfirmedResponse({
           appOrigin: setup.appOrigin,
           href: retryHref,
@@ -171,10 +245,9 @@ export async function GET(request: NextRequest): Promise<Response> {
         });
       }
       if (priorHandles.length > 0) {
-        await runAfterResponse(() =>
-          reconcileBrowserSessionRetirements(setup, generation).catch(() =>
-            warnExceptInTest('Could not reconcile a replaced UTS browser session')
-          )
+        await runAfterResponse(
+          () => reconcileBrowserSessionRetirements(setup, generation),
+          error => reportCallbackError('reconcile_retirements', error)
         );
       }
       await recordAuthEvent(audit, {
@@ -182,27 +255,44 @@ export async function GET(request: NextRequest): Promise<Response> {
         outcome: 'success',
         method: 'uts',
         userId: outcome.userId,
-      }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
-      return browserSessionResponse({
+      }).catch(error => reportCallbackError('record_auth_event', error));
+      const [attributionProofCookie, registration] = await Promise.all([
+        createAfterSignInAttributionProofCookie({
+          userId: outcome.userId,
+          destination: outcome.location,
+          secure,
+        }).catch(error => {
+          reportCallbackError('attribution_proof', error);
+          return null;
+        }),
+        dbscRegistration(setup.appOrigin, generation),
+      ]);
+      const response = browserSessionResponse({
         status: 303,
         location: outcome.location,
         setCookies: [
           ...setCookies,
           ...outcome.setCookies,
+          ...(attributionProofCookie === null ? [] : [attributionProofCookie]),
           ...(priorHandles.length > 0 &&
           cookieValues(cookieHeader, setup.cookies.session).length > 0
             ? [clearedCookie(setup, setup.cookies.session)]
             : []),
         ],
       });
+      if (registration !== null) response.headers.set(DBSC_REGISTRATION_HEADER, registration);
+      return response;
     }
     case 'retry':
       // The retry page tells the browser to reload, so the claim must be claimable again once the
       // reservation's own lease ends. Restoring it changes no session state and the row's deadline
       // bounds the retry; the reservation still pins this operation while it is live.
       if (claim !== undefined && claim.continuation !== undefined) {
-        await restoreBrowserContinuation(claim.continuation).catch(() => undefined);
+        await restoreBrowserContinuation(claim.continuation).catch(error =>
+          reportCallbackError('restore_continuation', error)
+        );
       }
+      warnCallbackRetry503(outcome.reason, outcome.retryAfterSeconds);
       return browserProblemResponse({
         status: 503,
         retryAfterSeconds: outcome.retryAfterSeconds,
@@ -220,7 +310,7 @@ export async function GET(request: NextRequest): Promise<Response> {
         outcome: 'failure',
         method: 'uts',
         failureReason: outcome.reason,
-      }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
+      }).catch(error => reportCallbackError('record_auth_event', error));
       return browserProblemResponse({
         status: 400,
         setCookies: [...outcome.setCookies],
@@ -235,7 +325,9 @@ export async function GET(request: NextRequest): Promise<Response> {
       if (claim !== undefined) {
         try {
           await releaseBrowserAuthority(claim.authority, claim.operation);
-        } catch {
+        } catch (error) {
+          reportCallbackError('release_authority', error);
+          warnCallbackRetry503('release_failed');
           return signInNotConfirmedResponse({
             appOrigin: setup.appOrigin,
             href: retryHref,
@@ -250,7 +342,7 @@ export async function GET(request: NextRequest): Promise<Response> {
         method: 'uts',
         failureReason: outcome.code ?? outcome.reason,
         ...(outcome.userId === undefined ? {} : { userId: outcome.userId }),
-      }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
+      }).catch(error => reportCallbackError('record_auth_event', error));
       return browserProblemResponse({
         status: outcome.reason === 'account_refused' ? 403 : 400,
         setCookies: [...outcome.setCookies],

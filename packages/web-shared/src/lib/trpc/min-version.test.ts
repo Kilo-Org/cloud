@@ -146,15 +146,16 @@ describe('getMinimumVersions', () => {
         throw new Error('expected getMinimumVersions to reject with a TRPCError');
       }
       expect(error.code).toBe('SERVICE_UNAVAILABLE');
-      // Nothing failed yet, so nothing was reported.
-      expect(mockCaptureException).not.toHaveBeenCalled();
+      // The expired wait is reported once even though the read has not failed.
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
 
       // Inside the window the gate answers without waiting on the stuck read.
       await expect(getMinimumVersions()).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
       expect(limitMock).toHaveBeenCalledTimes(1);
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
 
-      // When the stuck read finally fails it reports once, and no second read
-      // was ever issued alongside it.
+      // When the stuck read finally fails, that failure is not reported again,
+      // and no second read was ever issued alongside it.
       stuck.reject(new Error('db down'));
       await jest.advanceTimersByTimeAsync(0);
       expect(mockCaptureException).toHaveBeenCalledTimes(1);
@@ -187,6 +188,7 @@ describe('getMinimumVersions', () => {
       await jest.advanceTimersByTimeAsync(FAILURE_BACKOFF_MS + 1);
       await expect(getMinimumVersions()).resolves.toEqual(row);
       expect(limitMock).toHaveBeenCalledTimes(2);
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
     } finally {
       jest.useRealTimers();
     }
@@ -217,6 +219,26 @@ describe('getMinimumVersions', () => {
       await jest.advanceTimersByTimeAsync(0);
       expect(await third).toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
       expect(limitMock).toHaveBeenCalledTimes(2);
+      expect(mockCaptureException.mock.calls.map(([error]) => (error as Error).message)).toEqual([
+        'Timed out waiting for app_min_versions read',
+        'Timed out waiting for app_min_versions read',
+        'App minimum version read budget exhausted',
+      ]);
+
+      // A second backoff window during the same sustained hang reports its own
+      // spent budget once instead of staying silent after the first window.
+      const inside = getMinimumVersions().catch((caught: unknown) => caught);
+      expect(await inside).toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      expect(mockCaptureException).toHaveBeenCalledTimes(3);
+
+      await jest.advanceTimersByTimeAsync(FAILURE_BACKOFF_MS + 1);
+      const fourth = getMinimumVersions().catch((caught: unknown) => caught);
+      expect(await fourth).toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      expect(limitMock).toHaveBeenCalledTimes(2);
+      expect(mockCaptureException).toHaveBeenCalledTimes(4);
+      expect((mockCaptureException.mock.calls[3][0] as Error).message).toBe(
+        'App minimum version read budget exhausted'
+      );
     } finally {
       jest.useRealTimers();
     }
@@ -242,7 +264,8 @@ describe('getMinimumVersions', () => {
       superseded.resolve([row]);
       await jest.advanceTimersByTimeAsync(0);
       await expect(getMinimumVersions()).resolves.toEqual(replacementRow);
-      expect(mockCaptureException).not.toHaveBeenCalled();
+      // Only the abandoned timeout was reported; the late result is ignored.
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
     } finally {
       jest.useRealTimers();
     }
@@ -267,7 +290,8 @@ describe('getMinimumVersions', () => {
       await jest.advanceTimersByTimeAsync(300_000 - 2_000);
       superseded.reject(new Error('db down'));
       await jest.advanceTimersByTimeAsync(0);
-      expect(mockCaptureException).not.toHaveBeenCalled();
+      // Still only the timeout of the abandoned read was reported.
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
 
       limitMock.mockResolvedValueOnce([row]);
       await jest.advanceTimersByTimeAsync(3_000);

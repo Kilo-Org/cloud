@@ -266,10 +266,55 @@ export class JsonRpcFailure extends Error {
   readonly code: number;
   readonly data?: Record<string, unknown>;
 
-  constructor(code: number, message: string, data?: Record<string, unknown>) {
-    super(message);
+  constructor(
+    code: number,
+    message: string,
+    data?: Record<string, unknown>,
+    options?: ErrorOptions
+  ) {
+    super(message, options);
     this.name = 'JsonRpcFailure';
     this.code = code;
     this.data = data;
+  }
+}
+
+/**
+ * Unknown or unpublished tool name in `tools/call`. Per SEP-1303, unknown tools
+ * remain JSON-RPC protocol errors (`-32602`) rather than `isError: true` tool
+ * execution results.
+ */
+export class UnknownToolFailure extends JsonRpcFailure {
+  constructor(message: string) {
+    super(-32602, message);
+    this.name = 'UnknownToolFailure';
+  }
+}
+
+/**
+ * Authority / permission refusal during `tools/call` (e.g. mismatched or
+ * expired Cloud Agent authority). Remains a JSON-RPC protocol error (`-32602`)
+ * rather than an `isError: true` tool execution result.
+ */
+export class ProtocolAuthorityFailure extends JsonRpcFailure {
+  constructor(message: string) {
+    super(-32602, message);
+    this.name = 'ProtocolAuthorityFailure';
+  }
+}
+
+/**
+ * Raised when a UTS bearer with a narrower scope (e.g. `kilo-mcp:catalog.read`)
+ * calls a valid procedure covered by a broader consent scope. Caught at the HTTP
+ * transport boundary to emit HTTP 403 + RFC 6750 `WWW-Authenticate` step-up
+ * challenge (SEP-835).
+ */
+export class InsufficientScopeError extends Error {
+  readonly requiredScope: string;
+
+  constructor(requiredScope: string) {
+    super(`Insufficient scope: ${requiredScope}`);
+    this.name = 'InsufficientScopeError';
+    this.requiredScope = requiredScope;
   }
 }

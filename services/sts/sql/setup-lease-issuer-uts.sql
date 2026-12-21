@@ -395,14 +395,9 @@ BEGIN
       AND NOT (
         n.nspname = 'pgsodium'
         AND p.oid::regprocedure::text IN (
-          'pgsodium.create_key(pgsodium.key_type,text,bytea,bytea,uuid,bytea,timestamp with time zone,text)',
-          'pgsodium.disable_security_label_trigger()',
-          'pgsodium.enable_security_label_trigger()',
           'pgsodium.get_key_by_id(uuid)',
           'pgsodium.get_key_by_name(text)',
-          'pgsodium.get_named_keys(text)',
-          'pgsodium.mask_role(regrole,text,text)',
-          'pgsodium.update_mask(oid,boolean)'
+          'pgsodium.get_named_keys(text)'
         )
       )
   ) THEN

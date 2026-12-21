@@ -24,7 +24,6 @@ import {
   type AccessTokenKeys,
   type KeyCopyOptions,
 } from './account/bearer';
-import { callerOf } from './callers';
 import {
   UTS_FEED_DO_CLASS,
   UTS_SIGNER_DO_CLASS,
@@ -35,7 +34,8 @@ import {
 } from './dos/rpc-auth';
 import type { PublicKeysResult } from './dos/UtsSignerDO';
 import { getFeedStub, getKeySetShardStub, getSignerStub, KEY_SET_SHARD_COUNT } from './dos/stubs';
-import { FEED_DEPLOYMENTS, readConfig, type Env, type UtsConfig } from './env';
+import { readConfig, type Env, type UtsConfig } from './env';
+import { admitFeedRpcCaller } from './feed-rpc-auth';
 import type { FeedPublicKeysResult } from './feed/UtsFeedDO';
 
 /**
@@ -73,7 +73,8 @@ export const SIGNER_READ_DEADLINE_MS = 5 * 1000;
  */
 export const KEY_SET_SHARD_DEADLINE_MS = 8 * 1000;
 
-const WAIT_STEP_MS = 5;
+const WAIT_INITIAL_MS = 5;
+const WAIT_MAX_MS = 250;
 
 /**
  * A shard stores its held keys when any signer's kids change, and otherwise at most once per this
@@ -359,8 +360,12 @@ function answerFromHeld(cache: SignerKeysCache, now: number): SignerKeysAnswer {
  */
 async function waitForRead(cache: SignerKeysCache, startedAt: number): Promise<SignerKeysAnswer> {
   const deadline = startedAt + SIGNER_READ_DEADLINE_MS;
-  while (cache.read.status === 'reading' && Date.now() < deadline) {
-    await scheduler.wait(WAIT_STEP_MS);
+  let waitMs = WAIT_INITIAL_MS;
+  while (cache.read.status === 'reading') {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) break;
+    await scheduler.wait(Math.min(waitMs, remainingMs));
+    waitMs = Math.min(waitMs * 2, WAIT_MAX_MS);
   }
   if (cache.copy !== null && cache.copy.readAt >= startedAt) return cache.copy.answer;
   return answerFromHeld(cache, Date.now());
@@ -513,7 +518,7 @@ export async function readThroughIsolateShard(
 
 /**
  * One signer-keys read for the binding whose props are `props`, answered by key-set shard
- * `shard`. It answers only the feed Worker of the mint Worker's own environment (`callerOf`). Any
+ * `shard`. It answers only the feed Worker of the mint Worker's own environment. Any
  * other caller, or a binding without props, gets `refused` without a shard call. The feed objects'
  * keys go only to a caller whose request asks for them (`SignerKeysRequest`); a request that is
  * missing or not valid gets the signer keys alone, the answer every feed Worker release accepts.
@@ -523,12 +528,36 @@ export async function signerKeysRead(
   config: UtsConfig,
   props: unknown,
   shard: number,
-  request: unknown
+  request: unknown,
+  auth?: unknown
 ): Promise<SignerKeysRead> {
-  const caller = callerOf(props);
-  if (caller !== FEED_DEPLOYMENTS[config.environment]) {
-    console.warn(JSON.stringify({ event: 'uts.signer_keys.refused', caller }));
-    return { status: 'refused' };
+  const admission = await admitFeedRpcCaller(
+    env,
+    config,
+    props,
+    { entrypoint: 'SignerKeys', method: 'jwks' },
+    auth
+  );
+  if (admission.status === 'refused') return { status: 'refused' };
+  if (admission.status === 'unavailable') {
+    const wantsFeeds = SignerKeysRequestSchema.safeParse(request).data?.feeds === true;
+    return {
+      status: 'answered',
+      answer: {
+        signers: Array.from({ length: UTS_SIGNER_COUNT }, (_, index) => ({
+          signer: index,
+          status: 'unavailable' as const,
+        })),
+        ...(wantsFeeds
+          ? {
+              feeds: Array.from({ length: UTS_FEED_COUNT }, (_, index) => ({
+                feed: index,
+                status: 'unavailable' as const,
+              })),
+            }
+          : {}),
+      },
+    };
   }
   const read = await readKeySetShard(env, config, shard);
   if (read.status !== 'answered' || SignerKeysRequestSchema.safeParse(request).data?.feeds) {
@@ -609,9 +638,9 @@ export function shardAccessTokenKeys(
  * keeps every other config from binding the mint Worker.
  */
 export class SignerKeys extends WorkerEntrypoint<Env> implements SignerKeysBinding {
-  async signerKeys(request?: unknown): Promise<SignerKeysRead> {
+  async signerKeys(request?: unknown, auth?: unknown): Promise<SignerKeysRead> {
     return await readThroughIsolateShard(shard =>
-      signerKeysRead(this.env, readConfig(this.env), this.ctx.props, shard, request)
+      signerKeysRead(this.env, readConfig(this.env), this.ctx.props, shard, request, auth)
     );
   }
 }

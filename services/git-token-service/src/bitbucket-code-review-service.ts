@@ -1,4 +1,8 @@
-import { hasRequiredBitbucketWorkspaceAccessTokenScopes } from '@kilocode/worker-utils';
+import {
+  hasRequiredBitbucketWorkspaceAccessTokenScopes,
+  isBitbucketCodeReviewSummaryBody,
+  parseBitbucketCodeReviewWebhookCallbackPath,
+} from '@kilocode/worker-utils';
 import { z } from 'zod';
 import {
   BitbucketWorkspaceAccessTokenAuthorizationService,
@@ -7,7 +11,6 @@ import {
 } from './bitbucket-workspace-access-token-authorization-service.js';
 import { normalizeBitbucketUuid } from './bitbucket-url.js';
 import { ResponseTooLargeError, readBoundedJsonBody } from './lib/bounded-read.js';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
 const BITBUCKET_API_ORIGIN = 'https://api.bitbucket.org';
 const BITBUCKET_API_PREFIX = `${BITBUCKET_API_ORIGIN}/2.0`;
@@ -23,12 +26,10 @@ const BITBUCKET_MAX_COMMENTS = 1_000;
 const BITBUCKET_COMMENT_PAGE_MAX_BYTES = 1_024 * 1_024;
 /**
  * The Code Reviewer summary is the durable top-level comment the sandbox CLI
- * writes as the workspace access token account. These are the same body and
- * author checks the CLI applies to its own summary (bitbucket-review-cli.ts),
- * so the read layer accepts exactly the comment the write layer owns.
+ * writes as the workspace access token account. The body predicate and author
+ * check match the CLI's own summary (isBitbucketCodeReviewSummaryBody), so the
+ * read layer accepts exactly the comment the write layer owns.
  */
-const BITBUCKET_SUMMARY_HEADING = '## Code Review Summary';
-const BITBUCKET_LEGACY_SUMMARY_MARKER = '<!-- kilo-review:bitbucket:pr:';
 const BITBUCKET_SUMMARY_AUTHOR_KIND = 'workspace_access_token';
 
 export const BITBUCKET_CODE_REVIEW_WEBHOOK_EVENTS = [
@@ -96,7 +97,6 @@ const BitbucketWebhookCallbackUrlSchema = z
       context.addIssue({ code: 'custom', message: 'Invalid Bitbucket callback URL' });
       return;
     }
-    const pathSegments = url.pathname.split('/').filter(Boolean);
     if (
       url.protocol !== 'https:' ||
       url.username !== '' ||
@@ -105,12 +105,7 @@ const BitbucketWebhookCallbackUrlSchema = z
       url.search !== '' ||
       url.hash !== '' ||
       url.href !== value ||
-      pathSegments.length !== 4 ||
-      pathSegments[0] !== 'api' ||
-      pathSegments[1] !== 'webhooks' ||
-      pathSegments[2] !== 'bitbucket' ||
-      !z.string().uuid().safeParse(pathSegments[3]).success ||
-      url.pathname !== `/api/webhooks/bitbucket/${pathSegments[3]}`
+      parseBitbucketCodeReviewWebhookCallbackPath(url.pathname) === null
     ) {
       context.addIssue({ code: 'custom', message: 'Invalid Bitbucket callback URL' });
     }
@@ -379,7 +374,9 @@ function hasExactWebhookEvents(events: readonly string[]): boolean {
 }
 
 function callbackMatchesIntegration(callbackUrl: string, integrationId: string): boolean {
-  return new URL(callbackUrl).pathname === `/api/webhooks/bitbucket/${integrationId}`;
+  return (
+    parseBitbucketCodeReviewWebhookCallbackPath(new URL(callbackUrl).pathname) === integrationId
+  );
 }
 
 async function readBoundedJson(response: Response, maxBytes: number): Promise<unknown> {
@@ -543,10 +540,7 @@ function classifyBitbucketReviewSummaryComment(
   if (kind !== undefined && kind !== BITBUCKET_SUMMARY_AUTHOR_KIND) return 'not_candidate';
 
   const body = comment.content?.raw;
-  const bodyMatches =
-    typeof body === 'string' &&
-    (body.trimStart().startsWith(BITBUCKET_SUMMARY_HEADING) ||
-      body.includes(BITBUCKET_LEGACY_SUMMARY_MARKER));
+  const bodyMatches = typeof body === 'string' && isBitbucketCodeReviewSummaryBody(body);
 
   if (kind === BITBUCKET_SUMMARY_AUTHOR_KIND) {
     if (typeof body !== 'string') return 'incomplete_candidate';
@@ -583,15 +577,10 @@ export class BitbucketCodeReviewService {
   private readonly fetchImplementation: typeof fetch;
   private readonly authorizationService: AuthorizationService;
 
-  constructor(
-    env: CloudflareEnv,
-    options: BitbucketCodeReviewServiceOptions = {},
-    ctx?: SecretsExecutionContext
-  ) {
+  constructor(env: CloudflareEnv, options: BitbucketCodeReviewServiceOptions = {}) {
     this.fetchImplementation = options.fetch ?? defaultFetch;
     this.authorizationService =
-      options.authorizationService ??
-      new BitbucketWorkspaceAccessTokenAuthorizationService(env, {}, ctx);
+      options.authorizationService ?? new BitbucketWorkspaceAccessTokenAuthorizationService(env);
   }
 
   async getPullRequest(input: BitbucketPullRequestRequest): Promise<BitbucketPullRequestResult> {

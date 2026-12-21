@@ -92,7 +92,11 @@ afterEach(() => {
 function makeEnv(vars: Record<string, string | undefined> = {}, secret = LEGACY_SECRET) {
   const STS = stsBinding({ INTERNAL_API_SECRET: secret });
   const getBundle = vi.spyOn(STS, 'getBundle');
-  const env = { STS, ...vars } as unknown as Env;
+  const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    STS,
+    ...vars,
+  } as unknown as Env;
   return { env, secretReads: () => getBundle.mock.calls.length };
 }
 

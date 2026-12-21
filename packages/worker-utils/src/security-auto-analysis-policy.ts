@@ -4,8 +4,48 @@ import {
   getSecuritySeverityThresholdRank,
   type SecuritySeverityRank,
 } from './security-severity';
+import type {
+  AnalysisMode,
+  AutoAnalysisMinSeverity,
+  AutoRemediationMinSeverity,
+  SecurityAgentConfig,
+} from './security-agent-config';
 
-export type AutoAnalysisMinSeverity = 'critical' | 'high' | 'medium' | 'all';
+export {
+  AUTO_ANALYSIS_MAX_ATTEMPTS,
+  AUTO_ANALYSIS_OWNER_CAP,
+  DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
+  DEFAULT_SECURITY_AGENT_CONFIG,
+  DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
+  DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
+  SECURITY_AGENT_MODELS,
+  SECURITY_ANALYSIS_OWNER_CAP,
+  SecurityAgentConfigSchema,
+  getSlaForSeverity,
+  mergeSecurityAgentConfigPatch,
+  parseSecurityAgentConfig,
+  resolveSecurityAgentModels,
+  safeParseSecurityAgentConfig,
+} from './security-agent-config';
+export type {
+  AnalysisMode,
+  AutoAnalysisMinSeverity,
+  AutoRemediationMinSeverity,
+  SecurityAgentConfig,
+};
+export {
+  MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR,
+  MANUAL_ANALYSIS_START_SCHEMA_VERSION,
+  ManualAnalysisStartCommandSchema,
+  ManualAnalysisStartRequestSchema,
+  ManualAnalysisStartSuccessResponseSchema,
+} from './security-auto-analysis-contracts';
+export type {
+  ManualAnalysisStartCommand,
+  ManualAnalysisStartRequest,
+  ManualAnalysisStartSuccessResponse,
+} from './security-auto-analysis-contracts';
+
 export type AutoAnalysisSeverityRank = SecuritySeverityRank;
 
 export type AutoAnalysisEligibilityParams = {

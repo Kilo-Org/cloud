@@ -215,7 +215,9 @@ test('tokenEnvVars names a per-service variable and keeps the legacy one for db 
   ]);
   assert.deepEqual(tokenEnvVars('analytics-engine'), ['KILO_READ_ANALYTICS_ENGINE_TOKEN']);
   assert.deepEqual(tokenEnvVars('axiom', 'local'), ['KILO_READ_LOCAL_AXIOM_TOKEN']);
-  assert.throws(() => tokenEnvVars('posthog'), /Unsupported service/);
+  assert.deepEqual(tokenEnvVars('posthog'), ['KILO_READ_POSTHOG_TOKEN']);
+  assert.deepEqual(tokenEnvVars('posthog', 'local'), ['KILO_READ_LOCAL_POSTHOG_TOKEN']);
+  assert.throws(() => tokenEnvVars('unknown'), /Unsupported service/);
 });
 
 test('refuses a token of another service from env, file, or login', () => {

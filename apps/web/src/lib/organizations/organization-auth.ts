@@ -196,6 +196,11 @@ export async function getAuthorizedOrgContext(
      * to select the policy; the verifier still checks signature, claims and this exact scope.
      */
     utsAlternate?: KiloApiUtsScope;
+    /**
+     * An authentication result the caller already resolved for this request. Ignored when
+     * `uts` is set, so UTS-scoped routes always run their scoped credential verification.
+     */
+    resolvedAuth?: GetAuthResponse;
   } = {}
 ): Promise<DataOrNextError<AuthorizedOrgData>> {
   const { getUserFromAuthOverride, surface, requestMethod } = options;
@@ -217,20 +222,23 @@ export async function getAuthorizedOrgContext(
     }
     presentedOrganizationId = await utsSignedOrganizationId(authorization);
   }
-  const auth = await getUserFromAuthFn({
-    adminOnly: false,
-    requestMethod,
-    requestHeaders: options.requestHeaders,
-    // A signed organization binds the token to the path organization, as on the
-    // tRPC receiver. A personal token carries no organization: it reaches the
-    // route without one and the membership check below decides, again as there.
-    ...(utsScope !== undefined && {
-      uts: {
-        scope: utsScope,
-        ...(presentedOrganizationId !== undefined && { organizationId: id }),
-      },
-    }),
-  });
+  const auth: GetAuthResponse =
+    options.uts === undefined && options.resolvedAuth !== undefined
+      ? options.resolvedAuth
+      : await getUserFromAuthFn({
+          adminOnly: false,
+          requestMethod,
+          requestHeaders: options.requestHeaders,
+          // A signed organization binds the token to the path organization, as on the
+          // tRPC receiver. A personal token carries no organization: it reaches the
+          // route without one and the membership check below decides, again as there.
+          ...(utsScope !== undefined && {
+            uts: {
+              scope: utsScope,
+              ...(presentedOrganizationId !== undefined && { organizationId: id }),
+            },
+          }),
+        });
   if (auth.authFailedResponse) {
     return {
       success: false,

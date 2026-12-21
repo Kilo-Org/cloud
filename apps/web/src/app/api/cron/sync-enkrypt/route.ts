@@ -1,6 +1,5 @@
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { NextRequest } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import {
@@ -9,7 +8,11 @@ import {
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { EnkryptFailureCategorySchema, EnkryptSyncCountsSchema } from '@kilocode/db/schema-types';
+import {
+  EnkryptFailureCategorySchema,
+  EnkryptSyncCountsSchema,
+  areEnkryptSyncCountsConsistent,
+} from '@kilocode/db/schema-types';
 import type { EnkryptSyncCounts } from '@kilocode/db/schema-types';
 import * as z from 'zod';
 import { EnkryptSyncError } from '@/lib/model-stats/enkrypt-errors';
@@ -20,13 +23,7 @@ export const maxDuration = 120;
 const SuccessSchema = EnkryptSyncCountsSchema.extend({
   status: z.literal('succeeded'),
   checkedAt: z.string().datetime(),
-}).refine(
-  counts =>
-    counts.matchedCount > 0 &&
-    counts.updatedCount <= counts.matchedCount &&
-    counts.fetchedCount ===
-      counts.rejectedCount + counts.matchedCount + counts.unmatchedCount + counts.ambiguousCount
-);
+}).refine(areEnkryptSyncCountsConsistent);
 const HttpStatusSchema = z.number().int().min(100).max(599);
 
 function countMetadata(counts: EnkryptSyncCounts | undefined) {
@@ -41,11 +38,8 @@ function countMetadata(counts: EnkryptSyncCounts | undefined) {
 }
 
 export async function GET(request: NextRequest) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  const authHeader = request.headers.get('authorization');
-  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) return refusal;
 
   const run = createScheduledJobRun({
     jobName: 'web.sync_enkrypt',
@@ -54,13 +48,6 @@ export async function GET(request: NextRequest) {
 
   try {
     const result = await syncEnkryptBenchmarks();
-    if (result.status === 'disabled') {
-      emitScheduledJobEvent(
-        buildScheduledJobSuccessEvent(run, { status: 'disabled', skipped: true })
-      );
-      return NextResponse.json({ status: 'disabled' });
-    }
-
     const parsed = SuccessSchema.safeParse(result);
     if (!parsed.success) throw new EnkryptSyncError('unexpected');
     const summary = parsed.data;

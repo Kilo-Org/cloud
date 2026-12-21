@@ -7,6 +7,7 @@ import { act, TestRenderer } from '@/test/renderer';
 import { getAdmission } from '@/lib/auth/admission';
 import type * as AdmissionTypes from '@/lib/auth/admission';
 import type * as AuthFetchTypes from '@/lib/auth/auth-fetch';
+import type * as PasskeyClient from '@/lib/auth/passkey-client';
 import { type EmailCodeVerifyResult } from '@/lib/auth/use-native-auth';
 import { type MobileUtsSession } from '@/lib/auth/uts-session';
 import { type UtsNativeChallengeResponse } from '@kilocode/uts-contracts';
@@ -93,7 +94,10 @@ vi.mock('@/lib/auth/auth-context', () => ({
 
 // The passkey ceremony itself is covered by passkey-client.test.ts; only the
 // hook's wiring over its result is under test here.
-vi.mock('@/lib/auth/passkey-client', () => ({ authenticateWithPasskey: vi.fn() }));
+vi.mock('@/lib/auth/passkey-client', async importOriginal => ({
+  ...(await importOriginal<typeof PasskeyClient>()),
+  authenticateWithPasskey: vi.fn(),
+}));
 
 // The issuer's native endpoints are a network boundary; the hook's mapping of
 // their answers is what these cases drive.
@@ -599,6 +603,39 @@ describe('useNativeAuth passkey sign-in', () => {
 
     expect(mockCompleteSignIn).not.toHaveBeenCalled();
     expect(authMock.signInWithUtsSession).not.toHaveBeenCalled();
+  });
+
+  it('stays silent when the person dismisses the Face ID sheet', async () => {
+    mockAuthenticateWithPasskey.mockRejectedValue(
+      Object.assign(new Error('The operation was cancelled'), { name: 'UserCancelledException' })
+    );
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithPasskey();
+    });
+
+    expect(mockCompleteSignIn).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('names a missing passkey instead of the generic refusal', async () => {
+    mockAuthenticateWithPasskey.mockRejectedValue(new Error('NoCredentials'));
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithPasskey();
+    });
+
+    expect(toast.error).toHaveBeenCalledWith(i18n.t('login.passkeyNotFound'));
+  });
+
+  it('does not classify downstream token-exchange errors as a passkey cancel', async () => {
+    mockCompleteSignIn.mockRejectedValue(new Error('upstream request cancelled'));
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithPasskey();
+    });
+
+    expect(toast.error).toHaveBeenCalledWith(i18n.t('login.couldNotCompleteSignIn'));
   });
 });
 

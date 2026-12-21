@@ -96,6 +96,18 @@ describe('SCM-only build authority', () => {
       expect(f.persist).not.toHaveBeenCalled();
     }
   );
+
+  it('revalidates current authority before persisting a renewed grant', async () => {
+    const f = fixture();
+    const revalidate = vi.fn(async () => false);
+    expect(await admitScopedScmRequest(f.request, { ...f.deps, revalidate })).toEqual({
+      ok: false,
+      status: 403,
+      code: 'allocation_unavailable',
+    });
+    expect(revalidate).toHaveBeenCalledOnce();
+    expect(f.persist).not.toHaveBeenCalled();
+  });
 });
 
 describe('unmanaged requests outside a repository grant', () => {

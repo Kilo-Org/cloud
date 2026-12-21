@@ -64,6 +64,35 @@ describe('ingestAuditEvents', () => {
     expect(result).toEqual({ kind: 'unavailable', detail: 'TypeError' });
   });
 
+  it('releases an oversized receipt without waiting for stream cancellation', async () => {
+    const cleanup = Promise.withResolvers<void>();
+    const cancel = vi.fn(() => cleanup.promise);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(AXIOM_RECEIPT_MAX_BYTES + 1));
+      },
+      cancel,
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await Promise.race([
+        ingestAuditEvents(CONFIG, auditBatch(1, 1).events, async () => new Response(body)),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error('receipt read waited for cancellation')),
+            1_000
+          );
+        }),
+      ]);
+      expect(result).toEqual({ kind: 'receipt', detail: 'too_large' });
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(body.locked).toBe(false);
+    } finally {
+      clearTimeout(timer);
+      cleanup.resolve();
+    }
+  });
+
   it('never treats an incomplete or oversized 200 ingest receipt as success', async () => {
     const events = auditBatch(1, 2).events;
     const ingest = (body: string) =>

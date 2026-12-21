@@ -1,17 +1,22 @@
 import {
+  workerBrokerProofFromEnv,
   workerSecretsFor,
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+
+export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; STS_ENVIRONMENT?: string };
+
+export function stsBrokerProof(env: StsBrokerEnv) {
+  return workerBrokerProofFromEnv(env, 'session-ingest', env.STS_ENVIRONMENT);
+}
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
  * environment suffix). `NEXTAUTH_SECRET` resolves from `/shared`; `SESSION_SHARE_JWT_SECRET`
  * resolves from `/workloads/session-ingest`. services/sts/policy/session-ingest.yaml grants
  * those two: production admits only the `CLOUD_AGENT_NEXT` Worker binding (#13983), so
- * `INTERNAL_API_SECRET` serves the local `SESSION_INGEST_CALLER_ACCEPT=legacy-only` profile
- * only. A rollback that re-admits the shared key must restore the grant first: every read goes
- * over STS.
+ * `INTERNAL_API_SECRET` serves local development only. Every read goes over STS.
  */
 export const BINDINGS = {
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET_PROD',
@@ -21,7 +26,7 @@ export const BINDINGS = {
 
 export type SessionIngestSecretName = keyof typeof BINDINGS;
 
-export type SessionIngestSecretsEnv = {
+export type SessionIngestSecretsEnv = StsBrokerEnv & {
   STS?: BundleBinding;
 };
 
@@ -50,7 +55,8 @@ export async function readSessionIngestSecret(
   name: SessionIngestSecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  const value = await workerSecretsFor(env.STS).get(name, ctx);
+  const secrets = workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) });
+  const value = await secrets.get(name, ctx);
   logStsReadOnce(value);
   return value;
 }

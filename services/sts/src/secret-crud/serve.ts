@@ -36,14 +36,16 @@ import {
   type SecretCrudPath,
   type SecretCrudRefusalReason,
   type SecretCrudResult,
+  type StsEnvironment,
 } from '@kilocode/sts-contracts';
-import { plainRpcResult } from '@kilocode/uts-contracts';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import type { z } from 'zod';
+import { SECRET_CRUD_LEDGER_DEADLINE_MS } from '../constants';
 import type { SecretCrudDO } from '../dos/SecretCrudDO';
 import type { ManagerConfig } from '../env';
 import type { InfisicalClient } from '../infisical/client';
 import type { Policy } from '../policy/schema';
+import { callWithDeadline } from '../rpc';
 import { checkAxiomZeroReads, DELETE_EVIDENCE_WINDOW_HOURS } from './axiom';
 import {
   checkProductionValue,
@@ -56,7 +58,8 @@ import {
   sha256Hex,
   valueReferencesSecret,
 } from './gates';
-import { approverRefusal, type StaffIdentity } from './staff-token';
+import { approverRefusal, staffScopeRequiresDecisionBinding } from './staff-token';
+import type { StaffIdentity, StaffScope } from './staff-token';
 import { toView } from './state';
 import type { SecretCrudAuditRecord } from '../audit/events';
 import type { DeliveryTail } from '../audit/log';
@@ -122,6 +125,8 @@ export type SecretCrudDeps = {
    * Omitted (tests, pre-provisioning): ledger calls carry no token and run the legacy path.
    */
   ledgerCapability?: (method: string) => Promise<string | undefined>;
+  /** Overrides `SECRET_CRUD_LEDGER_DEADLINE_MS` for tests; production omits it. */
+  ledgerDeadlineMs?: number;
   /**
    * A newly created ledger stub for settlement retries after a transport failure: Cloudflare
    * advises recreating a Durable Object stub once an RPC throws, because the cached stub may
@@ -154,7 +159,7 @@ export type SecretCrudDeps = {
   axiomAuditDataset?: string | null;
   axiomRelayScript?: string | null;
   /** This STS deployment's environment, for the audit-stream watermark's producer source. */
-  stsEnvironment: string;
+  stsEnvironment: StsEnvironment;
   /** Opt-in from the HTTP header: include `rejectedBySub` in list/reject views. Absent keeps legacy views. */
   includeRejectedBy?: boolean;
   now?: () => number;
@@ -163,16 +168,26 @@ export type SecretCrudDeps = {
 /** Every ledger method with its RPC result disposed exactly once, at settlement. */
 function disposingLedger(
   ledger: SecretCrudLedger,
-  capability?: SecretCrudDeps['ledgerCapability']
+  capability?: SecretCrudDeps['ledgerCapability'],
+  deadlineMs: number = SECRET_CRUD_LEDGER_DEADLINE_MS
 ): SecretCrudLedger {
+  const bounded = async <R extends void | object | null>(
+    method: Parameters<NonNullable<SecretCrudDeps['ledgerCapability']>>[0],
+    call: (cap: string | undefined) => PromiseLike<R> | Promise<R>
+  ): Promise<R> => {
+    const outcome = await callWithDeadline(
+      async () => await call(await capability?.(method)),
+      deadlineMs
+    );
+    if (outcome.status === 'answered') return outcome.value;
+    if (outcome.status === 'failed') throw outcome.error;
+    throw new Error(`secret-crud ledger ${method} RPC timed out after ${deadlineMs} ms`);
+  };
   const call1 = async <P, R extends void | object | null>(
     method: Parameters<NonNullable<SecretCrudDeps['ledgerCapability']>>[0],
     fn: (params: P, cap?: string) => PromiseLike<R> | Promise<R>,
     params: P
-  ): Promise<R> => {
-    const cap = await capability?.(method);
-    return plainRpcResult(cap === undefined ? fn(params) : fn(params, cap));
-  };
+  ): Promise<R> => bounded(method, cap => fn(params, cap));
   return {
     submit: params =>
       call1('submit', (p, c) => (c === undefined ? ledger.submit(p) : ledger.submit(p, c)), params),
@@ -243,14 +258,12 @@ function disposingLedger(
         (p, c) => (c === undefined ? ledger.markFailed(p) : ledger.markFailed(p, c)),
         params
       ),
-    recordAudit: async (record, reportRefusal) => {
-      const cap = await capability?.('recordAudit');
-      return plainRpcResult(
+    recordAudit: (record, reportRefusal) =>
+      bounded('recordAudit', cap =>
         cap === undefined
           ? ledger.recordAudit(record, reportRefusal)
           : ledger.recordAudit(record, reportRefusal, cap)
-      );
-    },
+      ),
     authorizeDev: params =>
       call1(
         'authorizeDev',
@@ -368,108 +381,104 @@ type RouteDescriptor = {
   attemptedAction: string;
   targetEnvironment: 'dev' | 'production';
   access: 'staff' | 'dev_read';
+  requiredScope: StaffScope;
   auditedAction?: SecretCrudAuditRecord['action'];
   failedAction?: SecretCrudAuditRecord['action'];
   schema: { safeParse: (body: unknown) => { success: boolean; data?: unknown } };
 };
 
+const STAFF_ROUTE = {
+  targetEnvironment: 'production',
+  access: 'staff',
+  requiredScope: STS_SECRET_CRUD.scope,
+} as const;
+const DEV_READ_ROUTE = { ...STAFF_ROUTE, targetEnvironment: 'dev', access: 'dev_read' } as const;
+const DEV_STAFF_ROUTE = { ...STAFF_ROUTE, targetEnvironment: 'dev' } as const;
+
 const ROUTE_DESCRIPTORS = {
   [STS_SECRET_CRUD_LIST_METADATA_PATH]: {
+    ...STAFF_ROUTE,
     attemptedAction: 'list_metadata',
-    targetEnvironment: 'production',
-    access: 'staff',
     auditedAction: 'metadata_listed',
     schema: SecretCrudListMetadataRequestSchema,
   },
   [STS_SECRET_CRUD_VALIDATE_CREATE_PATH]: {
+    ...STAFF_ROUTE,
     attemptedAction: 'validate_create',
-    targetEnvironment: 'production',
-    access: 'staff',
     schema: SecretCrudValidateCreateRequestSchema,
   },
   [STS_SECRET_CRUD_SUBMIT_REQUEST_PATH]: {
+    ...STAFF_ROUTE,
     attemptedAction: 'submit_request',
-    targetEnvironment: 'production',
-    access: 'staff',
     schema: SecretCrudSubmitRequestSchema,
   },
   [STS_SECRET_CRUD_LIST_REQUESTS_PATH]: {
+    ...STAFF_ROUTE,
     attemptedAction: 'list_requests',
-    targetEnvironment: 'production',
     auditedAction: 'requests_listed',
-    access: 'staff',
     schema: SecretCrudListRequestsRequestSchema,
   },
   [STS_SECRET_CRUD_APPROVE_PATH]: {
+    ...STAFF_ROUTE,
     attemptedAction: 'approve',
-    targetEnvironment: 'production',
-    access: 'staff',
+    requiredScope: STS_SECRET_CRUD_APPROVE.scope,
     schema: SecretCrudApproveRequestSchema,
   },
   [STS_SECRET_CRUD_REJECT_PATH]: {
+    ...STAFF_ROUTE,
     attemptedAction: 'reject',
-    targetEnvironment: 'production',
-    access: 'staff',
+    requiredScope: STS_SECRET_CRUD_APPROVE.scope,
     schema: SecretCrudRejectRequestSchema,
   },
   [STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH]: {
+    ...STAFF_ROUTE,
     attemptedAction: 'approval_challenge',
-    targetEnvironment: 'production',
-    access: 'staff',
     schema: SecretCrudApprovalChallengeRequestSchema,
   },
   [STS_SECRET_CRUD_OPEN_SLOT_PATH]: {
+    ...STAFF_ROUTE,
     attemptedAction: 'open_slot',
-    targetEnvironment: 'production',
-    access: 'staff',
     schema: SecretCrudOpenSlotRequestSchema,
   },
   [STS_SECRET_CRUD_EXECUTE_WRITE_PATH]: {
+    ...STAFF_ROUTE,
     attemptedAction: 'execute_write',
-    targetEnvironment: 'production',
-    access: 'staff',
     schema: SecretCrudExecuteWriteRequestSchema,
   },
   [STS_SECRET_CRUD_EXECUTE_DELETE_PATH]: {
+    ...STAFF_ROUTE,
     attemptedAction: 'execute_delete',
-    targetEnvironment: 'production',
-    access: 'staff',
     schema: SecretCrudExecuteDeleteRequestSchema,
   },
   [STS_SECRET_CRUD_DEV_LIST_PATH]: {
+    ...DEV_READ_ROUTE,
     attemptedAction: 'dev_list',
-    targetEnvironment: 'dev',
-    access: 'dev_read',
     auditedAction: 'dev_list',
     schema: SecretCrudDevListRequestSchema,
   },
   [STS_SECRET_CRUD_DEV_READ_PATH]: {
+    ...DEV_READ_ROUTE,
     attemptedAction: 'dev_read',
-    targetEnvironment: 'dev',
-    access: 'dev_read',
     auditedAction: 'dev_read',
     schema: SecretCrudDevReadRequestSchema,
   },
   [STS_SECRET_CRUD_DEV_WRITE_PATH]: {
+    ...DEV_STAFF_ROUTE,
     attemptedAction: 'dev_write',
-    targetEnvironment: 'dev',
-    access: 'staff',
     auditedAction: 'dev_write',
     failedAction: 'dev_write_failed',
     schema: SecretCrudDevWriteRequestSchema,
   },
   [STS_SECRET_CRUD_DEV_DELETE_PATH]: {
+    ...DEV_STAFF_ROUTE,
     attemptedAction: 'dev_delete',
-    targetEnvironment: 'dev',
-    access: 'staff',
     auditedAction: 'dev_delete',
     failedAction: 'dev_delete_failed',
     schema: SecretCrudDevDeleteRequestSchema,
   },
   [STS_SECRET_CRUD_DEV_EXPORT_PATH]: {
+    ...DEV_READ_ROUTE,
     attemptedAction: 'dev_export',
-    targetEnvironment: 'dev',
-    access: 'dev_read',
     auditedAction: 'dev_export',
     schema: SecretCrudDevExportRequestSchema,
   },
@@ -484,6 +493,9 @@ export function secretCrudAttemptedAction(path: SecretCrudPath): string {
 export function secretCrudTargetEnvironment(path: SecretCrudPath): 'dev' | 'production' {
   return ROUTE_DESCRIPTORS[path].targetEnvironment;
 }
+
+export const secretCrudRequiredScope = (path: SecretCrudPath): StaffScope =>
+  ROUTE_DESCRIPTORS[path].requiredScope;
 
 /** One request body parsed by its own route schema, keyed by the path that parsed it. */
 type ParsedRouteBody = {
@@ -630,10 +642,13 @@ export async function serveSecretCrud(
   const freshLedger = deps.freshLedger;
   const ledgerDeps: SecretCrudDeps = {
     ...deps,
-    ledger: disposingLedger(deps.ledger, deps.ledgerCapability),
+    ledger: disposingLedger(deps.ledger, deps.ledgerCapability, deps.ledgerDeadlineMs),
     ...(freshLedger === undefined
       ? {}
-      : { freshLedger: () => disposingLedger(freshLedger(), deps.ledgerCapability) }),
+      : {
+          freshLedger: () =>
+            disposingLedger(freshLedger(), deps.ledgerCapability, deps.ledgerDeadlineMs),
+        }),
   };
   const auditCtx: ServeAuditContext = { devAttempted: false, ledger: ledgerDeps.ledger };
   const result = await serveSecretCrudRoutes(parsedBody, staff, ledgerDeps, auditCtx);
@@ -674,18 +689,13 @@ async function serveSecretCrudRoutes(
   ) {
     return refused('not_staff');
   }
-  // Exact scope per route, before anything reads the body or calls Infisical: only the
-  // decision routes accept the step-up approve scope, and it must carry its decision
-  // binding; every other route accepts the base staff scope without one. A spent or
-  // unspent approve token can never reach a plain CRUD route.
-  const deciding = path === STS_SECRET_CRUD_APPROVE_PATH || path === STS_SECRET_CRUD_REJECT_PATH;
+  // Exact scope per route; base-scope tokens never carry a decision binding.
+  const requiredScope = ROUTE_DESCRIPTORS[path].requiredScope;
   if (
-    deciding
-      ? staff.scope !== STS_SECRET_CRUD_APPROVE.scope
-      : staff.scope !== STS_SECRET_CRUD.scope || staff.decisionBinding !== undefined
-  ) {
+    staff.scope !== requiredScope ||
+    (!staffScopeRequiresDecisionBinding(requiredScope) && staff.decisionBinding !== undefined)
+  )
     return refused('scope_mismatch');
-  }
   const now = deps.now ?? Date.now;
   const prodSlug = deps.crud.environmentSlug;
   const client = deps.client;
@@ -1027,7 +1037,7 @@ async function serveSecretCrudRoutes(
           return result;
         };
         const refs = checkZeroPolicyRefs(deps.policies, target.folder, target.key);
-        if (!refs.ok) return release(refused(refs.reason));
+        if (!refs.ok) return await release(refused(refs.reason));
         // One streamed pass over every Infisical environment under a single deadline:
         // references and imports pointing at the target can sit outside production.
         const scan = await client.scanForDelete({
@@ -1056,24 +1066,24 @@ async function serveSecretCrudRoutes(
         });
         if (scan.status !== 'fresh')
           return await settleFailed(settlement, UNAVAILABLE, 'infisical_unavailable');
-        if (scan.hidden > 0) return release(refused('incomplete_visibility'));
-        if (scan.referenced) return release(refused('still_referenced_in_policy'));
+        if (scan.hidden > 0) return await release(refused('incomplete_visibility'));
+        if (scan.referenced) return await release(refused('still_referenced_in_policy'));
         // An importing folder refuses on the scan alone: no workload discovery or Axiom query.
-        if (scan.imported) return release(refused('imported_by_folder'));
+        if (scan.imported) return await release(refused('imported_by_folder'));
         // Reader workloads first: the Axiom check also proves each one's sequence coverage.
         // The refresher lives in this same Worker and stamps its workload-index floor
         // once at deploy, so that one timestamp is also the shared silence clock for
         // producers retired before the per-producer stamp existed — read it for every
         // delete, not only `/shared`.
         const known = await withDeadline(deps.knownWorkloads(), deadlineMs, now);
-        if (known === null) return release(refused('axiom_unavailable'));
+        if (known === null) return await release(refused('axiom_unavailable'));
         const indexedSinceMs = known.indexedSinceMs > 0 ? known.indexedSinceMs : null;
         let historical: string[] = [];
         if (target.folder === '/shared') {
           // The index only proves removed workloads' tails once it has watched a whole
           // local-tail window: before that, a workload removed earlier may be missing.
           if (now() - known.indexedSinceMs < LOCAL_DELIVERY_TAIL_WINDOW_MS) {
-            return release(refused('historical_index_warming_up'));
+            return await release(refused('historical_index_warming_up'));
           }
           historical = known.workloads;
         }
@@ -1093,7 +1103,7 @@ async function serveSecretCrudRoutes(
           now: now(),
           deadlineMs,
         });
-        if (!axiom.ok) return release(refused(axiom.reason));
+        if (!axiom.ok) return await release(refused(axiom.reason));
         // Per-workload local tail: Axiom proves the relayed 744 h history; each reader
         // workload's own BundleDO audit stream re-proves everything unrelayed plus the
         // last 24 h of relayed rows, because queue acceptance is not Axiom ingestion and
@@ -1105,7 +1115,7 @@ async function serveSecretCrudRoutes(
         // so neither a dropped final batch nor a pruned prefix can slip between them.
         const tailSinceMs = now() - LOCAL_DELIVERY_TAIL_WINDOW_MS;
         for (let at = 0; at < tailWorkloads.length; at += DELETE_TAIL_CONCURRENCY) {
-          if (now() > deadlineMs) return release(refused('axiom_unavailable'));
+          if (now() > deadlineMs) return await release(refused('axiom_unavailable'));
           const wave = tailWorkloads.slice(at, at + DELETE_TAIL_CONCURRENCY);
           const tails = await withDeadline(
             Promise.all(
@@ -1117,8 +1127,10 @@ async function serveSecretCrudRoutes(
             now
           );
           for (const [index, tail] of tails.entries()) {
-            if (tail === null || !tail.scannedAll) return release(refused('axiom_unavailable'));
-            if (tail.deliveriesNamingKey > 0) return release(refused('recent_reads_in_axiom'));
+            if (tail === null || !tail.scannedAll)
+              return await release(refused('axiom_unavailable'));
+            if (tail.deliveriesNamingKey > 0)
+              return await release(refused('recent_reads_in_axiom'));
             if (tail.producerHighSeq > 0) {
               // A retired workload proves itself when nothing is left unrelayed and
               // either its producer stamp (never pruned with the audit rows, backfilled
@@ -1143,16 +1155,22 @@ async function serveSecretCrudRoutes(
                 const covered =
                   axiomMaxSeq >= tail.scannedFromSeq - 1 &&
                   Math.max(axiomMaxSeq, tail.scannedMaxSeq) >= tail.producerHighSeq;
-                if (!covered) return release(refused('axiom_unavailable'));
+                if (!covered) return await release(refused('axiom_unavailable'));
               }
             }
           }
         }
-        const entitled = await deps.ledger.stillEntitled({
-          requestId: parsed.data.requestId,
-          requesterSub: staff.sub,
-          now: now(),
-        });
+        const entitled = await withDeadline(
+          Promise.resolve(
+            deps.ledger.stillEntitled({
+              requestId: parsed.data.requestId,
+              requesterSub: staff.sub,
+              now: now(),
+            })
+          ),
+          deadlineMs,
+          now
+        );
         // As for a write: the ledger failed the claim with the refusal, so no release is owed.
         if (!entitled.ok) return refused(entitled.reason);
         mutationOutcome = 'unknown';
@@ -1162,8 +1180,14 @@ async function serveSecretCrudRoutes(
           key: target.key,
           deadlineMs,
         });
-        if (deleted.status === 'not_found') return release(refused('not_found'));
-        if (deleted.status === 'conflict') return release(refused('already_exists'));
+        if (deleted.status === 'not_found') {
+          mutationOutcome = 'not_applied';
+          return await release(refused('not_found'));
+        }
+        if (deleted.status === 'conflict') {
+          mutationOutcome = 'not_applied';
+          return await release(refused('already_exists'));
+        }
         if (deleted.status === 'unreachable') {
           mutationOutcome = deleted.mutationOutcome ?? 'unknown';
           return await settleFailed(

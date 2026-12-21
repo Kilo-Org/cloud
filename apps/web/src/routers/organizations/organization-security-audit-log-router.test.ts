@@ -15,8 +15,7 @@ import {
   withAdminStepUpEnabled,
   withEnforcedAdminNetwork,
 } from '@/tests/helpers/admin-network.helper';
-import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
-import { TRPCError } from '@trpc/server';
+
 import { SecurityAuditLogAction } from '@/lib/security-agent/core/enums';
 
 const COLUMNS = [
@@ -363,7 +362,7 @@ describe('organizations.securityAuditLog actor details', () => {
     expect(exportedActorsByResource(exported.data)['staff-resource']).toEqual(MASKED_ACTOR);
   });
 
-  it('reads actor details for a non-member staff browser session the guard admits', async () => {
+  it('refuses a non-member staff browser session without a support grant', async () => {
     const organization = await seedOrganizationWithAuditEntries();
     const admin = await insertTestUser({
       google_user_email: 'administrator@example.test',
@@ -374,46 +373,39 @@ describe('organizations.securityAuditLog actor details', () => {
       const caller = await createSessionCallerForUser(admin.id, {
         headers: ALLOWED_ADMIN_ADDRESS,
       });
-      const { logs } = await caller.organizations.securityAuditLog.list({
-        organizationId: organization.id,
-      });
-      const actors = actorsByResource(logs);
-      expect(actors['staff-resource']).toEqual(STAFF_ACTOR);
-      expect(actors['customer-resource']).toEqual(CUSTOMER_ACTOR);
-
-      const exported = await caller.organizations.securityAuditLog.export({
-        organizationId: organization.id,
-        format: 'json',
-      });
-      expect(exportedActorsByResource(exported.data)['staff-resource']).toEqual(STAFF_ACTOR);
-
-      const csv = await caller.organizations.securityAuditLog.export({
-        organizationId: organization.id,
-        format: 'csv',
-      });
-      expect(csv.data).toContain('"engineer@kilocode.ai"');
-      expect(csv.data).not.toContain('"admin@kilocode.ai"');
+      await expect(
+        caller.organizations.securityAuditLog.list({ organizationId: organization.id })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await expect(
+        caller.organizations.securityAuditLog.export({
+          organizationId: organization.id,
+          format: 'json',
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await expect(
+        caller.organizations.securityAuditLog.export({
+          organizationId: organization.id,
+          format: 'csv',
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     });
+    expect(await exportRows(organization.id)).toEqual([]);
   });
 
-  it('asks a non-member staff export for its own write proof only, before recording it', async () => {
+  it('refuses a non-member staff export without a support grant and records nothing', async () => {
     const organization = await seedOrganizationWithAuditEntries();
     const admin = await insertTestUser({
       google_user_email: 'administrator-no-proof@example.test',
       is_admin: true,
     });
 
-    await withAdminStepUpEnabled(async () => {
-      const caller = await createSessionCallerForUser(admin.id);
-      const error: unknown = await caller.organizations.securityAuditLog
-        .export({ organizationId: organization.id, format: 'json' })
-        .catch(caught => caught);
-
-      if (!(error instanceof TRPCError)) throw error;
-      expect(error.code).toBe('FORBIDDEN');
-      expect(error.cause).toBeInstanceOf(StepUpRequiredError);
-      expect(error.cause).toMatchObject({ actionClass: 'support_write' });
-    });
+    const caller = await createSessionCallerForUser(admin.id);
+    await expect(
+      caller.organizations.securityAuditLog.export({
+        organizationId: organization.id,
+        format: 'json',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
     expect(await exportRows(organization.id)).toEqual([]);
   });

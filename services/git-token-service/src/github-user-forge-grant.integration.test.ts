@@ -208,10 +208,10 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
     await connect(owner, '7001');
     await connect(other, '7002');
     env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       HYPERDRIVE: { connectionString: databaseUrl },
       WORKER_ENV: uts.environment,
       UTS_FEED: uts.feed,
-      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       STS_ENVIRONMENT: 'development',
       STS_RESOURCE_ORIGIN: `https://${randomUUID()}.git-token-verifier.test`,
       GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({
@@ -219,10 +219,8 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
       }),
       GITHUB_APP_CLIENT_ID: 'fixture-client',
       GITHUB_OAUTH_BASE_URL: 'http://127.0.0.1:8890',
-      STS: testSts({
-        GITHUB_APP_CLIENT_SECRET: 'fixture-app-client-secret',
-        USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(rsa.privateKey).toString('base64'),
-      }),
+      STS: testSts({ GITHUB_APP_CLIENT_SECRET: 'fixture-app-client-secret' }),
+      USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(rsa.privateKey).toString('base64'),
       USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID: 'test',
       USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY: Buffer.from(rsa.publicKey).toString('base64'),
     };

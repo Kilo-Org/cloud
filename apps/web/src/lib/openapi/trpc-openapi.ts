@@ -29,8 +29,8 @@ type OpenApiDocument = {
   paths: Record<string, Record<string, unknown>>;
 };
 
-function zodToJsonSchema(schema: z.ZodType): JsonSchema {
-  return z.toJSONSchema(schema, { target: 'draft-7' }) as JsonSchema;
+function zodToJsonSchema(schema: z.ZodType, io: 'input' | 'output'): JsonSchema {
+  return z.toJSONSchema(schema, { target: 'draft-2020-12', io }) as JsonSchema;
 }
 
 function pathForProcedure(procedure: TrpcOpenApiProcedure): `/api/trpc/${string}` {
@@ -46,14 +46,14 @@ function errorResponse(description: string) {
     description,
     content: {
       'application/json': {
-        schema: zodToJsonSchema(TrpcErrorResponseSchema),
+        schema: zodToJsonSchema(TrpcErrorResponseSchema, 'output'),
       },
     },
   };
 }
 
 function requestShapeForProcedure(procedure: TrpcOpenApiProcedure) {
-  const schema = zodToJsonSchema(procedure.input);
+  const schema = zodToJsonSchema(procedure.input, 'input');
 
   if (procedure.method === 'get') {
     return {
@@ -105,7 +105,7 @@ function operationForProcedure(procedure: TrpcOpenApiProcedure) {
         description: 'Successful tRPC response',
         content: {
           'application/json': {
-            schema: successResponseSchema(zodToJsonSchema(procedure.output)),
+            schema: successResponseSchema(zodToJsonSchema(procedure.output, 'output')),
           },
         },
       },

@@ -1,3 +1,4 @@
+import { awsRoleArnAccountId } from '@kilocode/worker-utils/aws-byoc';
 import { STANDARD_SCM_HOSTS } from '@kilocode/worker-utils/scm-capability-contract';
 import { awsEc2Ref, type AwsEc2Egress } from '../sandbox-control/aws-ec2-lifecycle.js';
 import { buildNativeEgressAllowlist } from '../sandbox-control/egress-policy.js';
@@ -19,6 +20,8 @@ export type AwsStackProxyEgressPolicy = {
 export function awsStackProxyEgress(env: Env, policy: AwsStackProxyEgressPolicy): AwsEc2Egress {
   return {
     async grant(workspace) {
+      const accountId = awsRoleArnAccountId(workspace.config.roleArn);
+      if (!accountId) throw new Error('Invalid AWS role ARN');
       const allowlist =
         policy.allowlist === undefined
           ? undefined
@@ -29,7 +32,7 @@ export function awsStackProxyEgress(env: Env, policy: AwsStackProxyEgressPolicy)
               providerRoutingTargets: [],
             });
       await env.AWS_STACK_PROXY.getByName(workspace.config.installation).grant(
-        { region: workspace.config.region, accountId: workspace.config.roleArn.split(':')[4] },
+        { region: workspace.config.region, accountId },
         {
           address: workspace.privateIp,
           instanceId: workspace.instanceId,

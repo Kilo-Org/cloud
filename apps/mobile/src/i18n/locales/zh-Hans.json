@@ -225,8 +225,8 @@
   },
   "login": {
     "welcome": "欢迎",
+    "subtitle": "登录以继续使用 Kilo。",
     "logo": "Kilo 标志",
-    "openSignInPageInBrowser": "在浏览器中打开登录页面",
     "organizationUsesSso": "你的组织使用单点登录。",
     "continueWithSso": "通过单点登录继续",
     "useDifferentEmail": "使用其他邮箱",
@@ -240,11 +240,6 @@
     "codeArrivalHint": "如果此邮箱地址符合条件，你将在一分钟内收到验证码。",
     "verifyCode": "验证",
     "resendCode": "重新发送验证码",
-    "termsPrefix": "继续即表示你同意我们的",
-    "termsInSentence": "服务条款",
-    "terms": "条款",
-    "termsConnector": "和",
-    "termsSuffix": "。",
     "moreSignInOptions": "更多登录方式",
     "passkeyCancelled": "通行密钥登录已取消。请重试。",
     "passkeyNotFound": "此设备未保存通行密钥。请改用 Apple、Google 或电子邮件登录。",
@@ -257,7 +252,8 @@
     "codeSent": "验证码已发送",
     "signInCodeField": "登录验证码",
     "pleaseEnterEmail": "请输入邮箱地址。",
-    "or": "或"
+    "or": "或",
+    "termsLeadIn": "继续即表示你同意："
   },
   "pendingLink": {
     "description": "已有账户在使用 {{email}}。请使用该账户的任一登录方式登录，以添加 {{provider}}。",
@@ -376,13 +372,6 @@
     },
     "signInMethods": {
       "title": "登录方式",
-      "unlink": "解除关联",
-      "unlinkProvider": "解除关联 {{provider}}",
-      "unlinkTitle": "解除关联 {{provider}}？",
-      "unlinkMessage": "你将无法再使用 {{provider}} 登录。其他登录方式不受影响。",
-      "unlinked": "已解除关联 {{provider}}",
-      "lastMethod": "无法解除关联你唯一的登录方式。请先关联其他登录方式。",
-      "notLinked": "{{provider}} 已不再与你的账号关联。",
       "linkAnother": "关联其他登录方式",
       "linkAnotherSubtitle": "打开 kilo.ai 上的已关联账户页面",
       "emptyTitle": "暂无登录方式",
@@ -430,7 +419,6 @@
       "testIncomplete": "提供商在测试完成前结束了测试。请重试。",
       "testUnsupportedProvider": "此提供商已不再受支持。请移除该密钥。",
       "testUnreadableKey": "无法读取已存储的密钥。请稍后重试。",
-      "testDeprecatedProvider": "此提供商已弃用，因此其密钥无法测试。",
       "keyManagedByCodingPlan": "编程套餐管理着此提供商的密钥，该密钥为只读。要添加你自己的密钥，请先取消编程套餐。",
       "providerUnavailable": "此提供商尚未开放，因此无法为其添加密钥。",
       "testFailed": "密钥测试失败。请重试。",
@@ -447,7 +435,6 @@
       "privateKeyBlockRequired": "请粘贴完整密钥块，从 BEGIN 行到 END 行。",
       "privateKeyEncrypted": "此密钥块受口令保护。请粘贴不含口令的服务账号密钥。",
       "names": {
-        "codestral": "旧版仅 Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI（使用 ChatGPT 登录）",
         "xiaomi": "Xiaomi（按量付费）",
@@ -2740,11 +2727,9 @@
     "aiProvidersTitle": "AI 模型提供商",
     "gatewayTitle": "Kilo Gateway（我们的后端）",
     "crashReportingTitle": "崩溃报告",
-    "crashReportingNote": "除非开启下方的可选共享功能，否则崩溃报告不会包含屏幕截图。我们绝不会采集屏幕的视图层级。",
+    "crashReportingNote": "崩溃报告绝不会包含屏幕截图或屏幕的视图层级。",
     "productAnalyticsTitle": "产品分析",
     "productAnalyticsNote": "产品分析不会接收任何提示词或对话内容。",
-    "errorScreenshotsTitle": "错误截图和会话回放",
-    "errorScreenshotsNote": "发送任何数据前，都会先在你的设备上遮盖文本和图片。",
     "installAttributionTitle": "安装归因",
     "voiceTranscriptionTitle": "语音转写",
     "retentionPrefix": "有关完整的数据保留期限、你的权利及联系方式，请参阅",
@@ -2782,12 +2767,6 @@
     "productAnalyticsWhat": "应用事件（启动、页面浏览、功能使用）、设备类型和应用版本。",
     "productAnalyticsWhy": "衡量应用性能并了解功能的使用方式。",
     "productAnalyticsWho": "PostHog。",
-    "errorScreenshotsWhat": "出错时的屏幕截图，以及抽样选取的少量会话录屏，均已进行遮盖处理。",
-    "errorScreenshotsWhy": "查看应用出现故障时显示的内容。",
-    "performanceProfilingTitle": "性能剖析",
-    "performanceProfilingWhat": "从少量抽样会话中获取的 CPU 剖析数据，包括函数名和调用栈。",
-    "performanceProfilingWhy": "找出并修复导致应用变慢的代码。",
-    "performanceProfilingNote": "剖析数据仅记录函数名和调用栈，绝不会记录你的提示词或对话内容。",
     "installAttributionWhat": "安装来源和营销活动标识符。",
     "installAttributionWhy": "了解哪些渠道带来新用户。",
     "installAttributionWho": "AppsFlyer。",
@@ -3833,7 +3812,8 @@
     "signInTimedOut": "登录超时。请重试。",
     "tooManySignInAttempts": "登录尝试次数过多。请稍等片刻再试。",
     "emailLinkSent": "我们已向你的邮箱发送了登录链接。打开链接即可登录，或使用“$t(login.moreSignInOptions)”。",
-    "emailCodesStopped": "该邮箱的验证码暂时无法使用。请使用收件箱中的登录链接，或使用“$t(login.moreSignInOptions)”。"
+    "emailCodesStopped": "该邮箱的验证码暂时无法使用。请使用收件箱中的登录链接，或使用“$t(login.moreSignInOptions)”。",
+    "grantLimit": "活跃登录会话过多。请前往 app.kilo.ai/account/sessions 退出一台设备的登录，并在约 20 分钟后再试。"
   },
   "models": {
     "auto": {
@@ -4890,7 +4870,23 @@
     "historyPartialNotice": "{{date}}之前的用量暂不可用，因此这些合计可能不完整。",
     "historyNotBuiltNotice": "用量历史暂不可用。",
     "viewDetails": "查看用量详情",
-    "orgSelfEntryTitle": "你的用量"
+    "orgSelfEntryTitle": "你的用量",
+    "viewPicker": "用量视图",
+    "compute": {
+      "title": "计算费用",
+      "groupPicker": "计算费用分组",
+      "byDay": "按天",
+      "bySession": "按会话",
+      "payerPersonal": "个人账户",
+      "payerNotice": "付款方：{{payer}}。模型费用单独列出。日期使用 UTC。",
+      "emptyTitle": "此期间无计算费用。",
+      "truncated": "还有更多费用。请选择较短的时间范围以查看。",
+      "sharedSession": "共享或未分配的计算",
+      "unassignedMember": "未分配",
+      "page": "第 {{page}} 页 · 最多 100 行",
+      "previous": "上一页",
+      "next": "下一页"
+    }
   },
   "integrations": {
     "title": "集成",
@@ -5090,17 +5086,20 @@
         "description": "检测试图覆盖指令或越狱模型的行为。"
       },
       "pii": {
-        "label": "PII 和机密信息"
+        "label": "PII 和机密信息",
+        "description": "{{personalExamples}}{{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API 密钥",
+      "contactInformation": "联系信息",
       "personalData": {
         "label": "个人数据",
         "description": "姓名、电子邮件地址、电话号码。"
       },
       "secrets": {
         "label": "机密信息",
-        "description": "API 密钥、令牌、密码。"
+        "description": "API 密钥、令牌。"
       }
     }
   },
@@ -5155,5 +5154,24 @@
       "notifications": "提醒|推送|通知",
       "privacy": "数据分析|跟踪|隐私"
     }
+  },
+  "codingPlans": {
+    "title": "编程计划",
+    "profileSubtitle": "查看你的编程计划订阅",
+    "intro": "使用 Kilo Credits 支付的服务商计划。",
+    "emptyTitle": "没有编程计划",
+    "emptyDescription": "你订阅的编程计划将显示在这里。",
+    "sectionLive": "生效中的计划",
+    "sectionEnded": "已结束的计划",
+    "statusCanceled": "已取消",
+    "priceMonthly": "每月 {{amount}}",
+    "priceForDays": "每 {{days}} 天 {{amount}}",
+    "billingDateEndedAt": "结束于",
+    "billingDateGraceExpires": "宽限期结束",
+    "billingDateAccessEnds": "访问结束",
+    "billingDateRenewsAt": "续订于",
+    "attentionPastDue": "需在 {{date}} 前恢复付款。",
+    "attentionPendingCancellation": "访问权限持续有效至 {{date}}。",
+    "staleRefresh": "无法刷新你的编程计划。"
   }
 }

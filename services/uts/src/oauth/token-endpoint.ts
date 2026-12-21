@@ -1,14 +1,20 @@
 import {
   KILO_CLI_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_WEB_CLIENT_ID,
+  UTS_CLIENT_ATTESTATION_HEADERS,
   UTS_GRANT_TYPES,
   UTS_MAX_TOKENS_PER_CALL,
+  UTS_ID_TOKEN_TYPE_URN,
+  UTS_JWT_TOKEN_TYPE_URN,
   UTS_REFRESH_TOKEN_TYPE_URN,
   UTS_TOKEN_PATH,
   endpointScopesOfResource,
+  isOidcScope,
   type UtsAccessTokenClaims,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { type ClientAttesters, verifyClientAttestation } from '../attest/client-attestation';
 import { type AttestationService, attestCodeExchange } from '../attest/gate';
 import type { UtsConfig } from '../env';
 import { type ExchangeService, handleTokenExchange } from '../exchange/endpoint';
@@ -17,6 +23,7 @@ import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
 import { releaseTokenExchangeRefusal, reserveTokenExchangeRefusal } from '../signin/limits';
 import { requestNetwork } from '../signin/network';
+import { grantLimitDescription } from '../signin/pages';
 import {
   type MintClient,
   type ScopeRegistry,
@@ -32,18 +39,27 @@ import {
   randomCredential,
   sha256,
 } from '../token/credentials';
-import { type SignerAccess, accessTokenClaims, tokenResponseBody } from '../token/mint';
+import {
+  type IdTokenSignerAccess,
+  type SignerAccess,
+  accessTokenClaims,
+  idTokenClaims,
+  tokenResponseBody,
+} from '../token/mint';
 import { type ClientIdentity, type FirstPartyClient, requestClient } from './clients';
 import { failureResponse, oauthError, temporarilyUnavailable } from './errors';
 import {
   type Params,
   audiencesOfResources,
-  parseScopes,
+  parseRequestedScopes,
   readForm,
   resourceTargetMismatch,
   targetMismatch,
 } from './params';
 import { CodeVerifierSchema, s256Challenge } from './pkce';
+import type { DpopNonceRead } from './dpop-nonce';
+import type { IsServiceAccountActive } from '../oidc-exchange/endpoint';
+import type { WorkloadOidcStoreAccess } from '../oidc-exchange/http-handler';
 import { firstPartyProof, refuseThirdPartyProof, replayedDpopProof } from './proof';
 import { type TokenRefusals, auditTokenRefusal, tokenErrorKeepsRefusalSlot } from './refusals';
 
@@ -66,8 +82,8 @@ import { type TokenRefusals, auditTokenRefusal, tokenErrorKeepsRefusalSlot } fro
  * (`kilo-mobile`) first runs the attestation step (src/attest/gate.ts): two more statements and,
  * for Android, one Play Integrity call, once per code; a retry of an attested exchange runs one.
  * Only the device grant and that attestation step read the runtime secrets (src/secrets.ts), so a
- * refresh never waits for STS; a device grant or attestation whose secret STS cannot deliver
- * answers a retryable 503.
+ * refresh never waits for STS (the DPoP nonce key is the direct Worker secret alone); a device
+ * grant or attestation whose secret STS cannot deliver answers a retryable 503.
  *
  * A refused exchange or third-party refresh whose statement revoked a grant (a second use of a
  * code, a reused rotated token) publishes the statement's feed entries before it answers; a failed
@@ -111,7 +127,16 @@ export type TokenDeps = {
   grants: GrantsAccess;
   /** The denied rows of refused grants (src/oauth/refusals.ts). */
   refusals: TokenRefusals;
+  /**
+   * Runs a grant handler in the request's identity-store reuse scope so consecutive statements
+   * share one pg.Client. Absent for standalone callers, which open one per statement.
+   */
+  withStoreScope?: <Result>(work: () => Promise<Result>) => Promise<Result>;
+  /** Ends the request's held identity-store connection before an external HTTP or DO RPC call. */
+  releaseStore?: () => void;
   sign: SignerAccess;
+  /** Signs the OIDC ID Token of a code exchange that chose an OIDC scope; absent fails it closed. */
+  signIdToken?: IdTokenSignerAccess;
   scopes: ScopeRegistry;
   publish: FeedPublish;
   recordMintCompletion?: RecordMintCompletion;
@@ -129,6 +154,17 @@ export type TokenDeps = {
   exchange: ExchangeService | null;
   /** The home-widget exchange (a `subject_token_type` of refresh token). */
   homeWidgetGrant: HomeWidgetGrant;
+  /** Optional Workload OIDC token exchange handler (RFC 8693 id_token/jwt with service_account_id). */
+  workloadOidcGrant?: HomeWidgetGrant;
+  /** Optional RFC 7523 JWT bearer grant of an ID-JAG (src/oidc-exchange/id-jag.ts). */
+  idJagGrant?: HomeWidgetGrant;
+  /** Optional OAuth 2.0 Client Credentials grant via private_key_jwt (src/oidc-exchange/client-credentials.ts). */
+  clientCredentialsGrant?: HomeWidgetGrant;
+  /** Optional workload OIDC policy store & org directory for workload-oidc MCP broker exchanges. */
+  workloadOidcExchange?: {
+    withStore: WorkloadOidcStoreAccess;
+    isServiceAccountActive: IsServiceAccountActive;
+  };
   /**
    * Device attestation of a client that needs it (src/attest/gate.ts), read on first use in the
    * request: `verified` runs the attestation step before the exchange statement;
@@ -136,6 +172,13 @@ export type TokenDeps = {
    * refuses the client; `unavailable` answers a retryable 503.
    */
   attestation: () => Promise<AttestationService>;
+  /**
+   * The trusted attesters of `UTS_CLIENT_ATTESTERS` (src/attest/client-attestation.ts). Absent or
+   * not ready refuses any request that carries the attestation headers.
+   */
+  clientAttesters?: () => ClientAttesters;
+  /** The request's DPoP server-nonce handling (src/oauth/dpop-nonce.ts); absent turns it off. */
+  dpopNonce?: DpopNonceRead;
 };
 
 /** The token endpoint on the issuer origin: the `htu` of every token request's DPoP proof. */
@@ -154,14 +197,13 @@ const GRANT_ERRORS = {
   invalid_scope:
     'the scopes are not all granted, a scope needs another role in the organization, or there are more than 8',
   invalid_target: 'each resource must name a Kilo service that a requested scope belongs to',
-  access_denied: 'too many grants; disconnect an existing sign-in and retry',
   interaction_required: 'organization_sso_required',
   invalid_request: 'org may only be requested by kilo-cli with an account-scoped refresh grant',
 } as const;
 
 /** The outcomes a grant statement refuses. */
 type GrantErrorOutcome =
-  | Exclude<keyof typeof GRANT_ERRORS, 'access_denied'>
+  | keyof typeof GRANT_ERRORS
   | 'grant_limit'
   | 'org_denied'
   | 'dpop_mismatch'
@@ -169,13 +211,16 @@ type GrantErrorOutcome =
   | 'dpop_replay';
 
 /** The grant errors a refusal answers with; `dpop_replay` answers a refused proof instead. */
-type GrantErrorCode = keyof typeof GRANT_ERRORS;
+type GrantErrorCode = keyof typeof GRANT_ERRORS | 'access_denied';
 
 /** The OAuth error the client sees for an outcome other than a refused proof. */
 function grantErrorCode(outcome: Exclude<GrantErrorOutcome, 'dpop_replay'>): GrantErrorCode {
   if (outcome === 'grant_limit' || outcome === 'org_denied') return 'access_denied';
   return outcome === 'dpop_mismatch' || outcome === 'reuse_detected' ? 'invalid_grant' : outcome;
 }
+
+/** The outcomes every caller can refuse without knowing the environment. */
+type PlainGrantErrorOutcome = Exclude<GrantErrorOutcome, 'grant_limit'>;
 
 /** The wire error of any outcome, as a refusal line names it. */
 function refusalError(outcome: GrantErrorOutcome): GrantErrorCode | 'invalid_dpop_proof' {
@@ -187,7 +232,7 @@ function refusalError(outcome: GrantErrorOutcome): GrantErrorCode | 'invalid_dpo
  * token answer like any invalid grant, so the response tells an attacker nothing more. A proof
  * whose `jti` the grant recorded before answers `invalid_dpop_proof`, as a refused proof does.
  */
-export function grantError(outcome: GrantErrorOutcome): Response {
+export function grantError(outcome: PlainGrantErrorOutcome): Response {
   if (outcome === 'dpop_replay') return replayedDpopProof();
   if (outcome === 'org_denied') {
     return oauthError(
@@ -196,8 +241,24 @@ export function grantError(outcome: GrantErrorOutcome): Response {
       'the account is not a member of the selected organization'
     );
   }
-  const error = grantErrorCode(outcome);
-  return oauthError(error, 400, GRANT_ERRORS[error]);
+  if (outcome === 'dpop_mismatch' || outcome === 'reuse_detected') {
+    return oauthError('invalid_grant', 400, GRANT_ERRORS.invalid_grant);
+  }
+  return oauthError(outcome, 400, GRANT_ERRORS[outcome]);
+}
+
+/**
+ * The refusal of a stored grant's outcome. The per-account grant cap keeps the RFC 6749
+ * `access_denied` code and names the page where the client's user frees a slot.
+ */
+function storedGrantError(
+  outcome: GrantErrorOutcome,
+  config: UtsConfig,
+  client: MintClient
+): Response {
+  if (outcome !== 'grant_limit') return grantError(outcome);
+  const kind = client.kind === 'third_party' ? 'third_party' : 'first_party';
+  return oauthError('access_denied', 400, grantLimitDescription(config.environment, kind));
 }
 
 /**
@@ -232,7 +293,7 @@ function logGrantRefusal(grantType: string, client: MintClient, outcome: GrantEr
 export function refuseGrant(
   grantType: string,
   client: MintClient,
-  outcome: GrantErrorOutcome
+  outcome: PlainGrantErrorOutcome
 ): Response {
   logGrantRefusal(grantType, client, outcome);
   return grantError(outcome);
@@ -250,14 +311,16 @@ export function refuseStoredGrant(
   auditedByStatement = false
 ): Response {
   logGrantRefusal(grantType, client, outcome);
-  if (auditedByStatement || AUDITED_BY_STATEMENT[outcome] === true) return grantError(outcome);
+  if (auditedByStatement || AUDITED_BY_STATEMENT[outcome] === true) {
+    return storedGrantError(outcome, deps.config, client);
+  }
   auditTokenRefusal(deps.refusals, deps.config.environment, {
     grantType,
     clientKind: client.kind,
     reason: outcome,
     clientId: client.clientId,
   });
-  return grantError(outcome);
+  return storedGrantError(outcome, deps.config, client);
 }
 
 type TokenSelection = { scopes: string[] | null; resources: string[] | null };
@@ -276,7 +339,7 @@ export function tokenSelection(
   if (scopeParam.status === 'repeated') return oauthError('invalid_request', 400, 'scope repeats');
   let scopes: string[] | null = null;
   if (scopeParam.status === 'present') {
-    scopes = parseScopes(scopeParam.value, UTS_MAX_TOKENS_PER_CALL);
+    scopes = parseRequestedScopes(scopeParam.value, UTS_MAX_TOKENS_PER_CALL);
     if (scopes === null) {
       return oauthError('invalid_scope', 400, 'scope must name at most 8 UTS scopes once each');
     }
@@ -326,6 +389,120 @@ export function tokenSelection(
     }
   }
   return { scopes, resources };
+}
+
+/** The body parameters a client authenticates with (RFC 6749 2.3.1, RFC 7521 section 4.2). */
+const BODY_CLIENT_AUTH_PARAMS = [
+  'client_id',
+  'client_secret',
+  'client_assertion',
+  'client_assertion_type',
+] as const;
+
+/** RFC 6749 section 5.2's `Basic` challenge for a client that tried HTTP Basic authentication. */
+const BASIC_CHALLENGE = 'Basic realm="uts"';
+
+const BASIC_SCHEME = /^basic(?:\s|$)/i;
+
+/**
+ * The challenge of a refused client attestation: RFC 9110 section 15.5.2 requires one on every
+ * 401, named after the method the client tried (draft-ietf-oauth-attestation-based-client-auth).
+ */
+function attestationRefused(description: string): Response {
+  return oauthError('invalid_client', 401, description, {
+    'WWW-Authenticate': 'OAuth-Client-Attestation realm="uts", error="invalid_client"',
+  });
+}
+
+/** A request that authenticates its client in more than one way (RFC 7521 section 4.2.1). */
+export function multipleClientAuthentication(authorization: string | null = null): Response {
+  if (authorization !== null && BASIC_SCHEME.test(authorization)) {
+    return oauthError('invalid_client', 401, 'use exactly one client authentication method', {
+      'WWW-Authenticate': BASIC_CHALLENGE,
+    });
+  }
+  return oauthError('invalid_client', 400, 'use exactly one client authentication method');
+}
+
+/**
+ * Refuses a public client's request (`authorization_code`, `refresh_token`, `device_code`, the
+ * ID-JAG `jwt-bearer` grant, `/revoke`, `/introspect`) that authenticates other than by
+ * `client_id` alone (RFC 6749 sections 2.3 and 5.2, OAuth 2.1 sections 2.4 and 3.2.4, RFC 7521
+ * section 4.2.1). HTTP Basic (alone or beside body credentials) answers 401 with a `Basic`
+ * challenge; another `Authorization` header
+ * beside body credentials, a `client_secret` (every public client, first-party or CIMD, is
+ * `none`), or a client assertion answers 400. Null when the request may go on. The RFC 8693
+ * exchanges carry their caller's `Authorization: Bearer` and never come here.
+ */
+export function publicClientAuthRefusal(request: Request, params: Params): Response | null {
+  const authorization = request.headers.get('Authorization');
+  const bodyAuth = BODY_CLIENT_AUTH_PARAMS.some(name => params.all(name).length > 0);
+  if (authorization !== null) {
+    if (bodyAuth) return multipleClientAuthentication(authorization);
+    return BASIC_SCHEME.test(authorization)
+      ? oauthError('invalid_client', 401, 'client authentication failed', {
+          'WWW-Authenticate': BASIC_CHALLENGE,
+        })
+      : null;
+  }
+  if (
+    params.all('client_secret').length > 0 ||
+    params.all('client_assertion').length > 0 ||
+    params.all('client_assertion_type').length > 0
+  ) {
+    return oauthError('invalid_client', 400, 'public clients authenticate by client_id alone');
+  }
+  return null;
+}
+
+function carriesClientAttestation(request: Request): boolean {
+  return (
+    request.headers.has(UTS_CLIENT_ATTESTATION_HEADERS.attestation) ||
+    request.headers.has(UTS_CLIENT_ATTESTATION_HEADERS.pop)
+  );
+}
+
+/**
+ * Refuses the attestation headers beside another client authentication method (`Authorization`,
+ * `client_secret`, or a client assertion) on any grant (RFC 7521 section 4.2.1); null otherwise.
+ */
+export function mixedClientAttestation(request: Request, params: Params): Response | null {
+  if (!carriesClientAttestation(request)) return null;
+  const authorization = request.headers.get('Authorization');
+  const otherMethod =
+    authorization !== null ||
+    BODY_CLIENT_AUTH_PARAMS.some(name => name !== 'client_id' && params.all(name).length > 0);
+  return otherMethod ? multipleClientAuthentication(authorization) : null;
+}
+
+/**
+ * Attestation-based client authentication (draft-ietf-oauth-attestation-based-client-auth): a
+ * public client's request that carries either header is refused with `invalid_client` unless the
+ * pair verifies for its `client_id`. Null when the request carries neither header or the pair
+ * verifies; the `UTS_ATTESTATION_PARAMS` device gate runs after this unchanged.
+ */
+export async function clientAttestationRefusal(
+  request: Request,
+  params: Params,
+  issuer: string,
+  readAttesters: (() => ClientAttesters) | undefined
+): Promise<Response | null> {
+  if (!carriesClientAttestation(request)) return null;
+  const attesters = readAttesters?.();
+  if (attesters?.status !== 'ready') {
+    return attestationRefused('client attestation is not accepted');
+  }
+  const clientId = params.one('client_id');
+  if (clientId.status !== 'present') {
+    return attestationRefused('client attestation requires client_id');
+  }
+  const outcome = await verifyClientAttestation({
+    headers: request.headers,
+    clientId: clientId.value,
+    issuer,
+    attesterKey: attesters.keyOf,
+  });
+  return outcome.status === 'valid' ? null : attestationRefused('client attestation failed');
 }
 
 function mintClient(identity: Exclude<ClientIdentity, { kind: 'unknown' }>): MintClient {
@@ -484,17 +661,45 @@ function registeredRefreshMint(minted: Minted, registry: ScopeRegistry): Minted 
 
 /** Signs the minted tokens and answers the token response. */
 export async function completeMint(
-  deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes' | 'recordMintCompletion'>,
+  deps: Pick<
+    TokenDeps,
+    'config' | 'sign' | 'signIdToken' | 'scopes' | 'recordMintCompletion' | 'releaseStore'
+  >,
   client: MintClient,
   grantId: string,
   minted: Minted,
   refresh: { token: string; expiresAt: Date } | null,
   flow: CompletionFlow['flow']
 ): Promise<Response> {
+  // Signing is a Signer DO RPC: never hold the identity-store connection across it.
+  deps.releaseStore?.();
   // Keep old grants usable after a scope disappears, without relaxing any still-registered policy.
-  const current = flow === 'refresh_token' ? registeredRefreshMint(minted, deps.scopes) : minted;
-  if (current === null) return oauthError('invalid_scope', 400, 'no registered scopes remain');
-  const signed = await signMinted(deps, client, grantId, current);
+  const registered = flow === 'refresh_token' ? registeredRefreshMint(minted, deps.scopes) : minted;
+  if (registered === null) return oauthError('invalid_scope', 400, 'no registered scopes remain');
+  // OIDC Core 3.1.3.3: the top-level `access_token` is the OIDC scope's token, the one `/userinfo`
+  // accepts and the ID Token's `at_hash` binds, so it signs first.
+  const oidcIndex = registered.scopes.findIndex(isOidcScope);
+  const current =
+    oidcIndex <= 0
+      ? registered
+      : {
+          ...registered,
+          scopes: [
+            registered.scopes[oidcIndex],
+            ...registered.scopes.filter((_, index) => index !== oidcIndex),
+          ],
+          tokenIds: [
+            registered.tokenIds[oidcIndex],
+            ...registered.tokenIds.filter((_, index) => index !== oidcIndex),
+          ],
+        };
+  let signed = await signMinted(deps, client, grantId, current);
+  let idToken: string | undefined;
+  if (!(signed instanceof Response) && flow === 'authorization_code' && oidcIndex !== -1) {
+    const idTokenSigned = await signIdToken(deps, client.clientId, grantId, current, signed);
+    if (idTokenSigned instanceof Response) signed = idTokenSigned;
+    else idToken = idTokenSigned;
+  }
   if (signed instanceof Response) {
     if (flow === 'authorization_code' && deps.recordMintCompletion !== undefined) {
       // This is coverage evidence only. No signed response was prepared and no receipt is written.
@@ -507,7 +712,14 @@ export async function completeMint(
     }
     return signed;
   }
-  const body = tokenResponseBody(signed.claims, signed.tokens, refresh, signed.nowMs);
+  const body = tokenResponseBody(
+    signed.claims,
+    signed.tokens,
+    refresh,
+    signed.nowMs,
+    undefined,
+    idToken
+  );
   const response = jsonResponse(body, 200, { Pragma: 'no-cache' });
   if (deps.recordMintCompletion !== undefined) {
     await observeMint(deps.recordMintCompletion, {
@@ -521,6 +733,38 @@ export async function completeMint(
     });
   }
   return response;
+}
+
+/**
+ * The ID Token of a code exchange whose first token is the OIDC scope's (`completeMint`). A
+ * missing signer, claims the schema refuses (such as a client id that is no URL) or a signer
+ * failure answers an error, which the code exchange turns into `invalid_grant`.
+ */
+async function signIdToken(
+  deps: Pick<TokenDeps, 'config' | 'signIdToken'>,
+  clientId: string,
+  grantId: string,
+  minted: Minted,
+  signed: SignedMint
+): Promise<string | Response> {
+  if (deps.signIdToken === undefined) return oauthError('server_error', 500);
+  const claims = await idTokenClaims(
+    deps.config,
+    clientId,
+    minted,
+    signed.tokens[0],
+    Math.floor(signed.nowMs / 1000)
+  ).catch((error: unknown) => {
+    console.error(
+      JSON.stringify({ event: 'uts.token.id_token_claims_refused', error: String(error) })
+    );
+    return null;
+  });
+  if (claims === null) return oauthError('server_error', 500);
+  const result = await deps.signIdToken(grantId, claims);
+  if (result.status === 'unavailable') return temporarilyUnavailable();
+  if (result.status === 'misconfigured') return oauthError('server_error', 500);
+  return result.token;
 }
 
 /**
@@ -538,8 +782,26 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
   if (identity instanceof Response) return identity;
   const code = required(params, 'code');
   if (code instanceof Response) return code;
-  const redirectUri = required(params, 'redirect_uri');
-  if (redirectUri instanceof Response) return redirectUri;
+  let redirectUri: string | null;
+  if (identity.kind === 'first_party') {
+    const redirectParam = params.one('redirect_uri');
+    if (redirectParam.status === 'present') {
+      redirectUri = redirectParam.value;
+    } else if (
+      redirectParam.status === 'absent' &&
+      identity.client.redirect.kind === 'private_use_scheme'
+    ) {
+      redirectUri = identity.client.redirect.uri;
+    } else {
+      return oauthError('invalid_request', 400, 'redirect_uri is required once');
+    }
+  } else {
+    const redirectParam = params.one('redirect_uri');
+    if (redirectParam.status === 'repeated') {
+      return oauthError('invalid_request', 400, 'redirect_uri is required once');
+    }
+    redirectUri = redirectParam.status === 'present' ? redirectParam.value : null;
+  }
   const verifier = required(params, 'code_verifier');
   if (verifier instanceof Response) return verifier;
   if (!CodeVerifierSchema.safeParse(verifier).success) {
@@ -556,9 +818,12 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
   let binding: ExchangeCodeInput['binding'];
   let refreshToken: string;
   if (identity.kind === 'first_party') {
+    if (redirectUri === null) {
+      return oauthError('invalid_request', 400, 'redirect_uri is required once');
+    }
     const device = deviceContext(request, params, identity.client);
     if (device instanceof Response) return device;
-    const proof = await firstPartyProof(request, tokenEndpointUrl(deps.config));
+    const proof = await firstPartyProof(request, tokenEndpointUrl(deps.config), deps.dpopNonce);
     if (proof instanceof Response) return proof;
     if (identity.client.attestation === 'required') {
       const attestation = await deps.attestation();
@@ -617,6 +882,8 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
     })
   );
   if (result.outcome !== 'issued') {
+    // A non-empty publish calls the Feed DO: release the store connection before it.
+    if (result.feedEntries.length > 0) deps.releaseStore?.();
     await deps.publish(result.feedEntries);
     const audited = result.deniedAudited === true;
     return refuseStoredGrant(deps, 'authorization_code', client, result.outcome, audited);
@@ -631,12 +898,10 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
       : { token: refreshToken, expiresAt: result.refreshExpiresAt },
     'authorization_code'
   );
-  return identity.kind === 'first_party'
-    ? minted
-    : spentCredentialFailure(
-        minted,
-        'the authorization code was spent but its tokens could not be issued; start the sign-in again'
-      );
+  return spentCredentialFailure(
+    minted,
+    'the authorization code was spent but its tokens could not be issued; start the sign-in again'
+  );
 }
 
 async function refresh(request: Request, params: Params, deps: TokenDeps): Promise<Response> {
@@ -671,7 +936,7 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
   if (identity.kind === 'first_party') {
     const grantId = grantIdOfFirstPartyRefreshToken(token);
     if (grantId === null) return refuseGrant('refresh_token', client, 'invalid_grant');
-    const proof = await firstPartyProof(request, tokenEndpointUrl(deps.config));
+    const proof = await firstPartyProof(request, tokenEndpointUrl(deps.config), deps.dpopNonce);
     if (proof instanceof Response) return proof;
     const result = await deps.grants(async grants =>
       grants.refreshFirstParty({
@@ -711,6 +976,8 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
     });
   }
   if (result.outcome !== 'issued') {
+    // A non-empty publish calls the Feed DO: release the store connection before it.
+    if (result.feedEntries.length > 0) deps.releaseStore?.();
     await deps.publish(result.feedEntries);
     return refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
   }
@@ -750,23 +1017,66 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
   }
   let response: Response;
   try {
-    // A client assertion is `kilo-web`'s, whatever the grant: it never falls back to a public
-    // client's handling.
-    const web = await deps.webClient(request, grantType.value, form.params);
+    const mixed = mixedClientAttestation(request, form.params);
+    // Route `client_credentials` for non-`kilo-web` callers directly to `clientCredentialsGrant`
+    // so managed service account (`bot-sa-*`) `private_key_jwt` assertions are not intercepted by
+    // `kilo-web`'s BFF assertion verifier. `kilo-web` assertions still go to `webClient`.
+    const requestedClientId = form.params.one('client_id');
+    const isWorkloadClientCredentials =
+      grantType.value === UTS_GRANT_TYPES.clientCredentials &&
+      deps.clientCredentialsGrant !== undefined &&
+      !(requestedClientId.status === 'present' && requestedClientId.value === KILO_WEB_CLIENT_ID);
+    // A client assertion is `kilo-web`'s for all other grants: it never falls back to a public
+    // client's handling. Requests without assertion parameters skip the lookup entirely.
+    const hasClientAssertion =
+      form.params.all('client_assertion').length > 0 ||
+      form.params.all('client_assertion_type').length > 0;
+    const web =
+      mixed ??
+      (isWorkloadClientCredentials || !hasClientAssertion
+        ? null
+        : await deps.webClient(request, grantType.value, form.params));
+    const publicClient =
+      grantType.value === UTS_GRANT_TYPES.authorizationCode ||
+      grantType.value === UTS_GRANT_TYPES.refreshToken ||
+      grantType.value === UTS_GRANT_TYPES.deviceCode ||
+      grantType.value === UTS_GRANT_TYPES.jwtBearer;
+    const refused =
+      web === null && publicClient
+        ? (publicClientAuthRefusal(request, form.params) ??
+          (await clientAttestationRefusal(
+            request,
+            form.params,
+            deps.config.endpoints.issuer,
+            deps.clientAttesters
+          )))
+        : null;
     if (web !== null) {
       response = web;
+    } else if (refused !== null) {
+      response = refused;
     } else {
       switch (grantType.value) {
         case UTS_GRANT_TYPES.authorizationCode:
-          response = await exchangeCode(request, form.params, deps);
+          response =
+            deps.withStoreScope === undefined
+              ? await exchangeCode(request, form.params, deps)
+              : await deps.withStoreScope(() => exchangeCode(request, form.params, deps));
           break;
         case UTS_GRANT_TYPES.refreshToken:
-          response = await refresh(request, form.params, deps);
+          response =
+            deps.withStoreScope === undefined
+              ? await refresh(request, form.params, deps)
+              : await deps.withStoreScope(() => refresh(request, form.params, deps));
           break;
         case UTS_GRANT_TYPES.deviceCode: {
           const device = await deps.deviceCodeGrant();
-          if (device.status === 'served') response = await device.grant(request, form.params);
-          else if (device.status === 'unavailable') response = temporarilyUnavailable();
+          if (device.status === 'served') {
+            response =
+              deps.withStoreScope === undefined
+                ? await device.grant(request, form.params)
+                : await deps.withStoreScope(() => device.grant(request, form.params));
+          } else if (device.status === 'unavailable') response = temporarilyUnavailable();
           else response = oauthError('unsupported_grant_type', 400);
           break;
         }
@@ -774,21 +1084,52 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
           // The mobile app's refresh token is the home-widget exchange's subject, and a UTS access
           // token the broker's.
           const subjectType = form.params.one('subject_token_type');
+          const serviceAccountId = form.params.one('service_account_id');
           if (
             subjectType.status === 'present' &&
             subjectType.value === UTS_REFRESH_TOKEN_TYPE_URN
           ) {
             response = await deps.homeWidgetGrant(request, form.params);
+          } else if (
+            deps.workloadOidcGrant &&
+            subjectType.status === 'present' &&
+            (subjectType.value === UTS_ID_TOKEN_TYPE_URN ||
+              subjectType.value === UTS_JWT_TOKEN_TYPE_URN)
+          ) {
+            if (serviceAccountId.status === 'repeated') {
+              response = oauthError(
+                'invalid_request',
+                400,
+                'service_account_id must not be repeated'
+              );
+            } else if (serviceAccountId.status !== 'present') {
+              response = oauthError('invalid_request', 400, 'service_account_id is required');
+            } else {
+              response = await deps.workloadOidcGrant(request, form.params);
+            }
           } else if (deps.exchange === null) {
             response = oauthError('unsupported_grant_type', 400);
           } else {
             response = await handleTokenExchange(request, form.params, {
               ...deps,
               exchange: deps.exchange,
+              ...(deps.workloadOidcExchange !== undefined
+                ? { workloadOidcExchange: deps.workloadOidcExchange }
+                : {}),
             });
           }
           break;
         }
+        case UTS_GRANT_TYPES.jwtBearer:
+          response = deps.idJagGrant
+            ? await deps.idJagGrant(request, form.params)
+            : oauthError('unsupported_grant_type', 400);
+          break;
+        case UTS_GRANT_TYPES.clientCredentials:
+          response = deps.clientCredentialsGrant
+            ? await deps.clientCredentialsGrant(request, form.params)
+            : oauthError('unsupported_grant_type', 400);
+          break;
         default:
           response = oauthError('unsupported_grant_type', 400);
       }
@@ -797,9 +1138,9 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
     releaseTokenExchangeRefusal(reservation.reservation);
     return failureResponse(error, 'token');
   }
-  // Only a grant refusal keeps the reserved slot: a success, and a device poll still
-  // pending, release it and never spend the writer's refusal window. Every other 4xx keeps
-  // it, including refusals a grant statement already ran for (`access_denied` from an
+  // Only a grant refusal keeps the reserved slot: a success, a device poll still pending, and a
+  // DPoP nonce challenge release it and never spend the writer's refusal window. Every other 4xx
+  // keeps it, including refusals a grant statement already ran for (`access_denied` from an
   // organization refusal, `invalid_scope`, a replayed proof's `invalid_dpop_proof`).
   let refusal = false;
   if (response.status >= 400 && response.status < 500) {

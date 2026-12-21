@@ -19,6 +19,7 @@ import { getDeployTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import { cloudflareDeployGrant } from '../policy/schema';
+import { selectDeployTokenScriptTags } from './script-selection';
 
 const UNAVAILABLE = {
   status: 'unavailable',
@@ -82,12 +83,7 @@ export async function serveDeployToken(
     return { status: 'denied', reason: 'identity_rejected' };
   }
   const { script } = parsed.data;
-  if (
-    grant.scriptTags !== undefined &&
-    (script === undefined
-      ? grant.allowAllScripts !== true
-      : !Object.hasOwn(grant.scriptTags, script))
-  ) {
+  if (!selectDeployTokenScriptTags(grant, script).ok) {
     recordDeployTokenDenial(env, config, caller, waitUntil, 'script_not_allowed', 'create');
     return { status: 'denied', reason: 'script_not_allowed' };
   }

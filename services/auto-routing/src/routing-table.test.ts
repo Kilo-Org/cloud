@@ -75,10 +75,15 @@ function makeEnv(
   } = {}
 ): KvStub {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     AUTO_ROUTING_CONFIG: {
       get: async (key: string) => {
         opts.onGet?.();
         return opts.read ? opts.read(key) : kvValue;
+      },
+      getWithMetadata: async (key: string) => {
+        opts.onGet?.();
+        return { value: opts.read ? await opts.read(key) : kvValue, metadata: null };
       },
       put: async (key: string, value: string, options: unknown) => {
         opts.onPut?.(key, value, options);
@@ -124,10 +129,15 @@ describe('getRoutingTable', () => {
       json: async () => ({ table: null, publishedAt: null }),
     }));
     const env: KvStub = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       AUTO_ROUTING_CONFIG: {
         get: async () => {
           reads++;
           return JSON.stringify(SAMPLE_TABLE);
+        },
+        getWithMetadata: async () => {
+          reads++;
+          return { value: JSON.stringify(SAMPLE_TABLE), metadata: null };
         },
         put: async () => {},
       },
@@ -221,5 +231,42 @@ describe('getRoutingTable', () => {
   it('returns null when origin returns a null table', async () => {
     const env = makeEnv(null, { originTable: undefined });
     expect(await getRoutingTable(env)).toBeNull();
+  });
+
+  it('hands cache-miss KV writes to ctx.waitUntil and resolves before the put settles', async () => {
+    let resolvePut!: () => void;
+    const putPromise = new Promise<void>(resolve => {
+      resolvePut = resolve;
+    });
+    const put = vi.fn(() => putPromise);
+    const env = makeEnv(null, { originTable: SAMPLE_TABLE });
+    env.AUTO_ROUTING_CONFIG.put = put as unknown as KVNamespace['put'];
+    const until: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        until.push(promise);
+      },
+    } as unknown as Parameters<typeof getRoutingTable>[2];
+
+    // Awaiting the read directly lets the origin fetch's STS mint (a real
+    // WebCrypto call behind the client's batch window) settle without a timer loop.
+    const result = await getRoutingTable(env, 'efficient', ctx);
+    expect(result?.version).toBe(SAMPLE_TABLE.version);
+    expect(put).toHaveBeenCalledWith('routing_table_v1', JSON.stringify(SAMPLE_TABLE), {
+      expirationTtl: 3600,
+      metadata: { writtenAt: expect.any(Number) },
+    });
+    const writePromise = until.at(-1);
+    expect(writePromise).toBeDefined();
+    let writeCompleted = false;
+    void writePromise?.then(() => {
+      writeCompleted = true;
+    });
+    await Promise.resolve();
+    expect(writeCompleted).toBe(false);
+
+    resolvePut();
+    await writePromise;
+    expect(writeCompleted).toBe(true);
   });
 });

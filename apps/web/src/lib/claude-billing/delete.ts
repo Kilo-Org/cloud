@@ -18,6 +18,10 @@ import {
   type ClaudeBillingOwner,
   type UnreferencedClaudeBillingPayer,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import {
+  ANTHROPIC_OAUTH_BETA,
+  ANTHROPIC_VERSION,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/request-headers';
 import { CLAUDE_API_BASE_URL } from '@kilocode/web-shared/lib/auth/claude/config';
 import { classifyHttpStatus } from '@/lib/user/deletion-queue/deletion-http';
 
@@ -42,8 +46,8 @@ async function deleteClaudeUserProfileRemote(
       method: 'DELETE',
       headers: {
         Authorization: `Bearer ${await getClaudeOperatorToken()}`,
-        'anthropic-beta': 'oauth-2025-04-20',
-        'anthropic-version': '2023-06-01',
+        'anthropic-beta': ANTHROPIC_OAUTH_BETA,
+        'anthropic-version': ANTHROPIC_VERSION,
       },
       redirect: 'manual',
       signal: AbortSignal.timeout(timeoutMs),
@@ -111,12 +115,19 @@ export type ClaudeBillingRemoval = {
 };
 
 const NO_UNLINK: ClaudeUserProfileUnlinkResult = { kind: 'unlinked', revokedConnectionIds: [] };
+const RETRY_UNLINK: ClaudeUserProfileUnlinkResult = { kind: 'retry' };
+const MAX_CLAUDE_UNLINK_ATTEMPTS = 3;
 
 /**
  * Ends Kilo's link at Anthropic for the payer this scope would retire, then
- * removes the scope's grant. Both run under the payer lock that sharing takes,
- * so a grant cannot appear or vanish around the unlink: the scope that keeps the
- * payer keeps its link, and a scope that retires it never leaves the link behind.
+ * removes the scope's grant. The remote unlink runs outside the payer lock so a
+ * slow Anthropic request never pins a pooled database connection or blocks other
+ * scopes using the payer. After re-acquiring the lock the grant and retiring
+ * profile are re-checked: a changed retiring profile is unlinked on a bounded
+ * retry, a payer is only reported unreferenced after this scope's unlink
+ * succeeded for that profile, and another live grant added during the unlink
+ * keeps the payer row but marks it billing_unavailable because its Anthropic
+ * link was already ended.
  */
 export async function unlinkAndRemoveClaudeBillingGrant(
   owner: ClaudeBillingOwner,
@@ -125,17 +136,94 @@ export async function unlinkAndRemoveClaudeBillingGrant(
   if (!operatorConfigured()) {
     return { unlink: NO_UNLINK, unreferencedPayer: await removeClaudeBillingGrant(owner) };
   }
-  return await withClaudeBillingPayerLock(owner, async tx => {
-    const retiring = await findRetiringClaudeBillingPayer(owner, tx);
-    const unlink = retiring
-      ? await unlinkClaudeUserProfile(retiring.userProfileId, timeoutMs)
-      : NO_UNLINK;
+
+  let unlink: ClaudeUserProfileUnlinkResult = NO_UNLINK;
+  let unlinkedPayer: UnreferencedClaudeBillingPayer | null = null;
+  let unlinkAttempts = 0;
+
+  while (true) {
+    const locked = await withClaudeBillingPayerLock(owner, async tx => {
+      const retiring = await findRetiringClaudeBillingPayer(owner, tx);
+      if (!retiring) {
+        const unreferencedPayer = await removeClaudeBillingGrant(owner, tx);
+        if (unlinkedPayer) {
+          // A scope that shared this payer while the remote unlink was in flight
+          // keeps its grant, but the payer's Anthropic link is already gone:
+          // mark the row unavailable so that scope reconnects instead of
+          // billing through a revoked profile.
+          await tx
+            .update(claude_billing_connections)
+            .set({
+              status: ClaudeBillingConnectionStatus.BillingUnavailable,
+              last_refusal_code: null,
+              last_refusal_at: null,
+            })
+            .where(
+              and(
+                eq(claude_billing_connections.id, unlinkedPayer.id),
+                eq(claude_billing_connections.user_profile_id, unlinkedPayer.userProfileId),
+                eq(claude_billing_connections.status, ClaudeBillingConnectionStatus.Connected),
+                exists(
+                  tx
+                    .select({ id: claude_billing_connection_grants.id })
+                    .from(claude_billing_connection_grants)
+                    .where(
+                      and(
+                        eq(claude_billing_connection_grants.payer_connection_id, unlinkedPayer.id),
+                        liveClaudeBillingGrantWhere()
+                      )
+                    )
+                )
+              )
+            );
+        }
+        return {
+          kind: 'removed' as const,
+          // A payer is only ever retired here after this scope's unlink.
+          unreferencedPayer:
+            unlinkedPayer &&
+            unreferencedPayer?.id === unlinkedPayer.id &&
+            unreferencedPayer.userProfileId === unlinkedPayer.userProfileId
+              ? unreferencedPayer
+              : null,
+        };
+      }
+      if (unlinkedPayer === null) {
+        return { kind: 'unlink' as const, retiring };
+      }
+      if (
+        retiring.id !== unlinkedPayer.id ||
+        retiring.userProfileId !== unlinkedPayer.userProfileId
+      ) {
+        return { kind: 'changed' as const, retiring };
+      }
+      const unreferencedPayer = await removeClaudeBillingGrant(owner, tx);
+      return {
+        kind: 'removed' as const,
+        // `unlinked` and `missing` both leave nothing to end at Anthropic.
+        unreferencedPayer:
+          unreferencedPayer &&
+          unreferencedPayer.id === retiring.id &&
+          unreferencedPayer.userProfileId === retiring.userProfileId
+            ? unreferencedPayer
+            : null,
+      };
+    });
+
+    if (locked.kind === 'removed') {
+      return { unlink, unreferencedPayer: locked.unreferencedPayer };
+    }
+    if (unlinkAttempts >= MAX_CLAUDE_UNLINK_ATTEMPTS) {
+      return { unlink: RETRY_UNLINK, unreferencedPayer: null };
+    }
+    unlinkAttempts += 1;
+    unlinkedPayer = null;
+    unlink = await unlinkClaudeUserProfile(locked.retiring.userProfileId, timeoutMs);
     if (unlink.kind === 'retry' || unlink.kind === 'needs_console') {
       return { unlink, unreferencedPayer: null };
     }
-    // `unlinked` and `missing` both leave nothing to end at Anthropic.
-    return { unlink, unreferencedPayer: await removeClaudeBillingGrant(owner, tx) };
-  });
+    unlinkedPayer = locked.retiring;
+  }
 }
 
 export async function cleanupRemovedClaudeProfilesForUser(

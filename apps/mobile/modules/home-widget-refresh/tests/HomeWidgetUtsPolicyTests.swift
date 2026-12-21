@@ -120,6 +120,60 @@
     precondition(!HomeWidgetUtsPolicy.canRefresh(
       accessExpiresAt: 0, refreshExpiresAt: 0, now: now, renewalMargin: 30_000
     ))
+
+    // RFC 9449 section 8: a 400 `use_dpop_nonce` refusal that names a nonce is
+    // answered with that nonce.
+    precondition(HomeWidgetUtsPolicy.nonceRetry(
+      status: 400, error: "use_dpop_nonce", nonceHeader: "nonce-1", retried: false
+    ) == "nonce-1")
+    // A refusal without a nonce to prove with is final.
+    precondition(HomeWidgetUtsPolicy.nonceRetry(
+      status: 400, error: "use_dpop_nonce", nonceHeader: nil, retried: false
+    ) == nil)
+    precondition(HomeWidgetUtsPolicy.nonceRetry(
+      status: 400, error: "use_dpop_nonce", nonceHeader: "", retried: false
+    ) == nil)
+    precondition(HomeWidgetUtsPolicy.nonceRetry(
+      status: 400, error: "use_dpop_nonce", nonceHeader: "  ", retried: false
+    ) == nil)
+    // Another status or another error keeps its own handling.
+    precondition(HomeWidgetUtsPolicy.nonceRetry(
+      status: 401, error: "use_dpop_nonce", nonceHeader: "nonce-1", retried: false
+    ) == nil)
+    precondition(HomeWidgetUtsPolicy.nonceRetry(
+      status: 200, error: nil, nonceHeader: "nonce-1", retried: false
+    ) == nil)
+    precondition(HomeWidgetUtsPolicy.nonceRetry(
+      status: 400, error: "invalid_grant", nonceHeader: "nonce-1", retried: false
+    ) == nil)
+    precondition(HomeWidgetUtsPolicy.nonceRetry(
+      status: 400, error: nil, nonceHeader: "nonce-1", retried: false
+    ) == nil)
+    // A second `use_dpop_nonce` refusal is final.
+    precondition(HomeWidgetUtsPolicy.nonceRetry(
+      status: 400, error: "use_dpop_nonce", nonceHeader: "nonce-2", retried: true
+    ) == nil)
+
+    // A response header names a nonce only when it is not blank.
+    precondition(HomeWidgetUtsPolicy.dpopNonce("nonce-1") == "nonce-1")
+    precondition(HomeWidgetUtsPolicy.dpopNonce(nil) == nil)
+    precondition(HomeWidgetUtsPolicy.dpopNonce("") == nil)
+    precondition(HomeWidgetUtsPolicy.dpopNonce(" \t") == nil)
+
+    // A proof names the server nonce only when the issuer gave one.
+    let htu = "https://uts.kiloapps.io/token"
+    let proved = HomeWidgetUtsPolicy.proofClaims(htu: htu, iat: 1_700, jti: "jti-1", nonce: "nonce-1")
+    precondition(proved["nonce"] as? String == "nonce-1")
+    precondition(proved["htm"] as? String == "POST")
+    precondition(proved["htu"] as? String == htu)
+    precondition(proved["iat"] as? Int == 1_700)
+    precondition(proved["jti"] as? String == "jti-1")
+    precondition(proved.count == 5)
+    for absent in [nil, "", " "] as [String?] {
+      let plain = HomeWidgetUtsPolicy.proofClaims(htu: htu, iat: 1_700, jti: "jti-2", nonce: absent)
+      precondition(plain["nonce"] == nil)
+      precondition(plain.count == 4)
+    }
     print("HomeWidgetUtsPolicy: all checks passed")
   }
 }

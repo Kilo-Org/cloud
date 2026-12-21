@@ -16,7 +16,10 @@ import {
 import { CLASSIFIER_WINNER_KV_KEY } from '@kilocode/auto-routing-contracts';
 import { stsBinding } from './test-support/sts-bundle';
 
-type ClassifierEnvStub = Pick<Env, 'AUTO_ROUTING_CONFIG' | 'BENCHMARK_SERVICE' | 'STS'>;
+type ClassifierEnvStub = Pick<
+  Env,
+  'AUTO_ROUTING_CONFIG' | 'BENCHMARK_SERVICE' | 'STS' | 'STS_BROKER_CALLER_HMAC_KEY'
+>;
 
 /** A bundle reader that also mints the benchmark token the always-STS origin reads ask for. */
 function mintingSts(secrets: Record<string, string | undefined>) {
@@ -85,8 +88,13 @@ function makeEnv(opts: {
   });
 
   const env: ClassifierEnvStub = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     AUTO_ROUTING_CONFIG: {
       get: configGet,
+      getWithMetadata: async (key: string) => ({
+        value: await configGet(key),
+        metadata: null,
+      }),
       put: configPut,
     },
     BENCHMARK_SERVICE: {
@@ -126,8 +134,12 @@ describe('classifier config', () => {
       throw new Error('KV unavailable');
     });
     const env: ClassifierEnvStub = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       AUTO_ROUTING_CONFIG: {
         get: configGet,
+        getWithMetadata: async () => {
+          throw new Error('KV unavailable');
+        },
         put: vi.fn(async () => {}),
       } as unknown as KVNamespace,
       BENCHMARK_SERVICE: { fetch: vi.fn() } as unknown as Fetcher,
@@ -216,6 +228,43 @@ describe('classifier config', () => {
     const info = await getClassifierModelInfo(env);
     expect(info.override).toBe('openai/gpt-4o');
     expect(info.model).toBe('openai/gpt-4o');
+  });
+
+  it('hands winner cache-miss writes to ctx.waitUntil and resolves before the put settles', async () => {
+    let resolvePut!: () => void;
+    const putPromise = new Promise<void>(resolve => {
+      resolvePut = resolve;
+    });
+    const put = vi.fn(() => putPromise);
+    const { env } = makeEnv({ winnerKvValue: null, originWinner: EXAMPLE_WINNER });
+    env.AUTO_ROUTING_CONFIG.put = put as unknown as KVNamespace['put'];
+    const until: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        until.push(promise);
+      },
+    } as unknown as Parameters<typeof getClassifierModelInfo>[1];
+
+    // The KV put stays pending: the read must still resolve once the origin
+    // fetch returns and the write is handed to the invocation.
+    const info = await getClassifierModelInfo(env, ctx);
+    expect(info.benchmarkWinner).toBe(EXAMPLE_WINNER.model);
+    expect(put).toHaveBeenCalledWith(CLASSIFIER_WINNER_KV_KEY, expect.any(String), {
+      expirationTtl: 3600,
+      metadata: { writtenAt: expect.any(Number) },
+    });
+    const writePromise = until.at(-1);
+    expect(writePromise).toBeDefined();
+    let writeCompleted = false;
+    void writePromise?.then(() => {
+      writeCompleted = true;
+    });
+    await Promise.resolve();
+    expect(writeCompleted).toBe(false);
+
+    resolvePut();
+    await writePromise;
+    expect(writeCompleted).toBe(true);
   });
 });
 

@@ -1,19 +1,62 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
-import { Client, db } from '@kilocode/web-shared/lib/drizzle';
+import { randomUUID } from 'node:crypto';
+import { Client, db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { computeDatabaseUrl } from '@kilocode/db';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { agent_configs, kilocode_users } from '@kilocode/db/schema';
+import { agent_configs, kilocode_users, work_grant_root_retirements } from '@kilocode/db/schema';
+import type { ReviewWorkGrantConsent } from '@/lib/code-reviews/work-grant-consent';
 import { and, eq } from 'drizzle-orm';
+import { captureException } from '@sentry/nextjs';
+import { UTS_WORK_GRANT_REVOKE_PATH } from '@kilocode/uts-contracts';
+import {
+  addPreEnrolledWorkGrants,
+  retireUnusedWorkGrants,
+  type PreEnrolledWorkGrants,
+  type WorkGrantTarget,
+} from './unattended-work-grants';
+
+jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  browserSessionSetup: () => ({
+    environment: 'development',
+    issuer: 'https://example.test',
+  }),
+  existingBrowserSessionSetup: () => ({
+    environment: 'development',
+    issuer: 'https://example.test',
+  }),
+  decodeBrowserSessionCookie: () => null,
+}));
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  stsCallerToken: () => Promise.resolve('fixture-service-token'),
+  stsServiceToken: () => Promise.resolve('fixture-service-token'),
+  stsServiceTokenFrom: () => Promise.resolve('fixture-service-token'),
+}));
 
 import {
   resetCodeReviewConfigForOwner,
   setAgentEnabledForOwner,
   upsertAgentConfigForOwner,
+  type AgentConfigRow,
 } from './agent-configs';
 import {
   runWithConcurrentAgentConfigWrite,
   waitForAgentConfigLockWaiters,
 } from './agent-config-lock-waiter';
+
+const WORK_GRANT_REVOKE_URL = `https://example.test${UTS_WORK_GRANT_REVOKE_PATH}`;
+const ONE_HOUR_MS = 60 * 60 * 1000;
+
+function expectWorkGrantRevokeRequest(
+  fetchSpy: jest.SpyInstance,
+  grantId: string,
+  target: WorkGrantTarget
+) {
+  const [[url, init]] = fetchSpy.mock.calls;
+  expect(url).toBe(WORK_GRANT_REVOKE_URL);
+  expect(init?.method).toBe('POST');
+  expect(init?.body).toBe(JSON.stringify({ grant_id: grantId, target }));
+}
 
 async function seedConfig(userId: string, platform: string, config: Record<string, unknown>) {
   await db.insert(agent_configs).values({
@@ -25,6 +68,184 @@ async function seedConfig(userId: string, platform: string, config: Record<strin
     created_by: userId,
   });
 }
+
+it('keeps existing pre-enrolled grants and skips re-enrolling them', async () => {
+  const existingTarget = `review-installation:${randomUUID()}` as WorkGrantTarget;
+  const missingTarget = `review-installation:${randomUUID()}` as WorkGrantTarget;
+  const existingGrant = { id: 'existing-grant', authorizer: 'authorizer' };
+  const preEnrolled: PreEnrolledWorkGrants = new Map([[existingTarget, existingGrant]]);
+  const requested: WorkGrantTarget[] = [];
+
+  await addPreEnrolledWorkGrants(
+    async target => {
+      requested.push(target);
+      return { id: `grant-${requested.length}`, authorizer: 'authorizer' };
+    },
+    preEnrolled,
+    [existingTarget, missingTarget, missingTarget]
+  );
+
+  expect(requested).toEqual([missingTarget]);
+  expect(preEnrolled.get(existingTarget)).toBe(existingGrant);
+  expect(preEnrolled.get(missingTarget)).toEqual({ id: 'grant-1', authorizer: 'authorizer' });
+});
+
+it('reports a failed retirement outbox insert instead of swallowing it', async () => {
+  const target = null as unknown as WorkGrantTarget;
+  const grantId = randomUUID();
+  const preEnrolled: PreEnrolledWorkGrants = new Map([
+    [target, { id: grantId, authorizer: 'authorizer' }],
+  ]);
+  const capture = jest.mocked(captureException);
+  capture.mockClear();
+  const fetchSpy = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(new Response(null, { status: 204 }));
+  try {
+    await retireUnusedWorkGrants(preEnrolled, new Set());
+    expectWorkGrantRevokeRequest(fetchSpy, grantId, target);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: { operation: 'unattended-work-grants', step: 'record-unused-retirement' },
+        extra: { targets: [target] },
+      })
+    );
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+it('reports failed retirement revokes for unused pre-enrolled grants', async () => {
+  const target = `review-installation:${randomUUID()}` as WorkGrantTarget;
+  const grantId = randomUUID();
+  const preEnrolled: PreEnrolledWorkGrants = new Map([
+    [target, { id: grantId, authorizer: 'authorizer' }],
+  ]);
+  const capture = jest.mocked(captureException);
+  capture.mockClear();
+  const fetchSpy = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(new Response(null, { status: 500 }));
+  try {
+    await retireUnusedWorkGrants(preEnrolled, new Set());
+    expectWorkGrantRevokeRequest(fetchSpy, grantId, target);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: { operation: 'unattended-work-grants', step: 'publish-unused-retirement' },
+        extra: expect.objectContaining({ failed: 1, recorded: true, targets: [target] }),
+      })
+    );
+  } finally {
+    fetchSpy.mockRestore();
+    await db
+      .delete(work_grant_root_retirements)
+      .where(eq(work_grant_root_retirements.grant_id, grantId));
+  }
+});
+
+it('records failed unused retirements when the initial outbox insert fails', async () => {
+  const target = `review-installation:${randomUUID()}` as WorkGrantTarget;
+  const grantId = randomUUID();
+  const preEnrolled: PreEnrolledWorkGrants = new Map([
+    [target, { id: grantId, authorizer: 'authorizer' }],
+  ]);
+  const capture = jest.mocked(captureException);
+  capture.mockClear();
+  const insert = jest.spyOn(db, 'insert');
+  insert.mockImplementationOnce(() => {
+    throw new Error('outbox insert failed');
+  });
+  const fetchSpy = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(new Response(null, { status: 500 }));
+  try {
+    await retireUnusedWorkGrants(preEnrolled, new Set());
+    expect(insert).toHaveBeenCalledTimes(2);
+    expectWorkGrantRevokeRequest(fetchSpy, grantId, target);
+    const recorded = await db.query.work_grant_root_retirements.findFirst({
+      where: eq(work_grant_root_retirements.grant_id, grantId),
+    });
+    expect(recorded).toMatchObject({ grant_id: grantId, target });
+    if (!recorded) throw new Error('Expected a recorded retirement');
+    expect(Date.parse(recorded.due_at) - Date.now()).toBeGreaterThan(ONE_HOUR_MS - 10 * 60 * 1000);
+    expect(Date.parse(recorded.due_at) - Date.now()).toBeLessThan(ONE_HOUR_MS + 10 * 60 * 1000);
+    expect(capture).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: { operation: 'unattended-work-grants', step: 'record-unused-retirement' },
+        extra: { targets: [target] },
+      })
+    );
+    expect(capture).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: { operation: 'unattended-work-grants', step: 'publish-unused-retirement' },
+        extra: expect.objectContaining({ failed: 1, recorded: true, targets: [target] }),
+      })
+    );
+  } finally {
+    insert.mockRestore();
+    fetchSpy.mockRestore();
+    await db
+      .delete(work_grant_root_retirements)
+      .where(eq(work_grant_root_retirements.grant_id, grantId));
+  }
+});
+
+it('re-records a failed outbox insert with backoff when the revoke returns 404', async () => {
+  const target = `review-installation:${randomUUID()}` as WorkGrantTarget;
+  const grantId = randomUUID();
+  const preEnrolled: PreEnrolledWorkGrants = new Map([
+    [target, { id: grantId, authorizer: 'authorizer' }],
+  ]);
+  const capture = jest.mocked(captureException);
+  capture.mockClear();
+  const insert = jest.spyOn(db, 'insert');
+  insert.mockImplementationOnce(() => {
+    throw new Error('outbox insert failed');
+  });
+  const fetchSpy = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(new Response(null, { status: 404 }));
+  try {
+    await retireUnusedWorkGrants(preEnrolled, new Set());
+    expectWorkGrantRevokeRequest(fetchSpy, grantId, target);
+    expect(insert).toHaveBeenCalledTimes(2);
+    const recorded = await db.query.work_grant_root_retirements.findFirst({
+      where: eq(work_grant_root_retirements.grant_id, grantId),
+    });
+    expect(recorded).toMatchObject({ grant_id: grantId, target });
+    if (!recorded) throw new Error('Expected a recorded retirement');
+    expect(Date.parse(recorded.due_at) - Date.now()).toBeGreaterThan(ONE_HOUR_MS - 10 * 60 * 1000);
+    expect(Date.parse(recorded.due_at) - Date.now()).toBeLessThan(ONE_HOUR_MS + 10 * 60 * 1000);
+    expect(capture).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: { operation: 'unattended-work-grants', step: 'record-unused-retirement' },
+        extra: { targets: [target] },
+      })
+    );
+    expect(capture).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: { operation: 'unattended-work-grants', step: 'publish-unused-retirement' },
+        extra: expect.objectContaining({ failed: 1, recorded: true, targets: [target] }),
+      })
+    );
+  } finally {
+    insert.mockRestore();
+    fetchSpy.mockRestore();
+    await db
+      .delete(work_grant_root_retirements)
+      .where(eq(work_grant_root_retirements.grant_id, grantId));
+  }
+});
 
 async function readConfig(userId: string, platform: string) {
   return db.query.agent_configs.findFirst({
@@ -256,6 +477,82 @@ describe('upsertAgentConfigForOwner code-review exclusion preservation', () => {
   });
 });
 
+it('returns no row and retires pre-enrolled grants when enabling a missing config', async () => {
+  const user = await insertTestUser();
+  const owner = { type: 'user' as const, id: user.id };
+  const target = `review-installation:${randomUUID()}` as WorkGrantTarget;
+  const grantId = randomUUID();
+  const preEnrolled: PreEnrolledWorkGrants = new Map([
+    [target, { id: grantId, authorizer: user.id }],
+  ]);
+  const consent: ReviewWorkGrantConsent = Object.assign(async () => async () => [], {
+    prepare: async () => ({
+      preEnrolled,
+      enroll: async () => {},
+    }),
+  });
+  const fetchSpy = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(new Response(null, { status: 503 }));
+  try {
+    const result = await setAgentEnabledForOwner(owner, 'code_review', 'github', true, consent);
+    expect(result.id).toBeUndefined();
+    expect(result.predecessor).toBeUndefined();
+    expect(
+      await db.query.work_grant_root_retirements.findFirst({
+        where: eq(work_grant_root_retirements.grant_id, grantId),
+      })
+    ).toMatchObject({ grant_id: grantId, target, authorizer_id: user.id });
+  } finally {
+    fetchSpy.mockRestore();
+    await db
+      .delete(work_grant_root_retirements)
+      .where(eq(work_grant_root_retirements.grant_id, grantId));
+    await db.delete(agent_configs).where(eq(agent_configs.owned_by_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
+it('settles consent against the locked predecessor row instead of re-reading after consent', async () => {
+  const user = await insertTestUser();
+  const owner = { type: 'user', id: user.id } as const;
+  await seedConfig(user.id, 'github', { focus_areas: ['security'] });
+  let consentPreviousConfig: unknown;
+  const consent: ReviewWorkGrantConsent = Object.assign(
+    async (tx: DrizzleTransaction) => {
+      await tx
+        .update(agent_configs)
+        .set({ config: { focus_areas: ['changed-during-consent'] } })
+        .where(eq(agent_configs.owned_by_user_id, user.id));
+      return async (_row: AgentConfigRow, previous?: AgentConfigRow) => {
+        consentPreviousConfig = previous?.config;
+        return [];
+      };
+    },
+    {
+      prepare: async () => ({
+        preEnrolled: new Map(),
+        enroll: async () => {},
+      }),
+    }
+  );
+  try {
+    const result = await upsertAgentConfigForOwner({
+      owner,
+      agentType: 'code_review',
+      platform: 'github',
+      config: { focus_areas: ['new'] },
+      workGrantConsent: consent,
+      createdBy: user.id,
+    });
+    expect(consentPreviousConfig).toEqual({ focus_areas: ['security'] });
+    expect(result.predecessor?.config).toEqual({ focus_areas: ['security'] });
+  } finally {
+    await db.delete(agent_configs).where(eq(agent_configs.owned_by_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
 it('cannot reuse a GitLab project grant revision after removing a project or turning reviews off', async () => {
   const user = await insertTestUser();
   const owner = { type: 'user', id: user.id } as const;
@@ -283,4 +580,130 @@ it('cannot reuse a GitLab project grant revision after removing a project or tur
   const reenabled = await readConfig(user.id, 'gitlab');
   expect(reenabled?.is_enabled).toBe(true);
   expect(reenabled?.config_revision).not.toBe(reselected?.config_revision);
+});
+
+describe('code-review action-required state clearing', () => {
+  afterEach(async () => {
+    await db.delete(agent_configs);
+    await db.delete(kilocode_users);
+  });
+
+  it('clears only the action-required key atomically when enabling a disabled config', async () => {
+    const user = await insertTestUser();
+    const owner = { type: 'user' as const, id: user.id };
+    await db.insert(agent_configs).values({
+      owned_by_user_id: user.id,
+      agent_type: 'code_review',
+      platform: 'github',
+      config: {},
+      is_enabled: false,
+      created_by: user.id,
+      runtime_state: {
+        code_review_action_required: { reason: 'github_installation_required' },
+        keep_me: { preserved: true },
+      },
+    });
+
+    await setAgentEnabledForOwner(owner, 'code_review', 'github', true);
+
+    const row = await readConfig(user.id, 'github');
+    expect(row?.is_enabled).toBe(true);
+    expect(row?.runtime_state).toEqual({ keep_me: { preserved: true } });
+  });
+
+  it('does not clear action-required state when a config save omits isEnabled', async () => {
+    const user = await insertTestUser();
+    const owner = { type: 'user' as const, id: user.id };
+    const runtimeState = {
+      code_review_action_required: { reason: 'github_installation_required' },
+      keep_me: { preserved: true },
+    };
+    await db.insert(agent_configs).values({
+      owned_by_user_id: user.id,
+      agent_type: 'code_review',
+      platform: 'github',
+      config: {},
+      is_enabled: false,
+      created_by: user.id,
+      runtime_state: runtimeState,
+    });
+
+    await upsertAgentConfigForOwner({
+      owner,
+      agentType: 'code_review',
+      platform: 'github',
+      config: { review_style: 'strict' },
+      createdBy: user.id,
+    });
+
+    const row = await readConfig(user.id, 'github');
+    expect(row?.is_enabled).toBe(false);
+    expect(row?.runtime_state).toEqual(runtimeState);
+  });
+
+  it('clears action-required state when an upsert supplies isEnabled', async () => {
+    const user = await insertTestUser();
+    const owner = { type: 'user' as const, id: user.id };
+    await db.insert(agent_configs).values({
+      owned_by_user_id: user.id,
+      agent_type: 'code_review',
+      platform: 'github',
+      config: {},
+      is_enabled: false,
+      created_by: user.id,
+      runtime_state: {
+        code_review_action_required: { reason: 'github_installation_required' },
+        keep_me: { preserved: true },
+      },
+    });
+
+    await upsertAgentConfigForOwner({
+      owner,
+      agentType: 'code_review',
+      platform: 'github',
+      config: { review_style: 'strict' },
+      isEnabled: true,
+      createdBy: user.id,
+    });
+
+    const row = await readConfig(user.id, 'github');
+    expect(row?.is_enabled).toBe(true);
+    expect(row?.runtime_state).toEqual({ keep_me: { preserved: true } });
+  });
+
+  it('clears action-required state in the deferred GitLab settlement, not the initial enable write', async () => {
+    const user = await insertTestUser();
+    const owner = { type: 'user' as const, id: user.id };
+    await db.insert(agent_configs).values({
+      owned_by_user_id: user.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [],
+      },
+      is_enabled: false,
+      created_by: user.id,
+      runtime_state: {
+        code_review_action_required: { reason: 'gitlab_project_access_required' },
+        keep_me: { preserved: true },
+      },
+    });
+
+    const enabled = await setAgentEnabledForOwner(owner, 'code_review', 'gitlab', true, undefined, {
+      deferRetirements: true,
+    });
+
+    expect((await readConfig(user.id, 'gitlab'))?.runtime_state).toEqual({
+      code_review_action_required: { reason: 'gitlab_project_access_required' },
+      keep_me: { preserved: true },
+    });
+
+    const settlement = await enabled.runDeferredSettlement();
+    expect(settlement.outcome).toBe('staged');
+
+    const row = await readConfig(user.id, 'gitlab');
+    expect(row?.is_enabled).toBe(true);
+    expect(row?.runtime_state).toEqual({ keep_me: { preserved: true } });
+  });
 });

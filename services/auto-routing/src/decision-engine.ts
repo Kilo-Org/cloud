@@ -4,6 +4,7 @@ import {
   DEFAULT_AUTO_ROUTING_MODE,
   MAX_ROUTING_RECORD_CANDIDATES,
   isVirtualAutoModelId,
+  resolveVariantIdentity,
   type AutoRoutingDecision,
   type AutoRoutingMode,
   type BenchmarkPair,
@@ -57,15 +58,7 @@ export function contextProvablyTooSmall(
 }
 
 function candidateVariant(candidate: RankedCandidate): string | null {
-  // Prefer canonical variant; legacy effort-only candidates use reasoningEffort
-  // as the variant key for exact-pair identity during rolling deploy.
-  if (candidate.variant !== undefined && candidate.variant !== null) {
-    return candidate.variant;
-  }
-  if (candidate.reasoningEffort !== undefined && candidate.reasoningEffort !== null) {
-    return candidate.reasoningEffort;
-  }
-  return null;
+  return resolveVariantIdentity(candidate);
 }
 
 export function pairOf(candidate: RankedCandidate): BenchmarkPair {
@@ -124,12 +117,18 @@ function decisionFieldsFromCandidate(candidate: RankedCandidate): {
   const stale = candidate.stale === undefined ? {} : { stale: candidate.stale };
   // New writers emit variant only. Legacy platform candidates keep
   // reasoningEffort. Never both (contract rejects both-set).
-  if (candidate.variant !== undefined && candidate.variant !== null) {
+  if (candidate.variant != null) {
     return { variant: candidate.variant, ...stale };
   }
+  const identity = resolveVariantIdentity(candidate);
+  if (identity !== null) {
+    // Identity came from legacy reasoningEffort, so emit that legacy field to
+    // match the pair the engine compared.
+    return { reasoningEffort: identity as ReasoningEffort, ...stale };
+  }
   if (candidate.variant === null) {
-    // Explicit null variant on a new-style candidate: emit variant null,
-    // no reasoningEffort.
+    // Explicit null variant on a new-style candidate with no legacy effort:
+    // emit variant null, no reasoningEffort.
     return { variant: null, ...stale };
   }
   // Absent variant: legacy path.
@@ -532,12 +531,9 @@ export function computeShadowDecision(
   try {
     const shadow = computeDecision(...inputs);
     const shadowModel = shadow?.model ?? null;
-    const shadowVariant =
-      shadow?.source === 'benchmark' ? (shadow.variant ?? shadow.reasoningEffort ?? null) : null;
+    const shadowVariant = shadow?.source === 'benchmark' ? resolveVariantIdentity(shadow) : null;
     const liveVariant =
-      liveDecision?.source === 'benchmark'
-        ? (liveDecision.variant ?? liveDecision.reasoningEffort ?? null)
-        : null;
+      liveDecision?.source === 'benchmark' ? resolveVariantIdentity(liveDecision) : null;
     return {
       shadowModel,
       shadowVariant,

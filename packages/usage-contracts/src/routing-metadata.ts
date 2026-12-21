@@ -97,11 +97,12 @@ export const RoutingCandidateSchema = z.object({
 });
 export type RoutingCandidate = z.infer<typeof RoutingCandidateSchema>;
 
-// Reject an untrustworthy optional list as unknown, never by discarding the usage record.
-export const RoutingCandidatesSchema = z
+export const RoutingCandidateListSchema = z
   .array(RoutingCandidateSchema)
-  .max(ROUTING_CANDIDATES_MAX_LENGTH)
-  .nullable()
+  .max(ROUTING_CANDIDATES_MAX_LENGTH);
+
+// Reject an untrustworthy optional list as unknown, never by discarding the usage record.
+export const RoutingCandidatesSchema = RoutingCandidateListSchema.nullable()
   .default(null)
   .catch(null);
 

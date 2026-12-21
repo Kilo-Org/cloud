@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
-import { createHash, randomUUID } from 'crypto';
+import { createHash, createHmac, hkdfSync, randomUUID } from 'crypto';
 import { setImmediate as nextMacrotask } from 'node:timers/promises';
 
 const cookieStore = new Map<string, { name: string; value: string }>();
 jest.mock('next/headers', () => ({
   headers: async () => {
-    const headers = new Headers({ 'x-forwarded-for': '203.0.113.7' });
+    const headers = new Headers({
+      [process.env.VERCEL ? 'x-vercel-forwarded-for' : 'x-forwarded-for']: '203.0.113.7',
+    });
     const cookie = [...cookieStore.values()]
       .map(({ name, value }) => `${name}=${value}`)
       .join('; ');
@@ -139,10 +141,13 @@ const signIn: NonNullable<NonNullable<NextAuthOptions['callbacks']>['signIn']> =
 function setValidTurnstileCookie() {
   cookieStore.set('turnstile_jwt', {
     name: 'turnstile_jwt',
-    value: jwt.sign({ guid: randomUUID(), ip: '203.0.113.7' }, getEnvVariable('NEXTAUTH_SECRET'), {
-      algorithm: 'HS256',
-      expiresIn: '5m',
-    }),
+    value: jwt.sign(
+      { guid: randomUUID(), ip: '203.0.113.7' },
+      Buffer.from(
+        hkdfSync('sha256', getEnvVariable('NEXTAUTH_SECRET'), '', 'kilo:turnstile-jwt:v1', 32)
+      ),
+      { algorithm: 'HS256', keyid: 'hkdf-v1', expiresIn: '5m' }
+    ),
   });
 }
 
@@ -212,7 +217,6 @@ beforeEach(() => {
   delete process.env.VERCEL;
   delete process.env.VERCEL_ENV;
   // The suite covers the NextAuth callbacks, which serve while `UTS_BROWSER_SESSIONS` is off.
-  // The deployment still serves UTS, so the account-import receipts are recorded as before.
   delete process.env.UTS_BROWSER_SESSIONS;
 });
 afterEach(() => {
@@ -1417,7 +1421,9 @@ describe('the NextAuth callback for an account link', () => {
 
     expect(mockLinkAccountToExistingUser).toHaveBeenCalledWith(
       owner.id,
-      expect.objectContaining({ provider: 'fake-login' })
+      expect.objectContaining({ provider: 'fake-login' }),
+      undefined,
+      { ssoAuthority: { status: 'not_required', domain: 'example.com' } }
     );
     expect(setsSessionCookie(response)).toBe(false);
     expect(new URL(response.headers.get('location') ?? '', 'http://localhost:3000').pathname).toBe(
@@ -1476,7 +1482,9 @@ describe('sign-in audit rows', () => {
   }
 
   it('keeps a newer Workspace withdrawal when an older receipt reserves last at the same clock tick', async () => {
-    process.env.UTS_ACCOUNT_IMPORT_RECORD_PROOF = 'on';
+    process.env.VERCEL = '1';
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
     process.env.UTS_ACCOUNT_IMPORT_LAZY = 'off';
     const user = await insertTestUser({ google_user_email: 'google-recorder@example.test' });
     const subject = randomUUID();
@@ -1524,9 +1532,14 @@ describe('sign-in audit rows', () => {
         allowReservation.promise.then(() => transaction(...args))
       );
     setValidTurnstileCookie();
-    const olderResult = signIn(older);
+    const olderResult = Promise.resolve(signIn(older));
     try {
-      await stalled.promise;
+      await Promise.race([
+        stalled.promise,
+        olderResult.then((result: string | boolean) => {
+          throw new Error(`Expected legacy account settlement, got ${result}`);
+        }),
+      ]);
       expect(holdReservation).toHaveBeenCalledTimes(1);
       holdReservation.mockRestore();
       setValidTurnstileCookie();
@@ -1596,7 +1609,9 @@ describe('sign-in audit rows', () => {
         action: 'auth.sign_in',
         outcome: 'success',
         userId: account.id,
-        ip: '203.0.113.7',
+        ipHash: createHmac('sha256', getEnvVariable('NEXTAUTH_SECRET'))
+          .update('auth-audit-ip:v1:203.0.113.0/24')
+          .digest('base64url'),
       }),
     ]);
     expect(JSON.stringify({ rows, events })).not.toContain(account.google_user_email.split('@')[0]);
@@ -1777,7 +1792,9 @@ describe('OAuth callback refusals before the signIn callback', () => {
         method: 'github',
         failureReason: 'provider_error',
         stored: false,
-        ip: '203.0.113.7',
+        ipHash: createHmac('sha256', getEnvVariable('NEXTAUTH_SECRET'))
+          .update('auth-audit-ip:v1:203.0.113.0/24')
+          .digest('base64url'),
       }),
     ]);
     const logged = JSON.stringify(events);

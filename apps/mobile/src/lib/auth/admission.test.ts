@@ -12,6 +12,7 @@ import {
   AdmissionChallengeResponseSchema,
   clearAttestKeyOnRefusal,
   hasAttestationCapability,
+  persistAttestKey,
 } from './admission';
 import { ATTEST_KEY_ID_KEY } from '@/lib/storage-keys';
 import { type TelemetryBreadcrumb, type TelemetryEvent } from '@/lib/telemetry/error-sink';
@@ -227,7 +228,7 @@ describe('getAdmission', () => {
 
   // ── iOS ────────────────────────────────────────────────────────────────
 
-  it('attests a fresh key on the first call and stores the key id', async () => {
+  it('attests a fresh key without storing the key id before the server persists it', async () => {
     const fetchSpy = setupChallengeFetch();
     const getAdmission = await loadGetAdmission();
 
@@ -239,7 +240,9 @@ describe('getAdmission', () => {
       keyId: 'key-1',
     });
     expect(AppIntegrity.attestKeyAsync).toHaveBeenCalledWith('key-1', 'server-challenge');
-    expect(SecureStore.setItemAsync).toHaveBeenCalledWith(ATTEST_KEY_ID_KEY, 'key-1');
+    // No server endpoint has stored this key yet, so the next request must
+    // still attest cleanly instead of asserting against an unknown key.
+    expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
     // The challenge names the requesting build, and the body stays the
     // platform the server validates.
     const init = fetchSpy.mock.calls[0]?.[1];
@@ -288,6 +291,8 @@ describe('getAdmission', () => {
       keyId: 'key-1',
     });
     expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith(ATTEST_KEY_ID_KEY);
+    // The replacement key is only stored after an endpoint persists it.
+    expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
   });
 
   it('keeps the stored key id when the assertion fails for another reason', async () => {
@@ -652,6 +657,22 @@ describe('getAdmission', () => {
       expect(signals.map(signal => signal.aborted)).toEqual([true]);
     }
   );
+
+  describe('persistAttestKey', () => {
+    it('stores the key id on iOS after the server persists it', async () => {
+      await persistAttestKey('key-1');
+
+      expect(SecureStore.setItemAsync).toHaveBeenCalledWith(ATTEST_KEY_ID_KEY, 'key-1');
+    });
+
+    it('does not store anything on Android', async () => {
+      vi.mocked(Platform).OS = 'android';
+
+      await persistAttestKey('key-1');
+
+      expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+    });
+  });
 
   describe('clearAttestKeyOnRefusal', () => {
     it('drops the stored key id so the next attempt re-attests', async () => {

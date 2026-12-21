@@ -6,7 +6,9 @@ import type { MessageInfo, ReadonlyPart } from '../types';
  * One instance per session — no sessionId params needed.
  */
 type SessionStorage = {
-  // Messages (sorted by ID — IDs are time-sortable ascending)
+  // Messages (kept in lexicographic ID order for incremental storage; this is
+  // not transcript or guaranteed time order — `orderMessageIds` derives
+  // transcript order from message timestamps)
   upsertMessage(info: MessageInfo): void;
   getMessageIds(): string[];
   getMessageInfo(messageId: string): MessageInfo | undefined;
@@ -19,7 +21,8 @@ type SessionStorage = {
    *
    * An implementation may coalesce: it need not apply the chunk or publish it
    * to `parts:{messageId}` subscribers before this call returns, as long as
-   * `getParts` returns the deltas it has already accepted.
+   * `getParts`, `getPart`, `hasPart`, and `getPartIds` reflect the deltas it
+   * has already accepted.
    */
   applyPartDelta(messageId: string, partId: string, field: string, delta: string): void;
   deletePart(messageId: string, partId: string): void;
@@ -33,6 +36,13 @@ type SessionStorage = {
    * copy a field before writing it elsewhere.
    */
   getPart(messageId: string, partId: string): ReadonlyPart | undefined;
+  /**
+   * Whether the message stores the part, including deltas `applyPartDelta`
+   * already accepted. Same visibility as `getPart`/`getParts`. Optional so
+   * existing custom storage implementations remain compatible; callers fall
+   * back to `getPart`.
+   */
+  hasPart?(messageId: string, partId: string): boolean;
   /**
    * Ids of the message's stored parts in storage order, without rebuilding the
    * `getParts` snapshot. The array is a copy, safe to iterate while storage
@@ -49,20 +59,17 @@ type SessionStorage = {
 
   // Delete a message and all its parts
   deleteMessage(messageId: string): void;
+
+  /**
+   * Run `fn` with storage mutations applied as one batch. Implementations may
+   * defer derived-atom commits, id-list rebuilds, and subscriber notifications
+   * until the outermost batch exits; reads inside the batch observe mutations
+   * already applied. Partial writes still commit if `fn` throws.
+   */
+  batch?<T>(fn: () => T): T;
 };
 
 /** Channel of a granular storage subscription. */
 type SessionSubscriptionKey = 'messageIds' | `message:${string}` | `parts:${string}`;
 
-/**
- * Storage mutation — the output of the reducer.
- * Applied to storage to update state.
- */
-type StorageMutation =
-  | { type: 'upsert_message'; info: MessageInfo }
-  | { type: 'upsert_part'; messageId: string; part: Part; eventTime?: number | undefined }
-  | { type: 'apply_delta'; messageId: string; partId: string; field: string; delta: string }
-  | { type: 'delete_part'; messageId: string; partId: string }
-  | { type: 'delete_message'; messageId: string };
-
-export type { SessionStorage, SessionSubscriptionKey, StorageMutation };
+export type { SessionStorage, SessionSubscriptionKey };

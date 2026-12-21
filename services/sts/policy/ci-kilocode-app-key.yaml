@@ -14,12 +14,9 @@ identity:
   jobWorkflowRefs:
     - Kilo-Org/kilocode/.github/workflows/nix-hashes.yml@refs/heads/main
     - Kilo-Org/kilocode/.github/workflows/prepare-jetbrains-release.yml@refs/heads/main
-    - Kilo-Org/kilocode/.github/workflows/docs-sync.yml@refs/heads/main
   events:
     - push
     - workflow_dispatch
-  jobWorkflowEvents:
-    Kilo-Org/kilocode/.github/workflows/docs-sync.yml@refs/heads/main: [schedule, workflow_dispatch]
 secrets: []
 dynamic:
   - grant: github-app-token

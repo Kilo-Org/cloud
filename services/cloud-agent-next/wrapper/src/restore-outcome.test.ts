@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'bun:test';
-import { buildRestoreIncompleteReport } from './restore-outcome';
+import {
+  buildRestoreIncompleteReport,
+  MAX_RECORDED_SKIPPED_DIFFS,
+  RESTORE_SKIP_REASON_WORDS,
+  RESTORE_SKIP_REASONS,
+} from './restore-outcome';
 
 describe('buildRestoreIncompleteReport', () => {
   it('returns undefined for a complete restore', () => {
@@ -93,6 +98,16 @@ describe('buildRestoreIncompleteReport', () => {
     expect(report?.paths[49]).toBe('src/file-49.ts');
     expect(report?.message).toContain('Missing: src/file-0.ts');
     expect(report?.message.endsWith('and 10 more')).toBe(true);
+  });
+
+  it('keeps every skip reason human-readable and one shared record cap', () => {
+    for (const reason of RESTORE_SKIP_REASONS) {
+      const wording = RESTORE_SKIP_REASON_WORDS[reason];
+      expect(wording.length).toBeGreaterThan(0);
+      expect(wording).not.toBe(reason);
+    }
+    expect(MAX_RECORDED_SKIPPED_DIFFS).toBe(100);
+    expect(Object.keys(RESTORE_SKIP_REASON_WORDS).sort()).toEqual([...RESTORE_SKIP_REASONS].sort());
   });
 
   it('counts the omitted paths against the true total when the wrapper capped its records', () => {

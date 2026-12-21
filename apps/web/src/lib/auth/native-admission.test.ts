@@ -40,7 +40,10 @@ import {
   KeyCollisionError,
   type AdmissionPayload,
 } from './native-admission';
-import { verifyNativeAdmissionOrRefuse } from './native-admission-gate';
+import {
+  persistVerifiedNativeAdmission,
+  verifyNativeAdmissionOrRefuse,
+} from './native-admission-gate';
 
 /** One 32-byte key in its canonical (unpadded base64url) and legacy padded spellings. */
 const KEY_BYTES = Buffer.alloc(32, 0xfb);
@@ -433,7 +436,41 @@ describe('classifyAdmissionPayload', () => {
     expect(result).toEqual({ ok: false, reason: expected });
   });
 
-  test('refuses an Android payload that is not a five-segment JWE without a decode', () => {
+  test.each([
+    ['a Standard Integrity opaque token', 'A'.repeat(120)],
+    ['a dotted Standard Integrity token', `${'A'.repeat(60)}.${'B'.repeat(60)}`],
+    ['a classic five-segment JWE', ['a', 'b', 'c', 'd', 'e'].map(s => s.repeat(30)).join('.')],
+  ])('admits %s for the Play Integrity decode', (_label, payload) => {
+    expect(
+      classifyAdmissionPayload({
+        platform: 'android',
+        kind: 'assertion',
+        challenge: 'ch1',
+        payload,
+      })
+    ).toMatchObject({ ok: true });
+  });
+
+  test.each([
+    ['too short', 'A'.repeat(99)],
+    ['whitespace', `${'A'.repeat(60)} ${'B'.repeat(60)}`],
+    ['a control character', `${'A'.repeat(60)}\n${'B'.repeat(60)}`],
+    ['a non-base64url character', `${'A'.repeat(60)}+${'B'.repeat(60)}`],
+    ['an empty segment', `${'A'.repeat(60)}..${'B'.repeat(60)}`],
+    ['a leading dot', `.${'A'.repeat(120)}`],
+    ['a trailing dot', `${'A'.repeat(120)}.`],
+  ])('refuses an Android payload with %s without a decode', (_label, payload) => {
+    expect(
+      classifyAdmissionPayload({
+        platform: 'android',
+        kind: 'assertion',
+        challenge: 'ch1',
+        payload,
+      })
+    ).toEqual({ ok: false, reason: 'payload_invalid' });
+  });
+
+  test('refuses an Android payload that cannot be a Play Integrity token without a decode', () => {
     expect(
       classifyAdmissionPayload({
         platform: 'android',
@@ -1176,10 +1213,12 @@ describe('verifyAdmissionAsync', () => {
       keyId: 'key1',
       signCount: 11,
       existingKeyUserId: 'user1',
+      assertionPersisted: true,
     });
 
-    // Verification advances the counter in the same conditional update.
-    expect(getSet()).toEqual({ sign_count: 11 });
+    // Verification advances the counter and last_used_at in the same
+    // conditional update.
+    expect(getSet()).toEqual({ sign_count: 11, last_used_at: expect.any(String) });
 
     // The strict `<` clause must reach the database: the rendered predicate
     // contains `"sign_count" < $N` bound to the asserted count.
@@ -1309,8 +1348,13 @@ describe('verifyAdmissionAsync', () => {
       keyId: CANONICAL_KEY_ID,
       signCount: 5,
       existingKeyUserId: 'user1',
+      assertionPersisted: true,
     });
-    expect(getSet()).toEqual({ key_id: CANONICAL_KEY_ID, sign_count: 5 });
+    expect(getSet()).toEqual({
+      key_id: CANONICAL_KEY_ID,
+      sign_count: 5,
+      last_used_at: expect.any(String),
+    });
   });
 
   // ── iOS assertion: duplicate spellings of one key id ───────────────────
@@ -1409,8 +1453,9 @@ describe('verifyAdmissionAsync', () => {
       keyId: CANONICAL_KEY_ID,
       signCount: 11,
       existingKeyUserId: 'user1',
+      assertionPersisted: true,
     });
-    expect(getSet()).toEqual({ sign_count: 11 });
+    expect(getSet()).toEqual({ sign_count: 11, last_used_at: expect.any(String) });
     expect(deleteWhere).toHaveBeenCalledTimes(1);
     const { params } = new PgDialect().sqlToQuery(deleteWhere.mock.calls[0][0]);
     expect(params).toContain(UNPADDED_STANDARD_KEY_ID);
@@ -1439,7 +1484,11 @@ describe('verifyAdmissionAsync', () => {
     });
 
     expect(result).toMatchObject({ ok: true, signCount: 11, existingKeyUserId: 'user1' });
-    expect(getSet()).toEqual({ key_id: CANONICAL_KEY_ID, sign_count: 11 });
+    expect(getSet()).toEqual({
+      key_id: CANONICAL_KEY_ID,
+      sign_count: 11,
+      last_used_at: expect.any(String),
+    });
     const { params: updateParams } = new PgDialect().sqlToQuery(getWhere()!);
     expect(updateParams).toContain(UNPADDED_STANDARD_KEY_ID);
     expect(deleteWhere).toHaveBeenCalledTimes(1);
@@ -1960,6 +2009,73 @@ describe('persistAttestedKey', () => {
     // only touch last_used_at so a stale assertion cannot regress it.
     expect(setMock).toHaveBeenCalledWith({ last_used_at: expect.any(String) });
     expect(setMock.mock.calls[0]?.[0]).not.toHaveProperty('sign_count');
+  });
+
+  test('an already-persisted assertion skips redundant resolution and last_used_at writes', async () => {
+    const setMock = jest.fn();
+    jest.mocked(db.update).mockReturnValue({ set: setMock } as any);
+
+    await persistAttestedKey('user1', {
+      ok: true,
+      platform: 'ios',
+      keyId: CANONICAL_KEY_ID,
+      signCount: 15,
+      existingKeyUserId: 'user1',
+      assertionPersisted: true,
+    });
+
+    expect(db.query.native_attested_keys.findMany).not.toHaveBeenCalled();
+    expect(setMock).not.toHaveBeenCalled();
+  });
+
+  test('an already-persisted assertion still rejects a cross-user owner', async () => {
+    await expect(
+      persistAttestedKey('user1', {
+        ok: true,
+        platform: 'ios',
+        keyId: CANONICAL_KEY_ID,
+        signCount: 15,
+        existingKeyUserId: 'otherUser',
+        assertionPersisted: true,
+      })
+    ).rejects.toThrow(KeyCollisionError);
+    expect(db.query.native_attested_keys.findMany).not.toHaveBeenCalled();
+  });
+
+  test('persistVerifiedNativeAdmission skips persistence for an already-persisted assertion', async () => {
+    const verification = {
+      ok: true as const,
+      platform: 'ios' as const,
+      keyId: CANONICAL_KEY_ID,
+      signCount: 15,
+      existingKeyUserId: 'user1',
+      assertionPersisted: true,
+    };
+
+    const outcome = await persistVerifiedNativeAdmission('user1', verification);
+
+    expect(outcome).toEqual({ ok: true, verification });
+    expect(db.query.native_attested_keys.findMany).not.toHaveBeenCalled();
+    expect(db.update).not.toHaveBeenCalled();
+    expect(db.insert).not.toHaveBeenCalled();
+  });
+
+  test('persistVerifiedNativeAdmission refuses an already-persisted assertion owned by another user', async () => {
+    const outcome = await persistVerifiedNativeAdmission('user1', {
+      ok: true,
+      platform: 'ios',
+      keyId: CANONICAL_KEY_ID,
+      signCount: 15,
+      existingKeyUserId: 'otherUser',
+      assertionPersisted: true,
+    });
+
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) throw new Error('expected a refusal');
+    expect(outcome.response.status).toBe(403);
+    expect(db.query.native_attested_keys.findMany).not.toHaveBeenCalled();
+    expect(db.update).not.toHaveBeenCalled();
+    expect(db.insert).not.toHaveBeenCalled();
   });
 
   test('skips persistence for Android (no key tracking)', async () => {

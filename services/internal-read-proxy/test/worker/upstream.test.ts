@@ -5,6 +5,8 @@ import { fetchWebEligibility } from '../../src/auth';
 import type { Env, ProxyConfig } from '../../src/env';
 import {
   UPSTREAM_UNAVAILABLE,
+  hasCredentialPrefix,
+  isSensitiveFieldKey,
   mapUpstreamStatus,
   readBoundedBody,
   readBoundedResponse,
@@ -98,6 +100,56 @@ describe('readBoundedResponse', () => {
       kind: 'failed',
     });
   });
+});
+
+describe('hasCredentialPrefix', () => {
+  it.each([
+    'kilo_irp_x',
+    'kilo_pat_x',
+    'kilo_bot_x',
+    'xaat-fixture',
+    'xapt-fixture',
+    'sntrys_fixture',
+    'sntryu_fixture',
+    'phx_fixture',
+    ['postgres:', '//user:pass@db/app'].join(''),
+    ['postgresql:', '//user:pass@db/app'].join(''),
+    ['https://', '0123abcdef', '@o1.ingest.sentry.io/42'].join(''),
+    'KILO_PAT_X',
+  ])('matches canonical credential prefix %s', value => {
+    expect(hasCredentialPrefix(value)).toBe(true);
+  });
+
+  it.each(['kilo_irp', 'path', 'pattern', 'https://example.test', 'postgres'])(
+    'ignores non-credential text %s',
+    value => {
+      expect(hasCredentialPrefix(value)).toBe(false);
+    }
+  );
+});
+
+describe('isSensitiveFieldKey', () => {
+  it.each([
+    'session_key',
+    'encryption_key',
+    'master_key',
+    'service_key',
+    'signing_key',
+    'hmac_key',
+    'bearer',
+    'pat',
+    'x-bearer',
+    'auth_pat',
+  ])('treats %s as sensitive', key => {
+    expect(isSensitiveFieldKey(key)).toBe(true);
+  });
+
+  it.each(['path', 'pattern', 'token_count', 'prompt_tokens', 'authorization_mode'])(
+    'keeps benign telemetry field %s visible',
+    key => {
+      expect(isSensitiveFieldKey(key)).toBe(false);
+    }
+  );
 });
 
 describe('redactSensitive', () => {
@@ -213,6 +265,16 @@ describe('redactSensitive', () => {
     });
   });
 
+  it('preserves placeholders and auth schemes while redacting bracketed values', () => {
+    expect(redactSensitive('token: [secret]')).toBe('token: [secret]');
+    expect(redactSensitive('tokens: ["a", "b"]')).toBe('tokens:[secret]');
+    expect(redactSensitive('tokens: [["a", "b"]]')).toBe('tokens:[secret]');
+    expect(redactSensitive('token: [prefix]mid]secret-tail')).toBe('token:[secret]');
+    expect(redactSensitive('token: [part1]]part2')).toBe('token:[secret]');
+    expect(redactSensitive('token: [abc def')).toBe('token:[secret] def');
+    expect(redactSensitive('Authorization:   Bearer abc')).toBe('Authorization:   Bearer [secret]');
+  });
+
   it('redacts IPs embedded against word characters and terminal-compressed IPv6', () => {
     expect(redactSensitive('x10.0.0.1y')).toBe('x[ip]y');
     expect(redactSensitive('addr 2001:db8:1:2:3:4:5:: end')).toBe('addr [ip] end');
@@ -267,6 +329,17 @@ describe('redactSensitive', () => {
     redactSensitive(`"${'\\\\"'.repeat(20_000)}"@example.com `);
     redactEmailAddresses(`"${'x\\"'.repeat(20_000)}"@example.com`);
     expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  it('stays linear on repeated secret-key, whitespace, and unclosed-bracket inputs', () => {
+    const started = performance.now();
+    redactSensitive(`"${'token'.repeat(10_000)}":1`);
+    redactSensitive(`\\"${'token'.repeat(10_000)}\\":1`);
+    redactSensitive(`${'token'.repeat(10_000)} x:y`);
+    redactSensitive(`token:${' '.repeat(50_000)}Bearer x`);
+    redactSensitive(`Authorization:${' '.repeat(50_000)}Bearer x`);
+    redactSensitive('token: ['.repeat(10_000));
+    expect(performance.now() - started).toBeLessThan(500);
   });
 
   it('keeps a __proto__ key as an own property without changing the prototype', () => {
@@ -435,6 +508,7 @@ function bundleWith(secret: string | null): BundleResult {
 describe('readRequiredProxySecret', () => {
   it('returns the value, not_configured, and unavailable for present, missing, and failing bundles', async () => {
     const withBundle = (getBundle: () => Promise<BundleResult>): Env => ({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...env,
       STS: {
         mintTokens: vi.fn(async () => {
@@ -488,6 +562,7 @@ describe('fetchWebEligibility', () => {
       })),
     }));
     const testEnv: Env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...env,
       STS: {
         mintTokens,
@@ -531,7 +606,11 @@ describe('fetchWebEligibility', () => {
     });
     expect(
       await fetchWebEligibility(
-        { ...env, STS: { mintTokens, getBundle: vi.fn(async () => bundleWith(null)) } },
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          ...env,
+          STS: { mintTokens, getBundle: vi.fn(async () => bundleWith(null)) },
+        },
         config,
         'subject-1',
         waitUntil,
@@ -556,6 +635,7 @@ describe('fetchWebEligibility', () => {
       })),
     }));
     const testEnv: Env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...env,
       STS: {
         mintTokens,

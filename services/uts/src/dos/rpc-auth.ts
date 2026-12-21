@@ -18,38 +18,32 @@ import { readUtsSecrets, type SecretsEnv } from '../secrets';
  * token minted in development (or for another jurisdiction) can never verify against a
  * production object even if a key were reused across environments.
  *
- * Rollout mode (`UTS_DO_RPC_AUTH_MODE`, default `dual-accept`):
- * - `dual-accept`: an absent token (`auth === undefined`, an un-updated caller or a rollback
- *   build) proceeds as `legacy`. A presented token with a key in the bundle and no matching HMAC
- *   is always `refused` (fail closed, before any state mutation). A presented token while this
- *   isolate's cached bundle still holds no key (first provisioning: caller and DO isolates
- *   refresh their STS bundles independently, up to ~5 minutes apart) also proceeds as `legacy`
- *   with reason `do_bundle_pending`, after one fresh bundle re-read, so first provisioning has
- *   no outage window; the `uts.do_rpc.auth_legacy` line keeps that window visible in Axiom.
- * - `enforce`: an absent token is `refused`, and a presented token while the bundle holds no
- *   key answers the retryable `unavailable`.
+ * Missing or invalid tokens are refused. If the key cannot be read, authenticated calls
+ * are unavailable until the key is usable.
  *
  * A present-but-malformed key (under 32 or over 512 characters) is a hard misconfiguration,
  * never "absent": it logs `uts.do_rpc.misconfigured_key` at error level and fails closed
- * (`unavailable` to the caller, never a legacy pass) until the provisioned value is fixed.
+ * (`unavailable` to the caller) until the provisioned value is fixed.
+ *
+ * Key source: the plain Worker secrets `UTS_DO_RPC_HMAC_KEY` / `_PREVIOUS` win over the STS
+ * bundle values of the same names and answer synchronously with no bundle read, so a cold
+ * isolate never waits on its first `BundleDO` fetch (`KEYS_READ_TIMEOUT_MS`). Direct rotation
+ * sets both Worker secrets together, so a valid direct primary needs no bundle previous. Only
+ * with no direct key at all does the read fall back to the bundle, which keeps the bundle-only
+ * provisioning working until `wrangler secret put UTS_DO_RPC_HMAC_KEY --name uts` lands.
  */
 
-export type DoRpcAuthResult =
-  | { mode: 'verified' }
-  | { mode: 'legacy'; reason: 'absent' | 'secret_missing' | 'do_bundle_pending' }
-  | { mode: 'refused' }
-  | { mode: 'unavailable' };
+export type DoRpcAuthResult = { mode: 'verified' } | { mode: 'refused' } | { mode: 'unavailable' };
 
 export type DoRpcTarget = { class: string; method: string; object: string };
 
 export type DoRpcMintResult =
   | { status: 'token'; token: string }
-  | { status: 'absent' }
   | { status: 'unavailable' }
   | { status: 'misconfigured' };
 
 /** The config slice every identity, mint and verify call needs. */
-export type DoRpcAuthConfig = Pick<UtsConfig, 'environment' | 'jurisdiction' | 'doRpcAuthMode'>;
+export type DoRpcAuthConfig = Pick<UtsConfig, 'environment' | 'jurisdiction'>;
 
 export const UTS_SIGNER_DO_CLASS = 'UtsSignerDO';
 export const UTS_FEED_DO_CLASS = 'UtsFeedDO';
@@ -68,23 +62,21 @@ export const managerAuthRpcIdentity = (
 ): string => `${config.environment}:${config.jurisdiction}:manager-auth`;
 
 /**
- * The `auth` argument a caller sends for one mint outcome, or `'unavailable'` when the caller
- * must answer its own retryable outcome instead of calling the object: a token when minted, no
- * token while no key is provisioned (the call rides the dual-accept legacy path, or is refused
- * by an enforcing callee), and fail-closed when STS was unavailable in `enforce` mode or the
- * provisioned key is malformed.
+ * The token to send, or 'unavailable' when the caller must retry without calling the object.
  */
-export function doRpcAuthParam(mint: DoRpcMintResult): string | undefined {
-  if (mint.status === 'token') return mint.token;
-  if (mint.status === 'absent') return undefined;
-  return 'unavailable';
+export function doRpcAuthParam(mint: DoRpcMintResult): string {
+  return mint.status === 'token' ? mint.token : 'unavailable';
 }
 
 const BUCKET_MS = 30_000;
 const BUCKET_OFFSETS = [0, -1, 1] as const;
 
-/** A 32-byte HMAC-SHA256 digest is 43 unpadded base64url characters. */
-const AuthTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+type Version = 'v1' | 'v2';
+
+// v1 has two zero pad bits; v2 carries a full 48-byte tag after its prefix.
+const AuthTokenSchema = z
+  .string()
+  .regex(/^(?:[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]|v2\.[A-Za-z0-9_-]{64})$/);
 
 /** The key as the bundle holds it: 32 to 512 characters after trimming; its UTF-8 bytes are the HMAC key. */
 const HmacKeySchema = z.string().min(32).max(512);
@@ -105,12 +97,18 @@ type RpcKeys =
 
 /**
  * How long one auth check waits for the bundle. The bundle client's cold first load can wait far
- * longer than any DO caller deadline, and these objects never needed STS before: a slow bundle
- * must degrade to the rollout outcomes (`legacy` for an absent token, `unavailable` for a
- * presented one, no token from a caller), never stall signing. The abandoned read keeps loading
- * in the background, so the next call in the isolate verifies against the warm bundle.
+ * longer than the DO caller's deadline. A slow read returns unavailable while the bundle keeps
+ * loading in the background. Callers with a shorter deadline can pass `bundleTimeoutMs` so the
+ * read never outlives the work it
+ * authenticates.
  */
 const KEYS_READ_TIMEOUT_MS = 500;
+
+/** One mint's options: the clock, and the shorter bundle wait a bounded caller needs. */
+export type DoRpcMintOptions = {
+  nowMs?: number;
+  bundleTimeoutMs?: number;
+};
 
 /** One bundle key value: genuinely absent, malformed-but-present, or usable. */
 function keyValue(
@@ -135,13 +133,29 @@ function keyValue(
 async function readRpcKeys(
   env: SecretsEnv,
   config: Pick<UtsConfig, 'environment'>,
-  ctx: SecretsExecutionContext | undefined
+  ctx: SecretsExecutionContext | undefined,
+  timeoutMs: number = KEYS_READ_TIMEOUT_MS
 ): Promise<RpcKeys> {
+  // Direct Worker secrets first, synchronously: a valid direct key answers with zero STS hops,
+  // and a malformed direct key fails closed instead of falling back to the bundle. Only a fully
+  // absent direct pair falls through to the bundle read below.
+  const directPrimary = keyValue('UTS_DO_RPC_HMAC_KEY', env.UTS_DO_RPC_HMAC_KEY);
+  const directPrevious = keyValue('UTS_DO_RPC_HMAC_KEY_PREVIOUS', env.UTS_DO_RPC_HMAC_KEY_PREVIOUS);
+  if (directPrimary.state === 'malformed' || directPrevious.state === 'malformed') {
+    return { status: 'misconfigured' };
+  }
+  if (directPrimary.state === 'valid' || directPrevious.state === 'valid') {
+    return {
+      status: 'read',
+      primary: directPrimary.state === 'valid' ? directPrimary.value : undefined,
+      previous: directPrevious.state === 'valid' ? directPrevious.value : undefined,
+    };
+  }
   const pending = readUtsSecrets(env, config, ctx ?? NO_WAIT_UNTIL);
   // A read the timeout abandons must never surface as an unhandled rejection.
   void pending.catch(() => undefined);
   const { promise: timedOut, resolve } = Promise.withResolvers<'timed_out'>();
-  const timer = setTimeout(() => resolve('timed_out'), KEYS_READ_TIMEOUT_MS);
+  const timer = setTimeout(() => resolve('timed_out'), timeoutMs);
   let read: Awaited<typeof pending>;
   try {
     const settled = await Promise.race([pending, timedOut]);
@@ -170,41 +184,113 @@ async function readRpcKeys(
 async function readRpcKeysSafe(
   env: SecretsEnv,
   config: Pick<UtsConfig, 'environment'>,
-  ctx: SecretsExecutionContext | undefined
+  ctx: SecretsExecutionContext | undefined,
+  timeoutMs?: number
 ): Promise<RpcKeys> {
-  return await readRpcKeys(env, config, ctx).catch((): RpcKeys => ({ status: 'unavailable' }));
+  return await readRpcKeys(env, config, ctx, timeoutMs).catch((): RpcKeys => ({
+    status: 'unavailable',
+  }));
+}
+
+/** Shared encoder for the auth hot path; avoids allocating a TextEncoder on every call. */
+const encoder = new TextEncoder();
+
+/** The memoization bounds for imported HMAC keys. */
+export const DO_RPC_AUTH_KEY_CACHE_MAX_ENTRIES = 8;
+export const DO_RPC_AUTH_KEY_CACHE_TTL_MS = 5 * 60 * 1000;
+
+type Cached<T> = { value: T; expiresAt: number };
+
+/** A bounded, TTL-scoped LRU map: entries expire and the least recently used entry is evicted. */
+class BoundedTtlCache<T> {
+  readonly #entries = new Map<string, Cached<T>>();
+
+  constructor(
+    readonly maxEntries: number,
+    readonly ttlMs: number
+  ) {}
+
+  get(key: string, nowMs: number = Date.now()): T | undefined {
+    const entry = this.#entries.get(key);
+    if (entry === undefined) return undefined;
+    if (entry.expiresAt <= nowMs) {
+      this.#entries.delete(key);
+      return undefined;
+    }
+    this.#entries.delete(key);
+    this.#entries.set(key, entry);
+    return entry.value;
+  }
+
+  set(key: string, value: T, nowMs: number = Date.now()): void {
+    this.#entries.delete(key);
+    this.#entries.set(key, { value, expiresAt: nowMs + this.ttlMs });
+    while (this.#entries.size > this.maxEntries) {
+      const oldest = this.#entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.#entries.delete(oldest);
+    }
+  }
+
+  deleteIf(key: string, value: T): void {
+    if (this.#entries.get(key)?.value === value) this.#entries.delete(key);
+  }
+
+  invalidate(): void {
+    this.#entries.clear();
+  }
 }
 
 /**
  * Imported keys by SHA-256 digest of the secret, never by the plaintext secret: a rotated-out
- * value does not linger as a map key in the isolate heap.
+ * value does not linger as a map key in the isolate heap. The map is bounded and TTL-scoped so
+ * even digests expire, and invalidation clears it explicitly.
  */
-const importedKeys = new Map<string, Promise<CryptoKey>>();
+const importedKeys = new BoundedTtlCache<Promise<CryptoKey>>(
+  DO_RPC_AUTH_KEY_CACHE_MAX_ENTRIES,
+  DO_RPC_AUTH_KEY_CACHE_TTL_MS
+);
 
-async function hmacKey(secret: string): Promise<CryptoKey> {
-  const bytes = new TextEncoder().encode(secret);
+/** Explicit invalidation for the per-isolate auth memoization cache. */
+export function invalidateDoRpcAuthCache(): void {
+  importedKeys.invalidate();
+}
+
+async function hmacKey(secret: string, version: Version): Promise<CryptoKey> {
+  const bytes = encoder.encode(secret);
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  const cacheKey = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
-  let held = importedKeys.get(cacheKey);
-  if (held === undefined) {
-    if (importedKeys.size >= 4) importedKeys.clear();
-    held = crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash: 'SHA-256' }, false, [
-      'sign',
-    ]);
-    importedKeys.set(cacheKey, held);
-  }
+  const cacheKey = `${version}:${base64UrlEncode(digest)}`;
+  const cached = importedKeys.get(cacheKey);
+  if (cached !== undefined) return await cached;
+  const raw = crypto.subtle.importKey(
+    'raw',
+    bytes,
+    { name: 'HMAC', hash: version === 'v2' ? 'SHA-384' : 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const held: Promise<CryptoKey> = raw.catch((error: unknown) => {
+    importedKeys.deleteIf(cacheKey, held);
+    throw error;
+  });
+  importedKeys.set(cacheKey, held);
   return await held;
 }
 
-function message(target: DoRpcTarget, bucket: number): Uint8Array {
-  return new TextEncoder().encode(
-    `v1\n${target.class}\n${target.method}\n${target.object}\n${bucket}`
+function message(version: Version, target: DoRpcTarget, bucket: number): Uint8Array {
+  return encoder.encode(
+    `${version}\n${target.class}\n${target.method}\n${target.object}\n${bucket}`
   );
 }
 
-async function sign(secret: string, target: DoRpcTarget, bucket: number): Promise<Uint8Array> {
-  const key = await hmacKey(secret);
-  return new Uint8Array(await crypto.subtle.sign('HMAC', key, message(target, bucket)));
+async function sign(
+  version: Version,
+  secret: string,
+  target: DoRpcTarget,
+  bucket: number
+): Promise<Uint8Array> {
+  const key = await hmacKey(secret, version);
+  return new Uint8Array(await crypto.subtle.sign('HMAC', key, message(version, target, bucket)));
 }
 
 function base64UrlEncode(bytes: Uint8Array): string {
@@ -224,44 +310,48 @@ function base64UrlDecode(token: string): Uint8Array | null {
 }
 
 /**
- * The counter line for every non-verified outcome, so Axiom can confirm `legacy = 0` before the
- * enforce phase drops dual-accept. Verified calls stay silent: signing is the hot path. The
- * `do_bundle_pending` pass (a presented token before this isolate's bundle held the key) logs
- * under its own `uts.do_rpc.auth_legacy` event, so the provisioning window is countable apart
- * from un-updated legacy callers.
+ * The imported direct primary key for another domain-separated HMAC use (the DPoP server nonces,
+ * src/oauth/dpop-nonce.ts). Only the plain Worker secret, never the STS bundle, so the token
+ * endpoint's refresh never waits on STS. Null while it is absent or malformed (logged).
+ */
+export async function directDoRpcSigningKey(
+  env: Pick<SecretsEnv, 'UTS_DO_RPC_HMAC_KEY'>
+): Promise<CryptoKey | null> {
+  const direct = keyValue('UTS_DO_RPC_HMAC_KEY', env.UTS_DO_RPC_HMAC_KEY);
+  return direct.state === 'valid' ? await hmacKey(direct.value, 'v1') : null;
+}
+
+/**
+ * Log non-verified outcomes; verified calls stay silent on the signing hot path.
  */
 function logAuth(
   target: DoRpcTarget,
   result: Exclude<DoRpcAuthResult, { mode: 'verified' }>
 ): void {
-  const pending = result.mode === 'legacy' && result.reason === 'do_bundle_pending';
-  const line = JSON.stringify({
-    event: pending ? 'uts.do_rpc.auth_legacy' : 'uts.do_rpc.auth',
-    class: target.class,
-    method: target.method,
-    mode: result.mode,
-    ...(result.mode === 'legacy' ? { reason: result.reason } : {}),
-  });
-  if (result.mode === 'legacy') console.log(line);
-  else console.error(line);
+  console.error(
+    JSON.stringify({
+      event: 'uts.do_rpc.auth',
+      class: target.class,
+      method: target.method,
+      mode: result.mode,
+    })
+  );
 }
 
-/**
- * The token a caller sends for one DO method. `absent` while the bundle genuinely holds no key:
- * the call then rides the legacy dual-accept path, exactly as an un-updated caller's does. STS
- * unavailability is never silently `absent`: it logs `uts.do_rpc.mint_unavailable`, degrades to
- * `absent` (tokenless) only in `dual-accept` mode, and answers `unavailable` in `enforce` mode
- * so the caller surfaces its retryable outcome instead of sending a tokenless call an enforcing
- * callee would refuse. A malformed provisioned key answers `misconfigured` in every mode.
- */
-export async function mintDoRpcAuth(
+/** Mints a required token within the caller's bundle-read budget, or fails closed. */
+// Step 2 writer flip: emit v2. (HMAC-SHA-384); verifiers still accept legacy v1 during drain.
+export const mintDoRpcAuth = mint.bind(null, 'v2');
+export const mintDoRpcAuthV2 = mint.bind(null, 'v2');
+
+async function mint(
+  version: Version,
   env: SecretsEnv,
   config: DoRpcAuthConfig,
   ctx: SecretsExecutionContext | undefined,
   target: DoRpcTarget,
-  nowMs: number = Date.now()
+  options: DoRpcMintOptions = {}
 ): Promise<DoRpcMintResult> {
-  const keys = await readRpcKeysSafe(env, config, ctx);
+  const keys = await readRpcKeysSafe(env, config, ctx, options.bundleTimeoutMs);
   if (keys.status === 'misconfigured') return { status: 'misconfigured' };
   if (keys.status === 'unavailable') {
     console.error(
@@ -269,17 +359,20 @@ export async function mintDoRpcAuth(
         event: 'uts.do_rpc.mint_unavailable',
         class: target.class,
         method: target.method,
-        mode: config.doRpcAuthMode,
       })
     );
-    return config.doRpcAuthMode === 'enforce' ? { status: 'unavailable' } : { status: 'absent' };
+    return { status: 'unavailable' };
   }
-  if (keys.primary === undefined) return { status: 'absent' };
-  const token = base64UrlEncode(await sign(keys.primary, target, Math.floor(nowMs / BUCKET_MS)));
-  return { status: 'token', token };
+  if (keys.primary === undefined) return { status: 'unavailable' };
+  const nowMs = options.nowMs ?? Date.now();
+  const tag = base64UrlEncode(
+    await sign(version, keys.primary, target, Math.floor(nowMs / BUCKET_MS))
+  );
+  return { status: 'token', token: version === 'v2' ? `v2.${tag}` : tag };
 }
 
 async function matchesAny(
+  version: Version,
   candidates: readonly string[],
   target: DoRpcTarget,
   presentedBytes: Uint8Array,
@@ -287,17 +380,13 @@ async function matchesAny(
 ): Promise<boolean> {
   for (const secret of candidates) {
     for (const offset of BUCKET_OFFSETS) {
-      const expected = await sign(secret, target, bucket + offset);
+      const expected = await sign(version, secret, target, bucket + offset);
       if (timingSafeEqual(presentedBytes, expected)) return true;
     }
   }
   return false;
 }
 
-/**
- * Verifies one presented (or absent) DO RPC token. See the module doc for the rollout rules;
- * a presented token with a key in the bundle and no matching HMAC is always `refused`.
- */
 export async function verifyDoRpcAuth(
   env: SecretsEnv,
   config: DoRpcAuthConfig,
@@ -307,21 +396,7 @@ export async function verifyDoRpcAuth(
   nowMs: number = Date.now()
 ): Promise<DoRpcAuthResult> {
   if (auth === undefined) {
-    if (config.doRpcAuthMode === 'enforce') {
-      const result: DoRpcAuthResult = { mode: 'refused' };
-      logAuth(target, result);
-      return result;
-    }
-    const keys = await readRpcKeysSafe(env, config, ctx);
-    if (keys.status === 'misconfigured') {
-      const result: DoRpcAuthResult = { mode: 'unavailable' };
-      logAuth(target, result);
-      return result;
-    }
-    const result: DoRpcAuthResult = {
-      mode: 'legacy',
-      reason: keys.status === 'read' && keys.primary !== undefined ? 'absent' : 'secret_missing',
-    };
+    const result: DoRpcAuthResult = { mode: 'refused' };
     logAuth(target, result);
     return result;
   }
@@ -348,21 +423,19 @@ export async function verifyDoRpcAuth(
       (value): value is string => value !== undefined
     );
     if (candidates.length === 0) {
-      // Still keyless after the re-read: this isolate simply has not seen first provisioning
-      // yet. Dual-accept proceeds (counted as `do_bundle_pending`); enforce stays fail-closed.
-      const result: DoRpcAuthResult =
-        config.doRpcAuthMode === 'enforce'
-          ? { mode: 'unavailable' }
-          : { mode: 'legacy', reason: 'do_bundle_pending' };
+      const result: DoRpcAuthResult = { mode: 'unavailable' };
       logAuth(target, result);
       return result;
     }
   }
   const presented = AuthTokenSchema.safeParse(auth);
-  const presentedBytes = presented.success ? base64UrlDecode(presented.data) : null;
-  if (presentedBytes !== null && presentedBytes.length === 32) {
+  const version = presented.data?.startsWith('v2.') ? 'v2' : 'v1';
+  const presentedBytes = presented.success
+    ? base64UrlDecode(version === 'v2' ? presented.data.slice(3) : presented.data)
+    : null;
+  if (presentedBytes !== null && presentedBytes.length === (version === 'v2' ? 48 : 32)) {
     const bucket = Math.floor(nowMs / BUCKET_MS);
-    if (await matchesAny(candidates, target, presentedBytes, bucket)) {
+    if (await matchesAny(version, candidates, target, presentedBytes, bucket)) {
       return { mode: 'verified' };
     }
     // One fresh re-read before refusing: during a key rotation this isolate may still hold the
@@ -375,7 +448,7 @@ export async function verifyDoRpcAuth(
       );
       if (
         freshCandidates.length > 0 &&
-        (await matchesAny(freshCandidates, target, presentedBytes, bucket))
+        (await matchesAny(version, freshCandidates, target, presentedBytes, bucket))
       ) {
         return { mode: 'verified' };
       }

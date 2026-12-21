@@ -15,7 +15,6 @@ import type { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service
 
 const mockFetch = jest.fn<typeof fetch>();
 let mockWorkerUrl = 'https://benchmark.internal';
-let mockAuth: string | undefined;
 const mockReadSecret = jest.fn<() => Promise<string>>();
 const mockReadToken = jest.fn<typeof stsServiceTokenWithin>();
 const mockWaitUntil = jest.fn();
@@ -28,9 +27,6 @@ const PRODUCTION_GATEWAY = {
 };
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN: PRODUCTION_ORIGIN,
-  get AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH() {
-    return mockAuth;
-  },
   get AUTO_ROUTING_BENCHMARK_WORKER_URL() {
     return mockWorkerUrl;
   },
@@ -210,11 +206,14 @@ describe('requestBenchmarkAdmission', () => {
   beforeEach(() => {
     mockFetch.mockReset();
     mockWorkerUrl = 'https://benchmark.internal';
-    mockAuth = undefined;
     mockReadSecret.mockReset().mockResolvedValue(SECRET);
     mockReadToken.mockReset().mockResolvedValue(STS_TOKEN);
     mockWaitUntil.mockClear();
-    jest.replaceProperty(process, 'env', { ...process.env, ...PRODUCTION_GATEWAY });
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    });
   });
 
   afterEach(() => {
@@ -222,26 +221,8 @@ describe('requestBenchmarkAdmission', () => {
     jest.restoreAllMocks();
   });
 
-  it.each([undefined, '', 'legacy'])(
-    'keeps the legacy wire request when the switch is %j',
-    async auth => {
-      mockAuth = auth;
-      const value = assignment();
-      mockFetch.mockResolvedValue(Response.json({ decision: 'admit' }));
-      expect(await requestBenchmarkAdmission(value, { fetchImpl: mockFetch })).toBeNull();
-      expect(mockReadSecret).toHaveBeenCalledTimes(1);
-      expect(mockReadToken).not.toHaveBeenCalled();
-      expect(mockFetch).toHaveBeenCalledWith('https://benchmark.internal/internal/case-admit', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${SECRET}` },
-        body: JSON.stringify({ phase: 'admit', assignment: value, usageId: value.usageId }),
-        signal: expect.any(AbortSignal),
-      });
-    }
-  );
-
   it('admits an HMAC-verified assignment with an STS Bearer and no shared secret', async () => {
-    mockAuth = 'sts';
+    Object.assign(process.env, PRODUCTION_GATEWAY);
     mockWorkerUrl = PRODUCTION_ORIGIN;
     const value = assignment();
     const verified = await verifyBenchmarkAssignment(await signedHeaders(value), SECRET);
@@ -272,22 +253,10 @@ describe('requestBenchmarkAdmission', () => {
   });
 
   it.each([
-    ['unknown switch', 'dual', PRODUCTION_ORIGIN, PRODUCTION_GATEWAY],
-    ['different origin', 'sts', 'https://other.example', PRODUCTION_GATEWAY],
-    ['plaintext origin', 'sts', 'http://localhost', PRODUCTION_GATEWAY],
-    ['web workload', 'sts', PRODUCTION_ORIGIN, { ...PRODUCTION_GATEWAY, KILO_STS_WORKLOAD: 'web' }],
-    [
-      'staging',
-      'sts',
-      PRODUCTION_ORIGIN,
-      {
-        ...PRODUCTION_GATEWAY,
-        VERCEL_ENV: 'preview',
-        VERCEL_TARGET_ENV: 'staging',
-      },
-    ],
-  ])('refuses %s before reading either credential', async (_name, auth, url, runtime) => {
-    mockAuth = auth;
+    ['different origin', 'https://other.example', PRODUCTION_GATEWAY],
+    ['plaintext origin', 'http://localhost', PRODUCTION_GATEWAY],
+    ['web workload', PRODUCTION_ORIGIN, { ...PRODUCTION_GATEWAY, KILO_STS_WORKLOAD: 'web' }],
+  ])('refuses %s before reading either credential', async (_name, url, runtime) => {
     mockWorkerUrl = url;
     Object.assign(process.env, runtime);
     expect(await requestBenchmarkAdmission(assignment(), { fetchImpl: mockFetch })).toEqual({
@@ -300,7 +269,7 @@ describe('requestBenchmarkAdmission', () => {
   });
 
   it('does not send anything or fall back to legacy on a failed STS mint', async () => {
-    mockAuth = 'sts';
+    Object.assign(process.env, PRODUCTION_GATEWAY);
     mockWorkerUrl = PRODUCTION_ORIGIN;
     mockReadToken.mockRejectedValue(new Error('STS unavailable'));
     expect(await requestBenchmarkAdmission(assignment(), { fetchImpl: mockFetch })).toEqual({
@@ -313,7 +282,7 @@ describe('requestBenchmarkAdmission', () => {
   });
 
   it('refuses a cold mint that misses the wait bound', async () => {
-    mockAuth = 'sts';
+    Object.assign(process.env, PRODUCTION_GATEWAY);
     mockWorkerUrl = PRODUCTION_ORIGIN;
     mockReadToken.mockRejectedValue(new StsTokenTimeoutError());
     expect(await requestBenchmarkAdmission(assignment(), { fetchImpl: mockFetch })).toEqual({

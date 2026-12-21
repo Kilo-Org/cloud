@@ -1217,19 +1217,6 @@ describe('review agent config REVIEW.md setting', () => {
     });
   }
 
-  async function insertCodeReviewerBot() {
-    const codeReviewerBot = await insertTestUser({
-      id: generateBotUserId(organization.id, 'code-review'),
-      is_bot: true,
-    });
-    await db.insert(organization_memberships).values({
-      organization_id: organization.id,
-      kilo_user_id: codeReviewerBot.id,
-      role: 'member',
-    });
-    return codeReviewerBot;
-  }
-
   async function expectEnablementRaceRejected(
     mutateAfterEnsure: (integrationId: string) => Promise<void>,
     expectedCode: string
@@ -1382,66 +1369,25 @@ describe('review agent config REVIEW.md setting', () => {
     expect(readiness).not.toHaveProperty('providerScopes');
   });
 
-  it('lets platform admins start a Bitbucket Code Reviewer job from a pull request URL', async () => {
-    const integration = await insertBitbucketIntegration();
+  it('refuses a grantless platform admin starting a Bitbucket Code Reviewer job', async () => {
+    await insertBitbucketIntegration();
     await insertBitbucketConfig({ enabled: true });
-    const codeReviewerBot = await insertCodeReviewerBot();
-    mockTryDispatchPendingReviews.mockResolvedValue({
-      dispatched: 1,
-      notDispatched: 0,
-      activeCount: 1,
-    });
     const caller = await createSessionCallerForUser(adminUser.id);
 
-    const result = await caller.organizations.reviewAgent.triggerBitbucketCodeReview({
-      organizationId: organization.id,
-      pullRequestUrl: 'https://bitbucket.org/acme/api/pull-requests/42',
-    });
+    await expect(
+      caller.organizations.reviewAgent.triggerBitbucketCodeReview({
+        organizationId: organization.id,
+        pullRequestUrl: 'https://bitbucket.org/acme/api/pull-requests/42',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-    expect(result).toEqual({
-      status: 'queued',
-      reviewId: expect.any(String),
-    });
+    expect(mockFetchBitbucketPullRequest).not.toHaveBeenCalled();
+    expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
     const reviews = await db
       .select()
       .from(cloud_agent_code_reviews)
       .where(eq(cloud_agent_code_reviews.owned_by_organization_id, organization.id));
-    expect(reviews).toHaveLength(1);
-    expect(reviews[0]).toEqual(
-      expect.objectContaining({
-        id: result.reviewId,
-        platform: 'bitbucket',
-        platform_integration_id: integration.id,
-        repo_full_name: 'acme/api',
-        pr_number: 42,
-        pr_url: 'https://bitbucket.org/acme/api/pull-requests/42',
-        pr_title: 'Manual review target',
-        pr_author: 'Ada Reviewer',
-        base_ref: 'main',
-        head_ref: 'feature/manual-review',
-        head_sha: 'a'.repeat(40),
-        status: 'pending',
-      })
-    );
-    expect(mockFetchBitbucketPullRequest).toHaveBeenCalledWith({
-      botUserId: codeReviewerBot.id,
-      organizationId: organization.id,
-      workspace: {
-        integrationId: integration.id,
-        workspaceUuid: BITBUCKET_WORKSPACE_UUID,
-        workspaceSlug: 'acme',
-      },
-      repository: {
-        repositoryUuid: BITBUCKET_REPOSITORY_UUID,
-        repositoryFullName: 'acme/api',
-      },
-      pullRequestId: 42,
-    });
-    expect(mockTryDispatchPendingReviews).toHaveBeenCalledWith({
-      type: 'org',
-      id: organization.id,
-      userId: codeReviewerBot.id,
-    });
+    expect(reviews).toEqual([]);
   });
 
   it('rejects manual Bitbucket Code Reviewer triggers from non-admin organization owners', async () => {

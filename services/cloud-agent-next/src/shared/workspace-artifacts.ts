@@ -9,7 +9,7 @@ export const WORKSPACE_ARTIFACT_MAX_DEPTH = 16;
 export const WORKSPACE_ARTIFACT_SCAN_INTERVAL_MS = 4_000;
 export const WORKSPACE_ARTIFACT_TRANSFER_TIMEOUT_MS = 120_000;
 export const WORKSPACE_ARTIFACT_RESERVATION_TTL_MS = 10 * 60 * 1_000;
-/** The wrapper uploads one file at a time; the slack absorbs abandoned attempts. */
+/** Bounds active uploads; slack above the wrapper's parallel limit absorbs abandoned attempts. */
 export const WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS = 8;
 export const WORKSPACE_ARTIFACT_FLUSH_BUDGET_MS = 30_000;
 export const WORKSPACE_ARTIFACT_DOWNLOAD_URL_SECONDS = 300;
@@ -122,27 +122,10 @@ export type WorkspaceArtifactEntry = {
   updatedAt: number;
 };
 
-export const workspaceArtifactEntrySchema = z
-  .object({
-    relativePath: z.string(),
-    contentHash: workspaceArtifactContentHashSchema,
-    sizeBytes: z.number().int().nonnegative(),
-    contentType: z.string(),
-    updatedAt: z.number().int().nonnegative(),
-  })
-  .strict();
-
 export type WorkspaceArtifactList = {
   revision: number;
   entries: WorkspaceArtifactEntry[];
 };
-
-export const workspaceArtifactListSchema = z
-  .object({
-    revision: z.number().int().nonnegative(),
-    entries: z.array(workspaceArtifactEntrySchema),
-  })
-  .strict();
 
 export type WorkspaceArtifactEntryLookup = {
   objectKey: string;
@@ -167,6 +150,7 @@ export const workspaceArtifactReserveInputSchema = z
   .object({
     relativePath: workspaceArtifactRelativePathSchema,
     sizeBytes: z.number().int().nonnegative().max(WORKSPACE_ARTIFACT_MAX_FILE_BYTES),
+    contentHash: workspaceArtifactContentHashSchema.optional(),
   })
   .strict();
 
@@ -197,6 +181,7 @@ export type WorkspaceArtifactDeleteInput = z.infer<typeof workspaceArtifactDelet
 
 export type ReserveWorkspaceArtifactUploadResult =
   | { status: 'ok'; objectKey: string }
+  | { status: 'unchanged'; revision: number }
   | { status: 'stale' }
   | { status: 'not_connected' }
   | { status: 'busy' }
@@ -210,6 +195,7 @@ export type CommitWorkspaceArtifactResult =
   | { status: 'not_connected' }
   | { status: 'reservation_missing' }
   | { status: 'reservation_expired' }
+  | { status: 'busy' }
   | { status: 'quota_exceeded' }
   | { status: 'invalid_path' };
 

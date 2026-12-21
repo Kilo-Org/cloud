@@ -142,6 +142,17 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it('refuses a token naming a foreign issuer', async () => {
+  const network = mockNetwork();
+
+  const response = await newHandler()(
+    proxyRequest(`Bearer ${serviceToken({ iss: 'https://sts.example.test' })}`)
+  );
+
+  expect(response.status).toBe(401);
+  expect(network.forwarded()).toEqual([]);
+});
+
 it('forwards a valid ai-gateway token using the production key set', async () => {
   const network = mockNetwork();
 

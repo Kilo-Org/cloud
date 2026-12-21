@@ -14,15 +14,28 @@ import {
   briefingPreferencesSchema,
   briefingReportSchema,
   DEFAULT_BRIEFING_SCHEDULE,
+  type BriefingContext,
 } from '@kilocode/app-shared/agent-briefing';
 import {
+  admitsSsoPolicy,
+  browserSsoProof,
+  interactiveSsoProof,
+  NO_SSO_PROOF,
+  type SsoProof,
+} from '@kilocode/app-shared/organizations/sso-policy';
+import {
   briefingContextSettings,
+  briefingContexts,
   getBriefingReport,
   getBriefingPreferences,
   listBriefings,
   saveBriefingPreferences,
   type BriefingTenantScope,
 } from '@/lib/agent-briefing/store';
+import {
+  resolveEffectiveOrganizationSsoPolicies,
+  type EffectiveOrganizationSsoPolicy,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { estimateBriefingSummary, verifyBriefingEstimate } from '@/lib/agent-briefing/summary';
 import { nextBriefingTime } from '@/lib/agent-briefing/schedule';
 import {
@@ -68,6 +81,60 @@ function briefingTenant(ctx: TRPCContext): BriefingTenantScope | undefined {
   if (ctx.utsPersonalScopeOnly === true) return { kind: 'personal' };
   const signed = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
   return signed === undefined ? undefined : { kind: 'organization', organizationId: signed };
+}
+
+function briefingSsoProof(ctx: TRPCContext): SsoProof {
+  if (ctx.userBearerFamily === 'uts') {
+    // A UTS bearer never borrows browser-session proof; only an interactive UTS
+    // bearer carries SSO provenance, and its absence is no proof at all.
+    if (ctx.utsInteractiveSso === undefined) return NO_SSO_PROOF;
+    return interactiveSsoProof({
+      amr: ctx.utsInteractiveSso.amr,
+      tokenOrganizationId: ctx.signedOrganizationId,
+      workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
+    });
+  }
+  if (ctx.browserSso !== undefined) {
+    return browserSsoProof({
+      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
+      workosOrganizationId: ctx.browserSso.workosOrganizationId,
+    });
+  }
+  return NO_SSO_PROOF;
+}
+
+/**
+ * Drops organization contexts whose live effective SSO policy does not admit
+ * the caller's verified SSO proof. Personal contexts stay untouched.
+ */
+async function filterBriefingContextsBySso(
+  ctx: TRPCContext,
+  contexts: readonly BriefingContext[]
+): Promise<BriefingContext[]> {
+  const organizationIds = [
+    ...new Set(
+      contexts
+        .map(context => context.organizationId)
+        .filter((organizationId): organizationId is string => organizationId !== null)
+        .map(organizationId => organizationId.toLowerCase())
+    ),
+  ];
+  if (organizationIds.length === 0) return [...contexts];
+  let policies: Map<string, EffectiveOrganizationSsoPolicy>;
+  try {
+    policies = await resolveEffectiveOrganizationSsoPolicies(organizationIds);
+  } catch {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Organization SSO policy is unavailable',
+    });
+  }
+  const proof = briefingSsoProof(ctx);
+  return contexts.filter(context => {
+    if (context.organizationId === null) return true;
+    const policy = policies.get(context.organizationId.toLowerCase());
+    return policy !== undefined && admitsSsoPolicy(policy, proof);
+  });
 }
 
 export const agentBriefingRouter = createTRPCRouter({
@@ -252,28 +319,42 @@ export const agentBriefingRouter = createTRPCRouter({
             message: 'Organization does not match the credential',
           });
         }
-        return listBriefings(ctx.user.id, { ...input, scope: 'personal' });
+        return listBriefings(ctx.user.id, {
+          ...input,
+          scope: 'personal',
+          organizationId: undefined,
+        });
       }
-      if (ctx.signedOrganizationId !== undefined) {
+      const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+      if (signedOrganizationId !== undefined) {
         if (scope === 'personal') {
           throw new TRPCError({
             code: 'FORBIDDEN',
             message: 'Organization does not match the credential',
           });
         }
-        assertSignedOrganizationScope(ctx, input?.organizationId ?? ctx.signedOrganizationId);
-        await ensureOrganizationAccess(ctx, ctx.signedOrganizationId);
+        assertSignedOrganizationScope(ctx, input?.organizationId ?? signedOrganizationId);
+        await ensureOrganizationAccess(ctx, signedOrganizationId);
         return listBriefings(ctx.user.id, {
           ...input,
           scope: 'organization',
-          organizationId: ctx.signedOrganizationId,
+          organizationId: signedOrganizationId,
         });
       }
       assertSignedOrganizationScope(ctx, scope === 'personal' ? undefined : input?.organizationId);
-      if (scope === 'organization' && input?.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
+      if (scope === 'personal') {
+        return listBriefings(ctx.user.id, {
+          ...input,
+          scope: 'personal',
+          organizationId: undefined,
+        });
       }
-      return listBriefings(ctx.user.id, input);
+      if (input?.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+        return listBriefings(ctx.user.id, input);
+      }
+      const contexts = await filterBriefingContextsBySso(ctx, await briefingContexts(ctx.user.id));
+      return listBriefings(ctx.user.id, input, { contexts });
     }),
   get: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingRead })

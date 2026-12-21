@@ -1,4 +1,5 @@
 import {
+  KILO_MOBILE_CLIENT_ID,
   UTS_ATTESTATION_PARAMS,
   UTS_MAX_ATTESTATION_CHARS,
   UtsAttestationTypeSchema,
@@ -22,8 +23,19 @@ import {
   attestationPolicy,
   readAttestationConfig,
 } from './config';
-import { type PlayDecode, checkPlayVerdict, playIntegrityDecoder } from './play-integrity';
-import type { AttestationAccess, SettleInput } from './store';
+import {
+  type PlayDecode,
+  type PlayIntegrityFederatedBinding,
+  checkPlayVerdict,
+  playIntegrityDecoder,
+} from './play-integrity';
+import type {
+  AttestationAccess,
+  ClaimInput,
+  ClaimResult,
+  SettleInput,
+  SettleOutcome,
+} from './store';
 
 /**
  * The attestation step of a `kilo-mobile` code exchange (design 5.5, decision Q67), between the
@@ -32,10 +44,13 @@ import type { AttestationAccess, SettleInput } from './store';
  * 1. Read the attestation parameters; a malformed one ends the request before any statement.
  * 2. Claim the code's attestation (`claimCodeAttestation` in `src/attest/statements.ts`), which first checks the code
  *    against the request, so a request without a valid code reaches no verifier and no Google
- *    call. An attested code skips the verification: an exchange retry decodes nothing again.
+ *    call. A Play Integrity claim and its decode reservation commit in one transaction
+ *    (`claimPlayCodeAttestation`); an attested code skips the verification: an exchange retry
+ *    decodes nothing again.
  * 3. Verify: App Attest in the Worker; Play Integrity through one `decodeIntegrityToken` call,
- *    after one decode of the code's account and of the whole exchange is reserved for today's
- *    Pacific day (a spent budget answers `slow_down` and releases the claim).
+ *    after one decode of the code's account, of the client's network (the shared unknown-network
+ *    budget when no connecting address is present), and of the whole exchange is reserved for
+ *    today's Pacific day (a spent budget rolls the claim back and answers `slow_down`).
  * 4. Settle the claim (`settleCodeAttestation` in `src/attest/statements.ts`): attested, refused (the code is then
  *    dead), or released after a retryable failure.
  *
@@ -48,6 +63,8 @@ export type AttestationGateDeps = {
   settings: AttestationSettings;
   decode: PlayDecode;
   store: AttestationAccess;
+  /** Ends a request session's held store connection before external HTTP calls. */
+  releaseStore?: () => void;
   /** The codes whose attestation this isolate verifies now. */
   inFlight: Set<string>;
   now: () => number;
@@ -77,17 +94,25 @@ type IsolatePolicy =
  * The policy and its decode port, per isolate, for the raw attestation values they came from: the
  * config (a JSON key file and a digest list) is parsed once, not per request.
  */
-let isolatePolicy: { key: string; policy: IsolatePolicy } | null = null;
+let isolatePolicy: {
+  key: string;
+  binding: PlayIntegrityFederatedBinding | null;
+  policy: IsolatePolicy;
+} | null = null;
 
 function policyOf(env: AttestEnv, secrets: UtsSecrets, environment: UtsEnvironment): IsolatePolicy {
+  const binding =
+    typeof env.PLAY_INTEGRITY_GCP?.fetch === 'function' ? env.PLAY_INTEGRITY_GCP : null;
   const key = JSON.stringify([
     environment,
     ...ATTEST_VAR_NAMES.map(name => env[name] ?? null),
-    secrets.status === 'read'
-      ? (secrets.values.ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY ?? null)
-      : { unavailable: true },
+    binding !== null
+      ? { federated: true }
+      : secrets.status === 'read'
+        ? (secrets.values.ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY ?? null)
+        : { unavailable: true },
   ]);
-  if (isolatePolicy?.key === key) return isolatePolicy.policy;
+  if (isolatePolicy?.key === key && isolatePolicy.binding === binding) return isolatePolicy.policy;
   const policy = attestationPolicy(readAttestationConfig(env, secrets, environment), environment);
   let resolved: IsolatePolicy;
   if (policy.kind === 'verified') {
@@ -96,7 +121,7 @@ function policyOf(env: AttestEnv, secrets: UtsSecrets, environment: UtsEnvironme
       kind: 'verified',
       settings: policy.settings,
       decode: playIntegrityDecoder({
-        key: play.key,
+        auth: play.auth,
         packageName: play.expectation.packageName,
         endpoints: play.endpoints,
         fetcher: (url, init) => fetch(url, init),
@@ -106,7 +131,7 @@ function policyOf(env: AttestEnv, secrets: UtsSecrets, environment: UtsEnvironme
   } else {
     resolved = policy;
   }
-  isolatePolicy = { key, policy: resolved };
+  isolatePolicy = { key, binding, policy: resolved };
   return resolved;
 }
 
@@ -127,6 +152,7 @@ export function attestationService(
       settings: policy.settings,
       decode: policy.decode,
       store,
+      releaseStore: store.release,
       inFlight,
       now: Date.now,
     },
@@ -136,16 +162,21 @@ export function attestationService(
 type Proof =
   | { type: 'app_attest_key'; keyId: Uint8Array; payload: Uint8Array }
   | { type: 'app_attest_assertion'; keyId: Uint8Array; payload: Uint8Array }
-  | { type: 'play_integrity'; token: string };
+  | { type: 'play_integrity'; token: string }
+  | { type: 'e2e_ed25519'; signature: Uint8Array };
+
+const ED25519_SIGNATURE_BYTES = 64;
+const BASE64URL = /^[A-Za-z0-9_-]+={0,2}$/;
 
 const BASE64 = /^[A-Za-z0-9+/_-]+={0,2}$/;
 /**
- * A Play Integrity token is a compact JWE: five base64url segments (`header.key.iv.ciphertext.tag`).
+ * A Play Integrity token is either a classic compact JWE (five base64url segments) or an opaque
+ * Standard Integrity token: in both, non-empty base64url segments joined by single dots.
  * Google's `decodeIntegrityToken` decides whether the ciphertext is genuine, but the shape is
  * checked here so an arbitrary string never spends a decode of the shared Play Integrity quota.
  */
-const INTEGRITY_TOKEN = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){4}$/;
-/** The shortest token the shape check admits: five segments, each with at least one character. */
+const INTEGRITY_TOKEN = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/;
+/** The shortest token the shape check admits; a real token is far longer. */
 const INTEGRITY_TOKEN_MIN_CHARS = 40;
 const KEY_ID_BYTES = 32;
 
@@ -166,6 +197,12 @@ function proofOf(type: unknown, value: string, keyId: string | null): Proof | nu
       return null;
     }
     return { type: 'play_integrity', token: value };
+  }
+  if (kind.data === 'e2e_ed25519') {
+    if (keyId !== null || !BASE64URL.test(value)) return null;
+    const signature = new Uint8Array(Buffer.from(value, 'base64url'));
+    if (signature.length !== ED25519_SIGNATURE_BYTES) return null;
+    return { type: 'e2e_ed25519', signature };
   }
   if (keyId === null || !BASE64.test(keyId) || !BASE64.test(value)) return null;
   const keyIdBytes = new Uint8Array(Buffer.from(keyId, 'base64'));
@@ -230,18 +267,57 @@ type ProofVerdict =
   | { kind: 'app_attest_key'; publicKey: Uint8Array }
   | { kind: 'app_attest_assertion'; signCount: number }
   | { kind: 'play_integrity' }
+  | { kind: 'e2e_ed25519' }
   | { kind: 'refused'; reason: string }
   | { kind: 'released' };
 
 const ATTESTATION_REQUIRED =
   'a device attestation over this code is required; attest a new App Attest key if the stored one is unknown';
 
+async function verifyE2eEd25519(
+  signature: Uint8Array,
+  challenge: string,
+  accountId: string | null,
+  clientId: string | null,
+  deps: AttestationGateDeps
+): Promise<ProofVerdict> {
+  const e2e = deps.settings.e2e;
+  if (e2e === null) return { kind: 'refused', reason: 'synthetic_disabled' };
+  if (clientId !== KILO_MOBILE_CLIENT_ID) {
+    return { kind: 'refused', reason: 'synthetic_client_not_allowed' };
+  }
+  if (accountId === null || !e2e.allowedAccountIds.has(accountId.toLowerCase())) {
+    return { kind: 'refused', reason: 'synthetic_account_not_allowed' };
+  }
+  try {
+    const key = await crypto.subtle.importKey(
+      'spki',
+      e2e.publicKeySpki,
+      { name: 'Ed25519' },
+      false,
+      ['verify']
+    );
+    const valid = await crypto.subtle.verify(
+      'Ed25519',
+      key,
+      signature,
+      new TextEncoder().encode(challenge)
+    );
+    return valid
+      ? { kind: 'e2e_ed25519' }
+      : { kind: 'refused', reason: 'synthetic_signature_invalid' };
+  } catch {
+    return { kind: 'refused', reason: 'synthetic_signature_invalid' };
+  }
+}
+
 /** Verifies the proof; never throws for anything the client sent. */
 async function verifyProof(
   proof: Proof,
   storedKey: { publicKey: Uint8Array; signCount: number } | null,
   target: AttestationChallenge,
-  deps: AttestationGateDeps
+  deps: AttestationGateDeps,
+  context?: { accountId: string; clientId: string }
 ): Promise<ProofVerdict> {
   const { challenge, clientDataHash } = target;
   if (proof.type === 'app_attest_key') {
@@ -269,6 +345,15 @@ async function verifyProof(
       ? { kind: 'app_attest_assertion', signCount: result.signCount }
       : { kind: 'refused', reason: result.reason };
   }
+  if (proof.type === 'e2e_ed25519') {
+    return verifyE2eEd25519(
+      proof.signature,
+      challenge,
+      context?.accountId ?? null,
+      context?.clientId ?? null,
+      deps
+    );
+  }
   const decoded = await deps.decode(proof.token);
   if (decoded.status === 'invalid_token') return { kind: 'refused', reason: 'token_invalid' };
   if (decoded.status === 'unavailable') {
@@ -295,6 +380,7 @@ function settledResult(verdict: ProofVerdict): SettleInput['result'] {
     case 'app_attest_assertion':
       return { kind: 'attested', publicKey: null, signCount: verdict.signCount };
     case 'play_integrity':
+    case 'e2e_ed25519':
       return { kind: 'attested', publicKey: null, signCount: null };
     case 'refused':
       return { kind: 'refused', reason: verdict.reason };
@@ -344,26 +430,7 @@ export function secondsUntilPacificMidnight(now: number): number {
   return Math.max(1, Math.ceil((midnight - now) / 1000));
 }
 
-async function runGate(
-  proof: Proof | null,
-  code: AttestedCode,
-  deps: AttestationGateDeps
-): Promise<GateOutcome> {
-  const claimId = crypto.randomUUID();
-  const claim = await deps.store(store =>
-    store.claim({
-      codeHash: code.codeHash,
-      clientId: code.clientId,
-      redirectUri: code.redirectUri,
-      codeChallenge: code.codeChallenge,
-      dpopJkt: code.dpopJkt,
-      claimId,
-      proof:
-        proof === null
-          ? null
-          : { type: proof.type, keyId: proof.type === 'play_integrity' ? null : proof.keyId },
-    })
-  );
+function responseForClaim(claim: Exclude<ClaimResult, { outcome: 'claimed' }>): GateOutcome {
   switch (claim.outcome) {
     case 'attested':
     case 'reused':
@@ -377,62 +444,11 @@ async function runGate(
       return oauthError('invalid_grant', 400, 'the device attestation was refused');
     case 'invalid_grant':
       return oauthError('invalid_grant', 400, 'the grant is invalid, expired or revoked');
-    case 'claimed':
-      break;
   }
-  // The claim statement answers `proof_required` for a request without an attestation.
-  if (proof === null) throw new Error('an attestation was claimed without a proof');
+}
 
-  const settle = (result: SettleInput['result']) =>
-    deps.store(store =>
-      store.settle({ environment: deps.environment, codeHash: code.codeHash, claimId, result })
-    );
-  // Lets a retry verify again; a failed release only logs, since the claim's lease expires.
-  const release = async () => {
-    try {
-      await settle({ kind: 'released' });
-    } catch (releaseError) {
-      console.error(
-        JSON.stringify({
-          event: 'uts.attestation.release_failed',
-          error: releaseError instanceof Error ? releaseError.name : 'unknown',
-        })
-      );
-    }
-  };
-  let result: SettleInput['result'];
-  try {
-    // The budget is reserved, and its transaction committed, before Google is asked; it is never
-    // refunded, so a decode that fails or is refused still counts.
-    if (
-      proof.type === 'play_integrity' &&
-      !(await deps.store(store => store.reservePlayDecode(claim.accountId, code.clientIp ?? null)))
-    ) {
-      await release();
-      console.error(JSON.stringify({ event: 'uts.attestation.play_decode_budget' }));
-      return oauthError('slow_down', 429, 'the daily device attestation budget is spent', {
-        'Retry-After': String(secondsUntilPacificMidnight(deps.now())),
-      });
-    }
-    result = settledResult(
-      await verifyProof(
-        proof,
-        claim.storedKey,
-        await challengeOf(attestationChallengeInput(code.code)),
-        deps
-      )
-    );
-  } catch (error) {
-    // The original error answers, whatever the release does.
-    await release();
-    throw error;
-  }
-  if (result.kind === 'refused') {
-    console.error(
-      JSON.stringify({ event: 'uts.attestation.refused', type: proof.type, reason: result.reason })
-    );
-  }
-  switch (await settle(result)) {
+function responseForSettle(outcome: SettleOutcome): GateOutcome {
+  switch (outcome) {
     case 'attested':
       return { status: 'exchange' };
     case 'refused':
@@ -445,6 +461,129 @@ async function runGate(
     case 'stale':
       return temporarilyUnavailable();
   }
+}
+
+async function runGate(
+  proof: Proof | null,
+  code: AttestedCode,
+  deps: AttestationGateDeps
+): Promise<GateOutcome> {
+  const claimId = crypto.randomUUID();
+  const claimInput: ClaimInput = {
+    codeHash: code.codeHash,
+    clientId: code.clientId,
+    redirectUri: code.redirectUri,
+    codeChallenge: code.codeChallenge,
+    dpopJkt: code.dpopJkt,
+    claimId,
+    proof:
+      proof === null
+        ? null
+        : {
+            type: proof.type,
+            keyId:
+              proof.type === 'play_integrity' || proof.type === 'e2e_ed25519' ? null : proof.keyId,
+          },
+  };
+  const settleInput = (result: SettleInput['result']): SettleInput => ({
+    environment: deps.environment,
+    codeHash: code.codeHash,
+    claimId,
+    result,
+  });
+  // Lets a retry verify again; a failed release only logs, since the claim's lease expires.
+  const release = async () => {
+    try {
+      await deps.store(store => store.settle(settleInput({ kind: 'released' })));
+    } catch (releaseError) {
+      console.error(
+        JSON.stringify({
+          event: 'uts.attestation.release_failed',
+          error: releaseError instanceof Error ? releaseError.name : 'unknown',
+        })
+      );
+    }
+  };
+  const releaseStore = (): void => {
+    deps.releaseStore?.();
+    deps.store.release?.();
+  };
+  const logRefusal = (type: Proof['type'], result: SettleInput['result']) => {
+    if (result.kind === 'refused') {
+      console.error(
+        JSON.stringify({ event: 'uts.attestation.refused', type, reason: result.reason })
+      );
+    }
+  };
+
+  if (proof === null || proof.type !== 'play_integrity') {
+    // The proof verifies in this isolate, so the claim, verification and settle share one
+    // connection; each statement still runs in its own autocommit statement or short transaction.
+    let claimSucceeded = false;
+    let settling = false;
+    try {
+      return await deps.store(async store => {
+        const claim = await store.claim(claimInput);
+        if (claim.outcome !== 'claimed') return responseForClaim(claim);
+        // The claim statement answers `proof_required` for a request without an attestation.
+        if (proof === null) throw new Error('an attestation was claimed without a proof');
+        claimSucceeded = true;
+        const verdict = await verifyProof(
+          proof,
+          claim.storedKey,
+          await challengeOf(attestationChallengeInput(code.code)),
+          deps,
+          { accountId: claim.accountId, clientId: code.clientId }
+        );
+        const result = settledResult(verdict);
+        logRefusal(proof.type, result);
+        settling = true;
+        return responseForSettle(await store.settle(settleInput(result)));
+      });
+    } catch (error) {
+      if (claimSucceeded && !settling) {
+        // The original error answers, whatever the release does.
+        releaseStore();
+        await release();
+      }
+      throw error;
+    }
+  }
+
+  const claim = await deps.store(store =>
+    store.claimPlayAttestation(claimInput, code.clientIp ?? null)
+  );
+  if (claim.outcome === 'budget_exhausted') {
+    console.error(JSON.stringify({ event: 'uts.attestation.play_decode_budget' }));
+    return oauthError('slow_down', 429, 'the daily device attestation budget is spent', {
+      'Retry-After': String(secondsUntilPacificMidnight(deps.now())),
+    });
+  }
+  if (claim.outcome !== 'claimed') return responseForClaim(claim);
+
+  let result: SettleInput['result'];
+  try {
+    // The budget is reserved atomically with the claim, and its transaction committed, before
+    // Google is asked; it is never refunded, so a decode that fails or is refused still counts.
+    // Google's decode is an external HTTP call: never hold the store connection across it.
+    releaseStore();
+    result = settledResult(
+      await verifyProof(
+        proof,
+        claim.storedKey,
+        await challengeOf(attestationChallengeInput(code.code)),
+        deps,
+        { accountId: claim.accountId, clientId: code.clientId }
+      )
+    );
+  } catch (error) {
+    // The original error answers, whatever the release does.
+    releaseStore();
+    await release();
+    throw error;
+  }
+  logRefusal(proof.type, result);
+  return responseForSettle(await deps.store(store => store.settle(settleInput(result))));
 }
 
 /** The attestation step of one code exchange: `exchange` once the code is attested. */
@@ -520,6 +659,10 @@ export async function attestEmailStart(input: {
     logEmailStartRefusal(input.attestation.type, 'malformed');
     return 'refused';
   }
+  if (proof.type === 'e2e_ed25519') {
+    logEmailStartRefusal(input.attestation.type, 'synthetic_not_allowed_for_email_start');
+    return 'refused';
+  }
   const target = await challengeOf(emailStartAttestationChallengeInput(input.challenge));
   if (proof.type === 'play_integrity') {
     // The unauthenticated start's decodes are budgeted per isolate (a minute) and, durably, per
@@ -533,6 +676,9 @@ export async function attestEmailStart(input: {
       logEmailStartRefusal(proof.type, 'decode_budget');
       return 'rate_limited';
     }
+    // Google's decode is an external HTTP call: never hold the store connection across it.
+    deps.releaseStore?.();
+    deps.store.release?.();
     const verdict = await verifyProof(proof, null, target, deps);
     if (verdict.kind === 'released') return 'retryable';
     if (verdict.kind !== 'play_integrity') {
@@ -545,19 +691,24 @@ export async function attestEmailStart(input: {
     return 'attested';
   }
   if (proof.type === 'app_attest_assertion') {
-    const storedKey = await deps.store(store => store.appAttestKey(proof.keyId));
-    if (storedKey === null) return 'attestation_required';
-    const verdict = await verifyProof(proof, storedKey, target, deps);
-    if (verdict.kind === 'released') return 'retryable';
-    if (verdict.kind !== 'app_attest_assertion') {
-      logEmailStartRefusal(proof.type, verdict.kind === 'refused' ? verdict.reason : 'mismatch');
-      return 'refused';
-    }
-    const advanced = await deps.store(store =>
-      store.advanceAppAttestKey({ keyId: proof.keyId, signCount: verdict.signCount })
-    );
-    if (!advanced) logEmailStartRefusal(proof.type, 'counter_not_increased');
-    return advanced ? 'attested' : 'refused';
+    // The assertion verifies in this isolate, so the key read, verification and counter advance
+    // share one connection; each statement still runs in its own autocommit statement.
+    return await deps.store(async store => {
+      const storedKey = await store.appAttestKey(proof.keyId);
+      if (storedKey === null) return 'attestation_required';
+      const verdict = await verifyProof(proof, storedKey, target, deps);
+      if (verdict.kind === 'released') return 'retryable';
+      if (verdict.kind !== 'app_attest_assertion') {
+        logEmailStartRefusal(proof.type, verdict.kind === 'refused' ? verdict.reason : 'mismatch');
+        return 'refused';
+      }
+      const advanced = await store.advanceAppAttestKey({
+        keyId: proof.keyId,
+        signCount: verdict.signCount,
+      });
+      if (!advanced) logEmailStartRefusal(proof.type, 'counter_not_increased');
+      return advanced ? 'attested' : 'refused';
+    });
   }
   const verdict = await verifyProof(proof, null, target, deps);
   if (verdict.kind === 'released') return 'retryable';

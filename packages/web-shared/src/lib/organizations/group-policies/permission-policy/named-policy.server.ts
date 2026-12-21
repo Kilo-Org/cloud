@@ -7,6 +7,7 @@ import {
   ORGANIZATION_MANAGE_ROLES,
 } from '@kilocode/app-shared/organizations';
 import {
+  ai_gateway_config,
   organization_default_policy_links,
   organization_group_memberships,
   organization_group_policy_links,
@@ -19,6 +20,7 @@ import {
 } from '@kilocode/db/schema';
 import {
   isOrganizationFeatureEnabled,
+  parseOrganizationFeatures,
   readOrganizationFeatures,
 } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -33,24 +35,38 @@ import * as z from 'zod';
 import {
   EffectiveNamedClientConfigurationSchema,
   NAMED_POLICY_EXECUTION_OSES,
+  NAMED_POLICY_V2_SCHEMA_VERSION,
   NAMED_POLICY_SCHEMA_VERSION,
-  NamedMemberPermissionPolicySchema,
-  NamedPolicyDocumentSchema,
+  NamedMemberPermissionPolicyV2Schema,
   NamedPolicyKindSchema,
-  type NamedPolicyDocument,
+  NamedPolicyV2DocumentSchema,
+  StoredNamedPolicyDocumentSchema,
   type NamedPolicyDraft,
+  type NamedPolicyV2Document,
+  type StoredNamedPolicyDocument,
 } from './named-policy.schema';
-import { PERMISSION_POLICY_MAX_AGE_SECONDS } from './permission-policy.schema';
+import {
+  PERMISSION_POLICY_MAX_AGE_SECONDS,
+  type PermissionPolicyExecutionOs,
+} from './permission-policy.schema';
 import {
   assertOrganizationPermissionPolicyWriteEnabled,
   isOrganizationPermissionPolicyEnabled,
 } from './permission-policy.server';
 
 type StoredPolicy = typeof organization_named_policies.$inferSelect;
-type PolicyKind = NamedPolicyDocument['kind'];
+type PolicyKind = NamedPolicyV2Document['kind'];
+type ParsedActivePolicy = {
+  policy: NamedPolicyV2Document;
+  schema_version: typeof NAMED_POLICY_V2_SCHEMA_VERSION;
+};
 export type NamedGroupPolicyAssignments = Partial<Record<PolicyKind, string | null>>;
 type Scope = { type: 'default' } | { type: 'group'; groupId: string };
 type Attachment = { policyId: string; scope: Scope };
+type MemberPolicyScope = {
+  organizationId: string;
+  kiloUserId: string;
+};
 type AdminAccess = {
   organizationId: string;
   actor: { id: string; isBrowserSession: boolean };
@@ -65,10 +81,6 @@ const editSchema = z.strictObject({
 });
 const clientConfigurationKeys = EffectiveNamedClientConfigurationSchema.keyof().options;
 
-function organizationLocksEnabled(): boolean {
-  return process.env.KILO_ORG_LOCK_ENABLED === 'true';
-}
-
 function assertOrganizationLockSettingAllowed(kind: PolicyKind, setting: boolean | undefined) {
   if (setting === undefined) return;
   if (kind !== 'client_configuration') {
@@ -76,9 +88,6 @@ function assertOrganizationLockSettingAllowed(kind: PolicyKind, setting: boolean
       code: 'BAD_REQUEST',
       message: 'Only client configuration can lock an organization.',
     });
-  }
-  if (!organizationLocksEnabled()) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Organization locks are not enabled.' });
   }
 }
 
@@ -169,38 +178,95 @@ async function readAttachments(
 
 type StoredPolicyDocument = Pick<StoredPolicy, 'kind' | 'document' | 'schema_version'>;
 
-function parsedPolicy({ kind, document, schema_version }: StoredPolicyDocument) {
-  const parsed = NamedPolicyDocumentSchema.safeParse({ kind, document });
-  if (schema_version !== NAMED_POLICY_SCHEMA_VERSION || !parsed.success) {
+function parseAuthoredPolicy(input: unknown, message: string): NamedPolicyV2Document {
+  return parse(NamedPolicyV2DocumentSchema, input, message);
+}
+
+function parseStoredPolicy(row: StoredPolicyDocument): StoredNamedPolicyDocument | null {
+  const parsed = StoredNamedPolicyDocumentSchema.safeParse({
+    kind: row.kind,
+    document: row.document,
+    schema_version: row.schema_version,
+  });
+  return parsed.success ? parsed.data : null;
+}
+
+function parseActiveStoredPolicy(row: StoredPolicyDocument): ParsedActivePolicy | null {
+  const parsed = parseStoredPolicy(row);
+  if (!parsed || parsed.schema_version !== NAMED_POLICY_V2_SCHEMA_VERSION) return null;
+  const policy: NamedPolicyV2Document =
+    parsed.kind === 'agent_permissions'
+      ? { kind: parsed.kind, document: parsed.document }
+      : { kind: parsed.kind, document: parsed.document };
+  return { policy, schema_version: NAMED_POLICY_V2_SCHEMA_VERSION };
+}
+
+function parsedPolicy(row: StoredPolicyDocument): ParsedActivePolicy {
+  const parsed = parseActiveStoredPolicy(row);
+  if (!parsed) {
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
-      message: 'Stored named policy is invalid.',
+      message: 'Stored named policy is invalid or incompatible with the requested schema.',
     });
   }
-  return parsed.data;
+  return parsed;
 }
 
-function parsedPolicyWithLock(
-  row: StoredPolicyDocument & Pick<StoredPolicy, 'restrict_to_organization'>
-) {
-  const policy = parsedPolicy(row);
-  return {
-    ...policy,
-    restrictsToOrganization: policy.kind === 'client_configuration' && row.restrict_to_organization,
-  };
+export type OrganizationLockPolicyInput = StoredPolicyDocument & {
+  restrict_to_organization: boolean;
+};
+
+type ClientConfigurationDocument = Partial<
+  Record<(typeof clientConfigurationKeys)[number], boolean>
+>;
+
+const clientConfigurationKeySet: ReadonlySet<string> = new Set(clientConfigurationKeys);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const prototype = Reflect.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
 }
 
-async function readAttachedPolicies(
+function parseClientConfigurationDocument(document: unknown): ClientConfigurationDocument | null {
+  if (!isPlainObject(document)) return null;
+  for (const key of Object.keys(document)) {
+    if (!clientConfigurationKeySet.has(key)) return null;
+    const value = document[key];
+    if (value !== undefined && typeof value !== 'boolean') return null;
+  }
+  return document;
+}
+
+export function parsedOrganizationLock(row: OrganizationLockPolicyInput) {
+  if (!row.restrict_to_organization) return null;
+  const document = parseClientConfigurationDocument(row.document);
+  if (
+    row.kind !== 'client_configuration' ||
+    (row.schema_version !== NAMED_POLICY_SCHEMA_VERSION &&
+      row.schema_version !== NAMED_POLICY_V2_SCHEMA_VERSION) ||
+    document === null
+  ) {
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Stored organization lock policy is invalid.',
+    });
+  }
+  return { kind: 'client_configuration' as const, schema_version: row.schema_version, document };
+}
+
+async function readAttachedPolicyRows(
   tx: DrizzleTransaction,
   organizationId: string,
-  attachments: Attachment[],
+  ids: string[],
   includeLocks = false
 ) {
-  const ids = [...new Set(attachments.map(({ policyId }) => policyId))];
   if (ids.length === 0) return [];
   const policies = organization_named_policies;
-  const rows = await tx
+  return await tx
     .select({
+      id: policies.id,
+      name: policies.name,
       kind: policies.kind,
       document: policies.document,
       schema_version: policies.schema_version,
@@ -211,12 +277,11 @@ async function readAttachedPolicies(
     .from(policies)
     .where(and(eq(policies.organization_id, organizationId), inArray(policies.id, ids)))
     .orderBy(asc(policies.id));
-  return rows.map(parsedPolicyWithLock);
 }
 
-function memberPolicy(
-  policies: NamedPolicyDocument[],
-  os?: (typeof NAMED_POLICY_EXECUTION_OSES)[number]
+function memberPolicyV2(
+  policies: NamedPolicyV2Document[],
+  executionOs?: PermissionPolicyExecutionOs
 ) {
   const configuration: z.infer<typeof EffectiveNamedClientConfigurationSchema> = {};
   const layers = policies.flatMap(policy => {
@@ -227,10 +292,10 @@ function memberPolicy(
       return [];
     }
     const { by_os, ...generic } = policy.document;
-    const specific = os && by_os?.[os];
+    const specific = executionOs && executionOs !== 'other' ? by_os?.[executionOs] : undefined;
     return [
-      { schema_version: NAMED_POLICY_SCHEMA_VERSION, ...generic },
-      ...(specific ? [{ schema_version: NAMED_POLICY_SCHEMA_VERSION, ...specific }] : []),
+      { schema_version: NAMED_POLICY_V2_SCHEMA_VERSION, ...generic },
+      ...(specific ? [{ schema_version: NAMED_POLICY_V2_SCHEMA_VERSION, ...specific }] : []),
     ];
   });
   return {
@@ -239,14 +304,14 @@ function memberPolicy(
   };
 }
 
-function validateMemberPolicy(
+function validateMemberPolicyV2(
   organizationId: string,
   revision: number,
   managed: boolean,
-  policy: ReturnType<typeof memberPolicy>
+  policy: ReturnType<typeof memberPolicyV2>
 ) {
-  return NamedMemberPermissionPolicySchema.safeParse({
-    schema_version: NAMED_POLICY_SCHEMA_VERSION,
+  return NamedMemberPermissionPolicyV2Schema.safeParse({
+    schema_version: managed ? NAMED_POLICY_V2_SCHEMA_VERSION : NAMED_POLICY_SCHEMA_VERSION,
     organization_id: organizationId,
     managed,
     revision,
@@ -255,14 +320,35 @@ function validateMemberPolicy(
   });
 }
 
+function validateMemberPolicy(
+  organizationId: string,
+  revision: number,
+  managed: boolean,
+  parsed: readonly ParsedActivePolicy[],
+  executionOs?: PermissionPolicyExecutionOs
+) {
+  return validateMemberPolicyV2(
+    organizationId,
+    revision,
+    managed,
+    memberPolicyV2(
+      parsed.map(item => item.policy),
+      executionOs
+    )
+  );
+}
+
 async function assertAttachedPoliciesFit(tx: DrizzleTransaction, organizationId: string) {
   // The union of all scopes bounds any present or future member's response.
   const attachments = await readAttachments(tx, organizationId);
-  const policies = await readAttachedPolicies(tx, organizationId, attachments);
+  const ids = [...new Set(attachments.map(({ policyId }) => policyId))];
+  const rows = await readAttachedPolicyRows(tx, organizationId, ids);
+  const policies = rows.flatMap(row => {
+    const parsed = parseActiveStoredPolicy(row);
+    return parsed ? [parsed] : [];
+  });
   for (const os of [undefined, ...NAMED_POLICY_EXECUTION_OSES]) {
-    if (
-      !validateMemberPolicy(organizationId, 2_147_483_647, true, memberPolicy(policies, os)).success
-    ) {
+    if (!validateMemberPolicy(organizationId, 2_147_483_647, true, policies, os).success) {
       throw new TRPCError({
         code: 'BAD_REQUEST',
         message: 'Linked named policies exceed the member policy size limit or layer limit.',
@@ -271,125 +357,297 @@ async function assertAttachedPoliciesFit(tx: DrizzleTransaction, organizationId:
   }
 }
 
-export async function getNamedPolicyMemberSnapshot(params: {
-  organizationId: string;
-  kiloUserId: string;
-  executionOs?: (typeof NAMED_POLICY_EXECUTION_OSES)[number];
-}) {
-  return await db.transaction(async tx => {
-    const { organizationId, kiloUserId } = params;
-    const membership = await getMembership(tx, organizationId, kiloUserId);
-    if (!membership)
-      throw new TRPCError({
-        code: 'UNAUTHORIZED',
-        message: 'Direct organization membership is required.',
-      });
-    const policyRevision = await getRevision(tx, organizationId);
-    const managed =
-      membership.plan === 'enterprise' &&
-      (await isOrganizationPermissionPolicyEnabled(organizationId, tx));
-    let policy: ReturnType<typeof memberPolicy> = {};
-    if (managed) {
-      const groups = await tx
-        .select({ id: organization_group_memberships.group_id })
-        .from(organization_group_memberships)
-        .where(
-          and(
-            eq(organization_group_memberships.organization_id, organizationId),
-            eq(organization_group_memberships.kilo_user_id, kiloUserId)
-          )
-        );
-      const attachments = await readAttachments(
-        tx,
-        organizationId,
-        groups.map(({ id }) => id)
-      );
-      const policies = await readAttachedPolicies(tx, organizationId, attachments);
-      policy = memberPolicy(policies, params.executionOs);
-    }
-    const validated = validateMemberPolicy(organizationId, policyRevision, managed, policy);
-    if (!validated.success) {
-      throw new TRPCError({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'Effective named policy does not meet the member policy contract.',
-      });
-    }
-    return { managed: validated.data.managed, policyRevision, policy: validated.data.policy };
-  }, snapshot);
+function memberPolicyState(
+  membership: { plan: Organization['plan'] },
+  features: Awaited<ReturnType<typeof readOrganizationFeatures>>,
+  organizationId: string
+) {
+  return (
+    membership.plan === 'enterprise' &&
+    isOrganizationFeatureEnabled(features, 'org_permission_policy', organizationId)
+  );
 }
 
-export async function getNamedPolicyClientContext(
-  tx: DrizzleTransaction,
-  kiloUserId: string,
-  memberships: readonly Pick<Organization, 'id' | 'plan'>[]
-) {
-  const features = memberships.some(({ plan }) => plan === 'enterprise')
-    ? await readOrganizationFeatures(tx)
-    : undefined;
-  const enrollment = memberships.map(({ id, plan }) => ({
-    id,
-    managed:
-      plan === 'enterprise' &&
-      features !== undefined &&
-      isOrganizationFeatureEnabled(features, 'org_permission_policy', id),
-  }));
-  const managedIds = enrollment.filter(({ managed }) => managed).map(({ id }) => id);
-  const lockedOrganizationIds = new Set<string>();
-  if (!organizationLocksEnabled() || managedIds.length === 0) {
-    return { enrollment, lockedOrganizationIds };
-  }
+const memberAttachedPoliciesSchema = z.array(
+  z.strictObject({
+    id: z.string().nullable(),
+    kind: NamedPolicyKindSchema.nullable(),
+    document: z.unknown(),
+    schema_version: z.number().int().nullable(),
+  })
+);
 
-  const defaults = organization_default_policy_links;
-  const groups = organization_group_policy_links;
-  const members = organization_group_memberships;
-  const groupLinks = tx
+function activeMemberPolicy(row: {
+  id: string | null;
+  kind: PolicyKind | null;
+  document: unknown;
+  schema_version: number | null;
+}): NamedPolicyV2Document {
+  if (row.id === null || row.kind === null || row.schema_version === null) {
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'An attached named policy is missing.',
+    });
+  }
+  const parsed = parseActiveStoredPolicy({
+    kind: row.kind,
+    document: row.document,
+    schema_version: row.schema_version,
+  });
+  if (!parsed) {
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'An attached named policy is invalid or incompatible with schema v2.',
+    });
+  }
+  return parsed.policy;
+}
+
+function validateMemberSnapshot(
+  organizationId: string,
+  policyRevision: number,
+  managed: boolean,
+  policies: NamedPolicyV2Document[],
+  executionOs?: PermissionPolicyExecutionOs
+) {
+  const validated = validateMemberPolicyV2(
+    organizationId,
+    policyRevision,
+    managed,
+    managed ? memberPolicyV2(policies, executionOs) : {}
+  );
+  if (validated.success) return validated.data;
+  throw new TRPCError({
+    code: 'INTERNAL_SERVER_ERROR',
+    message: managed
+      ? 'Effective named policy does not meet the schema v2 member policy contract.'
+      : 'Neutral named policy does not meet the member policy contract.',
+  });
+}
+
+/**
+ * Resolves one member's policy in a single primary statement: PostgreSQL gives
+ * the statement one MVCC snapshot, so plan, revision, gateway features and
+ * attachments agree without a transaction or follow-up reads. The enterprise
+ * gate means non-enterprise rows never execute the attachment subquery, and
+ * attachments are parsed only for managed organizations.
+ */
+export async function getNamedPolicyV2MemberSnapshot(
+  params: MemberPolicyScope & {
+    executionOs?: PermissionPolicyExecutionOs;
+  }
+) {
+  const { organizationId, kiloUserId, executionOs } = params;
+  const attached = sql<unknown>`CASE
+    WHEN ${organizations.plan} = 'enterprise' THEN COALESCE((
+      SELECT json_agg(
+        json_build_object(
+          'id', policies.id,
+          'kind', policies.kind,
+          'document', policies.document,
+          'schema_version', policies.schema_version
+        )
+        ORDER BY attached.policy_id
+      )
+      FROM (
+        SELECT ${organization_default_policy_links.policy_id} AS policy_id
+        FROM ${organization_default_policy_links}
+        WHERE ${organization_default_policy_links.organization_id} = ${organizations.id}
+        UNION
+        SELECT ${organization_group_policy_links.policy_id} AS policy_id
+        FROM ${organization_group_memberships}
+        INNER JOIN ${organization_group_policy_links}
+          ON ${organization_group_policy_links.organization_id} = ${organization_group_memberships.organization_id}
+          AND ${organization_group_policy_links.group_id} = ${organization_group_memberships.group_id}
+        WHERE ${organization_group_memberships.organization_id} = ${organizations.id}
+          AND ${organization_group_memberships.kilo_user_id} = ${organization_memberships.kilo_user_id}
+      ) AS attached
+      LEFT JOIN ${organization_named_policies} AS policies
+        ON policies.organization_id = ${organizations.id}
+        AND policies.id = attached.policy_id
+    ), '[]'::json)
+    ELSE '[]'::json
+  END`;
+  const [state] = await db
     .select({
-      organization_id: groups.organization_id,
-      kind: groups.kind,
-      policy_id: groups.policy_id,
+      plan: organizations.plan,
+      policyRevision: organization_group_policy_settings.policy_revision,
+      gatewayConfig: ai_gateway_config.config,
+      attached,
     })
-    .from(members)
-    .innerJoin(
-      groups,
+    .from(organization_memberships)
+    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+    .leftJoin(
+      organization_group_policy_settings,
+      eq(
+        organization_group_policy_settings.organization_id,
+        organization_memberships.organization_id
+      )
+    )
+    .leftJoin(ai_gateway_config, eq(ai_gateway_config.id, 1))
+    .where(
       and(
-        eq(groups.organization_id, members.organization_id),
-        eq(groups.group_id, members.group_id)
+        eq(organization_memberships.organization_id, organizationId),
+        eq(organization_memberships.kilo_user_id, kiloUserId),
+        isNull(organizations.deleted_at)
+      )
+    );
+  if (!state) {
+    throw new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'Direct organization membership is required.',
+    });
+  }
+  const features = parseOrganizationFeatures(state.gatewayConfig);
+  const managed = memberPolicyState({ plan: state.plan }, features, organizationId);
+  const policyRevision = state.policyRevision ?? 0;
+  if (!managed) {
+    return validateMemberSnapshot(organizationId, policyRevision, false, [], executionOs);
+  }
+  const rows = memberAttachedPoliciesSchema.safeParse(state.attached);
+  if (!rows.success) {
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'An attached named policy is invalid or incompatible with schema v2.',
+    });
+  }
+  const policies = rows.data.map(row => activeMemberPolicy(row));
+  return validateMemberSnapshot(organizationId, policyRevision, true, policies, executionOs);
+}
+
+export async function assertNamedPolicyMembersCompatible(
+  tx: DrizzleTransaction,
+  organizationId: string,
+  kiloUserIds: readonly string[]
+) {
+  const uniqueUserIds = [...new Set(kiloUserIds)];
+  if (uniqueUserIds.length === 0) return;
+
+  const memberships = await tx
+    .select({ kiloUserId: organization_memberships.kilo_user_id, plan: organizations.plan })
+    .from(organization_memberships)
+    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+    .where(
+      and(
+        eq(organization_memberships.organization_id, organizationId),
+        inArray(organization_memberships.kilo_user_id, uniqueUserIds),
+        isNull(organizations.deleted_at)
+      )
+    );
+  if (memberships.length !== uniqueUserIds.length) {
+    throw new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'Direct organization membership is required.',
+    });
+  }
+  const features = await readOrganizationFeatures(tx);
+  if (!memberships.some(({ plan }) => memberPolicyState({ plan }, features, organizationId))) {
+    return;
+  }
+  const policyRevision = await getRevision(tx, organizationId);
+
+  const defaultAttachments = await tx
+    .select({ policyId: organization_default_policy_links.policy_id })
+    .from(organization_default_policy_links)
+    .where(eq(organization_default_policy_links.organization_id, organizationId));
+  const groupAttachments = await tx
+    .select({
+      kiloUserId: organization_group_memberships.kilo_user_id,
+      policyId: organization_group_policy_links.policy_id,
+    })
+    .from(organization_group_memberships)
+    .innerJoin(
+      organization_group_policy_links,
+      and(
+        eq(
+          organization_group_policy_links.organization_id,
+          organization_group_memberships.organization_id
+        ),
+        eq(organization_group_policy_links.group_id, organization_group_memberships.group_id)
       )
     )
     .where(
       and(
-        eq(members.kilo_user_id, kiloUserId),
-        inArray(members.organization_id, managedIds),
-        eq(groups.kind, 'client_configuration')
+        eq(organization_group_memberships.organization_id, organizationId),
+        inArray(organization_group_memberships.kilo_user_id, uniqueUserIds)
       )
-    );
-  const links = tx
-    .select({
-      organization_id: defaults.organization_id,
-      kind: defaults.kind,
-      policy_id: defaults.policy_id,
-    })
-    .from(defaults)
-    .where(
-      and(inArray(defaults.organization_id, managedIds), eq(defaults.kind, 'client_configuration'))
     )
-    .union(groupLinks)
-    .as('member_policy_links');
-  const policies = organization_named_policies;
-  const rows = await tx
-    .select({ policy: policies })
-    .from(links)
-    .innerJoin(
-      policies,
-      and(
-        eq(policies.organization_id, links.organization_id),
-        eq(policies.kind, links.kind),
-        eq(policies.id, links.policy_id)
-      )
-    );
-  for (const { policy } of rows) {
-    if (parsedPolicyWithLock(policy).restrictsToOrganization) {
-      lockedOrganizationIds.add(policy.organization_id);
+    .orderBy(asc(organization_group_policy_links.group_id));
+  const byMember = new Map<string, Set<string>>();
+  for (const userId of uniqueUserIds) {
+    byMember.set(userId, new Set(defaultAttachments.map(({ policyId }) => policyId)));
+  }
+  for (const { kiloUserId, policyId } of groupAttachments) {
+    byMember.get(kiloUserId)?.add(policyId);
+  }
+  const policyIds = [...new Set([...byMember.values()].flatMap(ids => [...ids]))];
+  const rows = await readAttachedPolicyRows(tx, organizationId, policyIds);
+  const parsedRows = new Map<string, ParsedActivePolicy>();
+  const rejectedPolicyIds = new Set<string>();
+  for (const row of rows) {
+    const parsed = parseActiveStoredPolicy(row);
+    if (parsed) parsedRows.set(row.id, parsed);
+    else rejectedPolicyIds.add(row.id);
+  }
+  for (const userId of uniqueUserIds) {
+    const ids = [...(byMember.get(userId) ?? [])];
+    if (ids.some(id => rejectedPolicyIds.has(id))) {
+      throw new TRPCError({
+        code: 'CONFLICT',
+        message: 'A member would receive an incompatible named policy.',
+      });
+    }
+    const parsed = ids.flatMap(id => {
+      const policy = parsedRows.get(id);
+      return policy ? [policy] : [];
+    });
+    for (const executionOs of [undefined, ...NAMED_POLICY_EXECUTION_OSES]) {
+      if (
+        !validateMemberPolicy(organizationId, policyRevision, true, parsed, executionOs).success
+      ) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'A member would receive an incompatible named policy.',
+        });
+      }
+    }
+  }
+}
+
+export type ClientProfileSnapshotRow = {
+  organization: Pick<Organization, 'id' | 'plan'>;
+  permissionPolicyState: 'managed' | 'unmanaged' | 'invalid';
+  attachedClientConfigurationPolicies: readonly OrganizationLockPolicyInput[];
+};
+
+/**
+ * Resolves enrollment and organization locks from rows already read in one
+ * primary snapshot statement. Every direct membership is resolved before the
+ * caller applies organization scope or picker exclusion, and attached locks
+ * are validated only for managed enterprise organizations so an unsupported
+ * document in an unmanaged organization cannot poison the response.
+ */
+export function resolveNamedPolicyClientContext(rows: readonly ClientProfileSnapshotRow[]) {
+  const enrollment = rows.map(({ organization: { id, plan }, permissionPolicyState }) => {
+    if (permissionPolicyState === 'invalid') {
+      throw new TRPCError({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Gateway organization features configuration is invalid.',
+      });
+    }
+    return {
+      id,
+      managed: plan === 'enterprise' && permissionPolicyState === 'managed',
+    };
+  });
+  const managedIds = new Set(enrollment.filter(({ managed }) => managed).map(({ id }) => id));
+  const lockedOrganizationIds = new Set<string>();
+  for (const row of rows) {
+    if (!managedIds.has(row.organization.id)) continue;
+    for (const policy of row.attachedClientConfigurationPolicies) {
+      if (parsedOrganizationLock(policy)) {
+        lockedOrganizationIds.add(row.organization.id);
+      }
     }
   }
   return { enrollment, lockedOrganizationIds };
@@ -406,6 +664,7 @@ export async function listNamedOrganizationPolicies(access: AdminAccess) {
         managed,
         writesEnabled: false,
         organizationLocksEnabled: false,
+        activeSchemaVersion: 2 as const,
         policyRevision,
         policies: [],
       };
@@ -424,13 +683,24 @@ export async function listNamedOrganizationPolicies(access: AdminAccess) {
     return {
       managed,
       writesEnabled: canManageOrganization(role),
-      organizationLocksEnabled: organizationLocksEnabled(),
+      organizationLocksEnabled: true,
+      activeSchemaVersion: 2 as const,
       policyRevision,
-      policies: rows.map(row => ({
-        ...row,
-        ...parsedPolicy(row),
-        attachments: scopes.get(row.id) ?? [],
-      })),
+      policies: rows.map(row => {
+        const attachments = scopes.get(row.id) ?? [];
+        const parsed = parseActiveStoredPolicy(row);
+        if (parsed) {
+          return {
+            ...row,
+            ...parsed.policy,
+            schema_version: 2 as const,
+            compatible: true as const,
+            attachments,
+          };
+        }
+        const { document: _document, ...metadata } = row;
+        return { ...metadata, compatible: false as const, attachments };
+      }),
     };
   }, snapshot);
 }
@@ -522,8 +792,7 @@ async function insertNamedPolicy(
   }
 ) {
   const name = parse(nameSchema, input.name, 'Enter a policy name of 1 to 80 characters.');
-  const { kind, document } = parse(
-    NamedPolicyDocumentSchema,
+  const { kind, document } = parseAuthoredPolicy(
     { kind: input.kind, document: input.document },
     'Invalid named policy document.'
   );
@@ -536,7 +805,7 @@ async function insertNamedPolicy(
       kind,
       name,
       document,
-      schema_version: NAMED_POLICY_SCHEMA_VERSION,
+      schema_version: NAMED_POLICY_V2_SCHEMA_VERSION,
       restrict_to_organization: input.restrictToOrganization,
     })
     .returning();
@@ -578,24 +847,23 @@ async function writeNamedPolicy(
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'No named policy changes supplied.' });
   }
   if (name !== undefined) await assertNameAvailable(tx, organizationId, name, policyId);
-  if (existing.schema_version !== NAMED_POLICY_SCHEMA_VERSION) {
+  if (
+    existing.schema_version !== NAMED_POLICY_V2_SCHEMA_VERSION ||
+    !parseActiveStoredPolicy(existing)
+  ) {
     throw new TRPCError({ code: 'CONFLICT', message: 'This policy version cannot be edited.' });
   }
   assertOrganizationLockSettingAllowed(existing.kind, restrictToOrganization);
   const parsed =
     document === undefined
-      ? parsedPolicy(existing)
-      : parse(
-          NamedPolicyDocumentSchema,
-          { kind: existing.kind, document },
-          'Invalid named policy document.'
-        );
+      ? parsedPolicy(existing).policy
+      : parseAuthoredPolicy({ kind: existing.kind, document }, 'Invalid named policy document.');
   const [row] = await tx
     .update(organization_named_policies)
     .set({
       name,
       document: parsed.document,
-      schema_version: NAMED_POLICY_SCHEMA_VERSION,
+      schema_version: NAMED_POLICY_V2_SCHEMA_VERSION,
       restrict_to_organization: restrictToOrganization,
     })
     .where(
@@ -683,6 +951,12 @@ async function resolveLinkTargetId(
       message: 'The policy does not match this link kind.',
     });
   }
+  if (!parseActiveStoredPolicy(policy)) {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'This policy is incompatible with the active schema.',
+    });
+  }
   return policy.id;
 }
 
@@ -693,73 +967,66 @@ async function writeNamedPolicyLink(
   kind: PolicyKind,
   policyId: string | null
 ) {
-  if (scope.type === 'default')
-    return await writeNamedDefaultPolicyLink(tx, organizationId, kind, policyId);
-  const { groupId } = scope;
   const nextId = await resolveLinkTargetId(tx, organizationId, kind, policyId);
-  const link = organization_group_policy_links;
-  const scopeFilter = and(
-    eq(link.organization_id, organizationId),
-    eq(link.group_id, groupId),
-    eq(link.kind, kind)
-  );
+  const scopeLabel = scope.type === 'default' ? 'organization default' : `group ${scope.groupId}`;
+  const scopeFilter =
+    scope.type === 'default'
+      ? and(
+          eq(organization_default_policy_links.organization_id, organizationId),
+          eq(organization_default_policy_links.kind, kind)
+        )
+      : and(
+          eq(organization_group_policy_links.organization_id, organizationId),
+          eq(organization_group_policy_links.group_id, scope.groupId),
+          eq(organization_group_policy_links.kind, kind)
+        );
+  const link =
+    scope.type === 'default' ? organization_default_policy_links : organization_group_policy_links;
   const [previous] = await tx.select({ id: link.policy_id }).from(link).where(scopeFilter);
   const previousId = previous?.id ?? null;
   if (previousId === nextId) return { result: nextId, change: null };
   if (nextId === null) {
-    await tx.delete(link).where(scopeFilter);
-  } else {
+    if (scope.type === 'default') {
+      await tx.delete(organization_default_policy_links).where(scopeFilter);
+    } else {
+      await tx.delete(organization_group_policy_links).where(scopeFilter);
+    }
+  } else if (scope.type === 'default') {
     await tx
-      .insert(link)
-      .values({ organization_id: organizationId, group_id: groupId, kind, policy_id: nextId })
-      .onConflictDoUpdate({
-        target: [link.organization_id, link.group_id, link.kind],
-        set: { policy_id: nextId },
-      });
-  }
-  return {
-    result: nextId,
-    change: `Set ${kind} link for group ${groupId}: ${previousId ?? 'none'} to ${nextId ?? 'none'}`,
-    details: {
-      id: 'namedPolicy.linked',
-      policyKind: kind,
-      scope: `group ${groupId}`,
-      ...(previousId === null ? {} : { previous: previousId }),
-      ...(nextId === null ? {} : { next: nextId }),
-    } satisfies AuditDetail,
-  };
-}
-
-async function writeNamedDefaultPolicyLink(
-  tx: DrizzleTransaction,
-  organizationId: string,
-  kind: PolicyKind,
-  policyId: string | null
-) {
-  const nextId = await resolveLinkTargetId(tx, organizationId, kind, policyId);
-  const link = organization_default_policy_links;
-  const scopeFilter = and(eq(link.organization_id, organizationId), eq(link.kind, kind));
-  const [previous] = await tx.select({ id: link.policy_id }).from(link).where(scopeFilter);
-  const previousId = previous?.id ?? null;
-  if (previousId === nextId) return { result: nextId, change: null };
-  if (nextId === null) {
-    await tx.delete(link).where(scopeFilter);
-  } else {
-    await tx
-      .insert(link)
+      .insert(organization_default_policy_links)
       .values({ organization_id: organizationId, kind, policy_id: nextId })
       .onConflictDoUpdate({
-        target: [link.organization_id, link.kind],
+        target: [
+          organization_default_policy_links.organization_id,
+          organization_default_policy_links.kind,
+        ],
+        set: { policy_id: nextId },
+      });
+  } else {
+    await tx
+      .insert(organization_group_policy_links)
+      .values({
+        organization_id: organizationId,
+        group_id: scope.groupId,
+        kind,
+        policy_id: nextId,
+      })
+      .onConflictDoUpdate({
+        target: [
+          organization_group_policy_links.organization_id,
+          organization_group_policy_links.group_id,
+          organization_group_policy_links.kind,
+        ],
         set: { policy_id: nextId },
       });
   }
   return {
     result: nextId,
-    change: `Set ${kind} link for organization default: ${previousId ?? 'none'} to ${nextId ?? 'none'}`,
+    change: `Set ${kind} link for ${scopeLabel}: ${previousId ?? 'none'} to ${nextId ?? 'none'}`,
     details: {
       id: 'namedPolicy.linked',
       policyKind: kind,
-      scope: 'organization default',
+      scope: scopeLabel,
       ...(previousId === null ? {} : { previous: previousId }),
       ...(nextId === null ? {} : { next: nextId }),
     } satisfies AuditDetail,
@@ -851,7 +1118,7 @@ export async function setNamedOrganizationPolicyLink(
 export type NamedPolicySource = { id: string; name: string; kind: PolicyKind };
 
 export type NamedPolicyDiagnostics = {
-  response: z.infer<typeof NamedMemberPermissionPolicySchema>;
+  response: z.infer<typeof NamedMemberPermissionPolicyV2Schema>;
   organizationLocksEnabled: boolean;
   restrictsToOrganization: boolean;
   sources: {
@@ -867,17 +1134,32 @@ export type NamedPolicyDiagnostics = {
  */
 export async function getNamedPolicyDiagnostics(
   access: AdminAccess,
-  params: { kiloUserId: string; executionOs?: (typeof NAMED_POLICY_EXECUTION_OSES)[number] }
+  params: { kiloUserId: string; executionOs?: PermissionPolicyExecutionOs }
 ): Promise<NamedPolicyDiagnostics> {
   return await db.transaction(async tx => {
     const { organizationId } = access;
     await assertAdmin(tx, access, false);
     const membership = await getMembership(tx, organizationId, params.kiloUserId);
     if (!membership) throw new TRPCError({ code: 'NOT_FOUND', message: 'Member not found.' });
-    const policyRevision = await getRevision(tx, organizationId);
     const managed =
       membership.plan === 'enterprise' &&
       (await isOrganizationPermissionPolicyEnabled(organizationId, tx));
+    const policyRevision = await getRevision(tx, organizationId);
+    if (!managed) {
+      return {
+        response: validateMemberSnapshot(
+          organizationId,
+          policyRevision,
+          false,
+          [],
+          params.executionOs
+        ),
+        organizationLocksEnabled: false,
+        restrictsToOrganization: false,
+        sources: { defaultPolicies: [], groups: [] },
+      };
+    }
+
     const groups = await tx
       .select({ id: organization_groups.id, name: organization_groups.name })
       .from(organization_group_memberships)
@@ -892,47 +1174,36 @@ export async function getNamedPolicyDiagnostics(
         )
       )
       .orderBy(asc(organization_groups.id));
-    const attachments = managed
-      ? await readAttachments(
-          tx,
-          organizationId,
-          groups.map(group => group.id)
-        )
-      : [];
-    const locksEnabled = managed && organizationLocksEnabled();
-    const policies = managed
-      ? await readAttachedPolicies(tx, organizationId, attachments, locksEnabled)
-      : [];
-    const validated = validateMemberPolicy(
+    const attachments = await readAttachments(
+      tx,
       organizationId,
-      policyRevision,
-      managed,
-      memberPolicy(policies, params.executionOs)
+      groups.map(group => group.id)
     );
-    if (!validated.success)
+    const ids = [...new Set(attachments.map(attachment => attachment.policyId))];
+    const rows = await readAttachedPolicyRows(tx, organizationId, ids, true);
+    const meta = new Map<string, NamedPolicySource>();
+    const attachedPolicies = rows.map(row => {
+      const policy = activeMemberPolicy(row);
+      meta.set(row.id, { id: row.id, name: row.name, kind: row.kind });
+      return {
+        policy,
+        restrictsToOrganization:
+          policy.kind === 'client_configuration' && row.restrict_to_organization,
+      };
+    });
+    if (attachments.some(attachment => !meta.has(attachment.policyId))) {
       throw new TRPCError({
         code: 'INTERNAL_SERVER_ERROR',
-        message: 'Effective named policy does not meet the member policy contract.',
+        message: 'An attached named policy is missing.',
       });
-
-    const meta = new Map<string, NamedPolicySource>();
-    const policyIds = [...new Set(attachments.map(attachment => attachment.policyId))];
-    if (policyIds.length) {
-      const rows = await tx
-        .select({
-          id: organization_named_policies.id,
-          name: organization_named_policies.name,
-          kind: organization_named_policies.kind,
-        })
-        .from(organization_named_policies)
-        .where(
-          and(
-            eq(organization_named_policies.organization_id, organizationId),
-            inArray(organization_named_policies.id, policyIds)
-          )
-        );
-      for (const row of rows) meta.set(row.id, { id: row.id, name: row.name, kind: row.kind });
     }
+    const response = validateMemberSnapshot(
+      organizationId,
+      policyRevision,
+      true,
+      attachedPolicies.map(({ policy }) => policy),
+      params.executionOs
+    );
 
     const defaultPolicies = attachments
       .filter(attachment => attachment.scope.type === 'default')
@@ -950,10 +1221,9 @@ export async function getNamedPolicyDiagnostics(
     }
 
     return {
-      response: validated.data,
-      organizationLocksEnabled: locksEnabled,
-      restrictsToOrganization:
-        locksEnabled && policies.some(policy => policy.restrictsToOrganization),
+      response,
+      organizationLocksEnabled: true,
+      restrictsToOrganization: attachedPolicies.some(item => item.restrictsToOrganization),
       sources: {
         defaultPolicies,
         groups: [...groupSources.entries()].map(([groupId, linked]) => ({

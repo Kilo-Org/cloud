@@ -147,7 +147,7 @@ function validate(root, mobile) {
   );
   assert.equal(mobile.on.pull_request?.['paths-ignore'], undefined);
   assert.deepEqual(root.permissions, { contents: 'read' });
-  assert.deepEqual(root.jobs.changes.permissions, { contents: 'read', 'pull-requests': 'read' });
+  assert.deepEqual(root.jobs.changes.permissions, { contents: 'read', actions: 'read' });
   assert.deepEqual(mobile.permissions, { contents: 'read' });
   assert.ok('workflow_call' in mobile.on, 'mobile release caller must remain enabled');
   assert.equal(

@@ -72,8 +72,6 @@ DEV_CREATOR=
 # Backend app origin for internal API calls (e.g. instance-ready email).
 # In dev, point this at your local Next.js server.
 BACKEND_API_URL=http://localhost:3000
-# Override WEB_INTERNAL_AUTH to "legacy" for local development (wrangler.jsonc sets "sts" for production).
-WEB_INTERNAL_AUTH=legacy
 
 # Tunnel URL (set automatically by the dev-start script)
 # OpenClaw's native kilocode provider hardcodes https://api.kilo.ai/api/gateway/.

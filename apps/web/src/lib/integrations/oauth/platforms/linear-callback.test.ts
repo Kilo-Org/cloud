@@ -12,9 +12,13 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/routers/organizations/utils'
+  ),
   ensureMemberOrganizationAccess: jest.fn(),
 }));
 jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<object>('@sentry/nextjs'),
   captureException: jest.fn(),
   captureMessage: jest.fn(),
 }));

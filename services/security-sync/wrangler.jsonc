@@ -4,7 +4,11 @@
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
   "compatibility_date": "2026-02-26",
-  "compatibility_flags": ["nodejs_compat", "enhanced_error_serialization"],
+  "compatibility_flags": [
+    "nodejs_compat",
+    "enhanced_error_serialization",
+    "webcrypto_modern_algorithms",
+  ],
   "workers_dev": false,
   "observability": {
     "enabled": true,
@@ -39,17 +43,11 @@
   },
   "vars": {
     "ENVIRONMENT": "production",
-    "MANUAL_SYNC_COMMAND_ROUTING_ENABLED": "true",
-    "DISMISS_FINDING_COMMAND_ROUTING_ENABLED": "true",
     "GITHUB_EGRESS_ORIGIN": "https://ghe.kiloapps.io",
     "GITHUB_EGRESS_ORG_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://security-sync.kilosessions.ai",
     "BACKEND_API_URL": "https://app.kilo.ai",
-    // Production pins the dispatch credential to STS; WEB_INTERNAL_AUTH governs the development
-    // environment below only.
-    "SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED": "true",
-    "SECURITY_NOTIFICATION_DISPATCH_ENABLED": "true",
   },
   "triggers": {
     "crons": ["0 */6 * * *", "15 * * * *"],
@@ -94,6 +92,7 @@
       "binding": "GIT_TOKEN_SERVICE",
       "service": "git-token-service",
       "entrypoint": "GitTokenRPCEntrypoint",
+      "props": { "caller": "cloudflare-security-sync" },
     },
     // The production runtime mints scoped Web service tokens over this binding (and bundles no
     // secret: the shared internal secret is granted to no policy).
@@ -113,13 +112,7 @@
       "preview_urls": false,
       "vars": {
         "ENVIRONMENT": "development",
-        "MANUAL_SYNC_COMMAND_ROUTING_ENABLED": "true",
-        "DISMISS_FINDING_COMMAND_ROUTING_ENABLED": "true",
         "BACKEND_API_URL": "http://localhost:3000",
-        // Standalone `wrangler dev --env dev` runs without STS; the local stack overrides this to `sts`.
-        "WEB_INTERNAL_AUTH": "legacy",
-        "SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED": "true",
-        "SECURITY_NOTIFICATION_DISPATCH_ENABLED": "true",
       },
       // No schedule outside production: a config that binds STS runs none
       // (services/sts/test/repo/worker-configs.ts).
@@ -170,6 +163,7 @@
           "binding": "GIT_TOKEN_SERVICE",
           "service": "git-token-service-dev",
           "entrypoint": "GitTokenRPCEntrypoint",
+          "props": { "caller": "cloudflare-security-sync" },
         },
       ],
       "secrets_store_secrets": [

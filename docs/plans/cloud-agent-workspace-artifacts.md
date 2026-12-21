@@ -527,8 +527,7 @@ replacement starts:
 Workspace tail snapshots cover only part of the fleet (`docs/control-plane.md`,
 "Workspace tail snapshots"; `src/control-plane/sandbox/workspace-snapshot.ts`):
 
-- Owners enrolled through `WORKSPACE_SNAPSHOT_IDS` (a single comma-separated user or
-  organization allowlist) only; empty disables the feature.
+- Every owner of a registered workspace.
 - Isolated native Cloudflare Containers and registered `worktree_*` workspaces
   only; standalone sessions and other providers never capture or restore.
 - Capture is best effort and runs once per idle period.
@@ -796,7 +795,7 @@ Main integration:
   `/artifacts` and tells the user its path.
 - Start a replacement without a tail snapshot: R2 is unchanged, the agent sees an
   empty folder, and new files sync.
-- Start a replacement from a tail snapshot (enrolled owner): the folder matches
+- Start a replacement from a tail snapshot: the folder matches
   R2 and nothing is re-uploaded.
 - View states on desktop and mobile web; HTML and SVG downloads save as files.
 

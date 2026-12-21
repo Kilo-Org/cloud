@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import { authDir, feedOrigin, managerOrigin, stsOrigin, utsOrigin } from './auth/paths';
+import { localBrokerCallerKey, localDirectBrokerCallers } from './auth/broker-keys';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 
@@ -670,6 +671,11 @@ function buildServiceDefs(): ServiceDef[] {
       continue;
     }
     const dir = meta.dir ?? name;
+    const brokerCaller = localDirectBrokerCallers[name];
+    const brokerProofArgs =
+      brokerCaller === undefined
+        ? []
+        : ['--var', `STS_BROKER_CALLER_HMAC_KEY:${localBrokerCallerKey(brokerCaller)}`];
 
     if (name === 'nextjs') {
       defs.push({
@@ -684,10 +690,6 @@ function buildServiceDefs(): ServiceDef[] {
           `STS_URL=${stsOrigin}`,
           `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'web.identity')}`,
           `O11Y_SERVICE_URL=${o11yOrigin}`,
-          'GIT_TOKEN_SERVICE_SENDER_AUTH=sts',
-          'SECURITY_NOTIFICATIONS_RECEIVER_AUTH=sts',
-          'NOTIFICATIONS_SENDER_AUTH=sts',
-          'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH=sts',
           'STS_LOCAL_WORKLOAD=web',
           'pnpm',
           'run',
@@ -718,9 +720,6 @@ function buildServiceDefs(): ServiceDef[] {
           `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'ai-gateway.identity')}`,
           `O11Y_SERVICE_URL=${o11yOrigin}`,
           'STS_LOCAL_WORKLOAD=ai-gateway',
-          // The local benchmark Worker mints its catalog tokens at UTS; the gateway verifies
-          // them under this selector (`packages/web-shared/.../bot-catalog-auth.ts`).
-          'BENCHMARK_CATALOG_BEARER_ACCEPT=legacy-and-uts',
           'pnpm',
           'run',
           'dev',
@@ -826,6 +825,7 @@ function buildServiceDefs(): ServiceDef[] {
           '--local',
           '--env-file',
           '.wrangler/.dev.vars.e2e-local',
+          ...brokerProofArgs,
           // `--env dev` is supplied by the package `dev` script
           // (`.wrangler/wrangler.e2e-local.jsonc` keeps `env.dev`), so it must
           // not be repeated here.
@@ -1025,6 +1025,7 @@ function buildServiceDefs(): ServiceDef[] {
       '--ip',
       '0.0.0.0',
       ...(name === 'cloudflare-o11y' ? ['--var', `STS_RESOURCE_ORIGIN:${o11yOrigin}`] : []),
+      ...brokerProofArgs,
     ];
 
     defs.push({

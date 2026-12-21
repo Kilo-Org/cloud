@@ -1,7 +1,6 @@
 import { device_sessions, type User } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
-import { verifyKiloToken } from '@kilocode/worker-utils/kilo-token';
-import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   isKiloCredentialExchangeEligible,
   verifyKiloTokenForPolicy,
@@ -9,7 +8,6 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { expect } from '@jest/globals';
 import { NextRequest } from 'next/server';
-import jwt from 'jsonwebtoken';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { validateAuthorizationHeader } from '@kilocode/web-shared/lib/tokens';
@@ -19,48 +17,36 @@ import { POST as exchangeNativeCredentials } from '@/app/api/auth/native/exchang
 // `classifyAdmissionPayload` requires for an Android Play Integrity payload.
 const androidPlayIntegrityPayload = `${'a'.repeat(30)}.${'b'.repeat(30)}.${'c'.repeat(30)}.${'d'.repeat(30)}.${'e'.repeat(30)}`;
 
-export async function expectNonExchangeableSystemToken(
+export async function expectNonExchangeableCloudAgentToken(
   token: string,
-  user: User,
-  tokenSource: string
+  user: User
 ): Promise<void> {
-  const secret = getEnvVariable('NEXTAUTH_SECRET');
-  const claims = jwt.verify(token, secret, { algorithms: ['HS256'] });
-  if (typeof claims === 'string') throw new Error('Expected an object JWT payload');
-
+  const context = await verifyKiloTokenForPolicy(token, getEnvVariable('NEXTAUTH_SECRET'), {
+    audience: CLOUD_AGENT_NEXT_AUDIENCE,
+    mode: 'required',
+  });
+  const { claims } = context;
   expect(claims).toMatchObject({
+    aud: CLOUD_AGENT_NEXT_AUDIENCE,
     env: process.env.NODE_ENV,
     kiloUserId: user.id,
     apiTokenPepper: user.api_token_pepper,
     version: 3,
-    tokenSource,
+    tokenSource: 'cloud-agent',
+    tokenPurpose: 'human-api',
+    credentialExchange: false,
+    runtimeAdmission: {
+      source: 'user',
+      authorizationUserId: user.id,
+      authorizationPepper: user.api_token_pepper,
+    },
   });
-  if (typeof claims.exp !== 'number' || typeof claims.iat !== 'number') {
-    throw new Error('Expected numeric issued-at and expiration claims');
-  }
-  expect(claims.exp - claims.iat).toBe(30 * 24 * 60 * 60);
-  expect(Object.keys(claims).sort()).toEqual(
-    ['apiTokenPepper', 'env', 'exp', 'iat', 'kiloUserId', 'tokenSource', 'version'].sort()
-  );
-
-  const authorization = await validateAuthorizationHeader(
-    new Headers({ Authorization: `Bearer ${token}` })
-  );
-  expect(authorization).toMatchObject({
-    kiloUserId: user.id,
-    apiTokenPepper: user.api_token_pepper,
-    tokenSource,
-  });
-
-  await expect(verifyKiloToken(token, secret)).resolves.toMatchObject({
-    kiloUserId: user.id,
-    tokenSource,
-  });
-  const context = await verifyKiloTokenForPolicy(token, secret, {
-    audience: KILO_API_AUDIENCE,
-    mode: 'allow-legacy',
-  });
+  expect(claims.exp - claims.iat).toBe(3600);
   expect(isKiloCredentialExchangeEligible(context, { legacy: 'five-year-api' })).toBe(false);
+
+  await expect(
+    validateAuthorizationHeader(new Headers({ Authorization: `Bearer ${token}` }))
+  ).resolves.toMatchObject({ reason: 'audience_not_allowed' });
 
   const getSessions = () =>
     db

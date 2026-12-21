@@ -17,6 +17,7 @@ import {
   addAdminAuditMetadata,
   adminActionContextFromHeaders,
   auditedAdminRoute,
+  redactEmailAddressesInAuditText,
   recordAdminAction,
   setAdminAuditActor,
   setAdminAuditFailureAction,
@@ -65,7 +66,7 @@ export const POST = auditedAdminRoute(
     setAdminAuditFailureAction(auditAction);
     let auditTarget: AdminActionTarget | null = null;
     async function warnAndCreateErrorResponse(message: string) {
-      console.warn(message);
+      console.warn(redactEmailAddressesInAuditText(message));
       if (force200) {
         await recordAdminAction(auditContext, {
           action: auditAction,
@@ -224,16 +225,17 @@ export const POST = auditedAdminRoute(
     const result = await grantCreditForCategory(user, options);
 
     console.log(
-      [
-        result.success ? '[SUCCESS]' : '[FAILURE]',
-        `Processing single email: ${email}`,
-        `Credit amount: $${options.amount_usd}`,
-        `Credit description: "${options.description}"`,
-        `Credit expiry date: ${options.credit_expiry_date?.toISOString() ?? '<no expiry>'}`,
-        `Expiry hours: ${options.expiry_hours ?? '<no expiry hours>'}`,
-        `Credit Category: ${options.credit_category ?? '<no credit category>'}`,
-        `Message: ${result.message}`,
-      ].join(' | ')
+      redactEmailAddressesInAuditText(
+        [
+          result.success ? '[SUCCESS]' : '[FAILURE]',
+          `Recipient user id: ${user.id}`,
+          `Credit amount: $${options.amount_usd}`,
+          `Credit expiry date: ${options.credit_expiry_date?.toISOString() ?? '<no expiry>'}`,
+          `Expiry hours: ${options.expiry_hours ?? '<no expiry hours>'}`,
+          `Credit Category: ${options.credit_category ?? '<no credit category>'}`,
+          `Message: ${result.message}`,
+        ].join(' | ')
+      )
     );
 
     if (!result.success) return warnAndCreateErrorResponse(result.message);

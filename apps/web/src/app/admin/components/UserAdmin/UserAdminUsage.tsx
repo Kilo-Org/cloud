@@ -3,17 +3,24 @@
 import { adminFetch } from '@/lib/admin/admin-fetch';
 
 import { Button } from '@/components/ui/button';
+import { formatUtcDateTime } from '@/components/usage-analytics/format';
 import { useQuery } from '@tanstack/react-query';
 import type { UserDetailProps } from '@/types/admin';
 import { useState, useMemo } from 'react';
 import type {
   ApiResponse,
-  GroupByDimension,
+  OtherDimension,
   GroupedData,
+  TimeDimension,
   TimeWindow,
   UsageForTableDisplay,
 } from '../../api/users/heuristic-analysis/types';
-import { DEFAULT_TIME_WINDOW, TIME_WINDOW_OPTIONS } from '../../api/users/heuristic-analysis/types';
+import {
+  DEFAULT_TIME_WINDOW,
+  OTHER_DIMENSIONS,
+  TIME_DIMENSIONS,
+  TIME_WINDOW_OPTIONS,
+} from '../../api/users/heuristic-analysis/types';
 import { CopyJsonButton } from '@/components/admin/CopyJsonButton';
 import {
   DropdownMenu,
@@ -30,11 +37,26 @@ type TableColumn<T> = {
   visible: boolean;
 };
 
+const bucketLabels = { day: 'Day', week: 'Week starting', month: 'Month' };
+const utcDay = new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', dateStyle: 'medium' });
+const utcMonth = new Intl.DateTimeFormat(undefined, {
+  timeZone: 'UTC',
+  month: 'short',
+  year: 'numeric',
+});
+
+function formatBucket(value: string | null | undefined, grouping: Exclude<TimeDimension, 'total'>) {
+  if (!value) return 'N/A';
+  // Week and month keys include a PostgreSQL midnight suffix. All keys start with the UTC date.
+  const date = new Date(value.slice(0, 10));
+  return (grouping === 'month' ? utcMonth : utcDay).format(date);
+}
+
 const createMicrodollarUsageColumns = (): TableColumn<UsageForTableDisplay>[] => [
   {
     key: 'created_at',
-    title: 'Created At',
-    render: row => (row.created_at ? new Date(row.created_at).toISOString() : 'N/A'),
+    title: 'Created at (UTC)',
+    render: row => (row.created_at ? formatUtcDateTime(row.created_at, 'millisecond') : 'N/A'),
     visible: true,
   },
   {
@@ -208,32 +230,43 @@ const createMicrodollarUsageColumns = (): TableColumn<UsageForTableDisplay>[] =>
   },
 ];
 
+const dimensionLabels: Record<OtherDimension, string> = {
+  organization: 'Organization',
+  model: 'Model',
+  feature: 'Feature',
+};
+
 export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
-  const [timeGrouping, setTimeGrouping] = useState<'day' | 'week' | 'month'>('day');
+  const [timeGrouping, setTimeGrouping] = useState<TimeDimension>('day');
   const [timeWindow, setTimeWindow] = useState<TimeWindow>(DEFAULT_TIME_WINDOW);
-  const [includeFeature, setIncludeFeature] = useState(false);
-  const [includeModel, setIncludeModel] = useState(false);
+  const [selected, setSelected] = useState<Record<OtherDimension, boolean>>({
+    organization: false,
+    model: false,
+    feature: false,
+  });
   const [showRawData, setShowRawData] = useState(false);
-  const [page, setPage] = useState(1);
+  const [cursorStack, setCursorStack] = useState<string[]>([]);
   const [columns, setColumns] = useState(() => createMicrodollarUsageColumns());
   const [showColumnDropdown, setShowColumnDropdown] = useState(false);
 
-  const buildGroupBy = () => {
-    const dimensions: GroupByDimension[] = [timeGrouping];
-    if (includeModel) dimensions.push('model');
-    if (includeFeature) dimensions.push('feature');
-    return dimensions.join(',');
-  };
-
-  const groupBy = buildGroupBy();
+  const page = cursorStack.length + 1;
+  const cursor = cursorStack[cursorStack.length - 1];
+  const dimensions = OTHER_DIMENSIONS.filter(key => selected[key]);
+  const groupBy = [timeGrouping, ...dimensions].join(',');
   const { data, error, isLoading } = useQuery<ApiResponse>({
     queryKey: showRawData
-      ? ['admin-user-usage', id, 'raw', timeWindow, page]
+      ? ['admin-user-usage', id, 'raw', timeWindow, page, cursor]
       : ['admin-user-usage', id, 'grouped', timeWindow, groupBy],
     queryFn: async ({ signal }): Promise<ApiResponse> => {
+      const params = new URLSearchParams({ userId: id, since: timeWindow });
+      if (showRawData) {
+        params.set('page', String(page));
+        params.set('limit', '40');
+        if (cursor) params.set('cursor', cursor);
+      }
       const endpoint = showRawData
-        ? `/admin/api/users/heuristic-analysis/raw?userId=${id}&page=${page}&limit=40&since=${timeWindow}`
-        : `/admin/api/users/heuristic-analysis/grouped?userId=${id}&groupBy=${groupBy}&since=${timeWindow}`;
+        ? `/admin/api/users/heuristic-analysis/raw?${params}`
+        : `/admin/api/users/heuristic-analysis/grouped?${params}&groupBy=${groupBy}`;
 
       const response = await adminFetch(endpoint, { signal });
       if (!response.ok) {
@@ -254,7 +287,6 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
   const fmt = {
     currency: (d: number | null) => (d ? `$${d.toFixed(4)}` : '$0.0000'),
     number: (n: number | null) => (n ? n.toLocaleString() : '0'),
-    date: (s: string | null) => (s ? new Date(s).toISOString() : 'N/A'),
   };
 
   const setColumnVisibility = (columnKey: keyof UsageForTableDisplay, visible: boolean) => {
@@ -272,19 +304,19 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
   const timeGroupingControls = (
     <fieldset>
       <legend className="float-left text-sm font-medium">Time Grouping:</legend>
-      {(['day', 'week', 'month'] as const).map(option => (
+      {TIME_DIMENSIONS.map(option => (
         <label
           key={option}
           className="ml-4 inline-flex flex-row-reverse items-baseline gap-1.5 text-sm capitalize"
         >
-          {option}
+          {option === 'total' ? 'Entire window' : option}
 
           <input
             type="radio"
             name="timeGrouping"
             value={option}
             checked={timeGrouping === option}
-            onChange={e => setTimeGrouping(e.target.value as 'day' | 'week' | 'month')}
+            onChange={() => setTimeGrouping(option)}
             className="h-4 w-4 self-center"
           />
         </label>
@@ -292,25 +324,18 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
     </fieldset>
   );
   const otherGroupingControls = (
-    <div className="flex gap-6">
-      <label className="flex items-center gap-2">
-        <input
-          type="checkbox"
-          checked={includeModel}
-          onChange={e => setIncludeModel(e.target.checked)}
-          className="h-4 w-4"
-        />
-        <span className="text-sm">Group by Model</span>
-      </label>
-      <label className="flex items-center gap-2">
-        <input
-          type="checkbox"
-          checked={includeFeature}
-          onChange={e => setIncludeFeature(e.target.checked)}
-          className="h-4 w-4"
-        />
-        <span className="text-sm">Group by Feature</span>
-      </label>
+    <div className="flex flex-wrap gap-x-6 gap-y-2">
+      {OTHER_DIMENSIONS.map(key => (
+        <label key={key} className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={selected[key]}
+            onChange={e => setSelected({ ...selected, [key]: e.target.checked })}
+            className="h-4 w-4"
+          />
+          <span className="text-sm">Group by {dimensionLabels[key]}</span>
+        </label>
+      ))}
     </div>
   );
   const timeWindowControls = (
@@ -320,7 +345,7 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
         value={timeWindow}
         onChange={e => {
           setTimeWindow(e.target.value as TimeWindow);
-          setPage(1);
+          setCursorStack([]);
         }}
         className="rounded border px-2 py-1 text-sm"
       >
@@ -336,14 +361,14 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
   return (
     <div className="flex flex-col gap-4">
       <h2 className="text-xl font-semibold">Usage</h2>
-      <div className="flex items-center gap-4">
+      <div className="flex flex-wrap items-center gap-4">
         {timeWindowControls}
         <Button
           variant={showRawData ? 'default' : 'outline'}
           size="sm"
           onClick={() => {
             setShowRawData(!showRawData);
-            setPage(1); // Reset pagination when switching views
+            setCursorStack([]); // Reset pagination when switching views
           }}
         >
           {showRawData ? 'Show Grouped Data' : 'Show Raw Data (disable grouping)'}
@@ -385,9 +410,9 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
       {!showRawData && data && 'coverage' in data && (
         <p className="text-muted-foreground text-sm">
           {data.coverage
-            ? `Grouped usage covers ${data.coverage.startDate} until ${data.coverage.endDate}; usage outside that window appears only in the raw data.`
-            : 'Grouped usage has not been built yet; usage appears only in the raw data.'}{' '}
-          Usage in sales demo organizations is not included.
+            ? `Grouped usage covers ${formatUtcDateTime(data.coverage.startDate)} to ${formatUtcDateTime(data.coverage.endDate)} UTC. Switch to raw data for requests outside this range.`
+            : 'Grouped usage isn’t available yet. Switch to raw data to see individual requests.'}{' '}
+          Grouped totals exclude sales demo organizations.
         </p>
       )}
 
@@ -446,16 +471,22 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => setPage(p => Math.max(1, p - 1))}
-                    disabled={paginatedData.pagination.page <= 1}
+                    onClick={() => setCursorStack(stack => stack.slice(0, -1))}
+                    disabled={paginatedData.pagination.page <= 1 || cursorStack.length === 0}
                   >
                     Previous
                   </Button>
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => setPage(p => p + 1)}
-                    disabled={!paginatedData.pagination.hasMore}
+                    onClick={() => {
+                      const nextCursor = paginatedData.pagination.nextCursor;
+                      if (!nextCursor) return;
+                      setCursorStack(stack => [...stack, nextCursor]);
+                    }}
+                    disabled={
+                      !paginatedData.pagination.hasMore || !paginatedData.pagination.nextCursor
+                    }
                   >
                     Next
                   </Button>
@@ -465,20 +496,24 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
           </>
         ) : (
           /* Grouped Data Table */
-          <div>
+          <div className="overflow-x-auto">
             {'truncated' in data && data.truncated && (
               <p className="text-muted-foreground mb-2 text-sm">
-                Showing only the {data.data.length} most recent groups.
+                Showing only the first {data.data.length} groups. Narrow the time window or select
+                fewer grouping keys.
               </p>
             )}
             <table className="w-max text-sm">
               <thead>
                 <tr className="border-b">
-                  <th className="px-1 text-left">
-                    {timeGrouping.charAt(0).toUpperCase() + timeGrouping.slice(1)}
-                  </th>
-                  {includeModel && <th className="px-1 text-left">Model</th>}
-                  {includeFeature && <th className="px-1 text-left">Feature</th>}
+                  {timeGrouping !== 'total' && (
+                    <th className="px-1 text-left">{bucketLabels[timeGrouping]} (UTC)</th>
+                  )}
+                  {dimensions.map(key => (
+                    <th key={key} className="px-1 text-left">
+                      {dimensionLabels[key]}
+                    </th>
+                  ))}
                   <th className="px-1 text-right">Total Records</th>
                   <th className="px-1 text-right">Total Cost</th>
                   <th className="px-1 text-right">Input Tokens</th>
@@ -490,9 +525,14 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
                   const { groups } = item;
                   return (
                     <tr key={JSON.stringify(groups)} className="border-b">
-                      <td className="px-1">{groups[timeGrouping] || 'N/A'}</td>
-                      {includeModel && <td className="px-1">{groups.model || 'N/A'}</td>}
-                      {includeFeature && <td className="px-1">{groups.feature || 'N/A'}</td>}
+                      {timeGrouping !== 'total' && (
+                        <td className="px-1">{formatBucket(groups[timeGrouping], timeGrouping)}</td>
+                      )}
+                      {dimensions.map(key => (
+                        <td key={key} className="max-w-sm px-1 wrap-anywhere">
+                          {groups[key] ?? (key === 'organization' ? 'Personal' : 'N/A')}
+                        </td>
+                      ))}
                       <td className="px-1 text-right">{fmt.number(item.count)}</td>
                       <td className="px-1 text-right">{fmt.currency(item.costDollars)}</td>
                       <td className="px-1 text-right">{fmt.number(item.inputTokens)}</td>

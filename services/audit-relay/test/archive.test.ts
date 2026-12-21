@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ARCHIVE_READ_MAX_COMPRESSED_BYTES,
   ARCHIVE_READ_MAX_INFLATED_BYTES,
+  type ArchiveBucket,
   gzipJson,
   putImmutable,
   readArchivedObjectBounded,
@@ -15,6 +16,50 @@ describe('readArchivedObjectBounded', () => {
     const body = new Uint8Array(ARCHIVE_READ_MAX_COMPRESSED_BYTES + 1);
     await putImmutable(env.AUDIT_ARCHIVE, key, body, 'application/gzip');
     expect(await readArchivedObjectBounded(env.AUDIT_ARCHIVE, key)).toMatchObject({
+      kind: 'corrupt',
+      detail: 'compressed_size',
+    });
+  });
+
+  it('cancels an oversized object body instead of leaving it unread', async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const bucket = {
+      get: async () =>
+        ({
+          size: ARCHIVE_READ_MAX_COMPRESSED_BYTES + 1,
+          body,
+        }) as unknown as R2ObjectBody,
+    } as unknown as ArchiveBucket;
+    expect(
+      await readArchivedObjectBounded(bucket, 'streams/bounded-test/oversized.json.gz')
+    ).toEqual({
+      kind: 'corrupt',
+      detail: 'compressed_size',
+    });
+    expect(cancelled).toBe(true);
+  });
+
+  it('ignores a cancel failure when rejecting an oversized object body', async () => {
+    const body = new ReadableStream<Uint8Array>({
+      cancel() {
+        return Promise.reject(new Error('cancel failed'));
+      },
+    });
+    const bucket = {
+      get: async () =>
+        ({
+          size: ARCHIVE_READ_MAX_COMPRESSED_BYTES + 1,
+          body,
+        }) as unknown as R2ObjectBody,
+    } as unknown as ArchiveBucket;
+    expect(
+      await readArchivedObjectBounded(bucket, 'streams/bounded-test/oversized.json.gz')
+    ).toEqual({
       kind: 'corrupt',
       detail: 'compressed_size',
     });

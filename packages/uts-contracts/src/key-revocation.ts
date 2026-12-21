@@ -18,8 +18,10 @@ export const UTS_KEYS_REVOKE_KID_PATH = '/internal/keys/revoke-kid';
 export const UTS_KEYS_REVOKE_KID_SCOPE = STS_UTS_KEYS_REVOKE_KID.scope;
 
 /**
- * The staff list the scope's subjects name (design 4.3). STS decides who may mint the scope; the
- * name here records that no durable grant, PAT or third-party client can hold it.
+ * The staff list the scope's subjects name (design 4.3). UTS decides who may mint the scope: the
+ * browser-session mint rejects accounts not on the configured staff list, and the staff routes
+ * re-check membership. STS only issues the separate `web` workload credential. The name here
+ * records that no durable grant, PAT or third-party client can hold the scope.
  */
 export const UTS_KEYS_STAFF_LIST = 'kilo-platform-admins';
 

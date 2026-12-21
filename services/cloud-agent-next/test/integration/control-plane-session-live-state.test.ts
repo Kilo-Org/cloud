@@ -1,8 +1,10 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
+import { logger } from '../../src/logger.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import type { ControlPlaneEvent } from '../../src/shared/control-plane-protocol.js';
+import type { SandboxStatusSnapshot } from '../../src/shared/sandbox-status.js';
 import {
   TEST_SESSION_INGEST_LIVE_STATE_KEY,
   type TestSessionIngestLiveState,
@@ -115,6 +117,167 @@ describe('session live-state publications', () => {
 
     expect(statusStreamFetches).toEqual([]);
   });
+
+  it('does not open the status proxy from a bootstrap read while the sandbox has no allocation', async () => {
+    const { stub } = await fixture();
+    const statusStreamFetches = await runInDurableObject(stub, async (instance, state) => {
+      const chat = new WebSocketPair();
+      state.acceptWebSocket(chat[1], ['stream']);
+      const urls: string[] = [];
+      (instance as unknown as { sandboxPeerFor: unknown }).sandboxPeerFor = () => ({
+        fetch: async (request: Request) => {
+          urls.push(request.url);
+          return new Response('Sandbox not allocated', { status: 409 });
+        },
+        getStatusSnapshot: async () => unavailableSnapshot,
+      });
+      await (
+        instance as unknown as { getSandboxStatus: () => Promise<unknown> }
+      ).getSandboxStatus();
+      return urls.filter(url => url.includes('status-stream'));
+    });
+
+    expect(statusStreamFetches).toEqual([]);
+  });
+
+  it('keeps the status proxy attempt from a bootstrap read when the snapshot read fails', async () => {
+    const { stub } = await fixture();
+    const statusStreamFetches = await runInDurableObject(stub, async (instance, state) => {
+      const chat = new WebSocketPair();
+      state.acceptWebSocket(chat[1], ['stream']);
+      const urls: string[] = [];
+      (instance as unknown as { sandboxPeerFor: unknown }).sandboxPeerFor = () => ({
+        fetch: async (request: Request) => {
+          urls.push(request.url);
+          return new Response('Sandbox not allocated', { status: 409 });
+        },
+        getStatusSnapshot: async () => {
+          throw new Error('Snapshot unavailable');
+        },
+      });
+      await (
+        instance as unknown as { getSandboxStatus: () => Promise<unknown> }
+      ).getSandboxStatus();
+      await waitFor(async () => urls.length > 0, 'the status proxy attempt');
+      return urls.filter(url => url.includes('status-stream'));
+    });
+
+    expect(statusStreamFetches).toHaveLength(1);
+  });
+
+  it('publishes live sandbox status to an open chat when the sandbox is prepared', async () => {
+    const { stub } = await fixture();
+    const allocated: SandboxStatusSnapshot = {
+      status: 'active',
+      provider: 'Cloudflare Containers',
+      observedAt: 1,
+      detailCode: 'sandbox_ready',
+      inactivityTimeoutMs: 300_000,
+      estimatedSleepAt: null,
+    };
+    const { statusStreamFetches, published } = await runInDurableObject(
+      stub,
+      async (instance, state) => {
+        const chat = new WebSocketPair();
+        state.acceptWebSocket(chat[1], ['stream']);
+        let sandboxSide: WebSocket | null = null;
+        const urls: string[] = [];
+        (instance as unknown as { sandboxPeerFor: unknown }).sandboxPeerFor = () => ({
+          fetch: async (request: Request) => {
+            urls.push(request.url);
+            const upstream = new WebSocketPair();
+            sandboxSide = upstream[1];
+            sandboxSide.accept();
+            return new Response(null, { status: 101, webSocket: upstream[0] });
+          },
+          getStatusSnapshot: async () => allocated,
+        });
+        const session = instance as unknown as {
+          applyView: (view: unknown) => Promise<void>;
+          sandboxStatusSubscription: WebSocket | null;
+        };
+
+        // The first preparation is the moment the sandbox claims this chat's owner.
+        // Nothing else happens here: no page read, focus change or reconnect.
+        await session.applyView({ state: 'preparing', attemptId: 'attempt-1' });
+        await waitFor(async () => session.sandboxStatusSubscription !== null, 'the status proxy');
+        if (sandboxSide === null) throw new Error('Missing sandbox side socket');
+        (sandboxSide as WebSocket).send(
+          JSON.stringify({ streamEventType: 'cloud.sandbox.status', data: allocated })
+        );
+        const liveState = async () =>
+          (await state.storage.get<TestSessionIngestLiveState[]>(
+            TEST_SESSION_INGEST_LIVE_STATE_KEY
+          )) ?? [];
+        await waitFor(
+          async () => (await liveState()).some(entry => entry.kind === 'sandbox-status'),
+          'the published sandbox status'
+        );
+        const sandboxStatus = (await liveState()).filter(entry => entry.kind === 'sandbox-status');
+        session.sandboxStatusSubscription?.close(1000, 'test finished');
+        return {
+          statusStreamFetches: urls.filter(url => url.includes('status-stream')),
+          published: sandboxStatus.map(entry => entry.sandbox),
+        };
+      }
+    );
+
+    expect(statusStreamFetches).toHaveLength(1);
+    expect(published).toEqual([allocated]);
+  });
+
+  it.each([
+    {
+      status: 409,
+      body: 'Sandbox not allocated',
+      message: 'Sandbox status stream waits for an allocation',
+      outcome: 'not_allocated',
+    },
+    {
+      status: 403,
+      body: 'Sandbox owner mismatch',
+      message: 'Sandbox status stream unavailable',
+      outcome: 'unavailable',
+    },
+  ])(
+    'classifies a status upgrade refused with $status as $outcome',
+    async ({ status, body, message, outcome }) => {
+      const { stub } = await fixture();
+      await runInDurableObject(stub, async (instance, state) => {
+        const chat = new WebSocketPair();
+        state.acceptWebSocket(chat[1], ['stream']);
+        (instance as unknown as { sandboxPeerFor: unknown }).sandboxPeerFor = () => ({
+          fetch: async () => new Response(body, { status }),
+          getStatusSnapshot: async () => unavailableSnapshot,
+        });
+        const withFields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
+        const info = vi.spyOn(logger, 'info');
+        const warn = vi.spyOn(logger, 'warn');
+        try {
+          await (
+            instance as unknown as { openSandboxStatusSubscription: () => Promise<void> }
+          ).openSandboxStatusSubscription();
+          // A sandbox with no owner has nothing to stream, so it is not a failure; a named
+          // owner that does not match stays a warned failure.
+          expect(withFields.mock.calls.map(([fields]) => fields)).toContainEqual(
+            expect.objectContaining({ event: 'cloud_sandbox_status_proxy', outcome })
+          );
+          const reported = status === 409 ? info : warn;
+          const silent = status === 409 ? warn : info;
+          expect(reported).toHaveBeenCalledWith(message);
+          expect(silent).not.toHaveBeenCalledWith(message);
+          expect(
+            (instance as unknown as { sandboxStatusSubscription: WebSocket | null })
+              .sandboxStatusSubscription
+          ).toBeNull();
+        } finally {
+          info.mockRestore();
+          warn.mockRestore();
+          withFields.mockRestore();
+        }
+      });
+    }
+  );
 
   it('opens the status proxy for a browser terminal socket with no chat', async () => {
     const { stub } = await fixture();

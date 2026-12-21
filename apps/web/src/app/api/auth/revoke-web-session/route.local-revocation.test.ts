@@ -52,6 +52,7 @@ describe('POST /api/auth/revoke-web-session localOnly revocation failure', () =>
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: 'revocation_unavailable', retryable: true });
     expect(response.headers.get('x-kilo-session-cleared')).toBeNull();
+    expect(response.headers.get('Clear-Site-Data')).toBeNull();
     expect(response.headers.getSetCookie()).toEqual([]);
     const [row] = await db
       .select({ pepper: kilocode_users.web_session_pepper })

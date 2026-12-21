@@ -309,6 +309,7 @@ describe('the Gateway runtime delegation decision', () => {
       subject,
       boundOrganizationId: organization,
       requireOrganizationHeader: true,
+      runtimeDelegated: true,
     });
   });
 
@@ -319,7 +320,12 @@ describe('the Gateway runtime delegation decision', () => {
       act: { sub: 'cloud-agent-next' },
     });
 
-    expect(decision).toEqual({ kind: 'uts', subject, boundOrganizationId: null });
+    expect(decision).toEqual({
+      kind: 'uts',
+      subject,
+      boundOrganizationId: null,
+      runtimeDelegated: true,
+    });
   });
 
   test('admits the session-bound kilo-web organization inference token', async () => {
@@ -434,9 +440,14 @@ describe('the Gateway org bot key decision', () => {
     });
   });
 
-  test.each(['kwf-scanner', 'kwf-fixer', 'kwf-publisher'])(
+  test.each([
+    ['kwf-e2e-runner', 'bot-internal-kwf-scanner'],
+    ['kwf-scanner', 'bot-internal-kwf-scanner'],
+    ['kwf-fixer', 'bot-internal-kwf-fixer'],
+    ['kwf-publisher', 'bot-internal-kwf-publisher'],
+  ] as const)(
     'admits %s as a UTS internal bot only on routes allowing internal bots',
-    async workload => {
+    async (workload, subject) => {
       const config = utsEnvironmentTransportFor('development', STS_ISSUERS.development);
       expect(config.status).toBe('configured');
       if (config.status !== 'configured') return;
@@ -455,7 +466,6 @@ describe('the Gateway org bot key decision', () => {
           scopeRegistry: config.transport.scopeRegistry,
         },
       });
-      const subject = `bot-internal-${workload}`;
       const issuedAt = Math.floor(Date.now() / 1000);
       const token = await fixture.token({
         sub: subject,

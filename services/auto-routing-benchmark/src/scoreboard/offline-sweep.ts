@@ -1,21 +1,25 @@
-import { createHash } from 'node:crypto';
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import * as z from 'zod';
 import { BenchmarkPairSchema, benchmarkPairKey } from '@kilocode/auto-routing-contracts';
 import type { DeciderCase } from '../datasets/decider-cases';
+import { promptText } from '../decider-prompt';
 import { materializeLongContext } from '../datasets/long-context';
 import { parseKiloRunEvents } from '../kilo-events';
 import { createDeciderJudge } from '../decider-judge';
 import { gradeDeciderOutput } from '../grading';
 import { OPENROUTER_APP_TITLE, OPENROUTER_HTTP_REFERER } from '../openrouter';
 import { OfflineSweepSchema, type OfflineSweep } from './schema';
+import { createScreenCheckpoint } from './screen-runtime';
 import {
+  caseSplitForId,
   containerTtftMs,
   requestDirectSweepCompletion,
   selectSweepCases,
   summarizeSweep,
 } from './sweep';
+
+const CONTAINER_CONTROL_TOKEN_HEADER = 'x-kilo-benchmark-control-token';
 
 const catalogSchema = z.object({
   data: z.array(
@@ -37,15 +41,6 @@ const containerResponseSchema = z.object({
   stdoutLines: z.array(z.string()),
   timedOut: z.boolean().optional(),
 });
-
-const FINAL_ANSWER_SUFFIX =
-  '\n\nIMPORTANT: Your final message must contain ONLY the answer in the exact requested format - no explanations, no preamble, no extra words.';
-
-type SweepResult = OfflineSweep['pairs'][number]['results'][number];
-
-function caseSplit(caseId: string): SweepResult['split'] {
-  return createHash('sha256').update(caseId).digest().readUInt8(0) % 2 === 0 ? 'train' : 'heldOut';
-}
 
 export type OfflineSweepRun = {
   sweep: OfflineSweep;
@@ -82,9 +77,10 @@ export async function runOfflineSweep(
       );
     }
     const sweep = OfflineSweepSchema.parse(JSON.parse(await readFile(values.resume, 'utf8')));
-    sweep.summaries = summarizeSweep(sweep.pairs);
-    await writeFile(`${values.out}.partial`, `${JSON.stringify(sweep, null, 2)}\n`);
-    await rename(`${values.out}.partial`, values.out);
+    await createScreenCheckpoint(values.out, () => {
+      sweep.summaries = summarizeSweep(sweep.pairs);
+      return sweep;
+    })();
     return { sweep, out: values.out, mode: 'summarize' };
   }
   if (!values.pairs || !values.out || values['max-usd'] === undefined) {
@@ -106,10 +102,11 @@ export async function runOfflineSweep(
   const containerUrl = values['container-url'] ? new URL(values['container-url']) : null;
   const cliApiUrl = values['cli-api-url'] ?? env.KILO_CLI_API_URL;
   const kiloToken = env.KILO_TOKEN;
+  const controlToken = env.KILO_BENCHMARK_CONTROL_TOKEN;
   if (cases.some(benchCase => benchCase.taskType === 'agentic_execution')) {
-    if (!containerUrl || !cliApiUrl || !kiloToken) {
+    if (!containerUrl || !cliApiUrl || !kiloToken || !controlToken) {
       throw new Error(
-        'Agentic cases require --container-url, --cli-api-url (or KILO_CLI_API_URL), and KILO_TOKEN'
+        'Agentic cases require --container-url, --cli-api-url (or KILO_CLI_API_URL), KILO_TOKEN, and KILO_BENCHMARK_CONTROL_TOKEN'
       );
     }
     z.url().parse(cliApiUrl);
@@ -184,7 +181,7 @@ export async function runOfflineSweep(
         !benchCase ||
         result.rep >= reps ||
         result.routeKey !== `${benchCase.taskType}/${benchCase.subtaskType}` ||
-        result.split !== caseSplit(result.caseId) ||
+        result.split !== caseSplitForId(result.caseId) ||
         done.has(key)
       ) {
         throw new Error('Resume sweep has incompatible or duplicate case results');
@@ -212,17 +209,11 @@ export async function runOfflineSweep(
     sweep.graderCostUsd += result.costUsd;
     return result;
   };
-  let writes = Promise.resolve();
   const out = values.out;
-  const checkpoint = () => {
+  const checkpoint = createScreenCheckpoint(out, () => {
     sweep.summaries = summarizeSweep(sweep.pairs);
-    const snapshot = `${JSON.stringify(sweep, null, 2)}\n`;
-    writes = writes.then(async () => {
-      await writeFile(`${out}.partial`, snapshot);
-      await rename(`${out}.partial`, out);
-    });
-    return writes;
-  };
+    return sweep;
+  });
   await checkpoint();
   let completed = 0;
   let stopping = false;
@@ -245,7 +236,7 @@ export async function runOfflineSweep(
       const body = agentic
         ? JSON.stringify({
             model: pair.model,
-            prompt: `${prompts.systemPrompt}\n\n${prompts.userPrompt}${FINAL_ANSWER_SUFFIX}`,
+            prompt: promptText(prompts),
             kiloToken,
             kiloApiUrl: cliApiUrl,
             orgId: env.KILO_ORG_ID ?? null,
@@ -281,10 +272,17 @@ export async function runOfflineSweep(
           error = 'Sweep budget exhausted before request';
         } else {
           try {
-            if (!containerUrl) throw new Error('Agentic cases require a container URL');
+            if (!containerUrl || !controlToken) {
+              throw new Error(
+                'Agentic cases require a container URL and KILO_BENCHMARK_CONTROL_TOKEN'
+              );
+            }
             const response = await fetch(new URL('/run', containerUrl), {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                'Content-Type': 'application/json',
+                [CONTAINER_CONTROL_TOKEN_HEADER]: controlToken,
+              },
               body,
               signal: AbortSignal.timeout(195_000 * agenticConcurrency),
             });
@@ -339,7 +337,7 @@ export async function runOfflineSweep(
         caseId: benchCase.id,
         rep,
         routeKey: `${benchCase.taskType}/${benchCase.subtaskType}`,
-        split: caseSplit(benchCase.id),
+        split: caseSplitForId(benchCase.id),
         score,
         costUsd: modelCostUsd,
         graderCostUsd,

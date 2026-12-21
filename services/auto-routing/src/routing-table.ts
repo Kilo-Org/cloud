@@ -19,11 +19,12 @@ type RoutingTableLoad = { env: RoutingTableEnv; ctx?: SecretsExecutionContext };
 
 function createRoutingTableCache(router: AutoRouter) {
   return ttlCached(ROUTING_TABLE_CACHE_TTL_MS, async ({ env, ctx }: RoutingTableLoad) => {
-    const table = await kvReadThrough({
+    const table = await kvReadThrough<RoutingTable>({
       kv: env.AUTO_ROUTING_CONFIG,
       key: routingTableKvKey(router),
       ttlSeconds: 3600,
       fetchOrigin: () => fetchRoutingTableFromOrigin(env, router, ctx),
+      waitUntil: ctx ? promise => ctx.waitUntil(promise) : undefined,
       parse: raw => {
         try {
           const parsed = RoutingTableSchema.safeParse(JSON.parse(raw));
@@ -45,7 +46,7 @@ function createRoutingTableCache(router: AutoRouter) {
         }
       },
     });
-    return table;
+    return table?.value ?? null;
   });
 }
 

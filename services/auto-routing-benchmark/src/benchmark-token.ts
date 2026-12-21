@@ -1,3 +1,4 @@
+import { stsBrokerProof, type AutoRoutingBenchmarkSecretsEnv } from './secrets';
 import * as z from 'zod';
 import {
   DEFAULT_BENCHMARK_ORG_ID,
@@ -20,7 +21,6 @@ import { base64urlToBytes } from '@kilocode/worker-utils/base64url';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
 import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
-import type { AutoRoutingBenchmarkSecretsEnv } from './secrets';
 
 /**
  * The Worker's full `STS` handle: the secret bundle and the web service-token mint. Declared
@@ -120,6 +120,59 @@ const BotTokenBinding = z.object({
   req: z.literal('auto-routing-benchmark'),
 });
 
+const BOT_TOKEN_CACHE_MAX_ENTRIES = 16;
+const BOT_TOKEN_EXPIRY_MARGIN_MS = 60_000;
+const BOT_TOKEN_CACHE_MAX_TTL_MS = 300_000;
+
+type BotTokenCacheEntry = { token: string; expiresAt: number };
+type BotTokenCacheMap = Map<string, BotTokenCacheEntry>;
+
+let botTokenCaches = new WeakMap<BenchmarkStsBinding, WeakMap<typeof fetch, BotTokenCacheMap>>();
+let botTokenCacheGeneration = 0;
+
+/** Clears every cached token and fences in-flight mints from repopulating the cache. */
+export function invalidateBenchmarkBotTokenCache(): void {
+  botTokenCacheGeneration += 1;
+  botTokenCaches = new WeakMap();
+}
+
+function botTokenCacheFor(sts: BenchmarkStsBinding, fetchImpl: typeof fetch): BotTokenCacheMap {
+  let byFetch = botTokenCaches.get(sts);
+  if (byFetch === undefined) {
+    byFetch = new WeakMap();
+    botTokenCaches.set(sts, byFetch);
+  }
+  let cache = byFetch.get(fetchImpl);
+  if (cache === undefined) {
+    cache = new Map();
+    byFetch.set(fetchImpl, cache);
+  }
+  return cache;
+}
+
+function botTokenExpSeconds(token: string): number | undefined {
+  try {
+    const claims: unknown = JSON.parse(
+      new TextDecoder().decode(base64urlToBytes(token.split('.')[1]))
+    );
+    if (typeof claims !== 'object' || claims === null || !('exp' in claims)) return undefined;
+    const exp = (claims as { exp?: unknown }).exp;
+    return typeof exp === 'number' && Number.isFinite(exp) ? exp : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function cacheBotToken(cache: BotTokenCacheMap, key: string, entry: BotTokenCacheEntry): void {
+  cache.delete(key);
+  cache.set(key, entry);
+  while (cache.size > BOT_TOKEN_CACHE_MAX_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
 async function mintBotToken(
   env: BenchmarkBotTokenEnv,
   userId: string,
@@ -132,11 +185,37 @@ async function mintBotToken(
     throw new Error('Benchmark UTS bot identity does not match');
   }
   const issuer = utsIssuerForDestination(env.KILO_CLI_API_URL);
+  if (env.STS === undefined) {
+    throw new Error('Benchmark UTS mint unavailable: sts_binding_missing');
+  }
+  const sts = env.STS;
+  const brokerProof = stsBrokerProof(env);
   const { audience, scope } = destination;
+  const cacheKey = JSON.stringify([
+    brokerProof.environment,
+    issuer,
+    userId,
+    organizationId,
+    audience,
+    scope,
+  ]);
+  const generation = botTokenCacheGeneration;
+  const cache = botTokenCacheFor(sts, fetchImpl);
+  const cached = cache.get(cacheKey);
+  if (cached !== undefined) {
+    if (cached.expiresAt > Date.now()) {
+      cache.delete(cacheKey);
+      cache.set(cacheKey, cached);
+      return cached.token;
+    }
+    cache.delete(cacheKey);
+  }
+  const mintedAt = Date.now();
   const credential = await readStsToken(
-    env.STS,
+    sts,
     { audience: 'uts', scope: UTS_BOT_TOKEN_MINT_SCOPE },
-    ctx
+    ctx,
+    { brokerProof }
   );
   if (credential.kind !== 'token') {
     throw new Error(`Benchmark UTS mint unavailable: ${credential.reason}`);
@@ -164,7 +243,18 @@ async function mintBotToken(
   ) {
     throw new Error('Benchmark UTS mint returned unexpected response');
   }
-  return parsed.data.access_token;
+  const token = parsed.data.access_token;
+  const expiresInMs = parsed.data.expires_in * 1000;
+  let expiresAt =
+    mintedAt + Math.min(expiresInMs - BOT_TOKEN_EXPIRY_MARGIN_MS, BOT_TOKEN_CACHE_MAX_TTL_MS);
+  const jwtExp = botTokenExpSeconds(token);
+  if (jwtExp !== undefined) {
+    expiresAt = Math.min(expiresAt, jwtExp * 1000 - BOT_TOKEN_EXPIRY_MARGIN_MS);
+  }
+  if (expiresAt > Date.now() && generation === botTokenCacheGeneration) {
+    cacheBotToken(cache, cacheKey, { token, expiresAt });
+  }
+  return token;
 }
 
 /**

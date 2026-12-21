@@ -3,17 +3,30 @@ import {
   STS_UTS_CI_BOT_ACCOUNT_PROVISION,
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
+import {
+  INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+  internalBotUserEmail,
+  internalBotUserId,
+  UTS_BOT_ACCOUNT_PATTERN,
+} from './bot-identities';
 import { GATEWAY_CI_BOT_SLUGS, isGatewayCiBotAccountId } from './ci';
-import { UtsAudienceSchema, UtsScopeSchema, type UtsAccessTokenClaims } from './token';
+import {
+  UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+  UtsAudienceSchema,
+  UtsScopeSchema,
+  type UtsAccessTokenClaims,
+} from './token';
 
 /**
  * The bot-token mint (design 5.3, 6.5): a workload that runs as an internal bot account, such as
  * the bouncer watch or the auto-routing benchmark, gets one short-lived UTS access token for that
- * account. It replaces the web app's `/api/internal/bot-token` and its shared mint secret.
+ * account. It replaces the retired Web bot-token mint and its shared mint secret.
  *
  * Request: `POST <issuer>/internal/bot-tokens` with `Authorization: Bearer <STS token>` for
- * audience `uts` and the one STS scope `uts:bot-token.mint`, and a JSON body that names the bot
- * account, one audience and one scope of that audience. The mint Worker's `BOT_TOKEN_POLICIES`
+ * audience `uts` and the one STS scope `uts:bot-token.mint`. Gateway CI bot workloads send
+ * `CiBotTokenRequestSchema`, a JSON body that names only one audience and one scope of that
+ * audience (omitting `account`); other workloads send `BotTokenRequestSchema`, which also names
+ * the bot account. The mint Worker's `BOT_TOKEN_POLICIES`
  * says which bot accounts each calling workload may mint for, in which organization, which scopes
  * and how long; a workload without a policy is refused.
  *
@@ -32,14 +45,13 @@ export const UTS_BOT_TOKEN_MINT_SCOPE = STS_UTS_BOT_TOKEN_MINT.scope;
 
 export const UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE = STS_UTS_CI_BOT_ACCOUNT_PROVISION.scope;
 
-/** Design 5.3: a bot token lives at most 1 hour; each policy sets its own lifetime up to it. */
-export const UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS = 3600;
+const BOUNCER_WATCH_SLUG = 'bouncer-watch';
 
 /** The Watch issuer and both receivers bind this exact bot and payer. */
 export const BOUNCER_WATCH_BOT = {
-  workload: 'bouncer-watch',
-  userId: 'bot-internal-bouncer-watch',
-  organizationId: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
+  workload: BOUNCER_WATCH_SLUG,
+  userId: internalBotUserId(BOUNCER_WATCH_SLUG),
+  organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
 } as const;
 
 export const KWF_INTERNAL_BOT_SLUGS = ['kwf-scanner', 'kwf-fixer', 'kwf-publisher'] as const;
@@ -47,9 +59,13 @@ export const KWF_INTERNAL_BOT_SLUGS = ['kwf-scanner', 'kwf-fixer', 'kwf-publishe
 const fixedInternalBotSlugs = ['bouncer-watch', 'benchmark', ...KWF_INTERNAL_BOT_SLUGS] as const;
 export const FixedInternalBotInputSchema = z.strictObject({ bot: z.enum(fixedInternalBotSlugs) });
 
-const INTERNAL_BOT_PAYER_ORGANIZATION_ID = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
-
 export const KWF_INFERENCE_GRANTS: readonly InternalBotGrant[] = [
+  {
+    workload: 'kwf-e2e-runner',
+    organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+    subjects: ['bot-internal-kwf-scanner'],
+    maxLifetimeSeconds: 900,
+  },
   {
     workload: 'kwf-scanner',
     organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
@@ -72,8 +88,8 @@ export const KWF_INFERENCE_GRANTS: readonly InternalBotGrant[] = [
 
 export function ensurableInternalBotAccount(bot: EnsurableInternalBot) {
   return {
-    userId: `bot-internal-${bot}`,
-    email: `${bot}-internal-bot@kilocode.internal`,
+    userId: internalBotUserId(bot),
+    email: internalBotUserEmail(bot),
     organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
   } as const;
 }
@@ -151,11 +167,7 @@ export type InternalBotAccountResponse = z.infer<typeof InternalBotAccountRespon
  * letter or digit; or a per-organization webhook or CI bot with the organization's lower-case UUID.
  * A policy names the whole account string, never a prefix.
  */
-export const UtsBotAccountSchema = z
-  .string()
-  .regex(
-    /^(?:bot-internal-[a-z0-9][a-z0-9-]{0,40}|bot-(?:webhook|ci)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/
-  );
+export const UtsBotAccountSchema = z.string().regex(UTS_BOT_ACCOUNT_PATTERN);
 
 export const BotTokenRequestSchema = z.strictObject({
   account: UtsBotAccountSchema,
@@ -163,6 +175,10 @@ export const BotTokenRequestSchema = z.strictObject({
   scope: UtsScopeSchema,
 });
 export type BotTokenRequest = z.infer<typeof BotTokenRequestSchema>;
+/**
+ * The request body of a Gateway CI bot workload: `audience` and `scope` only, omitting `account`.
+ * Other workloads send `BotTokenRequestSchema` with `account`, `audience`, and `scope`.
+ */
 export const CiBotTokenRequestSchema = BotTokenRequestSchema.omit({ account: true });
 
 /** The success answer. `expires_in` is the token's whole lifetime in seconds. */
@@ -178,7 +194,9 @@ export type BotTokenResponse = z.infer<typeof BotTokenResponseSchema>;
 /**
  * The refusals with a JSON body `{ error, error_description? }`:
  *
- * * 400 `invalid_request`: the body is not a `BotTokenRequest`.
+ * * 400 `invalid_request`: the body does not match the request schema for the caller: Gateway CI
+ *   bot workloads send `CiBotTokenRequestSchema` (audience and scope only, omitting account),
+ *   while other workloads send `BotTokenRequestSchema` (account, audience, and scope).
  * * 400 `invalid_target`: `audience` is not the audience of `scope`.
  * * 400 `invalid_scope`: the caller's policy for the account does not grant the scope.
  * * 401 `invalid_token`: no STS token, or not a valid one for audience `uts`.
@@ -189,8 +207,10 @@ export type BotTokenResponse = z.infer<typeof BotTokenResponseSchema>;
  *   of the policy's organization in a role the scope allows (`membership_denied`); the reason is
  *   the `error_description`.
  * * 404 `not_found`: the environment configures no policy, so the mint is off.
+ * * 429 `slow_down` with `{ error: 'slow_down', limit: 'caller' }` and `Retry-After`: the calling
+ *   workload exceeded its per-workload rate limit; retry after the indicated delay.
  * * 503 `temporarily_unavailable` with `Retry-After`: the STS key set, the identity store or the
- *   signer did not answer; the only refusal worth a retry.
+ *   signer did not answer; retry after the indicated delay.
  * * 500 `server_error`.
  */
 export const BOT_TOKEN_DENIALS = [

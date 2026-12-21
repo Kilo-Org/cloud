@@ -1,12 +1,21 @@
+import { Buffer } from 'node:buffer';
 import type { UtsEnvironment, UtsOAuthProvider } from '@kilocode/uts-contracts';
+import type { RecoveryTransfer } from '../email/recovery';
 import { and, eq } from 'drizzle-orm';
-import { accounts, signInMethods } from '../../db/schema';
-import { type IdentityStore, type WaitUntil, withIdentityStore } from '../../db/client';
+import { accounts, browserSessions, signInFlows, signInMethods } from '../../db/schema';
+import {
+  type IdentityStore,
+  type IdentityStoreRun,
+  type IdentityStoreSession,
+  type WaitUntil,
+  withIdentityStore,
+} from '../../db/client';
 import type { CliOrgSsoBinding } from '../cli-org-continuation';
 import {
   completeEmailLink,
   finishEmailSignIn,
   readEmailLink,
+  readRecoveryDeadline,
   settleEmailStart,
   startEmail,
   verifyEmailCode,
@@ -15,6 +24,7 @@ import type { AuthMethod, NetworkContext } from '../store';
 import { beginSignUp, completeSignUp, consumeSignUp, readSignUp } from '../signup/store';
 import {
   type OrgAuthority,
+  type OrgAuthorityAnswer,
   type OrgsDirectory,
   type SignInOrgAdmission,
   type SsoAuthority,
@@ -28,10 +38,12 @@ import { sessionAuthorityTarget } from '../../sso-authority/prefetch';
 import {
   type MembershipCheck,
   type SsoDecision,
+  ssoDecisionForAccount,
   ssoRequiredForDomain,
   ssoRequiredForSignIn,
 } from '../identity-settlement';
 import {
+  claimWebLink,
   completeFlow,
   consumeFlow,
   readFlow,
@@ -47,7 +59,20 @@ export type FlowProvider = UtsOAuthProvider | 'workos';
 export type FlowIntent =
   | { kind: 'sign_in'; cliOrgSso?: CliOrgSsoSource }
   /** Adds the method to the session's account; consumes the session's tier A pass. */
-  | { kind: 'link'; sessionTokenHash: Uint8Array; gatePassId: string };
+  | { kind: 'link'; sessionTokenHash: Uint8Array; gatePassId: string }
+  /**
+   * The same link, started by `kilo-web` through a sealed `method-add` handoff: the start binds
+   * the handoff's session, account and open pass to the browser's own `SameSite=Lax` issuer
+   * session cookie (`sessionTokenHash`) so a leaked handoff URL cannot be opened in another
+   * browser. Stored as a `link` flow whose return path names the app page (`appLinkReturnTo`).
+   */
+  | {
+      kind: 'web_link';
+      sessionId: string;
+      accountId: string;
+      gatePassId: string;
+      sessionTokenHash: Uint8Array;
+    };
 
 type CliOrgSsoSource = CliOrgSsoBinding & { sessionTokenHash: Uint8Array };
 
@@ -71,6 +96,16 @@ export type StartFlowInput = {
    */
   ssoConfirmed: { organizationId: string; domains: readonly string[] } | null;
   returnTo: string;
+  /**
+   * The live authority a CLI organization's preflight already resolved in the same request. Omitted
+   * by callers that have none, which resolve it live inside the store.
+   */
+  cliAuthority?: OrgAuthorityAnswer | null;
+  /**
+   * The live authority an IdP confirmation already resolved in the same request. Omitted by callers
+   * that have none, which resolve it live inside the store.
+   */
+  ssoAuthority?: OrgAuthority | null;
 };
 
 export type StartFlowResult =
@@ -104,6 +139,8 @@ export type ProviderIdentity = {
   subject: string;
   /** Only OIDC provides a token issuer. It has been verified against the registration. */
   issuer?: string;
+  /** Upstream OIDC session id (`sid`) from the verified ID token, when provided. */
+  sid?: string;
   /** Lower case; null when the provider gave none. */
   email: string | null;
   /** The provider proved control of `email` (src/signin/providers/specs.ts). */
@@ -140,6 +177,11 @@ export type CompleteFlowInput = {
    * transaction. Null for a provider that is not WorkOS.
    */
   authority?: OrgAuthority | null;
+  /**
+   * The local account owning (provider, subject), read by the callback before its transaction;
+   * present when that read hit and no `resolve` step could have changed the row since.
+   */
+  prefetchedMethod?: { id: string; email: string | null; importedAt: string | null };
   /**
    * The SSO admission of the account the sign-in would open a session for (WorkOS included),
    * resolved before the transaction; the settlement re-reads the account's domain under its lock.
@@ -195,6 +237,21 @@ export type CompleteFlowResult =
       returnTo: string;
     };
 
+export type ClaimWebLinkInput = {
+  stateHash: Uint8Array;
+  binderHash: Uint8Array;
+  provider: UtsOAuthProvider;
+  subject: string;
+  /** The provider address only when the provider proved it; null otherwise. */
+  verifiedEmail: string | null;
+};
+
+export type ClaimWebLinkResult =
+  | { outcome: 'claimed'; accountId: string; returnTo: string }
+  | { outcome: 'local' }
+  | { outcome: 'invalid_state' }
+  | { outcome: 'no_session' | 'gate_required'; returnTo: string };
+
 export type StartEmailInput = {
   environment: UtsEnvironment;
   email: string;
@@ -213,6 +270,7 @@ export type StartEmailInput = {
   clientIp: string | null;
   /** Whether this start itself passed Turnstile (browser starts), as opposed to device attestation. */
   turnstilePassed: boolean;
+  recovery?: RecoveryTransfer;
 };
 
 /**
@@ -225,7 +283,7 @@ export type StartEmailInput = {
 export type StartEmailResult =
   | { outcome: 'stored'; id: string; withCode: boolean; expiresAt: Date }
   | { outcome: 'rate_limited'; retryAfterSeconds: number }
-  | { outcome: 'sso_required' | 'send_limited' };
+  | { outcome: 'sso_required' | 'send_limited' | 'invalid_recovery' };
 
 export type RedeemedEmail = {
   outcome: 'redeemed_email';
@@ -233,6 +291,9 @@ export type RedeemedEmail = {
   email: string;
   /** Whether the redeemed challenge's own start passed Turnstile. */
   turnstilePassed: boolean;
+  /** Whether the browser that redeemed the challenge is the one that started it. */
+  bound: boolean;
+  mailboxRecovery?: string;
 };
 
 export type ResolvedEmailSignIn = Pick<
@@ -241,12 +302,15 @@ export type ResolvedEmailSignIn = Pick<
 > & {
   proof: RedeemedEmail;
   method: 'email_code' | 'email_link';
-  expectedAccount: string;
+  /** The account a recovery proof or Web resolution expects; omitted to settle the local owner. */
+  expectedAccount?: string;
+  recoveryObservedAt?: string;
 };
 
 export type VerifyCodeInput = {
   environment: UtsEnvironment;
   emailHash: Uint8Array;
+  purpose?: 'sign_in' | 'mailbox_recovery';
   /** The send-limit hash of the address (`StartEmailInput.sendLimitHash`). */
   sendLimitHash: Uint8Array;
   codeHash: Uint8Array;
@@ -262,6 +326,8 @@ export type VerifyCodeInput = {
   redeemOnly?: boolean;
 };
 
+export type RecoveryDeadlineInput = Pick<VerifyCodeInput, 'emailHash' | 'binderHashes'>;
+
 export type VerifyCodeResult =
   | RedeemedEmail
   | { outcome: 'signed_in'; returnTo: string; signedIn: SignedIn }
@@ -269,7 +335,13 @@ export type VerifyCodeResult =
    * `bound`: the request holds the binder of the start whose code it was compared with, so it may
    * learn the entries left; false for every other browser and when no code was waiting.
    */
-  | { outcome: 'invalid_code'; entriesLeft: number; returnTo: string | null; bound: boolean }
+  | {
+      outcome: 'invalid_code';
+      entriesLeft: number;
+      returnTo: string | null;
+      bound: boolean;
+      recoveryDeadline?: Date;
+    }
   /**
    * `bound` names whether this browser holds the start's binder. A caller without it must read
    * `codes_stopped` and `code_locked` exactly like an unbound `invalid_code`: neither outcome
@@ -297,14 +369,19 @@ export type EmailLinkResult =
   | RedeemedEmail
   | { outcome: 'signed_in'; returnTo: string; signedIn: SignedIn }
   | { outcome: 'invalid_link' }
-  | { outcome: 'confirm_other_browser'; returnTo: string }
+  | { outcome: 'confirm_other_browser'; email: string; returnTo: string }
   | { outcome: AccountRefusal; returnTo: string };
 
 /**
  * What the link's confirmation page shows: the address, and whether this browser asked. Its
  * `returnTo` is where the link's sign-in returns, which sets the page's `form-action`.
  */
-export type EmailLinkRead = { email: string; binderHash: Uint8Array; returnTo: string } | null;
+export type EmailLinkRead = {
+  email: string;
+  binderHash: Uint8Array;
+  returnTo: string;
+  recovery?: boolean;
+} | null;
 
 /** The session method a new account's first sign-in records. */
 export type SignUpMethod = 'oauth' | 'email_code' | 'email_link';
@@ -328,6 +405,8 @@ export type BeginSignUpInput = {
   name: string | null;
   imageUrl: string | null;
   vercelJa4?: string;
+  providerIssuer?: string | null;
+  providerSid?: string | null;
 };
 
 /** The pending sign-up a card reads: the identity, the one admission id and the return path. */
@@ -346,6 +425,8 @@ export type PendingSignUp = {
   imageUrl: string | null;
   returnTo: string;
   vercelJa4: string | null;
+  providerIssuer?: string | null;
+  providerSid?: string | null;
 };
 
 export type CompleteSignUpInput = {
@@ -392,9 +473,13 @@ export type ProviderSignInStore = {
   ): Promise<boolean>;
   /**
    * Ends a live flow without a sign-in: a resolver refusal that no retry of the same challenge can
-   * change spends it, so one challenge cannot drive more lookups.
+   * change spends it, so one challenge cannot drive more lookups. False when the flow was not live.
    */
-  consumeFlow(stateHash: Uint8Array, binderHash: Uint8Array, provider: FlowProvider): Promise<void>;
+  consumeFlow(
+    stateHash: Uint8Array,
+    binderHash: Uint8Array,
+    provider: FlowProvider
+  ): Promise<boolean>;
   /**
    * The live issuer session a token hash names, when one may still act: the callback compares it
    * with a renewal's bound session before it offers a form bound to that session. Reads only.
@@ -403,7 +488,22 @@ export type ProviderSignInStore = {
     tokenHash: Uint8Array
   ): Promise<{ sessionId: string; accountId: string } | null>;
   completeFlow(input: CompleteFlowInput): Promise<CompleteFlowResult>;
+  /**
+   * Claims a `kilo-web` link flow of a Web-managed account before UTS asks Web to attach the
+   * method: spends the flow and its open Tier A pass under lock after re-reading the live session.
+   * `local` leaves the flow issued for `completeFlow`: the account is not Web-managed. A store
+   * without it (a test stand-in) completes every link through `completeFlow`.
+   */
+  claimWebLink?(input: ClaimWebLinkInput): Promise<ClaimWebLinkResult>;
   localSignInOwner(provider: FlowProvider | 'email', subject: string): Promise<string | undefined>;
+  /**
+   * The local account owning (provider, subject), including the facts admission reads. Optional
+   * so minimal test stand-ins that only implement `localSignInOwner` still work.
+   */
+  localSignInOwnerAccount?: (
+    provider: FlowProvider | 'email',
+    subject: string
+  ) => Promise<{ id: string; email: string | null; importedAt: string | null } | undefined>;
   /**
    * Settles one stored start once its mailer answered: a delivered start supersedes the
    * address's earlier pending codes, an undelivered one exhausts only itself so the code
@@ -417,6 +517,7 @@ export type ProviderSignInStore = {
   }): Promise<void>;
   startEmail(input: StartEmailInput): Promise<StartEmailResult>;
   verifyEmailCode(input: VerifyCodeInput): Promise<VerifyCodeResult>;
+  readRecoveryDeadline(input: RecoveryDeadlineInput): Promise<Date | undefined>;
   completeEmailLink(input: EmailLinkInput): Promise<EmailLinkResult>;
   finishResolvedEmail(
     input: ResolvedEmailSignIn
@@ -438,12 +539,14 @@ export function providerSignInAccess(
   connectionString: string,
   context: WaitUntil,
   sso: SsoAuthority | null,
-  ports: ProviderSignInPorts = {}
+  ports: ProviderSignInPorts = {},
+  session?: IdentityStoreSession
 ): ProviderSignInAccess {
-  return work =>
-    withIdentityStore(connectionString, context, store =>
-      work(identityStoreProviderSignIn(store, sso, ports))
-    );
+  const run: IdentityStoreRun =
+    session === undefined
+      ? work => withIdentityStore(connectionString, context, work)
+      : session.access;
+  return work => run(store => work(identityStoreProviderSignIn(store, sso, ports)));
 }
 
 /**
@@ -484,36 +587,22 @@ async function startAuthority(
  * `unavailable`, so a person Web removed never keeps signing in through WorkOS.
  */
 async function importedMembership(
-  store: IdentityStore,
+  method: { id: string; email: string | null; importedAt: string | null } | null,
   orgs: OrgsDirectory | null,
   signInOrgAdmission: SignInOrgAdmission | null,
-  input: CompleteFlowInput,
   authority: Extract<OrgAuthority, { kind: 'ok' }>
 ): Promise<MembershipCheck> {
-  const method = await store.drizzle(async db => {
-    const [row] = await db
-      .select({ accountId: signInMethods.accountId, importedAt: accounts.importedAt })
-      .from(signInMethods)
-      .innerJoin(accounts, eq(accounts.id, signInMethods.accountId))
-      .where(
-        and(
-          eq(signInMethods.provider, input.provider),
-          eq(signInMethods.providerSubject, input.identity.subject)
-        )
-      );
-    return row;
-  });
-  if (method === undefined) return { kind: 'unavailable' };
+  if (method === null) return { kind: 'unavailable' };
   if (method.importedAt === null) return { kind: 'member' };
   if (signInOrgAdmission !== null) {
     const admitted = await signInOrgAdmission({
-      appUserId: method.accountId,
+      appUserId: method.id,
       appOrganizationId: authority.appOrganizationId,
     });
     return { kind: admitted };
   }
   if (orgs === null) return { kind: 'unavailable' };
-  const membership = await orgMembershipOf(orgs, method.accountId, authority.appOrganizationId);
+  const membership = await orgMembershipOf(orgs, method.id, authority.appOrganizationId);
   if (membership.kind === 'unavailable') return { kind: 'unavailable' };
   return membership.kind === 'ok' ? { kind: 'member' } : { kind: 'denied' };
 }
@@ -549,18 +638,47 @@ export function identityStoreProviderSignIn(
   // the callback's verification never serve a memoized result.
   return {
     startFlow: async input => {
-      const authority = await startAuthority(freshSso, input);
-      const cliAuthority = await cliAuthorityOf(
-        input.intent.kind === 'sign_in' ? input.intent.cliOrgSso : undefined
-      );
+      const authority =
+        input.ssoAuthority !== undefined
+          ? input.ssoAuthority
+          : await startAuthority(freshSso, input);
+      const cliAuthority =
+        input.cliAuthority !== undefined
+          ? input.cliAuthority
+          : await cliAuthorityOf(
+              input.intent.kind === 'sign_in' ? input.intent.cliOrgSso : undefined
+            );
       return await store.transaction(tx => startFlow(tx, input, authority, cliAuthority));
     },
     readFlow: (state, binder, provider) =>
       store.drizzle(db => readFlow(db, state, binder, provider)),
+    claimWebLink: async input => {
+      let sessionSso: OrgAuthority | null | undefined;
+      if (freshSso !== null) {
+        const connection = await store.drizzle(async db => {
+          const [row] = await db
+            .select({ connection: browserSessions.ssoConnectionId })
+            .from(signInFlows)
+            .innerJoin(browserSessions, eq(browserSessions.id, signInFlows.linkSessionId))
+            .where(
+              and(
+                eq(signInFlows.stateHash, Buffer.from(input.stateHash)),
+                eq(signInFlows.binderHash, Buffer.from(input.binderHash)),
+                eq(signInFlows.provider, input.provider),
+                eq(signInFlows.status, 'issued')
+              )
+            );
+          return row?.connection ?? null;
+        });
+        sessionSso =
+          connection === null ? null : await ssoAuthorityForConnection(freshSso, connection);
+      }
+      return await store.transaction(tx => claimWebLink(tx, input, sessionSso));
+    },
     reserveExchangeAttempt: (state, binder, provider) =>
       store.drizzle(db => reserveExchangeAttempt(db, state, binder, provider)),
     consumeFlow: (state, binder, provider) =>
-      store.transaction(tx => consumeFlow(tx, state, binder, provider)),
+      store.drizzle(db => consumeFlow(db, state, binder, provider)),
     readRenewalSession: async tokenHash => {
       const sessionTarget =
         freshSso === null ? null : await store.drizzle(db => sessionAuthorityTarget(db, tokenHash));
@@ -576,37 +694,80 @@ export function identityStoreProviderSignIn(
       });
     },
     completeFlow: async input => {
-      const authority =
-        input.provider === 'workos' &&
-        input.identity.workosConnectionId !== null &&
-        freshSso !== null
-          ? await ssoAuthorityForConnection(freshSso, input.identity.workosConnectionId)
-          : null;
-      const ssoDecision = await store.drizzle(db =>
-        ssoRequiredForSignIn(db, freshSso, {
-          kind: 'method',
-          provider: input.provider,
-          subject: input.identity.subject,
-        })
+      const authorityPromise: Promise<OrgAuthority | null> =
+        input.authority !== undefined
+          ? Promise.resolve(input.authority)
+          : input.provider === 'workos' &&
+              input.identity.workosConnectionId !== null &&
+              freshSso !== null
+            ? ssoAuthorityForConnection(freshSso, input.identity.workosConnectionId)
+            : Promise.resolve(null);
+      const cliSessionTokenHash = input.cliOrgSso?.sessionTokenHash ?? null;
+      const needsSession = freshSso !== null && cliSessionTokenHash !== null;
+      const prefetchedMethod = input.prefetchedMethod;
+      const prefetch: Promise<{
+        method: { id: string; email: string | null; importedAt: string | null } | null;
+        session: Awaited<ReturnType<typeof sessionAuthorityTarget>> | null;
+      }> =
+        prefetchedMethod !== undefined && !needsSession
+          ? Promise.resolve({ method: prefetchedMethod, session: null })
+          : store.drizzle(async db => {
+              const method =
+                prefetchedMethod !== undefined
+                  ? prefetchedMethod
+                  : await (async () => {
+                      const [row] = await db
+                        .select({
+                          id: accounts.id,
+                          email: accounts.primaryEmail,
+                          importedAt: accounts.importedAt,
+                        })
+                        .from(signInMethods)
+                        .innerJoin(accounts, eq(accounts.id, signInMethods.accountId))
+                        .where(
+                          and(
+                            eq(signInMethods.provider, input.provider),
+                            eq(signInMethods.providerSubject, input.identity.subject)
+                          )
+                        );
+                      return row ?? null;
+                    })();
+              const session =
+                freshSso !== null && cliSessionTokenHash !== null
+                  ? await sessionAuthorityTarget(db, cliSessionTokenHash)
+                  : null;
+              return { method, session };
+            });
+      const ssoDecisionPromise = prefetch.then(({ method }) =>
+        ssoDecisionForAccount(freshSso, method)
       );
-      const membership =
-        input.provider === 'workos' && authority?.kind === 'ok'
-          ? await importedMembership(store, orgs, signInOrgAdmission, input, authority)
-          : null;
-
-      const cliAuthority = await cliAuthorityOf(input.cliOrgSso);
-      const sessionTokenHash = input.cliOrgSso?.sessionTokenHash ?? input.sessionTokenHash;
-      const sessionTarget =
-        freshSso === null || sessionTokenHash === null
+      const membershipPromise = Promise.all([authorityPromise, prefetch]).then(
+        async ([authority, { method }]) =>
+          input.provider === 'workos' && authority?.kind === 'ok'
+            ? await importedMembership(method, orgs, signInOrgAdmission, authority)
+            : null
+      );
+      const cliAuthorityPromise = prefetch.then(({ session }) => {
+        const binding = input.cliOrgSso;
+        if (binding === undefined || cliSessionTokenHash === null) return null;
+        if (orgs === null || freshSso === null) return null;
+        return session === null
           ? null
-          : await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
-      const sessionConnection = sessionTarget?.connection ?? null;
-      const sessionSso =
-        freshSso === null || sessionTokenHash === null
-          ? undefined
-          : sessionConnection === null
-            ? null
-            : await ssoAuthorityForConnection(freshSso, sessionConnection);
+          : resolveOrgAuthorityOrNull({ orgs, sso: freshSso }, session.accountId, binding.orgId);
+      });
+      const sessionSsoPromise = prefetch.then(({ session }) => {
+        if (freshSso === null) return undefined;
+        if (cliSessionTokenHash === null) return null;
+        const connection = session?.connection ?? null;
+        return connection === null ? null : ssoAuthorityForConnection(freshSso, connection);
+      });
+      const [authority, ssoDecision, membership, cliAuthority, sessionSso] = await Promise.all([
+        authorityPromise,
+        ssoDecisionPromise,
+        membershipPromise,
+        cliAuthorityPromise,
+        sessionSsoPromise,
+      ]);
       return store.transaction(tx =>
         completeFlow(
           tx,
@@ -624,12 +785,28 @@ export function identityStoreProviderSignIn(
           .where(and(eq(m.provider, provider), eq(m.providerSubject, subject)));
         return owner?.id;
       }),
+    localSignInOwnerAccount: (provider, subject) =>
+      store.drizzle(async db => {
+        const [owner] = await db
+          .select({
+            id: accounts.id,
+            email: accounts.primaryEmail,
+            importedAt: accounts.importedAt,
+          })
+          .from(signInMethods)
+          .innerJoin(accounts, eq(accounts.id, signInMethods.accountId))
+          .where(
+            and(eq(signInMethods.provider, provider), eq(signInMethods.providerSubject, subject))
+          );
+        return owner ?? undefined;
+      }),
 
     startEmail: async input => {
       if (await ssoRequiredForDomain(freshSso, input.email)) return { outcome: 'sso_required' };
       return await store.transaction(tx => startEmail(tx, input));
     },
     settleEmailStart: input => store.transaction(tx => settleEmailStart(tx, input)),
+    readRecoveryDeadline: input => store.drizzle(db => readRecoveryDeadline(db, input)),
     verifyEmailCode: async input => {
       const decision =
         input.redeemOnly === true
@@ -649,6 +826,8 @@ export function identityStoreProviderSignIn(
       return await store.transaction(tx => completeEmailLink(tx, input, decision));
     },
     finishResolvedEmail: async input => {
+      if (input.proof.mailboxRecovery !== undefined && input.recoveryObservedAt === undefined)
+        return { outcome: 'link_required', returnTo: input.proof.returnTo };
       const decision = await store.drizzle(db =>
         ssoRequiredForSignIn(db, freshSso, {
           kind: 'method',
@@ -656,14 +835,18 @@ export function identityStoreProviderSignIn(
           subject: input.proof.email,
         })
       );
+      // Without a local email method and no expected account, the caller resolves Web's account
+      // first: nothing can be settled, so skip opening a write transaction.
+      if (input.expectedAccount === undefined && decision.checkedAccountId === null)
+        return { outcome: 'account_missing', returnTo: input.proof.returnTo };
       return await store.transaction(tx =>
         finishEmailSignIn(tx, input, input.proof, input.method, input.expectedAccount, decision)
       );
     },
     readEmailLink: linkHash => store.drizzle(db => readEmailLink(db, linkHash)),
-    beginSignUp: input => store.transaction(tx => beginSignUp(tx, input)),
+    beginSignUp: input => store.drizzle(db => beginSignUp(db, input)),
     readSignUp: (id, cookieHash) => store.drizzle(db => readSignUp(db, id, cookieHash)),
-    consumeSignUp: (id, cookieHash) => store.transaction(tx => consumeSignUp(tx, id, cookieHash)),
+    consumeSignUp: (id, cookieHash) => store.drizzle(db => consumeSignUp(db, id, cookieHash)),
     completeSignUp: async input => {
       const decision = await store.drizzle(db =>
         ssoRequiredForSignIn(db, freshSso, { kind: 'signup', id: input.id })

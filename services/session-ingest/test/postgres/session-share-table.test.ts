@@ -4,7 +4,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 vi.mock('@kilocode/db/client', async importOriginal => {
   const actual = await importOriginal<typeof DbClient>();
-  return { ...actual, getWorkerDb: vi.fn() };
+  return {
+    ...actual,
+    getWorkerDb: vi.fn(),
+  };
 });
 
 import { createDrizzleClient, getWorkerDb } from '@kilocode/db/client';
@@ -28,6 +31,7 @@ let client: ReturnType<typeof createDrizzleClient>;
 
 function makeEnv(): SessionShareTokenEnv {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: testSts({ SESSION_SHARE_JWT_SECRET: SECRET, NEXTAUTH_SECRET: SECRET }),
     SESSION_SHARE_TOKEN_MIN_IAT: '0',
     HYPERDRIVE: { connectionString: process.env.POSTGRES_URL ?? '' },
@@ -66,7 +70,9 @@ beforeAll(async () => {
   vi.mocked(getWorkerDb).mockReturnValue(client.db);
   await client.db.execute(sql`CREATE TEMP TABLE kilocode_users (
     id text PRIMARY KEY,
-    google_user_name text
+    google_user_name text,
+    blocked_at timestamptz,
+    blocked_reason text
   )`);
   await client.db.execute(sql`CREATE TEMP TABLE organizations (
     id uuid PRIMARY KEY,
@@ -109,15 +115,16 @@ beforeAll(async () => {
     git_branch text,
     session_manifest jsonb NOT NULL DEFAULT '[]'::jsonb
   )`);
-  await client.db.execute(sql`
-    INSERT INTO kilocode_users (id, google_user_name) VALUES (${USER_ID}, 'Shared owner')
-  `);
 });
 
 beforeEach(async () => {
   await client.db.execute(sql`DELETE FROM shared_cloud_agent_sessions`);
   await client.db.execute(sql`DELETE FROM cli_sessions_v2`);
   await client.db.execute(sql`DELETE FROM cloud_agent_worktrees`);
+  await client.db.execute(sql`DELETE FROM kilocode_users`);
+  await client.db.execute(sql`
+    INSERT INTO kilocode_users (id, google_user_name) VALUES (${USER_ID}, 'Shared owner')
+  `);
 });
 
 afterAll(async () => {
@@ -242,6 +249,44 @@ describe('shared_cloud_agent_sessions share lookup', () => {
     `);
     const [row] = result.rows as { revoked_at: string | null }[];
     expect(row?.revoked_at).not.toBeNull();
+  });
+
+  it.each([
+    ['blocked_at', sql`UPDATE kilocode_users SET blocked_at = now() WHERE id = ${USER_ID}`],
+    [
+      'blocked_reason',
+      sql`UPDATE kilocode_users SET blocked_reason = 'erasure-disabled' WHERE id = ${USER_ID}`,
+    ],
+    ['missing owner', sql`DELETE FROM kilocode_users WHERE id = ${USER_ID}`],
+  ])('does not resolve a hosted share for a %s owner', async (_label, mutateOwner) => {
+    await insertShared(LIVE_PUBLIC_ID, null);
+    await client.db.execute(mutateOwner);
+
+    await expect(
+      resolveSessionShareToken(makeEnv(), await tokenFor(LIVE_PUBLIC_ID, true), { now: () => NOW })
+    ).resolves.toBeNull();
+  });
+
+  it.each([
+    ['blocked_at', sql`UPDATE kilocode_users SET blocked_at = now() WHERE id = ${USER_ID}`],
+    [
+      'blocked_reason',
+      sql`UPDATE kilocode_users SET blocked_reason = 'erasure-disabled' WHERE id = ${USER_ID}`,
+    ],
+    ['missing owner', sql`DELETE FROM kilocode_users WHERE id = ${USER_ID}`],
+  ])('does not resolve a legacy share for a %s owner', async (_label, mutateOwner) => {
+    const legacyPublicId = '55555555-5555-4555-8555-555555555555';
+    await client.db.execute(sql`
+      INSERT INTO cli_sessions_v2
+        (session_id, kilo_user_id, organization_id, cloud_agent_session_id, title, public_id, created_at)
+      VALUES
+        (${SESSION_ID}, ${USER_ID}, NULL, NULL, 'Legacy title', ${legacyPublicId}::uuid, now())
+    `);
+    await client.db.execute(mutateOwner);
+
+    await expect(
+      resolveSessionShareToken(makeEnv(), await tokenFor(legacyPublicId), { now: () => NOW })
+    ).resolves.toBeNull();
   });
 
   it('still resolves a legacy cli_sessions_v2 generation', async () => {

@@ -26,10 +26,12 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 
 import { describe, expect, it } from '@jest/globals';
+import { hkdfSync } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { registerOpenAiConnectIntent } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { LEGACY_RAW_SECRET_MAX_IAT } from '@/lib/auth/purpose-jwt-secret';
 import {
   createAccountLinkingSession,
   getAccountLinkingSession,
@@ -42,11 +44,32 @@ const COOKIE_NAME = 'account-linking-session';
 const WEB_SESSION_ID = 'web-session-1';
 const WEB_SESSION_ID_HASH = hashWebSessionId(WEB_SESSION_ID);
 
-function storeCustomToken(claims: Record<string, unknown>): void {
-  const token = jwt.sign(claims, getEnvVariable('NEXTAUTH_SECRET'), {
+/** A key derived from the NextAuth secret, computed here independently of the module. */
+function derivedKey(info: string): Buffer {
+  return Buffer.from(hkdfSync('sha256', getEnvVariable('NEXTAUTH_SECRET'), '', info, 32));
+}
+
+/** Stores a session token signed with `key`; by default as Web signs one, with its purpose key. */
+function storeCustomToken(
+  claims: Record<string, unknown>,
+  key: string | Buffer = derivedKey('kilo:account-linking-session:v1'),
+  keyid: string | null = 'hkdf-v1'
+): void {
+  const token = jwt.sign(claims, key, {
     algorithm: 'HS256',
     expiresIn: 60 * 15,
+    ...(keyid === null ? {} : { keyid }),
   });
+  mockCookieStore.set(COOKIE_NAME, token);
+}
+
+/** Stores a token as Web signed it before the purpose keys: the shared secret and no `kid`. */
+function storeLegacyToken(claims: Record<string, unknown>, iat: number): void {
+  const token = jwt.sign(
+    { ...claims, iat, exp: Math.floor(Date.now() / 1000) + 60 * 15 },
+    getEnvVariable('NEXTAUTH_SECRET'),
+    { algorithm: 'HS256' }
+  );
   mockCookieStore.set(COOKIE_NAME, token);
 }
 
@@ -189,19 +212,59 @@ describe('account linking session', () => {
     }
   });
 
-  it('marks the signed session with its purpose', async () => {
+  it('signs the session with the account-linking key, never the shared secret', async () => {
     await createAccountLinkingSession({
       existingUserId: 'user-1',
       webSessionId: WEB_SESSION_ID,
       targetProvider: 'openai',
     });
+    const token = mockCookieStore.get(COOKIE_NAME) ?? '';
 
-    const claims = jwt.verify(
-      mockCookieStore.get(COOKIE_NAME) ?? '',
-      getEnvVariable('NEXTAUTH_SECRET')
+    expect(jwt.decode(token, { complete: true })?.header).toMatchObject({
+      alg: 'HS256',
+      kid: 'hkdf-v1',
+    });
+    expect(() => jwt.verify(token, getEnvVariable('NEXTAUTH_SECRET'))).toThrow(
+      jwt.JsonWebTokenError
     );
+    expect(jwt.verify(token, derivedKey('kilo:account-linking-session:v1'))).toMatchObject({
+      tokenPurpose: 'account-linking',
+    });
+  });
 
-    expect(claims).toMatchObject({ tokenPurpose: 'account-linking' });
+  it('accepts a pre-rollout session signed with the shared secret and issued by the cutoff', async () => {
+    storeLegacyToken(validClaims(), LEGACY_RAW_SECRET_MAX_IAT);
+
+    await expect(getAccountLinkingSession()).resolves.toMatchObject({ existingUserId: 'user-1' });
+  });
+
+  it('refuses a shared-secret session without a key id issued after the rollout cutoff', async () => {
+    storeLegacyToken(validClaims(), LEGACY_RAW_SECRET_MAX_IAT + 1);
+
+    await expect(getAccountLinkingSession()).resolves.toBeNull();
+  });
+
+  it.each([
+    [
+      'the shared secret under the account-linking key id',
+      getEnvVariable('NEXTAUTH_SECRET'),
+      'hkdf-v1',
+    ],
+    [
+      'the Turnstile key under the account-linking key id',
+      derivedKey('kilo:turnstile-jwt:v1'),
+      'hkdf-v1',
+    ],
+    [
+      'the account-linking key without its key id',
+      derivedKey('kilo:account-linking-session:v1'),
+      null,
+    ],
+    ['an unknown key id', getEnvVariable('NEXTAUTH_SECRET'), 'other'],
+  ] as const)('refuses a session signed with %s', async (_label, key, keyid) => {
+    storeCustomToken(validClaims(), key, keyid);
+
+    await expect(getAccountLinkingSession()).resolves.toBeNull();
   });
 
   it('accepts the well-formed claims the cases below change', async () => {

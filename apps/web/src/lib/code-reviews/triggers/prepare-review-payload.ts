@@ -34,9 +34,15 @@ import {
   sandboxAllocationSchema,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import type { GateThreshold } from '@kilocode/app-shared/code-review';
+import {
+  buildGitLabReviewProjectAccessTokenMaintainerRoleMessage,
+  type GateThreshold,
+} from '@kilocode/app-shared/code-review';
 import { enabledSpecialists, isCouncilActive } from '@kilocode/worker-utils/code-review-council';
-import { DEFAULT_COUNCIL_AGGREGATION_STRATEGY } from '@kilocode/db/schema-types';
+import {
+  CODE_REVIEW_SANDBOX_ALLOCATIONS,
+  DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
+} from '@kilocode/db/schema-types';
 import {
   buildCouncilOrchestratorPrompt,
   buildCouncilRuntimeAgents,
@@ -68,6 +74,7 @@ import {
   findPreviousCompletedReview,
   updatePreviousReviewSummary,
   updateRepositoryReviewInstructionsMetadata,
+  type PreviousReviewLookupOptions,
 } from '../db/code-reviews';
 import type { GitLabLegacyReviewIdentity } from '../db/gitlab-review-identity';
 import { DEFAULT_CODE_REVIEW_MODEL, DEFAULT_CODE_REVIEW_MODE } from '../core/constants';
@@ -97,6 +104,8 @@ import {
 import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
 import { getGitLabMergeRequestCheckoutRef } from '@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-checkout-ref';
 import { getManualCodeReviewConfig } from '../manual-config';
+import { manualThreadResolutionRefusal } from '../thread-resolution/manual-eligibility';
+import { THREAD_RESOLUTION_EVENTS } from '../thread-resolution/events';
 import { mintCodeReviewWorkflowToken } from '../workflow-token';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import type { PlatformIntegration } from '@kilocode/db/schema';
@@ -106,6 +115,7 @@ import { buildThreadResolutionBinding } from '../thread-resolution/binding';
 const BitbucketWorkspaceSlugSchema = z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/);
 const BitbucketRepositorySlugSchema = z.string().regex(/^[A-Za-z0-9_.-]+$/);
 const BitbucketHeadShaSchema = z.string().regex(/^[0-9a-f]{40}$/);
+const GitHubHeadShaSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
 const BitbucketCachedRepositoriesSchema = z.array(
   z
     .object({
@@ -145,6 +155,11 @@ export type SessionInput = {
   githubToken?: string;
   /** GitHub pull request number the review must publish its summary to. */
   githubPullRequestNumber?: number;
+  /** Exact GitHub pull request head commit recorded for the review. */
+  githubExpectedHeadSha?: string;
+  /** GitHub integration the session must authorize through (delegated reviews). */
+  githubIntegrationId?: string;
+  githubAccessPurpose?: 'workflow' | 'agent';
   /** GitLab merge request IID the review must publish its summary to. */
   gitlabMergeRequestIid?: number;
   /** Generic git token for authentication (for GitLab and other platforms) */
@@ -173,7 +188,9 @@ export type SessionInput = {
 
 /**
  * The organization setting this review dispatches with. Personal owners never
- * carry one, even if a stored row somehow names a value.
+ * carry one, even if a stored row somehow names a value. A retired stored value
+ * (Vercel) is omitted, so the review and its follow-ups use the default compute
+ * and a follow-up can reuse the session.
  */
 function savedReviewSandboxAllocation(
   owner: Owner,
@@ -183,7 +200,10 @@ function savedReviewSandboxAllocation(
   const parsed = sandboxAllocationSchema.safeParse(
     (config as { sandbox_allocation?: unknown }).sandbox_allocation
   );
-  return parsed.success ? parsed.data : undefined;
+  return parsed.success &&
+    (CODE_REVIEW_SANDBOX_ALLOCATIONS as readonly string[]).includes(parsed.data)
+    ? parsed.data
+    : undefined;
 }
 
 /**
@@ -213,9 +233,10 @@ export type CodeReviewPayload = {
    */
   reviewAgents: ReviewAgentsConfig;
   /**
-   * Automatic follow-up only: the dispatch-time binding the completion callback
-   * may resolve fixed threads against. Absent when the setting is off, the run
-   * is manual, or the provider cannot prove ownership.
+   * The dispatch-time binding the completion callback may resolve fixed threads
+   * against: an automatic follow-up, or a manual run that publishes to a GitHub
+   * pull request. Absent when the setting is off, the run is Kilo-only or a
+   * manual GitLab review, or the provider cannot prove ownership.
    */
   threadResolution?: CodeReviewThreadResolutionBinding;
 };
@@ -628,9 +649,10 @@ export async function prepareReviewPayload(
           }
           if (pratError instanceof GitLabProjectAccessTokenPermissionError) {
             throw new Error(
-              `Cannot create Project Access Token for GitLab code review. ` +
-                `You need Maintainer role or higher on project ${review.repo_full_name}. ` +
-                `Error: ${pratError.message}`
+              buildGitLabReviewProjectAccessTokenMaintainerRoleMessage(
+                review.repo_full_name,
+                pratError.message
+              )
             );
           }
           throw new Error(
@@ -752,32 +774,35 @@ export async function prepareReviewPayload(
     // Keep previousHeadSha for prompt diff context, but disable session continuation
     // for synthetic review refs: sendMessageV2 does not refetch refs/pull/<n>/head
     // or refs/merge-requests/<iid>/head.
+    const findPriorReview = (options: PreviousReviewLookupOptions = {}) =>
+      findPreviousCompletedReview(
+        {
+          owner,
+          platform,
+          repoFullName: review.repo_full_name,
+          prNumber: review.pr_number,
+          ...(platform === PLATFORM.GITLAB
+            ? {
+                providerRepositoryId: review.provider_repository_id,
+                gitLabInstanceUrl: gitlabInstanceUrl,
+                gitLabLegacyReview,
+              }
+            : {}),
+          platformIntegrationId: requireProviderIntegrationId(
+            review.platform_integration_id,
+            reviewId
+          ),
+        },
+        existingReviewState?.headCommitSha ?? review.head_sha,
+        options
+      );
+
     let previousHeadSha: string | null = null;
     let previousCloudAgentSessionId: string | undefined;
     try {
-      const previousReview =
-        manualConfig === null
-          ? await findPreviousCompletedReview(
-              {
-                owner,
-                platform,
-                repoFullName: review.repo_full_name,
-                prNumber: review.pr_number,
-                ...(platform === PLATFORM.GITLAB
-                  ? {
-                      providerRepositoryId: review.provider_repository_id,
-                      gitLabInstanceUrl: gitlabInstanceUrl,
-                      gitLabLegacyReview,
-                    }
-                  : {}),
-                platformIntegrationId: requireProviderIntegrationId(
-                  review.platform_integration_id,
-                  reviewId
-                ),
-              },
-              existingReviewState?.headCommitSha ?? review.head_sha
-            )
-          : null;
+      // A manual run always reviews the full change; only an automatic follow-up
+      // continues from the previous review.
+      const previousReview = manualConfig === null ? await findPriorReview() : null;
       previousHeadSha = previousReview?.head_sha ?? null;
 
       if (previousReview?.session_id) {
@@ -836,16 +861,54 @@ export async function prepareReviewPayload(
       );
     }
 
-    // 4b. Bind fixed-thread resolution only for an opt-in automatic follow-up. The
-    // binding pins this attempt's head and the prior reviewed head; the completion
-    // callback can resolve only a thread from this shortlist.
+    // 4b. Bind fixed-thread resolution for an opt-in automatic follow-up, or for
+    // a manual review that publishes to GitHub. A Kilo-only or GitLab manual run
+    // binds nothing. The binding pins this attempt's head and the prior reviewed
+    // head; the completion callback can resolve only a thread from this shortlist.
+    let threadResolutionPreviousHeadSha = previousHeadSha;
+    let threadResolutionConfig: CodeReviewAgentConfig | null = config;
+    if (manualConfig !== null && manualThreadResolutionRefusal(review) === null) {
+      // A manual review carries the settings from creation in its prompt. Thread
+      // resolution follows the owner's current settings instead, so a repository
+      // or branch removed after the review was queued cannot bind.
+      const currentConfig = await getAgentConfigForOwner(owner, 'code_review', platform)
+        .then(current => current?.config as CodeReviewAgentConfig | undefined)
+        .catch(() => undefined);
+      if (currentConfig?.auto_resolve_fixed_threads !== true) {
+        threadResolutionConfig = null;
+        logExceptInTest(THREAD_RESOLUTION_EVENTS.bindingSkipped, {
+          reviewId,
+          platform,
+          reason: currentConfig ? 'setting_off' : 'owner_config_unavailable',
+        });
+      } else {
+        threadResolutionConfig = currentConfig;
+        try {
+          // This attempt is the review at the current head, so its prior head is
+          // the latest completed review at a different head. A prior manual review
+          // counts: it can be the one that published the threads.
+          threadResolutionPreviousHeadSha =
+            (await findPriorReview({ includeManualReviews: true }))?.head_sha ?? null;
+        } catch (error) {
+          // Non-critical: without a prior head the review resolves nothing.
+          threadResolutionPreviousHeadSha = null;
+          logExceptInTest(THREAD_RESOLUTION_EVENTS.bindingSkipped, {
+            reviewId,
+            platform,
+            reason: 'prior_head_lookup_failed',
+            error,
+          });
+        }
+      }
+    }
+
     const threadResolution =
-      manualConfig === null && providerIntegration && previousHeadSha
+      providerIntegration && threadResolutionPreviousHeadSha && threadResolutionConfig
         ? await buildThreadResolutionBinding({
             review,
-            config,
-            isManualReview: false,
-            previousHeadSha,
+            config: threadResolutionConfig,
+            isManualReview: manualConfig !== null,
+            previousHeadSha: threadResolutionPreviousHeadSha,
             integration: providerIntegration,
             gitlab:
               platform === PLATFORM.GITLAB && gitlabToken && gitlabInstanceUrl
@@ -914,6 +977,7 @@ export async function prepareReviewPayload(
     const standardModel = config.model_slug || DEFAULT_CODE_REVIEW_MODEL;
     const gateThreshold = config.gate_threshold ?? 'off';
     const githubCheckoutRef = getGitHubPullRequestCheckoutRef(review.pr_number);
+    const githubExpectedHeadSha = GitHubHeadShaSchema.safeParse(review.head_sha);
     // GitLab keeps the merge-request ref after the source branch is deleted, so a
     // review still checks out when the branch disappeared before dispatch.
     const gitlabCheckoutRef = getGitLabMergeRequestCheckoutRef(review.pr_number);
@@ -953,6 +1017,15 @@ export async function prepareReviewPayload(
               githubRepo: review.repo_full_name,
               githubToken,
               githubPullRequestNumber: review.pr_number,
+              ...(githubExpectedHeadSha.success
+                ? { githubExpectedHeadSha: githubExpectedHeadSha.data }
+                : {}),
+              ...(providerIntegration?.github_connection_role === 'agent_only'
+                ? {
+                    githubIntegrationId: providerIntegration.id,
+                    githubAccessPurpose: 'agent' as const,
+                  }
+                : {}),
               platform: 'github',
               kilocodeOrganizationId: owner.type === 'org' ? owner.id : undefined,
               prompt,

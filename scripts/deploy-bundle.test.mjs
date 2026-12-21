@@ -1056,7 +1056,7 @@ function cloudflareLive({
   tag = TAG,
   schedules = [{ cron: '*/5 * * * *' }],
   domains = [
-    { service: 'sts', hostname: 'sts.kiloapps.io', zone_id: 'z1', zone_name: 'kiloapps.io' },
+    { service: 'sts', hostname: 'sts.kilo-sts.dev', zone_id: 'z1', zone_name: 'kilo-sts.dev' },
     { service: 'kilo-chat', hostname: 'chat.kiloapps.io', zone_id: 'z1', zone_name: 'kiloapps.io' },
   ],
   routes = [{ pattern: 'kiloapps.io/*', script: 'sts' }],
@@ -1113,7 +1113,7 @@ function cloudflareLive({
 // observability leaves.
 const STS_SURFACE = {
   routes: null,
-  domains: ['sts.kiloapps.io'],
+  domains: ['sts.kilo-sts.dev'],
   crons: ['*/5 * * * *'],
   consumers: null,
   unmodeled: [],
@@ -1219,7 +1219,7 @@ test('a tag match with a different applied surface deploys and names the surface
         domains: [
           {
             service: 'kilo-chat',
-            hostname: 'sts.kiloapps.io',
+            hostname: 'sts.kilo-sts.dev',
             zone_id: 'z1',
             zone_name: 'kiloapps.io',
           },
@@ -1693,7 +1693,7 @@ test('the surface is what the config declares, and an omitted item is not compar
     expectedSurface({
       name: 'sts',
       routes: [
-        { pattern: 'sts.kiloapps.io', zone_name: 'kiloapps.io', custom_domain: true },
+        { pattern: 'sts.kilo-sts.dev', zone_name: 'kilo-sts.dev', custom_domain: true },
         { pattern: 'kiloapps.io/*', zone_name: 'kiloapps.io' },
         'zeta.kiloapps.io/*',
         { pattern: 'kiloapps.io/*', zone_name: 'kiloapps.io' },
@@ -1720,7 +1720,7 @@ test('the surface is what the config declares, and an omitted item is not compar
       observability: { enabled: false, traces: { enabled: false } },
     }),
     {
-      domains: ['sts.kiloapps.io'],
+      domains: ['sts.kilo-sts.dev'],
       routes: [
         { zone_id: '', zone_name: 'kiloapps.io', pattern: 'kiloapps.io/*' },
         { zone_id: '', zone_name: '', pattern: 'zeta.kiloapps.io/*' },
@@ -1868,7 +1868,7 @@ test('a consumer plan maps wrangler settings onto the Queues API shape', () => {
 test('only a declared surface is compared', () => {
   const expected = {
     routes: [{ zone_id: 'z1', pattern: 'kiloapps.io/*' }],
-    domains: ['sts.kiloapps.io'],
+    domains: ['sts.kilo-sts.dev'],
     crons: ['*/5 * * * *'],
     consumers: null,
     settings: {
@@ -1879,7 +1879,7 @@ test('only a declared surface is compared', () => {
     },
   };
   const live = {
-    domains: ['sts.kiloapps.io'],
+    domains: ['sts.kilo-sts.dev'],
     routes: [{ zone_id: 'z1', pattern: 'kiloapps.io/*' }],
     crons: ['*/5 * * * *'],
     consumers: [],

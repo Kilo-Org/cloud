@@ -24,6 +24,7 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import {
   Trash2,
@@ -53,8 +54,8 @@ import {
 import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
 import { getCodingPlanManagedKeyLabel } from '@/components/subscriptions/coding-plans/coding-plan-provider';
 import { BYOKRoutingPreview } from '@/components/organizations/byok/BYOKRoutingPreview';
+import { formatByokDate } from '@/lib/byok/format-date';
 import {
-  ADD_BYOK_PROVIDERS,
   BYOK_PROVIDERS,
   DIRECT_BYOK_PROVIDERS_LIST,
   getByokProviderDisplayName,
@@ -170,7 +171,7 @@ function BYOKSetupGuideLink() {
       href="https://kilo.ai/docs/getting-started/byok"
       target="_blank"
       rel="noopener noreferrer"
-      className="text-muted-foreground hover:text-foreground text-sm underline underline-offset-4 transition-colors"
+      className="text-muted-foreground hover:text-foreground focus-visible:ring-ring pointer-coarse:min-h-11 inline-flex items-center rounded-sm text-sm underline underline-offset-4 transition-colors focus-visible:ring-2 focus-visible:outline-none"
     >
       View the BYOK setup guide
     </a>
@@ -187,7 +188,7 @@ function SupportedModelsList({ models }: { models: string[] }) {
       <button
         type="button"
         onClick={() => setExpanded(v => !v)}
-        className="text-muted-foreground hover:text-foreground flex items-center gap-1 text-xs transition-colors"
+        className="text-muted-foreground hover:text-foreground focus-visible:ring-ring pointer-coarse:min-h-11 flex items-center gap-1 rounded-sm text-xs transition-colors focus-visible:ring-2 focus-visible:outline-none"
       >
         {expanded ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
         {models.length} supported model{models.length !== 1 ? 's' : ''}
@@ -291,7 +292,7 @@ function KeyPriorityControls({
           id={reorderButtonId(keyId, 'up')}
           variant="secondary"
           size="sm"
-          className="size-9 p-0 aria-disabled:opacity-50 @2xl:size-8"
+          className="size-9 p-0 aria-disabled:opacity-50 @2xl:size-8 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
           onClick={() => {
             if (!saving) onMove('up');
           }}
@@ -305,7 +306,7 @@ function KeyPriorityControls({
           id={reorderButtonId(keyId, 'down')}
           variant="secondary"
           size="sm"
-          className="size-9 p-0 aria-disabled:opacity-50 @2xl:size-8"
+          className="size-9 p-0 aria-disabled:opacity-50 @2xl:size-8 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
           onClick={() => {
             if (!saving) onMove('down');
           }}
@@ -377,10 +378,6 @@ function byokKeyTestMessage(result: BYOKKeyTestResult, providerId: string | unde
         : 'This provider is no longer supported.';
     case 'unreadable-key':
       return 'API key test failed: the stored key could not be read. Try again later.';
-    case 'deprecated-provider':
-      return providerId
-        ? `${getByokProviderDisplayName(providerId)} is deprecated and its API key can no longer be tested.`
-        : 'This provider is deprecated and its API key can no longer be tested.';
     case 'rejected':
       return providerId
         ? `API key test failed: ${getByokProviderDisplayName(providerId)} rejected this API key. Check that the key is correct and has not been revoked.`
@@ -424,9 +421,14 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
   // Build query options - only include organizationId if provided
   const listQueryInput = organizationId ? { organizationId } : {};
 
-  const { data: keys, isLoading: keysLoading } = useQuery(
-    trpc.byok.list.queryOptions(listQueryInput)
-  );
+  const {
+    data: keys,
+    isLoading: keysLoading,
+    error: keysError,
+    refetch: refetchKeys,
+  } = useQuery(trpc.byok.list.queryOptions(listQueryInput));
+  const keysErrorCode = keysError?.data?.code;
+  const keysErrorNonRetryable = keysErrorCode === 'UNAUTHORIZED' || keysErrorCode === 'FORBIDDEN';
 
   const { data: supportedModels } = useQuery(trpc.byok.listSupportedModels.queryOptions());
   const { data: catalogModeSupportedModels } = useQuery(
@@ -753,14 +755,58 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
     return (
       <div className="space-y-4">
         <BYOKDescription showsCodingPlanKey={showsCodingPlanKey} />
+        <Card aria-busy="true">
+          <CardHeader className="grid grid-cols-[1fr_auto] items-start gap-4 pb-4">
+            <div className="flex flex-col gap-2">
+              <CardTitle>BYOK API Keys</CardTitle>
+            </div>
+            <Skeleton className="h-8 w-24" />
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <span className="sr-only">Loading API keys</span>
+            <Skeleton className="h-6 w-48" />
+            <Skeleton className="h-14 w-full" />
+            <Skeleton className="h-14 w-full" />
+          </CardContent>
+          <CardFooter>
+            <BYOKSetupGuideLink />
+          </CardFooter>
+        </Card>
+      </div>
+    );
+  }
+
+  if (keysError && !keys) {
+    return (
+      <div className="space-y-4">
+        <BYOKDescription showsCodingPlanKey={showsCodingPlanKey} />
         <Card>
-          <CardHeader>
+          <CardHeader className="grid grid-cols-[1fr_auto] items-start gap-4 pb-4">
             <div className="flex flex-col gap-2">
               <CardTitle>BYOK API Keys</CardTitle>
             </div>
           </CardHeader>
           <CardContent>
-            <div className="text-muted-foreground">Loading&hellip;</div>
+            <Alert variant="destructive">
+              <AlertTriangle className="size-4" />
+              <AlertDescription>
+                {keysErrorNonRetryable
+                  ? keysErrorCode === 'UNAUTHORIZED'
+                    ? 'Sign in again to view and manage your API keys.'
+                    : 'You do not have permission to view and manage these API keys.'
+                  : 'We could not load your API keys.'}
+                {!keysErrorNonRetryable ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="pointer-coarse:min-h-11"
+                    onClick={() => void refetchKeys()}
+                  >
+                    Try again
+                  </Button>
+                ) : null}
+              </AlertDescription>
+            </Alert>
           </CardContent>
           <CardFooter>
             <BYOKSetupGuideLink />
@@ -797,12 +843,17 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                 onClick={() => setPrivateProviderDialog({ open: true, editingKeyId: null })}
                 size="sm"
                 variant="outline"
+                className="pointer-coarse:min-h-11"
               >
                 <Plus className="mr-2 size-4" />
                 Add private provider
               </Button>
             ) : null}
-            <Button onClick={() => setIsDialogOpen(true)} size="sm">
+            <Button
+              onClick={() => setIsDialogOpen(true)}
+              size="sm"
+              className="pointer-coarse:min-h-11"
+            >
               <Plus className="mr-2 size-4" />
               Add Key
             </Button>
@@ -930,7 +981,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                           <span className="@2xl:hidden" aria-hidden="true">
                             Created{' '}
                           </span>
-                          {new Date(key.created_at).toLocaleDateString()}
+                          {formatByokDate(key.created_at)}
                         </td>
                         <td role="cell" className="@2xl:table-cell @2xl:p-4">
                           <div className="flex items-center gap-3">
@@ -956,6 +1007,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                             <Button
                               variant="secondary"
                               size="sm"
+                              className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                               onClick={() =>
                                 testMutation.mutate({
                                   ...(organizationId && { organizationId }),
@@ -973,6 +1025,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                                 <Button
                                   variant="secondary"
                                   size="sm"
+                                  className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                                   onClick={() => handleEdit(key.id)}
                                   disabled={updateMutation.isPending}
                                   aria-label={`Update ${objectLabel}`}
@@ -982,6 +1035,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                                 <Button
                                   variant="secondary"
                                   size="sm"
+                                  className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                                   onClick={() => handleDelete(key.id, objectLabel)}
                                   disabled={deleteMutation.isPending}
                                   aria-label={`Delete ${objectLabel}`}
@@ -999,9 +1053,11 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
               </table>
             </div>
           ) : (
-            <div className="rounded-lg border border-dashed py-12 text-center">
-              <p className="text-muted-foreground mb-4">No BYOK keys configured</p>
-              <Button onClick={() => setIsDialogOpen(true)}>Add Your First Key</Button>
+            <div className="rounded-lg border border-dashed px-4 py-12 text-center">
+              <p className="type-body text-muted-foreground">No BYOK keys configured</p>
+              <p className="type-label text-muted-foreground mt-1">
+                Use Add Key to route supported models through your own provider billing.
+              </p>
             </div>
           )}
         </CardContent>
@@ -1027,7 +1083,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                     <SelectValue placeholder="Select provider" />
                   </SelectTrigger>
                   <SelectContent>
-                    {(editingKeyId ? BYOK_PROVIDERS : ADD_BYOK_PROVIDERS).map(provider => {
+                    {BYOK_PROVIDERS.map(provider => {
                       const isDisabled = !editingKeyId && hasExistingKey(provider.id);
                       return (
                         <SelectItem

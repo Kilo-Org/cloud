@@ -1,0 +1,1 @@
+CREATE INDEX `idx_events_kilocode_removals` ON `events` (`session_id`,json_extract(`payload`, '$.event'),json_extract(`payload`, '$.properties.messageID')) WHERE "events"."stream_event_type" = 'kilocode' AND json_valid("events"."payload") AND (json_extract("events"."payload", '$.event') = 'message.removed' OR json_extract("events"."payload", '$.event') = 'message.part.removed');

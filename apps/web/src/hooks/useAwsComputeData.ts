@@ -56,6 +56,7 @@ export function useAwsComputeData(organizationId?: string) {
       organizationId !== undefined
         ? client.organizations.awsCompute.updateInstructions.mutate({ organizationId })
         : client.awsCompute.updateInstructions.mutate(),
+    onSuccess: invalidate,
   });
   const validate = useMutation({
     mutationKey: [...statusOptions.queryKey, 'validate'],

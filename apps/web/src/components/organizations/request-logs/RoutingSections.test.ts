@@ -2,8 +2,9 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { parseHTML } from 'linkedom';
+import { parseRoutingDetails } from '@/lib/request-logs/routing-details';
 import type {
-  RequestLogByokFailoverAttempt,
+  RequestLogRouteFailoverAttempt,
   RequestLogRoutingDetails,
 } from '@/lib/request-logs/routing-details';
 import type { RoutingSections as RoutingSectionsComponent } from './RequestLogDetailsSheet';
@@ -21,7 +22,7 @@ afterAll(() => {
   else Reflect.deleteProperty(globalThis, 'React');
 });
 
-function routing(attempts: RequestLogByokFailoverAttempt[]): RequestLogRoutingDetails {
+function routing(attempts: RequestLogRouteFailoverAttempt[]): RequestLogRoutingDetails {
   return {
     requested_model: 'openai/gpt-5',
     api_kind: 'chat_completions',
@@ -58,7 +59,7 @@ function candidateRows(document: Document) {
   );
 }
 
-const openAiFailed: RequestLogByokFailoverAttempt = {
+const openAiFailed: RequestLogRouteFailoverAttempt = {
   provider_type: 'vercel',
   byok_provider_ids: ['openai'],
   status: 429,
@@ -173,7 +174,7 @@ describe('RoutingSections private providers', () => {
 
   function privateProviderRouting(
     overrides: Partial<RequestLogRoutingDetails>,
-    attempts: RequestLogByokFailoverAttempt[] = []
+    attempts: RequestLogRouteFailoverAttempt[] = []
   ): RequestLogRoutingDetails {
     return {
       ...routing(attempts),
@@ -303,7 +304,7 @@ describe('RoutingSections private providers', () => {
   });
 });
 
-function partnerRouting(attempts: RequestLogByokFailoverAttempt[]): RequestLogRoutingDetails {
+function partnerRouting(attempts: RequestLogRouteFailoverAttempt[]): RequestLogRoutingDetails {
   return {
     ...routing(attempts),
     requested_model: 'deepseek/deepseek-v4.1-flash-1017',
@@ -329,7 +330,7 @@ function partnerRouting(attempts: RequestLogByokFailoverAttempt[]): RequestLogRo
   };
 }
 
-const partnerFailed: RequestLogByokFailoverAttempt = {
+const partnerFailed: RequestLogRouteFailoverAttempt = {
   provider_type: 'partner',
   byok_provider_ids: [],
   status: 400,
@@ -457,7 +458,7 @@ describe('RoutingSections Kilo credits fallback', () => {
     return { ...routing([]), owner_type: 'organization', byok_candidates: [], ...overrides };
   }
 
-  function organizationRouting(attempts: RequestLogByokFailoverAttempt[]) {
+  function organizationRouting(attempts: RequestLogRouteFailoverAttempt[]) {
     return { ...routing(attempts), owner_type: 'organization' };
   }
 
@@ -568,7 +569,7 @@ describe('RoutingSections Kilo credits fallback', () => {
     expect(text).toContain('Rejected: the ChatGPT connection must be reconnected');
   });
 
-  const byokFailed: RequestLogByokFailoverAttempt = {
+  const byokFailed: RequestLogRouteFailoverAttempt = {
     provider_type: 'vercel',
     byok_provider_ids: ['openai'],
     status: 429,
@@ -576,7 +577,7 @@ describe('RoutingSections Kilo credits fallback', () => {
     duration_ms: 412,
     outcome: 'failed-over',
   };
-  const kiloServed: RequestLogByokFailoverAttempt = {
+  const kiloServed: RequestLogRouteFailoverAttempt = {
     provider_type: 'openrouter',
     byok_provider_ids: [],
     status: 200,
@@ -793,7 +794,7 @@ describe('RoutingSections Kilo credits fallback', () => {
     expect(text).not.toContain('your account');
   });
 
-  const chatGptFailed: RequestLogByokFailoverAttempt = {
+  const chatGptFailed: RequestLogRouteFailoverAttempt = {
     provider_type: 'openai-chatgpt',
     byok_provider_ids: [],
     status: 401,
@@ -802,7 +803,7 @@ describe('RoutingSections Kilo credits fallback', () => {
     outcome: 'failed-over',
   };
 
-  const claudeFailed: RequestLogByokFailoverAttempt = {
+  const claudeFailed: RequestLogRouteFailoverAttempt = {
     ...chatGptFailed,
     provider_type: 'claude-billing',
     status: 402,
@@ -811,7 +812,7 @@ describe('RoutingSections Kilo credits fallback', () => {
 
   function subscriptionRouting(
     route: 'chatgpt' | 'claude-billing',
-    attempts: RequestLogByokFailoverAttempt[]
+    attempts: RequestLogRouteFailoverAttempt[]
   ): RequestLogRoutingDetails {
     const chatGpt = route === 'chatgpt';
     return {
@@ -834,6 +835,34 @@ describe('RoutingSections Kilo credits fallback', () => {
       step => step.textContent ?? ''
     );
   }
+
+  it('shows the final ChatGPT usage limit instead of a successful subscription charge', () => {
+    const code = 'subscription_sharing_usage_limit_exceeded';
+    const details = parseRoutingDetails(
+      JSON.stringify({
+        ...subscriptionRouting('chatgpt', []),
+        upstream_error_code: code,
+      })
+    );
+    if (!details) throw new Error('Missing routing details');
+    const text = render(details).body.textContent;
+    expect(text).toContain('ChatGPT usage limit reached');
+    expect(text).toContain(code);
+    expect(text).not.toContain('Served by the ChatGPT connection');
+    expect(text).not.toContain('Paid by:');
+  });
+
+  it('does not infer the final provider from the initial ChatGPT selection after failover', () => {
+    const text = render({
+      ...subscriptionRouting('chatgpt', [
+        chatGptFailed,
+        { byok_provider_ids: [], outcome: 'failed', kilo_credits_fallback: true },
+      ]),
+      upstream_error_code: 'subscription_sharing_usage_limit_exceeded',
+    }).body.textContent;
+    expect(text).toContain('Provider error');
+    expect(text).not.toContain('ChatGPT usage limit reached');
+  });
 
   it('does not call a failed ChatGPT connection a BYOK route before the Kilo fallback', () => {
     const document = render({

@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  INTERNAL_READ_PROXY_AUTH_HEADER_PATTERN,
+  INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN,
+} from './internal-read-proxy-secret-patterns';
 
 export const INTERNAL_READ_PROXY_R2_BUCKETS = {
   'cloud-agent-runtime': {
@@ -77,31 +81,22 @@ export const InternalReadProxyR2AllowedBucketsSchema = z
 const INVALID_PREFIX_CHAR = /[\u0000-\u0020\u007f\ud800-\udfff\\]/u;
 
 /**
- * Credential-like value patterns the audit allowlist (`isInternalReadProxyAuditEvent` in
- * `internal-read-proxy.ts`) rejects in any attribute. They live in this leaf module because
- * `internal-read-proxy.ts` imports the R2 grant schemas from here, so importing them back
- * would be circular; both modules share this one definition so a prefix that would poison
- * the `token.issued` audit event is refused at mint-schema parse instead of inside the
- * ledger transaction.
+ * Credential-like values the audit allowlist (`isInternalReadProxyAuditEvent` in
+ * `internal-read-proxy.ts`) rejects in any attribute. The shared prefix and Authorization-header
+ * patterns live in the leaf `./internal-read-proxy-secret-patterns` module so the Worker guards
+ * and this contract check use one definition; a prefix that would poison the `token.issued` audit
+ * event is refused at mint-schema parse instead of inside the ledger transaction.
  */
-const SAFE_ATTR_VALUE_FORBIDDEN =
-  /kilo_irp_|kilo_pat_|kilo_bot_|postgresql:\/\/|postgres:\/\/|xaat-|xapt-|sntry[su]_|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/i;
 // Case-sensitive: avoids false positives on lowercase `task-…` or `surveyj.users.id` identifiers
 // in SQL previews while keeping provider key prefixes and `eyJ` JWT headers strict.
 const SAFE_ATTR_VALUE_FORBIDDEN_EXACT =
   /(?<![A-Za-z])sk-[A-Za-z0-9_-]{16,}|(?<![A-Za-z])ghp_[A-Za-z0-9]{20,}|(?<![A-Za-z])github_pat_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\./;
-// Header-context auth check applied across all attributes (including `sqlPreview`). Requires a
-// non-operator 6+ char credential token and excludes SQL keywords so valid SQL array slices such
-// as `arr[t$authorization:basic + 1]` pass while pasted `Authorization: Bearer/Basic` headers fail.
-const SAFE_ATTR_HEADER_FORBIDDEN =
-  /(?<![.$\w])authorization\s*:\s*(?:bearer|basic)\s+(?!(?:and|or|is|in|as|from|where|then|else|end|null|true|false|collate)(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9][A-Za-z0-9._~+/=-]{5,}/i;
-
 export function containsForbiddenSecretValue(value: unknown): boolean {
   if (typeof value === 'string') {
     return (
-      SAFE_ATTR_VALUE_FORBIDDEN.test(value) ||
+      INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN.test(value) ||
       SAFE_ATTR_VALUE_FORBIDDEN_EXACT.test(value) ||
-      SAFE_ATTR_HEADER_FORBIDDEN.test(value)
+      INTERNAL_READ_PROXY_AUTH_HEADER_PATTERN.test(value)
     );
   }
   if (Array.isArray(value)) return value.some(containsForbiddenSecretValue);

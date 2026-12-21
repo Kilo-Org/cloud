@@ -137,7 +137,7 @@ export function bundleResponse(result: BundleResult): Response {
 }
 
 function identityVerifier(config: StsConfig, policies: PolicyIndex): IdentityVerifier {
-  const key = `${config.issuer}|${config.environment}|${config.secondaryIssuer ?? ''}`;
+  const key = `${config.issuer}|${config.environment}`;
   const cached = verifierCache;
   if (cached !== null && cached.key === key && cached.policies === policies) {
     return cached.instance;
@@ -145,7 +145,7 @@ function identityVerifier(config: StsConfig, policies: PolicyIndex): IdentityVer
   const instance = new IdentityVerifier({
     policiesForIssuer: issuer => policies.byIssuer(issuer),
     environment: config.environment,
-    audiences: config.acceptedIssuers,
+    audience: config.issuer,
     fetch: (input, init) => fetch(input, init),
   });
   verifierCache = { key, policies, instance };
@@ -194,26 +194,49 @@ export async function readCappedText(
 /** A route body read as JSON and left unchecked: the route's serve validates it itself. */
 const ANY_JSON = z.unknown();
 
-/**
- * The body a route hands its serve: a JSON document its schema accepts, or `invalid_request`. A
- * blank body reads as `{}` where the route allows it, and is refused elsewhere.
- */
-function parseBody<Body>(
-  text: string,
-  emptyBody: 'blank' | 'empty' | false,
-  schema: z.ZodType<Body>
-): { status: 'ok'; body: Body } | { status: 'invalid_request' } {
-  const isEmpty = emptyBody === 'blank' ? text.trim() === '' : text === '';
-  const source = isEmpty ? (emptyBody === false ? null : '{}') : text;
-  if (source === null) return { status: 'invalid_request' };
+export type JsonHttpRoute<Body> = {
+  readonly maxBodyBytes: number;
+  readonly schema: z.ZodType<Body>;
+  readonly emptyBody?: 'blank' | 'empty';
+  readonly refused?: (status: 400 | 413) => Response;
+};
+export const TOKEN_HTTP_ROUTE = {
+  maxBodyBytes: TOKEN_REQUEST_MAX_BODY_BYTES,
+  schema: ANY_JSON,
+} satisfies JsonHttpRoute<unknown>;
+export const BUNDLE_HTTP_ROUTE = {
+  maxBodyBytes: BUNDLE_REQUEST_MAX_BODY_BYTES,
+  emptyBody: 'blank',
+  schema: BundleRequestSchema,
+  refused: (status: 400 | 413) =>
+    jsonResponse({ error: status === 413 ? 'too_large' : 'invalid_request' }, status, 'no-store'),
+} satisfies JsonHttpRoute<BundleRequest>;
+
+export async function serveJsonRoute<Body>(
+  request: Request,
+  route: JsonHttpRoute<Body>,
+  serve: (body: Body) => Promise<Response>,
+  hooks?: { onTimeout?: () => void; afterRead?: () => Response | null }
+): Promise<Response> {
+  const refuse = (status: 400 | 413) =>
+    route.refused?.(status) ?? jsonResponse({ status: 'invalid_request' }, status, 'no-store');
+  const raw = await readCappedText(request, route.maxBodyBytes);
+  if (raw.status === 'timed_out') {
+    hooks?.onTimeout?.();
+    return jsonResponse({ error: 'request_timeout' }, 408, 'no-store');
+  }
+  if (raw.status === 'too_large') return refuse(413);
+  const refused = hooks?.afterRead?.();
+  if (refused) return refused;
+  const empty = route.emptyBody === 'blank' ? raw.text.trim() === '' : raw.text === '';
   let document: unknown;
   try {
-    document = JSON.parse(source);
+    document = JSON.parse(empty && route.emptyBody ? '{}' : raw.text);
   } catch {
-    return { status: 'invalid_request' };
+    return refuse(400);
   }
-  const parsed = schema.safeParse(document);
-  return parsed.success ? { status: 'ok', body: parsed.data } : { status: 'invalid_request' };
+  const parsed = route.schema.safeParse(document);
+  return parsed.success ? await serve(parsed.data) : refuse(400);
 }
 
 /** Plain-data in-flight markers for public key-set fills (never a promise; see `jwksSnapshot`). */
@@ -555,8 +578,7 @@ async function tokenRequest(
 ): Promise<Response> {
   return await oidcRoute<unknown, MintResult>(request, ctx, config, authority.policies, {
     route: 'token',
-    maxBodyBytes: TOKEN_REQUEST_MAX_BODY_BYTES,
-    schema: ANY_JSON,
+    ...TOKEN_HTTP_ROUTE,
     denyIdentity: (subject, reason, waitUntil) =>
       recordDenial(env, config, waitUntil, {
         kind: 'token',
@@ -595,10 +617,7 @@ async function bundleRequest(
 ): Promise<Response> {
   return await oidcRoute<BundleRequest, BundleResult>(request, ctx, config, authority.policies, {
     route: 'bundle',
-    maxBodyBytes: BUNDLE_REQUEST_MAX_BODY_BYTES,
-    tooLargeResponse: () => jsonResponse({ error: 'too_large' }, 413, 'no-store'),
-    emptyBody: 'blank',
-    schema: BundleRequestSchema,
+    ...BUNDLE_HTTP_ROUTE,
     denyIdentity: (subject, reason, waitUntil) =>
       recordDenial(env, config, waitUntil, {
         kind: 'bundle',
@@ -679,12 +698,6 @@ async function oidcRoute<Body, Result>(
   policies: PolicyIndex,
   route: {
     route: string;
-    maxBodyBytes: number;
-    /** A body above `maxBodyBytes`; the default is the CI routes' 413 shape. */
-    tooLargeResponse?: () => Response;
-    /** `'blank'` treats whitespace-only as `{}`, `'empty'` treats only `''` as `{}`; default rejects empty. */
-    emptyBody?: 'blank' | 'empty';
-    schema: z.ZodType<Body>;
     denyIdentity: (
       subject: { workload: string; claims: Record<string, string> },
       reason: DeniedReason,
@@ -696,7 +709,7 @@ async function oidcRoute<Body, Result>(
       waitUntil: (promise: Promise<unknown>) => void
     ) => Promise<Result>;
     respond: (result: Result | RouteRefusal) => Response;
-  }
+  } & JsonHttpRoute<Body>
 ): Promise<Response> {
   const waitUntil = (promise: Promise<unknown>) => ctx.waitUntil(promise);
   const { respond } = route;
@@ -747,37 +760,31 @@ async function oidcRoute<Body, Result>(
     claims: { provider: outcome.provider },
   };
 
-  const body = await readCappedText(request, route.maxBodyBytes);
-  if (body.status === 'timed_out') {
-    // The body never finished arriving: the caller may retry the whole request.
-    console.warn(`sts: ${route.route} request refused: body read timed out`, {
-      stage: 'body',
-      outcome: 'timed_out',
-    });
-    return jsonResponse({ error: 'request_timeout' }, 408, 'no-store');
-  }
-  if (body.status === 'too_large') {
-    return route.tooLargeResponse === undefined
-      ? jsonResponse({ status: 'invalid_request' }, 413, 'no-store')
-      : route.tooLargeResponse();
-  }
-  // The attestation can age out during the upload. Apply its provider's expiry rule again.
-  if (attestationExpired(caller.identity, caller.attestationExp, Math.floor(Date.now() / 1000))) {
-    console.warn(`sts: ${route.route} request refused: attestation expired during the read`, {
-      stage: 'attestation',
-      outcome: 'expired',
-      environment: config.environment,
-    });
-    route.denyIdentity(
-      { workload: caller.workload, claims: caller.claims },
-      'identity_rejected',
-      waitUntil
-    );
-    return respond({ status: 'denied', reason: 'identity_rejected' });
-  }
-  const parsed = parseBody(body.text, route.emptyBody ?? false, route.schema);
-  if (parsed.status !== 'ok') return respond(parsed);
-  return respond(await route.serve(caller, parsed.body, waitUntil));
+  return await serveJsonRoute(
+    request,
+    route,
+    async body => respond(await route.serve(caller, body, waitUntil)),
+    {
+      onTimeout: () =>
+        console.warn(`sts: ${route.route} request refused: body read timed out`, {
+          stage: 'body',
+          outcome: 'timed_out',
+        }),
+      afterRead: () =>
+        attestationExpired(caller.identity, caller.attestationExp, Math.floor(Date.now() / 1000))
+          ? (console.warn(
+              `sts: ${route.route} request refused: attestation expired during the read`,
+              { stage: 'attestation', outcome: 'expired', environment: config.environment }
+            ),
+            route.denyIdentity(
+              { workload: caller.workload, claims: caller.claims },
+              'identity_rejected',
+              waitUntil
+            ),
+            route.respond({ status: 'denied', reason: 'identity_rejected' }))
+          : null,
+    }
+  );
 }
 
 function webhookGate(config: StsConfig): WebhookGate {

@@ -2,6 +2,7 @@ import {
   estimateRequestCostUsd,
   benchmarkPairKey,
   rankCandidates,
+  resolveVariantIdentity,
   type CandidatePricing,
   type ComplexityLabels,
   type ProductionTokenProfile,
@@ -58,7 +59,7 @@ export function buildScoreboard({
   }) =>
     benchmarkPairKey({
       model: candidate.model,
-      variant: candidate.variant ?? candidate.reasoningEffort ?? null,
+      variant: resolveVariantIdentity(candidate),
     });
   const storedPricing = new Map(
     Object.values(table.routes).flatMap(candidates =>
@@ -80,9 +81,6 @@ export function buildScoreboard({
               summary.cases > 0 && summary.accuracy !== null
           );
           if (measured.length === 0) return [];
-          const latencies = new Map(
-            measured.map(summary => [candidateKey(summary), summary.p50LatencyMs])
-          );
           const maxKnownEstimatedCostUsd = measured.reduce<number | null>((maximum, summary) => {
             if (summary.avgCostUsd === null) return maximum;
             const candidatePricing = pricing
@@ -120,24 +118,13 @@ export function buildScoreboard({
             }
           );
           return [
-            [
-              route,
-              rankCandidates(candidates, table.minAccuracy, { profile, accuracyNoiseBand }).map(
-                candidate => ({
-                  ...candidate,
-                  p50LatencyMs: latencies.get(candidateKey(candidate)) ?? null,
-                })
-              ),
-            ],
+            [route, rankCandidates(candidates, table.minAccuracy, { profile, accuracyNoiseBand })],
           ];
         })
       )
     : rerankProfile
       ? Object.fromEntries(
           Object.entries(table.routes).map(([route, candidates]) => {
-            const latencies = Object.fromEntries(
-              candidates.map(candidate => [candidateKey(candidate), candidate.p50LatencyMs])
-            );
             const ranked = rankCandidates(
               candidates.map(candidate => ({
                 ...candidate,
@@ -145,10 +132,7 @@ export function buildScoreboard({
               })),
               table.minAccuracy,
               { profile: rerankProfile, accuracyNoiseBand }
-            ).map(candidate => ({
-              ...candidate,
-              p50LatencyMs: latencies[candidateKey(candidate)],
-            }));
+            );
             return [route, ranked];
           })
         )
@@ -200,8 +184,7 @@ export function buildScoreboard({
         const mapped = bucket
           ? effortByComplexity[result.routeKey]?.[pick.model]?.[bucket]
           : undefined;
-        const variant =
-          mapped !== undefined ? mapped : (pick.variant ?? pick.reasoningEffort ?? null);
+        const variant = mapped !== undefined ? mapped : resolveVariantIdentity(pick);
         if (pair.variant !== variant) continue;
         (selectedResults[result.routeKey] ??= []).push(result);
       }
@@ -216,7 +199,7 @@ export function buildScoreboard({
               ? [
                   {
                     model: pick.model,
-                    variant: pick.variant ?? pick.reasoningEffort ?? null,
+                    variant: resolveVariantIdentity(pick),
                     results,
                   },
                 ]

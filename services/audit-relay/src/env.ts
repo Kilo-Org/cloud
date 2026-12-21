@@ -8,6 +8,9 @@ import type { SecretsEnv } from './secrets';
 export const AUDIT_ENVIRONMENTS = ['production', 'development'] as const;
 export type AuditEnvironment = (typeof AUDIT_ENVIRONMENTS)[number];
 
+/** Workers native `oidc_tokens` binding. */
+export type OidcTokenBinding = { getToken(): Promise<string> };
+
 export type Env = SecretsEnv & {
   AUDIT_ARCHIVE: R2Bucket;
   AUDIT_STREAM: DurableObjectNamespace<StreamDO>;
@@ -27,13 +30,10 @@ export type Env = SecretsEnv & {
   INFISICAL_AUDIT_URL?: string;
   /** `false` pauses the scheduled Infisical audit export without removing its cron. */
   INFISICAL_AUDIT_EXPORT_ENABLED?: string;
-  /**
-   * JSON object of `{ "<stream>": <last pre-cutover sequence> }`. Only raises a stream's hole-scan
-   * floor, and the raised floor persists in Durable Object storage.
-   */
-  AUDIT_LEGACY_FLOOR_OVERRIDES?: string;
-  CREDENTIAL_ISSUANCE_RECEIPTS?: string;
-  CREDENTIAL_ISSUANCE_WEB_QUEUE?: Pick<Queue<Uint8Array>, 'send'>;
+  /** OIDC token whose audience is the Infisical machine identity; bound in production only. */
+  INFISICAL_AUDIT_OIDC?: OidcTokenBinding;
+  /** The Infisical machine identity the OIDC token logs in as (JWT Auth). */
+  INFISICAL_AUDIT_IDENTITY_ID?: string;
 };
 
 /** The jurisdictions an audit Durable Object namespace can be opened in. */

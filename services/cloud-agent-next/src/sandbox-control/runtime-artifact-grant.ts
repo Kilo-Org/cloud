@@ -27,7 +27,7 @@ export function mintRuntimeArtifactGrant(
   return jwt.sign(
     { type: 'runtime_artifact_read', hashes: hashesSchema.parse(hashes), exp: expiresAt / 1000 },
     secret,
-    { algorithm: 'HS256', audience }
+    { algorithm: 'HS384', audience }
   );
 }
 
@@ -41,7 +41,7 @@ export function validateRuntimeArtifactGrant(
   if (!match) return undefined;
   try {
     const parsed = grantSchema.safeParse(
-      jwt.verify(match[1], secret, { algorithms: ['HS256'], audience })
+      jwt.verify(match[1], secret, { algorithms: ['HS384', 'HS256'], audience })
     );
     if (
       !parsed.success ||

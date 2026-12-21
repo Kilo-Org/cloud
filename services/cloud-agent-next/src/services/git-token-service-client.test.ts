@@ -1,4 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT,
+  STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ,
+  type MintRequest,
+} from '@kilocode/sts-contracts';
 import { logger } from '../logger.js';
 import type { GitTokenService } from '../types.js';
 import {
@@ -405,6 +410,56 @@ describe('issueCloudAgentGitHubSessionCapability', () => {
         capability: 'kgh2.opaque',
         source: 'user',
         gitAuthor: { name: 'octocat' },
+      },
+    });
+  });
+
+  it('projects the personal signing grant to the stored grant shape', async () => {
+    const signingGrant = {
+      authorizationId: '11111111-1111-4111-8111-111111111111',
+      githubUserId: '101',
+      connectionGeneration: '22222222-2222-4222-8222-222222222222',
+      signingKeyVersion: 3,
+      publicKey: 'ssh-ed25519 AAAA',
+      email: '101+octocat@users.noreply.github.com',
+    };
+    const issueGitHubSessionCapability = vi.fn().mockResolvedValue({
+      success: true,
+      capability: 'kgh2.opaque',
+      installationId: '123',
+      accountLogin: 'acme',
+      appType: 'standard',
+      source: 'user',
+      gitAuthor: { name: 'octocat', email: signingGrant.email },
+      gitSigning: signingGrant,
+    });
+
+    const result = await issueCloudAgentGitHubSessionCapability(
+      createEnv({ issueGitHubSessionCapability }),
+      {
+        githubRepo: 'acme/repo',
+        userId: 'user_1',
+        outboundContainerId: 'container-test',
+        allowUserAuthorization: true,
+      }
+    );
+
+    expect(result).toEqual({
+      success: true,
+      value: {
+        capability: 'kgh2.opaque',
+        installationId: '123',
+        appType: 'standard',
+        accountLogin: 'acme',
+        source: 'user',
+        gitAuthor: { name: 'octocat', email: signingGrant.email },
+        gitSigning: {
+          authorizationId: signingGrant.authorizationId,
+          connectionGeneration: signingGrant.connectionGeneration,
+          signingKeyVersion: signingGrant.signingKeyVersion,
+          publicKey: signingGrant.publicKey,
+          email: signingGrant.email,
+        },
       },
     });
   });
@@ -953,5 +1008,117 @@ describe('resolveCloudAgentGitHubAuthForRepo', () => {
       userId: 'user_1',
       expectedIntegrationId,
     });
+  });
+});
+
+describe('git-token-service STS service token', () => {
+  const KEY = 'synthetic-cloud-agent-next-test-broker-key';
+
+  /** An STS binding that issues `minted:<scope>` for every requested scope. */
+  function issuingSts() {
+    return {
+      mintTokens: vi.fn(async (request: MintRequest) => ({
+        status: 'ok' as const,
+        tokens: request.tokens.map(({ audience, scope }) => ({
+          status: 'issued' as const,
+          audience,
+          scope,
+          token: `minted:${scope}`,
+          jti: `jti-${scope}`,
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
+      })),
+    };
+  }
+
+  it('sends the tokens.read token as the trailing argument of getTokenForRepo', async () => {
+    const getTokenForRepo = vi.fn().mockResolvedValue({
+      success: true,
+      token: 'github-token',
+      installationId: '123',
+      accountLogin: 'acme',
+      appType: 'standard',
+    });
+    const STS = issuingSts();
+    const params = { githubRepo: 'acme/repo', userId: 'user_1' };
+
+    await expect(
+      resolveGitHubTokenForRepo(
+        { ...createEnv({ getTokenForRepo }), STS, STS_BROKER_CALLER_HMAC_KEY: KEY },
+        params
+      )
+    ).resolves.toMatchObject({ success: true });
+
+    expect(getTokenForRepo).toHaveBeenCalledExactlyOnceWith(
+      params,
+      `minted:${STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ.scope}`
+    );
+    expect(STS.mintTokens).toHaveBeenCalledExactlyOnceWith(
+      { tokens: [STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ] },
+      expect.any(String)
+    );
+  });
+
+  it('sends the rpc.cloud-agent token as the trailing argument of capability issuance', async () => {
+    const issueGitHubSessionCapability = vi.fn().mockResolvedValue({
+      success: false,
+      reason: 'no_installation_found',
+    });
+    const STS = issuingSts();
+    const params = {
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId: 'container-test',
+      allowUserAuthorization: true,
+    };
+
+    await issueCloudAgentGitHubSessionCapability(
+      { ...createEnv({ issueGitHubSessionCapability }), STS, STS_BROKER_CALLER_HMAC_KEY: KEY },
+      params
+    );
+
+    expect(issueGitHubSessionCapability).toHaveBeenCalledExactlyOnceWith(
+      params,
+      `minted:${STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT.scope}`
+    );
+  });
+
+  it('keeps the pre-STS call when the deployment cannot mint', async () => {
+    const getGitLabToken = vi
+      .fn()
+      .mockResolvedValue({ success: false, reason: 'no_integration_found' });
+    const STS = issuingSts();
+    const params = { userId: 'user_1' };
+
+    await resolveManagedGitLabToken({ ...createEnv({ getGitLabToken }), STS }, params);
+
+    expect(getGitLabToken).toHaveBeenCalledExactlyOnceWith(params);
+    expect(STS.mintTokens).not.toHaveBeenCalled();
+  });
+
+  it('omits the token when STS denies the scope, so the receiver decides', async () => {
+    const getGitLabToken = vi
+      .fn()
+      .mockResolvedValue({ success: false, reason: 'no_integration_found' });
+    const STS = {
+      mintTokens: vi.fn(async (request: MintRequest) => ({
+        status: 'ok' as const,
+        tokens: request.tokens.map(({ audience, scope }) => ({
+          status: 'denied' as const,
+          audience,
+          scope,
+          reason: 'scope_not_allowed' as const,
+        })),
+      })),
+    };
+    const params = { userId: 'user_1' };
+
+    await resolveManagedGitLabToken(
+      { ...createEnv({ getGitLabToken }), STS, STS_BROKER_CALLER_HMAC_KEY: KEY },
+      params
+    );
+
+    expect(getGitLabToken).toHaveBeenCalledExactlyOnceWith(params);
+    expect(STS.mintTokens).toHaveBeenCalledOnce();
   });
 });

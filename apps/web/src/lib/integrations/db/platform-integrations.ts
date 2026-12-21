@@ -3,8 +3,14 @@ import {
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { retireInstallationBotGrants } from '@/lib/bot-grants';
-import { github_app_installations, platform_integrations } from '@kilocode/db/schema';
+import {
+  github_app_installations,
+  kilocode_users,
+  organizations,
+  platform_integrations,
+} from '@kilocode/db/schema';
 import {
   organizationWorkflowGitHubConnectionSql,
   organizationWorkflowGitHubPreferenceSql,
@@ -658,28 +664,6 @@ export async function suspendIntegration(
 }
 
 /**
- * Unsuspends a platform integration.
- *
- * Pass `githubAppType` when the caller knows it so an unsuspend touches only
- * the matching standard or lite row. Pass `installationId` when the caller
- * already matched a specific installation so the unsuspend touches only that
- * row.
- */
-export async function unsuspendIntegration(
-  organizationId: string,
-  platform: string,
-  githubAppType?: GitHubAppType,
-  installationId?: string
-) {
-  await unsuspendIntegrationForOwner(
-    { type: 'org', id: organizationId },
-    platform,
-    githubAppType,
-    installationId
-  );
-}
-
-/**
  * Deletes a platform integration.
  *
  * Pass `githubAppType` when the caller knows it so a delete removes only the
@@ -1230,6 +1214,24 @@ export async function getAllIntegrationsForOwner(owner: Owner) {
 }
 
 /**
+ * Gets only the scalar columns needed to derive setup statuses for an owner,
+ * avoiding TOAST reads and JSONB deserialization of unused integration blobs.
+ */
+export async function getIntegrationSetupStatusRowsForOwner(owner: Owner) {
+  const ownershipCondition = ownerCondition(owner);
+
+  return db
+    .select({
+      platform: platform_integrations.platform,
+      integration_type: platform_integrations.integration_type,
+      integration_status: platform_integrations.integration_status,
+      platform_account_login: platform_integrations.platform_account_login,
+    })
+    .from(platform_integrations)
+    .where(ownershipCondition);
+}
+
+/**
  * Deletes a platform integration for an owner (user or organization).
  *
  * Pass `githubAppType` when the caller knows it so a delete removes only the
@@ -1302,33 +1304,6 @@ export async function suspendIntegrationForOwner(
     }
     await retireInstallationBotGrants(tx, ids);
   });
-}
-
-/**
- * Unsuspends a platform integration for an owner (user or organization).
- *
- * Pass `githubAppType` when the caller knows it so an unsuspend touches only
- * the matching standard or lite row. Pass `installationId` when the caller
- * already matched a specific installation so the unsuspend touches only that
- * row.
- */
-export async function unsuspendIntegrationForOwner(
-  owner: Owner,
-  platform: string,
-  githubAppType?: GitHubAppType,
-  installationId?: string
-) {
-  const conditions = ownerIntegrationScope(owner, platform, githubAppType, installationId);
-
-  await db
-    .update(platform_integrations)
-    .set({
-      integration_status: INTEGRATION_STATUS.ACTIVE,
-      suspended_at: null,
-      suspended_by: null,
-      updated_at: new Date().toISOString(),
-    })
-    .where(and(...conditions));
 }
 
 /**
@@ -1601,6 +1576,43 @@ export type GitLabWebhookIntegration = {
   suspended_at: string | null;
   webhook_secret: string;
 };
+
+/**
+ * Whether an integration has exactly one live owner: an existing,
+ * non-soft-deleted organization, or an existing, unblocked personal user.
+ * Missing rows and malformed owner columns are ineligible.
+ */
+export async function isPlatformIntegrationOwnerActive(integration: {
+  owned_by_organization_id: string | null;
+  owned_by_user_id: string | null;
+}): Promise<boolean> {
+  const organizationId = integration.owned_by_organization_id;
+  const userId = integration.owned_by_user_id;
+  if ((organizationId !== null) === (userId !== null)) return false;
+
+  if (organizationId !== null) {
+    const [organization] = await db
+      .select({ deleted_at: organizations.deleted_at })
+      .from(organizations)
+      .where(eq(organizations.id, organizationId))
+      .limit(1);
+    return organization != null && organization.deleted_at === null;
+  }
+
+  if (userId !== null) {
+    const [user] = await db
+      .select({
+        blocked_at: kilocode_users.blocked_at,
+        blocked_reason: kilocode_users.blocked_reason,
+      })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, userId))
+      .limit(1);
+    return user != null && !isBlockedAccount(user);
+  }
+
+  return false;
+}
 
 /**
  * Resolve the GitLab integration that owns a webhook secret.

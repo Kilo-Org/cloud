@@ -28,8 +28,9 @@ Git tokens (GitHub App installation tokens, managed GitLab tokens) are resolved 
 - `pnpm run test` - Unit tests (Vitest Node)
 - `pnpm run test:integration` - Integration tests in Workers runtime (Miniflare)
 - `pnpm run test:fake-llm` - Fake-LLM Worker + Durable Object tests in Miniflare (`vitest.fake-llm.config.ts`)
+- `pnpm run test:wrapper` - Wrapper runtime tests (`pnpm -C wrapper run test`, Bun)
 - `pnpm run typecheck:fake-llm` - Typecheck for the fake LLM implementation and its Worker test
-- `pnpm run test:all` - Unit + integration
+- `pnpm run test:all` - Unit + Workers integration + wrapper tests (`vitest run && vitest run --config vitest.workers.config.ts && pnpm run test:wrapper`)
 
 ### Local fake-LLM smoke harness
 
@@ -93,7 +94,7 @@ Git tokens (GitHub App installation tokens, managed GitLab tokens) are resolved 
 
 ### Wrapper
 
-- `wrapper/` - Wrapper runtime published as immutable downloaded artifacts; native and BYOC Vercel sandboxes download it at startup
+- `wrapper/` - Wrapper runtime published as immutable downloaded artifacts; native sandboxes download it at startup
 - `wrapper/src/control-plane/main.ts` - Wrapper entrypoint
 - `wrapper/control-plane-supervisor.sh` - Container supervisor
 - `wrapper/src/control-plane/session-supervisor.ts` - Per-process Kilo supervision and execution clocks
@@ -131,7 +132,7 @@ This pattern blocks API endpoints from running for external contributors who don
 - Sandbox ownership has exactly two supported forms: one standalone session without a workspace per sandbox, or one workspace per sandbox with any number of sessions in that workspace. Independent workspaces and standalone sessions never share a sandbox. The `workspace_*` session ID prefix does not imply workspace membership.
 - Build all new functionality for that exclusive ownership model. Do not add support, fallback paths, or test matrices for sandboxes shared across independent workspaces or standalone sessions. Existing legacy shared-sandbox decoding and cleanup are compatibility-only, not a supported topology or a requirement for new features.
 - One state value per message, route, and allocation. Do not add a flag, proof, or counter that encodes a state the spec already names.
-- The wrapper socket is the liveness signal. A close, or 45 seconds without a heartbeat, moves the allocation to `disconnected`. It then stops at the earlier of the reconnect window and the idle deadline (`connection_lost` or `sandbox_stopped`), and the next message prepares a new sandbox. Do not add a provider poll for a killed container. `sandbox_lost` is not that case: a confirmed provider stop during worktree deletion, or a Vercel network-policy failure on session release.
+- The wrapper socket is the liveness signal. A close, or 45 seconds without a heartbeat, moves the allocation to `disconnected`. It then stops at the earlier of the reconnect window and the idle deadline (`connection_lost` or `sandbox_stopped`), and the next message prepares a new sandbox. Do not add a provider poll for a killed container. `sandbox_lost` is not that case: a confirmed provider stop during worktree deletion, or a direct `provider-gone` stop.
 - A failure the user can hit has a specific reason. A new message or Stop starts recovery. Do not leave a session waiting on a condition the system already knows.
 - Every native Kilo execution, including autonomous and unrouted work, is supervised per process by `wrapper/src/control-plane/session-supervisor.ts`. After 20 minutes without real assistant/tool progress it fails `no_progress`, including silent running tools; user waits pause only that clock. If Kilo was retrying the model request since the last progress, the stall fails as that retried assistant failure (for example a rate limit), not as a platform `no_progress`. The separate 12-hour wall-clock cap fails `execution_limit`; a `superseded` turn-close (Kilo handing off to a queued follow-up) continues the same execution, so follow-ups do not restart either clock. Descendant progress benefits ancestors, never unrelated roots. Runtime supervisors own compute activity, snapshots and bounded interruption; `turn.ts` owns Cloud message delivery, finalization and outcomes and must not regain a native watchdog. Pending delivery is separately bounded. An expired native execution is not re-dispatched.
 - Treat `messageId` as the durable user-message identity. Queued/accepted admission may replay idempotently, but completed/failed/interrupted IDs are final and must not be re-admitted. The split responses keep `executionId` only as a compatibility alias.
@@ -152,13 +153,13 @@ This pattern blocks API endpoints from running for external contributors who don
 ### Runtime Guidelines
 
 - Durable Object methods that are provably pure reads are marked with `retryable()` from `cloudflare:durable-objects`; a caller bounds a stub call with `withCallScope` and `stubRetryForDeadline` from `@kilocode/worker-utils`, and every other call runs once. Do not retry a write in an outer loop.
-- Execute commands inside a session context (use `session.exec(...)`, not `sandbox.exec(...)`)
 
 ### Testing Standards
 
-- Unit tests: `src/**/*.test.ts` (Vitest Node)
-- Integration tests: `test/**/*.test.ts` (Workers runtime)
-- Use `vitest.workers.config.ts` for Workers runtime tests
+- Unit tests (`vitest.config.ts`, Vitest Node): `src/**/*.test.ts`, `scripts/**/*.test.ts`, and `test/unit/**/*.test.ts` (excluding `test/integration/**/*.test.ts`)
+- Integration tests (`vitest.workers.config.ts`, Workers runtime): `test/integration/**/*.test.ts`
+- Other `test/` subtrees use dedicated configs: `vitest.fake-llm.config.ts` (`test/fake-llm/**/*.test.ts`), `vitest.e2e-workers.config.ts` (`test/e2e/workers/**/*.test.ts`), `vitest.postgres.config.ts` (`test/postgres/**/*.test.ts`), and `vitest.uts-sandbox-grant.config.ts` (`test/uts-sandbox-grant/**/*.test.ts`)
+- Wrapper tests run separately with `pnpm run test:wrapper`
 
 ### Git Workflow
 
@@ -172,6 +173,7 @@ This pattern blocks API endpoints from running for external contributors who don
 - `src/websocket/` - Client stream and filters
 - `src/utils/` - Shared helpers (encryption, retries, SQL helpers)
 - `wrangler.jsonc` - Bindings: R2, Hyperdrive, queues, containers, service bindings (`GIT_TOKEN_SERVICE`)
-- `vitest.config.ts` - Unit test config
-- `vitest.workers.config.ts` - Integration test config
+- `vitest.config.ts` - Unit test config (Node)
+- `vitest.workers.config.ts` - Workers integration test config
+- `vitest.fake-llm.config.ts`, `vitest.e2e-workers.config.ts`, `vitest.postgres.config.ts`, `vitest.uts-sandbox-grant.config.ts` - Dedicated test configs for other `test/` subtrees
 - `wrapper/` - Control wrapper and supervisor shipped into the sandbox

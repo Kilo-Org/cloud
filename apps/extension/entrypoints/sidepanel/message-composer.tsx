@@ -1,9 +1,10 @@
+import { useEffect } from 'react';
 import type { ChangeEvent, JSX, KeyboardEvent } from 'react';
 import { useAtom } from 'jotai';
 import { TriangleAlert, X } from 'lucide-react';
 import type { AgentMode } from '@/src/shared/agent-conversation';
 import { draftAtomFamily, queuedMessageAtomFamily } from './agent-chat-atoms';
-import { persistDraft } from './agent-draft-storage';
+import { flushStoredDrafts, schedulePersistDraft } from './agent-draft-storage';
 
 const getComposerPlaceholder = (isRunning: boolean, mode: AgentMode): string => {
   if (isRunning) {
@@ -38,6 +39,32 @@ export const MessageComposer = ({
   const [queuedMessage, setQueuedMessage] = useAtom(queuedMessageAtomFamily(activeConversationId));
   const isSendDisabled = !canSend || draft.trim() === '';
   const placeholder = getComposerPlaceholder(isRunning, mode);
+
+  useEffect(
+    () => () => {
+      void flushStoredDrafts();
+    },
+    [activeConversationId]
+  );
+
+  useEffect(() => {
+    const flushWhenHidden = () => {
+      if (document.visibilityState === 'hidden') {
+        void flushStoredDrafts();
+      }
+    };
+    const flushOnPageHide = () => {
+      void flushStoredDrafts();
+    };
+
+    document.addEventListener('visibilitychange', flushWhenHidden);
+    window.addEventListener('pagehide', flushOnPageHide);
+
+    return () => {
+      document.removeEventListener('visibilitychange', flushWhenHidden);
+      window.removeEventListener('pagehide', flushOnPageHide);
+    };
+  }, []);
 
   return (
     <form
@@ -86,9 +113,12 @@ export const MessageComposer = ({
         className="type-body min-h-20 w-full resize-none rounded-md border border-border-strong bg-input-bg px-3 py-2 text-foreground outline-none transition placeholder:text-foreground-subtle focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background"
         disabled={!isHydrated && !isRunning}
         id="agent-message"
+        onBlur={() => {
+          void flushStoredDrafts();
+        }}
         onChange={(event: ChangeEvent<HTMLTextAreaElement>) => {
           setDraft(event.currentTarget.value);
-          persistDraft(activeConversationId, event.currentTarget.value);
+          schedulePersistDraft(activeConversationId, event.currentTarget.value);
         }}
         onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
           if (event.key === 'Enter' && !event.shiftKey) {

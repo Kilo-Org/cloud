@@ -1,0 +1,30 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "ai.kilo/kilo-mcp",
+  "title": "Kilo MCP",
+  "description": "Kilo Code cloud platform API and Cloud Agent orchestration server.",
+  "version": "1.0.0",
+  "websiteUrl": "https://kilo.ai",
+  "repository": {
+    "url": "https://github.com/Kilo-Org/cloud",
+    "source": "github",
+    "subfolder": "services/kilo-mcp"
+  },
+  "icons": [
+    {
+      "src": "https://app.kilo.ai/favicon/android-chrome-192x192.png",
+      "mimeType": "image/png",
+      "sizes": ["192x192"]
+    },
+    {
+      "src": "https://app.kilo.ai/favicon/favicon.svg",
+      "mimeType": "image/svg+xml"
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.kiloapps.io/mcp"
+    }
+  ]
+}

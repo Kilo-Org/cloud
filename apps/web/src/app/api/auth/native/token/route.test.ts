@@ -12,8 +12,7 @@ import {
   releaseSignInCode,
   consumeSignInCode,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
-import { consumeSignInTicket, readSignInTicket } from '@/lib/auth/passkey';
-import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { consumeSignInTicket, readSignInTicketWithUserAndSsoAuthority } from '@/lib/auth/passkey';
 import { createOrUpdateUser, findUserBySignInCodeEmail } from '@/lib/user';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
@@ -40,10 +39,9 @@ jest.mock('@/lib/auth/native-id-tokens', () => ({
 jest.mock('@kilocode/web-shared/lib/auth/magic-link-tokens');
 jest.mock('@/lib/auth/passkey', () => ({
   consumeSignInTicket: jest.fn(),
-  readSignInTicket: jest.fn(),
+  readSignInTicketWithUserAndSsoAuthority: jest.fn(),
 }));
 jest.mock('@/lib/user');
-jest.mock('@kilocode/web-shared/lib/user/find-user-by-id');
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 jest.mock('@/lib/auth/kilo-token-signing');
 jest.mock('@kilocode/web-shared/lib/tokens', () => ({
@@ -125,7 +123,7 @@ import {
   isNativeTokenAddressRateLimited,
   checkNativeTokenUserRateLimit,
 } from '@/lib/auth/native-token-rate-limit';
-import { captureMessage } from '@sentry/nextjs';
+import { captureException, captureMessage } from '@sentry/nextjs';
 import {
   createPendingLinkForDifferentOAuth,
   getPendingLinkMethods,
@@ -167,9 +165,10 @@ const mockCommitSignInCode = jest.mocked(commitSignInCode);
 const mockReleaseSignInCode = jest.mocked(releaseSignInCode);
 const mockConsumeSignInCode = jest.mocked(consumeSignInCode);
 const mockConsumeSignInTicket = jest.mocked(consumeSignInTicket);
-const mockReadSignInTicket = jest.mocked(readSignInTicket);
+const mockReadSignInTicketWithUserAndSsoAuthority = jest.mocked(
+  readSignInTicketWithUserAndSsoAuthority
+);
 const mockCreateOrUpdateUser = jest.mocked(createOrUpdateUser);
-const mockFindUserById = jest.mocked(findUserById);
 const mockFindUserBySignInCodeEmail = jest.mocked(findUserBySignInCodeEmail);
 const mockGenerateApiToken = jest.mocked(generateApiToken);
 const mockCheckDomainSignInEligibility = jest.mocked(checkDomainSignInEligibility);
@@ -202,6 +201,7 @@ const mockIsNativeTokenAddressRateLimited = jest.mocked(isNativeTokenAddressRate
 const mockIsNativeTokenUserRateLimited = jest.mocked(checkNativeTokenUserRateLimit);
 const mockRevokeDeviceSession = jest.mocked(revokeDeviceSession);
 const mockCaptureMessage = jest.mocked(captureMessage);
+const mockCaptureException = jest.mocked(captureException);
 const mockCreatePendingLink = jest.mocked(createPendingLinkForDifferentOAuth);
 const mockResolvePendingLink = jest.mocked(resolvePendingLinkForUser);
 const mockGetPendingLinkMethods = jest.mocked(getPendingLinkMethods);
@@ -256,7 +256,6 @@ describe('POST /api/auth/native/token', () => {
     mockReadNextAuthSecret.mockReset().mockResolvedValue(SIGNING_SECRET);
     mockCreateDeviceSession.mockResolvedValue('session-1');
     mockCheckDomainSignInEligibility.mockResolvedValue({ ok: true, existingUser: false });
-    mockFindUserById.mockResolvedValue(undefined);
     mockFindUserBySignInCodeEmail.mockResolvedValue(undefined);
     mockRequireAdmissionPayload.mockReturnValue({
       platform: 'ios',
@@ -283,7 +282,11 @@ describe('POST /api/auth/native/token', () => {
     mockCommitSignInCode.mockResolvedValue(true);
     mockReleaseSignInCode.mockResolvedValue(undefined);
     mockConsumeSignInCode.mockResolvedValue(true);
-    mockReadSignInTicket.mockResolvedValue(liveSignInTicket());
+    mockReadSignInTicketWithUserAndSsoAuthority.mockResolvedValue({
+      ticket: liveSignInTicket(),
+      user: fakeUser,
+      ssoAuthority: undefined,
+    });
     mockConsumeSignInTicket.mockResolvedValue(liveSignInTicket());
     mockIsNativeTokenAddressRateLimited.mockResolvedValue(false);
     mockIsNativeTokenUserRateLimited.mockResolvedValue('allowed');
@@ -1486,6 +1489,30 @@ describe('POST /api/auth/native/token', () => {
     });
     expect(mockIsNativeTokenUserRateLimited).not.toHaveBeenCalled();
     expect(mockGenerateApiToken).not.toHaveBeenCalled();
+    const lastOptions = mockCheckDomainSignInEligibility.mock.calls.at(-1)?.[1];
+    expect(lastOptions).not.toHaveProperty('preloadedSsoAuthority');
+  });
+
+  it('reuses the settlement-verified SSO authority for the post-settlement check', async () => {
+    const verifiedSsoAuthority = { status: 'not_required' as const, domain: 'example.com' };
+    mockVerifyNativeGoogleIdToken.mockResolvedValue({
+      sub: 'google-sub-1',
+      email: 'user@example.com',
+    });
+    mockCreateOrUpdateUser.mockResolvedValueOnce({
+      success: true,
+      user: fakeUser,
+      isNew: false,
+      verifiedSsoAuthority,
+    } as never);
+
+    const response = await POST(createRequest({ provider: 'google', idToken: 'google-id-token' }));
+
+    expect(response.status).toBe(200);
+    expect(mockCheckDomainSignInEligibility).toHaveBeenLastCalledWith(fakeUser.google_user_email, {
+      knownExistingUser: { google_user_email: fakeUser.google_user_email },
+      preloadedSsoAuthority: verifiedSsoAuthority,
+    });
   });
 
   it('refuses eligibility before persisting a device session, refresh token, or attested key (apple/google)', async () => {
@@ -2182,6 +2209,237 @@ describe('POST /api/auth/native/token', () => {
     });
   });
 
+  describe('unexpected attested-key persistence failures', () => {
+    const tokenFixture = [
+      Buffer.from(JSON.stringify({ alg: 'HS256' })).toString('base64url'),
+      Buffer.from(JSON.stringify({ sub: 'user-1' })).toString('base64url'),
+      Buffer.from('fixture-signature-value').toString('base64url'),
+    ].join('.');
+    const publicKey = 'public-key-material-fixture';
+    const accountEmail = 'appleuser@example.com';
+
+    function persistenceFailure() {
+      const rootCause = Object.assign(
+        new Error(
+          `duplicate key value violates unique constraint "native_attested_keys_pkey"; ` +
+            `invalid input syntax: "quoted-input-fixture"\n` +
+            `Key (public_key, email)=(${publicKey}, ${accountEmail}) already exists.\n` +
+            `token=${tokenFixture}`
+        ),
+        { code: '23505' }
+      );
+      return new Error(
+        `Failed query: insert into "native_attested_keys" values ($1, $2)\n` +
+          `params: ${accountEmail}, ${publicKey}`,
+        { cause: rootCause }
+      );
+    }
+
+    function persistenceFailureLog() {
+      return mockWarnExceptInTest.mock.calls
+        .map(([message]: unknown[]) => {
+          try {
+            return JSON.parse(String(message)) as Record<string, unknown>;
+          } catch {
+            return undefined;
+          }
+        })
+        .find(line => line?.event === 'native_attested_key_persist_failed_after_settlement');
+    }
+
+    function expectSanitizedTelemetry(supportsRefresh: boolean) {
+      const captured = mockCaptureException.mock.calls[0]?.[0];
+      const options = mockCaptureException.mock.calls[0]?.[1];
+      expect(captured).toBeInstanceOf(Error);
+      const error = captured as Error;
+      const audio = JSON.stringify({ message: error.message, stack: error.stack, options });
+      for (const leaked of [
+        tokenFixture,
+        publicKey,
+        accountEmail,
+        'quoted-input-fixture',
+        'Key (public_key',
+        'params:',
+      ]) {
+        expect(audio).not.toContain(leaked);
+      }
+      expect(error.message).toContain('duplicate key value violates unique constraint');
+      expect(options).toEqual({
+        tags: {
+          operation: 'native_attested_key_persist',
+          platform: 'ios',
+          supportsRefresh: supportsRefresh ? 'true' : 'false',
+          errorCode: '23505',
+        },
+      });
+
+      const log = persistenceFailureLog();
+      expect(log).toMatchObject({
+        event: 'native_attested_key_persist_failed_after_settlement',
+        platform: 'ios',
+        supportsRefresh,
+        errorName: 'Error',
+        errorCode: '23505',
+      });
+      expect(log?.errorMessage).toContain('duplicate key value violates unique constraint');
+      const logText = JSON.stringify(log);
+      for (const leaked of [
+        tokenFixture,
+        publicKey,
+        accountEmail,
+        'quoted-input-fixture',
+        'Key (public_key',
+        'params:',
+      ]) {
+        expect(logText).not.toContain(leaked);
+      }
+      expect(mockCaptureMessage).toHaveBeenCalledWith(
+        'native_attested_key_persist_failed_after_settlement'
+      );
+    }
+
+    it('falls back to an unbound refresh session and captures sanitized exception details', async () => {
+      mockVerifyNativeAppleIdToken.mockResolvedValue({
+        sub: 'apple-sub-1',
+        email: accountEmail,
+      });
+      mockRequireAdmissionPayload.mockReturnValue({
+        platform: 'ios',
+        kind: 'attestation',
+        challenge: 'ch123',
+        payload: 'data',
+        keyId: 'key1',
+      });
+      mockVerifyAdmissionAsync.mockResolvedValue({
+        ok: true,
+        platform: 'ios',
+        keyId: 'key1',
+        publicKey,
+      });
+      mockCreateDeviceSessionWithAttestedKey.mockRejectedValue(persistenceFailure());
+
+      const response = await POST(
+        createRequest({
+          provider: 'apple',
+          idToken: 'apple-id-token',
+          nonce: 'test-nonce',
+          supportsRefresh: true,
+          admission: {},
+        })
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        token: 'session-jwt',
+        refreshToken: 'session-refresh',
+        expiresIn: 3600,
+        created: false,
+      });
+      expect(mockCreateDeviceSessionWithCredentials).toHaveBeenCalled();
+      expectSanitizedTelemetry(true);
+    });
+
+    it('falls back to an unbound bare session and captures sanitized exception details', async () => {
+      mockVerifyNativeAppleIdToken.mockResolvedValue({
+        sub: 'apple-sub-1',
+        email: accountEmail,
+      });
+      mockRequireAdmissionPayload.mockReturnValue({
+        platform: 'ios',
+        kind: 'attestation',
+        challenge: 'ch123',
+        payload: 'data',
+        keyId: 'key1',
+      });
+      mockVerifyAdmissionAsync.mockResolvedValue({
+        ok: true,
+        platform: 'ios',
+        keyId: 'key1',
+        publicKey,
+      });
+      mockPersistAttestedKey.mockRejectedValue(persistenceFailure());
+
+      const response = await POST(
+        createRequest({
+          provider: 'apple',
+          idToken: 'apple-id-token',
+          nonce: 'test-nonce',
+          supportsRefresh: false,
+          admission: {},
+        })
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ token: 'minted-jwt', created: false });
+      expect(mockCreateDeviceSession).toHaveBeenCalled();
+      expectSanitizedTelemetry(false);
+    });
+
+    it('normalizes malformed thrown values without aborting the fallback', async () => {
+      mockVerifyNativeAppleIdToken.mockResolvedValue({
+        sub: 'apple-sub-1',
+        email: accountEmail,
+      });
+      mockRequireAdmissionPayload.mockReturnValue({
+        platform: 'ios',
+        kind: 'attestation',
+        challenge: 'ch123',
+        payload: 'data',
+        keyId: 'key1',
+      });
+      mockVerifyAdmissionAsync.mockResolvedValue({
+        ok: true,
+        platform: 'ios',
+        keyId: 'key1',
+        publicKey,
+      });
+      const malformed: Record<string, unknown> = {};
+      Object.defineProperty(malformed, 'message', {
+        get() {
+          throw new Error('throwing message getter');
+        },
+      });
+      Object.defineProperty(malformed, 'code', {
+        get() {
+          throw new Error('throwing code getter');
+        },
+      });
+      mockPersistAttestedKey.mockRejectedValue(malformed);
+
+      const response = await POST(
+        createRequest({
+          provider: 'apple',
+          idToken: 'apple-id-token',
+          nonce: 'test-nonce',
+          supportsRefresh: false,
+          admission: {},
+        })
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ token: 'minted-jwt', created: false });
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      const capturedMalformed = mockCaptureException.mock.calls[0]?.[0] as Error;
+      expect(capturedMalformed.name).toBe('Error');
+      expect(capturedMalformed.message).toBe('Unknown error');
+      expect(mockCaptureException.mock.calls[0]?.[1]).toEqual({
+        tags: {
+          operation: 'native_attested_key_persist',
+          platform: 'ios',
+          supportsRefresh: 'false',
+        },
+      });
+      expect(persistenceFailureLog()).toMatchObject({
+        event: 'native_attested_key_persist_failed_after_settlement',
+        platform: 'ios',
+        supportsRefresh: false,
+        errorName: 'Error',
+        errorMessage: 'Unknown error',
+      });
+      expect(persistenceFailureLog()).not.toHaveProperty('errorCode');
+    });
+  });
+
   describe('supportsRefresh', () => {
     it('returns short-lived pair when supportsRefresh is true', async () => {
       mockVerifyNativeGoogleIdToken.mockResolvedValue({
@@ -2486,7 +2744,6 @@ describe('POST /api/auth/native/token', () => {
     const stubTx = {} as never;
 
     beforeEach(() => {
-      mockFindUserById.mockResolvedValue(fakeUser);
       // The mocked factories honor the real helpers' contract: the claim runs
       // after the (mocked) insert, and a falsy claim result resolves null.
       mockCreateDeviceSession.mockImplementation(async params =>
@@ -2514,8 +2771,7 @@ describe('POST /api/auth/native/token', () => {
         expiresIn: 3600,
         created: false,
       });
-      expect(mockReadSignInTicket).toHaveBeenCalledWith('ticket-1');
-      expect(mockFindUserById).toHaveBeenCalledWith(fakeUser.id);
+      expect(mockReadSignInTicketWithUserAndSsoAuthority).toHaveBeenCalledWith('ticket-1');
       // The redemption is the claim the mock runs inside the session
       // transaction; the route itself never spends the ticket post-insert.
       expect(mockCreateDeviceSessionWithCredentials).toHaveBeenCalledWith({
@@ -2610,7 +2866,7 @@ describe('POST /api/auth/native/token', () => {
     });
 
     it('refuses an expired ticket with 401 INVALID_TICKET and redeems nothing', async () => {
-      mockReadSignInTicket.mockResolvedValue(null);
+      mockReadSignInTicketWithUserAndSsoAuthority.mockResolvedValue(null);
 
       const response = await POST(
         createRequest({ provider: 'passkey', ticket: 'expired', supportsRefresh: true })
@@ -2763,7 +3019,11 @@ describe('POST /api/auth/native/token', () => {
     });
 
     it('rejects a blocked user without minting a session', async () => {
-      mockFindUserById.mockResolvedValue({ ...fakeUser, blocked_reason: 'banned' });
+      mockReadSignInTicketWithUserAndSsoAuthority.mockResolvedValueOnce({
+        ticket: liveSignInTicket(),
+        user: { ...fakeUser, blocked_reason: 'banned' },
+        ssoAuthority: undefined,
+      });
 
       const response = await POST(createRequest({ ...ticketBody, supportsRefresh: true }));
 
@@ -2773,10 +3033,14 @@ describe('POST /api/auth/native/token', () => {
     });
 
     it('rejects a user with a block timestamp without minting a session', async () => {
-      mockFindUserById.mockResolvedValue({
-        ...fakeUser,
-        blocked_reason: null,
-        blocked_at: '2026-01-15T12:00:00.000Z',
+      mockReadSignInTicketWithUserAndSsoAuthority.mockResolvedValueOnce({
+        ticket: liveSignInTicket(),
+        user: {
+          ...fakeUser,
+          blocked_reason: null,
+          blocked_at: '2026-01-15T12:00:00.000Z',
+        },
+        ssoAuthority: undefined,
       });
 
       const response = await POST(createRequest({ ...ticketBody, supportsRefresh: true }));
@@ -2804,7 +3068,52 @@ describe('POST /api/auth/native/token', () => {
       expect(mockCheckDomainSignInEligibility).toHaveBeenCalledWith(fakeUser.google_user_email, {
         knownExistingUser: { google_user_email: fakeUser.google_user_email },
       });
+      const lastOptions = mockCheckDomainSignInEligibility.mock.calls.at(-1)?.[1];
+      expect(lastOptions).not.toHaveProperty('preloadedSsoAuthority');
       expect(mockCreateDeviceSession).not.toHaveBeenCalled();
+    });
+
+    it('forwards the joined SSO authority to the domain check', async () => {
+      const ssoAuthority = { status: 'not_required' as const, domain: 'example.com' };
+      mockReadSignInTicketWithUserAndSsoAuthority.mockResolvedValueOnce({
+        ticket: liveSignInTicket(),
+        user: fakeUser,
+        ssoAuthority,
+      });
+
+      const response = await POST(createRequest({ ...ticketBody, supportsRefresh: true }));
+
+      expect(response.status).toBe(200);
+      expect(mockCheckDomainSignInEligibility).toHaveBeenCalledWith(fakeUser.google_user_email, {
+        knownExistingUser: { google_user_email: fakeUser.google_user_email },
+        preloadedSsoAuthority: ssoAuthority,
+      });
+    });
+
+    it('refuses a ticket whose user row is gone while keeping its account attribution', async () => {
+      const ticketUserId = `native-${crypto.randomUUID()}`;
+      mockReadSignInTicketWithUserAndSsoAuthority.mockResolvedValueOnce({
+        ticket: { ...liveSignInTicket(), kilo_user_id: ticketUserId },
+        user: null,
+        ssoAuthority: undefined,
+      });
+
+      const response = await POST(createRequest({ ...ticketBody, supportsRefresh: true }));
+
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ error: 'INVALID_TICKET' });
+      expect(mockConsumeSignInTicket).not.toHaveBeenCalled();
+      expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
+      expect(mockCreateDeviceSession).not.toHaveBeenCalled();
+      expect(
+        await db.select().from(auth_audit_logs).where(eq(auth_audit_logs.user_id, ticketUserId))
+      ).toEqual([
+        expect.objectContaining({
+          user_id: ticketUserId,
+          outcome: 'failure',
+          failure_reason: 'invalid_ticket',
+        }),
+      ]);
     });
 
     it('propagates a failed credential transaction with no session left to revoke', async () => {
@@ -2930,7 +3239,6 @@ describe('POST /api/auth/native/token', () => {
     });
 
     it('refuses a rate-limited account on the passkey path without minting a session', async () => {
-      mockFindUserById.mockResolvedValue(fakeUser);
       mockIsNativeTokenUserRateLimited.mockResolvedValue('limited');
 
       const response = await POST(
@@ -3430,8 +3738,6 @@ describe('POST /api/auth/native/token', () => {
     });
 
     it('checks a passkey sign-in once its ticket is redeemed', async () => {
-      mockFindUserById.mockResolvedValue(fakeUser);
-
       const response = await POST(createRequest({ provider: 'passkey', ticket: 'ticket-1' }));
 
       expect(response.status).toBe(200);

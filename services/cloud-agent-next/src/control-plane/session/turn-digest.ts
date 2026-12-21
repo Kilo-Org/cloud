@@ -62,16 +62,111 @@ function singleLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
-/** Keeps the start of the text. */
-function clip(text: string, max: number): string {
-  const line = singleLine(text);
-  return line.length <= max ? line : `${line.slice(0, max - 1)}…`;
+/** Matches ECMAScript `\s`, used by `singleLine`, without running a regex per character. */
+function isWhitespaceCode(code: number): boolean {
+  if (code <= 0x20) return code === 0x20 || (code >= 0x09 && code <= 0x0d);
+  if (code < 0xa0) return false;
+  if (code === 0xa0) return true;
+  if (code < 0x1680) return false;
+  return (
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
 }
 
-/** Keeps the end of the text, where command output usually ends with its result. */
-function clipStart(text: string, max: number): string {
-  const line = singleLine(text);
-  return line.length <= max ? line : `…${line.slice(line.length - max + 1)}`;
+function hasNonWhitespace(text: string): boolean {
+  for (let index = 0; index < text.length; index += 1) {
+    if (!isWhitespaceCode(text.charCodeAt(index))) return true;
+  }
+  return false;
+}
+
+/** Collapses whitespace and keeps the start of the text, bounded by `max`. */
+function clipHead(text: string, max: number): { text: string; clipped: boolean } {
+  if (text.length <= max) return { text: singleLine(text), clipped: false };
+  const len = text.length;
+  let out = '';
+  let i = 0;
+  while (i < len) {
+    while (i < len && isWhitespaceCode(text.charCodeAt(i))) i += 1;
+    if (i >= len) break;
+    if (out.length > 0) {
+      if (out.length >= max) return { text: `${out.slice(0, max - 1)}…`, clipped: true };
+      out += ' ';
+      if (out.length >= max) return { text: `${out.slice(0, max - 1)}…`, clipped: true };
+    }
+    const available = max - out.length;
+    const wordStart = i;
+    const scanEnd = Math.min(len, wordStart + available + 1);
+    while (i < scanEnd && !isWhitespaceCode(text.charCodeAt(i))) i += 1;
+    if (i - wordStart > available) {
+      const keep = max - 1 - out.length;
+      return {
+        text: `${out}${keep > 0 ? text.slice(wordStart, wordStart + keep) : ''}…`,
+        clipped: true,
+      };
+    }
+    out += text.slice(wordStart, i);
+  }
+  return { text: out, clipped: false };
+}
+
+/** Collapses whitespace and keeps the end of `parts`, where command output usually ends. */
+function clipTailParts(parts: Iterable<string>, max: number): { text: string; clipped: boolean } {
+  const words: string[] = [];
+  let total = 0;
+  for (const part of parts) {
+    let i = part.length;
+    while (i > 0) {
+      while (i > 0 && isWhitespaceCode(part.charCodeAt(i - 1))) i -= 1;
+      if (i === 0) break;
+      const wordEnd = i;
+      const hasWords = words.length > 0;
+      const allowed = max - total - (hasWords ? 1 : 0);
+      if (hasWords && allowed <= 0) {
+        const forward = words.reverse().join(' ');
+        return { text: `…${forward.slice(total - (max - 1))}`, clipped: true };
+      }
+      const limit = Math.max(0, wordEnd - (allowed + 1));
+      let j = wordEnd;
+      while (j > limit && !isWhitespaceCode(part.charCodeAt(j - 1))) j -= 1;
+      const wordLength = wordEnd - j;
+      if (wordLength > allowed) {
+        if (!hasWords) {
+          const keep = max - 1;
+          return {
+            text: `…${keep > 0 ? part.slice(wordEnd - keep, wordEnd) : ''}`,
+            clipped: true,
+          };
+        }
+        const keep = max - 1 - total - 1;
+        const forward = words.reverse().join(' ');
+        return {
+          text: `…${
+            keep > 0 ? `${part.slice(wordEnd - keep, wordEnd)} ${forward}` : ` ${forward}`
+          }`,
+          clipped: true,
+        };
+      }
+      words.push(part.slice(j, wordEnd));
+      total += (hasWords ? 1 : 0) + wordLength;
+      i = j;
+    }
+  }
+  if (words.length === 0) return { text: '', clipped: false };
+  return { text: words.reverse().join(' '), clipped: false };
+}
+
+/** Collapses whitespace and keeps the end of the text, bounded by `max`. */
+function clipTail(text: string, max: number): { text: string; clipped: boolean } {
+  if (text.length <= max) return { text: singleLine(text), clipped: false };
+  return clipTailParts([text], max);
 }
 
 type ToolItem = NonNullable<Kilo2Message['content']>[number];
@@ -97,44 +192,83 @@ function toolInputText(tool: ToolItem): string {
   return typeof input === 'string' ? input : JSON.stringify(input);
 }
 
-function longerThan(text: string, max: number): boolean {
-  return singleLine(text).length > max;
+function* toolOutputPartsNewestFirst(tool: ToolItem): Generator<string> {
+  const content = tool.state?.content ?? [];
+  for (let index = content.length - 1; index >= 0; index -= 1) {
+    const entry = content[index];
+    if (entry === undefined) continue;
+    if (entry.type === 'file') {
+      const file = entry as { name?: string; uri?: string };
+      yield `[file ${file.name ?? file.uri ?? ''}]`;
+    } else if (typeof entry.text === 'string' && entry.text.length > 0) {
+      yield entry.text;
+    }
+  }
 }
 
-function answerLines(message: Kilo2Message): { lines: string[]; clipped: boolean } {
-  const lines: string[] = [];
-  let clipped = false;
+/** Counts an answer's lines without formatting any of them. */
+function countAnswerLines(message: Kilo2Message): number {
+  let count = message.error === undefined ? 0 : 1;
   for (const item of message.content ?? []) {
-    if (item.type === 'text' && typeof item.text === 'string' && item.text.trim().length > 0) {
-      clipped ||= longerThan(item.text, AGENT_CHARS);
-      lines.push(`agent: ${clip(item.text, AGENT_CHARS)}`);
+    if (item.type === 'text') {
+      if (typeof item.text === 'string' && hasNonWhitespace(item.text)) count += 1;
+      continue;
+    }
+    if (item.type === 'tool' && typeof item.id === 'string') count += 2;
+  }
+  return count;
+}
+
+type AnswerLine = { line: string; clipped: boolean };
+
+/** Yields an answer's lines newest-first, formatting each only when it is reached. */
+function* answerLinesNewestFirst(message: Kilo2Message): Generator<AnswerLine> {
+  if (message.error !== undefined) {
+    const clipped = clipHead(message.error.message, FAILURE_CHARS);
+    yield { line: `failed: ${clipped.text}`, clipped: clipped.clipped };
+  }
+  const content = message.content ?? [];
+  for (let index = content.length - 1; index >= 0; index -= 1) {
+    const item = content[index];
+    if (item === undefined) continue;
+    if (item.type === 'text') {
+      if (typeof item.text === 'string' && hasNonWhitespace(item.text)) {
+        const clipped = clipHead(item.text, AGENT_CHARS);
+        yield { line: `agent: ${clipped.text}`, clipped: clipped.clipped };
+      }
       continue;
     }
     if (item.type !== 'tool' || typeof item.id !== 'string') continue;
-    const input = toolInputText(item);
-    clipped ||= longerThan(input, TOOL_INPUT_CHARS);
-    lines.push(`tool ${item.name ?? 'unknown'} ${clip(input, TOOL_INPUT_CHARS)}`);
-    const ref = encodeToolRef(message.id, item.id);
     const status = item.state?.status;
     if (status === 'error') {
-      const error = item.state?.error?.message ?? toolOutputText(item);
-      clipped ||= longerThan(error, TOOL_OUTPUT_CHARS);
-      lines.push(`  error: ${clipStart(error, TOOL_OUTPUT_CHARS) || '(none)'} [ref=${ref}]`);
+      const messageError = item.state?.error?.message;
+      const error =
+        typeof messageError === 'string'
+          ? clipTail(messageError, TOOL_OUTPUT_CHARS)
+          : clipTailParts(toolOutputPartsNewestFirst(item), TOOL_OUTPUT_CHARS);
+      const ref = encodeToolRef(message.id, item.id);
+      yield {
+        line: `  error: ${error.text || '(none)'} [ref=${ref}]`,
+        clipped: error.clipped,
+      };
     } else if (status === 'completed') {
-      const output = toolOutputText(item);
-      clipped ||= longerThan(output, TOOL_OUTPUT_CHARS);
-      const shown = clipStart(output, TOOL_OUTPUT_CHARS);
-      const full = shown === singleLine(output) ? '' : ` [full output: ref=${ref}]`;
-      lines.push(`  output: ${shown || '(none)'}${full}`);
+      const output = clipTailParts(toolOutputPartsNewestFirst(item), TOOL_OUTPUT_CHARS);
+      const full = output.clipped
+        ? ` [full output: ref=${encodeToolRef(message.id, item.id)}]`
+        : '';
+      yield { line: `  output: ${output.text || '(none)'}${full}`, clipped: output.clipped };
     } else {
-      lines.push(`  status: running [ref=${ref}]`);
+      yield {
+        line: `  status: running [ref=${encodeToolRef(message.id, item.id)}]`,
+        clipped: false,
+      };
     }
+    const input = clipHead(toolInputText(item), TOOL_INPUT_CHARS);
+    yield {
+      line: `tool ${item.name ?? 'unknown'} ${input.text}`,
+      clipped: input.clipped,
+    };
   }
-  if (message.error !== undefined) {
-    clipped ||= longerThan(message.error.message, FAILURE_CHARS);
-    lines.push(`failed: ${clip(message.error.message, FAILURE_CHARS)}`);
-  }
-  return { lines, clipped };
 }
 
 export type TurnDigestInput = {
@@ -155,15 +289,16 @@ export type TurnDigestInput = {
  */
 export function buildTurnDigest(input: TurnDigestInput): { text: string; truncated: boolean } {
   const max = Math.min(Math.max(Math.trunc(input.max), DIGEST_MIN_CHARS), DIGEST_MAX_CHARS);
-  const userClipped = input.userText !== null && longerThan(input.userText, USER_CHARS);
-  const failureClipped = input.failure !== null && longerThan(input.failure, FAILURE_CHARS);
-  const head = `user: ${input.userText === null ? '(not stored yet)' : clip(input.userText, USER_CHARS)}`;
+  const user = input.userText === null ? null : clipHead(input.userText, USER_CHARS);
+  const head = `user: ${user === null ? '(not stored yet)' : user.text}`;
   const footer: string[] = [];
   if (input.answeredWithLaterMessage) footer.push('note: answered together with a later message');
-  if (input.failure !== null) footer.push(`failed: ${clip(input.failure, FAILURE_CHARS)}`);
-  const size = (lines: readonly string[]) => lines.reduce((sum, line) => sum + line.length + 1, 0);
+  const failure = input.failure === null ? null : clipHead(input.failure, FAILURE_CHARS);
+  if (failure !== null) footer.push(`failed: ${failure.text}`);
+  let headAndFooterSize = head.length + 1;
+  for (const line of footer) headAndFooterSize += line.length + 1;
   // The left-out marker line is at most this long.
-  let budget = max - size([head, ...footer]) - 32;
+  let budget = max - headAndFooterSize - 32;
   const tail: string[] = [];
   let leftOut = 0;
   let stoppedEarly = false;
@@ -175,27 +310,43 @@ export function buildTurnDigest(input: TurnDigestInput): { text: string; truncat
       break;
     }
     read += 1;
-    const answer = answerLines(message);
-    if (answer.clipped) clippedLine = true;
-    for (let index = answer.lines.length - 1; index >= 0; index -= 1) {
-      const line = answer.lines[index] ?? '';
+    const lines = answerLinesNewestFirst(message);
+    let accepted = 0;
+    for (;;) {
+      if (budget <= 0) {
+        const remaining = countAnswerLines(message) - accepted;
+        if (remaining > 0) leftOut += remaining;
+        budget = 0;
+        break;
+      }
+      const next = lines.next();
+      if (next.done) break;
+      const { line, clipped } = next.value;
       if (budget - (line.length + 1) < 0) {
         // Fit part of the newest line rather than dropping it entirely; the rest of this
         // message and every older line are left out.
         const room = budget - 2;
         if (room > 0 && line.length > 0) {
-          tail.unshift(`${line.slice(0, room)}…`);
+          tail.push(`${line.slice(0, room)}…`);
           clippedLine = true;
         }
-        leftOut += index + (room > 0 ? 0 : 1);
+        leftOut += countAnswerLines(message) - accepted - (room > 0 ? 1 : 0);
         budget = 0;
         break;
       }
+      if (clipped) clippedLine = true;
       budget -= line.length + 1;
-      tail.unshift(line);
+      tail.push(line);
+      accepted += 1;
     }
   }
-  const truncated = userClipped || failureClipped || leftOut > 0 || stoppedEarly || clippedLine;
+  tail.reverse();
+  const truncated =
+    (user !== null && user.clipped) ||
+    (failure !== null && failure.clipped) ||
+    leftOut > 0 ||
+    stoppedEarly ||
+    clippedLine;
   const marker = stoppedEarly
     ? '… earlier lines left out'
     : leftOut > 0

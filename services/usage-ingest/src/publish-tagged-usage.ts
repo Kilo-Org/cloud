@@ -1,57 +1,25 @@
-import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
-import type { EnkryptUsageQueueMessage, ExaUsageQueueMessage } from '@kilocode/usage-contracts';
+import type {
+  EnkryptUsageBatchQueueMessage,
+  EnkryptUsageQueueMessage,
+  ExaUsageQueueMessage,
+} from '@kilocode/usage-contracts';
 import { logSafely, queueMetrics } from './diagnostics';
 import { authorizePublish, type PublishAuthFields } from './publish-auth';
+import { errorName, errorResponse, readBoundedJsonBody } from './publish-body';
 import type { Env } from './publish-usage';
 
-type TaggedUsageQueueMessage = EnkryptUsageQueueMessage | ExaUsageQueueMessage;
+type TaggedUsageQueueMessage =
+  | EnkryptUsageQueueMessage
+  | EnkryptUsageBatchQueueMessage
+  | ExaUsageQueueMessage;
 
 export type TaggedUsageIngress<Message extends TaggedUsageQueueMessage> = {
-  kind: Message['kind'];
+  kind: 'enkrypt_usage' | 'exa_usage';
   path: '/enkrypt-usage' | '/exa-usage';
   maxBytes: number;
   /** Wraps a valid bare record in its envelope, or returns the bounded rejection log fields. */
   toMessage(value: unknown): { message: Message } | { rejection: object };
 };
-
-function errorResponse(error: string, status: number): Response {
-  return Response.json({ error }, { status });
-}
-
-/** `DOMException` is not always an `Error` instance across realms. */
-function errorName(error: unknown): string {
-  return typeof error === 'object' &&
-    error !== null &&
-    'name' in error &&
-    typeof error.name === 'string'
-    ? error.name
-    : typeof error;
-}
-
-async function readTaggedBody(
-  request: Request,
-  maxBytes: number,
-  logRejected: (category: string, details?: object) => void
-): Promise<{ value: unknown } | Response> {
-  if (!request.body) {
-    logRejected('missing_body');
-    return errorResponse('Invalid JSON', 400);
-  }
-  let category = 'body_read_failure';
-  try {
-    const read = await readBoundedStream(request.body as ReadableStream<Uint8Array>, maxBytes);
-    if (!read.ok) return errorResponse('Usage payload too large', 413);
-    category = 'invalid_utf8';
-    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes);
-    category = 'malformed_json';
-    return { value: JSON.parse(text) };
-  } catch (error) {
-    // `category` names the stage that failed. Only the error name is logged: its message can
-    // quote the body.
-    logRejected(category, { error_name: errorName(error) });
-    return errorResponse('Invalid JSON', 400);
-  }
-}
 
 /**
  * Sends once, always to the dedicated tagged queue. Tagged usage is never hedged, and a failed
@@ -64,7 +32,8 @@ async function enqueueTaggedUsage(
   entryAtMs: number,
   auth: PublishAuthFields
 ): Promise<Response> {
-  const usageId = message.record.id;
+  const usageId =
+    message.kind === 'enkrypt_usage_batch' ? message.record.records[0].id : message.record.id;
   const kindFields = { usage_kind: message.kind };
   const beforeSendAtMs = Date.now();
   logSafely('info', () => ({
@@ -130,8 +99,8 @@ export async function handlePublishTaggedUsage<Message extends TaggedUsageQueueM
       category,
       ...details,
     }));
-  const body = await readTaggedBody(request, ingress.maxBytes, logRejected);
-  if (body instanceof Response) return body;
+  const body = await readBoundedJsonBody(request, ingress.maxBytes, logRejected);
+  if (!body.ok) return body.response;
   const parsed = ingress.toMessage(body.value);
   if ('rejection' in parsed) {
     logRejected('schema_failure', parsed.rejection);

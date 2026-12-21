@@ -2,8 +2,6 @@ import { safeLocalStorage } from '@/lib/localStorage';
 import type { ModelOption } from '@/components/shared/ModelCombobox';
 import type { RepositoryOption, RepositoryPlatform } from '@/components/shared/RepositoryCombobox';
 
-const MODEL_STORAGE_KEY_PREFIX = 'cloud-agent:last-used-model';
-const VARIANTS_STORAGE_KEY_PREFIX = 'cloud-agent:last-used-variants';
 const REPO_STORAGE_KEY_PREFIX = 'cloud-agent:last-used-repo';
 
 type LastUsedRepo = {
@@ -105,20 +103,6 @@ export function getPreferredInitialRepo({
   return recentRepos[0] ?? onlyAvailableRepo;
 }
 
-export function getLastUsedModelStorageKey(organizationId?: string) {
-  return organizationId
-    ? `${MODEL_STORAGE_KEY_PREFIX}:organization:${organizationId}`
-    : `${MODEL_STORAGE_KEY_PREFIX}:personal`;
-}
-
-export function getLastUsedModel(organizationId?: string) {
-  return safeLocalStorage.getItem(getLastUsedModelStorageKey(organizationId));
-}
-
-export function setLastUsedModel(model: string, organizationId?: string) {
-  safeLocalStorage.setItem(getLastUsedModelStorageKey(organizationId), model);
-}
-
 export function getPreferredInitialModel({
   modelOptions,
   lastUsedModel,
@@ -137,44 +121,6 @@ export function getPreferredInitialModel({
   }
 
   return modelOptions[0]?.id;
-}
-
-export function getLastUsedVariantsStorageKey(organizationId?: string) {
-  return organizationId
-    ? `${VARIANTS_STORAGE_KEY_PREFIX}:organization:${organizationId}`
-    : `${VARIANTS_STORAGE_KEY_PREFIX}:personal`;
-}
-
-function readLastUsedVariants(organizationId?: string): Record<string, string> {
-  const raw = safeLocalStorage.getItem(getLastUsedVariantsStorageKey(organizationId));
-  if (!raw) return {};
-
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-
-    const result: Record<string, string> = {};
-    for (const [key, value] of Object.entries(parsed)) {
-      if (typeof value === 'string') result[key] = value;
-    }
-    return result;
-  } catch {
-    return {};
-  }
-}
-
-export function getLastUsedVariant(modelId: string, organizationId?: string): string | null {
-  return readLastUsedVariants(organizationId)[modelId] ?? null;
-}
-
-export function setLastUsedVariant(
-  modelId: string,
-  variant: string,
-  organizationId?: string
-): void {
-  const map = readLastUsedVariants(organizationId);
-  map[modelId] = variant;
-  safeLocalStorage.setItem(getLastUsedVariantsStorageKey(organizationId), JSON.stringify(map));
 }
 
 export function getPreferredInitialVariant({

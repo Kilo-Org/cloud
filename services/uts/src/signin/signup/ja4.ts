@@ -5,7 +5,13 @@ import {
   firstPartyClient,
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, isNull, sql } from 'drizzle-orm';
-import { type UtsDb, type WaitUntil, withIdentityStore } from '../../db/client';
+import {
+  type IdentityStore,
+  type IdentityStoreSession,
+  type UtsDb,
+  type WaitUntil,
+  withIdentityStore,
+} from '../../db/client';
 import { signInSignupJa4 } from '../../db/schema';
 import type { UtsConfig } from '../../env';
 import { paramsOf } from '../../oauth/params';
@@ -132,8 +138,13 @@ export async function consumeSignupJa4(
   return row?.ja4;
 }
 
-const SIGNAL_DEADLINE_MS = 500;
+// Outer budget exceeds the inner connect (200ms) + operation (300ms) deadlines, leaving headroom
+// for hashing and setup so the inner deadline always fires before optionalSignal gives up.
+const SIGNAL_DEADLINE_MS = 700;
 const SIGNAL_CONNECT_TIMEOUT_MS = 200;
+const SIGNAL_CONNECT_DEADLINE_MS = 200;
+const SIGNAL_OPERATION_DEADLINE_MS = 300;
+const SIGNAL_STATEMENT_TIMEOUT_MS = 250;
 const MAX_IN_FLIGHT_REGISTRATIONS = 16;
 const MAX_IN_FLIGHT_BINDS = 8;
 const MAX_IN_FLIGHT_READS = 16;
@@ -156,21 +167,26 @@ export type SignupJa4BrowserAccess = {
   read(txHash: Uint8Array, binderHash: Uint8Array): Promise<string | undefined>;
 };
 
-export function signupJa4Access(connectionString: string, context: WaitUntil) {
+export function signupJa4Access(
+  connectionString: string,
+  context: WaitUntil,
+  session?: IdentityStoreSession
+) {
   // Keep connection acquisition (200ms) and Postgres statement execution (250ms) strictly inside
-  // the 500ms UI deadline so slow queries abort in Postgres rather than committing after the
+  // the 700ms UI deadline so slow queries abort in Postgres rather than committing after the
   // caller moves on, and never pin a primary Hyperdrive connection.
-  const run = <T>(work: (db: UtsDb) => Promise<T>) =>
-    withIdentityStore(
-      connectionString,
-      context,
-      store =>
-        store.transaction(async tx => {
-          await tx.execute(sql`SET LOCAL statement_timeout = '250ms'`);
-          return await work(tx);
-        }),
-      { connectionTimeoutMillis: SIGNAL_CONNECT_TIMEOUT_MS }
-    );
+  const options = {
+    connectionTimeoutMillis: SIGNAL_CONNECT_TIMEOUT_MS,
+    connectDeadlineMillis: SIGNAL_CONNECT_DEADLINE_MS,
+    operationDeadlineMillis: SIGNAL_OPERATION_DEADLINE_MS,
+  };
+  const run = <T>(work: (db: UtsDb) => Promise<T>) => {
+    const bound = (store: IdentityStore) =>
+      store.transaction(work, { statementTimeoutMillis: SIGNAL_STATEMENT_TIMEOUT_MS });
+    return session === undefined
+      ? withIdentityStore(connectionString, context, bound, options)
+      : session.access(bound, options);
+  };
   return {
     register: async (txHash: Uint8Array, ja4: string) => {
       if (inFlightRegistrations >= MAX_IN_FLIGHT_REGISTRATIONS) {

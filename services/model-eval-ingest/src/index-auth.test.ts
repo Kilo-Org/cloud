@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { ModelEvalSyncResultSchema, STS_ISSUERS } from '@kilocode/sts-contracts';
 import { unstable_readConfig } from 'wrangler';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateKeyPairSync, sign } from 'node:crypto';
@@ -137,7 +137,10 @@ describe('sync route in production', () => {
     try {
       const accepted = await worker.fetch(request('web'), runtime, ctx);
       expect(accepted.status).toBe(200);
-      await expect(accepted.json()).resolves.toEqual({ success: true, ...SYNC_RESULT });
+      expect(ModelEvalSyncResultSchema.parse(await accepted.json())).toEqual({
+        success: true,
+        ...SYNC_RESULT,
+      });
       expect(syncPromotionsFromBench).toHaveBeenCalledOnce();
       expect(info).not.toHaveBeenCalled();
     } finally {

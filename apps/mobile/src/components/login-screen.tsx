@@ -3,22 +3,22 @@ import { type Href } from 'expo-router';
 import { Globe } from '@/components/ui/icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Pressable, View } from 'react-native';
+import { Pressable, useWindowDimensions, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 
 import logo from '@/../assets/images/logo.png';
 import { BootstrapLoadingSurface } from '@/components/bootstrap-loading-surface';
 import { IdleAuth } from '@/components/login/idle-auth';
 import {
+  browserSignInHint,
   resolveBottomChromePadding,
   resolveFieldActionReserve,
-  ssoSignInHint,
+  resolveShortLocaleCode,
 } from '@/components/login-screen-state';
-import { Button } from '@/components/ui/button';
 import { Image } from '@/components/ui/image';
 import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
-import { ICON_TARGET_BOX_CLASS } from '@/lib/a11y/tap-target';
+import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { cn } from '@/lib/utils';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useAuth } from '@/lib/auth/auth-context';
@@ -49,7 +49,9 @@ export function LoginScreen() {
   const colors = useThemeColors();
   const insets = useScreenInsets();
   const sideInsetStyle = useSideInsetStyle();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const { height: windowHeight } = useWindowDimensions();
+  const compactViewport = windowHeight <= 700;
   const fontScale = useLiveFontScale();
   const [belowFieldHeight, setBelowFieldHeight] = useState(0);
   const fieldActionReserve = resolveFieldActionReserve({ fontScale, belowFieldHeight });
@@ -89,7 +91,7 @@ export function LoginScreen() {
   // One browser sign-in serves the SSO handoff and every provider the native
   // endpoints do not own.
   const start = useCallback(
-    async (mode?: 'signin' | 'sso', ssoEmail?: string) => {
+    async (mode?: 'signin' | 'sso', email?: string) => {
       if (signingIn.current) {
         return;
       }
@@ -99,7 +101,7 @@ export function LoginScreen() {
       const { abortPendingNativeSignIn } = await import('@/lib/auth/use-native-auth');
       abortPendingNativeSignIn();
       const controller = new AbortController();
-      const hint = mode === 'sso' ? ssoSignInHint(ssoEmail) : undefined;
+      const hint = browserSignInHint(mode, email);
       try {
         await signInWithUts(controller.signal, hint);
         if (!controller.signal.aborted) {
@@ -168,7 +170,11 @@ export function LoginScreen() {
 
   const bottomPadding = resolveBottomChromePadding({ bottomInset: insets.bottom });
   const globeDisabled = isLoading || authFormBusy;
-  const headerRowStyle = { paddingTop: insets.top + 8, paddingEnd: 16 } as const;
+  const localeCode = resolveShortLocaleCode(i18n.resolvedLanguage ?? i18n.language);
+  const headerRowStyle = {
+    paddingTop: insets.top + (compactViewport ? 4 : 8),
+    paddingEnd: 16,
+  } as const;
   const restoredDraft = draft !== null && (draft.email !== '' || draft.ssoRecovery !== null);
 
   return (
@@ -186,38 +192,61 @@ export function LoginScreen() {
           disabled={globeDisabled}
           accessibilityRole="button"
           accessibilityLabel={t('common.language')}
+          accessibilityValue={{ text: localeCode }}
           accessibilityState={{ disabled: globeDisabled }}
           className={cn(
-            ICON_TARGET_BOX_CLASS,
-            'rounded-full active:opacity-70 disabled:opacity-50'
+            TOUCH_TARGET_CLASS,
+            'flex-row items-center justify-center gap-1.5 rounded-full border border-border bg-secondary px-3 active:opacity-70 disabled:opacity-50'
           )}
         >
-          <Globe size={22} color={colors.foreground} />
+          <Globe size={16} color={colors.foreground} />
+          <Text variant="mono" className="text-foreground" numberOfLines={1}>
+            {localeCode}
+          </Text>
         </Pressable>
       </View>
       <KeyboardAwareScrollView
         className="flex-1 bg-background"
-        contentContainerClassName={cn(SCREEN_BODY_CLASS, 'flex-grow items-center pb-8')}
+        contentContainerClassName={cn(
+          SCREEN_BODY_CLASS,
+          'flex-grow items-center',
+          compactViewport ? 'gap-2 pt-1 pb-1' : 'justify-center pb-8'
+        )}
         keyboardShouldPersistTaps="handled"
         bottomOffset={fieldActionReserve}
         mode="layout"
       >
-        <View className="w-full max-w-sm items-center gap-2">
-          <Image source={logo} className="mb-1 h-16 w-16" accessibilityLabel={t('login.logo')} />
+        <View
+          className={
+            compactViewport
+              ? 'w-full max-w-sm items-center gap-2'
+              : 'w-full max-w-sm items-center gap-3 pt-2'
+          }
+        >
+          <Image
+            source={logo}
+            className={compactViewport ? 'size-12' : 'size-14'}
+            transition={0}
+            accessibilityLabel={t('login.logo')}
+          />
           <Text variant="h3" className="text-center">
             {t('login.welcome')}
+          </Text>
+          <Text variant="muted" className="text-center">
+            {t('login.subtitle')}
           </Text>
         </View>
 
         <View className="w-full max-w-sm gap-3">
           {phase === 'failed' && (
-            <Text className="text-center text-sm text-destructive">
+            <Text className="text-center text-sm text-destructive" accessibilityLiveRegion="polite">
               {t('login.couldNotCompleteSignIn')}
             </Text>
           )}
 
           <IdleAuth
             key={restoredDraft ? 'restored-draft' : 'blank-draft'}
+            compact={compactViewport}
             start={start}
             initialEmail={draft?.email ?? ''}
             initialSsoRecovery={draft?.ssoRecovery ?? null}
@@ -233,14 +262,6 @@ export function LoginScreen() {
               updatePendingLink(null);
             }}
           />
-
-          <Button
-            variant="outline"
-            onPress={() => void start()}
-            accessibilityLabel={t('login.openSignInPageInBrowser')}
-          >
-            <Text className="text-center">{t('login.openSignInPageInBrowser')}</Text>
-          </Button>
         </View>
       </KeyboardAwareScrollView>
     </View>

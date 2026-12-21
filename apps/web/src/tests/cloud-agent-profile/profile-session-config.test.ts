@@ -738,6 +738,30 @@ describe('mergeProfileConfiguration', () => {
       expect(result.envVars).toEqual({ SOURCE: 'personal' });
     });
 
+    test('ignores the personal default for an organization-scoped credential', async () => {
+      const user = await insertTestUser();
+      const org = await createTestOrganization('test-org', user.id, 0);
+      const orgOwner: ProfileOwner = { type: 'organization', id: org.id };
+      const userOwner: ProfileOwner = { type: 'user', id: user.id };
+
+      const personalProfileId = await createProfile(userOwner, 'personal-default', {
+        isDefault: true,
+      });
+      await addVar(personalProfileId, 'SOURCE', 'personal');
+
+      const orgProfileId = await createProfile(orgOwner, 'org-default', { isDefault: true });
+      await addVar(orgProfileId, 'SOURCE', 'org');
+
+      const result = await mergeProfileConfiguration(db, {
+        owner: orgOwner,
+        userId: user.id,
+        includePersonalDefault: false,
+      });
+
+      expect(result.envVars).toEqual({ SOURCE: 'org' });
+      expect(result.resolvedProfileId).toBe(orgProfileId);
+    });
+
     test('falls back to org default when user has no personal default', async () => {
       const user = await insertTestUser();
       const org = await createTestOrganization('test-org', user.id, 0);

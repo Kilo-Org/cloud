@@ -1,5 +1,6 @@
 import {
   INTERNAL_READ_PROXY_PATHS,
+  INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS,
   InternalReadProxyAuditTargetSchema,
   isAllowedSentryProjectSlug,
   SentryEventsGetRequestSchema,
@@ -8,13 +9,19 @@ import {
   SentryIssuesListRequestSchema,
   SentryProjectsListRequestSchema,
   SentryReleasesGetRequestSchema,
+  SentryStatsGetRequestSchema,
   type InternalReadProxyOperation,
   type InternalReadProxySentryResult,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import type { ProxyRoute, ProxyRouteDefinition } from '../routes';
+import { encodeRouteOutput, type ProxyRoute, type ProxyRouteDefinition } from '../routes';
 import { sha256Hex } from '../token-ledger';
-import { redactSensitive, utf8ByteLength } from '../upstream';
+import {
+  UPSTREAM_UNAVAILABLE,
+  hasCredentialPrefix,
+  redactSensitive,
+  utf8ByteLength,
+} from '../upstream';
 import {
   connectSentry,
   connectSentryArray,
@@ -30,7 +37,7 @@ const SentryAuditTargetSchema = InternalReadProxyAuditTargetSchema.regex(/^[a-z0
 
 // Even a syntactically valid slug or short ID can start with a credential prefix.
 function auditId(value: string): string {
-  if (/kilo_irp_|kilo_pat_|kilo_bot_|xaat-|xapt-|sntry[su]_/i.test(value)) return '[secret]';
+  if (hasCredentialPrefix(value)) return '[secret]';
   // Email-shaped values (a release version may be one) must not land verbatim in the preview;
   // semver/SHA release identifiers keep their shape via the shared real-domain rule.
   return redactSensitive(value);
@@ -44,7 +51,9 @@ type AuditFields = {
   eventId?: string;
   cursor?: string;
   query?: string;
+  sort?: string;
   statsPeriod?: string;
+  category?: string;
   limit?: number;
   environment?: string;
   start?: string;
@@ -53,15 +62,52 @@ type AuditFields = {
   version?: string;
 };
 
+const SentryStatsV2UpstreamSchema = z.object({
+  groups: z
+    .array(
+      z.object({
+        by: z
+          .object({
+            project: z.union([z.number(), z.string()]).optional(),
+            category: z.string().optional(),
+            outcome: z.string().optional(),
+          })
+          .optional(),
+        totals: z
+          .object({
+            'sum(quantity)': z.number().finite().nonnegative().optional(),
+          })
+          .optional(),
+      })
+    )
+    .optional(),
+});
+
 async function sentryAuditMetadata(operation: SentryOperation, body: AuditFields) {
-  const { project, issueId, shortId, eventId, query, environment, start, end, full, version } =
-    body;
+  const {
+    project,
+    issueId,
+    shortId,
+    eventId,
+    query,
+    sort,
+    environment,
+    start,
+    end,
+    full,
+    version,
+  } = body;
   const preview: string[] = [operation];
   if (project !== undefined) preview.push(`project=${auditId(project)}`);
   if (issueId !== undefined) preview.push(`issueId=${auditId(issueId)}`);
   if (shortId !== undefined) preview.push(`shortId=${auditId(shortId)}`);
   if (eventId !== undefined) preview.push(`eventId=${auditId(eventId)}`);
   if (environment !== undefined) preview.push(`environment=${auditId(environment)}`);
+  if (sort !== undefined) preview.push(`sort=${sort}`);
+  if (operation === 'stats.get') {
+    if (body.category !== undefined) preview.push(`category=${body.category}`);
+    if (body.statsPeriod !== undefined) preview.push(`statsPeriod=${body.statsPeriod}`);
+  }
   // Caller-supplied release strings are never recorded raw in the preview (a release-shaped
   // PAT/bot key must not reach audit text); the request hash still binds the exact value.
   if (version !== undefined) preview.push('version=?');
@@ -72,7 +118,9 @@ async function sentryAuditMetadata(operation: SentryOperation, body: AuditFields
     issueId,
     shortId,
     eventId,
+    sort,
     statsPeriod: body.statsPeriod,
+    category: body.category,
     cursor: body.cursor,
     limit: body.limit,
     query,
@@ -83,6 +131,7 @@ async function sentryAuditMetadata(operation: SentryOperation, body: AuditFields
     full,
     version,
   });
+
   const target =
     project === undefined ? undefined : SentryAuditTargetSchema.safeParse(auditId(project)).data;
   return {
@@ -285,6 +334,130 @@ export function sentryRoutes(
           undefined,
           { accept: data => data.inScope }
         );
+      }),
+    ],
+    [
+      INTERNAL_READ_PROXY_PATHS.sentryStatsGet,
+      route('stats.get', SentryStatsGetRequestSchema, async (env, deps, body, waitUntil) => {
+        // Internal project-ID resolution: never return raw org projects to the caller, and do not
+        // suppress `nextCursor` on pages containing only non-allowlisted org projects.
+        const projectLookupSchema = z.object({ id: z.string(), slug: z.string() });
+        const firstProjectsExecutor = await connectSentryArray(
+          env,
+          deps,
+          waitUntil,
+          {
+            segments: [...ORGANIZATION, 'projects'],
+            query: { collapse: ['latestDeploys', 'unusedFeatures'] },
+          },
+          projectLookupSchema,
+          'projects'
+        );
+        if (typeof firstProjectsExecutor !== 'function') return firstProjectsExecutor;
+        const projectsPageSchema = z.object({
+          projects: z.array(projectLookupSchema),
+          nextCursor: z.string().nullable().optional(),
+        });
+        const maxProjectPages = 10;
+        return async ({ hardDeadlineMs }) => {
+          const slugById = new Map<string, string>();
+          let cursor: string | undefined;
+          let lastDurationMs = 0;
+          let hitPageCapWithMore = false;
+          for (let page = 0; page < maxProjectPages; page += 1) {
+            const pageExecutor =
+              page === 0
+                ? firstProjectsExecutor
+                : await connectSentryArray(
+                    env,
+                    deps,
+                    waitUntil,
+                    {
+                      segments: [...ORGANIZATION, 'projects'],
+                      query: { collapse: ['latestDeploys', 'unusedFeatures'], cursor },
+                    },
+                    projectLookupSchema,
+                    'projects'
+                  );
+            if (typeof pageExecutor !== 'function') {
+              return encodeRouteOutput(pageExecutor);
+            }
+            const projectsOutput = await pageExecutor({ hardDeadlineMs });
+            if (projectsOutput.status !== 'ok') return projectsOutput;
+            lastDurationMs = projectsOutput.durationMs;
+            const decodedProjects: unknown = JSON.parse(
+              new TextDecoder().decode(projectsOutput.encodedBody)
+            );
+            const parsedProjects = projectsPageSchema.safeParse(decodedProjects);
+            if (!parsedProjects.success) {
+              return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
+            }
+            for (const project of parsedProjects.data.projects) {
+              if (isAllowedSentryProjectSlug(project.slug)) {
+                slugById.set(project.id, project.slug);
+              }
+            }
+            if (
+              slugById.size >= INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS.length ||
+              !parsedProjects.data.nextCursor
+            ) {
+              break;
+            }
+            if (page === maxProjectPages - 1) {
+              hitPageCapWithMore = true;
+              break;
+            }
+            cursor = parsedProjects.data.nextCursor;
+          }
+          if (hitPageCapWithMore) {
+            return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
+          }
+          const projectIds = [...slugById.keys()];
+          if (projectIds.length === 0) {
+            return encodeRouteOutput({
+              status: 'ok',
+              durationMs: lastDurationMs,
+              rowCount: 0,
+              stats: [],
+            });
+          }
+          const statsExecutor = await connectSentry(
+            env,
+            deps,
+            waitUntil,
+            {
+              segments: [...ORGANIZATION, 'stats_v2'],
+              query: {
+                field: 'sum(quantity)',
+                groupBy: ['project', 'category', 'outcome'],
+                statsPeriod: body.statsPeriod,
+                category: body.category,
+                project: projectIds,
+              },
+            },
+            SentryStatsV2UpstreamSchema,
+            (payload, { status, durationMs }) => {
+              const stats = [];
+              for (const group of payload.groups ?? []) {
+                const rawProjectId = group.by?.project;
+                const projectSlug =
+                  rawProjectId === undefined ? undefined : slugById.get(String(rawProjectId));
+                if (projectSlug === undefined) continue;
+                stats.push({
+                  project: projectSlug,
+                  category: group.by?.category ?? body.category,
+                  outcome: group.by?.outcome ?? 'unknown',
+                  quantity: group.totals?.['sum(quantity)'] ?? 0,
+                });
+              }
+              return { status, durationMs, rowCount: stats.length, stats };
+            }
+          );
+          if (typeof statsExecutor !== 'function') {
+            return encodeRouteOutput(statsExecutor);
+          }
+          return await statsExecutor({ hardDeadlineMs });
+        };
       }),
     ],
   ];

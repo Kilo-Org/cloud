@@ -1,9 +1,15 @@
+import { PREPARATION_STEP_KEYS } from '@kilocode/cloud-agent-sdk/preparation-steps';
 import type { CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import { withTimeout } from '@kilocode/worker-utils';
+import { trackFactoryProviderCall } from './factory-allocation-evidence.js';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { isContainersLaunchInterrupted } from '../../sandbox-containers/launch-interrupted.js';
 import { DEADLINE_MS } from '../../sandbox-control/deadlines.js';
-import { diagnosticCause, logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
+import {
+  diagnosticCause,
+  logControlDiagnostic,
+  type ControlDiagnosticFields,
+} from '../../sandbox-control/diagnostics.js';
 import {
   ProviderCreationError,
   snapshotStartsDuringCreate,
@@ -115,7 +121,9 @@ export type SnapshotStartSelection =
       buildId: string | null;
     };
 
-type SnapshotRetryStep = 'restore' | 'environment_snapshot';
+const ENVIRONMENT_SNAPSHOT_STEP = PREPARATION_STEP_KEYS.environmentSnapshot;
+
+type SnapshotRetryStep = 'restore' | typeof ENVIRONMENT_SNAPSHOT_STEP;
 
 export function remainingMs(deadline: number): number {
   return Math.max(1, deadline - Date.now());
@@ -145,6 +153,7 @@ export function snapshotStartFailure(
  * read at each use, as the DO may rebind them while a launch is in flight.
  */
 export type SnapshotLaunchDeps = {
+  storage?: DurableObjectStorage;
   sandboxId: string;
   provider: () => ProviderAdapter;
   providerName: () => AgentSandboxProvider;
@@ -277,26 +286,30 @@ export async function launchWithSnapshotRetry(
           current.kind !== 'creating'
         )
           return null;
+        const launch = () =>
+          deps.provider().launch(
+            input.createdRef,
+            { command: startupCommand, env: input.launchEnv },
+            requestedSnapshot
+              ? {
+                  ...input.launchOptions,
+                  ...(input.launchOptions.deadlineAt === undefined
+                    ? {}
+                    : { deadlineAt: launchDeadline }),
+                  snapshotDiagnostic: {
+                    allocationId: input.allocationId,
+                    source,
+                    attempt,
+                    startedAt: attemptStartedAt,
+                  },
+                }
+              : input.launchOptions
+          );
         return {
           result: withTimeout(
-            deps.provider().launch(
-              input.createdRef,
-              { command: startupCommand, env: input.launchEnv },
-              requestedSnapshot
-                ? {
-                    ...input.launchOptions,
-                    ...(input.launchOptions.deadlineAt === undefined
-                      ? {}
-                      : { deadlineAt: launchDeadline }),
-                    snapshotDiagnostic: {
-                      allocationId: input.allocationId,
-                      source,
-                      attempt,
-                      startedAt: attemptStartedAt,
-                    },
-                  }
-                : input.launchOptions
-            ),
+            deps.storage === undefined
+              ? launch()
+              : trackFactoryProviderCall(deps.storage.kv, input.allocationId, launch),
             remainingMs(launchDeadline),
             'Sandbox launch timed out',
             () => {
@@ -319,12 +332,15 @@ export async function launchWithSnapshotRetry(
         if (timedOut) throw new SandboxLaunchDeadlineError();
         throw error;
       }
-      if (workspaceRestoreRequiresHello) {
-        const providerFailure = providerFailureReason(error);
-        if (providerFailure !== undefined && providerFailure !== 'sandbox_lost') {
-          logAttempt('failed', providerFailure);
-          throw error;
-        }
+      const providerFailure = providerFailureReason(error);
+      if (
+        providerFailure === 'provider_cleanup_required' ||
+        (workspaceRestoreRequiresHello &&
+          providerFailure !== undefined &&
+          providerFailure !== 'sandbox_lost')
+      ) {
+        logAttempt('failed', providerFailure);
+        throw error;
       }
       failure = {
         failureStage: timedOut ? 'launch_deadline' : 'provider_rejection',
@@ -382,7 +398,7 @@ export async function launchWithSnapshotRetry(
       }
       throw snapshotStartFailure(input.selection, reason, recordFailure(failure));
     }
-    const retryStep = source === 'workspace' ? 'restore' : 'environment_snapshot';
+    const retryStep = source === 'workspace' ? 'restore' : ENVIRONMENT_SNAPSHOT_STEP;
     const retry = await stopForSnapshotRetry(deps, input.createdRef, input.allocationId, retryStep);
     if (retry.result === 'owned') {
       recordFailure({
@@ -555,6 +571,13 @@ export type SnapshotStartOwners = {
       reason: ControlPlaneFailureReason,
       subtype?: ControlPlaneWorkspaceFailureSubtype,
       billingFailure?: CustomerBillingFailure
+    ): Promise<void>;
+    /** Fails the routes of a create attempt and ends the attempt, from inside the queue. */
+    failCreationNow(
+      allocationId: string,
+      retryable: boolean,
+      reason: ControlPlaneFailureReason,
+      subtype?: ControlPlaneWorkspaceFailureSubtype
     ): Promise<void>;
   };
 };
@@ -880,7 +903,7 @@ export async function environmentSnapshotLaunch(
       environmentId: decision.block.environmentId,
     });
     await notifyPreparingRoutes(owners.routes.context(state), {
-      step: 'environment_snapshot',
+      step: ENVIRONMENT_SNAPSHOT_STEP,
       detail: decision.block.detail,
     });
     throw new EnvironmentSnapshotRequiredError(decision.block);
@@ -896,7 +919,7 @@ export async function environmentSnapshotLaunch(
   });
   if (decision.snapshot !== undefined) {
     await notifyPreparingRoutes(owners.routes.context(state), {
-      step: 'environment_snapshot',
+      step: ENVIRONMENT_SNAPSHOT_STEP,
       detail: 'Using environment snapshot',
       ...(lookup.kind === 'resolved' && lookup.resolution.snapshot !== null
         ? { snapshotCapturedAt: lookup.resolution.snapshot.capturedAt }
@@ -950,9 +973,11 @@ function environmentRequiredBlock(
 export function snapshotLaunchDeps(
   platform: Platform,
   db: SnapshotStartDatabase,
-  owners: SnapshotStartOwners
+  owners: SnapshotStartOwners,
+  storage?: DurableObjectStorage
 ): SnapshotLaunchDeps {
   return {
+    storage,
     sandboxId: platform.sandboxId,
     provider: () => owners.provider.adapter(),
     providerName: () => owners.provider.kind(),
@@ -980,7 +1005,7 @@ async function startSnapshotRetry(
   owners: SnapshotStartOwners,
   allocationId: string,
   createDeadlineAt: number,
-  step: 'restore' | 'environment_snapshot'
+  step: 'restore' | typeof ENVIRONMENT_SNAPSHOT_STEP
 ): Promise<boolean> {
   return platform.enqueue(async () => {
     await platform.dispatch({
@@ -1007,14 +1032,12 @@ export async function failWorkspaceSnapshotStart(
   reason: WorkspaceSnapshotFailureReason,
   detail: string
 ): Promise<void> {
-  await recordWorkspaceSnapshotRecovery(platform, db, allocationId, reason);
-  await notifySnapshotStartStep(platform, owners, allocationId, 'restore', detail);
-  await owners.routes.failCreation(
-    allocationId,
-    false,
-    'workspace_setup_failed',
-    'workspace_snapshot_start_failed'
-  );
+  await failSnapshotCreation(platform, owners, allocationId, {
+    step: 'restore',
+    detail,
+    subtype: 'workspace_snapshot_start_failed',
+    workspaceRecovery: { db, reason },
+  });
 }
 
 /** End the current launch before retrying with a new allocation and credential. Runs in the queue. */
@@ -1059,10 +1082,8 @@ export async function failWorkspaceRestoreRoutes(
   disk: NonNullable<ReturnType<typeof pendingWorkspaceRestore>>,
   reason: SnapshotStartFailureReason
 ): Promise<void> {
-  writeWorkspaceSnapshotAllocation(db, {
-    ...disk,
-    restore: { ...disk.restore, retryAfterStop: undefined },
-    recovery: { allocationId: disk.allocationId, reason, failedAt: Date.now() },
+  writeWorkspaceSnapshotRecovery(db, disk, reason, {
+    value: { ...disk.restore, retryAfterStop: undefined },
   });
   const ctx = owners.routes.context(state);
   await notifyPreparingRoutes(ctx, {
@@ -1091,27 +1112,17 @@ export async function failEnvironmentSnapshotRequired(
   allocationId: string,
   block: EnvironmentSnapshotBlock
 ): Promise<void> {
-  await notifySnapshotStartStep(
-    platform,
-    owners,
-    allocationId,
-    'environment_snapshot',
-    block.detail
-  );
-  await owners.routes.failCreation(
-    allocationId,
-    false,
-    'workspace_setup_failed',
-    'environment_snapshot_required'
-  );
-  logControlDiagnostic('snapshot_start_blocked', {
-    sandboxId: platform.sandboxId,
-    allocationId,
-    source: 'environment',
-    failureStage: 'environment_selection',
-    reason: block.reason,
-    environmentId: block.environmentId,
-    buildId: block.buildId ?? undefined,
+  await failSnapshotCreation(platform, owners, allocationId, {
+    step: ENVIRONMENT_SNAPSHOT_STEP,
+    detail: block.detail,
+    subtype: 'environment_snapshot_required',
+    logFields: {
+      source: 'environment',
+      failureStage: 'environment_selection',
+      reason: block.reason,
+      environmentId: block.environmentId,
+      buildId: block.buildId ?? undefined,
+    },
   });
 }
 
@@ -1121,20 +1132,16 @@ export async function failEnvironmentSnapshotUnusable(
   allocationId: string,
   error: EnvironmentSnapshotUnusableError
 ): Promise<void> {
-  await notifySnapshotStartStep(platform, owners, allocationId, 'sandbox_create', error.detail);
-  await owners.routes.failCreation(
-    allocationId,
-    false,
-    'workspace_setup_failed',
-    'environment_snapshot_required'
-  );
-  logControlDiagnostic('snapshot_start_blocked', {
-    sandboxId: platform.sandboxId,
-    allocationId,
-    source: 'environment',
-    failureStage: 'environment_selection',
-    reason: error.reason,
-    environmentId: error.environmentId,
+  await failSnapshotCreation(platform, owners, allocationId, {
+    step: 'sandbox_create',
+    detail: error.detail,
+    subtype: 'environment_snapshot_required',
+    logFields: {
+      source: 'environment',
+      failureStage: 'environment_selection',
+      reason: error.reason,
+      environmentId: error.environmentId,
+    },
   });
 }
 
@@ -1146,14 +1153,12 @@ export async function failSnapshotStart(
   error: SnapshotStartFailureError
 ): Promise<void> {
   if (error.source === 'workspace') {
-    await recordWorkspaceSnapshotRecovery(platform, db, allocationId, error.reason);
-    await notifySnapshotStartStep(platform, owners, allocationId, 'restore', error.detail);
-    await owners.routes.failCreation(
-      allocationId,
-      false,
-      'workspace_setup_failed',
-      'workspace_snapshot_start_failed'
-    );
+    await failSnapshotCreation(platform, owners, allocationId, {
+      step: 'restore',
+      detail: error.detail,
+      subtype: 'workspace_snapshot_start_failed',
+      workspaceRecovery: { db, reason: error.reason },
+    });
     return;
   }
   const block = error.environmentBlock ?? {
@@ -1162,27 +1167,17 @@ export async function failSnapshotStart(
     environmentId: '',
     buildId: null,
   };
-  await notifySnapshotStartStep(
-    platform,
-    owners,
-    allocationId,
-    'environment_snapshot',
-    block.detail
-  );
-  await owners.routes.failCreation(
-    allocationId,
-    false,
-    'workspace_setup_failed',
-    'environment_snapshot_required'
-  );
-  logControlDiagnostic('snapshot_start_blocked', {
-    sandboxId: platform.sandboxId,
-    allocationId,
-    ...error.diagnostic,
-    failureReason: error.diagnostic?.reason,
-    reason: block.reason,
-    environmentId: block.environmentId,
-    buildId: block.buildId ?? undefined,
+  await failSnapshotCreation(platform, owners, allocationId, {
+    step: ENVIRONMENT_SNAPSHOT_STEP,
+    detail: block.detail,
+    subtype: 'environment_snapshot_required',
+    logFields: {
+      ...error.diagnostic,
+      failureReason: error.diagnostic?.reason,
+      reason: block.reason,
+      environmentId: block.environmentId,
+      buildId: block.buildId ?? undefined,
+    },
   });
 }
 
@@ -1202,20 +1197,10 @@ export async function failConnectedSnapshotMiss(
 ): Promise<void> {
   const failure = snapshotStartFailure(selection, reason);
   const ctx = owners.routes.context(state);
-  if (failure.source === 'workspace') {
-    const disk = readWorkspaceSnapshotAllocation(db);
-    if (disk?.allocationId === state.allocationId && state.allocationId !== null)
-      writeWorkspaceSnapshotAllocation(db, {
-        ...disk,
-        restore: undefined,
-        recovery: {
-          allocationId: state.allocationId,
-          reason,
-          failedAt: Date.now(),
-        },
-      });
+  if (failure.source === 'workspace' && state.allocationId !== null) {
+    recordWorkspaceSnapshotRecovery(db, state.allocationId, reason, { value: undefined });
   }
-  const step = failure.source === 'workspace' ? 'restore' : 'environment_snapshot';
+  const step = failure.source === 'workspace' ? 'restore' : ENVIRONMENT_SNAPSHOT_STEP;
   const detail = failure.environmentBlock?.detail ?? failure.detail;
   await notifyPreparingRoutes(ctx, { step, detail });
   for (const route of await listRoutes(db)) {
@@ -1241,7 +1226,7 @@ async function notifySnapshotStartStep(
   platform: Platform,
   owners: SnapshotStartOwners,
   allocationId: string,
-  step: 'restore' | 'environment_snapshot' | 'sandbox_create',
+  step: 'restore' | typeof ENVIRONMENT_SNAPSHOT_STEP | 'sandbox_create',
   detail: string
 ): Promise<void> {
   await platform.enqueue(async () => {
@@ -1251,18 +1236,80 @@ async function notifySnapshotStartStep(
   });
 }
 
-async function recordWorkspaceSnapshotRecovery(
-  platform: Platform,
+type WorkspaceSnapshotDisk = NonNullable<ReturnType<typeof readWorkspaceSnapshotAllocation>>;
+
+function writeWorkspaceSnapshotRecovery(
+  db: SnapshotStartDatabase,
+  disk: WorkspaceSnapshotDisk,
+  reason: string,
+  restore?: { value: WorkspaceSnapshotDisk['restore'] }
+): void {
+  writeWorkspaceSnapshotAllocation(db, {
+    ...disk,
+    ...(restore !== undefined ? { restore: restore.value } : {}),
+    recovery: { allocationId: disk.allocationId, reason, failedAt: Date.now() },
+  });
+}
+
+function recordWorkspaceSnapshotRecovery(
   db: SnapshotStartDatabase,
   allocationId: string,
-  reason: string
+  reason: string,
+  restore?: { value: WorkspaceSnapshotDisk['restore'] }
+): void {
+  const disk = readWorkspaceSnapshotAllocation(db);
+  if (disk?.allocationId !== allocationId) return;
+  writeWorkspaceSnapshotRecovery(db, disk, reason, restore);
+}
+
+type SnapshotCreationFailure = {
+  step: 'restore' | typeof ENVIRONMENT_SNAPSHOT_STEP | 'sandbox_create';
+  detail: string;
+  subtype: ControlPlaneWorkspaceFailureSubtype;
+  workspaceRecovery?: { db: SnapshotStartDatabase; reason: string };
+  logFields?: ControlDiagnosticFields;
+};
+
+/**
+ * Records workspace restore recovery, notifies preparing routes, fails the
+ * creating attempt's routes, and logs the blocked snapshot in one serialized
+ * queue turn. Workspace recovery is recorded whenever the disk allocation
+ * matches; route notification and creation failure apply only while that
+ * allocation is still the creating attempt.
+ */
+async function failSnapshotCreation(
+  platform: Platform,
+  owners: SnapshotStartOwners,
+  allocationId: string,
+  failure: SnapshotCreationFailure
 ): Promise<void> {
   await platform.enqueue(async () => {
-    const disk = readWorkspaceSnapshotAllocation(db);
-    if (disk?.allocationId !== allocationId) return;
-    writeWorkspaceSnapshotAllocation(db, {
-      ...disk,
-      recovery: { allocationId, reason, failedAt: Date.now() },
-    });
+    if (failure.workspaceRecovery !== undefined) {
+      recordWorkspaceSnapshotRecovery(
+        failure.workspaceRecovery.db,
+        allocationId,
+        failure.workspaceRecovery.reason
+      );
+    }
+    const state = await owners.allocation.read();
+    if (state.kind === 'creating' && state.allocationId === allocationId) {
+      await notifyPreparingRoutes(owners.routes.context(state), {
+        step: failure.step,
+        detail: failure.detail,
+      });
+      await owners.routes.failCreationNow(
+        allocationId,
+        false,
+        'workspace_setup_failed',
+        failure.subtype
+      );
+    }
+    if (failure.logFields !== undefined) {
+      logControlDiagnostic('snapshot_start_blocked', {
+        sandboxId: platform.sandboxId,
+        allocationId,
+        ...failure.logFields,
+      });
+    }
   });
 }

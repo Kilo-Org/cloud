@@ -2,6 +2,9 @@
    whole security-agent surface (list/deadline + details/analysis/remediation);
    splitting it would scatter one ported semantic mapping across files. */
 import { firstNonEmpty, parseTimestamp } from '../utils';
+import { isActiveRemediationStatus } from './remediation-status';
+
+export { isActiveRemediationStatus } from './remediation-status';
 
 // Ported from apps/web/src/components/security-agent/security-finding-list-presentation.ts,
 // FindingDetailDialog.tsx, and remediation-unavailable-copy.ts. The web
@@ -639,10 +642,6 @@ export function getSecurityAnalysisDetailPresentation(
 // ---------------------------------------------------------------------------
 // Remediation panel (ported from FindingDetailDialog.tsx:1849).
 // ---------------------------------------------------------------------------
-
-export function isActiveRemediationStatus(status: string | null | undefined): boolean {
-  return status === 'queued' || status === 'launching' || status === 'running';
-}
 
 /** The remediation fields the stale-analysis rule reads, permissive so both
  *  web's finding/analysis response and mobile's getAnalysis output satisfy it. */

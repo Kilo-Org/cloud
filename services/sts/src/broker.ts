@@ -8,12 +8,14 @@ import {
   type MintResult,
   type SecretCrudChallengeLookupResult,
 } from '@kilocode/sts-contracts';
+import { isNetworkConnectionLost } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { recordDenial, type BundleDenial } from './audit/denials';
 import { verifyBrokerCaller } from './broker-auth';
 import {
   BUNDLE_OBJECT_DEADLINE_MS,
+  BUNDLE_OBJECT_NETWORK_LOSS_RETRY_AFTER_SECONDS,
   BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
   SECRET_CRUD_CHALLENGE_DEADLINE_MS,
 } from './constants';
@@ -56,9 +58,8 @@ const SecretCrudChallengeOptionsSchema = z.strictObject({
 });
 
 /**
- * The in-account front door: a Worker binds this entrypoint with
- * `props: { caller: '<its own worker name>' }`, and STS authorizes on that value
- * against its policy files. Deploy-level trust, per design 6.4.
+ * The in-account front door: STS verifies a per-workload proof for `props.caller`
+ * before authorizing that caller against its policy files.
  */
 export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
   /**
@@ -87,9 +88,6 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
       console.warn('sts: bundle call refused: the binding carries no valid props.caller');
       return { status: 'denied', reason: 'identity_rejected' };
     }
-    // The per-workload caller proof (broker-auth.ts) runs before the policy check and any
-    // bundle hop, so a refused proof costs no hop. It is a trailing RPC argument: an older
-    // STS ignores it, and the strict bundle request schema never carries it.
     const callerVerdict = await verifyBrokerCaller(
       this.env,
       config,
@@ -300,7 +298,10 @@ export async function serveWorkerCall(
 /**
  * One hop to the workload's bundle object. Deliberately not retried: a delivery appends an audit
  * row, so a retry after a committed append would audit the same read twice. A failed hop answers
- * `unavailable`; the caller keeps its copy and retries after 30 seconds.
+ * `unavailable`; the caller keeps its copy and retries after 30 seconds — after 5 seconds when
+ * the hop's connection dropped outright on an unconditional Worker RPC read, where the caller
+ * holds no copy and the lost connection is reconnectable at once. Conditional revalidations
+ * (the caller still holds a bundle), HTTP callers, deadlines and every other failure keep 30 s.
  *
  * The hop is bounded by `BUNDLE_OBJECT_DEADLINE_MS` (`options.deadlineMs` overrides it), after
  * which STS answers `unavailable` (`callWithDeadline`). The bundle object finishes its own work,
@@ -363,9 +364,16 @@ export async function serveBundle(
       elapsedMs,
     });
   }
+  const connectionLost =
+    outcome.status === 'failed' &&
+    options.channel === 'worker_rpc' &&
+    request.ifNoneMatch === undefined &&
+    isNetworkConnectionLost(outcome.error);
   return {
     status: 'unavailable',
     reason: 'internal',
-    retryAfterSeconds: BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
+    retryAfterSeconds: connectionLost
+      ? BUNDLE_OBJECT_NETWORK_LOSS_RETRY_AFTER_SECONDS
+      : BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
   };
 }

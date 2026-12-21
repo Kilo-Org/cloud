@@ -156,7 +156,8 @@ export const SubjectOperationAnswerSchema = z.discriminatedUnion('outcome', [
 ]);
 export type SubjectOperationAnswer = z.infer<typeof SubjectOperationAnswerSchema>;
 
-const ProviderSchema = z.enum([...UTS_OAUTH_PROVIDERS, 'workos', 'email']);
+const IMPORTABLE_PROVIDERS = [...UTS_OAUTH_PROVIDERS, 'workos', 'email'] as const;
+const ProviderSchema = z.enum(IMPORTABLE_PROVIDERS);
 
 /**
  * The providers the bulk import admits without an additional-provider setting: the Web fallback
@@ -176,6 +177,24 @@ export type UtsBaseImportProvider = (typeof UTS_BASE_IMPORT_PROVIDERS)[number];
 export function isUtsBaseImportProvider(provider: string): provider is UtsBaseImportProvider {
   return UTS_BASE_IMPORT_PROVIDERS.some(base => base === provider);
 }
+
+/** Every importable provider beyond the base list; derived so new OAuth providers never drift. */
+export type UtsAdditionalImportProvider = Exclude<
+  (typeof IMPORTABLE_PROVIDERS)[number],
+  UtsBaseImportProvider
+>;
+const additionalImportProviders = IMPORTABLE_PROVIDERS.filter(
+  (provider): provider is UtsAdditionalImportProvider => !isUtsBaseImportProvider(provider)
+);
+const [firstAdditionalImportProvider, ...restAdditionalImportProviders] = additionalImportProviders;
+if (firstAdditionalImportProvider === undefined) {
+  throw new Error('there must be at least one additional import provider');
+}
+export const UTS_ADDITIONAL_IMPORT_PROVIDERS: readonly [
+  UtsAdditionalImportProvider,
+  ...UtsAdditionalImportProvider[],
+] = [firstAdditionalImportProvider, ...restAdditionalImportProviders];
+export const UtsAdditionalImportProviderSchema = z.enum(UTS_ADDITIONAL_IMPORT_PROVIDERS);
 const ProviderSubjectSchema = z.string().min(1).max(512);
 const PastTimeSchema = z.iso.datetime({ offset: true });
 const Base64UrlSchema = z.string().regex(/^[A-Za-z0-9_-]+$/);
@@ -186,13 +205,19 @@ const EmailSchema = z
   .regex(/^[^@\s]+@[^@\s]+$/)
   .refine(value => value === value.toLowerCase(), 'a lower-case address');
 const WorkosIdSchema = z.string().min(1).max(255);
-export const OrgRoleSchema = z.enum(['owner', 'admin', 'member', 'billing_manager']);
+/** The roles of an organization membership (`uts.org_role`), shared with the scope registry. */
+export const UTS_ORG_ROLES = ['owner', 'admin', 'member', 'billing_manager'] as const;
+export type UtsOrgRole = (typeof UTS_ORG_ROLES)[number];
+export const OrgRoleSchema = z.enum(UTS_ORG_ROLES);
 
 /**
  * One provider identity the app verified. `workos_connection_id` names the WorkOS connection of a
- * `workos` identity and nothing else; the connection must already be synced
- * (`sso-organization`). `linked_at` is when the app linked it, so the 24-hour cooling-off of a
- * new method (design 5.11) does not start again at import.
+ * `workos` identity and nothing else; the import checks it against the organization's live SSO
+ * authority resolved from Web. When that authority is unknown or unavailable the import answers
+ * `retry_later` (`sso_connection_unknown`); when the connection is not one the live authority
+ * lists for the organization the import refuses it (`sso_authority_mismatch`). `linked_at` is when
+ * the app linked it, so the 24-hour cooling-off of a new method (design 5.11) does not start again
+ * at import.
  */
 export const ImportedIdentitySchema = z
   .strictObject({
@@ -218,13 +243,29 @@ export const ImportedIdentitySchema = z
 
 /**
  * AAGUID metadata is optional. It identifies the authenticator model and takes no part in verifying
- * an assertion, so a value that is not a strict RFC 9562 UUID is recorded as none rather than
- * refusing the credential. Enrollment and import both apply this rule.
+ * an assertion. An AAGUID is any 16 bytes (WebAuthn section 6.5.1), not an RFC 9562 UUID: Google
+ * Password Manager, Bitwarden, Proton Pass and others carry no RFC version or variant nibbles. So
+ * any canonical 8-4-4-4-12 hex form is kept, as Postgres `uuid` stores it, and anything else is
+ * recorded as none rather than refusing the credential.
  */
-export const PasskeyAaguidSchema = z.uuid().nullable();
+export const PasskeyAaguidSchema = z
+  .string()
+  .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
+  .nullable();
 
+/** The AAGUID in lowercase canonical form, or null when it is absent or not canonical hex. */
 export function aaguidOrNull(value: string | null): string | null {
-  return PasskeyAaguidSchema.safeParse(value).data ?? null;
+  return PasskeyAaguidSchema.safeParse(value).data?.toLowerCase() ?? null;
+}
+
+/**
+ * The AAGUID an account import may send while an earlier UTS receiver is live: that receiver's
+ * strict schema took only RFC 9562 UUIDs and refuses the whole snapshot for any other value. Web's
+ * import sender keeps this rule until every UTS receiver runs `PasskeyAaguidSchema` above; then it
+ * switches to `aaguidOrNull` and this function goes.
+ */
+export function rfc9562AaguidOrNull(value: string | null): string | null {
+  return z.uuid().safeParse(value).data ?? null;
 }
 
 /**
@@ -318,12 +359,13 @@ export const WebMirrorImportRequestSchema = z.union([
 export type WebMirrorImportRequest = z.infer<typeof WebMirrorImportRequestSchema>;
 
 /**
- * `imported` and `already_imported` are 200. `retry_later` (409 with `Retry-After`) means the SSO
- * connection is not synced yet. `refused` (409) is final for this snapshot: `deleted` (the subject
+ * `imported` and `already_imported` are 200. `retry_later` (409 with `Retry-After`) means the
+ * organization's live SSO authority resolved from Web is unknown or unavailable
+ * (`sso_connection_unknown`). `refused` (409) is final for this snapshot: `deleted` (the subject
  * was deleted; it never comes back), `stale` (an operation with a newer source version reached
  * UTS first: read the account again and import the new snapshot), or a conflict with another
- * account (`identity_taken`, `email_taken`, `passkey_taken`) or with the synced SSO setup
- * (`sso_authority_mismatch`).
+ * account (`identity_taken`, `email_taken`, `passkey_taken`) or with the organization's live SSO
+ * authority (`sso_authority_mismatch`).
  * `credential_recovery_required` needs a recovery path, not a retry of the same snapshot.
  */
 export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
@@ -406,6 +448,24 @@ export const GrantsLiveAnswerSchema = z.strictObject({
   live: z.array(GrantPairSchema).max(UTS_GRANTS_LIVE_MAX_PAIRS),
 });
 
+/**
+ * The request with the request-gated `held` opt-in, so a caller of an earlier release, which
+ * parses strictly, never receives a field it rejects.
+ */
+export const GrantsLiveHeldRequestSchema = GrantsLiveRequestSchema.extend({
+  held: z.boolean().optional(),
+});
+export type GrantsLiveHeldRequest = z.infer<typeof GrantsLiveHeldRequestSchema>;
+
+/**
+ * The answer with the request-gated `held` separation. `held` is optional so an earlier producer
+ * that omits the field still parses; the caller treats its absence as retryable.
+ */
+export const GrantsLiveHeldAnswerSchema = GrantsLiveAnswerSchema.extend({
+  held: z.array(GrantPairSchema).max(UTS_GRANTS_LIVE_MAX_PAIRS).optional(),
+});
+export type GrantsLiveHeldAnswer = z.infer<typeof GrantsLiveHeldAnswerSchema>;
+
 const AuthorityCommon = {
   operation_id: z.uuid(),
   actor: OperationActorSchema,
@@ -420,13 +480,15 @@ export const EmailSyncRequestSchema = z.strictObject({
   move: z.strictObject({ kind: z.literal('unconfirmed') }).optional(),
 });
 
+const AppUserSubjectSchema = SubjectSchema.refine(
+  id => !id.startsWith('uts_'),
+  'an app user id never takes the uts_ prefix'
+);
+
 /** The exact legacy credential removed by Web. No replacement credential is accepted here. */
 export const CredentialRemovalRequestSchema = z.strictObject({
   ...AuthorityCommon,
-  subject: SubjectSchema.refine(
-    id => !id.startsWith('uts_'),
-    'an app user id never takes the uts_ prefix'
-  ),
+  subject: AppUserSubjectSchema,
   credential: z.discriminatedUnion('kind', [
     z.strictObject({
       kind: z.literal('identity'),
@@ -439,6 +501,36 @@ export const CredentialRemovalRequestSchema = z.strictObject({
   assurance: z.strictObject({ kind: z.literal('not_attested') }),
 });
 export type CredentialRemovalRequest = z.infer<typeof CredentialRemovalRequestSchema>;
+
+/**
+ * Web reset the account to sign-in by its mailbox alone: every other method and every passkey is
+ * gone. UTS keeps or adds the `email` method of `primary_email` only where that address is the
+ * account's own, unclaimed and usable under its domain's policy, and quarantines it otherwise.
+ */
+export const CredentialResetRequestSchema = z.strictObject({
+  ...AuthorityCommon,
+  subject: AppUserSubjectSchema,
+  primary_email: EmailSchema,
+});
+export type CredentialResetRequest = z.infer<typeof CredentialResetRequestSchema>;
+
+/**
+ * Web relinked the account to one verified WorkOS identity: every other method is gone, and every
+ * passkey too when `delete_passkeys`. UTS keeps or adds that `workos` method only where its
+ * connection serves the domain of `verified_email`, that address is the account's own and no other
+ * account holds the identity, and quarantines the account otherwise. A null
+ * `workos_connection_id` names no proven connection (a SCIM takeover): the method can never be
+ * kept, so the account is quarantined.
+ */
+export const WorkosRelinkRequestSchema = z.strictObject({
+  ...AuthorityCommon,
+  subject: AppUserSubjectSchema,
+  provider_subject: ProviderSubjectSchema,
+  verified_email: EmailSchema,
+  workos_connection_id: WorkosIdSchema.nullable(),
+  delete_passkeys: z.boolean(),
+});
+export type WorkosRelinkRequest = z.infer<typeof WorkosRelinkRequestSchema>;
 
 /** The longest list of accounts a membership removal notifies. */
 export const UTS_MEMBERSHIP_NOTIFY_MAX = 64;
@@ -461,7 +553,7 @@ export type MembershipRemovedRequest = z.infer<typeof MembershipRemovedRequestSc
  * A domain an organization verified, as WorkOS lists it: lower-case labels of 1-63 letters, digits
  * and hyphens that neither start nor end with a hyphen, at most 253 characters in all, and a last
  * label of 2-63 letters or a punycode label (`xn--…`). The app lower-cases each domain before it
- * sends it. One domain this refuses refuses the organization's whole sync (`400`).
+ * sends it. A domain this refuses makes a resolve request body malformed (`400`).
  */
 export const SsoDomainSchema = z
   .string()
@@ -500,7 +592,13 @@ export function utsOrganizationDisplayName(name: string, organizationId: string)
 }
 
 /** The path segment of each authority sync: `POST /internal/authority/<kind>`. */
-export const AuthorityKindSchema = z.enum(['email', 'credential-removal', 'membership-removed']);
+export const AuthorityKindSchema = z.enum([
+  'email',
+  'credential-removal',
+  'credential-reset',
+  'workos-relink',
+  'membership-removed',
+]);
 export type AuthorityKind = z.infer<typeof AuthorityKindSchema>;
 
 /**
@@ -532,8 +630,8 @@ export const AuthorityAnswerSchema = z.discriminatedUnion('outcome', [
 ]);
 
 /**
- * Seconds an authority sync waits before its retry: for another organization to release a
- * connection or a domain, or for another account to release an address.
+ * Seconds an authority sync waits before its retry: `retry_later` is only `email_taken`, waiting
+ * while another account still holds the address.
  */
 export const UTS_AUTHORITY_CONFLICT_RETRY_SECONDS = 30;
 export type AuthorityAnswer = z.infer<typeof AuthorityAnswerSchema>;

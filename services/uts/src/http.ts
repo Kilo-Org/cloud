@@ -7,6 +7,8 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   SESSION_INGEST_RUNTIME_TOKEN_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
+  UTS_AUTHORITY_READINESS_CHECK_PATH,
+  UTS_AUTHORITY_READINESS_HEARTBEAT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
   UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH,
   UTS_BOT_RUNTIME_ISSUE_PATH,
@@ -36,9 +38,13 @@ import {
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH,
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_REVOKE_PATH,
   UTS_WORKFLOW_TOKENS_PATH,
+  UTS_FACTORY_WORKFLOW_RECOVER_PATH,
+  UTS_FACTORY_WORKFLOW_REVOKE_PATH,
+  UTS_FACTORY_WORKFLOW_VERIFY_PATH,
   UTS_NATIVE_EMAIL_START_PATH,
   UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
   UTS_NATIVE_SIGNIN_TOKEN_PATH,
+  UTS_OPENID_CONFIGURATION_PATH,
   UTS_PASSKEY_OPTIONS_PATH,
   UTS_PASSKEY_VERIFY_PATH,
   UTS_SECRET_CRUD_CONFIRM_FINISH_PATH,
@@ -46,11 +52,13 @@ import {
   UTS_DEVICE_AUTHORIZATION_PATH,
   UTS_DEVICE_DECISION_PATH,
   UTS_INTROSPECT_PATH,
+  UTS_PAR_PATH,
   UTS_REVOKE_PATH,
   UTS_SIGNIN_SCRIPT_PATH,
   UTS_SIGNUP_JA4_PATH,
   UTS_TICKETS_PATH,
   UTS_TOKEN_PATH,
+  UTS_USERINFO_PATH,
   resourceOriginOf,
   signerOfTokenKid,
   utsScopeEntry,
@@ -90,7 +98,10 @@ import { stsOrgsDirectory, stsSsoAuthority } from './sso-authority/sts';
 import { withIdentityStore } from './db/client';
 import { patLookupsInFlight, readConfig, type Env, type UtsConfig } from './env';
 import { identityStoreBinding, operatorStoreBinding } from './grants/binding';
-import { authorizationServerMetadata } from './metadata/authorization-server';
+import {
+  authorizationServerMetadata,
+  openIdProviderMetadata,
+} from './metadata/authorization-server';
 import { protectedResourceMetadata } from './metadata/protected-resource';
 import {
   type HandoffChoice,
@@ -100,6 +111,7 @@ import {
   oauthService,
 } from './oauth/routes';
 import type { RecordMintCompletion } from './oauth/token-endpoint';
+import { handleUserinfo, identityStoreUserinfo } from './oauth/userinfo';
 import { handleBotKeyLookup, handlePatLookup } from './pat/http';
 import { botKeyLastUsedTouch, patLastUsedTouch } from './pat/last-used';
 import {
@@ -115,18 +127,31 @@ import {
 import type { PatLookupTarget } from './db/lookups';
 import { jsonResponse } from './responses';
 import { feedPublisher } from './revocation/publish';
+import { GITHUB_SECRET_SCANNING_PATH, handleGithubSecretScanning } from './secret-scanning/route';
+import { secretScanningDeps } from './secret-scanning/store';
+import { ssfTransmitters } from './ssf/config';
+import {
+  SSF_CONFIGURATION_PATH,
+  SSF_EVENTS_PATH,
+  handleSsfEvents,
+  ssfConfiguration,
+} from './ssf/receiver';
+import { ssfDeps } from './ssf/store';
 import type { ScopeRegistry } from './scopes/policy';
 import { type CredentialNotices, credentialNotices } from './notices/credential';
+import { deliverClaimed } from './notices/dispatch';
 import { noticesAccess } from './notices/store';
 import { type UtsSecrets, requestSecrets } from './secrets';
+import { signInConfigFor } from './signin/providers/config';
 import { noticeEmailTransport, platformFetch } from './signin/email/delivery';
 import type { SignInMailer } from './signin/email/mailer';
-import { mailSettingsFor } from './signin/providers/config';
 import {
-  BULK_HEARTBEAT_PATH,
-  BULK_READINESS_PATH,
-  bulkReadinessDeps,
-} from './subjects/bulk-readiness';
+  OPENAI_BACKCHANNEL_LOGOUT_PATH,
+  handleOpenAiBackchannelLogout,
+} from './signin/providers/backchannel-logout';
+import { openAiBackchannelLogoutDeps } from './signin/providers/backchannel-logout-store';
+import { mailSettingsFor, readOpenAiBackchannelConfig } from './signin/providers/config';
+import { bulkReadinessDeps } from './subjects/bulk-readiness';
 import { accountImportDeps, subjectDeps } from './subjects/deps';
 import { importContinuityFor } from './subjects/import-continuity';
 import { handleInternalRequest, isInternalSubjectPath } from './subjects/routes';
@@ -159,9 +184,11 @@ import { runtimeTokenStore } from './session-ingest-runtime/store';
 import { workflowTokenPolicies } from './workflow-grants/policy';
 import {
   type WorkflowGrantDeps,
-  type WorkflowGrantMigrationDeps,
+  type WorkflowGrantServiceDeps,
   type WorkflowTokenDeps,
   handleBitbucketGrantRevoke,
+  handleFactoryWorkflowManageRequest,
+  handleFactoryWorkflowVerifyRequest,
   handleWorkflowGrantMigrateGitForgeRequest,
   handleWorkflowGrantMigrateGitForgeRevokeRequest,
   handleWorkflowGrantRequest,
@@ -271,10 +298,7 @@ function operatorRouteSetup(env: Env, ctx: ExecutionContext, config: UtsConfig, 
       connectionString,
       keys: shardAccessTokenKeys(env, config),
       scope,
-      sso: stsSsoAuthority(
-        env.STS,
-        config,
-        ctx,
+      sso: stsSsoAuthority(env.STS, config, ctx, () =>
         brokerProofFromEnv(env, 'uts', config.environment)
       ),
     }),
@@ -296,10 +320,14 @@ function liveAuthorityPorts(
   return {
     orgs:
       mint?.orgsDirectory ??
-      stsOrgsDirectory(env.STS, config, ctx, brokerProofFromEnv(env, 'uts', config.environment)),
+      stsOrgsDirectory(env.STS, config, ctx, () =>
+        brokerProofFromEnv(env, 'uts', config.environment)
+      ),
     sso:
       mint?.ssoAuthority ??
-      stsSsoAuthority(env.STS, config, ctx, brokerProofFromEnv(env, 'uts', config.environment)),
+      stsSsoAuthority(env.STS, config, ctx, () =>
+        brokerProofFromEnv(env, 'uts', config.environment)
+      ),
   };
 }
 
@@ -358,6 +386,7 @@ function browserSessionDeps(
     orgs: input => builtPorts().orgs(input),
     sso: input => builtPorts().sso(input),
   };
+  const secrets = requestSecrets(env, config, ctx);
   return {
     config,
     keys: () => webClientKeys(env),
@@ -365,6 +394,11 @@ function browserSessionDeps(
     sign: options?.signer ?? signerAccess(env, config, ctx),
     scopes: gatedScopes(config, options?.scopes ?? utsScopeEntry),
     publish: feedPublisher(env, config, ctx),
+    sealKey: async () => {
+      const { emailHashKey } = signInConfigFor(env, await secrets(), config);
+      if (emailHashKey.status === 'on') return { status: 'on', key: emailHashKey.hashKey };
+      return emailHashKey.status === 'unavailable' ? { status: 'unavailable' } : undefined;
+    },
     windows: browserSessionWindows,
     now: Date.now,
   };
@@ -434,10 +468,7 @@ function botTokenDeps(
                     binding.connectionString,
                     ctx,
                     mint.orgsDirectory ??
-                      stsOrgsDirectory(
-                        env.STS,
-                        config,
-                        ctx,
+                      stsOrgsDirectory(env.STS, config, ctx, () =>
                         brokerProofFromEnv(env, 'uts', config.environment)
                       )
                   )
@@ -557,24 +588,20 @@ function workflowMigrationGrants(
   ctx: ExecutionContext,
   mint: MintOptions,
   ports: AuthorityPorts | null
-): WorkflowGrantMigrationDeps['grants'] {
+): WorkflowGrantServiceDeps['grants'] {
   const binding = identityStoreBinding(env);
   return binding.kind === 'ready' && ports !== null
     ? workflowGrantAccess(binding.connectionString, ctx, ports)
     : null;
 }
 
-/**
- * The audited `git-forge` migration mint (src/workflow-grants/): the same policies gate it, and
- * the STS admission of its one scope narrows it to the Web workload in production.
- */
-function workflowGrantMigrationDeps(
+function workflowGrantServiceDeps(
   env: Env,
   ctx: ExecutionContext,
   config: UtsConfig,
   mint: MintOptions,
   ports: AuthorityPorts | null
-): WorkflowGrantMigrationDeps {
+): WorkflowGrantServiceDeps {
   return {
     config,
     callers: mint.serviceTokens,
@@ -601,14 +628,7 @@ function accountDeps(
   if (binding.kind === 'unprovisioned') return null;
   // A bot-key action is fenced on Web's live organization list and SSO policy, never on a
   // memoized answer or the organization mirror.
-  const ports: AccountPorts = {
-    orgs:
-      mint.orgsDirectory ??
-      stsOrgsDirectory(env.STS, config, ctx, brokerProofFromEnv(env, 'uts', config.environment)),
-    sso:
-      mint.ssoAuthority ??
-      stsSsoAuthority(env.STS, config, ctx, brokerProofFromEnv(env, 'uts', config.environment)),
-  };
+  const ports: AccountPorts = liveAuthorityPorts(env, ctx, config, mint);
   const notices: CredentialNotices = async notice => {
     const email = noticeEmailTransport(await mailSettingsFor(env, secrets, config), platformFetch);
     if (email === null) return;
@@ -632,12 +652,24 @@ function accountDeps(
   };
 }
 
+/** Seconds a discovery reader waits before it asks again while the identity store is unbound. */
+const METADATA_UNPROVISIONED_RETRY_SECONDS = 2;
+
+/** RFC 9110 section 9.3.2: a `HEAD` answer is the `GET` answer's status and headers, no body. */
+function answerHead(request: Request, response: Response): Response {
+  if (request.method !== 'HEAD') return response;
+  void response.body?.cancel().catch(() => undefined);
+  return new Response(null, { status: response.status, headers: response.headers });
+}
+
 /** Paths a machine caller negotiates as JSON even when the request looks like a browser navigation. */
 function isMachinePath(pathname: string): boolean {
   return (
     pathname === UTS_TOKEN_PATH ||
     pathname === UTS_REVOKE_PATH ||
     pathname === UTS_INTROSPECT_PATH ||
+    pathname === UTS_PAR_PATH ||
+    pathname === UTS_USERINFO_PATH ||
     pathname === UTS_DEVICE_AUTHORIZATION_PATH ||
     pathname === UTS_DEVICE_DECISION_PATH ||
     pathname === UTS_TICKETS_PATH ||
@@ -650,6 +682,9 @@ function isMachinePath(pathname: string): boolean {
     pathname === UTS_SECRET_CRUD_CONFIRM_FINISH_PATH ||
     pathname.startsWith('/.well-known/') ||
     pathname.startsWith('/internal/') ||
+    pathname === OPENAI_BACKCHANNEL_LOGOUT_PATH ||
+    pathname.startsWith('/ssf/') ||
+    pathname.startsWith('/webhooks/') ||
     pathname.startsWith('/account/') ||
     pathname.startsWith('/pat/')
   );
@@ -658,13 +693,20 @@ function isMachinePath(pathname: string): boolean {
 type OAuthCorsPolicy = { methods: string; headers: string };
 
 const OAUTH_DISCOVERY_CORS: OAuthCorsPolicy = {
-  methods: 'GET, OPTIONS',
+  methods: 'GET, HEAD, OPTIONS',
   headers: 'Accept',
 };
 
 const OAUTH_MACHINE_CORS: OAuthCorsPolicy = {
   methods: 'POST, OPTIONS',
-  headers: 'Content-Type, Accept, Authorization, DPoP',
+  headers:
+    'Content-Type, Accept, Authorization, DPoP, OAuth-Client-Attestation, OAuth-Client-Attestation-PoP',
+};
+
+/** OIDC Core 1.0 section 5.3.1: a browser client may read `/userinfo` by GET or POST. */
+const OIDC_USERINFO_CORS: OAuthCorsPolicy = {
+  methods: 'GET, POST, OPTIONS',
+  headers: 'Authorization, Accept, Content-Type',
 };
 
 /**
@@ -674,13 +716,17 @@ const OAUTH_MACHINE_CORS: OAuthCorsPolicy = {
 function oauthCorsPolicy(pathname: string): OAuthCorsPolicy | null {
   switch (pathname) {
     case UTS_AUTHORIZATION_SERVER_METADATA_PATH:
+    case UTS_OPENID_CONFIGURATION_PATH:
     case UTS_PROTECTED_RESOURCE_METADATA_PATH:
       return OAUTH_DISCOVERY_CORS;
     case UTS_TOKEN_PATH:
     case UTS_REVOKE_PATH:
     case UTS_INTROSPECT_PATH:
+    case UTS_PAR_PATH:
     case UTS_DEVICE_AUTHORIZATION_PATH:
       return OAUTH_MACHINE_CORS;
+    case UTS_USERINFO_PATH:
+      return OIDC_USERINFO_CORS;
     default:
       return null;
   }
@@ -735,6 +781,7 @@ export async function handleRequest(
   if (cors !== null && request.method === 'OPTIONS') {
     if (
       pathname !== UTS_AUTHORIZATION_SERVER_METADATA_PATH &&
+      pathname !== UTS_OPENID_CONFIGURATION_PATH &&
       identityStoreBinding(env).kind === 'unprovisioned'
     ) {
       return withOAuthCorsHeaders(jsonResponse({ error: 'not_found' }, 404), cors);
@@ -794,7 +841,8 @@ async function handleMintRequest(
               ? sandboxPatLookupLimiter
               : gatewayPatLookupLimiter,
             undefined,
-            targetKey
+            targetKey,
+            memoizedAuthorityPorts(env, ctx, config, options).sso
           )
       ),
       touch: patLastUsedTouch(env, ctx),
@@ -840,10 +888,66 @@ async function handleMintRequest(
     );
   }
   if (pathname === MANAGER_JWKS_PATH) {
-    if (request.method !== 'GET') {
-      return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET, HEAD' });
     }
-    return await managerKeySet(env, config, ctx);
+    return answerHead(request, await managerKeySet(env, config, ctx));
+  }
+  if (pathname === GITHUB_SECRET_SCANNING_PATH) {
+    const binding = identityStoreBinding(env);
+    const noticeSecrets = requestSecrets(env, config, ctx);
+    const deliverNotice =
+      binding.kind === 'unprovisioned'
+        ? null
+        : async (noticeId: string) => {
+            const email = noticeEmailTransport(
+              await mailSettingsFor(env, noticeSecrets, config),
+              platformFetch
+            );
+            if (email === null) return;
+            const deps = {
+              notices: noticesAccess(binding.connectionString, ctx),
+              transports: { push: null, email },
+              now: () => new Date(),
+            };
+            const claimed = await deps.notices(store => store.claimNotice(noticeId));
+            if (claimed !== null) await deliverClaimed(deps, claimed);
+          };
+    return await handleGithubSecretScanning(
+      request,
+      secretScanningDeps(env, ctx, config, deliverNotice)
+    );
+  }
+  if (pathname === OPENAI_BACKCHANNEL_LOGOUT_PATH) {
+    // Served whenever OpenAI sign-in is configured (uses only the plain client ID and public JWKS,
+    // never waiting on STS runtime secrets).
+    const openAi = readOpenAiBackchannelConfig(env, config);
+    if (openAi.status === 'misconfigured') {
+      return jsonResponse({ error: 'misconfigured' }, 500);
+    }
+    if (openAi.status === 'on') {
+      return await handleOpenAiBackchannelLogout(
+        request,
+        openAiBackchannelLogoutDeps(env, ctx, config, openAi)
+      );
+    }
+  }
+  if (pathname === SSF_EVENTS_PATH || pathname === SSF_CONFIGURATION_PATH) {
+    // The SSF receiver (src/ssf/) is served only once `SSF_TRANSMITTERS` names a transmitter.
+    const transmitters = ssfTransmitters(env.SSF_TRANSMITTERS);
+    if (transmitters.length > 0) {
+      if (pathname === SSF_EVENTS_PATH) {
+        return await handleSsfEvents(request, ssfDeps(env, ctx, config, transmitters));
+      }
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET, HEAD' });
+      }
+      const metadata = ssfConfiguration(config.endpoints.issuer);
+      return answerHead(
+        request,
+        jsonResponse(metadata, 200, { 'Cache-Control': 'public, max-age=300' })
+      );
+    }
   }
 
   const secrets = requestSecrets(env, config, ctx);
@@ -885,10 +989,7 @@ async function handleMintRequest(
       connectionString,
       ctx,
       mintOf().serviceTokens,
-      botRuntimeLinkValidator(
-        env.STS,
-        config,
-        ctx,
+      botRuntimeLinkValidator(env.STS, config, ctx, () =>
         brokerProofFromEnv(env, 'uts', config.environment)
       ),
       liveAuthorityPorts(env, ctx, config, mintOf())
@@ -911,10 +1012,7 @@ async function handleMintRequest(
         ? {
             config,
             store: botRuntimeDelegations(binding.connectionString, ctx, service.deps.ports),
-            validateLink: botRuntimeLinkValidator(
-              env.STS,
-              config,
-              ctx,
+            validateLink: botRuntimeLinkValidator(env.STS, config, ctx, () =>
               brokerProofFromEnv(env, 'uts', config.environment)
             ),
             validateAutomation: automationRuntimeLinkValidator(
@@ -922,7 +1020,7 @@ async function handleMintRequest(
               config,
               ctx,
               env.WEBHOOK_RUNTIME_ADMISSION,
-              brokerProofFromEnv(env, 'uts', config.environment)
+              () => brokerProofFromEnv(env, 'uts', config.environment)
             ),
             publish: feedPublisher(env, config, ctx),
             sign: service.deps.sign,
@@ -971,30 +1069,60 @@ async function handleMintRequest(
       windows: delegationWindows.workspace,
     });
   }
-  if (pathname === UTS_AUTHORIZATION_SERVER_METADATA_PATH) {
-    if (request.method !== 'GET') {
-      return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
+  if (
+    pathname === UTS_AUTHORIZATION_SERVER_METADATA_PATH ||
+    pathname === UTS_OPENID_CONFIGURATION_PATH
+  ) {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET, HEAD' });
     }
     const service = oauthOf();
-    const webClientReady =
-      service.kind === 'ready' && (await service.deps.web.keys()).status === 'ready';
-    const device =
-      service.kind === 'ready' ? (await service.deps.secretDeps()).device.status : 'off';
+    // Without the identity store no flow answers, and RFC 8414 section 3.2 forbids the empty
+    // `response_types_supported` the document would otherwise carry.
+    if (service.kind !== 'ready') {
+      return answerHead(request, temporarilyUnavailable(METADATA_UNPROVISIONED_RETRY_SECONDS));
+    }
+    const webClientReady = (await service.deps.web.keys()).status === 'ready';
+    const secret = await service.deps.secretDeps();
+    const device = secret.device.status;
+    const served = {
+      webClientReady,
+      deviceServed: device === 'served',
+      // `/par` answers only where pushed requests can be sealed (src/oauth/routes.ts).
+      parServed: secret.signIn.methods.emailHashKey !== undefined,
+    };
     // Without a usable STS bundle the device grant's state is unknown: the answer leaves it out and
-    // is not cached, so the next read lists it again once the bundle is back.
-    return jsonResponse(
-      authorizationServerMetadata(config, service, webClientReady, device === 'served'),
-      200,
-      { 'Cache-Control': device === 'unavailable' ? 'no-store' : 'public, max-age=300' }
-    );
+    // is not cached, so the next read lists it again once the bundle is back. The OIDC Discovery
+    // document is the same RFC 8414 document plus the OpenID Provider members.
+    const metadata =
+      pathname === UTS_OPENID_CONFIGURATION_PATH
+        ? openIdProviderMetadata(config, service, served)
+        : authorizationServerMetadata(config, service, served);
+    const response = jsonResponse(metadata, 200, {
+      'Cache-Control': device === 'unavailable' ? 'no-store' : 'public, max-age=300',
+    });
+    return answerHead(request, response);
+  }
+  if (pathname === UTS_USERINFO_PATH) {
+    // Served once the identity store is bound, as every OAuth endpoint; the route reads only the
+    // signer keys and one statement, so it never builds the OAuth service.
+    const connectionString = readyStore(env);
+    if (connectionString === null) return temporarilyUnavailable();
+    return await handleUserinfo(request, {
+      config,
+      keys: shardAccessTokenKeys(env, config),
+      readUserinfo: identityStoreUserinfo(connectionString, ctx),
+      nowSeconds: () => Math.floor(Date.now() / 1000),
+    });
   }
   if (pathname === UTS_PROTECTED_RESOURCE_METADATA_PATH && readyStore(env) !== null) {
-    if (request.method !== 'GET') {
-      return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET, HEAD' });
     }
-    return jsonResponse(protectedResourceMetadata(config), 200, {
+    const response = jsonResponse(protectedResourceMetadata(config), 200, {
       'Cache-Control': 'public, max-age=300',
     });
+    return answerHead(request, response);
   }
   if (isOAuthPath(pathname)) {
     const service = oauthOf();
@@ -1021,8 +1149,8 @@ async function handleMintRequest(
           : undefined,
       bulk:
         pathname === UTS_ACCOUNT_IMPORT_PATH ||
-        pathname === BULK_READINESS_PATH ||
-        pathname === BULK_HEARTBEAT_PATH
+        pathname === UTS_AUTHORITY_READINESS_CHECK_PATH ||
+        pathname === UTS_AUTHORITY_READINESS_HEARTBEAT_PATH
           ? bulkReadinessDeps(env, config, ctx, importContinuity, mintOf().ssoAuthority)
           : null,
       importSsoPolicyEnabled: config.accountImportSsoPolicy === true,
@@ -1124,10 +1252,29 @@ async function handleMintRequest(
       workflowTokenDeps(env, ctx, config, mintOf(), lightPorts())
     );
   }
+  if (pathname === UTS_FACTORY_WORKFLOW_VERIFY_PATH) {
+    return await handleFactoryWorkflowVerifyRequest(
+      request,
+      workflowGrantServiceDeps(env, ctx, config, mintOf(), lightPorts())
+    );
+  }
+  if (
+    pathname === UTS_FACTORY_WORKFLOW_RECOVER_PATH ||
+    pathname === UTS_FACTORY_WORKFLOW_REVOKE_PATH
+  ) {
+    return await handleFactoryWorkflowManageRequest(
+      request,
+      pathname === UTS_FACTORY_WORKFLOW_RECOVER_PATH ? 'recover' : 'revoke',
+      {
+        ...workflowGrantServiceDeps(env, ctx, config, mintOf(), lightPorts()),
+        publish: feedPublisher(env, config, ctx),
+      }
+    );
+  }
   if (pathname === UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH) {
     return await handleWorkflowGrantMigrateGitForgeRequest(
       request,
-      workflowGrantMigrationDeps(env, ctx, config, mintOf(), lightPorts())
+      workflowGrantServiceDeps(env, ctx, config, mintOf(), lightPorts())
     );
   }
   if (pathname === UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_REVOKE_PATH) {
@@ -1158,10 +1305,7 @@ async function handleMintRequest(
       config,
       callers: mintOf().serviceTokens,
       store: workSources(connectionString, ctx, lightPorts()),
-      validateLink: workGrantLinkValidator(
-        env.STS,
-        config,
-        ctx,
+      validateLink: workGrantLinkValidator(env.STS, config, ctx, () =>
         brokerProofFromEnv(env, 'uts', config.environment)
       ),
     });
@@ -1253,10 +1397,7 @@ async function handleMintRequest(
       callers: mintOf().serviceTokens,
       store: workSources(connectionString, ctx, lightPorts()),
       publish: feedPublisher(env, config, ctx),
-      validateWebRevocation: workGrantLinkValidator(
-        env.STS,
-        config,
-        ctx,
+      validateWebRevocation: workGrantLinkValidator(env.STS, config, ctx, () =>
         brokerProofFromEnv(env, 'uts', config.environment)
       ),
       revokeGitForgeGrant: (grantId: string, scope: string) =>

@@ -94,6 +94,7 @@ function grantsEnv() {
     APNS_PRIVATE_KEY: { get: async () => 'pem-fixture' },
     EXPO_ACCESS_TOKEN: { get: async () => 'expo-fixture' },
     STS: { mintTokens, getBundle: vi.fn() },
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-notifications-test-broker-key',
   };
   return { env, state };
 }

@@ -38,6 +38,18 @@ vi.mock('@kilocode/db/client', () => {
         },
       }),
     }),
+    execute: async () => ({
+      rows: [
+        {
+          revision: policy.revision,
+          organizationId: null,
+          cloudAgentSessionId: policy.hosted ? 'hosted' : null,
+          cloudAgentSessionScopeId: null,
+          cloudAgentWorktreeId: null,
+          authorized: true,
+        },
+      ],
+    }),
   };
   return {
     getWorkerDb: () => ({
@@ -50,7 +62,6 @@ vi.mock('@kilocode/db/client', () => {
 
 const bindings: Env = {
   ...env,
-  DIRECT_INGEST_PERCENT: '100',
   DIRECT_INGEST_MAX_BYTES: '4194304',
 };
 

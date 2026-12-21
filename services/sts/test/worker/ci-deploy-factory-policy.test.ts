@@ -49,7 +49,7 @@ async function fixture(environment: 'production' | 'development'): Promise<{
   const verifier = new IdentityVerifier({
     policies: policyIndex.all(),
     environment,
-    audiences: [STS_ISSUER],
+    audience: STS_ISSUER,
     fetch: providerFetch([github]).fetch,
   });
   return { verify: async body => verifier.verify(await signToken(github, body)) };
@@ -173,7 +173,12 @@ describe('shipped ci-deploy-factory policy', () => {
     vi.stubGlobal('fetch', providerFetch([github]).fetch);
     const token = await signToken(github, claims());
     const ctx = createExecutionContext();
-    const bindings: typeof env = { ...env, STS_ENVIRONMENT: ENVIRONMENT, STS_ISSUER };
+    const bindings: typeof env = {
+      ...env,
+      STS_ENVIRONMENT: ENVIRONMENT,
+      STS_ISSUER,
+      STS_DO_CAPABILITY_KEY: 'test-factory-deploy-capability-key-0123456789',
+    };
     for (const [body, status, result] of [
       [{ permissionSet: 'factory-workers-deploy' }, 400, { status: 'invalid_request' }],
       [{}, 403, { status: 'denied', reason: 'script_not_allowed' }],

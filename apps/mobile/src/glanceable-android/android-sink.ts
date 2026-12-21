@@ -9,19 +9,18 @@ import {
   agentNotificationKindForGlanceableSnapshot,
   androidChannelIdForAgentKind,
 } from '@kilocode/notifications/schemas';
+import {
+  getActionNotice,
+  pruneActionNotice,
+  setGlanceableActionApproving,
+  setGlanceableActionNotice,
+} from '@/lib/glanceable/action-notice';
 import { getLiveActivityEnabled } from '@/lib/glanceable/live-activity-switch';
 import {
   getGlanceableDelivery,
   type GlanceableSink,
   type GlanceableSinkContext,
 } from '@/lib/glanceable/sink-registry';
-
-import {
-  getActionNotice,
-  pruneActionNotice,
-  setGlanceableActionApproving,
-  setGlanceableActionNotice,
-} from './action-notice';
 import { ensureAndroidNotificationChannels } from './ensure-notification-channels';
 import {
   end as endLiveUpdate,
@@ -43,7 +42,7 @@ import {
 } from './widget-render';
 
 // Re-exported because the approve task and the widget suite import them from the
-// sink; the notice state itself lives in `./action-notice`.
+// sink; the notice state itself lives in `@/lib/glanceable/action-notice`.
 export { setGlanceableActionApproving, setGlanceableActionNotice };
 
 /**

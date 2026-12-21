@@ -23,6 +23,7 @@ import {
   PasskeyEnrollmentSteps,
   usePasskeyEnrollment,
 } from '@/components/profile/PasskeyEnrollment';
+import { accountQueryRetryDelay, retryTransientAccountQuery } from './account-query-retry';
 
 export type PasskeySummary = {
   id: string;
@@ -31,6 +32,9 @@ export type PasskeySummary = {
   last_used_at: string | null;
   device_type: string | null;
   backed_up: boolean;
+  // Optional: a list read from a server older than these fields still renders.
+  authenticator_name?: string | null;
+  storage_kind?: 'synced' | 'device_bound' | 'unknown';
 };
 
 /** The list row's date, in one deterministic format for every locale. */
@@ -40,8 +44,26 @@ export function formatPasskeyDate(value: string): string {
   return format(parsed, 'PP');
 }
 
+/** The user's own name, else the authenticator's, else the generic default. */
 function passkeyLabel(passkey: PasskeySummary): string {
-  return passkey.name?.trim() || 'Passkey';
+  return passkey.name?.trim() || passkey.authenticator_name || 'Passkey';
+}
+
+const STORAGE_LABELS = { synced: 'Synced', device_bound: 'Device-bound', unknown: null };
+
+/**
+ * The row's second line: the authenticator when the label does not already name it, then where
+ * the passkey lives, then when it was added.
+ */
+function passkeyDetails(passkey: PasskeySummary): string {
+  const label = passkeyLabel(passkey);
+  return [
+    passkey.authenticator_name === label ? null : passkey.authenticator_name,
+    STORAGE_LABELS[passkey.storage_kind ?? 'unknown'],
+    `Added ${formatPasskeyDate(passkey.created_at)}`,
+  ]
+    .filter(part => part)
+    .join(' · ');
 }
 
 /**
@@ -60,7 +82,13 @@ export function PasskeysCard({
   pathname?: string;
 }) {
   const trpc = useTRPC();
-  const passkeysQuery = useQuery(trpc.user.getPasskeys.queryOptions());
+  const passkeysQuery = useQuery(
+    trpc.user.getPasskeys.queryOptions(undefined, {
+      trpc: { context: { skipBatch: true } },
+      retry: retryTransientAccountQuery,
+      retryDelay: accountQueryRetryDelay,
+    })
+  );
 
   // The credential API is a browser global, so support starts unknown (`null`)
   // and is only ever `true`/`false` after the client has read it. The unsupported
@@ -129,7 +157,7 @@ export function PasskeysCard({
             <span className="font-medium">Passkeys</span>
           </div>
 
-          {passkeysQuery.isLoading ? (
+          {passkeysQuery.isPending ? (
             // Sized like the rows it replaces, so loading→content does not move
             // anything around the card.
             <div
@@ -188,7 +216,7 @@ export function PasskeysCard({
                       <div className="min-w-0">
                         <div className="truncate font-medium">{passkeyLabel(passkey)}</div>
                         <div className="text-muted-foreground text-sm">
-                          Added {formatPasskeyDate(passkey.created_at)}
+                          {passkeyDetails(passkey)}
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
@@ -226,7 +254,7 @@ export function PasskeysCard({
             </>
           )}
 
-          {canCreatePasskeys === false && !passkeysQuery.isLoading && (
+          {canCreatePasskeys === false && !passkeysQuery.isPending && (
             <p role="alert" className="text-muted-foreground text-sm leading-relaxed">
               This browser cannot create passkeys.
             </p>

@@ -1,9 +1,17 @@
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { encryptKeyedEnvelope, parseKeyedEnvelope } from '@kilocode/encryption';
+import {
+  encryptKeyedEnvelope,
+  encryptWithPublicKey,
+  EncryptionFormatError,
+  GcpKmsFormatError,
+  GcpKmsRejectedError,
+  parseKeyedEnvelope,
+} from '@kilocode/encryption';
 import {
   awsEc2ConfigurationEnvelope,
+  awsEc2PutSecretAad,
   awsEc2SetupEnvelope,
   type AwsEc2SetupIntent,
 } from '@kilocode/worker-utils/aws-onboarding';
@@ -22,9 +30,13 @@ import {
   buildAwsEc2ChangeSetCommand,
   createAwsEc2SetupIntent,
   createAwsEc2SetupService,
+  openAwsEc2PutSecretValue,
 } from './aws-ec2-setup.js';
+import { cloudAgentEnvelopeKeys } from '../kms-envelope.js';
+import { fakeKmsBinding } from '../../test/helpers/fake-kms.js';
 import { assertAwsEc2Stack } from './aws-ec2-stack.js';
 import { AwsSetupError, ByocAwsProviderError } from './aws-errors.js';
+import { ALL_ORGANIZATIONS } from './owner.js';
 
 const configuration = { roleArn: 'arn:aws:iam::123456789012:role/kilo-controller-x' };
 const byocConfiguration = {
@@ -53,6 +65,125 @@ function poll(input: { assume?: () => Promise<string>; status?: string; read?: (
 const fail = (code: AwsSetupError['code']) => () => {
   throw new AwsSetupError(code);
 };
+
+describe('openAwsEc2PutSecretValue', () => {
+  const owner = { organizationId: '11111111-1111-4111-8111-111111111111' };
+  const previous = {
+    installation: '33333333-3333-4333-8333-333333333333',
+    parameter:
+      '/kilo/33333333-3333-4333-8333-333333333333/secrets/44444444-4444-4444-8444-444444444444',
+    version: 2,
+  };
+  const pair = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+
+  it.each([
+    ['a new secret', undefined],
+    ['an existing secret', previous],
+  ])('opens a KMS value for %s without the RSA key', async (_label, ref) => {
+    const kms = fakeKmsBinding();
+    const sealed = await kms.seal(
+      'byoc-credentials',
+      'network-value',
+      awsEc2PutSecretAad(owner, ref)
+    );
+    await expect(
+      openAwsEc2PutSecretValue({
+        keys: cloudAgentEnvelopeKeys({ KMS_GCP: kms.binding }, 'byoc-credentials'),
+        owner,
+        previous: ref,
+        sealed,
+      })
+    ).resolves.toBe('network-value');
+  });
+
+  it('opens a legacy value with the RSA key and no AAD', async () => {
+    await expect(
+      openAwsEc2PutSecretValue({
+        keys: cloudAgentEnvelopeKeys(
+          { AGENT_ENV_VARS_PRIVATE_KEY: pair.privateKey },
+          'byoc-credentials'
+        ),
+        owner,
+        previous,
+        sealed: encryptWithPublicKey('network-value', pair.publicKey),
+      })
+    ).resolves.toBe('network-value');
+  });
+
+  it('refuses a legacy value without reading the RSA key when KMS is bound', async () => {
+    const kms = fakeKmsBinding();
+    const readKey = vi.fn(() => pair.privateKey);
+    const env = {
+      KMS_GCP: kms.binding,
+      get AGENT_ENV_VARS_PRIVATE_KEY() {
+        return readKey();
+      },
+    };
+    await expect(
+      openAwsEc2PutSecretValue({
+        keys: cloudAgentEnvelopeKeys(env, 'byoc-credentials'),
+        owner,
+        previous,
+        sealed: encryptWithPublicKey('network-value', pair.publicKey),
+      })
+    ).rejects.toBeInstanceOf(EncryptionFormatError);
+    expect(readKey).not.toHaveBeenCalled();
+    expect(kms.calls).toEqual([]);
+  });
+
+  it('refuses a KMS value sealed for another owner or secret', async () => {
+    const kms = fakeKmsBinding();
+    const keys = cloudAgentEnvelopeKeys({ KMS_GCP: kms.binding }, 'byoc-credentials');
+    const forOtherOwner = await kms.seal(
+      'byoc-credentials',
+      'network-value',
+      awsEc2PutSecretAad({ organizationId: '22222222-2222-4222-8222-222222222222' }, previous)
+    );
+    const forNewSecret = await kms.seal(
+      'byoc-credentials',
+      'network-value',
+      awsEc2PutSecretAad(owner, undefined)
+    );
+    await expect(
+      openAwsEc2PutSecretValue({
+        keys,
+        owner,
+        previous,
+        sealed: forOtherOwner,
+      })
+    ).rejects.toBeInstanceOf(GcpKmsRejectedError);
+    await expect(
+      openAwsEc2PutSecretValue({
+        keys,
+        owner,
+        previous,
+        sealed: forNewSecret,
+      })
+    ).rejects.toBeInstanceOf(GcpKmsRejectedError);
+  });
+
+  it('refuses a tampered KMS value without trying the RSA key', async () => {
+    const kms = fakeKmsBinding();
+    const sealed = await kms.seal(
+      'byoc-credentials',
+      'network-value',
+      awsEc2PutSecretAad(owner, previous)
+    );
+    await expect(
+      openAwsEc2PutSecretValue({
+        keys: cloudAgentEnvelopeKeys({ KMS_GCP: kms.binding }, 'byoc-credentials'),
+        owner,
+        previous,
+        sealed: { ...sealed, iv: 'AAAA' },
+      })
+    ).rejects.toBeInstanceOf(GcpKmsFormatError);
+    expect(kms.calls).toEqual([]);
+  });
+});
 
 describe('awsEc2SetupValidation', () => {
   it('waits while the stack has not created the controller role', async () => {
@@ -169,6 +300,7 @@ describe('awsEc2StackVerificationFailure', () => {
     const bundle = (secret?: string) =>
       ({
         ENVIRONMENT: 'production',
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
         STS: {
           getBundle: async () => ({
             status: 'ok',
@@ -195,9 +327,17 @@ describe('awsEc2StackVerificationFailure', () => {
   });
 });
 
-describe('awsEc2SetupEnrollment over the STS bundle', () => {
+describe('AWS EC2 setup in production', () => {
   const owner = { userId: 'owner-1' };
   const sha = 'a'.repeat(64);
+  const nextAmi = 'ami-00000000000000002';
+  const nextRelease = {
+    format: 1,
+    templateVersion: 2,
+    imageId: nextAmi,
+    proxyImageId: nextAmi,
+    template: { bucket: 'kilo-releases', key: `${sha}/template.json`, sha256: sha },
+  };
   const withoutBootstrap = {
     AWS_BYOC_KILO_ROLE_ARN: { value: 'arn:aws:iam::999999999999:role/kilo', version: 1 },
     AWS_EC2_BYOC_RELEASE: {
@@ -211,7 +351,6 @@ describe('awsEc2SetupEnrollment over the STS bundle', () => {
       version: 1,
     },
     AWS_EC2_HOST_AMI_IDS: { value: 'ami-0123456789abcdef0', version: 1 },
-    AGENT_ENV_VARS_PRIVATE_KEY: { value: 'private key', version: 1 },
   };
   const granted = {
     AWS_BYOC_CREDENTIALS: {
@@ -223,7 +362,9 @@ describe('awsEc2SetupEnrollment over the STS bundle', () => {
   const bundleEnv = (secrets: Record<string, { value: string; version: number }>): Env =>
     ({
       ENVIRONMENT: 'production',
+      KMS_GCP: fakeKmsBinding().binding,
       BYOC_AWS_IDS: owner.userId,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
       STS: {
         getBundle: async () => ({
           status: 'ok',
@@ -239,10 +380,72 @@ describe('awsEc2SetupEnrollment over the STS bundle', () => {
       },
     }) as unknown as Env;
 
-  it('reports an enrolled owner as available from the bundle alone', async () => {
+  it('uses the Wrangler release and preserves the previous host image alongside it', async () => {
+    const oldAmi = 'ami-0123456789abcdef0';
+    const env = {
+      ...bundleEnv(granted),
+      AWS_EC2_BYOC_CONFIG: { approvedHostAmiIds: [nextAmi], release: nextRelease },
+    };
+    await expect(awsEc2ApprovedImages(env)).resolves.toBe(`${oldAmi},${nextAmi}`);
+    const binding = { owner, credentialId: crypto.randomUUID(), generation: crypto.randomUUID() };
+    await expect(createAwsEc2SetupIntent(env, binding, '123456789012')).resolves.toMatchObject({
+      release: nextRelease,
+    });
+  });
+
+  it('keeps verification available when the Wrangler release names an unapproved image', async () => {
+    const oldAmi = 'ami-0123456789abcdef0';
+    const env = {
+      ...bundleEnv(granted),
+      AWS_EC2_BYOC_CONFIG: { approvedHostAmiIds: ['ami-00000000000000003'], release: nextRelease },
+    };
+    await expect(awsEc2SetupEnrollment(env, owner)).resolves.toEqual({
+      enrolled: true,
+      available: false,
+    });
+    await expect(awsEc2ApprovedImages(env)).resolves.toBe(`${oldAmi},ami-00000000000000003`);
+  });
+
+  it('rejects a partial Wrangler config even when the legacy bundle is complete', async () => {
+    const env = { ...bundleEnv(granted), AWS_EC2_BYOC_CONFIG: { release: nextRelease } };
+    await expect(awsEc2ApprovedImages(env)).rejects.toMatchObject({
+      code: 'byoc_aws_setup_unavailable',
+    });
+  });
+
+  it('uses Wrangler approvals when the legacy list is absent from an available bundle', async () => {
+    const env = {
+      ...bundleEnv({}),
+      AWS_EC2_BYOC_CONFIG: { approvedHostAmiIds: [nextAmi], release: nextRelease },
+    };
+    await expect(awsEc2ApprovedImages(env)).resolves.toBe(nextAmi);
+  });
+
+  it('restores the legacy offer without dropping the new host approval', async () => {
+    const oldAmi = 'ami-0123456789abcdef0';
+    const env = {
+      ...bundleEnv(granted),
+      AWS_EC2_BYOC_CONFIG: { approvedHostAmiIds: [nextAmi], release: 'legacy' },
+    };
+    const binding = { owner, credentialId: crypto.randomUUID(), generation: crypto.randomUUID() };
+    await expect(createAwsEc2SetupIntent(env, binding, '123456789012')).resolves.toMatchObject({
+      release: { imageId: oldAmi },
+    });
+    await expect(awsEc2ApprovedImages(env)).resolves.toBe(`${oldAmi},${nextAmi}`);
+  });
+
+  it('reports setup available with the KMS_GCP binding and no RSA key', async () => {
     await expect(awsEc2SetupEnrollment(bundleEnv(granted), owner)).resolves.toEqual({
       enrolled: true,
       available: true,
+    });
+  });
+
+  it('reports setup unavailable with neither the KMS_GCP binding nor the RSA key', async () => {
+    const env = { ...bundleEnv(granted), KMS_GCP: undefined };
+    await expect(awsEc2SetupEnrollment(env, owner)).resolves.toEqual({
+      enrolled: true,
+      available: false,
     });
   });
 
@@ -257,12 +460,27 @@ describe('awsEc2SetupEnrollment over the STS bundle', () => {
     await expect(
       awsEc2SetupEnrollment(
         bundleEnv({
-          ...withoutBootstrap,
+          ...granted,
           AWS_BYOC_KILO_ROLE_ARN: { value: 'arn:aws:iam::kilo', version: 1 },
         }),
         owner
       )
     ).resolves.toEqual({ enrolled: true, available: false });
+  });
+
+  it('enrolls any organization under an organization-only allowlist', async () => {
+    const env = { ...bundleEnv(granted), BYOC_AWS_IDS: ALL_ORGANIZATIONS } as Env;
+    await expect(
+      awsEc2SetupEnrollment(env, { organizationId: '11111111-1111-4111-8111-111111111111' })
+    ).resolves.toEqual({ enrolled: true, available: true });
+  });
+
+  it('keeps a personal account out of an organization-only allowlist', async () => {
+    const env = { ...bundleEnv(granted), BYOC_AWS_IDS: ALL_ORGANIZATIONS } as Env;
+    await expect(awsEc2SetupEnrollment(env, owner)).resolves.toEqual({
+      enrolled: false,
+      available: false,
+    });
   });
 });
 
@@ -329,6 +547,26 @@ describe('fresh v2 stack DO pre-configuration before CREATE_COMPLETE', () => {
     } as unknown as Env;
     return { binding, envelope, intent, templateBody, env, getByName, configure, disconnect };
   }
+
+  it('rejects a persisted legacy draft before reading the RSA key or configuring AWS', async () => {
+    const f = sealedSetupFixture();
+    const kms = fakeKmsBinding();
+    const readKey = vi.fn(() => f.env.AGENT_ENV_VARS_PRIVATE_KEY);
+    const service = createAwsEc2SetupService({
+      ...f.env,
+      KMS_GCP: kms.binding,
+      get AGENT_ENV_VARS_PRIVATE_KEY() {
+        return readKey();
+      },
+    });
+
+    await expect(service.instructions(f.binding, f.envelope)).rejects.toMatchObject({
+      code: 'byoc_aws_setup_changed',
+    });
+    expect(readKey).not.toHaveBeenCalled();
+    expect(f.getByName).not.toHaveBeenCalled();
+    expect(kms.calls).toEqual([]);
+  });
 
   it('configures AwsStackProxy from the trusted setup intent during instructions and CREATE_IN_PROGRESS validate, and disconnects on stack failure', async () => {
     const f = sealedSetupFixture();
@@ -420,6 +658,7 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
       releaseCustomers?: string[];
       liveEgressAllocationId?: string;
       permissionsBoundaryArn?: string;
+      addressAssociationId?: string;
     } = {}
   ) {
     const { publicKey, privateKey } = generateKeyPairSync('rsa', {
@@ -440,6 +679,10 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
     const currentAmi = 'ami-0123456789abcdef0';
     const latestAmi = options.latestImageId ?? 'ami-fedcba98765432100';
     const liveEgressAllocationId = options.liveEgressAllocationId ?? 'eipalloc-0123456789abcdef0';
+    const addressAssociationId = options.addressAssociationId ?? 'eipassoc-0123456789abcdef0';
+    const addressAssociation = addressAssociationId
+      ? `<associationId>${addressAssociationId}</associationId>`
+      : '';
     const hostAmiParameter = options.hostAmiParameter ?? '';
     const proxyAmiId = options.proxyAmiId;
     const proxyAmiParameter = options.proxyAmiParameter ?? '';
@@ -563,7 +806,7 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
             );
           }
           return new Response(
-            `<DescribeAddressesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><addressesSet><item><allocationId>eipalloc-0123456789abcdef0</allocationId><publicIp>203.0.113.10</publicIp><associationId>eipassoc-0123456789abcdef0</associationId><instanceId>i-0123456789abcdef0</instanceId></item></addressesSet></DescribeAddressesResponse>`,
+            `<DescribeAddressesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><addressesSet><item><allocationId>eipalloc-0123456789abcdef0</allocationId><publicIp>203.0.113.10</publicIp>${addressAssociation}<instanceId>i-0123456789abcdef0</instanceId></item></addressesSet></DescribeAddressesResponse>`,
             { status: 200 }
           );
         }
@@ -618,11 +861,15 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
     expect(result.changeSetCommand).toBeUndefined();
   });
 
-  it('refuses an update when the release does not include the connected account', async () => {
+  it('updates a stack whose account is not in the legacy release customerAccounts list', async () => {
     const f = sealedConnectedFixture(2, { releaseCustomers: ['999999999999'] });
-    await expect(
-      createAwsEc2SetupService(f.env).updateInstructions(f.binding, f.envelope, f.roleArn)
-    ).rejects.toMatchObject({ code: 'byoc_aws_account_not_enabled' });
+    const result = await createAwsEc2SetupService(f.env).updateInstructions(
+      f.binding,
+      f.envelope,
+      f.roleArn
+    );
+    expect(awsUpdateInstructionsSchema.safeParse(result).success).toBe(true);
+    expect(result.accountId).toBe('123456789012');
   });
 
   it('reports a drifted pinned egress allocation with the actionable error', async () => {
@@ -632,6 +879,13 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
     await expect(
       createAwsEc2SetupService(f.env).updateInstructions(f.binding, f.envelope, f.roleArn)
     ).rejects.toMatchObject({ code: 'byoc_aws_egress_changed' });
+  });
+
+  it('rejects an unassociated egress address during update verification', async () => {
+    const f = sealedConnectedFixture(2, { addressAssociationId: '' });
+    await expect(
+      createAwsEc2SetupService(f.env).updateInstructions(f.binding, f.envelope, f.roleArn)
+    ).rejects.toMatchObject({ code: 'byoc_aws_stack_mismatch' });
   });
 
   it('emits a single-step Change Set command for a v2 mapping-based update', async () => {
@@ -871,6 +1125,8 @@ describe('legacy v1 manifest compatibility', () => {
     const hostAmi = 'ami-0123456789abcdef0';
     const kiloRoleArn = 'arn:aws:iam::999999999999:role/kilo';
     const sha256 = 'a'.repeat(64);
+    const configure = vi.fn(async () => true);
+    let approvedImageReads = 0;
     const env = {
       BYOC_AWS_IDS: owner.userId,
       WORKER_URL: 'https://worker.example.com',
@@ -879,7 +1135,6 @@ describe('legacy v1 manifest compatibility', () => {
         accessKeyId: 'TESTBOOTSTRAP00001',
         secretAccessKey: 'bootstrap-secret',
       }),
-      AWS_EC2_HOST_AMI_IDS: hostAmi,
       AWS_EC2_BYOC_RELEASE: JSON.stringify({
         format: 1,
         templateVersion: 1,
@@ -890,11 +1145,19 @@ describe('legacy v1 manifest compatibility', () => {
       AGENT_ENV_VARS_PRIVATE_KEY: privateKey,
       AWS_STACK_PROXY: {
         getByName: vi.fn(() => ({
-          configure: vi.fn(async () => true),
+          configure,
           disconnect: vi.fn(async () => {}),
         })),
       },
     } as unknown as Env;
+    Object.defineProperty(env, 'AWS_EC2_HOST_AMI_IDS', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        approvedImageReads += 1;
+        return hostAmi;
+      },
+    });
 
     const intent = await createAwsEc2SetupIntent(
       env,
@@ -962,12 +1225,16 @@ describe('legacy v1 manifest compatibility', () => {
       })
     );
 
+    approvedImageReads = 0;
     const result = await createAwsEc2SetupService(env).validate(
       { owner, credentialId, generation },
       envelope
     );
     expect(result.state).toBe('connected');
     if (result.state !== 'connected') throw new Error('expected a connected draft');
+    expect(approvedImageReads).toBe(1);
+    expect(configure).toHaveBeenCalledTimes(1);
+    expect(configure).toHaveBeenCalledWith({ region: 'us-east-1', accountId });
     expect(result.egressIp).toBe('203.0.113.10');
     expect(legacyDraftSchema.parse(result.configuration)).toEqual(result.configuration);
     expect(Object.keys(result.configuration).sort()).toEqual([

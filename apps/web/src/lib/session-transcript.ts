@@ -6,15 +6,14 @@ import {
   type NativeSnapshotProjection,
 } from '@kilocode/cloud-agent-sdk/native-sync-snapshot';
 import { CLI_SESSION_VERSION_BY_RUNTIME_HARNESS } from '@kilocode/session-ingest-contracts';
+import { isServiceFetchTimeoutError } from '@kilocode/web-shared/lib/service-fetch-timeout';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
-import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 import {
-  SESSION_TRANSCRIPT_TOKEN_AUDIENCE,
-  SESSION_TRANSCRIPT_TOKEN_ISSUER,
+  createSessionTranscriptClaims,
   SESSION_TRANSCRIPT_TOKEN_SCHEME,
-  SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS,
+  signSessionTranscriptToken,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
-import { SignJWT } from 'jose';
 import { z } from 'zod';
 import {
   fetchSessionMessagesPage,
@@ -24,7 +23,12 @@ import {
 } from '@/lib/session-ingest-client';
 import { fetchCloudAgentSessionHistory } from '@/lib/cloud-agent-session-history';
 import { sortSessionMessagesForDisplay } from '@/lib/cloud-agent-next/message-ordering';
-import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
+import {
+  CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+  readJsonWithinBudget,
+  ServiceFetchTimeoutError,
+  untilAborted,
+} from '@/lib/bounded-service-fetch';
 import { pauseBeforeReplay, readPageWithRetry } from '@/lib/control-plane-page-retry';
 import { SESSION_SYNC_WORKER_URL } from '@/lib/web-config.server';
 
@@ -51,51 +55,131 @@ export type SessionTranscript =
 
 const syncErrorSchema = z.object({ error: z.object({ code: z.string() }) });
 
-async function fetchSyncedTranscript({ sessionId, userId, organizationId }: TranscriptSession) {
-  const signingKey = new TextEncoder().encode(await readNextAuthSecret());
-  const env = process.env.NODE_ENV;
-
-  async function request(path: string, init?: RequestInit) {
-    const now = Math.floor(Date.now() / 1000);
-    const token = await new SignJWT({
-      sessionID: sessionId,
-      organizationID: organizationId ?? undefined,
-      env,
-    })
-      .setProtectedHeader({ alg: 'HS256' })
-      .setIssuer(SESSION_TRANSCRIPT_TOKEN_ISSUER)
-      .setAudience(SESSION_TRANSCRIPT_TOKEN_AUDIENCE)
-      .setSubject(userId)
-      .setIssuedAt(now)
-      .setExpirationTime(now + SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS)
-      .sign(signingKey);
-    const response = await fetch(new URL(path, SESSION_SYNC_WORKER_URL), {
-      ...init,
-      cache: 'no-store',
-      redirect: 'error',
-      headers: { Authorization: `${SESSION_TRANSCRIPT_TOKEN_SCHEME} ${token}` },
-    });
-    if (!response.ok) {
-      const parsed = syncErrorSchema.safeParse(await response.json().catch(() => null));
-      throw Object.assign(new Error(`Session sync transcript read failed (${response.status})`), {
-        code: parsed.success ? parsed.data.error.code : undefined,
-      });
-    }
-    return response;
+/**
+ * Whether a failed sync read was the deadline abort itself rather than an
+ * upstream outcome that was already recorded when a sibling read held the
+ * snapshot open until the deadline. Coded sync errors keep their identity, so
+ * `session_deleted` still answers its tombstone and other codes are not
+ * misreported as timeouts.
+ */
+function isDeadlineAbortError(error: unknown, deadlineError: ServiceFetchTimeoutError): boolean {
+  if (error === deadlineError || isServiceFetchTimeoutError(error)) return true;
+  if (typeof error !== 'object' || error === null) return false;
+  if ('name' in error && error.name === 'AbortError') return true;
+  if (
+    'cause' in error &&
+    typeof error.cause === 'object' &&
+    error.cause !== null &&
+    'name' in error.cause &&
+    error.cause.name === 'AbortError'
+  ) {
+    return true;
   }
+  if ('code' in error && error.code !== undefined) return false;
+  return 'message' in error && error.message === 'Native snapshot read canceled';
+}
 
-  return fetchNativeSnapshot(
-    async <T>(path: string, init?: RequestInit): Promise<T> => (await request(path, init)).json(),
-    sessionId,
-    undefined,
-    async (path, size, init) => {
-      const { body } = await request(path, init);
-      if (!body) throw new Error('Session sync attachment is missing a response body');
-      const result = await readBoundedStream(body, size);
-      if (!result.ok) throw new Error('Session sync attachment exceeds its advertised size');
-      return result.bytes.slice().buffer;
-    }
+async function fetchSyncedTranscript({ sessionId, userId, organizationId }: TranscriptSession) {
+  const deadlineController = new AbortController();
+  const deadlineError = new ServiceFetchTimeoutError(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+  const deadlineAt = performance.now() + CONTROL_PLANE_UPSTREAM_BUDGET_MS;
+  const deadlineSignal = deadlineController.signal;
+  const timer = setTimeout(
+    () => deadlineController.abort(deadlineError),
+    CONTROL_PLANE_UPSTREAM_BUDGET_MS
   );
+  const remainingBudgetMs = () => Math.max(0, deadlineAt - performance.now());
+
+  try {
+    const signingKey = new TextEncoder().encode(
+      await untilAborted(readNextAuthSecret(), deadlineSignal)
+    );
+    const environment = process.env.VERCEL_TARGET_ENV ?? process.env.NODE_ENV;
+
+    async function request(path: string, init?: RequestInit) {
+      const signal = init?.signal ? AbortSignal.any([deadlineSignal, init.signal]) : deadlineSignal;
+      signal.throwIfAborted();
+      const now = Math.floor(Date.now() / 1000);
+      const token = await signSessionTranscriptToken(
+        createSessionTranscriptClaims({
+          userId,
+          sessionId,
+          organizationId,
+          environment,
+          now,
+        }),
+        signingKey
+      );
+      signal.throwIfAborted();
+      const response = await untilAborted(
+        fetch(new URL(path, SESSION_SYNC_WORKER_URL), {
+          ...init,
+          cache: 'no-store',
+          redirect: 'error',
+          headers: { Authorization: `${SESSION_TRANSCRIPT_TOKEN_SCHEME} ${token}` },
+          signal,
+        }),
+        signal
+      );
+      if (!response.ok) {
+        let body: unknown;
+        try {
+          body = await readJsonWithinBudget(
+            response,
+            remainingBudgetMs(),
+            CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+            signal
+          );
+        } catch (error) {
+          if (isServiceFetchTimeoutError(error) || signal.aborted) throw error;
+          body = null;
+        }
+        const parsed = syncErrorSchema.safeParse(body);
+        throw Object.assign(new Error(`Session sync transcript read failed (${response.status})`), {
+          code: parsed.success ? parsed.data.error.code : undefined,
+        });
+      }
+      return { response, signal };
+    }
+
+    return await fetchNativeSnapshot(
+      async <T>(path: string, init?: RequestInit): Promise<T> => {
+        const { response, signal } = await request(path, init);
+        return readJsonWithinBudget<T>(
+          response,
+          remainingBudgetMs(),
+          CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+          signal
+        );
+      },
+      sessionId,
+      deadlineSignal,
+      async (path, size, init) => {
+        const { response, signal } = await request(path, init);
+        if (!response.body) {
+          throw new Error('Session sync attachment is missing a response body');
+        }
+        const result = await readBoundedBody(response.body, size, { signal });
+        if (!result.ok) {
+          if (result.reason === 'too_large') {
+            throw new Error('Session sync attachment exceeds its advertised size');
+          }
+          if (result.reason === 'aborted' || result.reason === 'timeout') {
+            throw signal.reason instanceof Error ? signal.reason : deadlineError;
+          }
+          throw new Error('Session sync attachment read failed');
+        }
+        return result.bytes.slice().buffer;
+      }
+    );
+  } catch (error) {
+    if (deadlineSignal.aborted && isDeadlineAbortError(error, deadlineError)) {
+      throw deadlineError;
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function fetchSessionTranscript(

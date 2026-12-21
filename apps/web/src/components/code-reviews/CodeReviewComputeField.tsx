@@ -33,6 +33,9 @@ export type ReviewComputeChoice = {
   unavailableReason?: string;
 };
 
+/** How the section sits among the rest of the form's settings. */
+export type ReviewComputeSectionVariant = 'card' | 'divider';
+
 export type ReviewComputeSectionProps = {
   choices: ReviewComputeChoice[];
   /** The saved allocation, possibly no longer offered. */
@@ -41,6 +44,8 @@ export type ReviewComputeSectionProps = {
   onChange: (allocation: SelectableSandboxAllocation | null) => void;
   disabled?: boolean;
   id?: string;
+  /** `card` is a self-contained box; `divider` separates stacked flat sections. */
+  variant?: ReviewComputeSectionVariant;
 };
 
 /**
@@ -103,6 +108,7 @@ export function ReviewComputeSection({
   onChange,
   disabled,
   id = 'review-compute',
+  variant = 'card',
 }: ReviewComputeSectionProps) {
   const offered = choices.filter(choice => choice.unavailableReason === undefined);
   const savedChoice = choices.find(choice => choice.allocation === savedAllocation);
@@ -117,8 +123,11 @@ export function ReviewComputeSection({
       ? 'Kilo default'
       : (choices.find(choice => choice.allocation === selectValue)?.label ?? selectValue);
 
+  const appearance =
+    variant === 'divider' ? 'border-t border-border pt-6' : 'rounded-lg border border-border p-4';
+
   return (
-    <section aria-labelledby={`${id}-heading`} className="space-y-3 rounded-lg border p-4">
+    <section aria-labelledby={`${id}-heading`} className={`space-y-3 ${appearance}`}>
       <div className="space-y-1">
         <Label htmlFor={id} id={`${id}-heading`} className="text-base font-semibold">
           Compute
@@ -137,7 +146,10 @@ export function ReviewComputeSection({
         }
         disabled={disabled}
       >
-        <SelectTrigger id={id} className="w-full">
+        <SelectTrigger
+          id={id}
+          className="min-h-11 w-full focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+        >
           <SelectValue placeholder="Kilo default">{selectedLabel}</SelectValue>
         </SelectTrigger>
         <SelectContent>
@@ -176,6 +188,8 @@ export type CodeReviewComputeFieldProps = {
   savedAllocation: string | null;
   value: string | null;
   onChange: (allocation: SelectableSandboxAllocation | null) => void;
+  disabled?: boolean;
+  variant?: ReviewComputeSectionVariant;
 };
 
 /**
@@ -189,14 +203,16 @@ export function CodeReviewComputeField({
   savedAllocation,
   value,
   onChange,
+  disabled = false,
+  variant,
 }: CodeReviewComputeFieldProps) {
   const trpc = useTRPC();
   const offers = useQuery(
     trpc.organizations.cloudAgentNext.getSandboxSelectionOptions.queryOptions({
       organizationId,
       repositoryType,
-      // Review-ready offers: the same capability dispatch uses, so a stale
-      // Vercel runtime is shown (and refused on save) here too.
+      // Review-ready offers: the same capability dispatch uses, so an
+      // allocation that cannot run a review is shown (and refused on save) here too.
       capability: 'review',
     })
   );
@@ -224,7 +240,8 @@ export function CodeReviewComputeField({
       savedAllocation={savedAllocation}
       value={value}
       onChange={onChange}
-      disabled={offers.isFetching}
+      disabled={disabled || offers.isFetching}
+      variant={variant}
     />
   );
 }

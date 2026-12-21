@@ -682,7 +682,9 @@ async function mintFromSts(budgetMs: number): Promise<CachedToken> {
     const name = error instanceof Error ? error.name : 'Error';
     throw new Error(`No Vercel identity token for the STS audience (${name})`);
   }
-  const url = `${STS_URL.replace(/\/+$/, '')}${STS_GITHUB_APP_TOKEN_HTTP_PATH}`;
+  const issuer = productionStsIssuer();
+  if (issuer === null) throw new Error('STS GitHub App token requires production STS_URL');
+  const url = `${issuer.replace(/\/+$/, '')}${STS_GITHUB_APP_TOKEN_HTTP_PATH}`;
   let response: Response;
   try {
     response = await fetch(url, {
@@ -770,9 +772,17 @@ function sharedInstallationToken(): SharedInstallationToken {
   return source;
 }
 
+/**
+ * The production STS issuer this deployment mints from. `null`: `STS_URL` names no known
+ * production issuer.
+ */
+function productionStsIssuer(): string | null {
+  return STS_URL === STS_ISSUERS.production ? STS_ISSUERS.production : null;
+}
+
 export async function getGitHubAdminStatsToken(): Promise<string> {
   if (!isConfirmedProductionRuntime()) return environmentToken();
-  if (STS_URL !== STS_ISSUERS.production) {
+  if (productionStsIssuer() === null) {
     throw new Error('STS_URL is not the production STS issuer this deployment mints from');
   }
   return await sharedInstallationToken().get();

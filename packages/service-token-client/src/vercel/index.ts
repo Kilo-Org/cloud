@@ -44,7 +44,7 @@ export type VercelIdentitySource = IdentityTokenSource & {
 };
 
 export type VercelIdentityOptions = {
-  /** The STS issuer of the environment the function calls, for example `https://sts.kiloapps.io`. */
+  /** The STS issuer of the environment the function calls, for example `https://sts.kilo-sts.dev`. */
   stsAudience: string;
   /**
    * The Vercel Runtime Cache, for example

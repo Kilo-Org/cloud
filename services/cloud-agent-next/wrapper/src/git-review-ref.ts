@@ -1,11 +1,17 @@
 import type {
   ControlPlaneCheckoutPhase,
   ControlPlaneReviewCheckoutDiagnostics,
+  ControlPlaneReviewCheckoutFallbackOutcome,
 } from '../../src/shared/control-plane-protocol.js';
 import { redactSecrets } from './redact-output.js';
 import { type ExecResult, type ProcessOptions, type ProcessOutputStream } from './utils.js';
-import { workspaceBootstrapError } from './bootstrap-error.js';
-import { gitFailureDetail, gitOperationError, type GitRouteClass } from './git-errors.js';
+import { type WrapperBootstrapError, workspaceBootstrapError } from './bootstrap-error.js';
+import {
+  gitFailureDetail,
+  gitOperationError,
+  isMissingRemoteRef,
+  type GitRouteClass,
+} from './git-errors.js';
 
 const LONG_GIT_COMMAND_INACTIVITY_TIMEOUT_MS = 120_000;
 const LONG_GIT_COMMAND_HARD_TIMEOUT_MS = 300_000;
@@ -18,13 +24,13 @@ const GIT_PROGRESS_PATTERN =
 const REVIEW_METADATA_PROBE_TIMEOUT_MS = 10_000;
 const REVIEW_TREE_COUNT_MAX_OUTPUT_BYTES = 1_024;
 const REVIEW_GITATTRIBUTES_MAX_OUTPUT_BYTES = 64 * 1_024;
+const REVIEW_COMMIT_ID_MAX_OUTPUT_BYTES = 128;
 const ROOT_GITATTRIBUTES = '.gitattributes';
 const TREE_ENTRY_PATTERN = /^[0-7]{6} blob ([0-9a-f]{40}|[0-9a-f]{64})\t\.gitattributes\0$/;
+const FULL_COMMIT_SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 const GITHUB_PULL_REF_PATTERN = /^refs\/pull\/\d+\/head$/;
 const GITLAB_MR_REF_PATTERN = /^refs\/merge-requests\/\d+\/head$/;
-const MISSING_REMOTE_REF_PATTERN =
-  /(?:couldn['’]t|could not|cannot|can't|unable to) find remote ref|remote ref .*?(?:not found|does not exist)/i;
 
 type GitRunner = (args: string[], opts?: ProcessOptions) => Promise<ExecResult>;
 
@@ -33,6 +39,7 @@ export type ReviewCheckoutTimings = {
   reviewRefFetchMs: number;
   checkoutMs: number;
   checkoutPhase?: ControlPlaneCheckoutPhase;
+  expectedHeadFallback?: ControlPlaneReviewCheckoutFallbackOutcome;
 };
 
 /** Probe fields, available only when the probe settled before the frame. */
@@ -60,6 +67,17 @@ export type GitReviewRefOptions = {
   onReviewCheckoutProbe?: (probe: ReviewCheckoutProbe) => void;
   /** Diagnostic route class only; never the URL, host or token. */
   route?: GitRouteClass;
+  /**
+   * Exact pull-request head commit recorded for this review. Used only when the
+   * pull ref fetch reports a missing remote ref and the commit is already local.
+   */
+  expectedHeadSha?: string;
+  /**
+   * True when the clone may have skipped non-default branch heads, so a missing
+   * synthetic pull ref with an expected SHA fetches branch heads bloblessly
+   * before failing with git_branch_missing.
+   */
+  singleBranchClone?: boolean;
 };
 
 function checkoutPhaseOf(label: string): ControlPlaneCheckoutPhase | undefined {
@@ -165,10 +183,13 @@ function probeOptions(options: GitReviewRefOptions, maxOutputBytes: number): Pro
  * intentionally not used. Records are counted as they stream, so the captured
  * output stays small.
  */
-async function probeTreeEntryCount(options: GitReviewRefOptions): Promise<number | undefined> {
+async function probeTreeEntryCount(
+  options: GitReviewRefOptions,
+  reviewRef: string
+): Promise<number | undefined> {
   let count = 0;
   const result = await options.runGit(
-    ['--no-lazy-fetch', 'ls-tree', '-r', '-z', '--format=%(objecttype)', 'FETCH_HEAD'],
+    ['--no-lazy-fetch', 'ls-tree', '-r', '-z', '--format=%(objecttype)', reviewRef],
     {
       ...probeOptions(options, REVIEW_TREE_COUNT_MAX_OUTPUT_BYTES),
       onOutput: (_stream, output) => {
@@ -187,10 +208,11 @@ async function probeTreeEntryCount(options: GitReviewRefOptions): Promise<number
  * nested `.gitattributes` files; those are not inspected.
  */
 async function probeRootLfsRule(
-  options: GitReviewRefOptions
+  options: GitReviewRefOptions,
+  reviewRef: string
 ): Promise<'declared' | 'not_declared' | 'unknown'> {
   const entry = await options.runGit(
-    ['--no-lazy-fetch', 'ls-tree', '-z', 'FETCH_HEAD', '--', ROOT_GITATTRIBUTES],
+    ['--no-lazy-fetch', 'ls-tree', '-z', reviewRef, '--', ROOT_GITATTRIBUTES],
     probeOptions(options, REVIEW_GITATTRIBUTES_MAX_OUTPUT_BYTES)
   );
   if (entry.exitCode !== 0 || entry.terminationReason !== undefined) return 'unknown';
@@ -231,11 +253,12 @@ function declaresLfsFilter(attributes: string): boolean {
 }
 
 async function probeReviewCheckout(
-  options: GitReviewRefOptions
+  options: GitReviewRefOptions,
+  reviewRef: string
 ): Promise<Pick<ControlPlaneReviewCheckoutDiagnostics, 'treeEntryCount' | 'rootLfsRule'>> {
   const [treeEntryCount, rootLfsRule] = await Promise.all([
-    probeTreeEntryCount(options).catch(() => undefined),
-    probeRootLfsRule(options).catch(() => 'unknown' as const),
+    probeTreeEntryCount(options, reviewRef).catch(() => undefined),
+    probeRootLfsRule(options, reviewRef).catch(() => 'unknown' as const),
   ]);
   return {
     ...(treeEntryCount === undefined ? {} : { treeEntryCount }),
@@ -247,8 +270,47 @@ function monotonicMs(): number {
   return performance.now();
 }
 
-function isMissingRemoteRef(result: ExecResult): boolean {
-  return MISSING_REMOTE_REF_PATTERN.test(result.stderr);
+function missingReviewRefError(
+  fetchResult: ExecResult,
+  redact: (text: string) => string
+): WrapperBootstrapError {
+  return workspaceBootstrapError(
+    'git_branch_missing',
+    'Requested repository branch was not found',
+    gitFailureDetail(fetchResult, redact),
+    false
+  );
+}
+
+/**
+ * Verifies the exact expected commit object already exists in the local clone.
+ * The metadata-only check disables lazy fetching so it never turns into a
+ * remote request or accepts an absent promisor object. The resolved object ID
+ * must equal the supplied SHA, so a ref name that Git interprets from a
+ * mismatched-width hex string cannot select another commit.
+ */
+async function verifiedLocalReviewCommit(
+  options: GitReviewRefOptions,
+  expectedHeadSha: string
+): Promise<string | undefined> {
+  if (!FULL_COMMIT_SHA_PATTERN.test(expectedHeadSha)) return undefined;
+  try {
+    const result = await options.runGit(
+      ['--no-lazy-fetch', 'rev-parse', '--verify', '--quiet', `${expectedHeadSha}^{commit}`],
+      probeOptions(options, REVIEW_COMMIT_ID_MAX_OUTPUT_BYTES)
+    );
+    if (
+      result.exitCode !== 0 ||
+      result.terminationReason !== undefined ||
+      result.stdoutTruncated === true ||
+      result.stdout.trim() !== expectedHeadSha
+    ) {
+      return undefined;
+    }
+    return expectedHeadSha;
+  } catch {
+    return undefined;
+  }
 }
 
 export function isSyntheticReviewRef(branchName: string): boolean {
@@ -268,22 +330,61 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
     )
   );
   const reviewRefFetchMs = Math.max(0, Math.round(monotonicMs() - fetchStartedAt));
+  let checkoutTarget = 'FETCH_HEAD';
+  let expectedHeadFallback: ControlPlaneReviewCheckoutFallbackOutcome | undefined;
   if (fetchResult.exitCode !== 0) {
-    if (isMissingRemoteRef(fetchResult)) {
-      throw workspaceBootstrapError(
-        'git_branch_missing',
-        'Requested repository branch was not found',
-        gitFailureDetail(fetchResult, redact),
-        false
-      );
+    if (!isMissingRemoteRef(fetchResult)) {
+      throw gitOperationError(fetchResult, 'checkout', redact, options.route);
     }
-    throw gitOperationError(fetchResult, 'checkout', redact, options.route);
+    const expectedHeadSha = options.expectedHeadSha;
+    const fallbackApplies =
+      GITHUB_PULL_REF_PATTERN.test(options.branchName) && expectedHeadSha !== undefined;
+    let fallbackCommit = fallbackApplies
+      ? await verifiedLocalReviewCommit(options, expectedHeadSha)
+      : undefined;
+    if (
+      fallbackCommit === undefined &&
+      fallbackApplies &&
+      options.singleBranchClone === true &&
+      FULL_COMMIT_SHA_PATTERN.test(expectedHeadSha)
+    ) {
+      const fallbackFetch = await options.runGit(
+        [
+          'fetch',
+          '--no-tags',
+          '--filter=blob:none',
+          'origin',
+          '+refs/heads/*:refs/remotes/origin/*',
+        ],
+        longGitOptions(
+          options.workspacePath,
+          options.signal,
+          options.onProgress,
+          'Fetching branch heads for review fallback...'
+        )
+      );
+      if (fallbackFetch.exitCode === 0) {
+        fallbackCommit = await verifiedLocalReviewCommit(options, expectedHeadSha);
+      }
+    }
+    if (fallbackCommit === undefined) {
+      if (fallbackApplies) {
+        options.onReviewCheckout?.({
+          reviewRefFetchMs,
+          checkoutMs: 0,
+          expectedHeadFallback: 'verification_failed',
+        });
+      }
+      throw missingReviewRefError(fetchResult, redact);
+    }
+    checkoutTarget = fallbackCommit;
+    expectedHeadFallback = 'used';
   }
 
   // Start the probe beside the checkout and never await it. The checkout begins
   // immediately and its result and timeout classification do not depend on it.
   if (options.onReviewCheckoutProbe !== undefined) {
-    void probeReviewCheckout(options)
+    void probeReviewCheckout(options, checkoutTarget)
       .catch(() => ({ rootLfsRule: 'unknown' as const }))
       .then(probeResult => {
         options.onReviewCheckoutProbe?.(probeResult);
@@ -292,7 +393,7 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
   let lastPhase: ControlPlaneCheckoutPhase | undefined;
   const checkoutStartedAt = monotonicMs();
   const checkoutResult = await options.runGit(
-    ['checkout', '--progress', '-B', options.branchName, 'FETCH_HEAD'],
+    ['checkout', '--progress', '-B', options.branchName, checkoutTarget],
     reviewCheckoutOptions(
       options.workspacePath,
       options.signal,
@@ -308,6 +409,7 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
     reviewRefFetchMs,
     checkoutMs,
     ...(lastPhase === undefined ? {} : { checkoutPhase: lastPhase }),
+    ...(expectedHeadFallback === undefined ? {} : { expectedHeadFallback }),
   });
   if (checkoutResult.exitCode !== 0) {
     throw gitOperationError(checkoutResult, 'checkout', redact, options.route);

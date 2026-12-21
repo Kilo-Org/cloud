@@ -1,10 +1,18 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
+import type * as UtilsServer from '@kilocode/web-shared/lib/utils.server';
 import { direct_byok_model_lists } from '@kilocode/db/schema';
+
+const mockWarnExceptInTest = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual<typeof UtilsServer>('@kilocode/web-shared/lib/utils.server'),
+  warnExceptInTest: (...args: unknown[]) => mockWarnExceptInTest(...args),
+}));
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { RedisClient } from '@kilocode/web-shared/lib/redis';
-import { cachedDirectByokModelList } from './model-list';
+import { cachedDirectByokModelList, preloadDirectByokModelLists } from './model-list';
 import { FAILURE_BACKOFF_MS as failureBackoffMs } from '@kilocode/web-shared/lib/cached-fetch';
 import type { DirectByokModel } from './types';
 
@@ -22,7 +30,11 @@ const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
 );
 
 const mockLimit = jest.fn<Promise<{ models: unknown }[]>, [limit: number]>();
-const mockWhere = jest.fn<{ limit: typeof mockLimit }, [condition: SQL]>();
+let batchRows: { provider_id: string; models: unknown }[] = [];
+const mockWhere = jest.fn<
+  Promise<{ provider_id: string; models: unknown }[]> & { limit: typeof mockLimit },
+  [condition: SQL]
+>();
 const mockFrom = jest.fn<{ where: typeof mockWhere }, [table: typeof direct_byok_model_lists]>();
 const { readDb: mockReadDb } = jest.requireMock<{
   readDb: {
@@ -76,7 +88,10 @@ beforeEach(() => {
   now = 1_000_000;
   jest.spyOn(Date, 'now').mockImplementation(() => now);
   mockLimit.mockResolvedValue([]);
-  mockWhere.mockReturnValue({ limit: mockLimit });
+  batchRows = [];
+  mockWhere.mockImplementation(() =>
+    Object.assign(Promise.resolve(batchRows), { limit: mockLimit })
+  );
   mockFrom.mockReturnValue({ where: mockWhere });
   mockReplicaSelect.mockReturnValue({ from: mockFrom });
   getModels = cachedDirectByokModelList('chutes-byok');
@@ -184,6 +199,20 @@ describe('cachedDirectByokModelList', () => {
     }
   );
 
+  test('clears inFlight when a refresh rejects so later reads retry', async () => {
+    mockLimit.mockRejectedValueOnce(new Error('replica unavailable'));
+    mockWarnExceptInTest.mockImplementationOnce(() => {
+      throw new Error('warn failed');
+    });
+
+    await expect(getModels()).rejects.toThrow('warn failed');
+    expect(mockWarnExceptInTest).toHaveBeenCalledTimes(1);
+
+    mockLimit.mockResolvedValueOnce([{ models: [model('recovered')] }]);
+    await expect(getModels()).resolves.toStrictEqual([model('recovered')]);
+    expectProviderReads('chutes-byok', 'chutes-byok');
+  });
+
   test('isolates provider predicates, cached models, expiry and stale fallback', async () => {
     const getSynthetic = cachedDirectByokModelList('synthetic');
     mockLimit.mockResolvedValueOnce([{ models: [model('shared', { name: 'Chutes model' })] }]);
@@ -216,5 +245,164 @@ describe('cachedDirectByokModelList', () => {
     expect((await getModels()).map(entry => entry.id)).toEqual(['recovered']);
     await expect(getSynthetic()).resolves.toBe(syntheticRefreshed);
     expectProviderReads('chutes-byok', 'synthetic', 'chutes-byok', 'synthetic', 'chutes-byok');
+  });
+});
+
+describe('preloadDirectByokModelLists', () => {
+  function getters(...providerIds: Array<'chutes-byok' | 'synthetic'>) {
+    return providerIds.map(providerId => ({ models: cachedDirectByokModelList(providerId) }));
+  }
+
+  function batchWhereQuery(callIndex = -1) {
+    const index = callIndex < 0 ? mockWhere.mock.calls.length - 1 : callIndex;
+    const call = mockWhere.mock.calls[index];
+    if (!call) throw new Error('expected a where call');
+    return new PgDialect().sqlToQuery(call[0]);
+  }
+
+  test('loads every cold provider with a single replica query and serves them from cache', async () => {
+    const providers = getters('chutes-byok', 'synthetic');
+    batchRows = [
+      { provider_id: 'chutes-byok', models: [model('chutes-model')] },
+      { provider_id: 'synthetic', models: [model('synthetic-model')] },
+    ];
+
+    await preloadDirectByokModelLists(providers);
+
+    expect(mockReplicaSelect).toHaveBeenCalledTimes(1);
+    expect(mockLimit).not.toHaveBeenCalled();
+    expect(batchWhereQuery()).toMatchObject({
+      sql: '"direct_byok_model_lists"."provider_id" in ($1, $2)',
+      params: ['chutes-byok', 'synthetic'],
+    });
+
+    await expect(providers[0].models()).resolves.toStrictEqual([model('chutes-model')]);
+    await expect(providers[1].models()).resolves.toStrictEqual([model('synthetic-model')]);
+    expect(mockReplicaSelect).toHaveBeenCalledTimes(1);
+
+    await preloadDirectByokModelLists(providers);
+    expect(mockReplicaSelect).toHaveBeenCalledTimes(1);
+  });
+
+  test('queries only the uncached providers during a partial cache hit', async () => {
+    mockLimit.mockResolvedValueOnce([{ models: [model('chutes-model')] }]);
+    await expect(getModels()).resolves.toStrictEqual([model('chutes-model')]);
+    const readsBefore = mockReplicaSelect.mock.calls.length;
+    batchRows = [{ provider_id: 'synthetic', models: [model('synthetic-model')] }];
+
+    await preloadDirectByokModelLists([{ models: getModels }, ...getters('synthetic')]);
+
+    expect(mockReplicaSelect).toHaveBeenCalledTimes(readsBefore + 1);
+    expect(batchWhereQuery()).toMatchObject({
+      sql: '"direct_byok_model_lists"."provider_id" in ($1)',
+      params: ['synthetic'],
+    });
+    await expect(getModels()).resolves.toStrictEqual([model('chutes-model')]);
+  });
+
+  test('shares one in-flight batch with concurrent preloads and getter calls', async () => {
+    const providers = getters('chutes-byok', 'synthetic');
+    batchRows = [
+      { provider_id: 'chutes-byok', models: [model('chutes-model')] },
+      { provider_id: 'synthetic', models: [model('synthetic-model')] },
+    ];
+
+    await Promise.all([
+      preloadDirectByokModelLists(providers),
+      preloadDirectByokModelLists(providers),
+      providers[1].models(),
+    ]);
+
+    expect(mockReplicaSelect).toHaveBeenCalledTimes(1);
+    await expect(providers[0].models()).resolves.toStrictEqual([model('chutes-model')]);
+    await expect(providers[1].models()).resolves.toStrictEqual([model('synthetic-model')]);
+  });
+
+  test('isolates malformed JSONB to its provider and backs off only that provider', async () => {
+    const providers = getters('chutes-byok', 'synthetic');
+    batchRows = [
+      { provider_id: 'chutes-byok', models: [model('chutes-model')] },
+      { provider_id: 'synthetic', models: [{ id: 'invalid' }] },
+    ];
+
+    await preloadDirectByokModelLists(providers);
+
+    await expect(providers[0].models()).resolves.toStrictEqual([model('chutes-model')]);
+    await expect(providers[1].models()).resolves.toStrictEqual([]);
+
+    now += failureBackoffMs;
+    batchRows = [{ provider_id: 'synthetic', models: [model('recovered')] }];
+    await preloadDirectByokModelLists(providers);
+
+    expect(mockReplicaSelect).toHaveBeenCalledTimes(2);
+    expect(batchWhereQuery()).toMatchObject({
+      sql: '"direct_byok_model_lists"."provider_id" in ($1)',
+      params: ['synthetic'],
+    });
+    await expect(providers[0].models()).resolves.toStrictEqual([model('chutes-model')]);
+    await expect(providers[1].models()).resolves.toStrictEqual([model('recovered')]);
+  });
+
+  test('backs off a failed batch and retries after the failure window', async () => {
+    const providers = getters('chutes-byok', 'synthetic');
+    mockWhere.mockImplementationOnce(() =>
+      Object.assign(Promise.reject(new Error('replica unavailable')), { limit: mockLimit })
+    );
+
+    await preloadDirectByokModelLists(providers);
+    await expect(providers[0].models()).resolves.toStrictEqual([]);
+    await expect(providers[1].models()).resolves.toStrictEqual([]);
+    expect(mockReplicaSelect).toHaveBeenCalledTimes(1);
+
+    await preloadDirectByokModelLists(providers);
+    expect(mockReplicaSelect).toHaveBeenCalledTimes(1);
+
+    now += failureBackoffMs;
+    batchRows = [
+      { provider_id: 'chutes-byok', models: [model('chutes-model')] },
+      { provider_id: 'synthetic', models: [model('synthetic-model')] },
+    ];
+    await preloadDirectByokModelLists(providers);
+    expect(mockReplicaSelect).toHaveBeenCalledTimes(2);
+    await expect(providers[0].models()).resolves.toStrictEqual([model('chutes-model')]);
+    await expect(providers[1].models()).resolves.toStrictEqual([model('synthetic-model')]);
+  });
+
+  test('backs off a cold provider whose batch row has null JSONB', async () => {
+    const providers = getters('chutes-byok');
+    batchRows = [{ provider_id: 'chutes-byok', models: null }];
+
+    await preloadDirectByokModelLists(providers);
+    await expect(providers[0].models()).resolves.toStrictEqual([]);
+    expect(mockReplicaSelect).toHaveBeenCalledTimes(1);
+
+    now += failureBackoffMs - 1;
+    await preloadDirectByokModelLists(providers);
+    expect(mockReplicaSelect).toHaveBeenCalledTimes(1);
+
+    now += 1;
+    batchRows = [{ provider_id: 'chutes-byok', models: [model('recovered')] }];
+    await preloadDirectByokModelLists(providers);
+    expect(mockReplicaSelect).toHaveBeenCalledTimes(2);
+    await expect(providers[0].models()).resolves.toStrictEqual([model('recovered')]);
+  });
+
+  test('keeps last-known-good models when a warm batch row has null JSONB', async () => {
+    const providers = getters('chutes-byok');
+    batchRows = [{ provider_id: 'chutes-byok', models: [model('cached')] }];
+    await preloadDirectByokModelLists(providers);
+    await expect(providers[0].models()).resolves.toStrictEqual([model('cached')]);
+
+    now += ttl;
+    batchRows = [{ provider_id: 'chutes-byok', models: null }];
+    await preloadDirectByokModelLists(providers);
+    await expect(providers[0].models()).resolves.toStrictEqual([model('cached')]);
+    expect(mockReplicaSelect).toHaveBeenCalledTimes(2);
+
+    now += failureBackoffMs;
+    batchRows = [{ provider_id: 'chutes-byok', models: [model('recovered')] }];
+    await preloadDirectByokModelLists(providers);
+    expect(mockReplicaSelect).toHaveBeenCalledTimes(3);
+    await expect(providers[0].models()).resolves.toStrictEqual([model('recovered')]);
   });
 });

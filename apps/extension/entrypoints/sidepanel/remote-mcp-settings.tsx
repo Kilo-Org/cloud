@@ -8,13 +8,14 @@ import type { RemoteMcpServer, RemoteMcpStore } from '../../src/shared/remote-mc
 import { loadRemoteMcpStore, updateRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
 import { remoteMcpStoreAtom } from './agent-chat-atoms';
 import { ErrorNotice } from './error-notice';
-import { connectAndPersistRemoteMcpServer } from './remote-mcp-client';
+import { connectAndPersistRemoteMcpServer, invalidateRemoteMcpSession } from './remote-mcp-client';
 import {
   applyUpsert,
   buildDraftFromForm,
   formatLastConnected,
   formatToolCount,
   getConnectButtonLabel,
+  isSameRemoteMcpUrl,
   isSecretSaved,
   needsCredentials,
   removeServer,
@@ -169,7 +170,11 @@ const ServerForm = ({
   const [saving, setSaving] = useState(false);
   const [showBearerInput, setShowBearerInput] = useState(false);
   const [showHeaderValueInput, setShowHeaderValueInput] = useState(false);
-  const secretSaved = isSecretSaved(existingServer) && existingServer?.auth.type === form.authType;
+  const secretSaved =
+    existingServer !== undefined &&
+    isSecretSaved(existingServer) &&
+    existingServer.auth.type === form.authType &&
+    isSameRemoteMcpUrl(form.url, existingServer.url);
 
   const set = <Key extends keyof FormState>(key: Key, value: FormState[Key]): void => {
     setForm(prev => ({ ...prev, [key]: value }));
@@ -464,9 +469,20 @@ export const RemoteMcpSettings = (): JSX.Element => {
   const [connectingIds, setConnectingIds] = useState<readonly string[]>([]);
 
   useEffect(() => {
+    let cancelled = false;
     void (async () => {
-      setStore(await loadRemoteMcpStore(storage));
+      try {
+        const loaded = await loadRemoteMcpStore(storage);
+        if (!cancelled) {
+          setStore(loaded);
+        }
+      } catch {
+        // A failed hydration leaves the shared store untouched and must not reject.
+      }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [setStore]);
 
   const connectServer = async (server: RemoteMcpServer): Promise<void> => {
@@ -530,6 +546,7 @@ export const RemoteMcpSettings = (): JSX.Element => {
     if (outcome.status === 'superseded') {
       return;
     }
+    invalidateRemoteMcpSession(serverId);
     setStore(outcome.result);
   };
 

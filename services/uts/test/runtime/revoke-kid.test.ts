@@ -15,7 +15,7 @@ import type { KidRemoval } from '../../src/keys/lifecycle';
 import { KID_REVOCATION_MIN_LIFETIME_MS } from '../../src/keys/revoke-store';
 import type { StaffCheck } from '../../src/operator/staff';
 import type { FeedEntry } from '../../src/revocation/entries';
-import { claims, keySet, resetSigner, utsFeed } from './support';
+import { claims, keySet, resetSigner, utsFeed, fixtureRpcAuth } from './support';
 import { config, env } from './test-env';
 
 /**
@@ -31,7 +31,8 @@ const STAFF = { accountId: 'staff-1', sessionId: 'staff-session-1' };
 
 async function signToken() {
   const signed = await getSignerStub(env, config, SIGNER).sign(
-    claims({ aud: 'kilo-gateway', scope: KILO_GATEWAY_INFERENCE_SCOPE })
+    claims({ aud: 'kilo-gateway', scope: KILO_GATEWAY_INFERENCE_SCOPE }),
+    fixtureRpcAuth('signer', 'sign', SIGNER)
   );
   if (signed.status !== 'signed') throw new Error(`signer answered ${signed.status}`);
   return signed;
@@ -55,7 +56,11 @@ function deps(
     deps: {
       callers: developmentServiceTokens,
       staff: overrides.staff ?? (async () => ({ status: 'ok' as const, ...STAFF })),
-      removeKid: (kid: string) => getSignerStub(env, config, SIGNER).removeKid(kid),
+      removeKid: (kid: string) =>
+        getSignerStub(env, config, SIGNER).removeKid(
+          kid,
+          fixtureRpcAuth('signer', 'removeKid', SIGNER)
+        ),
       record: async (kid: string, removal: KidRemoval, staff: typeof STAFF) => {
         recorded.push({ kid, removal, staff });
         const entry: FeedEntry = {
@@ -201,7 +206,9 @@ describe('the emergency key removal route', () => {
     expect(batch[0].expiresAt).toBeGreaterThanOrEqual(
       first.removal.removedAt + KID_REVOCATION_MIN_LIFETIME_MS
     );
-    const keys = await getSignerStub(env, config, SIGNER).publicKeys();
+    const keys = await getSignerStub(env, config, SIGNER).publicKeys(
+      fixtureRpcAuth('signer', 'publicKeys', SIGNER)
+    );
     if (keys.status !== 'ok') throw new Error(`signer answered ${keys.status}`);
     expect(keys.keys.map(key => key.kid)).not.toContain(signed.kid);
 
@@ -338,5 +345,94 @@ describe('the emergency key removal route', () => {
     expect((await answered).status).toBe(200);
     expect(order).toEqual(['body', 'staff']);
     expect(recorded.map(row => row.kid)).toEqual([signed.kid]);
+  });
+
+  it('removes only the kid a bound staff token names and stays idempotent without an unbound warning', async () => {
+    await resetSigner(SIGNER);
+    const signed = await signToken();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const {
+        recorded,
+        published,
+        deps: route,
+      } = deps({
+        staff: async () => ({
+          status: 'ok' as const,
+          ...STAFF,
+          decisionBinding: { action: 'revoke_kid' as const, kid: signed.kid },
+        }),
+      });
+
+      const response = await handleRevokeKid(post(TOKEN, { kid: signed.kid }), route);
+      expect(response.status).toBe(200);
+      const answer = RevokeKidAnswerSchema.parse(await response.json());
+      const repeat = await handleRevokeKid(post(TOKEN, { kid: signed.kid }), route);
+      expect(repeat.status).toBe(200);
+      expect(RevokeKidAnswerSchema.parse(await repeat.json())).toEqual(answer);
+      expect(recorded.map(row => row.kid)).toEqual([signed.kid, signed.kid]);
+      expect(published).toHaveLength(2);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('refuses a staff token bound to another kid or action before removing, recording or publishing', async () => {
+    await resetSigner(SIGNER);
+    const signed = await signToken();
+    const decisions = [
+      { action: 'revoke_kid' as const, kid: `uts-token-07-${'B'.repeat(43)}` },
+      { action: 'recovery_clear' as const, subject: 'user-1', operation_id: 'op-1' },
+      {
+        action: 'secret_crud_approve' as const,
+        request_id: '00000000-0000-4000-8000-000000000009',
+        nonce: 'n'.repeat(32),
+      },
+    ];
+    for (const decisionBinding of decisions) {
+      let removeCalls = 0;
+      const {
+        recorded,
+        published,
+        deps: route,
+      } = deps({
+        staff: async () => ({ status: 'ok' as const, ...STAFF, decisionBinding }),
+      });
+      const response = await handleRevokeKid(post(TOKEN, { kid: signed.kid }), {
+        ...route,
+        removeKid: async () => {
+          removeCalls += 1;
+          throw new Error('the signer must not be called for a mismatched binding');
+        },
+      });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'decision_binding_mismatch' });
+      expect(removeCalls).toBe(0);
+      expect(recorded).toEqual([]);
+      expect(published).toEqual([]);
+    }
+  });
+
+  it('dual-accepts an unbound staff token and warns with the kid, signer and staff session', async () => {
+    await resetSigner(SIGNER);
+    const signed = await signToken();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { recorded, deps: route } = deps();
+      const response = await handleRevokeKid(post(TOKEN, { kid: signed.kid }), route);
+      expect(response.status).toBe(200);
+      expect(recorded.map(row => row.kid)).toEqual([signed.kid]);
+      expect(warn).toHaveBeenCalledOnce();
+      const logged = JSON.parse(String(warn.mock.calls[0]?.[0]));
+      expect(logged).toEqual({
+        event: 'uts.keys.revoke_kid.unbound_staff_token',
+        kid: signed.kid,
+        signer: SIGNER,
+        staffSessionId: STAFF.sessionId,
+      });
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

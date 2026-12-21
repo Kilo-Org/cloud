@@ -27,7 +27,17 @@ import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { Env } from '../types.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { ControlPlaneAnswerReply } from '../shared/control-plane-protocol.js';
-import { preflightAndAdmitPromptMessage, type QueueMessageInput } from './queue-message.js';
+import { preflightSessionRuntime } from './model-preflight.js';
+import {
+  inspectRuntimeAuthorizationStatus,
+  preflightAndAdmitContinuation,
+  type QueueMessageContext,
+  type QueueMessageInput,
+} from './queue-message.js';
+
+type BalanceCheckResult =
+  | { outcome: 'ok' }
+  | { outcome: 'balance'; status: 402 | 404 | 500 | 503; message: string };
 
 /** The payer balance preflight, injectable in tests exactly like the prompt route. */
 export type AnswerBalancePreflight = (params: PromptBalanceParams) => Promise<BalanceOnlyResult>;
@@ -38,6 +48,8 @@ export type AnswerAdmissionDeps = {
 
 export type AnswerAdmissionOutcome =
   | { outcome: 'sent' }
+  /** The session has no metadata, so the caller reports a missing session. */
+  | { outcome: 'not_found' }
   /** Nothing waited on this interaction, or the session moved past it. */
   | { outcome: 'not_pending' }
   /** The pending queue cannot take the new turn; the interaction stays pending. */
@@ -98,47 +110,89 @@ export async function answerWithAdmission(params: {
     params.cloudAgentSessionId
   ).answer({ sessionId: params.cloudAgentSessionId, reply: params.reply });
   if (dispatch === 'sent') return { outcome: 'sent' };
+  if (dispatch === 'not_found') return { outcome: 'not_found' };
   if (dispatch === 'retry') return { outcome: 'retryable' };
   if (dispatch === 'invalid') return { outcome: 'invalid' };
   if (dispatch === 'not_connected') return { outcome: 'not_pending' };
   if (dispatch.result === 'queue-full') return { outcome: 'queue-full' };
   await params.beforeContinuation?.();
   const { authToken, utsWriteBearer, resolvedPayer, personalRuntimeControl } = params;
+  if (!personalRuntimeControl && !(utsWriteBearer && resolvedPayer) && !authToken) {
+    return { outcome: 'unavailable' };
+  }
+  const continuationCtx: QueueMessageContext = {
+    env: params.env,
+    executionCtx: params.ctx,
+    userId: params.userId,
+    authToken,
+    ...(personalRuntimeControl
+      ? { utsWrite: 'personal-runtime-control' }
+      : utsWriteBearer !== undefined
+        ? { utsWrite: true }
+        : {}),
+  };
+
+  let balancePreflight: Promise<BalanceCheckResult>;
   if (personalRuntimeControl) {
-    const balance = await validatePersonalRuntimeControlBalance(params.env, personalRuntimeControl);
-    if (!balance.success)
-      return { outcome: 'balance', status: balance.status, message: balance.message };
+    balancePreflight = validatePersonalRuntimeControlBalance(
+      params.env,
+      personalRuntimeControl
+    ).then((balance): BalanceCheckResult =>
+      balance.success
+        ? { outcome: 'ok' }
+        : { outcome: 'balance', status: balance.status, message: balance.message }
+    );
   } else if (utsWriteBearer && resolvedPayer) {
-    const admission = await validateUtsWriteAdmission({
+    balancePreflight = validateUtsWriteAdmission({
       env: params.env,
       bearer: utsWriteBearer,
       cloudAgentSessionId: params.cloudAgentSessionId,
       organizationId: resolvedPayer.organizationId,
       requiresBalance: true,
       modelId: dispatch.intent.agent?.model,
-    });
-    if (!admission.success) {
-      return {
-        outcome: 'balance',
-        status: admission.status === 403 ? 404 : admission.status,
-        message: admission.message,
-      };
-    }
+    }).then((admission): BalanceCheckResult =>
+      admission.success
+        ? { outcome: 'ok' }
+        : {
+            outcome: 'balance',
+            status: admission.status === 403 ? 404 : admission.status,
+            message: admission.message,
+          }
+    );
   } else if (authToken) {
-    const balance = await (params.deps?.validatePromptBalance ?? defaultValidatePromptBalance)({
+    balancePreflight = (params.deps?.validatePromptBalance ?? defaultValidatePromptBalance)({
       env: params.env,
       ctx: params.ctx,
       authToken,
       userId: params.userId,
       cloudAgentSessionId: params.cloudAgentSessionId,
       resolvedPayer,
-    });
-    if (!balance.success) {
-      return { outcome: 'balance', status: balance.status, message: balance.message };
-    }
+    }).then((balance): BalanceCheckResult =>
+      balance.success
+        ? { outcome: 'ok' }
+        : { outcome: 'balance', status: balance.status, message: balance.message }
+    );
   } else {
     return { outcome: 'unavailable' };
   }
+
+  const [balanceResult, metadataResult, statusResult] = await Promise.allSettled([
+    balancePreflight,
+    preflightSessionRuntime({
+      env: params.env,
+      ctx: params.ctx,
+      userId: params.userId,
+      cloudAgentSessionId: params.cloudAgentSessionId,
+      procedure: 'kilo.answer',
+    }),
+    inspectRuntimeAuthorizationStatus(params.cloudAgentSessionId, continuationCtx),
+  ]);
+  // Preserve serial precedence: balance refusal wins, then metadata errors,
+  // then read-only runtime-authorization refusals.
+  if (balanceResult.status === 'rejected') throw balanceResult.reason;
+  if (balanceResult.value.outcome === 'balance') return balanceResult.value;
+  if (metadataResult.status === 'rejected') throw metadataResult.reason;
+  if (statusResult.status === 'rejected') throw statusResult.reason;
 
   const intent = dispatch.intent;
   const input: QueueMessageInput = {
@@ -147,19 +201,9 @@ export async function answerWithAdmission(params: {
     agent: intent.agent,
     ...(intent.finalization === undefined ? {} : { finalization: intent.finalization }),
   };
-  const admitted = await preflightAndAdmitPromptMessage(
+  const admitted = await preflightAndAdmitContinuation(
     input,
-    {
-      env: params.env,
-      executionCtx: params.ctx,
-      userId: params.userId,
-      authToken,
-      ...(personalRuntimeControl
-        ? { utsWrite: 'personal-runtime-control' }
-        : utsWriteBearer !== undefined
-          ? { utsWrite: true }
-          : {}),
-    },
+    continuationCtx,
     'kilo.answer',
     () =>
       getSandboxSessionStub(
@@ -170,7 +214,11 @@ export async function answerWithAdmission(params: {
         sessionId: params.cloudAgentSessionId,
         reply: params.reply,
         intent,
-      })
+      }),
+    {
+      metadata: metadataResult.value,
+      runtimeAuthorization: statusResult.value,
+    }
   );
   if (admitted === 'sent') return { outcome: 'sent' };
   if (admitted === 'queue-full') return { outcome: 'queue-full' };

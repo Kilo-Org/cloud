@@ -1,7 +1,13 @@
 import type { WorkerDb } from '@kilocode/db';
 import { agent_environment_profiles } from '@kilocode/db/schema';
-import { and, eq } from 'drizzle-orm';
-import type { EncryptedEnvelope } from '@kilocode/encryption';
+import { and, eq, or } from 'drizzle-orm';
+import {
+  anyEncryptedEnvelopeSchema,
+  bindEnvelopeAad,
+  buildAgentProfileNetworkSecretAad,
+  buildAgentProfileVarAad,
+  type AadBoundEnvelope,
+} from '@kilocode/encryption';
 import type { AgentConfig } from '@kilocode/db/schema-types';
 import { getEffectiveDefaultProfileId, getDefaultProfileId } from './profile-service';
 import { getBindingForRepo } from './repo-binding-service';
@@ -10,7 +16,7 @@ import { getCommandsForSession } from './profile-commands-service';
 import {
   getMcpServersForSession,
   type McpServerForSession,
-  type StoredMcpSecretValue,
+  type SessionMcpSecretValue,
 } from './profile-mcp-service';
 import { getSkillsForSession, type SkillForSession } from './profile-skills-service';
 import {
@@ -28,7 +34,7 @@ import {
 } from './profile-instructions-service';
 import { appliesRepoBindings, resolveProfileLayers } from './profile-resolution';
 import { buildOwnershipCondition } from './profile-utils';
-import { encryptedEnvelopeSchema, type EnvironmentSessionLayer } from './environment-contracts';
+import type { EnvironmentSessionLayer } from './environment-contracts';
 import type { ProfileOwner } from './types';
 import type { NetworkSecrets } from '@kilocode/worker-utils/network-secrets';
 import { storedNetworkSecret } from './network-secret-storage';
@@ -75,6 +81,12 @@ export type MergeProfileConfigurationArgs = {
   owner: ProfileOwner;
   /** When in org context, enables selecting a personal profile and using effective default. */
   userId?: string;
+  /**
+   * Whether the effective default may be the user's personal default. Defaults
+   * to true; an organization-scoped credential sets false so only the
+   * organization default applies.
+   */
+  includePersonalDefault?: boolean;
   repoFullName?: string;
   platform?: 'github' | 'gitlab';
   /**
@@ -90,7 +102,7 @@ export type MergeProfileConfigurationArgs = {
    */
   envVars?: Record<string, string>;
   setupCommands?: string[];
-  encryptedSecrets?: Record<string, EncryptedEnvelope>;
+  encryptedSecrets?: Record<string, AadBoundEnvelope>;
   mcpServers?: Record<string, ClientMcpServerValue>;
   runtimeSkills?: InlineSkillInput[];
   runtimeAgents?: InlineAgentInput[];
@@ -118,7 +130,8 @@ export type MergeProfileConfigurationResult = {
    * They run only in an environment build; the rest are session setup commands.
    */
   environmentSetupCommandCount?: number;
-  encryptedSecrets?: Record<string, EncryptedEnvelope>;
+  /** Legacy RSA envelopes, or KMS envelopes bound to their row AAD. */
+  encryptedSecrets?: Record<string, AadBoundEnvelope>;
   mcpServers?: McpServerForSession[];
   skills?: MergedSkillForSession[];
   agents?: MergedAgentForSession[];
@@ -146,28 +159,17 @@ async function verifyProfileIdAccessible(
   owner: ProfileOwner,
   userId?: string
 ): Promise<void> {
-  // Check direct ownership.
-  const [asOwner] = await db
+  // In org context, a user may also select their personal profile.
+  const ownership =
+    owner.type === 'organization' && userId
+      ? or(buildOwnershipCondition(owner), buildOwnershipCondition({ type: 'user', id: userId }))
+      : buildOwnershipCondition(owner);
+  const [accessible] = await db
     .select({ id: agent_environment_profiles.id })
     .from(agent_environment_profiles)
-    .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
+    .where(and(eq(agent_environment_profiles.id, profileId), ownership))
     .limit(1);
-  if (asOwner) return;
-
-  // In org context, a user may also select their personal profile.
-  if (owner.type === 'organization' && userId) {
-    const [asPersonal] = await db
-      .select({ id: agent_environment_profiles.id })
-      .from(agent_environment_profiles)
-      .where(
-        and(
-          eq(agent_environment_profiles.id, profileId),
-          buildOwnershipCondition({ type: 'user', id: userId })
-        )
-      )
-      .limit(1);
-    if (asPersonal) return;
-  }
+  if (accessible) return;
 
   throw new ProfileNotFoundError(profileId);
 }
@@ -178,7 +180,7 @@ async function verifyProfileIdAccessible(
  */
 type Layer = {
   envVars: Record<string, string>;
-  secrets: Record<string, EncryptedEnvelope>;
+  secrets: Record<string, AadBoundEnvelope>;
   networkSecrets: NetworkSecrets;
   commands: string[];
   mcpServers: McpServerForSession[];
@@ -189,6 +191,7 @@ type Layer = {
 };
 
 type ProfileLayerData = {
+  profileId: string;
   vars: Awaited<ReturnType<typeof getVarsForSession>>;
   commands: string[];
   mcpServers: McpServerForSession[];
@@ -200,17 +203,23 @@ type ProfileLayerData = {
 
 function profileToLayer(data: ProfileLayerData): Layer {
   const envVars: Record<string, string> = {};
-  const secrets: Record<string, EncryptedEnvelope> = {};
+  const secrets: Record<string, AadBoundEnvelope> = {};
   const networkSecrets: NetworkSecrets = {};
   for (const variable of data.vars) {
     if (variable.delivery === 'network') {
-      networkSecrets[variable.key] = storedNetworkSecret({
-        ...variable,
-        allowedHosts: variable.allowedHosts ?? null,
-        locations: variable.locations ?? null,
-      });
+      networkSecrets[variable.key] = storedNetworkSecret(
+        {
+          ...variable,
+          allowedHosts: variable.allowedHosts ?? null,
+          locations: variable.locations ?? null,
+        },
+        () => buildAgentProfileNetworkSecretAad(data.profileId, variable.key)
+      );
     } else if (variable.isSecret) {
-      secrets[variable.key] = encryptedEnvelopeSchema.parse(JSON.parse(variable.value));
+      secrets[variable.key] = bindEnvelopeAad(
+        anyEncryptedEnvelopeSchema.parse(JSON.parse(variable.value)),
+        () => buildAgentProfileVarAad(data.profileId, variable.key)
+      );
     } else {
       envVars[variable.key] = variable.value;
     }
@@ -312,9 +321,13 @@ function environmentToLayer(environment: EnvironmentSessionLayer | undefined): L
 
 /**
  * Reduce layers into a single result. Precedence: later layer wins per key.
- * A later layer's key deletes the opposite representation of the same key from
- * earlier layers, so an environment secret cannot outlive a higher plaintext
- * override (and the reverse). Within one layer the secret representation wins.
+ * `envVars`, `secrets`, and `networkSecrets` are mutually exclusive
+ * representations of the same key space. A key contributed by a later layer in
+ * any representation deletes that key from the other two representations in
+ * earlier layers, so a lower-priority value cannot outlive a higher override.
+ * Within one layer the precedence is `networkSecrets` over `secrets` over
+ * `envVars`: `envVars` entries are skipped when `secrets` or `networkSecrets`
+ * has the key, and `networkSecrets` delete same-key `secrets`.
  *
  * Disabled MCP servers (`enabled === false`) are skipped — they neither
  * contribute nor shadow an enabled entry of the same name in an earlier
@@ -323,7 +336,7 @@ function environmentToLayer(environment: EnvironmentSessionLayer | undefined): L
  */
 function mergeLayers(layers: Layer[]): MergeProfileConfigurationResult {
   const envVars: Record<string, string> = {};
-  const secrets: Record<string, EncryptedEnvelope> = {};
+  const secrets: Record<string, AadBoundEnvelope> = {};
   const networkSecrets: NetworkSecrets = {};
   const commands: string[] = [];
   const mcpByName = new Map<string, McpServerForSession>();
@@ -430,29 +443,38 @@ async function mergeProfileLayers(
   // not apply. The implicit default still does.
   const binds = appliesRepoBindings(args.environment);
 
-  // Look up the inputs to resolution.
-  const repoBindingProfileId =
+  // Look up the inputs to resolution. The repository binding is independent of
+  // the top-profile lookup, so run them concurrently.
+  const repoBindingLookup =
     implicit && binds && repoFullName && platform
-      ? await getBindingForRepo(db, owner, repoFullName, platform)
-      : null;
+      ? getBindingForRepo(db, owner, repoFullName, platform)
+      : Promise.resolve(null);
 
-  let explicitOverrideProfileId: string | null = null;
-  if (profileId) {
-    await verifyProfileIdAccessible(db, profileId, owner, userId);
-    explicitOverrideProfileId = profileId;
-  }
+  const topProfileLookup = (async () => {
+    if (profileId) {
+      await verifyProfileIdAccessible(db, profileId, owner, userId);
+      return { explicitOverrideProfileId: profileId, effectiveDefaultProfileId: null };
+    }
 
-  // Default fills the top slot when no explicit pick is made — even if a
-  // repo binding is also present, in which case the default layers on top.
-  // The environment version does not affect the default. An explicit-only
-  // resolution never reads one.
-  const effectiveDefaultProfileId = explicitOverrideProfileId
-    ? null
-    : implicit
+    // Default fills the top slot when no explicit pick is made — even if a
+    // repo binding is also present, in which case the default layers on top.
+    // The environment version does not affect the default. An explicit-only
+    // resolution never reads one.
+    const effectiveDefaultProfileId = implicit
       ? owner.type === 'organization' && userId
-        ? await getEffectiveDefaultProfileId(db, userId, owner.id)
+        ? await getEffectiveDefaultProfileId(db, userId, owner.id, {
+            includePersonalDefault: args.includePersonalDefault,
+          })
         : await getDefaultProfileId(db, owner)
       : null;
+    return { explicitOverrideProfileId: null, effectiveDefaultProfileId };
+  })();
+
+  const [repoBindingProfileId, topProfile] = await Promise.all([
+    repoBindingLookup,
+    topProfileLookup,
+  ]);
+  const { explicitOverrideProfileId, effectiveDefaultProfileId } = topProfile;
 
   const { base, top } = resolveProfileLayers({
     repoBindingProfileId,
@@ -544,14 +566,14 @@ export type ClientMcpServerValue =
   | {
       type: 'local';
       command: string[];
-      environment?: Record<string, StoredMcpSecretValue>;
+      environment?: Record<string, SessionMcpSecretValue>;
       enabled?: boolean;
       timeout?: number;
     }
   | {
       type: 'remote';
       url: string;
-      headers?: Record<string, StoredMcpSecretValue>;
+      headers?: Record<string, SessionMcpSecretValue>;
       enabled?: boolean;
       timeout?: number;
     };

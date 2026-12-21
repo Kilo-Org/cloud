@@ -9,6 +9,7 @@ import {
   isSecurityConfigPatchDirty,
   isValidDayCount,
   parseDayCount,
+  SlaDayCountSchema,
 } from './settings';
 
 describe('Security Agent helpers', () => {
@@ -39,6 +40,86 @@ describe('Security Agent helpers', () => {
     expect(isSecurityConfigPatchDirty(config, { selectedRepositoryIds: [1, 2] })).toBe(false);
     expect(isSecurityConfigPatchDirty(config, { selectedRepositoryIds: [2, 1] })).toBe(false);
     expect(isSecurityConfigPatchDirty(config, { selectedRepositoryIds: [1, 3] })).toBe(true);
+  });
+
+  it('treats identical array references as clean without reading elements', () => {
+    const values = Array.from({ length: 200 }, (_, index) => index);
+    let elementReads = 0;
+    const tracked = new Proxy(values, {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && /^\d+$/.test(property)) {
+          elementReads++;
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const config = { selectedRepositoryIds: tracked };
+
+    expect(isSecurityConfigPatchDirty(config, config)).toBe(false);
+    expect(elementReads).toBe(0);
+  });
+
+  it('compares distinct equal-length arrays in linear element reads', () => {
+    const currentValues = Array.from({ length: 200 }, (_, index) => index);
+    let elementReads = 0;
+    const current = new Proxy(currentValues, {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && /^\d+$/.test(property)) {
+          elementReads++;
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+
+    expect(
+      isSecurityConfigPatchDirty(
+        { selectedRepositoryIds: current },
+        { selectedRepositoryIds: [...currentValues].reverse() }
+      )
+    ).toBe(false);
+    expect(elementReads).toBeLessThanOrEqual(currentValues.length);
+  });
+
+  it('short-circuits empty and differently sized arrays without reading elements', () => {
+    let elementReads = 0;
+    const track = (values: number[]) =>
+      new Proxy(values, {
+        get(target, property, receiver) {
+          if (typeof property === 'string' && /^\d+$/.test(property)) {
+            elementReads++;
+          }
+          return Reflect.get(target, property, receiver);
+        },
+      });
+
+    expect(
+      isSecurityConfigPatchDirty(
+        { selectedRepositoryIds: track([]) },
+        { selectedRepositoryIds: track([]) }
+      )
+    ).toBe(false);
+    expect(
+      isSecurityConfigPatchDirty(
+        { selectedRepositoryIds: track([1, 2]) },
+        { selectedRepositoryIds: track([1]) }
+      )
+    ).toBe(true);
+    expect(elementReads).toBe(0);
+  });
+
+  it('preserves SameValueZero and scalar comparisons', () => {
+    expect(
+      isSecurityConfigPatchDirty(
+        { selectedRepositoryIds: [Number.NaN, 1] },
+        { selectedRepositoryIds: [1, Number.NaN] }
+      )
+    ).toBe(false);
+    expect(
+      isSecurityConfigPatchDirty({ analysisMode: Number.NaN }, { analysisMode: Number.NaN })
+    ).toBe(false);
+    expect(isSecurityConfigPatchDirty({ analysisMode: 'auto' }, { analysisMode: 'deep' })).toBe(
+      true
+    );
   });
 
   it('limits repository choices to configured Security Agent scope', () => {
@@ -148,6 +229,14 @@ describe('isValidDayCount', () => {
 
   it('rejects NaN', () => {
     expect(isValidDayCount(Number.NaN)).toBe(false);
+  });
+
+  it('shares the same 1-365 bounds with SlaDayCountSchema', () => {
+    expect(SlaDayCountSchema.safeParse(1).success).toBe(true);
+    expect(SlaDayCountSchema.safeParse(365).success).toBe(true);
+    expect(SlaDayCountSchema.safeParse(0).success).toBe(false);
+    expect(SlaDayCountSchema.safeParse(366).success).toBe(false);
+    expect(SlaDayCountSchema.safeParse(1.5).success).toBe(false);
   });
 });
 

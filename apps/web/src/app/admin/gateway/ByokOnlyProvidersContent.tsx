@@ -56,7 +56,7 @@ function RulesCard({ json, source }: { json: string; source: 'stored' | 'none' |
     <Card>
       <CardHeader>
         <div className="flex items-center justify-between gap-3">
-          <CardTitle>Current rules</CardTitle>
+          <CardTitle>Rule preview</CardTitle>
           <Badge variant={source === 'unsaved' ? 'beta' : 'secondary'}>
             {source === 'stored' && 'Stored configuration'}
             {source === 'none' && 'No configuration'}
@@ -64,7 +64,7 @@ function RulesCard({ json, source }: { json: string; source: 'stored' | 'none' |
           </Badge>
         </div>
         <CardDescription>
-          Every rule that matches a model applies, and their providers are combined.
+          Each matching rule adds to the list of providers that require the customer’s own API key.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
@@ -72,7 +72,7 @@ function RulesCard({ json, source }: { json: string; source: 'stored' | 'none' |
           <p className="text-muted-foreground text-sm">Fix the JSON to see the rules.</p>
         ) : parsed.config.rules.length === 0 ? (
           <p className="text-muted-foreground text-sm">
-            No rules. Kilo routes every model to every provider.
+            No providers require a customer-supplied API key under these rules.
           </p>
         ) : (
           <ol className="flex flex-col gap-3">
@@ -88,13 +88,18 @@ function RulesCard({ json, source }: { json: string; source: 'stored' | 'none' |
                   )}
                 </div>
                 <div>
-                  Not routed to <CodeList values={rule.providers} />
+                  Customer API key required for <CodeList values={rule.providers} />
                 </div>
                 <div className="text-muted-foreground">
                   {rule.includePaidEnterprise
                     ? 'Applies to every caller, including paid enterprise organizations.'
                     : 'Applies to every caller except paid enterprise organizations.'}
                 </div>
+                {rule.note && (
+                  <p className="text-muted-foreground whitespace-pre-wrap wrap-anywhere">
+                    Note: {rule.note}
+                  </p>
+                )}
               </li>
             ))}
           </ol>
@@ -164,20 +169,20 @@ export function ByokOnlyProvidersContent() {
         <CardHeader>
           <CardTitle>BYOK-only providers</CardTitle>
           <CardDescription>
-            On chat routes Kilo pays for, Kilo never sends a requested model whose ID contains an{' '}
-            <code>includes</code> substring (and no <code>excludes</code> substring) to the listed{' '}
-            <code>providers</code>. A user&apos;s or organization&apos;s own key for the provider
-            still works. Set <code>includePaidEnterprise</code> to <code>false</code> to exempt paid
-            enterprise organizations. Provider IDs are OpenRouter inference provider IDs, such as{' '}
-            <code>amazon-bedrock</code>. Changes apply within about a minute.
+            Require users and organizations to use their own API keys instead of Kilo credits for
+            specific chat models and providers. Changes take effect within about a minute.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           {!hasStoredConfig && (
-            <p className="text-muted-foreground text-sm">
-              No configuration stored. Kilo routes every model to every provider.
-            </p>
+            <p className="text-muted-foreground text-sm">No BYOK-only rules saved.</p>
           )}
+          <p className="text-muted-foreground text-sm">
+            A model ID must contain at least one value from <code>includes</code> and none from{' '}
+            <code>excludes</code>. List OpenRouter provider IDs in <code>providers</code>. Set{' '}
+            <code>includePaidEnterprise</code> to <code>false</code> to exempt paid enterprise
+            organizations. Use <code>note</code> to explain a rule if needed.
+          </p>
           <div className="border-input overflow-hidden rounded-md border">
             <Editor
               height="560px"

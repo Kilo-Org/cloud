@@ -106,57 +106,131 @@ const browserTokens = new Set([
   'version',
 ]);
 
-type Product = { name: string; path: string[] };
+type Product = { name: string; lowerName: string; path: string[] };
+
+const MAX_CACHE_ENTRIES = 1000;
+const MAX_CACHEABLE_KEY_LENGTH = 512;
+const CACHE_TTL_MS = 5 * 60 * 1000;
+const NO_PATH: string[] = [];
+
+type CacheEntry = { value: string; expiresAt: number };
+const userAgentNameCache = new Map<string, CacheEntry>();
+
+/** Clears the memoized user-agent labels. */
+export function clearUserAgentNameCache(): void {
+  userAgentNameCache.clear();
+}
+
+function isWhitespace(code: number): boolean {
+  return (
+    code === 32 ||
+    (code >= 9 && code <= 13) ||
+    code === 160 ||
+    code === 5760 ||
+    (code >= 8192 && code <= 8202) ||
+    code === 8232 ||
+    code === 8233 ||
+    code === 8239 ||
+    code === 8287 ||
+    code === 12288 ||
+    code === 65279
+  );
+}
+
+function isTokenStart(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isTokenChar(code: number): boolean {
+  return (
+    isTokenStart(code) ||
+    code === 45 || // -
+    code === 46 || // .
+    code === 37 || // %
+    code === 43 || // +
+    code === 95 // _
+  );
+}
+
+function isUrlAt(input: string, index: number): boolean {
+  const length = input.length;
+  if (index + 7 > length) return false;
+  if ((input.charCodeAt(index) | 32) !== 104) return false; // h
+  if ((input.charCodeAt(index + 1) | 32) !== 116) return false; // t
+  if ((input.charCodeAt(index + 2) | 32) !== 116) return false; // t
+  if ((input.charCodeAt(index + 3) | 32) !== 112) return false; // p
+  let colon = index + 4;
+  if ((input.charCodeAt(colon) | 32) === 115) {
+    colon++; // s
+    if (colon + 3 > length) return false;
+  }
+  return (
+    input.charCodeAt(colon) === 58 && // :
+    input.charCodeAt(colon + 1) === 47 && // /
+    input.charCodeAt(colon + 2) === 47 // /
+  );
+}
 
 // Comments can contain arbitrary text or URLs; only top-level product tokens identify clients.
 function getProducts(userAgent: string): Product[] {
   const input = userAgent.slice(0, 4096);
-  const tokens: string[] = [];
-  let token = '';
+  const length = input.length;
+  const products: Product[] = [];
+  let tokenStart = -1;
   let depth = 0;
   let escaped = false;
   let inUrl = false;
-  const finishToken = () => {
-    if (token) tokens.push(token);
-    token = '';
+
+  const finishToken = (end: number) => {
+    if (tokenStart < 0) return;
+    const start = tokenStart;
+    tokenStart = -1;
+    if (!isTokenStart(input.charCodeAt(start))) return;
+    let slashIndex = -1;
+    for (let index = start + 1; index < end; index++) {
+      const code = input.charCodeAt(index);
+      if (code === 47) {
+        slashIndex = index;
+        break;
+      }
+      if (!isTokenChar(code)) return;
+    }
+    const name = decodeName(input.slice(start, slashIndex < 0 ? end : slashIndex));
+    const path = slashIndex < 0 ? NO_PATH : input.slice(slashIndex + 1, end).split('/');
+    products.push({ name, lowerName: name.toLowerCase(), path });
   };
 
-  for (let index = 0; index < input.length; index++) {
-    const char = input[index];
+  for (let index = 0; index < length; index++) {
+    const code = input.charCodeAt(index);
     if (inUrl) {
-      if (!/\s/.test(char)) continue;
+      if (!isWhitespace(code)) continue;
       inUrl = false;
     }
     if (depth > 0) {
       if (escaped) escaped = false;
-      else if (char === '\\') escaped = true;
-      else if (char === '(') depth++;
-      else if (char === ')') depth--;
+      else if (code === 92) escaped = true;
+      else if (code === 40) depth++;
+      else if (code === 41) depth--;
       continue;
     }
     // Skip the entire URL before interpreting parentheses as comments.
-    if ((char === 'h' || char === 'H') && /^https?:\/\//i.test(input.slice(index, index + 8))) {
-      token = '';
+    if ((code === 104 || code === 72) && isUrlAt(input, index)) {
+      tokenStart = -1;
       inUrl = true;
       continue;
     }
-    if (char === '(') {
-      finishToken();
+    if (code === 40) {
+      finishToken(index);
       depth = 1;
-    } else if (/\s/.test(char)) {
-      finishToken();
-    } else {
-      token += char;
+    } else if (isWhitespace(code)) {
+      finishToken(index);
+    } else if (tokenStart < 0) {
+      tokenStart = index;
     }
   }
-  finishToken();
+  finishToken(length);
 
-  return tokens
-    .filter(token => /^[a-z0-9][a-z0-9._+%-]*(?:\/[^\s]*)?$/i.test(token))
-    .map(token => {
-      const [name, ...path] = token.split('/');
-      return { name: decodeName(name), path };
-    });
+  return products;
 }
 
 // CFNetwork agents percent-encode app names, e.g. My%20App/1 CFNetwork/1.
@@ -170,9 +244,9 @@ function decodeName(name: string): string {
 }
 
 function appName(product: Product, next?: Product): string | undefined {
-  const name = product.name.toLowerCase();
+  const name = product.lowerName;
   const path = product.path.map(part => part.toLowerCase());
-  const nextName = next?.name.toLowerCase();
+  const nextName = next?.lowerName;
 
   if (name === 'kilo' || name === 'kilo2') {
     if (path.includes('cli') || nextName === 'cli') return 'Kilo CLI';
@@ -193,7 +267,7 @@ function appName(product: Product, next?: Product): string | undefined {
 }
 
 function sdkName(product: Product, next?: Product): string | undefined {
-  const name = product.name.toLowerCase();
+  const name = product.lowerName;
   const language = sdkLanguages.get(product.path[0]?.toLowerCase() ?? '');
   if (name === 'ai' || name === 'ai-sdk' || name.startsWith('ai-sdk-')) return 'Vercel AI SDK';
   if (name === 'openai-python') return 'OpenAI Python SDK';
@@ -238,16 +312,19 @@ function fallbackName(product: Product | undefined): string {
   return words.join(' ').slice(0, 80);
 }
 
-/** Returns a bounded, versionless best-effort name, without inferring from comments or URLs. */
-export function getUserAgentName(userAgent: string | null | undefined): string {
-  const products = getProducts(userAgent ?? '');
-  for (const [index, product] of products.entries()) {
-    const name = appName(product, products[index + 1]);
+function resolveUserAgentName(userAgent: string): string {
+  const products = getProducts(userAgent);
+  for (let index = 0; index < products.length; index++) {
+    const name = appName(products[index], products[index + 1]);
     if (name) return name;
   }
 
-  const names = new Set(products.map(product => product.name.toLowerCase()));
-  const nonBrowser = products.filter(product => !browserTokens.has(product.name.toLowerCase()));
+  const names = new Set<string>();
+  const nonBrowser: Product[] = [];
+  for (const product of products) {
+    names.add(product.lowerName);
+    if (!browserTokens.has(product.lowerName)) nonBrowser.push(product);
+  }
   // Browser variants and Electron include Chrome/Safari compatibility tokens. Electron
   // apps usually add their own product token, e.g. ExampleApp/1.0 Chrome/1 Electron/1.
   if (names.has('electron')) return nonBrowser[0] ? fallbackName(nonBrowser[0]) : 'Electron';
@@ -265,18 +342,39 @@ export function getUserAgentName(userAgent: string | null | undefined): string {
   if (
     first &&
     !sdkName(first, nonBrowser[1]) &&
-    !clientNames.has(first.name.toLowerCase()) &&
-    first.name.toLowerCase() !== 'python'
+    !clientNames.has(first.lowerName) &&
+    first.lowerName !== 'python'
   ) {
     return fallbackName(first);
   }
-  for (const [index, product] of nonBrowser.entries()) {
-    const name = sdkName(product, nonBrowser[index + 1]);
+  for (let index = 0; index < nonBrowser.length; index++) {
+    const name = sdkName(nonBrowser[index], nonBrowser[index + 1]);
     if (name) return name;
   }
   for (const product of nonBrowser) {
-    const name = clientNames.get(product.name.toLowerCase());
+    const name = clientNames.get(product.lowerName);
     if (name) return name;
   }
   return fallbackName(first);
+}
+
+/** Returns a bounded, versionless best-effort name, without inferring from comments or URLs. */
+export function getUserAgentName(userAgent: string | null | undefined): string {
+  if (!userAgent) return 'Unknown';
+  if (userAgent.length > MAX_CACHEABLE_KEY_LENGTH) return resolveUserAgentName(userAgent);
+
+  const now = Date.now();
+  const cached = userAgentNameCache.get(userAgent);
+  if (cached) {
+    if (cached.expiresAt > now) return cached.value;
+    userAgentNameCache.delete(userAgent);
+  }
+
+  const name = resolveUserAgentName(userAgent);
+  if (userAgentNameCache.size >= MAX_CACHE_ENTRIES) {
+    const oldest = userAgentNameCache.keys().next().value;
+    if (oldest !== undefined) userAgentNameCache.delete(oldest);
+  }
+  userAgentNameCache.set(userAgent, { value: name, expiresAt: now + CACHE_TTL_MS });
+  return name;
 }

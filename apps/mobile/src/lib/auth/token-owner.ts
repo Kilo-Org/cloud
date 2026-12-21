@@ -1,8 +1,4 @@
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import {
-  isSignOutTeardownActive,
-  setSignOutTeardownActive,
-} from '@/lib/auth/auth-transition-state';
 export type ActiveToken = {
   token: string;
   expiresAtMs: number | null;
@@ -30,12 +26,6 @@ function expiryAtMs(expiry: TokenExpiry): number | null {
 }
 
 let activeToken: ActiveTokenSnapshot | null = null;
-
-// The sign-out teardown guard lives in `auth-transition-state.ts` so
-// telemetry-adjacent consumers can read the window without this module's
-// SecureStore stack; re-exported here as the single source existing callers
-// already import.
-export { isSignOutTeardownActive, setSignOutTeardownActive };
 
 /** Holds the token in memory, tagged with the auth epoch that was current when it was stored. */
 export function setActiveToken(token: string, expiresAtMs: number | null): void {

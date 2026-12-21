@@ -3,6 +3,7 @@ import { Buffer } from 'node:buffer';
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { base64url, sha256 } from '../../token/credentials';
+import { openContinuation, sealContinuation } from '../continuation-seal';
 import { uniqueCookie } from '../cookies';
 import { formatUserCode, normalizeUserCode, type UserCodeKey } from './user-code';
 
@@ -41,7 +42,6 @@ const FLOW_FORMAT = /^[0-9a-f]{32}$/;
 const COOKIE_PREFIX = '__Host-uts_device_';
 const MAX_AGE_SECONDS = 600;
 const SEAL_LABEL = 'kilo-uts-device-continuation';
-const IV_BYTES = 12;
 
 /** True for a continuation id this issuer mints (16 random bytes in hex; never a secret). */
 export function isDeviceFlow(value: string): boolean {
@@ -182,31 +182,9 @@ export function continuationOf(request: Request): {
   };
 }
 
-async function sealKey(hashKey: Uint8Array): Promise<CryptoKey> {
-  const base = await crypto.subtle.importKey('raw', hashKey, 'HKDF', false, ['deriveKey']);
-  return await crypto.subtle.deriveKey(
-    {
-      name: 'HKDF',
-      hash: 'SHA-256',
-      salt: new Uint8Array(0),
-      info: new TextEncoder().encode(SEAL_LABEL),
-    },
-    base,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt']
-  );
-}
-
 /** The return path an email sign-in stores for a device page with `normalized` in its tab. */
 export async function sealedReturnPath(hashKey: Uint8Array, normalized: string): Promise<string> {
-  const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
-  const sealed = await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv, additionalData: new TextEncoder().encode(SEAL_LABEL) },
-    await sealKey(hashKey),
-    new TextEncoder().encode(normalized)
-  );
-  const value = Buffer.concat([iv, new Uint8Array(sealed)]).toString('base64url');
+  const value = await sealContinuation(hashKey, SEAL_LABEL, normalized);
   const query = new URLSearchParams({ [SEALED_PARAM]: value }).toString();
   return `${UTS_DEVICE_VERIFICATION_PATH}?${query}`;
 }
@@ -343,27 +321,6 @@ export function continuedReturnPath(path: string): { returnTo: string; cookies: 
   return { returnTo: continuation.location, cookies: [continuation.cookie] };
 }
 
-async function opened(hashKey: Uint8Array, sealed: string): Promise<string | null> {
-  const bytes = Buffer.from(sealed, 'base64url');
-  if (bytes.length <= IV_BYTES) return null;
-  try {
-    const plain = await crypto.subtle.decrypt(
-      {
-        name: 'AES-GCM',
-        iv: bytes.subarray(0, IV_BYTES),
-        additionalData: new TextEncoder().encode(SEAL_LABEL),
-      },
-      await sealKey(hashKey),
-      bytes.subarray(IV_BYTES)
-    );
-    return normalizeUserCode(new TextDecoder().decode(plain));
-  } catch {
-    // A value sealed under another key (a rotated SIGNIN_EMAIL_HASH_KEY) or altered fails the
-    // GCM tag; the sign-in still returns to the device page, which then asks for the code.
-    return null;
-  }
-}
-
 /**
  * Where a finished email sign-in returns: a sealed code opens into a new continuation in this
  * browser; any other return path goes as `continuedReturnPath` sends it.
@@ -374,7 +331,8 @@ export async function openReturnPath(
 ): Promise<{ returnTo: string; cookies: string[] }> {
   const sealed = deviceReturnOf(stored)?.sealed ?? null;
   if (sealed === null) return continuedReturnPath(stored);
-  const normalized = await opened(hashKey, sealed);
+  const plain = await openContinuation(hashKey, SEAL_LABEL, sealed);
+  const normalized = plain === null ? null : normalizeUserCode(plain);
   if (normalized === null) return { returnTo: UTS_DEVICE_VERIFICATION_PATH, cookies: [] };
   const continuation = newContinuation(normalized);
   return { returnTo: continuation.location, cookies: [continuation.cookie] };

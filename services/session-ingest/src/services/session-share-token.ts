@@ -326,6 +326,9 @@ export async function resolveSessionShareToken(
         and(
           eq(cli_sessions_v2.session_id, payload.sub),
           isNotNull(cli_sessions_v2.public_id),
+          isNotNull(kilocode_users.id),
+          isNull(kilocode_users.blocked_at),
+          isNull(kilocode_users.blocked_reason),
           eq(cli_sessions_v2.public_id, payload.jti),
           payload.version === SESSION_SHARE_TOKEN_VERSION && payload.personal_only
             ? isNull(cli_sessions_v2.organization_id)
@@ -374,6 +377,9 @@ export async function resolveSessionShareToken(
                 eq(shared_cloud_agent_sessions.public_id, payload.jti),
                 eq(shared_cloud_agent_sessions.session_id, payload.sub),
                 isNull(shared_cloud_agent_sessions.revoked_at),
+                isNotNull(kilocode_users.id),
+                isNull(kilocode_users.blocked_at),
+                isNull(kilocode_users.blocked_reason),
                 payload.personal_only
                   ? isNull(shared_cloud_agent_sessions.organization_id)
                   : activeOrganizationAccessSql(

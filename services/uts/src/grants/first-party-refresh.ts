@@ -4,21 +4,22 @@ import {
   KILO_API_UTS_SCOPES,
   KILO_CLI_CLIENT_ID,
   KILO_GATEWAY_INFERENCE_SCOPE,
-  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
-import { and, eq, sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
-import { authorityHolds, deviceSessions, refreshGrants } from '../db/schema';
-import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import { refreshGrants } from '../db/schema';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { tryLockSubjectShared } from '../subjects/authority-locks';
 import {
-  assertAuthorityVersionFence,
   authorityForBoundRow,
   cliOrgAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
+  orgAuthorityRole,
+  orgAuthorityUnavailable,
+  originalConnectionLive,
   selectedCliOrgAuthority,
   selectedOrgAuthorityIsCurrent,
   storedOrgAuthority,
@@ -35,7 +36,6 @@ import {
   consumeProof,
   FIRST_PARTY_REFRESH_LIFETIMES,
   readFirstPartyRefresh,
-  readThirdPartyRefresh,
   selectTokenScopes,
 } from './refresh-queries';
 import type {
@@ -44,7 +44,6 @@ import type {
   IntrospectInput,
   IntrospectResult,
 } from './store';
-import { familyOrgAuthorityIsCurrent, selectedOrgMcpGrantIsCurrent } from './third-party-refresh';
 
 const SESSION_SYNC_EXCHANGE_SCOPE = 'session-sync:grants.exchange';
 
@@ -56,8 +55,8 @@ const SESSION_SYNC_EXCHANGE_SCOPE = 'session-sync:grants.exchange';
  *   grant directly because it is an `org_member` scope.
  * - `kilo-api:profile.read`: read-only org balance/profile scope, already held by the primary grant
  *   (no RFC 6749 §6 scope widening).
- * - `session-sync:grants.exchange`: admitted ONLY when the primary grant already holds
- *   `session-sync:grants.exchange` (no RFC 6749 §6 scope widening).
+ * - `session-sync:grants.exchange` and `kilo-api:cloud-agent.sessions.read`: admitted only
+ *   when the primary grant already holds the requested scope (no RFC 6749 §6 scope widening).
  * Enterprise SSO-enforced organizations always return `interaction_required` so strict
  * single-connection WorkOS proof is never bypassed.
  */
@@ -65,87 +64,146 @@ const CLI_SILENT_ORG_SCOPES: ReadonlyArray<string> = [
   KILO_API_UTS_SCOPES.permissionPolicyRead,
   KILO_API_PROFILE_READ_SCOPE,
   SESSION_SYNC_EXCHANGE_SCOPE,
+  KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
 ];
 
+type GrantAuthorityState = {
+  storedAllowed: boolean;
+  role: UtsOrgRole | null;
+  cliPolicy: boolean;
+  cliCurrent: boolean;
+};
+
 /**
- * Whether a stored org-bound grant's proof still names the organization's live authority. The
- * mobile organization-pending scope additionally needs the proof at all, which is its own rule,
- * and a CLI permission-policy grant keeps the strict single-connection predicate it was issued
- * under.
+ * Evaluates a grant's stored organization authority and CLI single-connection predicate once on
+ * the locked grant row. A mobile organization-pending scope requires its proof even under an
+ * optional policy, its own rule that `selectedOrgAuthorityIsCurrent` enforces directly. The
+ * early refusal uses the CLI predicate when the grant is a CLI permission-policy grant and the
+ * stored authority otherwise, while callers that later need the role or the stricter stored check
+ * reuse the same result.
  */
-function grantProofIsCurrent(
+function grantAuthorityState(
   source: {
     orgId: string | null;
-    connection: string | null;
-    organization: string | null;
     clientId: string;
     scopes: readonly string[];
+    selectedSsoConnection: string | null;
+    selectedSsoOrganization: string | null;
   },
   authority: OrgAuthorityAnswer | null
-): boolean {
-  if (source.orgId === null) return false;
-  if (
+): GrantAuthorityState {
+  const proof = {
+    connection: source.selectedSsoConnection,
+    organization: source.selectedSsoOrganization,
+  };
+  const mobileOrgPending =
     source.clientId === KILO_MOBILE_CLIENT_ID &&
-    source.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE)
-  ) {
-    return selectedOrgAuthorityIsCurrent(authority, {
-      connection: source.connection,
-      organization: source.organization,
-    });
+    source.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE);
+  let storedAllowed: boolean;
+  let role: UtsOrgRole | null;
+  if (mobileOrgPending) {
+    storedAllowed = selectedOrgAuthorityIsCurrent(authority, proof);
+    role = orgAuthorityRole(authority);
+  } else {
+    const stored = storedOrgAuthority(authority, proof);
+    storedAllowed = stored.allowed;
+    role = stored.role;
   }
-  const proof = { connection: source.connection, organization: source.organization };
-  if (isCliOrgPermissionPolicy(source.clientId, source.orgId, source.scopes))
-    return cliOrgAuthorityIsCurrent(authority, proof);
-  return storedOrgAuthority(authority, proof).allowed;
+  const cliPolicy = isCliOrgPermissionPolicy(source.clientId, source.orgId, source.scopes);
+  return {
+    storedAllowed,
+    role,
+    cliPolicy,
+    cliCurrent: cliPolicy ? cliOrgAuthorityIsCurrent(authority, proof) : false,
+  };
 }
 
 /**
  * How the subject's own hold fences a grant right now: `temporary` while a hold transaction holds
  * the subject's shared lock, or a prepared hold masked an otherwise active account; `held` for any
- * other prepared hold, which still makes the subject's grants not current; `null` for no hold.
- * A `temporary` hold clears without the account being blocked, so a caller answers a retryable 503
- * instead of the terminal refusal that would make a client delete its credentials.
+ * other prepared hold, which still makes the subject's grants not current; `fenced` when the
+ * caller's `authorityVersion` has been superseded by a newer subject operation; `null` when clear.
+ * The lock is a separate statement so the hold and version probes take a fresh `READ COMMITTED`
+ * snapshot strictly after it, and both probes run in the one query. A `temporary` hold clears
+ * without the account being blocked, so a caller answers a retryable 503 instead of the terminal
+ * refusal that would make a client delete its credentials.
  */
-async function subjectHoldState(tx: UtsDb, subject: string): Promise<'temporary' | 'held' | null> {
+async function subjectHoldState(
+  tx: UtsDb,
+  subject: string,
+  authorityVersion?: number
+): Promise<'temporary' | 'held' | 'fenced' | null> {
   if (!(await tryLockSubjectShared(tx, subject))) return 'temporary';
+  const versionFenced =
+    authorityVersion === undefined
+      ? sql`false`
+      : sql`EXISTS (
+          SELECT 1 FROM uts.subject_operations
+          WHERE target = ${subject}
+            AND source_version > ${String(authorityVersion)}::bigint
+        )`;
+  const { rows } = await tx.execute<{
+    savedStatus: string | null;
+    hasHold: boolean;
+    versionFenced: boolean;
+  }>(sql`
+    SELECT
+      h.saved_status AS "savedStatus",
+      (h.intent_id IS NOT NULL) AS "hasHold",
+      ${versionFenced} AS "versionFenced"
+    FROM (SELECT 1) AS probe
+    LEFT JOIN uts.authority_holds AS h
+      ON h.subject = ${subject} AND h.state = 'prepared'
+  `);
+  const row = rows[0];
+  if (row === undefined) return null;
+  if (row.hasHold) return row.savedStatus === 'active' ? 'temporary' : 'held';
+  return row.versionFenced ? 'fenced' : null;
+}
+
+/**
+ * Non-blocking lock upgrade from the refresh's shared row lock to the `FOR NO KEY UPDATE` lock an
+ * opportunistic metadata write needs. A blocking upgrade conflicts with a concurrent refresh or
+ * introspection holding `FOR SHARE` (deadlocking with `40P01` when both upgrade) and waits on a
+ * revocation; `SKIP LOCKED` returns no row while any conflicting lock is held, so the caller skips
+ * the optional metadata write without failing the refresh or refusal.
+ */
+async function tryUpgradeGrantLock(tx: UtsDb, grantId: string): Promise<boolean> {
   const [row] = await tx
-    .select({ savedStatus: authorityHolds.savedStatus })
-    .from(authorityHolds)
-    .where(and(eq(authorityHolds.subject, subject), eq(authorityHolds.state, 'prepared')))
-    .limit(1);
-  if (!row) return null;
-  return row.savedStatus === 'active' ? 'temporary' : 'held';
+    .select({ id: refreshGrants.id })
+    .from(refreshGrants)
+    .where(eq(refreshGrants.id, grantId))
+    .for('no key update', { skipLocked: true });
+  return row !== undefined;
 }
 
 export async function refreshFirstParty(
   tx: UtsDb,
   input: FirstPartyRefreshInput,
   authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null,
   personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<FirstPartyRefreshResult> {
-  // Every grant, personal ones included, is read under its row lock (no-wait, so a concurrent
-  // revocation answers retryable instead of queueing): liveness decided from an unlocked
-  // snapshot could still mint after that revocation commits.
-  const grant = await readFirstPartyRefresh(tx, input.tokenHash, 'no_wait');
+  // Every grant, personal ones included, is read under a bounded 500 ms shared row lock:
+  // concurrent first-party refreshes and introspections only read the grant and proceed in
+  // parallel, while a concurrent revocation still conflicts with FOR SHARE. A revocation commits
+  // in milliseconds and the waiting read then sees its committed row (a revoked grant answers
+  // `invalid_grant`); a stalled transaction aborts at the bound with retryable `55P03`. Liveness
+  // decided from an unlocked snapshot could still mint after a revocation commits.
+  const grant = await readFirstPartyRefresh(tx, input.tokenHash, 'share');
   // The proof check runs on the locked grant row before every other refusal: a grant whose
-  // organization authority changed is refused before hold and liveness answers hide it.
-  if (grant && grant.clientId === input.clientId) authorityForBoundRow(grant.orgId, authority);
-  if (
-    grant &&
-    grant.clientId === input.clientId &&
-    grant.orgId !== null &&
-    !grantProofIsCurrent(
-      {
-        orgId: grant.orgId,
-        connection: grant.selectedSsoConnection,
-        organization: grant.selectedSsoOrganization,
-        clientId: grant.clientId,
-        scopes: grant.scopes,
-      },
-      authority
-    )
-  )
-    return { outcome: 'invalid_grant' };
+  // organization authority changed is refused before hold and liveness answers hide it. Evaluate
+  // the stored authority and CLI single-connection predicate once here and reuse the result for
+  // the later role-gated scope selection.
+  let authorityState: GrantAuthorityState | undefined;
+  if (grant && grant.clientId === input.clientId) {
+    authorityForBoundRow(grant.orgId, authority);
+    if (grant.orgId !== null) {
+      authorityState = grantAuthorityState(grant, authority);
+      if (!(authorityState.cliPolicy ? authorityState.cliCurrent : authorityState.storedAllowed))
+        return { outcome: 'invalid_grant' };
+    }
+  }
   // The grant's own identity and liveness are checked first, from the same snapshot as
   // `accountHeld`: a revoked or expired grant stays terminal even while a prepared hold masks the
   // account, and a replayed or stolen proof is refused before any hold answer hides it.
@@ -154,7 +212,14 @@ export async function refreshFirstParty(
   }
   if (!grant.grantLive) return { outcome: 'invalid_grant' };
   if (!grant.jkt.equals(input.proof.jkt)) {
-    if (await claimDeniedAudit(tx, 'first_party', grant.id)) {
+    // The denied-audit claim updates the grant row; take the non-blocking lock upgrade first so
+    // a concurrent refresh or introspection holding FOR SHARE never deadlocks the refusal. When
+    // the upgrade is skipped because another transaction holds the row, still write the denial
+    // and drop only the throttle claim: overlapping mismatches must not silently lose the audit.
+    if (
+      !(await tryUpgradeGrantLock(tx, grant.id)) ||
+      (await claimDeniedAudit(tx, 'first_party', grant.id))
+    ) {
       await writeAuditEvent(tx, {
         environment: input.environment,
         type: 'ai.kilo.uts.token.denied',
@@ -179,9 +244,7 @@ export async function refreshFirstParty(
   // account being blocked, so the client retries instead of deleting its credentials; any other
   // prepared hold still makes the subject's grants not current.
   if (grant.accountHeld) return { outcome: 'temporarily_unavailable' };
-  const hold = await subjectHoldState(tx, grant.accountId);
-  if (hold === 'temporary') return { outcome: 'temporarily_unavailable' };
-  if (hold === 'held' || !grant.accountActive) return { outcome: 'invalid_grant' };
+  const requestedOrgId = input.requestedOrgId ?? null;
   // Fence org-bound grants and silent-org mints alike: a personal grant presenting a requested
   // organization mints from that prefetched requested-org answer, so it needs the same version
   // check as a grant already bound to an organization. The check runs only here, after
@@ -191,15 +254,18 @@ export async function refreshFirstParty(
   // Read before the lock, the check could pass and the removal could still commit a newer
   // operation before the mint under READ COMMITTED, because a silent-org mint's personal grant
   // row is not one the removal blocks on. No proof consumption, grant write or mint precedes it.
-  const requestedOrgId = input.requestedOrgId ?? null;
-  if (grant.orgId !== null || requestedOrgId !== null)
-    await assertAuthorityVersionFence(
-      tx,
-      grant.accountId,
-      authority === null || authority.kind === 'unavailable'
+  // Hold answers keep precedence over a superseded version, and a masked active account still
+  // answers terminal `invalid_grant`, so only an active unheld subject reaches the retryable throw.
+  const versionFence =
+    grant.orgId !== null || requestedOrgId !== null
+      ? authority === null || authority.kind === 'unavailable'
         ? undefined
         : authority.authorityVersion
-    );
+      : undefined;
+  const hold = await subjectHoldState(tx, grant.accountId, versionFence);
+  if (hold === 'temporary') return { outcome: 'temporarily_unavailable' };
+  if (hold === 'held' || !grant.accountActive) return { outcome: 'invalid_grant' };
+  if (hold === 'fenced') orgAuthorityUnavailable();
   // A personal grant has no organization authority of its own to re-check, so its stored SSO
   // proof is checked here instead (src/grants/personal-sso.ts): after the grant proved live and
   // its key matched, before the proof is consumed, exactly where the organization-bound checks
@@ -217,12 +283,22 @@ export async function refreshFirstParty(
     const decision = personalGrantSsoDecision(personal, proof, {
       flow: 'first_party_refresh',
       clientKind: 'first_party',
+      grantId: grant.id,
     });
     if (!decision.ok) {
       if (decision.reason === 'domain_sso' && requestedOrgId !== null)
         return { outcome: 'interaction_required' };
       return { outcome: 'invalid_grant' };
     }
+  } else if (
+    !originalConnectionLive(sessionSso, {
+      connection: grant.selectedSsoConnection,
+      organization: grant.selectedSsoOrganization,
+    })
+  ) {
+    // An organization-bound grant keeps its original WorkOS connection check even where the
+    // organization does not require SSO: disabling that connection revokes the grant.
+    return { outcome: 'invalid_grant' };
   }
 
   if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
@@ -252,6 +328,9 @@ export async function refreshFirstParty(
       KILO_API_UTS_SCOPES.permissionPolicyRead,
       KILO_API_PROFILE_READ_SCOPE,
       ...(grant.scopes.includes(SESSION_SYNC_EXCHANGE_SCOPE) ? [SESSION_SYNC_EXCHANGE_SCOPE] : []),
+      ...(grant.scopes.includes(KILO_API_UTS_SCOPES.cloudAgentSessionsRead)
+        ? [KILO_API_UTS_SCOPES.cloudAgentSessionsRead]
+        : []),
     ];
     if (
       input.scopes === null ||
@@ -274,42 +353,48 @@ export async function refreshFirstParty(
     chosen = selectTokenScopes(allowedSilentScopes, input, mintedOrgRole);
     if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
   } else {
-    const stored = storedOrgAuthority(authority, {
-      connection: grant.selectedSsoConnection,
-      organization: grant.selectedSsoOrganization,
-    });
-    if (!stored.allowed) return { outcome: 'invalid_grant' };
-    if (
-      isCliOrgPermissionPolicy(grant.clientId, grant.orgId, grant.scopes) &&
-      !cliOrgAuthorityIsCurrent(authority, {
-        connection: grant.selectedSsoConnection,
-        organization: grant.selectedSsoOrganization,
-      })
-    )
-      return { outcome: 'invalid_grant' };
-    mintedOrgRole = stored.role;
+    const state = (authorityState ??= grantAuthorityState(grant, authority));
+    if (!state.storedAllowed) return { outcome: 'invalid_grant' };
+    if (state.cliPolicy && !state.cliCurrent) return { outcome: 'invalid_grant' };
+    mintedOrgRole = state.role;
     chosen = selectTokenScopes(grant.scopes, input, mintedOrgRole);
     if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
   }
 
+  // Last-use and idle-window renewal is opportunistic; only the shared read is required for a
+  // refresh. One writable CTE upgrades the row with a non-blocking `SKIP LOCKED` lock, touches
+  // the grant when its hourly throttle allows, and marks the device session seen. When another
+  // transaction holds a conflicting row lock the `locked` set is empty and both updates skip
+  // without blocking or deadlocking on the shared lock.
   if (grant.due) {
-    await tx
-      .update(refreshGrants)
-      .set({
-        lastUsedAt: sql`now()`,
-        idleExpiresAt: sql`least(${refreshGrants.expiresAt}, now() +
-        CASE ${refreshGrants.clientClass} WHEN 'desktop' THEN make_interval(days => ${FIRST_PARTY_REFRESH_LIFETIMES.desktop.idleDays}) ELSE make_interval(days => ${FIRST_PARTY_REFRESH_LIFETIMES.mobile.idleDays}) END)`,
-      })
-      .where(
-        and(
-          eq(refreshGrants.id, grant.id),
-          sql`${refreshGrants.lastUsedAt} < now() - interval '1 hour'`
-        )
-      );
-    await tx
-      .update(deviceSessions)
-      .set({ lastSeenAt: sql`now()` })
-      .where(eq(deviceSessions.id, grant.deviceSessionId));
+    await tx.execute(sql`
+      WITH locked AS MATERIALIZED (
+        SELECT id FROM uts.refresh_grants
+        WHERE id = ${grant.id}
+        FOR NO KEY UPDATE SKIP LOCKED
+      ),
+      touched_grant AS (
+        UPDATE uts.refresh_grants AS g
+        SET
+          last_used_at = now(),
+          idle_expires_at = least(
+            g.expires_at,
+            now() + CASE g.client_class
+              WHEN 'desktop' THEN make_interval(days => ${FIRST_PARTY_REFRESH_LIFETIMES.desktop.idleDays})
+              ELSE make_interval(days => ${FIRST_PARTY_REFRESH_LIFETIMES.mobile.idleDays})
+            END
+          )
+        WHERE g.id IN (SELECT id FROM locked)
+          AND g.last_used_at < now() - interval '1 hour'
+      ),
+      touched_session AS (
+        UPDATE uts.device_sessions AS d
+        SET last_seen_at = now()
+        WHERE d.id = ${grant.deviceSessionId}
+          AND EXISTS (SELECT 1 FROM locked)
+      )
+      SELECT 1
+    `);
   }
 
   const tokenIds = chosen.scopes.map(() => crypto.randomUUID());
@@ -354,50 +439,12 @@ export async function introspectRefresh(
   tx: UtsDb,
   input: IntrospectInput,
   authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null,
   personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<IntrospectResult> {
-  if (input.proof === null) {
-    const grant = await readThirdPartyRefresh(tx, input.tokenHash, false);
-    if (!grant?.live || grant.clientId !== input.clientId) return { outcome: 'inactive' };
-    authorityForBoundRow(grant.orgId, authority);
-    if (!(await familyOrgAuthorityIsCurrent(tx, grant, authority))) {
-      return { outcome: 'inactive' };
-    }
-    if (
-      grant.orgId === null &&
-      !personalGrantSsoAllows(
-        personal,
-        { connection: grant.connection, organization: grant.organization },
-        { flow: 'introspection', clientKind: 'third_party' }
-      )
-    )
-      return { outcome: 'inactive' };
-    if (
-      grant.orgId !== null &&
-      grant.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) &&
-      !(await selectedOrgMcpGrantIsCurrent(
-        tx,
-        authority,
-        grant.accountId,
-        grant.id,
-        grant.clientId,
-        grant.orgId
-      ))
-    ) {
-      return { outcome: 'inactive' };
-    }
-    return {
-      outcome: 'active',
-      kind: 'third_party',
-      grantId: grant.id,
-      subjectId: grant.accountId,
-      scopes: grant.scopes,
-      issuedAt: new Date(grant.issuedAt),
-      expiresAt: new Date(grant.deadline),
-    };
-  }
-
-  const grant = await readFirstPartyRefresh(tx, input.tokenHash, 'share_no_wait', {
+  // Shared bounded read: a concurrent revocation commits in milliseconds and is read as
+  // `inactive`; a stalled transaction aborts at the bound with retryable `55P03`.
+  const grant = await readFirstPartyRefresh(tx, input.tokenHash, 'share', {
     clientId: input.clientId,
     jkt: input.proof.jkt,
   });
@@ -405,20 +452,12 @@ export async function introspectRefresh(
   // before the hold answer so an ended grant or mismatched key stays terminal during a hold.
   if (grant === undefined) return { outcome: 'inactive' };
   authorityForBoundRow(grant.orgId, authority);
-  if (
-    grant.orgId !== null &&
-    !grantProofIsCurrent(
-      {
-        orgId: grant.orgId,
-        connection: grant.selectedSsoConnection,
-        organization: grant.selectedSsoOrganization,
-        clientId: grant.clientId,
-        scopes: grant.scopes,
-      },
-      authority
-    )
-  )
-    return { outcome: 'inactive' };
+  let authorityState: GrantAuthorityState | undefined;
+  if (grant.orgId !== null) {
+    authorityState = grantAuthorityState(grant, authority);
+    if (!(authorityState.cliPolicy ? authorityState.cliCurrent : authorityState.storedAllowed))
+      return { outcome: 'inactive' };
+  }
   if (!grant.grantLive) return { outcome: 'inactive' };
   // The same prepared-hold fence refreshFirstParty reads, from the same single snapshot, so
   // introspection and refresh agree during a credential removal hold: a hold that masks an
@@ -432,21 +471,21 @@ export async function introspectRefresh(
     connection: grant.selectedSsoConnection,
     organization: grant.selectedSsoOrganization,
   };
-  if (
-    !storedOrgAuthority(authority, proof).allowed ||
-    (isCliOrgPermissionPolicy(grant.clientId, grant.orgId, grant.scopes) &&
-      !cliOrgAuthorityIsCurrent(authority, proof))
-  ) {
+  const state = (authorityState ??= grantAuthorityState(grant, authority));
+  if (!state.storedAllowed || (state.cliPolicy && !state.cliCurrent))
+    return { outcome: 'inactive' };
+  if (grant.orgId === null) {
+    if (
+      !personalGrantSsoAllows(personal, proof, {
+        flow: 'introspection',
+        clientKind: 'first_party',
+        grantId: grant.id,
+      })
+    )
+      return { outcome: 'inactive' };
+  } else if (!originalConnectionLive(sessionSso, proof)) {
     return { outcome: 'inactive' };
   }
-  if (
-    grant.orgId === null &&
-    !personalGrantSsoAllows(personal, proof, {
-      flow: 'introspection',
-      clientKind: 'first_party',
-    })
-  )
-    return { outcome: 'inactive' };
   if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
   return {
     outcome: 'active',

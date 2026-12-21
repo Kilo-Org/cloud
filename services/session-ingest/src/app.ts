@@ -45,23 +45,26 @@ import { getSessionIngestDO } from './dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
 import { getWorkerDb } from '@kilocode/db/client';
-import { clearLiveRosterOrganizationClaims, liveRosterEnabled } from './services/live-roster';
+import { clearLiveRosterOrganizationClaims } from './services/live-roster';
 import { getSessionExport } from './services/session-export';
 import {
   INTERNAL_CALLER_HEADER,
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import {
-  bindingCallerAcceptance,
-  serviceBindingProps,
-} from '@kilocode/worker-utils/service-binding-caller';
+import { serviceBindingProps } from '@kilocode/worker-utils/service-binding-caller';
 import {
   RESOURCE_METADATA_PATH,
   createInvalidateAuth,
   protectedResourceMetadata,
 } from './session-access-invalidate-auth';
 import { cloudAgentBindingCaller } from './cloud-agent-caller-auth';
+import {
+  SERVICE_AUTHORIZATION_HEADER,
+  cloudAgentRpcReceiver,
+  cloudAgentRpcRoute,
+  serviceAuthorizationToken,
+} from './cloud-agent-rpc-auth';
 import {
   requireWebRouteCredential,
   webRouteCredentialMetadata,
@@ -71,6 +74,7 @@ import {
 const invalidateSessionAccessSchema = z.object({
   kiloUserId: z.string().min(1),
   organizationId: z.uuid(),
+  allSessions: z.literal(true).optional(),
 });
 
 async function hasValidInternalSecret(
@@ -116,14 +120,39 @@ const requireValidInternalSecret = createMiddleware<AppEnv>(async (c, next) => {
 });
 
 const requireCloudAgentCaller = createMiddleware<AppEnv>(async (c, next) => {
-  const mode = bindingCallerAcceptance(c.env.SESSION_INGEST_CALLER_ACCEPT);
-  if (mode === null) return c.json({ success: false, error: 'Service misconfigured' }, 500);
-  if (mode !== 'legacy-only' && cloudAgentBindingCaller.safeParse(serviceBindingProps(c)).success) {
-    return next();
+  if (cloudAgentBindingCaller.safeParse(serviceBindingProps(c)).success) return next();
+  if (c.env.WORKER_ENV === 'production') {
+    return c.json({ success: false, error: 'Unauthorized' }, 401);
   }
-  if (mode === 'binding-only') return c.json({ success: false, error: 'Unauthorized' }, 401);
   return requireValidInternalSecret(c, next);
 });
+
+/**
+ * The cloud-agent-next service token on an internal HTTP route (SI-STS-01): the same
+ * `session-ingest:rpc.cloud-agent` admission as the RPC entrypoint, in `enforce` mode: a
+ * tokenless or bad-token caller is refused.
+ */
+function requireCloudAgentServiceToken(label: string) {
+  return createMiddleware<AppEnv>(async (c, next) => {
+    const caller = cloudAgentBindingCaller.safeParse(serviceBindingProps(c));
+    const ctx = requestContext(c);
+    const admission = await cloudAgentRpcReceiver.admit(
+      serviceAuthorizationToken(c.req.header(SERVICE_AUTHORIZATION_HEADER)),
+      c.env,
+      { ...cloudAgentRpcRoute, label },
+      {
+        waitUntil: p => ctx?.waitUntil(p),
+        mode: 'enforce',
+        expectedCaller: caller.success ? caller.data.caller : undefined,
+      }
+    );
+    if (admission.status === 'admitted') return next();
+    if (admission.status === 'unavailable') {
+      return c.json({ success: false, error: 'Service temporarily unavailable' }, 503);
+    }
+    return c.json({ success: false, error: 'Unauthorized' }, 401);
+  });
+}
 
 /**
  * The invalidation route's guard: web's STS token
@@ -255,18 +284,11 @@ app.use('/internal/cloud-agent/v1/*', rejectUnscopedUtsBearer);
 app.use(
   '/internal/cloud-agent/v1/*',
   createMiddleware<AppEnv>((c, next) =>
-    bindingCallerAcceptance(c.env.SESSION_INGEST_CALLER_ACCEPT) === 'legacy-only'
-      ? next()
-      : requireCloudAgentCaller(c, next)
-  )
-);
-app.use('/internal/cloud-agent/v1/*', kiloJwtAuthMiddleware);
-app.use(
-  '/internal/cloud-agent/v1/*',
+    c.env.WORKER_ENV === 'production' ? requireCloudAgentCaller(c, next) : next()
+  ),
+  kiloJwtAuthMiddleware,
   createMiddleware<AppEnv>((c, next) =>
-    bindingCallerAcceptance(c.env.SESSION_INGEST_CALLER_ACCEPT) === 'legacy-only'
-      ? requireValidInternalSecret(c, next)
-      : next()
+    c.env.WORKER_ENV === 'production' ? next() : requireCloudAgentCaller(c, next)
   )
 );
 app.route('/internal/cloud-agent/v1', cloudAgentSessionScopeApi);
@@ -462,23 +484,24 @@ app.post(
       return c.json({ success: false, error: 'Invalid request', issues: parsed.error.issues }, 400);
     }
 
-    await getSessionAccessCacheDO(c.env, {
-      kiloUserId: parsed.data.kiloUserId,
-    }).invalidateOrganization(parsed.data.organizationId);
+    const cache = getSessionAccessCacheDO(c.env, { kiloUserId: parsed.data.kiloUserId });
+    if (parsed.data.allSessions) {
+      await cache.invalidateAll();
+    } else {
+      await cache.invalidateOrganization(parsed.data.organizationId);
+    }
 
     await getUserConnectionDO(c.env, { kiloUserId: parsed.data.kiloUserId }).closeViewerSockets();
 
-    if (liveRosterEnabled(c.env)) {
-      const cleanup = Promise.resolve()
-        .then(() =>
-          clearLiveRosterOrganizationClaims(
-            getWorkerDb(c.env.HYPERDRIVE.connectionString),
-            parsed.data
-          )
+    const cleanup = Promise.resolve()
+      .then(() =>
+        clearLiveRosterOrganizationClaims(
+          getWorkerDb(c.env.HYPERDRIVE.connectionString),
+          parsed.data
         )
-        .catch(() => console.error('Could not clear live roster claims on membership removal'));
-      requestContext(c)?.waitUntil(cleanup);
-    }
+      )
+      .catch(() => console.error('Could not clear live roster claims on membership removal'));
+    requestContext(c)?.waitUntil(cleanup);
 
     return c.body(null, 204);
   }
@@ -488,6 +511,7 @@ app.get(
   '/internal/session/:sessionId/export',
   rejectUnscopedUtsBearer,
   requireCloudAgentCaller,
+  requireCloudAgentServiceToken('internalSessionExport'),
   async c => {
     const kiloUserId = c.req.header('X-Kilo-User-Id');
     if (!kiloUserId) return c.json({ success: false, error: 'Missing X-Kilo-User-Id' }, 400);

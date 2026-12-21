@@ -16,12 +16,16 @@ import {
   type AttributionUserBearerEnv,
   type AttributionUserRoute,
 } from './util/auth';
-import { attributionRateLimitMiddleware } from './util/rate-limit';
+import {
+  attributionOrgRateLimitMiddleware,
+  attributionUserRateLimitMiddleware,
+} from './util/rate-limit';
 import { adminAuthMiddleware } from './util/admin-auth';
 import { adminReceiver, adminReceiverEnv, type AdminCredentialEnv } from './util/admin-credential';
 import {
   AdminAttributionsQueryParams,
   AdminDeleteAttributionParams,
+  AdminTrackAttributionRequest,
   AttributionsTrackRequestBody,
   AttributionEventResponse,
   MAX_TRACK_BODY_BYTES,
@@ -72,11 +76,13 @@ app.use('/attributions/whoami', selectUtsUserRoute('identityRead'));
 app.use('/attributions/track', selectUtsUserRoute('attributionsWrite'));
 
 // Apply auth middleware to all /attributions/* routes. The order matters: verify the
-// bearer, charge the budgets on the claimed identity, then decide whether that identity
-// may act, so a caller's own budget bounds the database work it can cause.
+// bearer, charge the caller's per-user budget before any database lookup, then decide
+// whether that identity may act, and only then charge the shared organization budget so
+// rejected or non-member callers do not consume it.
 app.use('/attributions/*', authMiddleware);
-app.use('/attributions/*', attributionRateLimitMiddleware);
+app.use('/attributions/*', attributionUserRateLimitMiddleware);
 app.use('/attributions/*', identityMiddleware);
+app.use('/attributions/*', attributionOrgRateLimitMiddleware);
 
 app.get('/attributions/whoami', c => {
   return c.json(
@@ -88,15 +94,16 @@ app.get('/attributions/whoami', c => {
   );
 });
 
-app.post('/attributions/track', async c => {
-  const user_id = c.get('user_id');
-  const organization_id = c.get('organization_id');
-
+async function parseTrackBody<T>(
+  c: Context<HonoContext>,
+  schema: { parse: (value: unknown) => T },
+  organization_id: string
+): Promise<{ ok: true; payload: T } | { ok: false; response: Response }> {
   let bodyText: string | undefined;
   try {
     const declaredLength = Number(c.req.header('Content-Length') ?? Number.NaN);
     if (Number.isFinite(declaredLength) && declaredLength > MAX_TRACK_BODY_BYTES) {
-      return c.json(resError('Request body too large'), 413);
+      return { ok: false, response: c.json(resError('Request body too large'), 413) };
     }
     if (c.req.raw.body !== null) {
       const bounded = await readBoundedStream(
@@ -104,7 +111,7 @@ app.post('/attributions/track', async c => {
         MAX_TRACK_BODY_BYTES
       );
       if (!bounded.ok) {
-        return c.json(resError('Request body too large'), 413);
+        return { ok: false, response: c.json(resError('Request body too large'), 413) };
       }
       bodyText = new TextDecoder().decode(bounded.bytes);
     }
@@ -115,19 +122,29 @@ app.post('/attributions/track', async c => {
       error: error instanceof Error ? error.message : String(error),
       organization_id,
     });
-    return c.json(resError('Invalid request payload'), 400);
+    return { ok: false, response: c.json(resError('Invalid request payload'), 400) };
   }
 
-  let payload: AttributionsTrackRequestBody;
   try {
     const body: unknown = bodyText === undefined ? {} : JSON.parse(bodyText);
-    payload = AttributionsTrackRequestBody.parse(body);
+    return { ok: true, payload: schema.parse(body) };
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : String(error);
-    return c.json(resError('Invalid request payload:\n' + errMsg), 400);
+    return {
+      ok: false,
+      response: c.json(resError('Invalid request payload:\n' + errMsg), 400),
+    };
   }
+}
 
-  return trackAttribution(c, payload, user_id, organization_id);
+app.post('/attributions/track', async c => {
+  const user_id = c.get('user_id');
+  const organization_id = c.get('organization_id');
+
+  const parsed = await parseTrackBody(c, AttributionsTrackRequestBody, organization_id);
+  if (!parsed.ok) return parsed.response;
+
+  return trackAttribution(c, parsed.payload, user_id, organization_id);
 });
 
 async function trackAttribution(
@@ -177,6 +194,25 @@ app.get(adminReceiver.metadataPath, async c => {
   );
   if (metadata === null) return c.json({ success: false, error: 'Not found' }, 404);
   return metadata;
+});
+
+app.post('/admin/attributions/track', async c => {
+  const parsed = await parseTrackBody(c, AdminTrackAttributionRequest, 'admin');
+  if (!parsed.ok) return parsed.response;
+
+  const { user_id, organization_id, ...payload } = parsed.payload;
+  const userOutcome = await c.env.ATTRIBUTION_TRACK_USER_RATE_LIMITER.limit({ key: user_id });
+  if (!userOutcome.success) {
+    return c.json(resError('Too many attribution requests, slow down'), 429);
+  }
+  const organizationOutcome = await c.env.ATTRIBUTION_TRACK_ORG_RATE_LIMITER.limit({
+    key: organization_id,
+  });
+  if (!organizationOutcome.success) {
+    return c.json(resError('Too many attribution requests, slow down'), 429);
+  }
+
+  return trackAttribution(c, payload, user_id, organization_id);
 });
 
 app.get('/admin/health', c => {

@@ -171,10 +171,14 @@ describe('dispatchMaintenanceNotices', () => {
     expect(await notificationRows(window.id, 'notice')).toHaveLength(0);
     expect(await notificationRows(window.id, 'cancellation')).toHaveLength(0);
     const [row] = await db
-      .select({ completed: maintenance_windows.cancellations_completed_at })
+      .select({
+        noticesCompleted: maintenance_windows.notices_completed_at,
+        cancellationsCompleted: maintenance_windows.cancellations_completed_at,
+      })
       .from(maintenance_windows)
       .where(eq(maintenance_windows.id, window.id));
-    expect(row.completed).not.toBeNull();
+    expect(row.cancellationsCompleted).not.toBeNull();
+    expect(row.noticesCompleted).toBeNull();
   });
 
   it('emails a cancellation once for a window that already sent notices', async () => {
@@ -248,6 +252,99 @@ describe('dispatchMaintenanceNotices', () => {
       .where(eq(maintenance_windows.id, window.id));
     expect(afterSecond.completed).not.toBeNull();
     expect(await notificationRows(window.id, 'notice')).toHaveLength(2);
+  });
+
+  it('shares the batch limit across notice windows', async () => {
+    await createTestOrganization('Acme', owner.id, 0);
+    const firstWindow = await insertWindow();
+    const secondWindow = await insertWindow();
+
+    const first = await dispatchMaintenanceNotices(NOW, { maxSends: 1 });
+
+    expect(first.noticesSent).toBe(1);
+    expect(first.noticeWindows).toBe(1);
+    expect(first.batchLimitReached).toBe(true);
+
+    const second = await dispatchMaintenanceNotices(NOW, { maxSends: 1 });
+
+    expect(second.noticesSent).toBe(1);
+    expect(second.noticeWindows).toBe(1);
+    expect(second.batchLimitReached).toBe(false);
+    expect(await notificationRows(firstWindow.id, 'notice')).toHaveLength(1);
+    expect(await notificationRows(secondWindow.id, 'notice')).toHaveLength(1);
+  });
+
+  it('shares the batch limit across cancelled windows', async () => {
+    const org = await createTestOrganization('Acme', owner.id, 0);
+    const firstWindow = await insertWindow({
+      status: 'cancelled',
+      cancelled_at: '2026-12-02T11:00:00.000Z',
+    });
+    const secondWindow = await insertWindow({
+      status: 'cancelled',
+      cancelled_at: '2026-12-02T11:00:00.000Z',
+    });
+    await db.insert(maintenance_window_notifications).values([
+      {
+        window_id: firstWindow.id,
+        organization_id: org.id,
+        kind: 'notice',
+        recipient: owner.google_user_email!,
+        sent_at: '2026-12-02T10:00:00.000Z',
+      },
+      {
+        window_id: secondWindow.id,
+        organization_id: org.id,
+        kind: 'notice',
+        recipient: owner.google_user_email!,
+        sent_at: '2026-12-02T10:00:00.000Z',
+      },
+    ]);
+
+    const first = await dispatchMaintenanceNotices(NOW, { maxSends: 1 });
+
+    expect(first.cancellationsSent).toBe(1);
+    expect(first.cancellationWindows).toBe(1);
+    expect(first.batchLimitReached).toBe(true);
+
+    const second = await dispatchMaintenanceNotices(NOW, { maxSends: 1 });
+
+    expect(second.cancellationsSent).toBe(1);
+    expect(second.cancellationWindows).toBe(1);
+    expect(second.batchLimitReached).toBe(false);
+    expect(await notificationRows(firstWindow.id, 'cancellation')).toHaveLength(1);
+    expect(await notificationRows(secondWindow.id, 'cancellation')).toHaveLength(1);
+  });
+
+  it('shares the batch limit from notice dispatch into cancellation dispatch', async () => {
+    const org = await createTestOrganization('Acme', owner.id, 0);
+    const noticeWindow = await insertWindow();
+    const cancelledWindow = await insertWindow({
+      status: 'cancelled',
+      cancelled_at: '2026-12-02T11:00:00.000Z',
+    });
+    await db.insert(maintenance_window_notifications).values({
+      window_id: cancelledWindow.id,
+      organization_id: org.id,
+      kind: 'notice',
+      recipient: owner.google_user_email!,
+      sent_at: '2026-12-02T10:00:00.000Z',
+    });
+
+    const first = await dispatchMaintenanceNotices(NOW, { maxSends: 1 });
+
+    expect(first.noticesSent).toBe(1);
+    expect(first.cancellationsSent).toBe(0);
+    expect(first.cancellationWindows).toBe(0);
+    expect(first.batchLimitReached).toBe(true);
+
+    const second = await dispatchMaintenanceNotices(NOW, { maxSends: 1 });
+
+    expect(second.noticesSent).toBe(0);
+    expect(second.cancellationsSent).toBe(1);
+    expect(second.batchLimitReached).toBe(false);
+    expect(await notificationRows(noticeWindow.id, 'notice')).toHaveLength(1);
+    expect(await notificationRows(cancelledWindow.id, 'cancellation')).toHaveLength(1);
   });
 
   it('re-takes a stale claim left by a crashed tick', async () => {

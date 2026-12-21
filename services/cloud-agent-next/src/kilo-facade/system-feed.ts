@@ -99,9 +99,8 @@ export function projectSystemFeedEvent(
     case 'connected': {
       // Both carry `cloudStatus`: a `cloud.status` event and the derived status
       // in the connect snapshot.
-      const cloudStatus = isRecord(data) ? data.cloudStatus : undefined;
       const projected = projectPublicCloudAgentExtensionEvent(
-        { stream_event_type: 'cloud.status', payload: JSON.stringify({ cloudStatus }) },
+        { stream_event_type: 'cloud.status', payload: data },
         kiloSessionId
       );
       if (projected === null || projected.type !== 'cloud.status') return null;
@@ -163,24 +162,47 @@ export async function openSystemFeedStream(params: {
   kiloSessionId: string;
 }): Promise<Response> {
   const pendingFrames: Uint8Array[] = [];
+  // The sandbox snapshot can arrive before the event channel's replay; hold it
+  // until the event bootstrap marker so preparation and cloud status lead.
+  const heldSandboxFrames: Uint8Array[] = [];
+  let bufferedFrames = 0;
   let pendingBytes = 0;
-  const bufferFrame = (frame: Uint8Array): boolean => {
+  let eventsReplayComplete = false;
+  let closed = false;
+  let activeController: ReadableStreamDefaultController<Uint8Array> | null = null;
+  const bufferFrame = (frames: Uint8Array[], frame: Uint8Array): boolean => {
     if (
-      pendingFrames.length === MAX_PENDING_REPLAY_FRAMES ||
+      bufferedFrames === MAX_PENDING_REPLAY_FRAMES ||
       pendingBytes + frame.byteLength > MAX_PENDING_REPLAY_BYTES
     )
       return false;
-    pendingFrames.push(frame);
+    frames.push(frame);
+    bufferedFrames += 1;
     pendingBytes += frame.byteLength;
     return true;
   };
   const startup: { failure?: FeedStartupFailure } = {};
+  let reportOverflow = (channel: FeedChannel): void => {
+    startup.failure ??= { channel, upstream: 'replay_buffer_full' };
+  };
   let onEnd = (channel: FeedChannel): void => {
     startup.failure ??= { channel, upstream: 'ended' };
   };
   let enqueue = (frame: Uint8Array, channel: FeedChannel): void => {
     if (startup.failure !== undefined) return;
-    if (!bufferFrame(frame)) startup.failure = { channel, upstream: 'replay_buffer_full' };
+    if (!bufferFrame(pendingFrames, frame)) reportOverflow(channel);
+  };
+  const releaseSandboxFrames = (): void => {
+    if (eventsReplayComplete) return;
+    eventsReplayComplete = true;
+    if (closed || startup.failure !== undefined) {
+      heldSandboxFrames.length = 0;
+      return;
+    }
+    // Held frames were already admitted and counted against the replay bounds,
+    // so queue them for the next pull instead of failing a full stream queue.
+    for (const frame of heldSandboxFrames.splice(0)) pendingFrames.push(frame);
+    if (activeController !== null) drainReplay(activeController);
   };
 
   async function openChannel(
@@ -194,7 +216,13 @@ export async function openSystemFeedStream(params: {
         search,
         operationName,
         onMessage(payload) {
-          if (!isRecord(payload) || typeof payload.streamEventType !== 'string') return;
+          if (closed || !isRecord(payload) || typeof payload.streamEventType !== 'string') return;
+          // The event stream requested `bootstrap=true`; this marker follows its
+          // replay and materialized preparation snapshots.
+          if (channel === 'events' && payload.streamEventType === 'bootstrap.complete') {
+            releaseSandboxFrames();
+            return;
+          }
           const event = projectSystemFeedEvent(
             payload.streamEventType,
             payload.data,
@@ -202,7 +230,13 @@ export async function openSystemFeedStream(params: {
           );
           if (event === null) return;
           const encoded = encoder.encode(`data: ${JSON.stringify(event)}\n\n`);
-          if (encoded.byteLength <= MAX_SYSTEM_FEED_EVENT_BYTES) enqueue(encoded, channel);
+          if (encoded.byteLength > MAX_SYSTEM_FEED_EVENT_BYTES) return;
+          if (channel === 'sandbox' && !eventsReplayComplete) {
+            if (startup.failure !== undefined) return;
+            if (!bufferFrame(heldSandboxFrames, encoded)) reportOverflow(channel);
+            return;
+          }
+          enqueue(encoded, channel);
         },
         onEnd: () => onEnd(channel),
       });
@@ -213,7 +247,7 @@ export async function openSystemFeedStream(params: {
 
   const eventsOpening = openChannel(
     'events',
-    `?eventTypes=${SYSTEM_FEED_EVENT_TYPES}`,
+    `?eventTypes=${SYSTEM_FEED_EVENT_TYPES}&bootstrap=true`,
     'systemFeedEvents'
   );
   const sandboxOpening = openChannel('sandbox', '?sandboxStatus=true', 'systemFeedSandboxStatus');
@@ -240,18 +274,20 @@ export async function openSystemFeedStream(params: {
     return systemFeedStartupFailure(failedOpen);
   }
 
-  let closed = false;
   let heartbeat: ReturnType<typeof setInterval> | null = null;
   const closeUpstream = (): void => {
     if (closed) return;
     closed = true;
     if (heartbeat !== null) clearInterval(heartbeat);
+    // Held frames can no longer be released once the stream is closed.
+    heldSandboxFrames.length = 0;
     closeSockets();
   };
   const drainReplay = (controller: ReadableStreamDefaultController<Uint8Array>): void => {
     while ((controller.desiredSize ?? 0) > 0) {
       const frame = pendingFrames.shift();
       if (frame === undefined) break;
+      bufferedFrames -= 1;
       pendingBytes -= frame.byteLength;
       controller.enqueue(frame);
     }
@@ -261,21 +297,35 @@ export async function openSystemFeedStream(params: {
   const stream = new ReadableStream<Uint8Array>(
     {
       start(controller) {
+        activeController = controller;
         onEnd = (): void => {
           if (closed) return;
           closeUpstream();
           if (pendingFrames.length === 0) controller.close();
         };
+        reportOverflow = (): void => {
+          if (closed) return;
+          closeUpstream();
+          controller.error(new Error(SLOW_SUBSCRIBER_ERROR));
+        };
+        const failSlowSubscriber = (): void => {
+          closeUpstream();
+          controller.error(new Error(SLOW_SUBSCRIBER_ERROR));
+        };
         const send = (frame: Uint8Array): void => {
           if (closed) return;
           if (pendingFrames.length !== 0) {
-            if (bufferFrame(frame)) return;
-          } else if ((controller.desiredSize ?? 0) > 0) {
+            if (bufferFrame(pendingFrames, frame)) return;
+            failSlowSubscriber();
+            return;
+          }
+          if ((controller.desiredSize ?? 0) > 0) {
             controller.enqueue(frame);
             return;
           }
-          closeUpstream();
-          controller.error(new Error(SLOW_SUBSCRIBER_ERROR));
+          // The stream queue is full and nothing is buffered; fail closed rather
+          // than grow past the bounded replay buffer.
+          failSlowSubscriber();
         };
         enqueue = send;
         drainReplay(controller);

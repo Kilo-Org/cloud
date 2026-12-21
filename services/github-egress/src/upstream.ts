@@ -261,7 +261,11 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
             method: input.method,
             headers,
             agent: agentFor(input.host),
-            minVersion: 'TLSv1.2',
+            minVersion: 'TLSv1.3',
+            // Prefer CNSA 2.0 hybrid / CNSA 1.0 P-384 first, keeping X25519/P-256 fallback
+            // because GitHub's TLS 1.3 edge currently rejects secp384r1-only offers.
+            ecdhCurve: 'SecP384r1MLKEM1024:secp384r1:X25519MLKEM768:X25519:prime256v1',
+            ciphers: 'TLS_AES_256_GCM_SHA384',
             maxHeaderSize: 32_768,
           });
         } catch {
@@ -330,12 +334,13 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
         created.end();
       } else {
         // A pipeline would destroy the caller's request stream when the upstream fails, so the
-        // caller would see a reset instead of the refusal. Stop reading on an upstream error and
-        // drain the caller body so the refusal can still be written on its socket.
+        // caller would see a reset instead of the refusal. Stop reading on an upstream error:
+        // pause instead of draining the caller body, so the refusal is written with
+        // `Connection: close` and the socket closes without draining unbounded upload bytes.
         const body = input.body;
         const stopReading = (): void => {
           body.unpipe(created);
-          if (!body.readableEnded) body.resume();
+          if (!body.readableEnded) body.pause();
         };
         created.once('error', stopReading);
         created.once('close', stopReading);

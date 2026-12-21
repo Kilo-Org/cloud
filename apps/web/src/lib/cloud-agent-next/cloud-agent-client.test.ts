@@ -15,8 +15,10 @@ import type {
   SendMessageInput,
 } from './cloud-agent-client';
 import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
+import { UNCONFIRMED_MESSAGE_SEND_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { ServiceSenderCredentialError } from '@kilocode/web-shared/lib/service-sender-auth';
 import { currentWorkerCallScope } from './worker-call-scope';
+import { CLOUD_AGENT_NEXT_CANONICAL_URL } from './sender-auth';
 import { NETWORK_SECRET_STORE_REJECTION_MESSAGES } from '@kilocode/worker-utils/network-secrets';
 import type {
   GetWorktreeFileOutput,
@@ -46,10 +48,12 @@ const mockGetWorktreeFile =
 import type * as SentryModule from '@sentry/nextjs';
 import type { SandboxStatusSnapshot } from '@/routers/cloud-agent-next-schemas';
 
+const mockGetEnvVariable = jest.fn((name: string) =>
+  name === 'CLOUD_AGENT_NEXT_API_URL' ? 'http://cloud-agent-next' : (process.env[name] ?? '')
+);
+
 jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
-  getEnvVariable: jest.fn((name: string) =>
-    name === 'CLOUD_AGENT_NEXT_API_URL' ? 'http://cloud-agent-next' : (process.env[name] ?? '')
-  ),
+  getEnvVariable: mockGetEnvVariable,
 }));
 
 jest.mock('@trpc/client', () => ({
@@ -902,6 +906,36 @@ it('places the validated organization on the Worker session-read request', async
   });
 });
 
+it('sends a forwarded UTS preparation read to the canonical Worker for its organization, without an internal key', async () => {
+  const organizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const cloudAgentSessionId = `workspace_${organizationId}`;
+  const getPreparationAttempts = jest.fn<
+    (input: { cloudAgentSessionId: string }, options?: unknown) => Promise<unknown[]>
+  >(async () => []);
+  mockCreateTRPCClient.mockReturnValueOnce({
+    getPreparationAttempts: { query: getPreparationAttempts },
+  });
+  mockGetEnvVariable.mockReturnValueOnce(CLOUD_AGENT_NEXT_CANONICAL_URL);
+  const { CloudAgentNextClient } =
+    jest.requireActual<typeof CloudAgentClientModule>('./cloud-agent-client');
+  const client = new CloudAgentNextClient('synthetic-uts-token', { forwardedUtsBearer: true });
+
+  await client.getPreparationAttempts(cloudAgentSessionId, organizationId);
+
+  expect(getPreparationAttempts).toHaveBeenCalledWith(
+    { cloudAgentSessionId },
+    { context: { organizationId } }
+  );
+  const link = mockHttpLink.mock.lastCall?.[0];
+  expect(link?.url).toBe(`${CLOUD_AGENT_NEXT_CANONICAL_URL}/trpc`);
+  await expect(
+    link?.headers({ op: { path: 'getPreparationAttempts', context: { organizationId } } })
+  ).resolves.toEqual({
+    Authorization: 'Bearer synthetic-uts-token',
+    'x-kilocode-organizationid': organizationId,
+  });
+});
+
 describe('CloudAgentNextClient sandbox selection', () => {
   const kilocodeOrganizationId = '9a283301-b75d-4375-a1ba-e319a02e18b7';
 
@@ -926,14 +960,11 @@ describe('CloudAgentNextClient sandbox selection', () => {
       };
       const capabilities: SandboxSelectionCapabilities = {
         enabled: true,
-        defaultDestination: {
-          provider: { id: 'vercel', account: 'byoc' },
-          instanceType: 'default',
-        },
+        defaultDestination: getSandboxAllocationRequest('aws-ec2-8g'),
         options: [
-          { allocation: getSandboxAllocationRequest('vercel-large') },
+          { allocation: getSandboxAllocationRequest('aws-ec2-8g') },
           {
-            allocation: { provider: { id: 'vercel', account: 'byoc' }, instanceType: 'small' },
+            allocation: { provider: { id: 'aws-ec2', account: 'byoc' }, instanceType: 'm7i.large' },
           },
         ],
       };
@@ -1110,6 +1141,30 @@ describe('CloudAgentNextClient sandbox selection', () => {
         .catch(realCloudAgentClientModule.rethrowCloudAgentError)
     ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE', message });
     expect(mutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an unconfirmed message send a retryable 503', () => {
+    const message = UNCONFIRMED_MESSAGE_SEND_MESSAGE;
+    const error = new TRPCClientError(message, {
+      result: {
+        error: { message, code: -32003, data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 } },
+      },
+    });
+
+    let thrown: unknown;
+    try {
+      realCloudAgentClientModule.rethrowCloudAgentError(error);
+    } catch (caught) {
+      thrown = caught;
+    }
+
+    expect(thrown).not.toBe(error);
+    expect(thrown).toMatchObject({
+      name: 'TRPCError',
+      code: 'SERVICE_UNAVAILABLE',
+      message,
+      cause: error,
+    });
   });
 
   it('relays a retryable authorization-unavailable prepare rejection as unavailable', async () => {

@@ -4,7 +4,7 @@ import { SecurityAgentProvider } from '@/components/security-agent/SecurityAgent
 
 export const metadata = {
   title: 'Security Agent | Kilo Code',
-  description: 'Monitor and manage Security Findings synced from Dependabot',
+  description: 'Monitor and manage security findings synced from Dependabot',
 };
 
 type LayoutProps = {
@@ -17,8 +17,8 @@ export default async function OrgSecurityAgentLayout({ params, children }: Layou
     <OrganizationByPageLayout
       params={params}
       fullBleed
-      render={({ organization }) => (
-        <SecurityAgentProvider organizationId={organization.id}>
+      render={({ organization, role }) => (
+        <SecurityAgentProvider organizationId={organization.id} organizationRole={role}>
           <SecurityAgentLayout>{children}</SecurityAgentLayout>
         </SecurityAgentProvider>
       )}

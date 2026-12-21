@@ -42,9 +42,8 @@ describe('withBoundedReplicaRead', () => {
     });
 
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(statements.slice(0, 3)).toEqual([
-      `SET LOCAL statement_timeout = ${BOUNDED_READ_STATEMENT_TIMEOUT_MS}`,
-      `SET LOCAL lock_timeout = ${BOUNDED_READ_LOCK_TIMEOUT_MS}`,
+    expect(statements.slice(0, 2)).toEqual([
+      `SELECT set_config('lock_timeout', '${BOUNDED_READ_LOCK_TIMEOUT_MS}', true), set_config('statement_timeout', '${BOUNDED_READ_STATEMENT_TIMEOUT_MS}', true)`,
       'read',
     ]);
     expect(result).toEqual({ statement_timeout: '10s', lock_timeout: '2s' });

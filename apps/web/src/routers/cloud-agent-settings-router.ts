@@ -18,14 +18,19 @@ import {
 import {
   BuiltinAgentSettingsInputSchema,
   ModelContextLimitsSchema,
+  autoGitSettingsSchema,
+  autoGitSettingsUpdateSchema,
   canonicalRepoFullName,
   clearContextSandboxAllocation,
+  getAutoGitSettings,
   getBuiltinAgentSettings,
+  getCloudAgentUserSettings,
   getModelContextLimits,
   getWebSearchPreference,
   getSandboxAllocationSettings,
   listBindings,
   removeRepositorySettings,
+  setAutoGitSettings,
   setBuiltinAgentSettings,
   setContextSandboxAllocation,
   setModelContextLimits,
@@ -62,10 +67,11 @@ const CloudAgentSettingsSchema = z.object({
   contextUnavailableReason: z.string().optional(),
   builtinAgents: BuiltinAgentSettingsInputSchema,
   modelContextLimits: ModelContextLimitsSchema,
+  autoGit: autoGitSettingsSchema,
   repositories: z.array(RepositorySettingsRowSchema),
   capabilities: sandboxSelectionCapabilitiesSchema.nullable(),
-  // Repository-scoped capability views so a GitLab row never offers a
-  // GitHub-only allocation such as Vercel.
+  // Repository-scoped capability views, so a row never offers an allocation
+  // that cannot serve its git platform.
   capabilitiesByPlatform: z.object({
     github: sandboxSelectionCapabilitiesSchema.nullable(),
     gitlab: sandboxSelectionCapabilitiesSchema.nullable(),
@@ -133,14 +139,12 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
         { capabilities, capabilitiesByPlatform },
         settings,
         bindings,
-        builtinAgents,
-        modelContextLimits,
+        { builtinAgents, modelContextLimits, autoGit },
       ] = await Promise.all([
         loadSettingsCapabilities(ctx, organizationId),
         getSandboxAllocationSettings(db, owner),
         listBindings(db, owner),
-        getBuiltinAgentSettings(db, ctx.user.id),
-        getModelContextLimits(db, ctx.user.id),
+        getCloudAgentUserSettings(db, ctx.user.id),
       ]);
 
       const rows = new Map<string, z.infer<typeof RepositorySettingsRowSchema>>();
@@ -205,6 +209,7 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
         ...(contextReason ? { contextUnavailableReason: contextReason } : {}),
         builtinAgents,
         modelContextLimits,
+        autoGit,
         repositories,
         capabilities,
         capabilitiesByPlatform,
@@ -322,6 +327,14 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       await setWebSearchPreference(db, ctx.user.id, input.provider);
       return input;
+    }),
+
+  setAutoGit: baseProcedure
+    .input(autoGitSettingsUpdateSchema)
+    .output(autoGitSettingsSchema)
+    .mutation(async ({ ctx, input }) => {
+      await setAutoGitSettings(db, ctx.user.id, input);
+      return getAutoGitSettings(db, ctx.user.id);
     }),
 
   setWorkspaceOrder: baseProcedure

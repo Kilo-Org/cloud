@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { accounts, authorityHoldEffects, authorityHolds } from '../db/schema';
@@ -73,16 +73,17 @@ export async function beginAuthorityEffect(
       input.kind === 'end-browser-sessions' &&
       input.body.source_version === 0 &&
       (reason === 'sign_out' || reason === 'staff_signout');
-    const fencedStates: ('prepared' | 'committed')[] =
-      input.workload === 'web' && !standaloneSignOut && input.mirrorReconciliation !== true
-        ? ['prepared', 'committed']
-        : ['prepared'];
-    const [active] = await tx
-      .select({ id: h.intentId })
-      .from(h)
-      .where(and(eq(h.subject, input.subject), inArray(h.state, fencedStates)))
-      .limit(1);
-    if (active) rejectAuthorityEffect('40001');
+    const fenceCommitted =
+      input.workload === 'web' && !standaloneSignOut && input.mirrorReconciliation !== true;
+    // uts.authority_holds only indexes subject through single-state partial indexes
+    // (`state = 'prepared'` and `state = 'committed'`). Literal predicates let PostgreSQL prove
+    // partial-index implication, unlike a parameterized `state IN (...)`.
+    const { rows } = await tx.execute<{ subject: string }>(
+      fenceCommitted
+        ? sql`select ${h.subject} from ${h} where ${h.subject} = ${input.subject} and ${h.state} = 'prepared' union all select ${h.subject} from ${h} where ${h.subject} = ${input.subject} and ${h.state} = 'committed' limit 1`
+        : sql`select ${h.subject} from ${h} where ${h.subject} = ${input.subject} and ${h.state} = 'prepared' limit 1`
+    );
+    if (rows.length > 0) rejectAuthorityEffect('40001');
     return { kind: 'unheld' } as const;
   }
   if (

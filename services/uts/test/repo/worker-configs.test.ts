@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   BITBUCKET_CODE_REVIEW_SCOPES,
+  SANDBOX_V1_SCOPES,
   GATEWAY_CI_BOTS,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   UTS_MINT_DEPLOYMENTS,
@@ -532,27 +533,6 @@ describe('the UTS configs themselves', () => {
   ];
   const mintWith = (edit: (raw: Record<string, unknown>) => Record<string, unknown>) =>
     configWith(MINT_CONFIG, edit);
-  /**
-   * Synthetic production client ids: the client id rules are tested on these, so the real config
-   * passes with its client ids and without them, the rollback state.
-   */
-  const CLIENT_IDS = {
-    SIGNIN_DISCORD_CLIENT_ID: 'discord-client',
-    SIGNIN_GITHUB_CLIENT_ID: 'github-client',
-    SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
-    SIGNIN_GITLAB_CLIENT_ID: 'gitlab-client',
-    SIGNIN_LINKEDIN_CLIENT_ID: 'linkedin-client',
-  };
-  const withoutClientIds = (vars: unknown) =>
-    Object.fromEntries(
-      Object.entries(z.record(z.string(), z.unknown()).parse(vars)).filter(
-        ([name]) => !name.endsWith('_CLIENT_ID')
-      )
-    );
-  /** The repository's configs with `vars` over production's vars, minus its real client ids. */
-  const productionWith = (vars: Record<string, unknown>) =>
-    mintWith(raw => ({ ...raw, vars: { ...withoutClientIds(raw.vars), ...vars } }));
-
   it('requires public-only fetches in the deployed mint Worker', () => {
     expect(configAt(MINT_CONFIG).config.compatibility_flags).toContain(
       'global_fetch_strictly_public'
@@ -716,17 +696,6 @@ describe('the UTS configs themselves', () => {
       // Unset is the rollback state; a set id must be the production registration's.
       const vars = z.record(z.string(), z.unknown()).parse(configAt(MINT_CONFIG).config.vars);
       expect([undefined, '1576007028156006440']).toContain(vars.SIGNIN_DISCORD_CLIENT_ID);
-    });
-
-    it('accept production client ids, since STS, which holds their client secrets, is the only source', () => {
-      expect(utsConfigProblems(productionWith(CLIENT_IDS))).toEqual([]);
-      expect(
-        utsConfigProblems(productionWith({ ...CLIENT_IDS, SIGNIN_WORKOS_CLIENT_ID: 'client' }))
-      ).toEqual([]);
-    });
-
-    it('accept production without client ids, the rollback state', () => {
-      expect(utsConfigProblems(productionWith({}))).toEqual([]);
     });
   });
 
@@ -962,9 +931,16 @@ describe('the UTS configs themselves', () => {
     const production = botTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry);
     if (production.status !== 'on') throw new Error(`production: ${production.status}`);
     const ciBotWorkloads = Object.keys(GATEWAY_CI_BOTS) as Array<keyof typeof GATEWAY_CI_BOTS>;
-    expect(production.policies).toHaveLength(5 + ciBotWorkloads.length);
+    expect(production.policies).toHaveLength(6 + ciBotWorkloads.length);
     expect(production.policies).toEqual(
       expect.arrayContaining([
+        {
+          workload: 'kwf-e2e-runner',
+          account: 'bot-internal-kwf-scanner',
+          org: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+          scopes: ['kilo-gateway:inference'],
+          lifetimeSeconds: 900,
+        },
         {
           workload: 'auto-routing-benchmark',
           account: 'bot-internal-benchmark',
@@ -1022,7 +998,7 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('accepts only the six live production git-forge workflow-token scopes', () => {
+  it('preserves the six production git-forge scopes and grants Factory only local Sandbox use', () => {
     const VarsSchema = z
       .object({
         vars: z.object({ WORKFLOW_TOKEN_POLICIES: z.string().optional() }).optional(),
@@ -1030,6 +1006,18 @@ describe('the UTS configs themselves', () => {
       .loose();
     const mint = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
     const loaded = workflowTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry);
+    const factory = {
+      workload: 'factory',
+      purpose: 'factory-workflow',
+      scopes: [SANDBOX_V1_SCOPES.use],
+    };
+    const dev = experimental_readRawConfig({
+      config: join(repoRoot, 'services/uts/wrangler.dev.jsonc'),
+    }).rawConfig;
+    expect(workflowTokenPolicies(VarsSchema.parse(dev).vars ?? {}, utsScopeEntry)).toMatchObject({
+      status: 'on',
+      policies: [{ workload: 'web', purpose: 'git-forge' }, factory],
+    });
     expect(loaded).toEqual({
       status: 'on',
       policies: [
@@ -1108,14 +1096,14 @@ describe('the UTS configs themselves', () => {
     expect(utsConfigProblems(withLocal)).toEqual([]);
   });
 
-  it('configures Apple credentials for production with its sign-in switch on', () => {
+  it('configures Apple credentials for production', () => {
     const mint = configAt(MINT_CONFIG).config;
     expect(mint.vars).toMatchObject({
-      SIGNIN_APPLE_ENABLED: 'true',
       SIGNIN_APPLE_CLIENT_ID: 'ai.kilo.web',
       SIGNIN_APPLE_TEAM_ID: expect.any(String),
       SIGNIN_APPLE_KEY_ID: expect.any(String),
     });
+    expect(mint.vars).not.toHaveProperty('SIGNIN_APPLE_ENABLED');
   });
 
   it('attests the five registrations for account copy, each at its evidence digest', async () => {
@@ -1222,5 +1210,21 @@ describe('the UTS configs themselves', () => {
         withObservability({ enabled: true, head_sampling_rate: 0.01, traces: { enabled: false } })
       )
     ).toEqual([]);
+  });
+
+  it('binds PLAY_INTEGRITY_GCP federated credential only on production uts and never in dev or test configs', () => {
+    const prod = configAt(MINT_CONFIG).config as { federated_credentials?: unknown[] };
+    const dev = configAt(MINT_DEV_CONFIG).config as { federated_credentials?: unknown[] };
+    const test = configAt(MINT_TEST_CONFIG).config as { federated_credentials?: unknown[] };
+    expect(prod.federated_credentials).toContainEqual({
+      binding: 'PLAY_INTEGRITY_GCP',
+      provider: 'gcp',
+      workload_identity_provider:
+        'projects/477580011579/locations/global/workloadIdentityPools/workers/providers/cloudflare',
+      service_account: 'kilo-uts-integrity@kilo-app-integrity.iam.gserviceaccount.com',
+      scopes: ['https://www.googleapis.com/auth/playintegrity'],
+    });
+    expect(dev.federated_credentials ?? []).toEqual([]);
+    expect(test.federated_credentials ?? []).toEqual([]);
   });
 });

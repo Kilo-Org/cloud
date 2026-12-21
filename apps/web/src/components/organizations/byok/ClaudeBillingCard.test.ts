@@ -249,6 +249,10 @@ describe('ClaudeBillingCardView', () => {
     expect(document.querySelector('details')?.textContent).toContain('Removing the link from Kilo');
   });
 
+  it('shows the link date in the same UTC format on every runtime', () => {
+    expect(render({ status: status('connected') })).toContain('Linked on 9/16/2026.');
+  });
+
   it('offers an organization link on an unlinked personal card', () => {
     const rendered = buttons({
       status: {

@@ -1,4 +1,8 @@
-import { LOCAL_STS_ISSUER, STS_USAGE_PUBLISH } from '@kilocode/sts-contracts';
+import {
+  LOCAL_STS_ISSUER,
+  STS_USAGE_PUBLISH,
+  USAGE_INGEST_PRODUCTION_ORIGIN,
+} from '@kilocode/sts-contracts';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import worker from './index';
 import { enkryptRecord } from './enkrypt-usage.test-fixture';
@@ -8,8 +12,10 @@ import type { Env } from './publish-usage';
 import { stsVerifyConfig, RESOURCE_METADATA_PATH, USAGE_INGEST_RESOURCE_ORIGINS } from './sts';
 import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-canary.test-fixture';
 import { usage } from './usage.test-fixture';
+import { USAGE_INGEST_PUBLISH_PATHS } from '@kilocode/usage-contracts';
+import { PUBLISH_WORKLOADS } from './publish-auth';
 
-const STS_URL = 'https://sts.kiloapps.io';
+const STS_URL = 'https://sts.kilo-sts.dev';
 const DEVELOPMENT = { STS_ENVIRONMENT: 'development', STS_URL: LOCAL_STS_ISSUER };
 const SECRET = 'synthetic-publish-secret';
 
@@ -540,5 +546,20 @@ describe('protected-resource metadata', () => {
     expect(named).toBe(`${USAGE_INGEST_RESOURCE_ORIGINS.production}${RESOURCE_METADATA_PATH}`);
     const served = await worker.fetch(new Request(named ?? 'https://missing.test/'), env);
     expect(served.status).toBe(200);
+  });
+
+  it('uses the shared production usage-ingest origin', () => {
+    expect(USAGE_INGEST_RESOURCE_ORIGINS.production).toBe(USAGE_INGEST_PRODUCTION_ORIGIN);
+  });
+});
+
+describe('shared publish path contracts', () => {
+  it('pins the canonical paths and their accepted STS workloads', () => {
+    expect(USAGE_INGEST_PUBLISH_PATHS).toEqual(['/usage', '/enkrypt-usage', '/exa-usage']);
+    expect(PUBLISH_WORKLOADS).toEqual({
+      '/usage': 'ai-gateway',
+      '/enkrypt-usage': 'ai-gateway',
+      '/exa-usage': 'web',
+    });
   });
 });

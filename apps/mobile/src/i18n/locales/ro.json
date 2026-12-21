@@ -227,8 +227,8 @@
   },
   "login": {
     "welcome": "Bine ai venit",
+    "subtitle": "Autentifică-te pentru a continua în Kilo.",
     "logo": "Sigla Kilo",
-    "openSignInPageInBrowser": "Deschide pagina de autentificare în browser",
     "organizationUsesSso": "Organizația ta folosește autentificare unică.",
     "continueWithSso": "Continuă cu SSO",
     "useDifferentEmail": "Folosește o altă adresă de e-mail",
@@ -242,11 +242,6 @@
     "codeArrivalHint": "Dacă această adresă este eligibilă, codul ajunge într-un minut.",
     "verifyCode": "Verifică codul",
     "resendCode": "Retrimite codul",
-    "termsPrefix": "Dacă continui, accepți ",
-    "termsInSentence": "Termenii de serviciu",
-    "terms": "Termenii de utilizare",
-    "termsConnector": " și ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Mai multe opțiuni de autentificare",
     "passkeyCancelled": "Autentificarea cu cheie de acces a fost anulată. Încearcă din nou.",
     "passkeyNotFound": "Nu există nicio cheie de acces salvată pentru acest dispozitiv. Autentifică-te în schimb cu Apple, Google sau e-mailul tău.",
@@ -259,7 +254,8 @@
     "codeSent": "Cod trimis",
     "pleaseEnterEmail": "Introdu adresa ta de e-mail.",
     "signInCodeField": "Cod de autentificare",
-    "or": "sau"
+    "or": "sau",
+    "termsLeadIn": "Dacă continui, accepți:"
   },
   "pendingLink": {
     "description": "Există deja un cont care folosește {{email}}. Autentifică-te cu una dintre metodele lui pentru a adăuga {{provider}}.",
@@ -378,13 +374,6 @@
     },
     "signInMethods": {
       "title": "Metode de autentificare",
-      "unlink": "Dezasociază",
-      "unlinkProvider": "Dezasociază {{provider}}",
-      "unlinkTitle": "Dezasociezi {{provider}}?",
-      "unlinkMessage": "Nu te vei mai putea autentifica cu {{provider}}. Celelalte metode rămân neschimbate.",
-      "unlinked": "{{provider}} a fost dezasociat",
-      "lastMethod": "Nu poți dezasocia singura metodă de autentificare. Asociază mai întâi o altă metodă.",
-      "notLinked": "{{provider}} nu mai este asociat contului tău.",
       "linkAnother": "Asociază alt furnizor",
       "linkAnotherSubtitle": "Deschide pagina conturilor conectate pe kilo.ai",
       "emptyTitle": "Nicio metodă de autentificare",
@@ -432,7 +421,6 @@
       "testIncomplete": "Furnizorul a încheiat testul înainte de a se termina. Încearcă din nou.",
       "testUnsupportedProvider": "Acest furnizor nu mai este acceptat. Elimină cheia.",
       "testUnreadableKey": "Cheia stocată nu a putut fi citită. Încearcă din nou mai târziu.",
-      "testDeprecatedProvider": "Acest furnizor este învechit, așa că cheia sa nu poate fi testată.",
       "keyManagedByCodingPlan": "Un plan de coding gestionează cheia acestui furnizor, iar cheia este doar în citire. Anulează planul de coding pentru a adăuga propria cheie.",
       "providerUnavailable": "Acest furnizor nu este încă disponibil, așa că nu poți adăuga o cheie pentru el.",
       "testFailed": "Testul cheii a eșuat. Încearcă din nou.",
@@ -449,7 +437,6 @@
       "privateKeyBlockRequired": "Lipește întregul bloc de cheie, de la linia BEGIN până la linia END.",
       "privateKeyEncrypted": "Acest bloc de cheie este protejat cu o frază de acces. Lipește o cheie de cont de serviciu fără frază de acces.",
       "names": {
-        "codestral": "Doar Codestral vechi",
         "openai": "API OpenAI",
         "openaiChatgpt": "OpenAI (Autentifică-te cu ChatGPT)",
         "xiaomi": "Xiaomi (plata pe utilizare)",
@@ -3400,11 +3387,9 @@
     "aiProvidersTitle": "Furnizori de modele AI",
     "gatewayTitle": "Kilo Gateway (serverul nostru)",
     "crashReportingTitle": "Raportarea închiderilor neașteptate",
-    "crashReportingNote": "Rapoartele despre închideri neașteptate nu includ capturi de ecran decât dacă partajarea opțională este activată (vezi mai jos). Nu înregistrăm niciodată ierarhia elementelor de pe ecranul tău.",
+    "crashReportingNote": "Rapoartele despre închideri neașteptate nu includ niciodată capturi de ecran sau ierarhia elementelor de pe ecranul tău.",
     "productAnalyticsTitle": "Analiza utilizării aplicației",
     "productAnalyticsNote": "Conținutul instrucțiunilor și al conversațiilor nu este trimis pentru analiza utilizării aplicației.",
-    "errorScreenshotsTitle": "Capturi de ecran la erori și înregistrări ale sesiunilor",
-    "errorScreenshotsNote": "Textul și imaginile sunt mascate pe dispozitivul tău înainte de a se trimite orice date.",
     "installAttributionTitle": "Identificarea sursei instalării",
     "voiceTranscriptionTitle": "Transcriere vocală",
     "retentionPrefix": "Perioadele de păstrare, drepturile tale și datele de contact sunt descrise integral în cuprinsul",
@@ -3442,12 +3427,6 @@
     "productAnalyticsWhat": "Evenimente din aplicație (deschideri, ecrane vizualizate, funcții folosite), tipul dispozitivului, versiunea aplicației.",
     "productAnalyticsWhy": "Pentru a măsura performanța aplicației și a înțelege cum sunt folosite funcțiile.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Capturi de ecran mascate când apare o eroare și înregistrări mascate dintr-un eșantion mic de sesiuni.",
-    "errorScreenshotsWhy": "Pentru a vedea ce afișa aplicația când a apărut o problemă.",
-    "performanceProfilingTitle": "Profilarea performanței",
-    "performanceProfilingWhat": "Profiluri CPU dintr-un eșantion mic de sesiuni, cu nume de funcții și stive de apeluri.",
-    "performanceProfilingWhy": "Găsirea și repararea codului care încetinește aplicația.",
-    "performanceProfilingNote": "Profilurile surprind nume de funcții și stive de apeluri, niciodată instrucțiunile sau conținutul conversațiilor tale.",
     "installAttributionWhat": "Sursa instalării și identificatorii campaniilor.",
     "installAttributionWhy": "Pentru a înțelege ce canale aduc utilizatori noi.",
     "installAttributionWho": "AppsFlyer.",
@@ -3967,7 +3946,8 @@
     "signInTimedOut": "Timpul alocat autentificării a expirat. Încearcă din nou.",
     "tooManySignInAttempts": "Prea multe încercări de autentificare. Așteaptă și încearcă din nou.",
     "emailLinkSent": "Ți-am trimis un link de autentificare pe e-mail. Deschide-l pentru a te autentifica sau folosește „$t(login.moreSignInOptions)”.",
-    "emailCodesStopped": "Codurile de autentificare sunt temporar indisponibile pentru acest e-mail. Folosește linkul de autentificare din inbox sau „$t(login.moreSignInOptions)”."
+    "emailCodesStopped": "Codurile de autentificare sunt temporar indisponibile pentru acest e-mail. Folosește linkul de autentificare din inbox sau „$t(login.moreSignInOptions)”.",
+    "grantLimit": "Prea multe autentificări active. Deconectează-te de pe un dispozitiv la app.kilo.ai/account/sessions și încearcă din nou peste aproximativ 20 de minute."
   },
   "models": {
     "auto": {
@@ -5072,7 +5052,23 @@
     "historyPartialNotice": "Utilizarea dinainte de {{date}} nu este încă disponibilă, așa că aceste totaluri pot fi incomplete.",
     "historyNotBuiltNotice": "Istoricul utilizării nu este încă disponibil.",
     "viewDetails": "Vezi detaliile utilizării",
-    "orgSelfEntryTitle": "Utilizarea ta"
+    "orgSelfEntryTitle": "Utilizarea ta",
+    "viewPicker": "Vizualizarea utilizării",
+    "compute": {
+      "title": "Costuri de calcul",
+      "groupPicker": "Grupare costuri de calcul",
+      "byDay": "Pe zile",
+      "bySession": "Pe sesiuni",
+      "payerPersonal": "Cont personal",
+      "payerNotice": "Plătit de: {{payer}}. Costurile pentru modele sunt listate separat. Datele folosesc UTC.",
+      "emptyTitle": "Niciun cost de calcul în această perioadă.",
+      "truncated": "Sunt disponibile mai multe costuri. Alege un interval de date mai scurt pentru a le vedea.",
+      "sharedSession": "Calcul partajat sau nealocat",
+      "unassignedMember": "Nealocat",
+      "page": "Pagina {{page}} · Până la 100 de rânduri",
+      "previous": "Anterior",
+      "next": "Următor"
+    }
   },
   "integrations": {
     "title": "Integrări",
@@ -5272,17 +5268,20 @@
         "description": "Detectează încercări de a suprascrie instrucțiunile sau de a eluda restricțiile modelului."
       },
       "pii": {
-        "label": "PII și secrete"
+        "label": "PII și secrete",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Chei API",
+      "contactInformation": "Date de contact",
       "personalData": {
         "label": "Date personale",
         "description": "Nume, adrese de e-mail, numere de telefon."
       },
       "secrets": {
         "label": "Secrete",
-        "description": "Chei API, tokenuri, parole."
+        "description": "Chei API, tokenuri."
       }
     }
   },
@@ -5337,5 +5336,24 @@
       "notifications": "alerte|notificări",
       "privacy": "statistici|urmărire"
     }
+  },
+  "codingPlans": {
+    "title": "Planuri de codare",
+    "profileSubtitle": "Vizualizați abonamentele la planurile de codare",
+    "intro": "Planuri ale furnizorilor plătite cu Kilo Credits.",
+    "emptyTitle": "Niciun plan de codare",
+    "emptyDescription": "Planurile de codare la care vă abonați vor apărea aici.",
+    "sectionLive": "Planuri active",
+    "sectionEnded": "Planuri încheiate",
+    "statusCanceled": "Anulat",
+    "priceMonthly": "{{amount}} pe lună",
+    "priceForDays": "{{amount}} la fiecare {{days}} zile",
+    "billingDateEndedAt": "Încheiat pe",
+    "billingDateGraceExpires": "Perioada de grație expiră",
+    "billingDateAccessEnds": "Accesul se încheie",
+    "billingDateRenewsAt": "Se reînnoiește pe",
+    "attentionPastDue": "Este necesară recuperarea plății înainte de {{date}}.",
+    "attentionPendingCancellation": "Accesul rămâne activ până la {{date}}.",
+    "staleRefresh": "Nu am putut actualiza planurile de codare."
   }
 }

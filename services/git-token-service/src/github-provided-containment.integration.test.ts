@@ -1,4 +1,5 @@
 import { testSts } from './sts-test-fixture';
+import { RPC_TEST_PROPS, RPC_TEST_STS_ENV, withCloudAgentRpcTokens } from './rpc-test-auth';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDrizzleClient } from '@kilocode/db/client';
@@ -107,19 +108,26 @@ describe.skipIf(!databaseUrl)(
         stripe_customer_id: 'synthetic',
       });
       const configuration = {
+        ...RPC_TEST_STS_ENV,
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         HYPERDRIVE: { connectionString: databaseUrl },
         GITHUB_APP_SLUG: 'kiloconnect',
         GITHUB_APP_CLIENT_ID: 'synthetic-client',
         STS: testSts({
           GITHUB_APP_CLIENT_SECRET: 'synthetic-secret',
           SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
-          USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(keys.privateKey).toString('base64'),
         }),
+        USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(keys.privateKey).toString('base64'),
         GITHUB_APP_BOT_USER_ID: '123',
         USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID: 'test',
         USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY: Buffer.from(keys.publicKey).toString('base64'),
       } as unknown as CloudflareEnv;
-      service = new GitTokenRPCEntrypoint({} as ExecutionContext, configuration);
+      service = withCloudAgentRpcTokens(
+        new GitTokenRPCEntrypoint(
+          { props: RPC_TEST_PROPS } as unknown as ExecutionContext,
+          configuration
+        )
+      );
       authorizationService = new GitHubUserAuthorizationService(configuration);
       // Load the production proxy without adding another service's generated Env
       // declarations to this package's TypeScript compilation.
@@ -401,7 +409,7 @@ describe.skipIf(!databaseUrl)(
       expect(upstreamRequests).toHaveLength(0);
     });
 
-    it('retains legacy installation uploads with the currently authorized user identity', async () => {
+    it('denies legacy installation uploads without escalating to the currently authorized user identity', async () => {
       const capability = await issue(false);
       await database.db
         .update(user_github_app_tokens)
@@ -418,11 +426,7 @@ describe.skipIf(!databaseUrl)(
         requestMethod: 'POST',
         requestUrl: 'https://uploads.github.com/user-attachments/assets?repository_id=42',
       });
-      expect(redemption).toMatchObject({
-        success: true,
-        source: 'user',
-        authorization: `Bearer ${scopedToken}`,
-      });
+      expect(redemption).toEqual({ success: false, reason: 'invalid_upstream_request' });
       expect(
         (
           await proxyRequest(
@@ -431,9 +435,8 @@ describe.skipIf(!databaseUrl)(
             'POST'
           )
         ).ok
-      ).toBe(true);
-      expect(upstreamRequests).toHaveLength(1);
-      expect(upstreamRequests[0].headers.get('authorization')).toBe(`Bearer ${scopedToken}`);
+      ).toBe(false);
+      expect(upstreamRequests).toHaveLength(0);
     });
 
     it('does not remove a replacement through a stale disconnect', async () => {

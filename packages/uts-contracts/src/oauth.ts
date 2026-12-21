@@ -10,6 +10,7 @@ import {
   KILO_MCP_AUDIENCE,
   UTS_ACCOUNT_AUDIENCE,
 } from './scopes';
+import { UtsAuthorizationDetailsSchema } from './authorization-details';
 import { UTS_MAX_TOKENS_PER_CALL, UtsAudienceSchema, UtsScopeSchema } from './token';
 
 /** Paths of the mint Worker's OAuth endpoints on the issuer origin (design 5.4). */
@@ -17,6 +18,27 @@ export const UTS_AUTHORIZE_PATH = '/authorize';
 export const UTS_TOKEN_PATH = '/token';
 export const UTS_REVOKE_PATH = '/revoke';
 export const UTS_INTROSPECT_PATH = '/introspect';
+/** RFC 9126: the pushed authorization request endpoint, on the issuer origin. */
+export const UTS_PAR_PATH = '/par';
+/** RFC 9126 section 2.2: the URN prefix of every `request_uri` the PAR endpoint issues. */
+export const UTS_PAR_REQUEST_URI_PREFIX = 'urn:ietf:params:oauth:request_uri:';
+/** RFC 9126 section 2.2: seconds a pushed `request_uri` stays usable (`expires_in`). */
+export const UTS_PAR_EXPIRES_IN_SECONDS = 90;
+/** OIDC Core 1.0 section 5.3: the UserInfo endpoint, on the issuer origin. */
+export const UTS_USERINFO_PATH = '/userinfo';
+/** OIDC RP-Initiated Logout 1.0 section 2: the end-session endpoint, on the issuer origin. */
+export const UTS_END_SESSION_PATH = '/logout';
+/** OIDC Back-Channel Logout 1.0 section 2.4: the `typ` header of a Logout Token. */
+export const UTS_LOGOUT_TOKEN_JWT_TYPE = 'logout+jwt';
+/** OIDC Back-Channel Logout 1.0 section 2.4: the one member of a Logout Token's `events`. */
+export const OIDC_BACKCHANNEL_LOGOUT_EVENT = 'http://schemas.openid.net/event/backchannel-logout';
+/**
+ * The OIDC `prompt` values `/authorize` honors (OIDC Core 1.0 section 3.1.2.1; `create` from
+ * Initiating User Registration via OpenID Connect 1.0); `select_account` is not offered.
+ */
+export const OIDC_PROMPT_VALUES = ['none', 'login', 'consent', 'create'] as const;
+/** The `typ` header of an `id_token` (OIDC Core 1.0 section 2, RFC 7519 section 5.1). */
+export const UTS_ID_TOKEN_JWT_TYPE = 'JWT';
 
 /** Maximum scopes a registered public first-party client can authorize in one grant. */
 export const UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES = 48;
@@ -27,10 +49,34 @@ export const UTS_GRANT_TYPES = {
   deviceCode: 'urn:ietf:params:oauth:grant-type:device_code',
   /** RFC 8693: the broker exchange of design 5.9 (`src/exchange/` in `services/uts`). */
   tokenExchange: 'urn:ietf:params:oauth:grant-type:token-exchange',
+  /**
+   * RFC 7523 JWT bearer grant, served for Identity Assertion JWT Authorization Grants (ID-JAG,
+   * draft-ietf-oauth-identity-assertion-authz-grant) in `src/oidc-exchange/` of `services/uts`.
+   */
+  jwtBearer: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+  /**
+   * RFC 6749 §4.4 / MCP `io.modelcontextprotocol/oauth-client-credentials` (SEP-1046): machine-to-
+   * machine grant authenticated via RFC 7523 `private_key_jwt` assertions against active OIDC trust
+   * policies (never shared client secrets).
+   */
+  clientCredentials: 'client_credentials',
 } as const;
 
+/** RFC 7523 client assertion type for `private_key_jwt` authentication. */
+export const UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER =
+  'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
+
+/** Canonical `client_id` claim on tokens minted from workload OIDC / ID-JAG / client credentials. */
+export const WORKLOAD_OIDC_CLIENT_ID = 'workload-oidc';
+
+/** The `typ` header of an Identity Assertion JWT Authorization Grant (ID-JAG). */
+export const UTS_ID_JAG_JWT_TYPE = 'oauth-id-jag+jwt';
+
+/** RFC 10070 `typ` header required for `private_key_jwt` client authentication assertions. */
+export const UTS_CLIENT_AUTHENTICATION_JWT_TYPE = 'client-authentication+jwt';
+
 /** The DPoP proof algorithms UTS accepts (RFC 9449): asymmetric only. */
-export const UTS_DPOP_ALGORITHMS = ['EdDSA', 'ES256'] as const;
+export const UTS_DPOP_ALGORITHMS = ['EdDSA', 'ES256', 'ES384'] as const;
 
 /**
  * RFC 8707 resource indicator of a Kilo service: `urn:kilo:service:<audience>`. A client names
@@ -88,7 +134,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'https://mcp.kiloapps.io/mcp': KILO_MCP_AUDIENCE,
     'https://pages-dev.kiloapps.io': 'pages-dev',
     'https://ai-gateway.kilo.ai': KILO_GATEWAY_AUDIENCE,
-    'https://sts.kiloapps.io': 'sts',
+    'https://sts.kilo-sts.dev': 'sts',
     'https://internal-read-proxy.kiloapps.io': INTERNAL_READ_PROXY_AUDIENCE,
   },
   development: {
@@ -125,7 +171,6 @@ export const KILO_GATEWAY_ENDPOINT_PATHS = [
   '/api/v1/messages',
   '/api/v1/embeddings',
   '/api/v1/audio/transcriptions',
-  '/api/v1/fim/completions',
   '/api/v1/systemone',
 ] as const;
 
@@ -201,8 +246,8 @@ export function audienceOfResource(resource: string, environment: UtsEnvironment
 }
 
 /**
- * Error codes of RFC 6749 sections 4.1.2.1 and 5.2, RFC 7009, RFC 8628 section 3.5, RFC 8707 and
- * RFC 9449.
+ * Error codes of RFC 6749 sections 4.1.2.1 and 5.2, RFC 7009, RFC 8628 section 3.5, RFC 8707,
+ * RFC 9449 and OIDC Core 1.0 section 3.1.2.6.
  */
 export const OAUTH_ERROR_CODES = [
   'invalid_request',
@@ -215,6 +260,8 @@ export const OAUTH_ERROR_CODES = [
   'invalid_scope',
   'invalid_target',
   'invalid_dpop_proof',
+  /** RFC 9449 section 8: send the proof again with the `DPoP-Nonce` the answer carries. */
+  'use_dpop_nonce',
   'access_denied',
   'server_error',
   'temporarily_unavailable',
@@ -236,6 +283,21 @@ export const OAUTH_ERROR_CODES = [
    * selected organization because the organization enforces enterprise SSO.
    */
   'interaction_required',
+  /** OIDC Core 1.0 section 3.1.2.6: `prompt=none` and no signed-in session. */
+  'login_required',
+  /** OIDC Core 1.0 section 3.1.2.6: `prompt=none` and the client holds no consent for the scope. */
+  'consent_required',
+  /** OIDC Core 1.0 section 6.1: the client sent a `request` object parameter. */
+  'request_not_supported',
+  /** OIDC Core 1.0 section 6.2: the client sent a `request_uri` parameter. */
+  'request_uri_not_supported',
+  /**
+   * RFC 9470 section 4 (OpenID Connect Unmet Authentication Requirements 1.0): no requested
+   * `acr_values` is one UTS offers, or the sign-in did not reach the requested level.
+   */
+  'unmet_authentication_requirements',
+  /** RFC 9396 section 5: `authorization_details` is malformed or names an unsupported type. */
+  'invalid_authorization_details',
 ] as const;
 export type OAuthErrorCode = (typeof OAUTH_ERROR_CODES)[number];
 
@@ -270,6 +332,10 @@ export const TokenResponseSchema = z
     issued_tokens: z.array(IssuedTokenSchema).min(1).max(UTS_MAX_TOKENS_PER_CALL),
     refresh_token: z.string().min(1).optional(),
     refresh_token_expires_in: z.number().int().positive().optional(),
+    /** OIDC Core 1.0 section 3.1.3.3: present when the grant holds an OIDC scope. */
+    id_token: z.string().min(1).optional(),
+    /** RFC 9396 section 7: present when the grant was authorized with `authorization_details`. */
+    authorization_details: UtsAuthorizationDetailsSchema.optional(),
   })
   .refine(
     response =>
@@ -287,13 +353,15 @@ export type TokenResponse = z.infer<typeof TokenResponseSchema>;
 /**
  * An introspection response (RFC 7662, section 2.2). UTS introspects the refresh credentials it
  * issues; an access token is a JWT that every service verifies locally (design 5.4), so it, like
- * any unknown, expired, revoked or foreign token, answers `{ active: false }`.
+ * any unknown, expired, revoked or foreign token, answers `{ active: false }`. RFC 7662 section 2.2
+ * makes `token_type` optional; UTS keeps emitting `'refresh_token'` so existing CLI binaries that
+ * still require it keep parsing the response.
  */
 export const IntrospectionResponseSchema = z.discriminatedUnion('active', [
   z.strictObject({ active: z.literal(false) }),
   z.strictObject({
     active: z.literal(true),
-    token_type: z.literal('refresh_token'),
+    token_type: z.literal('refresh_token').optional(),
     client_id: z.string().min(1),
     sub: z.string().min(1),
     scope: z.string().min(1),

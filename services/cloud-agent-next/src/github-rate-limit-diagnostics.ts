@@ -1,3 +1,10 @@
+import {
+  classifyGitHubAccessDenialPhrase,
+  classifyGitHubRateLimitPhrase,
+  type GitHubAccessDenialPhraseSignal,
+  type GitHubRateLimitPhraseSignal,
+} from '@kilocode/worker-utils';
+
 export const GITHUB_RATE_LIMIT_DIAGNOSTIC_MAX_BODY_BYTES = 2 * 1024;
 export const GITHUB_RATE_LIMIT_DIAGNOSTIC_BODY_DEADLINE_MS = 100;
 export const GITHUB_RATE_LIMIT_MAX_RETRY_DELAY_MS = 30_000;
@@ -14,13 +21,7 @@ const HTTP_DATE_RE =
 
 const RETRY_AFTER_DELTA_SECONDS_RE = /^(?:0|[1-9]\d{0,9})$/;
 
-export type GitHubRateLimitBodySignal =
-  | 'primary_limit'
-  | 'secondary_limit'
-  | 'abuse_detection'
-  | 'too_many_requests'
-  | 'unavailable'
-  | 'none';
+export type GitHubRateLimitBodySignal = GitHubRateLimitPhraseSignal;
 
 export type GitHubRateLimitQuotaClass =
   | 'primary_exhausted'
@@ -28,10 +29,7 @@ export type GitHubRateLimitQuotaClass =
   | 'secondary_or_abuse_signal'
   | 'unknown';
 
-export type GitHubAccessDenialSignal =
-  | 'installation_token_denied'
-  | 'personal_token_denied'
-  | 'none';
+export type GitHubAccessDenialSignal = GitHubAccessDenialPhraseSignal;
 
 export type GitHubRateLimitDiagnostic = {
   upstreamStatus: 403 | 429;
@@ -143,34 +141,12 @@ export function resolveGitHubRateLimitRetryDelayMs(
 
 /** Classifies known provider phrases without retaining or returning the body. */
 export function classifyGitHubRateLimitBody(body: string): GitHubRateLimitBodySignal {
-  const normalized = body.toLowerCase().replace(/\s+/g, ' ');
-
-  if (/\bsecondary[ -]?rate[ -]?limit\b/.test(normalized)) return 'secondary_limit';
-  if (/\babuse detection\b|\babuse[- ]?detected\b/.test(normalized)) {
-    return 'abuse_detection';
-  }
-  if (
-    /\b(?:api|primary)[ -]?rate[ -]?limit\b/.test(normalized) ||
-    /\brate[ -]?limit(?: has been| is)? (?:exceeded|reached)\b/.test(normalized) ||
-    /\b(?:exceeded|reached) (?:the )?(?:api|primary|rate[ -]?limit)\b/.test(normalized)
-  ) {
-    return 'primary_limit';
-  }
-  if (/\btoo many requests\b|\b429\b/.test(normalized)) return 'too_many_requests';
-  if (/\bunavailable\b/.test(normalized)) return 'unavailable';
-  return 'none';
+  return classifyGitHubRateLimitPhrase(body);
 }
 
 /** Classifies GitHub's bounded permission-refusal phrases without retaining the body. */
 export function classifyGitHubAccessDenialBody(body: string): GitHubAccessDenialSignal {
-  const normalized = body.toLowerCase().replace(/\s+/g, ' ');
-  if (/\bresource not accessible by integration\b/.test(normalized)) {
-    return 'installation_token_denied';
-  }
-  if (/\bresource not accessible by personal access token\b/.test(normalized)) {
-    return 'personal_token_denied';
-  }
-  return 'none';
+  return classifyGitHubAccessDenialPhrase(body);
 }
 
 function quotaClassFor(

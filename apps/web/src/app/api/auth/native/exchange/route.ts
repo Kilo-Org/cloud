@@ -23,7 +23,6 @@ import {
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
 import { firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
-import { withCredentialIssuanceReceipt } from '@/lib/auth/credential-issuance-receipts';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import {
@@ -165,17 +164,13 @@ async function exchangeForDeviceSession(
         user: auth.user,
         verification,
       });
-      // The attested session and its signed pair are committed before this response exists.
-      return await withCredentialIssuanceReceipt(
-        NextResponse.json(
-          {
-            token: combined.token,
-            refreshToken: combined.refreshToken,
-            expiresIn: combined.expiresIn,
-          },
-          { status: 200, headers: { 'Cache-Control': 'no-store' } }
-        ),
-        { route: 'native_exchange', returnedRefresh: true }
+      return NextResponse.json(
+        {
+          token: combined.token,
+          refreshToken: combined.refreshToken,
+          expiresIn: combined.expiresIn,
+        },
+        { status: 200, headers: { 'Cache-Control': 'no-store' } }
       );
     } catch (error) {
       if (error instanceof KeyCollisionError) {
@@ -199,17 +194,13 @@ async function exchangeForDeviceSession(
       user: auth.user,
     });
 
-    // The device session and its signed pair are committed before this response exists.
-    return await withCredentialIssuanceReceipt(
-      NextResponse.json(
-        {
-          token: credentials.token,
-          refreshToken: credentials.refreshToken,
-          expiresIn: credentials.expiresIn,
-        },
-        { status: 200, headers: { 'Cache-Control': 'no-store' } }
-      ),
-      { route: 'native_exchange', returnedRefresh: true }
+    return NextResponse.json(
+      {
+        token: credentials.token,
+        refreshToken: credentials.refreshToken,
+        expiresIn: credentials.expiresIn,
+      },
+      { status: 200, headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (error) {
     if (error instanceof DeviceSessionOwnerUnavailableError) {

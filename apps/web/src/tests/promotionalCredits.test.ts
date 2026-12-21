@@ -1,8 +1,10 @@
 import { describe, it, expect, jest, afterEach } from '@jest/globals';
 import {
+  GRANT_MSG_CAP_REACHED,
   GRANT_MSG_UNEXPECTED_FAILURE,
   grantCreditForCategory,
   grantCreditForCategoryConfig,
+  invalidatePromoCapCache,
   redeemSelfServicePromoCode,
   SELF_SERVICE_PROMO_REDEMPTION_DISABLED_MESSAGE,
 } from '@kilocode/web-shared/lib/promotionalCredits';
@@ -305,6 +307,175 @@ describe('grantCreditForCategory', () => {
     });
     expect(secondResult.success).toBe(false);
     expect(secondResult.message).toContain('already been applied');
+  });
+
+  it.each([0, -1])(
+    'rejects non-positive total_redemptions_allowed (%s) before opening a transaction',
+    async cap => {
+      const user = await insertTestUser();
+      const category = `NONPOSITIVE_CAP_${crypto.randomUUID()}`;
+      const transaction = jest.spyOn(db, 'transaction');
+      try {
+        const result = await grantCreditForCategoryConfig(
+          { organization: null, user },
+          { credit_category: category, counts_as_selfservice: false },
+          { credit_category: category, amount_usd: 10, total_redemptions_allowed: cap }
+        );
+        expect(result.success).toBe(false);
+        expect(result.message).toContain(GRANT_MSG_CAP_REACHED);
+        expect(transaction).not.toHaveBeenCalled();
+      } finally {
+        transaction.mockRestore();
+      }
+    }
+  );
+
+  it('checks the redemption cap with a bounded existence query', async () => {
+    const user = await insertTestUser();
+    const category = `BOUNDED_CAP_QUERY_${crypto.randomUUID()}`;
+    let observedLimit: number | undefined;
+    let observedOffset: number | undefined;
+    const execute = jest.fn(async () => undefined);
+    const tx = {
+      execute,
+      select: jest.fn(() => {
+        const chain = {
+          from: () => chain,
+          where: () => chain,
+          limit: (n: number) => {
+            observedLimit = n;
+            return chain;
+          },
+          offset: (n: number) => {
+            observedOffset = n;
+            return chain;
+          },
+          then: (resolve: (value: unknown) => void) => resolve([{ one: 1 }]),
+        };
+        return chain;
+      }),
+    };
+
+    const result = await grantCreditForCategoryConfig(
+      { organization: null, user },
+      {
+        credit_category: category,
+        counts_as_selfservice: false,
+        dbOrTx: tx as never,
+      },
+      { credit_category: category, amount_usd: 10, total_redemptions_allowed: 5 }
+    );
+
+    expect(result.success).toBe(false);
+    expect(result.message).toContain(GRANT_MSG_CAP_REACHED);
+    expect(observedLimit).toBe(1);
+    expect(observedOffset).toBe(4);
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('short-circuits cached exhausted caps and bypasses the cache when the cap is raised', async () => {
+    const category = `CAP_CACHE_${crypto.randomUUID()}`;
+    const promoConfig: PromoCreditCategoryConfig = {
+      credit_category: category,
+      amount_usd: 10,
+      total_redemptions_allowed: 1,
+    };
+
+    try {
+      const firstUser = await insertTestUser();
+      assertNoError(
+        await grantCreditForCategoryConfig(
+          { organization: null, user: firstUser },
+          { credit_category: category, counts_as_selfservice: false },
+          promoConfig
+        )
+      );
+
+      const transaction = jest.spyOn(db, 'transaction');
+      try {
+        const atCapUser = await insertTestUser();
+        const atCapResult = await grantCreditForCategoryConfig(
+          { organization: null, user: atCapUser },
+          { credit_category: category, counts_as_selfservice: false },
+          promoConfig
+        );
+        expect(atCapResult.success).toBe(false);
+        expect(atCapResult.message).toContain(GRANT_MSG_CAP_REACHED);
+
+        transaction.mockClear();
+        const cachedUser = await insertTestUser();
+        const cachedResult = await grantCreditForCategoryConfig(
+          { organization: null, user: cachedUser },
+          { credit_category: category, counts_as_selfservice: false },
+          promoConfig
+        );
+        expect(cachedResult.success).toBe(false);
+        expect(cachedResult.message).toContain(GRANT_MSG_CAP_REACHED);
+        expect(transaction).not.toHaveBeenCalled();
+
+        const raisedUser = await insertTestUser();
+        const raisedResult = await grantCreditForCategoryConfig(
+          { organization: null, user: raisedUser },
+          { credit_category: category, counts_as_selfservice: false },
+          { ...promoConfig, total_redemptions_allowed: 2 }
+        );
+        assertNoError(raisedResult);
+        expect(transaction).toHaveBeenCalledTimes(1);
+      } finally {
+        transaction.mockRestore();
+      }
+    } finally {
+      invalidatePromoCapCache(category);
+    }
+  });
+
+  it('does not populate the cap cache from caller-supplied transactions', async () => {
+    const category = `CALLER_TX_NO_CACHE_${crypto.randomUUID()}`;
+    const promoConfig: PromoCreditCategoryConfig = {
+      credit_category: category,
+      amount_usd: 10,
+      total_redemptions_allowed: 1,
+    };
+
+    try {
+      const firstUser = await insertTestUser();
+      assertNoError(
+        await grantCreditForCategoryConfig(
+          { organization: null, user: firstUser },
+          { credit_category: category, counts_as_selfservice: false },
+          promoConfig
+        )
+      );
+
+      const transaction = jest.spyOn(db, 'transaction');
+      try {
+        const callerUser = await insertTestUser();
+        const callerResult = await db.transaction(tx =>
+          grantCreditForCategoryConfig(
+            { organization: null, user: callerUser },
+            { credit_category: category, counts_as_selfservice: false, dbOrTx: tx },
+            promoConfig
+          )
+        );
+        expect(callerResult.success).toBe(false);
+        expect(callerResult.message).toContain(GRANT_MSG_CAP_REACHED);
+
+        transaction.mockClear();
+        const selfUser = await insertTestUser();
+        const selfResult = await grantCreditForCategoryConfig(
+          { organization: null, user: selfUser },
+          { credit_category: category, counts_as_selfservice: false },
+          promoConfig
+        );
+        expect(selfResult.success).toBe(false);
+        expect(selfResult.message).toContain(GRANT_MSG_CAP_REACHED);
+        expect(transaction).toHaveBeenCalledTimes(1);
+      } finally {
+        transaction.mockRestore();
+      }
+    } finally {
+      invalidatePromoCapCache(category);
+    }
   });
 
   it('should enforce total_redemptions_allowed limit', async () => {

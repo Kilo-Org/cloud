@@ -6,9 +6,22 @@ import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import type { TRPCContext } from '../../types.js';
 import type * as BalanceValidation from '../../balance-validation.js';
 
-const { access, readReference, getPgDb, balance, getWorkerDb, collect } = vi.hoisted(() => ({
+const {
+  access,
+  readReference,
+  loadInput,
+  resolveTarget,
+  targetPolicy,
+  getPgDb,
+  balance,
+  getWorkerDb,
+  collect,
+} = vi.hoisted(() => ({
   access: vi.fn(),
   readReference: vi.fn(),
+  loadInput: vi.fn(),
+  resolveTarget: vi.fn(),
+  targetPolicy: vi.fn(),
   getPgDb: vi.fn(),
   balance: vi.fn(),
   collect: vi.fn(),
@@ -26,6 +39,15 @@ const { access, readReference, getPgDb, balance, getWorkerDb, collect } = vi.hoi
 vi.mock('@kilocode/cloud-agent-profile', async importOriginal => ({
   ...(await importOriginal<typeof CloudAgentProfile>()),
   readEnvironmentReference: readReference,
+  loadEnvironmentBuildInput: loadInput,
+}));
+vi.mock('../../environment-build/target.js', () => ({
+  resolveEnvironmentBuildTarget: resolveTarget,
+}));
+vi.mock('../../v1/admission.js', () => ({
+  environmentBuildTargetPolicy: targetPolicy,
+  managedComputeSkipsBalance: (admission: { policy: string; admitted: boolean }) =>
+    admission.policy === 'exempt' || (admission.policy === 'shadow' && admission.admitted),
 }));
 vi.mock('../../db/pg.js', () => ({ getPgDb }));
 vi.mock('../../environment-build/access.js', () => ({ environmentActorAccess: access }));
@@ -111,6 +133,18 @@ function scoped(actor = 'personal-user') {
 beforeEach(() => {
   vi.clearAllMocks();
   readReference.mockResolvedValue(ownEnvironment);
+  loadInput.mockResolvedValue({
+    reference: ownEnvironment,
+    repoFullName: 'acme/repo',
+    commands: [],
+    sandboxAllocation: null,
+    egressMode: null,
+  });
+  resolveTarget.mockResolvedValue({
+    ok: true,
+    target: { provider: 'cloudflare-containers', instance: 'standard-3' },
+  });
+  targetPolicy.mockResolvedValue({ policy: 'charged', admitted: true });
   access.mockResolvedValue('manage');
   getPgDb.mockReturnValue({} as WorkerDb);
   balance.mockResolvedValue({ success: true });
@@ -143,7 +177,6 @@ it('enforces signed build-read admission through the Worker entrypoint', async (
     ...context.env,
     ENVIRONMENT: 'development',
     NEXTAUTH_SECRET: { get: async () => 'fixture-legacy-signing' },
-    USER_BEARER_ACCEPT: 'legacy-and-uts',
     UTS_FEED: fixture.feed,
     HYPERDRIVE: { connectionString: 'postgres://fixture' },
   } as TRPCContext['env'];
@@ -313,6 +346,170 @@ describe('existing customer environment build calls', () => {
     await expect(
       harness.caller.cancelEnvironmentBuild({ environmentId, buildId })
     ).resolves.toEqual({ status: 'canceled' });
+  });
+
+  it.each([
+    { policy: 'exempt', admitted: true },
+    { policy: 'shadow', admitted: true },
+  ])('skips the compute balance for a %j managed target', async ({ policy, admitted }) => {
+    readReference.mockResolvedValue(customerEnvironment);
+    targetPolicy.mockResolvedValue({ policy, admitted });
+    const harness = setup();
+    await expect(
+      harness.caller.buildEnvironment({ environmentId, expectedRevision: 3, requestId: buildId })
+    ).resolves.toEqual({ status: 'accepted', buildId, created: true });
+    expect(balance).not.toHaveBeenCalled();
+    expect(harness.stub.requestBuild).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedTarget: { provider: 'cloudflare-containers', instance: 'standard-3' },
+      })
+    );
+  });
+
+  it('keeps the compute balance for a denied shadow managed target', async () => {
+    readReference.mockResolvedValue(customerEnvironment);
+    targetPolicy.mockResolvedValue({ policy: 'shadow', admitted: false });
+    balance.mockResolvedValue({ success: false, status: 402, message: 'no' });
+    const harness = setup();
+    await expect(
+      harness.caller.buildEnvironment({ environmentId, expectedRevision: 3, requestId: buildId })
+    ).resolves.toEqual({ status: 'rejected', reason: 'billing_blocked' });
+    expect(balance).toHaveBeenCalled();
+    expect(harness.stub.requestBuild).not.toHaveBeenCalled();
+  });
+
+  it('refuses a build when the coordinator resolves a different target than the waived one', async () => {
+    readReference.mockResolvedValue(customerEnvironment);
+    targetPolicy.mockResolvedValue({ policy: 'exempt', admitted: true });
+    resolveTarget.mockResolvedValue({
+      ok: true,
+      target: { provider: 'cloudflare-containers', instance: 'standard-3' },
+    });
+    const harness = setup();
+    harness.stub.requestBuild.mockResolvedValue({
+      status: 'rejected',
+      reason: 'unsupported_provider',
+    });
+    await expect(
+      harness.caller.buildEnvironment({ environmentId, expectedRevision: 3, requestId: buildId })
+    ).resolves.toEqual({ status: 'rejected', reason: 'unsupported_provider' });
+    expect(balance).not.toHaveBeenCalled();
+    expect(harness.stub.requestBuild).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedTarget: { provider: 'cloudflare-containers', instance: 'standard-3' },
+      })
+    );
+  });
+
+  it('rejects an unsupported target before the compute balance', async () => {
+    readReference.mockResolvedValue(customerEnvironment);
+    resolveTarget.mockResolvedValue({
+      ok: false,
+      provider: null,
+      reason: 'The build has no repository',
+    });
+    const harness = setup();
+    await expect(
+      harness.caller.buildEnvironment({ environmentId, expectedRevision: 3, requestId: buildId })
+    ).resolves.toEqual({ status: 'rejected', reason: 'unsupported_provider' });
+    expect(balance).not.toHaveBeenCalled();
+    expect(harness.stub.requestBuild).not.toHaveBeenCalled();
+  });
+});
+
+describe('tenant-bound credentials', () => {
+  const otherOrganizationId = '22222222-2222-4222-8222-222222222222';
+  const orgEnvironment = {
+    owner: { type: 'organization', id: organizationId },
+    configurationRevision: 3,
+  };
+
+  beforeEach(() => {
+    collect.mockResolvedValue({ safe: true, parameters: [] });
+  });
+
+  it('rejects an organization-bound legacy token outside its organization before any lookup', async () => {
+    const harness = setup({ legacyTokenOrganizationId: organizationId });
+    await expect(harness.caller.getEnvironmentBuildStatus({ environmentId })).rejects.toMatchObject(
+      { code: 'FORBIDDEN' }
+    );
+    await expect(
+      harness.caller.getEnvironmentBuildStatus({
+        environmentId,
+        kilocodeOrganizationId: otherOrganizationId,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      harness.caller.getEnvironmentNetworkSecretPins({ environmentId })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      harness.caller.getEnvironmentNetworkSecretPins({
+        environmentId,
+        kilocodeOrganizationId: otherOrganizationId,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(readReference).not.toHaveBeenCalled();
+    expect(access).not.toHaveBeenCalled();
+    expect(collect).not.toHaveBeenCalled();
+    expect(harness.stub.status).not.toHaveBeenCalled();
+  });
+
+  it('permits an organization-bound legacy token on its own organization', async () => {
+    readReference.mockResolvedValue(orgEnvironment);
+    const harness = setup({ legacyTokenOrganizationId: organizationId });
+    await expect(
+      harness.caller.getEnvironmentBuildStatus({
+        environmentId,
+        kilocodeOrganizationId: organizationId,
+      })
+    ).resolves.toEqual(status);
+    await expect(
+      harness.caller.getEnvironmentNetworkSecretPins({
+        environmentId,
+        kilocodeOrganizationId: organizationId,
+      })
+    ).resolves.toEqual({ safe: true, parameters: [] });
+  });
+
+  it('rejects a personal-bound hosted token on any organization scope', async () => {
+    const harness = setup({ hostedTenant: { organizationId: null } });
+    await expect(
+      harness.caller.getEnvironmentBuildStatus({
+        environmentId,
+        kilocodeOrganizationId: organizationId,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      harness.caller.getEnvironmentNetworkSecretPins({
+        environmentId,
+        kilocodeOrganizationId: organizationId,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(readReference).not.toHaveBeenCalled();
+    expect(collect).not.toHaveBeenCalled();
+  });
+
+  it('rejects an organization-bound hosted token on personal and other organization scopes', async () => {
+    const harness = setup({ hostedTenant: { organizationId: organizationId } });
+    await expect(
+      harness.caller.getEnvironmentNetworkSecretPins({ environmentId })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      harness.caller.getEnvironmentNetworkSecretPins({
+        environmentId,
+        kilocodeOrganizationId: otherOrganizationId,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(readReference).not.toHaveBeenCalled();
+    expect(collect).not.toHaveBeenCalled();
+
+    readReference.mockResolvedValue(orgEnvironment);
+    await expect(
+      harness.caller.getEnvironmentNetworkSecretPins({
+        environmentId,
+        kilocodeOrganizationId: organizationId,
+      })
+    ).resolves.toEqual({ safe: true, parameters: [] });
   });
 });
 

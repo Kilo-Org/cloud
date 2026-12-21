@@ -23,6 +23,7 @@ import {
 } from '@/lib/security-agent/db/security-config';
 import {
   lockWorkGrantIntegration,
+  previewWorkGrantIntegration,
   workGrantEnrollment,
 } from '@/lib/agent-config/db/unattended-work-grants';
 import {
@@ -95,7 +96,11 @@ import {
   type SecuritySyncPreconditionCode,
 } from '@kilocode/app-shared/security-agent';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import {
   SaveSecurityConfigInputSchema,
@@ -136,6 +141,7 @@ import {
   DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
   DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
   DEFAULT_SECURITY_AGENT_CONFIG,
+  resolveSecurityAgentModels,
 } from '@/lib/security-agent/core/constants';
 import {
   trackSecurityAgentEnabled,
@@ -174,7 +180,11 @@ type SecurityAgentDeps<TExtra = {}> = {
   resolveOwner: (ctx: TRPCContext, input: TExtra) => Owner;
   resolveSecurityOwner: (ctx: TRPCContext, input: TExtra) => SecurityReviewOwner;
   resolveResourceId: (ctx: TRPCContext, input: TExtra) => string;
-  verifyFindingOwnership: (finding: SecurityFinding, ctx: TRPCContext, input: TExtra) => boolean;
+  verifyFindingOwnership: (
+    finding: Pick<SecurityFinding, 'owned_by_user_id' | 'owned_by_organization_id'>,
+    ctx: TRPCContext,
+    input: TExtra
+  ) => boolean;
   getIntegration: (ctx: TRPCContext, input: TExtra) => Promise<Integration>;
   getStatusIntegration?: (ctx: TRPCContext, input: TExtra) => Promise<Integration>;
   trackingExtras: (ctx: TRPCContext, input: TExtra) => { organizationId?: string };
@@ -854,11 +864,12 @@ async function settleSecurityLedgerForTerminalCommand(params: {
 // only heavy field no list UI reads. The detail procedure `getFinding` still
 // returns it. The web detail dialog is fed from the list
 // and reads `analysis` and `remediationSummary` (including `latestAttempt`),
-// so both stay fully intact. The decorator needs the full row, so the SQL
-// select stays untouched and the response nulls `raw_data` after decoration.
+// so both stay fully intact. The list SQL projects only `raw_data.updated_at`
+// for remediation freshness checks, and the response nulls `raw_data` after
+// decoration.
 
 function toFindingListItem(
-  finding: SecurityFindingWithRemediation
+  finding: Omit<SecurityFindingWithRemediation, 'raw_data'> & { raw_data: unknown }
 ): SecurityFindingWithRemediation {
   return { ...finding, raw_data: null };
 }
@@ -921,6 +932,24 @@ function securityAgentPreconditionError(
   });
 }
 
+function assertSecurityWorkGrantIntegration(
+  owner: Owner,
+  integration: Awaited<ReturnType<typeof previewWorkGrantIntegration>>,
+  config: Parameters<typeof getRepoFullNamesInScope>[2]
+): string {
+  if (
+    !integration ||
+    !hasSecurityReviewPermissions(integration) ||
+    getRepoFullNamesInScope(owner, integration, config).length === 0
+  ) {
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: 'Select an accessible repository before enabling automatic analysis.',
+    });
+  }
+  return integration.id;
+}
+
 function securityWorkGrant(ctx: TRPCContext, owner: Owner) {
   const enroll = workGrantEnrollment(
     ctx,
@@ -930,6 +959,22 @@ function securityWorkGrant(ctx: TRPCContext, owner: Owner) {
   if (!enroll) return undefined;
   return {
     enroll,
+    preflight: async (
+      connection: DrizzleConnection,
+      config: Parameters<typeof getRepoFullNamesInScope>[2]
+    ) => {
+      const selected = await getIntegrationForOwner(owner, 'github', undefined, connection);
+      const integration =
+        selected &&
+        (await previewWorkGrantIntegration(
+          connection,
+          selected.id,
+          owner,
+          'github',
+          'security-auto-analysis'
+        ));
+      assertSecurityWorkGrantIntegration(owner, integration, config);
+    },
     integration: async (
       tx: DrizzleTransaction,
       config: Parameters<typeof getRepoFullNamesInScope>[2]
@@ -944,17 +989,7 @@ function securityWorkGrant(ctx: TRPCContext, owner: Owner) {
           'github',
           'security-auto-analysis'
         ));
-      if (
-        !integration ||
-        !hasSecurityReviewPermissions(integration) ||
-        getRepoFullNamesInScope(owner, integration, config).length === 0
-      ) {
-        throw new TRPCError({
-          code: 'PRECONDITION_FAILED',
-          message: 'Select an accessible repository before enabling automatic analysis.',
-        });
-      }
-      return integration.id;
+      return assertSecurityWorkGrantIntegration(owner, integration, config);
     },
   };
 }
@@ -1066,18 +1101,10 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         };
       }
 
-      const triageModelSlug =
-        result.storedConfig.triage_model_slug ??
-        result.storedConfig.model_slug ??
-        result.config.triage_model_slug ??
-        DEFAULT_SECURITY_AGENT_TRIAGE_MODEL;
-      const analysisModelSlug =
-        result.storedConfig.analysis_model_slug ??
-        result.storedConfig.model_slug ??
-        result.config.analysis_model_slug ??
-        DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL;
-      const remediationModelSlug =
-        result.config.remediation_model_slug ?? DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL;
+      const resolvedModels = resolveSecurityAgentModels(result.storedConfig);
+      const triageModelSlug = resolvedModels.triageModel;
+      const analysisModelSlug = resolvedModels.analysisModel;
+      const remediationModelSlug = resolvedModels.remediationModel;
 
       return {
         hasConfig: true,
@@ -1129,16 +1156,13 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         const resourceId = deps.resolveResourceId(ctx, input);
 
         const existingConfig = await getSecurityAgentConfigWithStatus(owner);
+        const existingModels = existingConfig
+          ? resolveSecurityAgentModels(existingConfig.storedConfig)
+          : undefined;
         const existingTriageModelSlug =
-          existingConfig?.storedConfig.triage_model_slug ??
-          existingConfig?.storedConfig.model_slug ??
-          existingConfig?.config.triage_model_slug ??
-          DEFAULT_SECURITY_AGENT_TRIAGE_MODEL;
+          existingModels?.triageModel ?? DEFAULT_SECURITY_AGENT_TRIAGE_MODEL;
         const existingAnalysisModelSlug =
-          existingConfig?.storedConfig.analysis_model_slug ??
-          existingConfig?.storedConfig.model_slug ??
-          existingConfig?.config.analysis_model_slug ??
-          DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL;
+          existingModels?.analysisModel ?? DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL;
         const beforeState = existingConfig
           ? {
               autoSyncEnabled: existingConfig.config.auto_sync_enabled,

@@ -37,6 +37,19 @@ const localNetworkDevOrigins = [
   ...(process.env.APP_URL_OVERRIDE ? [new URL(process.env.APP_URL_OVERRIDE).hostname] : []),
 ];
 
+// Next tests these expressions against the raw request URL, before path decoding.
+const privateDevRequestPaths = [
+  '/factory-workflow-approval',
+  '/api/auth/factory/workflow-approval',
+  '/api/internal/factory/workflow-approval',
+  '/api/auth/uts/callback',
+].map(path => {
+  const rawPath = Array.from(path, char => `(?:${char}|%${char.charCodeAt(0).toString(16)})`).join(
+    ''
+  );
+  return new RegExp(`^${rawPath}(?:/|%2f)*(?:\\?|$)`, 'i');
+});
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
@@ -66,6 +79,11 @@ const nextConfig = {
   // e.g. the final lines of the Terms paragraph. Hide it; compile and runtime
   // errors are still surfaced without the indicator.
   devIndicators: false,
+  logging: {
+    incomingRequests: {
+      ignore: [/factory-auth/i, ...privateDevRequestPaths],
+    },
+  },
 
   // Matches the gateway routes' 1800s maxDuration. Next's default of 30s cuts off
   // AI gateway requests proxied to a local apps/ai-gateway. Vercel ignores this
@@ -91,20 +109,6 @@ const nextConfig = {
       afterFiles: [
         // /config.json is handled by src/app/config.json/route.ts which merges
         // Kilo-specific schema additions on top of the upstream opencode schema.
-        // PostHog reverse proxy rewrites — specific routes MUST come before the catch-all
-        {
-          source: '/ingest/static/:path*',
-          destination: 'https://us-assets.i.posthog.com/static/:path*',
-        },
-        {
-          source: '/ingest/decide',
-          destination: 'https://us.i.posthog.com/decide',
-        },
-        // Catch-all must be last — otherwise it swallows /decide and /static
-        {
-          source: '/ingest/:path*',
-          destination: 'https://us.i.posthog.com/:path*',
-        },
         // RFC 9728 §3.1 document for the web STS canary route. The path is the canary's own
         // resource path, so this rewrite serves only that resource; it must stay equal to
         // `STS_CANARY_METADATA_PATH` in src/lib/sts-canary-metadata.ts.
@@ -147,6 +151,11 @@ const nextConfig = {
         source: '/organizations/:id/subscription',
         destination: '/organizations/:id/subscriptions',
         permanent: true,
+      },
+      {
+        source: '/admin/:tool(safety-identifiers|bulk-block|blacklisted-domains)',
+        destination: '/admin/abuse?tool=:tool',
+        permanent: false,
       },
     ];
   },
@@ -204,6 +213,18 @@ const nextConfig = {
             value: 'require-corp',
           },
         ],
+      },
+      {
+        // Public profile avatars are embedded cross-origin (desktop/mobile/docs/clients);
+        // override the global `/(.*)` `same-origin` CORP header.
+        source: '/api/avatars/:id',
+        headers: [{ key: 'Cross-Origin-Resource-Policy', value: 'cross-origin' }],
+      },
+      {
+        // WebAuthn related origins are fetched cross-origin without credentials;
+        // override the global `/(.*)` `same-origin` CORP header.
+        source: '/.well-known/webauthn',
+        headers: [{ key: 'Cross-Origin-Resource-Policy', value: 'cross-origin' }],
       },
       {
         source: '/s/:path*',

@@ -22,25 +22,149 @@ const LEASE = 'bot_runtime_lease';
 const STOP = 'bot_runtime_stop';
 const LOCAL_STOP = 'bot_local_stop';
 const RENEWAL_WINDOW_SECONDS = 60;
+const CACHE_TTL_MS = 60_000;
+
+type BotRuntimeSnapshot = {
+  fetchedAt: number;
+  hasReservation: boolean;
+  reservation: BotReservation | null;
+  lease: BotLease | null;
+  stopped: boolean;
+};
 
 export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessionId: string) {
   let pendingRenewal: Promise<string> | undefined;
-  async function read() {
+  let cache: BotRuntimeSnapshot | undefined;
+  let cacheVersion = 0;
+  let hydration: { version: number; promise: Promise<BotRuntimeSnapshot> } | undefined;
+
+  function updateCache(update: (state: BotRuntimeSnapshot) => BotRuntimeSnapshot): void {
+    cacheVersion++;
+    if (cache === undefined) return;
+    cache = update(cache);
+  }
+
+  function invalidate(): void {
+    cacheVersion++;
+    cache = undefined;
+    hydration = undefined;
+  }
+
+  function setReservation(reservation: BotReservation): void {
+    updateCache(state => ({ ...state, hasReservation: true, reservation }));
+  }
+
+  function setLease(lease: BotLease | null): void {
+    updateCache(state => ({ ...state, lease }));
+  }
+
+  function seedCacheIfVersion(
+    reservation: BotReservation,
+    lease: BotLease,
+    expectedVersion: number
+  ): void {
+    if (cache !== undefined || cacheVersion !== expectedVersion) return;
+    cacheVersion++;
+    cache = {
+      fetchedAt: Date.now(),
+      hasReservation: true,
+      reservation,
+      lease,
+      stopped: false,
+    };
+  }
+
+  function markStopped(): void {
+    updateCache(state => ({ ...state, stopped: true }));
+  }
+
+  async function putCached(key: string, value: unknown, apply: () => void): Promise<void> {
+    try {
+      await ctx.storage.put(key, value);
+    } catch (error) {
+      invalidate();
+      throw error;
+    }
+    apply();
+  }
+
+  async function deleteCached(key: string, apply: () => void): Promise<void> {
+    try {
+      await ctx.storage.delete(key);
+    } catch (error) {
+      invalidate();
+      throw error;
+    }
+    apply();
+  }
+
+  async function hydrate(): Promise<BotRuntimeSnapshot> {
     const [reservation, lease, stop] = await Promise.all([
       ctx.storage.get<unknown>(RESERVATION),
       ctx.storage.get<unknown>(LEASE),
       ctx.storage.get(STOP),
     ]);
-    const binding = botReservationSchema.safeParse(reservation);
-    const delegation = botLeaseSchema.safeParse(lease);
+    let parsedReservation: BotReservation | null = null;
+    if (reservation !== undefined) {
+      const parsed = botReservationSchema.safeParse(reservation);
+      if (parsed.success) parsedReservation = parsed.data;
+    }
+    let parsedLease: BotLease | null = null;
+    if (lease !== undefined) {
+      const parsed = botLeaseSchema.safeParse(lease);
+      if (parsed.success) parsedLease = parsed.data;
+    }
+    return {
+      fetchedAt: Date.now(),
+      hasReservation: reservation !== undefined,
+      reservation: parsedReservation,
+      lease: parsedLease,
+      stopped: stop !== undefined,
+    };
+  }
+
+  async function loadSnapshot(): Promise<BotRuntimeSnapshot> {
+    for (;;) {
+      if (cache !== undefined) {
+        if (Date.now() - cache.fetchedAt < CACHE_TTL_MS) return cache;
+        cache = undefined;
+        cacheVersion++;
+      }
+      let active = hydration;
+      if (active === undefined) {
+        const version = cacheVersion;
+        active = {
+          version,
+          promise: hydrate().then(state => {
+            if (cacheVersion === version) cache = state;
+            return state;
+          }),
+        };
+        hydration = active;
+      }
+      const awaiting = active;
+      try {
+        const state = await awaiting.promise;
+        if (cacheVersion === awaiting.version) return state;
+      } catch (error) {
+        if (hydration === awaiting) hydration = undefined;
+        throw error;
+      } finally {
+        if (hydration === awaiting) hydration = undefined;
+      }
+    }
+  }
+
+  async function read() {
+    const state = await loadSnapshot();
     if (
-      stop !== undefined ||
-      !binding.success ||
-      binding.data.sessionId !== sessionId ||
-      !delegation.success
+      state.stopped ||
+      state.reservation === null ||
+      state.reservation.sessionId !== sessionId ||
+      state.lease === null
     )
       return null;
-    return { reservation: binding.data, lease: delegation.data };
+    return { reservation: state.reservation, lease: state.lease };
   }
 
   async function stop(
@@ -53,7 +177,7 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
     ]);
     if (saved === undefined) return 'confirmed';
     const reservation = botReservationSchema.parse(saved);
-    if (status === undefined) await ctx.storage.put(STOP, 'pending');
+    if (status === undefined) await putCached(STOP, 'pending', markStopped);
     let localStopped = localStatus === 'confirmed';
     if (!localStopped) {
       localStopped = await cancelLocalWork(localStatus === 'workspace-pending');
@@ -66,8 +190,8 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
         if (error instanceof TRPCError && error.code === 'SERVICE_UNAVAILABLE') return 'retry';
         throw error;
       }
-      await ctx.storage.delete(LEASE);
-      await ctx.storage.put(STOP, 'revoked');
+      await deleteCached(LEASE, () => setLease(null));
+      await putCached(STOP, 'revoked', markStopped);
     }
     if (!localStopped) return 'retry';
     return status === 'pending' || localStatus === 'workspace-pending'
@@ -99,6 +223,7 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
       ctx.id.name !== sessionDoName(reservation.binding.subject, reservation.sessionId)
     )
       return { kind: 'denied' };
+    let expectedVersion = cacheVersion;
     const [saved, stop, consumed] = await Promise.all([
       ctx.storage.get<unknown>(RESERVATION),
       ctx.storage.get(STOP),
@@ -121,17 +246,25 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
       reservation = current.data;
     } else {
       if (alreadyRegistered) return { kind: 'denied' };
-      await ctx.storage.put(RESERVATION, reservation);
+      await putCached(RESERVATION, reservation, () => setReservation(reservation));
+      expectedVersion++;
     }
     try {
       let token: string | null;
       if (lease === undefined) {
         const issued = await requestBotRuntime({ env, ctx, reservation, request: { launchToken } });
-        await ctx.storage.put(LEASE, issued);
+        await putCached(LEASE, issued, () => setLease(issued));
+        expectedVersion++;
+        seedCacheIfVersion(reservation, issued, expectedVersion);
         token = issued.token;
       } else {
         if (lease.state !== 'active') return { kind: 'denied' };
-        token = lease.expiresAt > now ? lease.token : await getToken();
+        if (lease.expiresAt > now) {
+          seedCacheIfVersion(reservation, lease, expectedVersion);
+          token = lease.token;
+        } else {
+          token = await getToken();
+        }
       }
       if (token === null) return { kind: 'denied' };
       return {
@@ -180,13 +313,14 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
         ) {
           throw new RuntimeAuthorizationRevokedError();
         }
-        await ctx.storage.put(LEASE, renewed);
+        await putCached(LEASE, renewed, () => setLease(renewed));
         return renewed.token;
       } catch (error) {
         if (!(error instanceof TRPCError) || error.code !== 'FORBIDDEN') throw error;
         const current = await read();
         if (current?.lease.delegationId === lease.delegationId) {
-          await ctx.storage.put(LEASE, { ...current.lease, state: 'revoked' });
+          const revoked = { ...current.lease, state: 'revoked' as const };
+          await putCached(LEASE, revoked, () => setLease(revoked));
         }
         throw new RuntimeAuthorizationRevokedError();
       }
@@ -209,16 +343,16 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
 
   /** The stored reservation, independent of a lease or metadata; used by deletion. */
   async function reservation(): Promise<BotReservation | null> {
-    const parsed = botReservationSchema.safeParse(await ctx.storage.get(RESERVATION));
-    return parsed.success && parsed.data.sessionId === sessionId ? parsed.data : null;
+    const state = await loadSnapshot();
+    return state.reservation?.sessionId === sessionId ? state.reservation : null;
   }
 
   async function isStopped(): Promise<boolean> {
-    return (await ctx.storage.get(STOP)) !== undefined;
+    return (await loadSnapshot()).stopped;
   }
 
   async function hasReservation(): Promise<boolean> {
-    return (await ctx.storage.get(RESERVATION)) !== undefined;
+    return (await loadSnapshot()).hasReservation;
   }
 
   return {
@@ -230,6 +364,7 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
     stop,
     isStopped,
     hasReservation,
+    invalidate,
     recordPendingWorkspaceCancellation,
   };
 }

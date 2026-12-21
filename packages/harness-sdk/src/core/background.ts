@@ -1,5 +1,5 @@
-import { Duration, Effect, PubSub, Queue, Schedule, Stream } from 'effect';
-import { askHeld, type SessionBusyError, whileFree } from './ask.js';
+import { Duration, Effect, PubSub, Queue, Ref, Stream } from 'effect';
+import { askHeld, type SessionBusyError, whileFreeWaiting } from './ask.js';
 import type { ModelError } from './model.js';
 import { type Continued, takeRun, wake, type Waiting } from './queue.js';
 import type { StoreError } from './storage.js';
@@ -23,15 +23,15 @@ import type { Wiring } from './wiring.js';
  */
 
 /**
- * How long to wait before trying again when a question is already streaming.
+ * How long a round the session started on its own waits for a question in
+ * flight before giving up and telling the caller.
  *
  * One session does one thing at a time, so a round that is ready mid-question
- * waits for it. Nothing is lost by waiting: what it will say is already in
- * hand, and the round is built fresh on each attempt.
+ * waits for the current holder's release token. Nothing is lost by waiting:
+ * what it will say is already in hand, and the round is built fresh once the
+ * session is free.
  */
-const whenBusy = Schedule.spaced(Duration.millis(50)).pipe(
-  Schedule.upTo({ duration: Duration.minutes(5) })
-);
+const busyTimeout = Duration.minutes(5);
 
 const partsIn = (run: readonly Waiting[]) => run.flatMap(one => one.parts);
 
@@ -60,31 +60,39 @@ const sayFailed =
  * while nothing had been sent.
  */
 const attempt = (wiring: Wiring): Effect.Effect<void, SessionBusyError> =>
-  whileFree(
-    wiring,
-    Effect.flatMap(takeRun(wiring.pending), (run): Effect.Effect<void> => {
-      const answering = idsIn(run);
-      const say = (one: Continued) => PubSub.publish(wiring.continued, one);
-      /* An empty run is what a cancelled message leaves behind. It starts no
-         round rather than asking the model nothing at all. */
-      return run.length === 0
-        ? Effect.void
-        : Stream.runForEach(askHeld(wiring)(partsIn(run), run[0]?.options), event =>
-            say({ answering, event })
-          ).pipe(Effect.catch(sayFailed(wiring, answering)));
+  Effect.asVoid(
+    whileFreeWaiting(wiring, {
+      ready: Effect.map(Ref.get(wiring.pending.waiting), waiting => waiting.length > 0),
+      work: Effect.flatMap(takeRun(wiring.pending), (run): Effect.Effect<void> => {
+        const answering = idsIn(run);
+        const say = (one: Continued) => PubSub.publish(wiring.continued, one);
+        /* An empty run is what a cancelled message leaves behind. It starts no
+           round rather than asking the model nothing at all. */
+        return run.length === 0
+          ? Effect.void
+          : Stream.runForEach(
+              askHeld(wiring)(partsIn(run), run[0]?.options, run[0]?.kind === 'toolResult'),
+              event => say({ answering, event })
+            ).pipe(Effect.catch(sayFailed(wiring, answering)));
+      }),
+      wait: busyTimeout,
     })
   );
 
 /**
- * What the driver does with a round it never got to run: tells the caller, and
- * rings the bell again for the line that still holds the message.
+ * What the driver does with a round it never got to run: tells the caller when
+ * the line still holds something.
+ *
+ * If everything waiting was cancelled while the session stayed busy, there is
+ * no round left to fail and nothing to announce.
  */
 const giveUp =
   (wiring: Wiring) =>
   (failed: SessionBusyError): Effect.Effect<void> =>
-    Effect.andThen(
-      PubSub.publish(wiring.continued, { answering: [], failed }),
-      wake(wiring.pending)
+    Effect.flatMap(Ref.get(wiring.pending.waiting), held =>
+      held.length === 0
+        ? Effect.void
+        : Effect.asVoid(PubSub.publish(wiring.continued, { answering: [], failed }))
     );
 
 /**
@@ -94,26 +102,32 @@ const giveUp =
  * runs whether or not anybody is watching. A queued message that nobody listens
  * for is still asked; only the events go unseen, and the transcript holds them.
  *
- * A round is retried while the session is busy and given up on when the model
- * or the store refuses it. The failure goes out on `continued` as one more
- * thing that happened, marked with the message it was owed to. It is not a
- * failure of the stream: the driver goes straight back to the line, and a
- * caller who lost their subscription to the first refused round would never
- * hear about any round after it.
+ * A round waits for the session to go free on the holder's release token and is
+ * given up on when the model or the store refuses it. The failure goes out on
+ * `continued` as one more thing that happened, marked with the message it was
+ * owed to. It is not a failure of the stream: the driver goes straight back to
+ * the line, and a caller who lost their subscription to the first refused
+ * round would never hear about any round after it.
+ *
+ * A wakeup token whose entries were already taken out or cancelled finds an
+ * empty line and starts no round at all. When a round finishes, whatever is
+ * still waiting gets its token back: a dropped duplicate wakeup must not strand
+ * a second queued message.
  */
 const drivePending = (wiring: Wiring): Effect.Effect<void> =>
   Effect.forever(
     Effect.andThen(
       Queue.take(wiring.pending.arrived),
-      attempt(wiring).pipe(
-        Effect.retry({ while: () => true, schedule: whenBusy }),
-        /* Five minutes of a session that never went free. Nothing was taken out
-           of the line, so the entries are still in it: they are shown by
-           `queued` and they can still be cancelled. The token that pointed at
-           them is spent, though, so the bell is rung again — otherwise the line
-           waits on the next thing to join it, and a caller's last message is
-           never asked. */
-        Effect.catch(giveUp(wiring))
+      Effect.flatMap(Ref.get(wiring.pending.waiting), waiting =>
+        waiting.length === 0
+          ? Effect.void
+          : attempt(wiring).pipe(
+              /* Five minutes of a session that never went free leaves nothing
+                 taken out of the line: the entries are still shown by `queued`
+                 and can still be cancelled, and the wakeup below retries them. */
+              Effect.catch(giveUp(wiring)),
+              Effect.andThen(wake(wiring.pending))
+            )
       )
     )
   );

@@ -1,8 +1,4 @@
-import {
-  ENKRYPT_CONFIGURABLE_PII_ENTITIES,
-  EnkryptInputDetectorsUpdateSchema,
-  type EnkryptInputDetectors,
-} from '@kilocode/db/schema-types';
+import { EnkryptInputDetectorsSchema, type EnkryptInputDetectors } from '@kilocode/db/schema-types';
 import type * as z from 'zod';
 import { ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 
@@ -39,23 +35,12 @@ export function parseLineList(text: string): string[] {
 }
 
 /**
- * The old form also offered IP addresses and URLs, which saves now reject and the gateway no longer
- * detects, so the draft drops them; otherwise the form could not save at all. The draft also holds
- * policy violation off, as every save stores it: a draft that kept a policy saved on would never
- * match the saved response, and the page would autosave in a loop.
+ * The draft holds policy violation off, as every save stores it: a draft that kept a policy saved
+ * on would never match the saved response, and the page would autosave in a loop.
  */
-function configurablePiiEntities(
-  entities: EnkryptInputDetectors['pii']['entities']
-): EnkryptInputDetectors['pii']['entities'] {
-  return entities.filter(entity =>
-    ENKRYPT_CONFIGURABLE_PII_ENTITIES.some(configurable => configurable === entity)
-  );
-}
-
 export function toDraftDetectors(detectors: EnkryptInputDetectors): EnkryptInputDetectorsDraft {
   return {
     ...detectors,
-    pii: { ...detectors.pii, entities: configurablePiiEntities(detectors.pii.entities) },
     policy_violation: { ...detectors.policy_violation, enabled: false },
     keyword_detector: {
       ...detectors.keyword_detector,
@@ -127,7 +112,7 @@ export function getEnkryptGuardrailsIssues(draft: EnkryptGuardrailsDraft): Enkry
   }
   addSchemaIssues(
     issues,
-    EnkryptInputDetectorsUpdateSchema.safeParse(fromDraftDetectors(draft.detectors))
+    EnkryptInputDetectorsSchema.safeParse(fromDraftDetectors(draft.detectors))
   );
   return issues;
 }

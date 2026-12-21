@@ -21,6 +21,8 @@ import {
   staffRefusalTrpcError,
 } from '@kilocode/web-shared/lib/admin/admin-guard';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
+import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
+
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { defineTestUser, insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
@@ -496,8 +498,12 @@ describe('baseProcedure audit context', () => {
 });
 
 describe('requireStaffAuthority', () => {
-  const originalSwitch = process.env.ADMIN_STEP_UP_ENABLED;
+  const setStepUpEnabled = (enabled: boolean) => {
+    setAdminStepUpEnabledForTest(enabled);
+  };
+
   const orgTarget = { kind: 'organization', id: 'org-1' } as const;
+
   const staffRouter = createTRPCRouter({
     twice: baseProcedure.query(async ({ ctx }) => {
       const first = await requireStaffAuthority(ctx, {
@@ -544,11 +550,11 @@ describe('requireStaffAuthority', () => {
   const createStaffCaller = createCallerFactory(staffRouter);
 
   beforeEach(() => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'false';
+    setStepUpEnabled(false);
   });
 
   afterEach(() => {
-    process.env.ADMIN_STEP_UP_ENABLED = originalSwitch;
+    setAdminStepUpEnabledForTest(undefined);
   });
 
   test('admits an admin browser session once per procedure call and action', async () => {
@@ -601,8 +607,9 @@ describe('requireStaffAuthority', () => {
   });
 
   test('refuses a legacy session with no web session id before the caller check', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setStepUpEnabled(true);
     const admin = await insertTestUser({ is_admin: true });
+
     // No web session id: no step-up proof could ever bind this session, so it never holds staff
     // authority, and the caller's own check is not reached.
     const caller = createStaffCaller(
@@ -616,7 +623,7 @@ describe('requireStaffAuthority', () => {
   });
 
   test('runs the caller check before the proof, so a refused check never reaches it', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setStepUpEnabled(true);
     const admin = await insertTestUser({ is_admin: true });
     const caller = createStaffCaller(ctxFor({ user: admin, credential: 'session' }));
 

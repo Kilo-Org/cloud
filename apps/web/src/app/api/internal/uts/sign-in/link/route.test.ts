@@ -1,0 +1,516 @@
+import type { AccountImportContinuityRead } from '@kilocode/uts-contracts';
+import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
+import { OPENAI_ISSUER } from '@kilocode/web-shared/lib/auth/openai/config';
+import { WebAuthorityHoldUnavailable } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+
+const mockVerifyInternalServiceCall = jest.fn();
+const mockWebAccountCopyEnabled = jest.fn(() => true);
+const mockFindUserById = jest.fn();
+const mockAuthorizeSignInMethodChange = jest.fn();
+const mockIsEmailBlacklisted = jest.fn<Promise<boolean>, [string]>(async () => false);
+const mockLinkAccountToExistingUser = jest.fn();
+const mockSettleMirror = jest.fn();
+const mockCaptureException = jest.fn();
+const mockReadContinuity = jest.fn<Promise<AccountImportContinuityRead>, []>();
+
+jest.mock('@sentry/nextjs', () => ({
+  captureException: (...args: unknown[]) => mockCaptureException(...args),
+}));
+jest.mock('@/lib/internal-api-auth', () => ({
+  verifyInternalServiceCall: (...args: unknown[]) => mockVerifyInternalServiceCall(...args),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-config', () => ({
+  webAccountCopyEnabled: () => mockWebAccountCopyEnabled(),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-provider-registration', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/account-import-provider-registration'),
+  createUtsImportContinuityReader: () => mockReadContinuity,
+}));
+jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
+  findUserById: (...args: unknown[]) => mockFindUserById(...args),
+}));
+jest.mock('@/lib/auth/sign-in-method-change', () => ({
+  authorizeSignInMethodChange: (...args: unknown[]) => mockAuthorizeSignInMethodChange(...args),
+}));
+jest.mock('@kilocode/web-shared/lib/blacklist-domains-config', () => ({
+  isEmailBlacklisted: (email: string) => mockIsEmailBlacklisted(email),
+}));
+jest.mock('@/lib/user', () => ({
+  linkAccountToExistingUser: (...args: unknown[]) => mockLinkAccountToExistingUser(...args),
+}));
+jest.mock('@/lib/auth/uts-signin-settle', () => ({
+  settleMirror: (...args: unknown[]) => mockSettleMirror(...args),
+}));
+
+import { POST } from './route';
+
+const USER = defineTestUser({ id: 'user-link-1', google_user_email: 'owner@example.com' });
+const recentObservedAt = () => new Date().toISOString();
+
+function makeRequest(body: Record<string, unknown>) {
+  return new Request('http://localhost:3000/api/internal/uts/sign-in/link', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockWebAccountCopyEnabled.mockReturnValue(true);
+  mockVerifyInternalServiceCall.mockResolvedValue({
+    ok: true,
+    deployment: { environment: 'production' },
+  });
+  mockFindUserById.mockResolvedValue(USER);
+  mockAuthorizeSignInMethodChange.mockResolvedValue({ refusal: null, ssoAuthority: null });
+  mockIsEmailBlacklisted.mockResolvedValue(false);
+  mockLinkAccountToExistingUser.mockResolvedValue({ success: true, user: USER });
+  mockSettleMirror.mockResolvedValue({ outcome: 'ready', accountId: USER.id });
+  mockReadContinuity.mockResolvedValue({
+    status: 'read',
+    registrations: {
+      anthropic: {
+        status: 'attested',
+        pair: {
+          sourceEnvironment: 'production',
+          basis: 'same_registration',
+          legacy: { issuer: CLAUDE_OIDC_ISSUER, clientId: 'claude-client-1', teamId: null },
+          uts: { issuer: CLAUDE_OIDC_ISSUER, clientId: 'claude-client-1', teamId: null },
+          utsRegistrationVersion: `sha256:${'a'.repeat(64)}`,
+          evidence: 'test-evidence',
+        },
+      },
+      openai: {
+        status: 'attested',
+        pair: {
+          sourceEnvironment: 'production',
+          basis: 'same_registration',
+          legacy: { issuer: OPENAI_ISSUER, clientId: 'openai-client-1', teamId: null },
+          uts: { issuer: OPENAI_ISSUER, clientId: 'openai-client-1', teamId: null },
+          utsRegistrationVersion: `sha256:${'a'.repeat(64)}`,
+          evidence: 'test-evidence',
+        },
+      },
+      anaconda: {
+        status: 'attested',
+        pair: {
+          sourceEnvironment: 'production',
+          basis: 'public_oidc_subject',
+          legacy: {
+            issuer: 'https://auth.anaconda.com/api/auth',
+            clientId: 'anaconda-web-client',
+            teamId: null,
+          },
+          uts: {
+            issuer: 'https://auth.anaconda.com/api/auth',
+            clientId: 'anaconda-uts-client',
+            teamId: null,
+          },
+          utsRegistrationVersion: `sha256:${'a'.repeat(64)}`,
+          evidence: 'test-evidence',
+        },
+      },
+    },
+  });
+});
+
+describe('POST /api/internal/uts/sign-in/link', () => {
+  it('returns 404 when web account copy is disabled', async () => {
+    mockWebAccountCopyEnabled.mockReturnValue(false);
+    const res = await POST(
+      makeRequest({
+        accountId: USER.id,
+        provider: 'github',
+        subject: '998877',
+        email: 'octo@example.com',
+        emailVerified: true,
+        clientId: 'github-client-1',
+        observedAt: recentObservedAt(),
+      })
+    );
+    expect(res.status).toBe(404);
+    expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
+  });
+
+  it('links an OAuth method with UTS import proof, explicit notice context, and settles the mirror', async () => {
+    const res = await POST(
+      makeRequest({
+        accountId: USER.id,
+        provider: 'github',
+        subject: '998877',
+        email: 'octo@example.com',
+        emailVerified: true,
+        clientId: 'github-client-1',
+        name: 'Octo Cat',
+        imageUrl: 'https://avatars.githubusercontent.com/u/998877',
+        observedAt: recentObservedAt(),
+        clientIp: '198.51.100.7',
+      })
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ outcome: 'linked' });
+    expect(mockLinkAccountToExistingUser).toHaveBeenCalledWith(
+      USER.id,
+      expect.objectContaining({
+        provider: 'github',
+        provider_account_id: '998877',
+        google_user_email: 'octo@example.com',
+        google_user_name: 'Octo Cat',
+      }),
+      undefined,
+      expect.objectContaining({
+        auditRequest: { route: '/api/internal/uts/sign-in/link', ip: '198.51.100.7' },
+        noticeRequest: expect.objectContaining({
+          actor: 'owner',
+          ip: '198.51.100.7',
+          location: null,
+          device: null,
+        }),
+        utsImportProof: expect.objectContaining({
+          provider: 'github',
+          providerAccountId: '998877',
+          subject: '998877',
+          issuer: 'https://github.com/login/oauth',
+          clientId: 'github-client-1',
+          verifiedEmail: 'octo@example.com',
+          sourceEnvironment: 'production',
+        }),
+      })
+    );
+    expect(mockSettleMirror).toHaveBeenCalledWith(
+      expect.objectContaining({
+        subject: USER.id,
+        sso: false,
+        expected: { provider: 'github', subject: '998877' },
+      })
+    );
+  });
+
+  it('never writes an unproven email or substitutes the primary email on non-Anaconda methods', async () => {
+    const res = await POST(
+      makeRequest({
+        accountId: USER.id,
+        provider: 'github',
+        subject: 'unverified-sub',
+        email: 'unverified@example.com',
+        emailVerified: false,
+        clientId: 'github-client-1',
+        observedAt: recentObservedAt(),
+      })
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ outcome: 'linked' });
+    expect(mockLinkAccountToExistingUser).toHaveBeenCalledWith(
+      USER.id,
+      expect.objectContaining({
+        provider: 'github',
+        provider_account_id: 'unverified-sub',
+        google_user_email: '',
+      }),
+      undefined,
+      expect.objectContaining({
+        utsImportProof: expect.objectContaining({
+          verifiedEmail: null,
+        }),
+      })
+    );
+  });
+
+  it('refuses Anaconda links with unverified or missing email without writing any row', async () => {
+    for (const payload of [
+      { email: 'person@example.com', emailVerified: false },
+      { email: null, emailVerified: false },
+      { email: null, emailVerified: true },
+    ]) {
+      const res = await POST(
+        makeRequest({
+          accountId: USER.id,
+          provider: 'anaconda',
+          subject: 'ana-sub-1',
+          ...payload,
+          clientId: 'anaconda-uts-client',
+          observedAt: recentObservedAt(),
+        })
+      );
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ outcome: 'refused', reason: 'email_unverified' });
+    }
+    expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
+  });
+
+  it('refuses continuity-unqualified methods before writing any DB row', async () => {
+    // OpenAI requires continuity approval; without UTS_ACCOUNT_IMPORT_PROVIDERS approval, refuse.
+    const res = await POST(
+      makeRequest({
+        accountId: USER.id,
+        provider: 'openai',
+        subject: 'oai-sub-1',
+        email: 'owner@example.com',
+        emailVerified: true,
+        clientId: 'oai-client-unapproved',
+        observedAt: recentObservedAt(),
+      })
+    );
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { outcome: string; reason?: string };
+    expect(body.outcome).toBe('refused');
+    expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
+  });
+
+  it('qualifies Claude subjects with CLAUDE_OIDC_ISSUER when continuity is approved', async () => {
+    const prior = process.env;
+    process.env = {
+      ...prior,
+      NODE_ENV: 'production',
+      VERCEL: '1',
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      UTS_BROWSER_SESSIONS: 'on',
+      UTS_ACCOUNT_IMPORT_PROVIDERS: 'claude',
+      CLAUDE_SIGN_IN_CLIENT_ID: 'claude-client-1',
+    };
+    try {
+      const res = await POST(
+        makeRequest({
+          accountId: USER.id,
+          provider: 'anthropic',
+          subject: 'claude-sub-1',
+          email: 'owner@example.com',
+          emailVerified: true,
+          clientId: 'claude-client-1',
+          observedAt: recentObservedAt(),
+        })
+      );
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ outcome: 'linked' });
+      expect(mockLinkAccountToExistingUser).toHaveBeenCalledWith(
+        USER.id,
+        expect.objectContaining({
+          provider: 'claude',
+          provider_account_id: `${CLAUDE_OIDC_ISSUER}#claude-sub-1`,
+        }),
+        undefined,
+        expect.objectContaining({
+          utsImportProof: expect.objectContaining({
+            provider: 'claude',
+            issuer: CLAUDE_OIDC_ISSUER,
+            subject: 'claude-sub-1',
+          }),
+        })
+      );
+    } finally {
+      process.env = prior;
+    }
+  });
+
+  it('qualifies OpenAI subjects with OPENAI_ISSUER when continuity is approved', async () => {
+    const prior = process.env;
+    process.env = {
+      ...prior,
+      NODE_ENV: 'production',
+      VERCEL: '1',
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      UTS_BROWSER_SESSIONS: 'on',
+      UTS_ACCOUNT_IMPORT_PROVIDERS: 'openai',
+      OPENAI_CLIENT_ID: 'openai-client-1',
+    };
+    try {
+      const res = await POST(
+        makeRequest({
+          accountId: USER.id,
+          provider: 'openai',
+          subject: 'oai-sub-1',
+          email: 'owner@example.com',
+          emailVerified: true,
+          clientId: 'openai-client-1',
+          observedAt: recentObservedAt(),
+        })
+      );
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ outcome: 'linked' });
+      expect(mockLinkAccountToExistingUser).toHaveBeenCalledWith(
+        USER.id,
+        expect.objectContaining({
+          provider: 'openai',
+          provider_account_id: `${OPENAI_ISSUER}#oai-sub-1`,
+        }),
+        undefined,
+        expect.objectContaining({
+          utsImportProof: expect.objectContaining({
+            provider: 'openai',
+            issuer: OPENAI_ISSUER,
+            subject: 'oai-sub-1',
+          }),
+        })
+      );
+    } finally {
+      process.env = prior;
+    }
+  });
+
+  it('returns sso_required when organization SSO policy forbids linking the provider', async () => {
+    mockAuthorizeSignInMethodChange.mockResolvedValue({
+      refusal: 'ssoLinkNotAllowed',
+      ssoAuthority: null,
+    });
+    const res = await POST(
+      makeRequest({
+        accountId: USER.id,
+        provider: 'github',
+        subject: '998877',
+        email: 'octo@example.com',
+        emailVerified: true,
+        clientId: 'github-client-1',
+        observedAt: recentObservedAt(),
+      })
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ outcome: 'sso_required' });
+    expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
+  });
+
+  it('maps ACCOUNT-ALREADY-LINKED, PROVIDER-ALREADY-LINKED, and WebAuthorityHoldUnavailable cleanly', async () => {
+    const base = {
+      accountId: USER.id,
+      provider: 'github',
+      subject: '998877',
+      email: 'octo@example.com',
+      emailVerified: true,
+      clientId: 'github-client-1',
+      observedAt: recentObservedAt(),
+    };
+
+    mockLinkAccountToExistingUser.mockResolvedValueOnce({
+      success: false,
+      error: 'ACCOUNT-ALREADY-LINKED',
+    });
+    expect(await (await POST(makeRequest(base))).json()).toEqual({ outcome: 'method_in_use' });
+
+    mockLinkAccountToExistingUser.mockResolvedValueOnce({
+      success: false,
+      error: 'PROVIDER-ALREADY-LINKED',
+    });
+    expect(await (await POST(makeRequest(base))).json()).toEqual({
+      outcome: 'provider_already_linked',
+    });
+
+    mockLinkAccountToExistingUser.mockRejectedValueOnce(new WebAuthorityHoldUnavailable('hold'));
+    expect(await (await POST(makeRequest(base))).json()).toEqual({ outcome: 'retry' });
+  });
+
+  it('propagates settleMirror retry and refusal outcomes instead of returning false linked', async () => {
+    const base = {
+      accountId: USER.id,
+      provider: 'github',
+      subject: '998877',
+      email: 'octo@example.com',
+      emailVerified: true,
+      clientId: 'github-client-1',
+      observedAt: recentObservedAt(),
+    };
+
+    mockSettleMirror.mockResolvedValueOnce({ outcome: 'retry' });
+    expect(await (await POST(makeRequest(base))).json()).toEqual({ outcome: 'retry' });
+
+    mockSettleMirror.mockResolvedValueOnce({ outcome: 'refused', reason: 'unsupported_snapshot' });
+    expect(await (await POST(makeRequest(base))).json()).toEqual({
+      outcome: 'refused',
+      reason: 'unsupported_snapshot',
+    });
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+
+    mockSettleMirror.mockRejectedValueOnce(new Error('network blip'));
+    expect(await (await POST(makeRequest(base))).json()).toEqual({ outcome: 'retry' });
+  });
+
+  it('refuses blocked or missing accounts without writing', async () => {
+    mockFindUserById.mockResolvedValueOnce(null);
+    expect(
+      await (
+        await POST(
+          makeRequest({
+            accountId: USER.id,
+            provider: 'github',
+            subject: '998877',
+            email: null,
+            emailVerified: false,
+            clientId: 'github-client-1',
+            observedAt: recentObservedAt(),
+          })
+        )
+      ).json()
+    ).toEqual({ outcome: 'refused', reason: 'account_not_found' });
+
+    mockFindUserById.mockResolvedValueOnce(
+      defineTestUser({
+        id: USER.id,
+        blocked_at: '2026-12-01T00:00:00.000Z',
+        blocked_reason: 'spam',
+      })
+    );
+    expect(
+      await (
+        await POST(
+          makeRequest({
+            accountId: USER.id,
+            provider: 'github',
+            subject: '998877',
+            email: 'octo@example.com',
+            emailVerified: true,
+            clientId: 'github-client-1',
+            observedAt: recentObservedAt(),
+          })
+        )
+      ).json()
+    ).toEqual({ outcome: 'refused', reason: 'account_blocked' });
+  });
+
+  it('refuses stale (>10m) and future (>60s) observedAt timestamps without writing', async () => {
+    const stale = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+    const future = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+
+    for (const observedAt of [stale, future]) {
+      const res = await POST(
+        makeRequest({
+          accountId: USER.id,
+          provider: 'github',
+          subject: 'skew-sub',
+          email: 'octo@example.com',
+          emailVerified: true,
+          clientId: 'github-client-1',
+          observedAt,
+        })
+      );
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ outcome: 'refused', reason: 'proof_unavailable' });
+    }
+    expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
+  });
+
+  it('returns 503 retry and reports to Sentry when an unexpected dependency error escapes', async () => {
+    mockFindUserById.mockRejectedValueOnce(new Error('pg pool timeout'));
+    const res = await POST(
+      makeRequest({
+        accountId: USER.id,
+        provider: 'github',
+        subject: '998877',
+        email: 'octo@example.com',
+        emailVerified: true,
+        clientId: 'github-client-1',
+        observedAt: recentObservedAt(),
+      })
+    );
+
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ outcome: 'retry' });
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+  });
+});

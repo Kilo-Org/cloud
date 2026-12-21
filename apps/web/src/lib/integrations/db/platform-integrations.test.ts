@@ -17,11 +17,10 @@ import {
   createPendingIntegration,
   findIntegrationByInstallationId,
   findGitLabIntegrationByWebhookToken,
+  isPlatformIntegrationOwnerActive,
   findGitHubBotLinkIntegrations,
   suspendIntegration,
   suspendIntegrationForOwner,
-  unsuspendIntegration,
-  unsuspendIntegrationForOwner,
   updateIntegrationMetadataForOwner,
   upsertPlatformIntegrationForOwner,
 } from './platform-integrations';
@@ -1205,28 +1204,6 @@ describe('upsertPlatformIntegrationForOwner', () => {
       expect(lite?.suspended_at).toBeNull();
     });
 
-    test('unsuspendIntegration with app type leaves the owner sibling app-type row suspended', async () => {
-      await seedOrgSiblings();
-      await db
-        .update(platform_integrations)
-        .set({ integration_status: 'suspended' })
-        .where(
-          and(
-            eq(platform_integrations.platform, 'github'),
-            eq(platform_integrations.owned_by_organization_id, orgId)
-          )
-        );
-
-      await unsuspendIntegration(orgId, 'github', 'standard');
-
-      const rows = await getOrgRows();
-      expect(rows).toHaveLength(2);
-      const standard = rows.find(row => row.github_app_type === 'standard');
-      const lite = rows.find(row => row.github_app_type === 'lite');
-      expect(standard?.integration_status).toBe('active');
-      expect(lite?.integration_status).toBe('suspended');
-    });
-
     test('deleteIntegrationForOwner with app type leaves the owner sibling app-type row', async () => {
       await seedUserSiblings();
 
@@ -1254,28 +1231,6 @@ describe('upsertPlatformIntegrationForOwner', () => {
       const lite = rows.find(row => row.github_app_type === 'lite');
       expect(standard?.integration_status).toBe('suspended');
       expect(lite?.integration_status).toBe('active');
-    });
-
-    test('unsuspendIntegrationForOwner with app type leaves the owner sibling app-type row suspended', async () => {
-      await seedUserSiblings();
-      await db
-        .update(platform_integrations)
-        .set({ integration_status: 'suspended' })
-        .where(
-          and(
-            eq(platform_integrations.platform, 'github'),
-            eq(platform_integrations.owned_by_user_id, userId)
-          )
-        );
-
-      await unsuspendIntegrationForOwner({ type: 'user', id: userId }, 'github', 'standard');
-
-      const rows = await getUserRows();
-      expect(rows).toHaveLength(2);
-      const standard = rows.find(row => row.github_app_type === 'standard');
-      const lite = rows.find(row => row.github_app_type === 'lite');
-      expect(standard?.integration_status).toBe('active');
-      expect(lite?.integration_status).toBe('suspended');
     });
 
     // Two rows for the same owner, same app type, but different installation
@@ -1362,28 +1317,6 @@ describe('upsertPlatformIntegrationForOwner', () => {
       expect(sibling?.suspended_at).toBeNull();
     });
 
-    test('unsuspendIntegration with installation id leaves the same-owner same-app-type sibling suspended', async () => {
-      await seedOrgSameAppTypeSiblings();
-      await db
-        .update(platform_integrations)
-        .set({ integration_status: 'suspended' })
-        .where(
-          and(
-            eq(platform_integrations.platform, 'github'),
-            eq(platform_integrations.owned_by_organization_id, orgId)
-          )
-        );
-
-      await unsuspendIntegration(orgId, 'github', 'standard', destructiveInstallId);
-
-      const rows = await getOrgRows();
-      expect(rows).toHaveLength(2);
-      const matched = rows.find(row => row.platform_installation_id === destructiveInstallId);
-      const sibling = rows.find(row => row.platform_installation_id === siblingInstallId);
-      expect(matched?.integration_status).toBe('active');
-      expect(sibling?.integration_status).toBe('suspended');
-    });
-
     test('deleteIntegrationForOwner with installation id leaves the same-owner same-app-type sibling', async () => {
       await seedUserSameAppTypeSiblings();
 
@@ -1417,33 +1350,6 @@ describe('upsertPlatformIntegrationForOwner', () => {
       const sibling = rows.find(row => row.platform_installation_id === siblingInstallId);
       expect(matched?.integration_status).toBe('suspended');
       expect(sibling?.integration_status).toBe('active');
-    });
-
-    test('unsuspendIntegrationForOwner with installation id leaves the same-owner same-app-type sibling suspended', async () => {
-      await seedUserSameAppTypeSiblings();
-      await db
-        .update(platform_integrations)
-        .set({ integration_status: 'suspended' })
-        .where(
-          and(
-            eq(platform_integrations.platform, 'github'),
-            eq(platform_integrations.owned_by_user_id, userId)
-          )
-        );
-
-      await unsuspendIntegrationForOwner(
-        { type: 'user', id: userId },
-        'github',
-        'standard',
-        destructiveInstallId
-      );
-
-      const rows = await getUserRows();
-      expect(rows).toHaveLength(2);
-      const matched = rows.find(row => row.platform_installation_id === destructiveInstallId);
-      const sibling = rows.find(row => row.platform_installation_id === siblingInstallId);
-      expect(matched?.integration_status).toBe('active');
-      expect(sibling?.integration_status).toBe('suspended');
     });
   });
 
@@ -1869,6 +1775,108 @@ describe('findGitLabIntegrationByWebhookToken', () => {
     await insertGitLabIntegration({ metadata: { auth_type: 'oauth' } });
 
     expect(await findGitLabIntegrationByWebhookToken('secret-known')).toBeNull();
+  });
+});
+
+describe('isPlatformIntegrationOwnerActive', () => {
+  afterEach(cleanupDbForTest);
+
+  test('accepts an active organization owner', async () => {
+    const organizationId = crypto.randomUUID();
+    await db.insert(organizations).values({ id: organizationId, name: 'Active org' });
+
+    await expect(
+      isPlatformIntegrationOwnerActive({
+        owned_by_organization_id: organizationId,
+        owned_by_user_id: null,
+      })
+    ).resolves.toBe(true);
+  });
+
+  test('rejects a soft-deleted organization owner', async () => {
+    const organizationId = crypto.randomUUID();
+    await db.insert(organizations).values({
+      id: organizationId,
+      name: 'Deleted org',
+      deleted_at: new Date().toISOString(),
+    });
+
+    await expect(
+      isPlatformIntegrationOwnerActive({
+        owned_by_organization_id: organizationId,
+        owned_by_user_id: null,
+      })
+    ).resolves.toBe(false);
+  });
+
+  test('rejects a missing organization owner', async () => {
+    await expect(
+      isPlatformIntegrationOwnerActive({
+        owned_by_organization_id: crypto.randomUUID(),
+        owned_by_user_id: null,
+      })
+    ).resolves.toBe(false);
+  });
+
+  test('accepts an unblocked personal owner', async () => {
+    const user = await insertTestUser();
+
+    await expect(
+      isPlatformIntegrationOwnerActive({
+        owned_by_organization_id: null,
+        owned_by_user_id: user.id,
+      })
+    ).resolves.toBe(true);
+  });
+
+  test('rejects a personal owner blocked by timestamp', async () => {
+    const user = await insertTestUser({ blocked_at: new Date().toISOString() });
+
+    await expect(
+      isPlatformIntegrationOwnerActive({
+        owned_by_organization_id: null,
+        owned_by_user_id: user.id,
+      })
+    ).resolves.toBe(false);
+  });
+
+  test('rejects a personal owner blocked by reason', async () => {
+    const user = await insertTestUser({ blocked_reason: 'terms violation' });
+
+    await expect(
+      isPlatformIntegrationOwnerActive({
+        owned_by_organization_id: null,
+        owned_by_user_id: user.id,
+      })
+    ).resolves.toBe(false);
+  });
+
+  test('rejects a missing personal owner', async () => {
+    await expect(
+      isPlatformIntegrationOwnerActive({
+        owned_by_organization_id: null,
+        owned_by_user_id: 'missing-user',
+      })
+    ).resolves.toBe(false);
+  });
+
+  test('rejects malformed owner columns', async () => {
+    const organizationId = crypto.randomUUID();
+    const user = await insertTestUser();
+    await db.insert(organizations).values({ id: organizationId, name: 'Malformed org' });
+
+    await expect(
+      isPlatformIntegrationOwnerActive({
+        owned_by_organization_id: organizationId,
+        owned_by_user_id: user.id,
+      })
+    ).resolves.toBe(false);
+    await expect(
+      isPlatformIntegrationOwnerActive({
+        owned_by_organization_id: null,
+        owned_by_user_id: null,
+      })
+    ).resolves.toBe(false);
   });
 });
 

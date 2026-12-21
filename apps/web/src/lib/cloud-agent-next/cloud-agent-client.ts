@@ -18,7 +18,8 @@ import { TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import { type TRPC_ERROR_CODE_KEY } from '@trpc/server/rpc';
 import * as z from 'zod';
-import type { AgentConfig } from '@kilocode/db/schema-types';
+import type { RuntimeAgentInput, RuntimeSkillInput } from '@cloud-agent-shared/runtime-profile';
+export type { RuntimeAgentInput, RuntimeSkillInput };
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
 import { isNetworkSecretStoreRejectionMessage } from '@kilocode/worker-utils/network-secrets';
@@ -106,6 +107,7 @@ import {
   readCloudAgentErrorFields,
   UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
   isUnconfirmedInitialAdmission,
+  isUnconfirmedMessageSend,
   isRetryableSessionAuthorizationUnavailable,
   SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE,
   WORKER_SESSION_NOT_FOUND_MESSAGE,
@@ -138,24 +140,6 @@ type MCPRemoteServerConfig = {
 };
 
 type MCPServerConfig = MCPLocalServerConfig | MCPRemoteServerConfig;
-
-/** Runtime skill materialized into the sandbox. `rawMarkdown` is written verbatim to SKILL.md;
- * `files` holds companion files keyed by relative path (excluding SKILL.md). */
-export type RuntimeSkillInput = {
-  name: string;
-  rawMarkdown: string;
-  files?: Record<string, string>;
-};
-
-/**
- * Custom kilo agent materialized into `KILO_CONFIG_CONTENT.agent.<slug>`.
- * Mirrors the CLI's AgentConfig shape from `@kilocode/db/schema-types`.
- */
-export type RuntimeAgentInput = {
-  slug: string;
-  name: string;
-  config: AgentConfig;
-};
 
 /**
  * Type definitions for cloud-agent-next API procedures
@@ -229,6 +213,7 @@ type PrepareSessionSharedFields = {
   /** The parent worktree when this session starts from another worktree. */
   parentWorktreeId?: string;
   autoCommit?: boolean;
+  autoBranch?: boolean;
   condenseOnComplete?: boolean;
   /** Custom text to append to the system prompt (required when mode is 'custom') */
   appendSystemPrompt?: string;
@@ -292,8 +277,8 @@ export type GetSandboxSelectionOptionsInput = {
   /** With `repositoryType`, resolves saved repository overrides into `effectiveDestination`. */
   repositoryFullName?: string;
   /**
-   * The work the choice is for. `review` uses organization eligibility and the
-   * Vercel runtime the review tools need; omission keeps the general offer.
+   * The work the choice is for. `review` applies organization eligibility and
+   * the provider tools code review needs; omission keeps the general offer.
    */
   capability?: 'review';
 };
@@ -647,7 +632,8 @@ export function rethrowCloudAgentError(error: unknown): never {
       const workerError = new TRPCError({ code, message: error.message, cause: error });
       if (
         getHTTPStatusCodeFromError(workerError) < 500 ||
-        isUnconfirmedInitialAdmission(code, error.message)
+        isUnconfirmedInitialAdmission(code, error.message) ||
+        isUnconfirmedMessageSend(code, error.message)
       ) {
         throw workerError;
       }
@@ -879,7 +865,10 @@ type CloudAgentNextTRPCClient = {
     query: (input: GetSessionInput) => Promise<unknown>;
   };
   getPreparationAttempts: {
-    query: (input: GetSessionInput) => Promise<PreparationAttempt[]>;
+    query: (
+      input: GetSessionInput,
+      options?: { context: { organizationId: string } }
+    ) => Promise<PreparationAttempt[]>;
   };
   getEgressAudit: {
     query: (input: GetEgressAuditInput) => Promise<unknown>;
@@ -1420,10 +1409,17 @@ export class CloudAgentNextClient {
   }
 
   /** The session's preparation attempts, as its stream replays them. */
-  async getPreparationAttempts(cloudAgentSessionId: string): Promise<PreparationAttempt[]> {
+  async getPreparationAttempts(
+    cloudAgentSessionId: string,
+    organizationId?: string
+  ): Promise<PreparationAttempt[]> {
     return this.request(
       'getPreparationAttempts',
-      () => this.client.getPreparationAttempts.query({ cloudAgentSessionId }),
+      () =>
+        this.client.getPreparationAttempts.query(
+          { cloudAgentSessionId },
+          organizationId === undefined ? undefined : { context: { organizationId } }
+        ),
       { cloudAgentSessionId }
     );
   }

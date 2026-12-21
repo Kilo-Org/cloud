@@ -262,20 +262,31 @@ describe('api metrics sender, sts', () => {
     expect(sentTarget()).toBe(`${LOCAL_URL}/ingest/api-metrics`);
   });
 
-  test.each(['', 'https://sts.example.test'])(
-    'a local process with STS_URL=%j mints only from loopback',
-    async stsUrl => {
-      mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
-      const { sender } = await loadSender({ url: LOCAL_URL, runtime: LOCAL, stsUrl });
-      sender.emitApiMetrics(params);
-      await runDeferred();
+  test('a local process with unset STS_URL mints from loopback', async () => {
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
+    const { sender } = await loadSender({ url: LOCAL_URL, runtime: LOCAL, stsUrl: '' });
+    sender.emitApiMetrics(params);
+    await runDeferred();
 
-      expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(LOCAL_STS_ISSUER);
-      expect(sentTarget()).toBe(`${LOCAL_URL}/ingest/api-metrics`);
-    }
-  );
+    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(LOCAL_STS_ISSUER);
+    expect(sentTarget()).toBe(`${LOCAL_URL}/ingest/api-metrics`);
+  });
 
-  test('Vercel production never mints from the loopback issuer', async () => {
+  test('a local process with a mismatched non-empty STS_URL fails closed', async () => {
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
+    const { sender } = await loadSender({
+      url: LOCAL_URL,
+      runtime: LOCAL,
+      stsUrl: 'https://sts.example.test',
+    });
+    sender.emitApiMetrics(params);
+    await runDeferred();
+
+    expect(mockCreateHttpServiceTokens).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  test('Vercel production with a loopback STS_URL fails closed instead of minting', async () => {
     mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
     const { sender } = await loadSender({
       runtime: PRODUCTION,
@@ -284,8 +295,8 @@ describe('api metrics sender, sts', () => {
     sender.emitApiMetrics(params);
     await runDeferred();
 
-    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.production);
-    expect(sentTarget()).toBe(`${PRODUCTION_URL}/ingest/api-metrics`);
+    expect(mockCreateHttpServiceTokens).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   test('one token client serves every send of the process', async () => {

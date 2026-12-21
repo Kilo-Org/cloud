@@ -24,6 +24,7 @@ import {
   deviceMessagePage,
   deviceNoPasskeyBlocked,
   escapeHtml,
+  grantLimitManageHref,
   signInPage,
   unavailablePage,
   page,
@@ -89,6 +90,11 @@ const DecisionSchema = z.strictObject({
 const UNKNOWN_CODE = 'That code is unknown or has expired. Check the code on your device.';
 const TOO_MANY = 'Too many wrong codes. Try again in an hour.';
 
+/** Runs `work` in the request's identity-store reuse scope when the caller provides one. */
+function runInStoreScope<Result>(deps: DeviceDeps, work: () => Promise<Result>): Promise<Result> {
+  return deps.withStoreScope === undefined ? work() : deps.withStoreScope(work);
+}
+
 /**
  * What a code look-up may offer as SSO. A page that can approve gets the configured setting: its
  * hidden form is only for the reactive refusal, which reads the live authority itself. Only a
@@ -110,6 +116,9 @@ async function ssoAvailableFor(
     return false;
   }
   try {
+    // The availability read leaves the Worker for STS: end any held identity-store
+    // connection before it instead of pinning a pooled socket across the request.
+    deps.releaseStore?.();
     return await ssoStartAvailable(ssoDomain(device.accountEmail));
   } catch {
     return false;
@@ -142,6 +151,18 @@ function firstPartyOrganizationFor(
  * upgrade a link code, and the typed continuation is sealed to this account and row.
  */
 async function startOrganizationSso(
+  request: Request,
+  deps: DeviceDeps,
+  params: Params,
+  normalized: string,
+  cookie: string
+): Promise<Response> {
+  return await runInStoreScope(deps, () =>
+    startOrganizationSsoWork(request, deps, params, normalized, cookie)
+  );
+}
+
+async function startOrganizationSsoWork(
   request: Request,
   deps: DeviceDeps,
   params: Params,
@@ -431,7 +452,7 @@ async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Respon
   const fromUrl = url.searchParams.get('user_code');
   if (fromUrl !== null) return queryLinkRedirect(request, fromUrl);
   const continuation = continuationOf(request);
-  let handoff = continuation?.code ?? null;
+  const state = { handoff: continuation?.code ?? null };
   const ended = (response: Response) => {
     if (continuation !== null) response.headers.append('Set-Cookie', continuation.endCookie);
     return response;
@@ -441,11 +462,25 @@ async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Respon
     ended(
       signInPage({
         ...signInChoices(deps.methods, request, UTS_DEVICE_VERIFICATION_PATH),
-        device: { handoff },
+        device: { handoff: state.handoff },
         ...(notice === undefined ? {} : { notice }),
       })
     );
   if (cookie === null) return signIn();
+  return await runInStoreScope(deps, () =>
+    showEntryPageWithSession(request, deps, cookie, continuation, state, ended, signIn)
+  );
+}
+
+async function showEntryPageWithSession(
+  request: Request,
+  deps: DeviceDeps,
+  cookie: string,
+  continuation: ReturnType<typeof continuationOf>,
+  state: { handoff: string | null },
+  ended: (response: Response) => Response,
+  signIn: (notice?: string) => Response
+): Promise<Response> {
   try {
     const tokenHash = await sha256(cookie);
     const session = await deps.signIn(store =>
@@ -458,7 +493,7 @@ async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Respon
       continuation === null
         ? null
         : await verifiedTypedBinding(request, await importUserCodeKey(deps.userCodeSecret));
-    if (typed !== null) handoff = formatUserCode(typed.normalized);
+    if (typed !== null) state.handoff = formatUserCode(typed.normalized);
     const sso = deps.methods.settings.sso;
     const ssoStartAvailable = deps.methods.ssoStartAvailable;
     // The entry page reads the session's approval state whenever a session is present. A stale
@@ -478,6 +513,9 @@ async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Respon
     ) {
       let available = false;
       try {
+        // The availability read leaves the Worker for STS: end any held identity-store
+        // connection before it instead of pinning a pooled socket across the request.
+        deps.releaseStore?.();
         available = await ssoStartAvailable(ssoDomain(session.accountEmail));
       } catch {
         // A failed availability read falls through to the code entry page.
@@ -537,7 +575,7 @@ async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Respon
     if (approval !== null && session.recent && !approval.hasPasskey && !approval.hasFreshStepUp) {
       return ended(
         deviceCodeEntryPage(
-          handoff !== null
+          state.handoff !== null
             ? 'Approving a code from a link needs a passkey this account does not have. Type the code shown on your device instead.'
             : null,
           null,
@@ -545,7 +583,7 @@ async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Respon
         )
       );
     }
-    return ended(deviceCodeEntryPage(null, handoff));
+    return ended(deviceCodeEntryPage(null, state.handoff));
   } catch (error) {
     // The way back keeps the continuation, whose cookie this failure leaves in place.
     return unavailablePage(
@@ -571,15 +609,17 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
   const entered = form.params.one('user_code');
   const normalized = entered.status === 'present' ? normalizeUserCode(entered.value) : null;
   if (normalized === null) return deviceCodeEntryPage(UNKNOWN_CODE, null);
-  if (form.params.one('sso_org').status === 'present') {
-    return startOrganizationSso(request, deps, form.params, normalized, cookie);
-  }
-  const linkedParam = form.params.one('linked_code');
-  const source: UserCodeSource =
-    linkedParam.status === 'present' && normalizeUserCode(linkedParam.value) === normalized
-      ? 'link'
-      : 'typed';
-  return await renderDeviceLookup(request, deps, cookie, normalized, source);
+  return await runInStoreScope(deps, async () => {
+    if (form.params.one('sso_org').status === 'present') {
+      return startOrganizationSso(request, deps, form.params, normalized, cookie);
+    }
+    const linkedParam = form.params.one('linked_code');
+    const source: UserCodeSource =
+      linkedParam.status === 'present' && normalizeUserCode(linkedParam.value) === normalized
+        ? 'link'
+        : 'typed';
+    return await renderDeviceLookup(request, deps, cookie, normalized, source);
+  });
 }
 
 /**
@@ -589,6 +629,19 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
  * approve goes through SSO first, keeping the code and its source in a fresh continuation.
  */
 async function renderDeviceLookup(
+  request: Request,
+  deps: DeviceDeps,
+  cookie: string,
+  normalized: string,
+  source: UserCodeSource,
+  continuationOptions?: { typedDeviceCodeId?: string; retryReturnTo?: string | null }
+): Promise<Response> {
+  return await runInStoreScope(deps, () =>
+    renderDeviceLookupInScope(request, deps, cookie, normalized, source, continuationOptions)
+  );
+}
+
+async function renderDeviceLookupInScope(
   request: Request,
   deps: DeviceDeps,
   cookie: string,
@@ -614,6 +667,27 @@ async function renderDeviceLookup(
       read.deviceCodeId !== continuationOptions.typedDeviceCodeId
         ? 'link'
         : source;
+    // Both pending branches gate SSO the same way before rendering their approval page.
+    const pendingSsoGate = async (device: PendingDevice, noEligibleOrganization: boolean) => {
+      const ssoAvailable = await ssoAvailableFor(
+        deps,
+        effectiveSource,
+        device,
+        noEligibleOrganization
+      );
+      const redirect = await staleSsoRedirect(
+        request,
+        deps,
+        key,
+        device,
+        cookie,
+        normalized,
+        effectiveSource,
+        ssoAvailable,
+        noEligibleOrganization
+      );
+      return { ssoAvailable, redirect };
+    };
     switch (read.outcome) {
       case 'pending': {
         const client = identifyClient(read.clientId);
@@ -623,23 +697,7 @@ async function renderDeviceLookup(
         // would only delay the same refusal.
         const organization = firstPartyOrganizationFor(deps, read);
         const noEligibleOrganization = organization !== undefined && !organization.eligible;
-        const ssoAvailable = await ssoAvailableFor(
-          deps,
-          effectiveSource,
-          read,
-          noEligibleOrganization
-        );
-        const redirect = await staleSsoRedirect(
-          request,
-          deps,
-          key,
-          read,
-          cookie,
-          normalized,
-          effectiveSource,
-          ssoAvailable,
-          noEligibleOrganization
-        );
+        const { ssoAvailable, redirect } = await pendingSsoGate(read, noEligibleOrganization);
         if (redirect !== null) return redirect;
         return deviceApprovalPage(
           formatUserCode(normalized),
@@ -656,12 +714,12 @@ async function renderDeviceLookup(
             source: effectiveSource,
             deviceCodeId: read.deviceCodeId,
           }),
-          organization
+          organization,
+          requestNetwork(request).country
         );
       }
       case 'pending_third_party': {
         const thirdParty = deps.thirdParty;
-        if (thirdParty === undefined) return deviceCodeEntryPage(UNKNOWN_CODE, null);
         const client = await resolveDeviceClient(thirdParty.clients, read.clientId, entry.clientIp);
         if (client instanceof Response) {
           return client.status === 503 || client.status === 429
@@ -691,23 +749,7 @@ async function renderDeviceLookup(
         // An organization-only request with no eligible membership has no Approve to offer, so it
         // never shows the no-passkey recovery either.
         const noEligibleOrganization = !picker.allowPersonal && picker.organizations.length === 0;
-        const ssoAvailable = await ssoAvailableFor(
-          deps,
-          effectiveSource,
-          read,
-          noEligibleOrganization
-        );
-        const redirect = await staleSsoRedirect(
-          request,
-          deps,
-          key,
-          read,
-          cookie,
-          normalized,
-          effectiveSource,
-          ssoAvailable,
-          noEligibleOrganization
-        );
+        const { ssoAvailable, redirect } = await pendingSsoGate(read, noEligibleOrganization);
         if (redirect !== null) return redirect;
         // A choice proof authenticates the displayed set, so the browser only has to echo the
         // chosen proof, not every organization on the page.
@@ -739,7 +781,10 @@ async function renderDeviceLookup(
             organizations: new Map(organizations),
             lines,
             picker,
-          }
+          },
+          undefined,
+          undefined,
+          requestNetwork(request).country
         );
       }
       case 'no_session':
@@ -857,7 +902,6 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
         deviceCodeId,
       });
     } else {
-      if (deps.thirdParty === undefined) return jsonResponse({ error: 'client_denied' }, 404);
       deviceCodeId = thirdParty.device_code_id;
       const context = {
         cookie,
@@ -896,8 +940,18 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
       })
     );
     const status = DECISION_STATUS[outcome];
+    // The grant cap names the page where the user removes a device, or an app, to free a slot.
+    const manageUrl =
+      outcome === 'grant_limit'
+        ? grantLimitManageHref(
+            deps.config.environment,
+            thirdParty === undefined ? 'first_party' : 'third_party'
+          )
+        : null;
     return jsonResponse(
-      status === 200 ? { outcome } : { error: outcome },
+      status === 200
+        ? { outcome }
+        : { error: outcome, ...(manageUrl === null ? {} : { manage_url: manageUrl }) },
       status,
       outcome === 'rate_limited' ? { 'Retry-After': '60' } : {}
     );

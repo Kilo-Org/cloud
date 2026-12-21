@@ -44,12 +44,12 @@ import { compactVerify, decodeProtectedHeader, importJWK } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
 import { isLoopbackHost } from './connection';
+import { localDatabaseUrl } from './e2e-store';
 import { startFakeSts } from './fake-sts';
 
 const loopbackHttpUrl = z.url({ protocol: /^http$/ }).refine(url => isLoopbackHost(new URL(url)));
 const feedUrl = loopbackHttpUrl.parse(process.env.UTS_E2E_FEED_URL);
-const adminUrl = z.url().parse(process.env.UTS_E2E_ADMIN_URL);
-if (!isLoopbackHost(new URL(adminUrl))) throw new Error('the end-to-end run uses a local database');
+const adminUrl = localDatabaseUrl('UTS_E2E_ADMIN_URL').toString();
 const sts = await startFakeSts(z.coerce.number().int().parse(process.env.UTS_E2E_STS_PORT));
 
 /** The steady window the library runs in, and the pause between its record checks. */
@@ -82,13 +82,17 @@ const bearer = async (options: Parameters<typeof sts.token>[0] = {}) => ({
 /** Verifies a head under the feed key of the published key set; answers its claims. */
 async function openHead(head: string) {
   const header = z
-    .object({ alg: z.literal('EdDSA'), typ: z.literal(FEED_HEAD_TYPE), kid: z.string() })
+    .object({
+      alg: z.enum(['ML-DSA-87', 'EdDSA']),
+      typ: z.literal(FEED_HEAD_TYPE),
+      kid: z.string(),
+    })
     .parse(decodeProtectedHeader(head));
   if (!header.kid.startsWith(UTS_FEED_KID_PREFIX)) throw new Error(`not a feed kid ${header.kid}`);
   const jwks = UtsJwksSchema.parse(await (await fetch(url('/.well-known/jwks.json'))).json());
   const jwk = jwks.keys.find(key => key.kid === header.kid);
   if (jwk === undefined) throw new Error(`kid ${header.kid} is not in the key set`);
-  const { payload } = await compactVerify(head, await importJWK(jwk, 'EdDSA'));
+  const { payload } = await compactVerify(head, await importJWK(jwk, jwk.alg));
   return {
     kid: header.kid,
     ...FeedHeadPayloadSchema.parse(JSON.parse(new TextDecoder().decode(payload))),

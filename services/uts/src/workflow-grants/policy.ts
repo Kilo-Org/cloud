@@ -1,10 +1,16 @@
 import {
+  type FactoryWorkflowBinding,
+  FactoryWorkflowBindingSchema,
+  SANDBOX_V1_SCOPES,
+  type SandboxV1Allowlist,
+  type UtsEnvironment,
   UTS_WORKFLOW_GRANT_MAX_SCOPES,
   UtsAudienceSchema,
   UTS_WORKFLOW_PURPOSES,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UtsScopeSchema,
   UtsWorkflowPurposeSchema,
+  sandboxV1AllowlistAdmits,
   workflowScopeEligible,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -38,6 +44,43 @@ export type WorkflowTokenPolicy = z.infer<typeof WorkflowTokenPolicySchema>;
 
 const WorkflowTokenPoliciesSchema = z.array(WorkflowTokenPolicySchema).max(64);
 
+type FactoryGrant = {
+  purpose: string;
+  requestingWorkload: string;
+  scopes: readonly string[];
+  orgId: string | null;
+  factory?: unknown;
+};
+
+export function factoryGrantBinding(grant: FactoryGrant): FactoryWorkflowBinding | null {
+  if (
+    grant.purpose !== 'factory-workflow' ||
+    grant.requestingWorkload !== UTS_WORKFLOW_PURPOSES['factory-workflow'] ||
+    !z.uuid().safeParse(grant.orgId).success ||
+    grant.scopes.length !== 1 ||
+    grant.scopes[0] !== SANDBOX_V1_SCOPES.use
+  )
+    return null;
+  const result = FactoryWorkflowBindingSchema.safeParse(grant.factory);
+  return result.success ? result.data : null;
+}
+
+export function factoryWorkflowBinding(
+  grant: FactoryGrant & {
+    environment: UtsEnvironment;
+    sandboxV1EnabledIds?: SandboxV1Allowlist;
+    accountId: string;
+  }
+): FactoryWorkflowBinding | null {
+  if (
+    grant.environment !== 'development' ||
+    !grant.sandboxV1EnabledIds ||
+    !sandboxV1AllowlistAdmits(grant.sandboxV1EnabledIds, grant.accountId, grant.orgId)
+  )
+    return null;
+  return factoryGrantBinding(grant);
+}
+
 /** The problems of a whole policy list, each as a message that names no value. */
 function policyProblems(policies: readonly WorkflowTokenPolicy[], scopes: ScopeRegistry): string[] {
   const problems: string[] = [];
@@ -45,6 +88,12 @@ function policyProblems(policies: readonly WorkflowTokenPolicy[], scopes: ScopeR
     const at = `policy ${policy.workload} ${policy.purpose}`;
     if (UTS_WORKFLOW_PURPOSES[policy.purpose] !== policy.workload) {
       problems.push(`${at}: the purpose belongs to another workload`);
+    }
+    if (
+      policy.purpose === 'factory-workflow' &&
+      (policy.scopes.length !== 1 || policy.scopes[0] !== SANDBOX_V1_SCOPES.use)
+    ) {
+      problems.push(`${at}: Factory requires only Sandbox v1 use`);
     }
     if (new Set(policy.scopes).size !== policy.scopes.length) {
       problems.push(`${at}: scopes contains a duplicate`);

@@ -28,6 +28,7 @@ export const UTS_NOTICE_KINDS = [
   'suspicious_sign_in',
   'sign_in_code_stopped',
   'bot_key_flagged',
+  'credential_leaked',
 ] as const;
 export const UtsNoticeKindSchema = z.enum(UTS_NOTICE_KINDS);
 export type UtsNoticeKind = z.infer<typeof UtsNoticeKindSchema>;

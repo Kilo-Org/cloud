@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ADMISSION_RECOVERY_FAILED } from '@/lib/auth/auth-error-messages';
 import { postAuth, type PostAuthFailure } from '@/lib/auth/auth-fetch';
 import {
   authorizePasskeyManagementWithCode,
@@ -147,6 +148,19 @@ describe('management proof refusals', () => {
     expect(postAuthMock).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps a failed unknown-key recovery retryable rather than terminal', async () => {
+    postAuthMock.mockResolvedValue(refusal(ADMISSION_RECOVERY_FAILED, 403));
+
+    await expect(
+      authorizePasskeyManagementWithCode({
+        operation: 'rename',
+        email: 'person@example.com',
+        code: '123456',
+        challengeId: 'challenge-1',
+      })
+    ).resolves.toEqual({ status: 'error', failure: 'retryable' });
+  });
+
   it('sends the device proof with the code it redeems', async () => {
     postAuthMock.mockResolvedValue(ok({ authorization: 'grant-1', expiresIn: 300 }));
 
@@ -223,6 +237,15 @@ describe('SSO approval wire', () => {
     await expect(startPasskeyManagementSso({ operation: 'enroll' })).resolves.toEqual({
       status: 'error',
       failure: 'sso-unavailable',
+    });
+  });
+
+  it('keeps a failed unknown-key recovery retryable on the SSO start leg', async () => {
+    postAuthMock.mockResolvedValue(refusal(ADMISSION_RECOVERY_FAILED, 403));
+
+    await expect(startPasskeyManagementSso({ operation: 'enroll' })).resolves.toEqual({
+      status: 'error',
+      failure: 'retryable',
     });
   });
 

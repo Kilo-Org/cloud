@@ -1,10 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { classifierTaxonomy } from '@kilocode/auto-routing-contracts/classifier';
 import type { DeciderCase } from '../decider-cases';
 import { FRONTIER_LONG_CONTEXT_CASES, LONG_CONTEXT_CASES } from './cases';
 import { LONG_CONTEXT_GENERATORS } from './generators';
 import { seededRandom } from './generators/common';
-import { materializeLongContext } from './index';
+import { invalidateLongContextCache, materializeLongContext } from './index';
 
 const ALL_CASES = [...LONG_CONTEXT_CASES, ...FRONTIER_LONG_CONTEXT_CASES];
 const EXPECTED_ROUTES = classifierTaxonomy.taskTypes
@@ -147,6 +147,145 @@ describe('long-context cases', () => {
         true
       );
     }
+  });
+
+  describe('materialized prompt cache', () => {
+    const makeCase = (overrides: Partial<DeciderCase> = {}): DeciderCase => ({
+      id: 'cached',
+      taskType: 'implementation',
+      subtaskType: 'test_creation',
+      systemPrompt: 'Return JSON.',
+      userPrompt: 'Return {}.',
+      check: { kind: 'json_equal', value: {} },
+      longContext: { generator: 'repo-v1', seed: 11, targetTokens: 8000 },
+      ...overrides,
+    });
+
+    afterEach(() => {
+      invalidateLongContextCache();
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    });
+
+    it('reuses cached prompts without re-running generator work', () => {
+      invalidateLongContextCache();
+      const generator = LONG_CONTEXT_GENERATORS['repo-v1'];
+      const scenarioSpy = vi.spyOn(generator, 'scenario');
+      const fillerSpy = vi.spyOn(generator, 'filler');
+      const c = makeCase();
+      const first = materializeLongContext(c);
+      const scenarioCalls = scenarioSpy.mock.calls.length;
+      const fillerCalls = fillerSpy.mock.calls.length;
+      expect(scenarioCalls).toBe(1);
+      expect(fillerCalls).toBeGreaterThan(0);
+
+      const second = materializeLongContext(c);
+      expect(second).toEqual(first);
+      expect(scenarioSpy).toHaveBeenCalledTimes(1);
+      expect(fillerSpy).toHaveBeenCalledTimes(fillerCalls);
+    });
+
+    it('keys entries on all inputs and isolates returned objects', () => {
+      invalidateLongContextCache();
+      const repoScenarioSpy = vi.spyOn(LONG_CONTEXT_GENERATORS['repo-v1'], 'scenario');
+      const logsScenarioSpy = vi.spyOn(LONG_CONTEXT_GENERATORS['logs-v1'], 'scenario');
+      const base = makeCase();
+      const first = materializeLongContext(base);
+      const snapshot = { ...first };
+
+      first.systemPrompt = 'mutated';
+      first.userPrompt = 'mutated';
+      expect(materializeLongContext(base)).toEqual(snapshot);
+      expect(repoScenarioSpy).toHaveBeenCalledTimes(1);
+
+      const variants: DeciderCase[] = [
+        makeCase({ systemPrompt: 'Other system.' }),
+        makeCase({ userPrompt: 'Other user.' }),
+        makeCase({ longContext: { generator: 'repo-v1', seed: 12, targetTokens: 8000 } }),
+        makeCase({ longContext: { generator: 'logs-v1', seed: 11, targetTokens: 8000 } }),
+        makeCase({
+          systemPrompt: 'a", "b',
+          userPrompt: 'c',
+          longContext: { generator: 'repo-v1', seed: 11, targetTokens: 8000 },
+        }),
+        makeCase({
+          systemPrompt: 'a',
+          userPrompt: '", "b',
+          longContext: { generator: 'repo-v1', seed: 11, targetTokens: 8000 },
+        }),
+      ];
+      for (const variant of variants) materializeLongContext(variant);
+      expect(repoScenarioSpy).toHaveBeenCalledTimes(6);
+      expect(logsScenarioSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('evicts least-recently-used entries when the entry limit is reached', () => {
+      invalidateLongContextCache();
+      const scenarioSpy = vi.spyOn(LONG_CONTEXT_GENERATORS['repo-v1'], 'scenario');
+      const cases = Array.from({ length: 33 }, (_, i) =>
+        makeCase({
+          systemPrompt: `System ${i}`,
+          longContext: { generator: 'repo-v1', seed: i + 1, targetTokens: 8000 },
+        })
+      );
+      for (const c of cases) materializeLongContext(c);
+      expect(scenarioSpy).toHaveBeenCalledTimes(33);
+
+      materializeLongContext(cases[32]);
+      expect(scenarioSpy).toHaveBeenCalledTimes(33);
+      materializeLongContext(cases[0]);
+      expect(scenarioSpy).toHaveBeenCalledTimes(34);
+      materializeLongContext(cases[0]);
+      expect(scenarioSpy).toHaveBeenCalledTimes(34);
+    });
+
+    it('evicts by character budget and skips entries larger than the budget', () => {
+      invalidateLongContextCache();
+      const scenarioSpy = vi.spyOn(LONG_CONTEXT_GENERATORS['repo-v1'], 'scenario');
+      const largeCases = Array.from({ length: 5 }, (_, i) =>
+        makeCase({
+          systemPrompt: `Large ${i}`,
+          longContext: { generator: 'repo-v1', seed: 100 + i, targetTokens: 250000 },
+        })
+      );
+      for (const c of largeCases) materializeLongContext(c);
+      expect(scenarioSpy).toHaveBeenCalledTimes(5);
+      materializeLongContext(largeCases[0]);
+      expect(scenarioSpy).toHaveBeenCalledTimes(6);
+      materializeLongContext(largeCases[4]);
+      expect(scenarioSpy).toHaveBeenCalledTimes(6);
+
+      const oversized = makeCase({
+        systemPrompt: 'Oversized',
+        longContext: { generator: 'repo-v1', seed: 500, targetTokens: 1200000 },
+      });
+      materializeLongContext(oversized);
+      materializeLongContext(oversized);
+      expect(scenarioSpy).toHaveBeenCalledTimes(8);
+    });
+
+    it('expires entries after the TTL and clears entries on explicit invalidation', () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+      invalidateLongContextCache();
+      const scenarioSpy = vi.spyOn(LONG_CONTEXT_GENERATORS['repo-v1'], 'scenario');
+      const c = makeCase();
+      materializeLongContext(c);
+      materializeLongContext(c);
+      expect(scenarioSpy).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(4 * 60 * 1000);
+      materializeLongContext(c);
+      expect(scenarioSpy).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(2 * 60 * 1000);
+      materializeLongContext(c);
+      expect(scenarioSpy).toHaveBeenCalledTimes(2);
+
+      invalidateLongContextCache();
+      materializeLongContext(c);
+      expect(scenarioSpy).toHaveBeenCalledTimes(3);
+    });
   });
 
   it('leaves ordinary cases unchanged and rejects unregistered generators', () => {

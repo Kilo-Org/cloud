@@ -19,6 +19,7 @@ import {
   provisionUsageHourlyPartitions,
 } from '@/lib/usage-partitions';
 import { ROUTING_CLASSIFIER_MODEL } from '@/lib/usage-analytics/auto-routing-usage-cohort';
+import { ORGANIZATION_USAGE_WINDOW_DAYS } from '@kilocode/web-shared/lib/organizations/organization-usage-window';
 import { readOrganizationUsageSummary } from './organization-usage-summary';
 import { demoOrganizationSettings } from './sales-demo-settings';
 
@@ -139,7 +140,7 @@ describe('organizations.usageStats', () => {
     const owner = await insertTestUser();
     const org = await createTestOrganization('Exact cutoff', owner.id, 0);
     await db.transaction(async tx => {
-      const cutoff = sql`now() - interval '30 days'`;
+      const cutoff = sql`now() - ${ORGANIZATION_USAGE_WINDOW_DAYS} * interval '1 day'`;
       await tx
         .insert(microdollar_usage)
         .values([

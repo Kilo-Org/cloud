@@ -1,16 +1,32 @@
 import { Hono } from 'hono';
 import { TRPCError } from '@trpc/server';
-import { createUtsFixture, FIXTURE_SESSION } from '@kilocode/worker-uts-auth/testing';
-import { SANDBOX_V1_SCOPES, type UtsPatLookupResult } from '@kilocode/uts-contracts';
+import { createUtsFixture, type FixtureClaims } from '@kilocode/worker-uts-auth/testing';
+import {
+  SANDBOX_V1_SCOPES,
+  UTS_FACTORY_WORKFLOW_VERIFY_PATH,
+  type UtsPatLookupResult,
+} from '@kilocode/uts-contracts';
+import { decodeJwt } from 'jose';
+import { createClient } from '../../../../packages/sandbox-sdk/src/index.js';
 import { createPatString } from '@kilocode/verify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { authenticateV1, revalidatePreviewCredential } from '../../src/v1/auth.js';
+import {
+  ACCOUNT_REVALIDATION_CACHE_TTL_MS,
+  ORG_REVALIDATION_CACHE_TTL_MS,
+  authenticateV1,
+  clearAccountRevalidationCache,
+  clearOrgRevalidationCache,
+  revalidatePreviewCredential,
+} from '../../src/v1/auth.js';
+import type * as ChatsModule from '../../src/v1/chats.js';
 import type { V1RouteId } from '../../src/v1/scopes.js';
 import { registerV1Routes } from '../../src/v1/routes.js';
-import { notFound } from '../../src/v1/errors.js';
+import { conflict, notFound, unavailable } from '../../src/v1/errors.js';
 import { admitWorkspaceCompute } from '../../src/v1/admission.js';
+import type { WorkspaceSpecPayload } from '../../src/control-plane/sandbox/workspace-spec.js';
 import type { HonoContext } from '../../src/hono-context.js';
-import type { SandboxHandle } from '../../src/v1/workspaces.js';
+import { gitCredential, type SandboxHandle } from '../../src/v1/workspaces.js';
+import type { IdempotencyRequest } from '../../src/v1/idempotency.js';
 import type { Env } from '../../src/types.js';
 
 const mocks = vi.hoisted(() => ({
@@ -27,6 +43,7 @@ const mocks = vi.hoisted(() => ({
   getTurn: vi.fn(),
   claim: vi.fn(),
   findWorkspace: vi.fn(),
+  findWorkspaceDeletion: vi.fn(),
   requireChat: vi.fn(),
   loadChat: vi.fn(),
   listWorkspaceChats: vi.fn(),
@@ -36,6 +53,7 @@ const mocks = vi.hoisted(() => ({
   purgeChat: vi.fn(),
   sendMessage: vi.fn(),
   reply: vi.fn(),
+  membership: vi.fn(),
 }));
 
 vi.mock('@kilocode/db/client', async importOriginal => ({
@@ -44,6 +62,10 @@ vi.mock('@kilocode/db/client', async importOriginal => ({
 }));
 vi.mock('@kilocode/worker-utils/organization-sso', () => ({
   readOrganizationCredentialAccess: mocks.access,
+}));
+vi.mock('@kilocode/worker-utils/organization-membership', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  hasEffectiveOrganizationAccess: mocks.membership,
 }));
 vi.mock('@kilocode/worker-utils/kilo-token-auth', async importOriginal => ({
   ...(await importOriginal<object>()),
@@ -89,6 +111,7 @@ vi.mock('../../src/balance-validation.js', async importOriginal => ({
 vi.mock('../../src/v1/admission.js', async importOriginal => ({
   ...(await importOriginal<object>()),
   loadWorkspaceForOwner: mocks.findWorkspace,
+  loadWorkspaceDeletionForOwner: mocks.findWorkspaceDeletion,
 }));
 vi.mock('../../src/v1/idempotency.js', async importOriginal => ({
   ...(await importOriginal<object>()),
@@ -100,24 +123,32 @@ registerV1Routes(app);
 
 const ORG_ID = crypto.randomUUID();
 const USER = 'user-1';
-const fixture = await createUtsFixture();
+let fixture = await createUtsFixture();
 const CHAT_SESSION = `workspace_${crypto.randomUUID()}`;
-type ChangesSessionStub = {
-  getWorktreeChangeStates: ReturnType<typeof vi.fn>;
-  getWorktreeFile: ReturnType<typeof vi.fn>;
-};
+type ChangesSessionStub = Record<string, unknown>;
 let changesSession: ChangesSessionStub;
+const getFactoryChatClaim = vi.fn();
 const env = {
   ENVIRONMENT: 'development',
   SANDBOX_V1_ENABLED_IDS: USER,
-  CONTAINER_USAGE_METER: { getBillingMode: mocks.billing },
+  CONTAINER_USAGE_METER: {
+    getBillingMode: mocks.billing,
+    getBillingPolicy: async () => {
+      const mode = await mocks.billing();
+      return mode === 'paid'
+        ? { policy: 'charged', admitted: true }
+        : { policy: 'shadow', admitted: false };
+    },
+  },
   HYPERDRIVE: { connectionString: 'postgres://fixture' },
   UTS_FEED: fixture.feed,
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
   STS: {},
   SANDBOX_SESSION: {
     idFromName: (name: string) => name,
     get: () => changesSession,
   },
+  SANDBOX_CONTROL: { getByName: () => ({ getFactoryChatClaim }) },
 } as Env;
 const ctx = { waitUntil: vi.fn(), passThroughOnException() {}, props: {} };
 type UtsPatRecord = Extract<UtsPatLookupResult, { status: 'found' }>['record'];
@@ -154,25 +185,41 @@ async function personalAccessToken(overrides: Partial<UtsPatRecord> = {}) {
   return { token, patId };
 }
 
+let interactiveSession = crypto.randomUUID();
 const interactive = (org?: string, exp?: number) =>
   fixture.mint({
     sub: USER,
+    sid: interactiveSession,
     aud: 'cloud-agent-next',
     scope: SANDBOX_V1_SCOPES.use,
     ...(org === undefined ? {} : { org, amr: ['sso'] }),
     ...(exp === undefined ? {} : { exp }),
   });
 
+async function credentialFor(kind: 'UTS' | 'PAT'): Promise<string> {
+  return kind === 'UTS' ? interactive() : (await personalAccessToken()).token;
+}
+
+async function organizationCredential(kind: 'UTS' | 'PAT'): Promise<string> {
+  return kind === 'UTS'
+    ? await interactive(ORG_ID)
+    : (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
+}
+
 beforeEach(async () => {
+  interactiveSession = crypto.randomUUID();
   records.clear();
+  clearAccountRevalidationCache();
+  clearOrgRevalidationCache();
   for (const mock of Object.values(mocks)) mock.mockReset();
   mocks.billing.mockResolvedValue('paid');
   mocks.balance.mockResolvedValue({ success: true });
-  await fixture.setRevokedSessions([]);
-  await fixture.setRevokedPats([]);
+  fixture = await createUtsFixture();
+  env.UTS_FEED = fixture.feed;
   mocks.access.mockReset().mockResolvedValue('admitted');
   mocks.pepper.mockReset().mockResolvedValue({ pepper: 'fixture-pepper', blocked: false });
   mocks.serviceToken.mockReset().mockResolvedValue({ kind: 'token', token: 'fixture-caller' });
+  mocks.membership.mockReset().mockResolvedValue(true);
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: URL, init: RequestInit) => {
@@ -217,6 +264,45 @@ it.each(['UTS', 'organization PAT'] as const)(
     await expect(admit(bearer, ORG_ID)).rejects.toMatchObject({
       status: 403,
       code: 'sso_required',
+    });
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'reports %s revalidation as unavailable while the revocation feed is down',
+  async kind => {
+    // A separate feed binding isolates the unavailable cooldown from the shared development feed.
+    const outage = await createUtsFixture('production');
+    const outageEnv = { ...env, ENVIRONMENT: 'production', UTS_FEED: outage.feed } as Env;
+    const bearer =
+      kind === 'UTS'
+        ? await outage.mint({
+            sub: USER,
+            aud: 'cloud-agent-next',
+            scope: SANDBOX_V1_SCOPES.use,
+          })
+        : (await personalAccessToken()).token;
+    const admitted = await authenticateV1(outageEnv, request(bearer), 'POST /v1/sandboxes', ctx);
+    outage.setAvailable(false);
+    await expect(admitted?.revalidate()).rejects.toMatchObject({
+      status: 503,
+      code: 'authentication_unavailable',
+    });
+  }
+);
+
+it.each(['UTS', 'organization PAT'] as const)(
+  'reports %s revalidation as unavailable while organization policy cannot be read',
+  async kind => {
+    const bearer =
+      kind === 'UTS'
+        ? await interactive(ORG_ID)
+        : (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
+    const admitted = await admit(bearer, ORG_ID);
+    mocks.access.mockRejectedValue(new Error('database unavailable'));
+    await expect(admitted?.revalidate()).rejects.toMatchObject({
+      status: 503,
+      code: 'authentication_unavailable',
     });
   }
 );
@@ -282,7 +368,13 @@ it('refuses a missing client address, legacy and bot credentials, and a missing 
   }
   mocks.pepper.mockResolvedValue({ pepper: null, blocked: false });
   await expect(admit(token)).rejects.toMatchObject({ status: 401 });
-  expect(mocks.serviceToken).toHaveBeenCalledWith(env.STS, expect.any(Object), ctx);
+  expect(mocks.serviceToken).toHaveBeenCalledWith(env.STS, expect.any(Object), ctx, {
+    brokerProof: {
+      key: env.STS_BROKER_CALLER_HMAC_KEY,
+      caller: 'cloud-agent-next',
+      environment: 'production',
+    },
+  });
 });
 
 it.each([
@@ -320,7 +412,7 @@ it.each(['UTS', 'PAT'] as const)(
     expect(await auth?.revalidate()).toBe(true);
     await nextHead();
     if (kind === 'PAT') await fixture.setRevokedPats([pat.patId]);
-    else await fixture.setRevokedSessions([FIXTURE_SESSION]);
+    else await fixture.setRevokedSessions([interactiveSession]);
     expect(await auth?.revalidate()).toBe(false);
     if (!auth) throw new Error('Missing authorization');
     expect(
@@ -356,6 +448,364 @@ it('preserves cleanup after an account block', async () => {
   }
 });
 
+it.each(['UTS', 'PAT'] as const)(
+  'closes a running %s authorization after an account block unless the route is exempt',
+  async kind => {
+    const bearer = kind === 'UTS' ? await interactive() : (await personalAccessToken()).token;
+    const auth = await admit(bearer);
+    expect(await auth?.revalidate()).toBe(true);
+    mocks.pepper.mockResolvedValue({ pepper: 'fixture-pepper', blocked: true });
+    clearAccountRevalidationCache();
+    expect(await auth?.revalidate()).toBe(false);
+
+    const cleanup = await admit(bearer, undefined, 'POST /v1/sandboxes/:id/stop');
+    expect(await cleanup?.revalidate()).toBe(true);
+  }
+);
+
+it('closes a running workflow authorization after an account block', async () => {
+  liveGrant();
+  const auth = await admit(await workflow(), ORG_ID);
+  expect(await auth?.revalidate()).toBe(true);
+  mocks.pepper.mockResolvedValue({ pepper: 'fixture-pepper', blocked: true });
+  clearAccountRevalidationCache();
+  expect(await auth?.revalidate()).toBe(false);
+});
+
+it.each(['UTS', 'PAT'] as const)(
+  'closes a running %s authorization when the account or pepper is missing',
+  async kind => {
+    const bearer = kind === 'UTS' ? await interactive() : (await personalAccessToken()).token;
+    const auth = await admit(bearer);
+    mocks.pepper.mockResolvedValue(null);
+    expect(await auth?.revalidate()).toBe(false);
+    clearAccountRevalidationCache();
+    mocks.pepper.mockResolvedValue({ pepper: null, blocked: false });
+    expect(await auth?.revalidate()).toBe(false);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'reports %s stream and preview revalidation as unavailable when the account lookup fails',
+  async kind => {
+    const bearer = kind === 'UTS' ? await interactive() : (await personalAccessToken()).token;
+    const auth = await admit(bearer);
+    if (!auth) throw new Error('Missing authorization');
+    mocks.pepper.mockRejectedValue(new Error('database unavailable'));
+    await expect(auth.revalidate()).rejects.toMatchObject({
+      status: 503,
+      code: 'authentication_unavailable',
+    });
+    await expect(
+      revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx)
+    ).rejects.toMatchObject({ status: 503, code: 'authentication_unavailable' });
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'denies preview revalidation after an account block or missing account for %s',
+  async kind => {
+    const bearer = kind === 'UTS' ? await interactive() : (await personalAccessToken()).token;
+    const auth = await admit(bearer);
+    if (!auth) throw new Error('Missing authorization');
+    const preview = () =>
+      revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx);
+    mocks.pepper.mockResolvedValue({ pepper: 'fixture-pepper', blocked: true });
+    await expect(preview()).rejects.toMatchObject({ status: 403, code: 'account_blocked' });
+    clearAccountRevalidationCache();
+    mocks.pepper.mockResolvedValue(null);
+    expect(await preview()).toBe(false);
+    clearAccountRevalidationCache();
+    mocks.pepper.mockResolvedValue({ pepper: null, blocked: true });
+    expect(await preview()).toBe(false);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'caches %s account status across repeated revalidation within the TTL',
+  async kind => {
+    const input = await credentialFor(kind);
+    const auth = await admit(input);
+    if (!auth) throw new Error('Missing authorization');
+    const callsAfterAdmission = mocks.pepper.mock.calls.length;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    try {
+      expect(await auth.revalidate()).toBe(true);
+      expect(await auth.revalidate()).toBe(true);
+      expect(
+        await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx)
+      ).toBe(true);
+      expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 1);
+    } finally {
+      clock.mockRestore();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)('rechecks %s account status after the cache TTL', async kind => {
+  const input = await credentialFor(kind);
+  const auth = await admit(input);
+  if (!auth) throw new Error('Missing authorization');
+  const start = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  try {
+    expect(await auth.revalidate()).toBe(true);
+    mocks.pepper.mockResolvedValue({ pepper: 'fixture-pepper', blocked: true });
+    expect(await auth.revalidate()).toBe(true);
+    clock.mockReturnValue(start + ACCOUNT_REVALIDATION_CACHE_TTL_MS);
+    expect(await auth.revalidate()).toBe(false);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it.each(['UTS', 'PAT'] as const)('does not cache a failed %s account lookup', async kind => {
+  const input = await credentialFor(kind);
+  const auth = await admit(input);
+  if (!auth) throw new Error('Missing authorization');
+  const callsAfterAdmission = mocks.pepper.mock.calls.length;
+  mocks.pepper.mockRejectedValueOnce(new Error('database unavailable'));
+  await expect(auth.revalidate()).rejects.toMatchObject({
+    status: 503,
+    code: 'authentication_unavailable',
+  });
+  expect(await auth.revalidate()).toBe(true);
+  expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 2);
+});
+
+it.each(['UTS', 'PAT'] as const)('coalesces concurrent %s account lookups', async kind => {
+  const input = await credentialFor(kind);
+  const auth = await admit(input);
+  if (!auth) throw new Error('Missing authorization');
+  const callsAfterAdmission = mocks.pepper.mock.calls.length;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  mocks.pepper.mockImplementationOnce(async () => {
+    await gate;
+    return { pepper: 'fixture-pepper', blocked: false };
+  });
+  const stream = auth.revalidate();
+  const preview = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx);
+  await vi.waitFor(() => expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 1));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 1);
+  release();
+  expect(await Promise.all([stream, preview])).toEqual([true, true]);
+  expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 1);
+});
+
+it.each(['UTS', 'PAT'] as const)(
+  'reuses the held %s revocation feed for non-fresh preview revalidation',
+  async kind => {
+    const input = await credentialFor(kind);
+    const auth = await admit(input);
+    if (!auth) throw new Error('Missing authorization');
+    const callsBefore = fixture.calls.head + fixture.calls.list;
+    expect(
+      await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      })
+    ).toBe(true);
+    expect(fixture.calls.head + fixture.calls.list).toBe(callsBefore);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'caches admitted %s organization SSO for non-fresh preview revalidation within TTL',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const afterAdmit = mocks.access.mock.calls.length;
+      expect(
+        await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+          fresh: false,
+        })
+      ).toBe(true);
+      expect(
+        await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+          fresh: false,
+        })
+      ).toBe(true);
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1);
+      clock.mockReturnValue(start + ORG_REVALIDATION_CACHE_TTL_MS);
+      expect(
+        await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+          fresh: false,
+        })
+      ).toBe(true);
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 2);
+    } finally {
+      clock.mockRestore();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'bypasses cached %s organization SSO on fresh preview revalidation and evicts on denial',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const afterAdmit = mocks.access.mock.calls.length;
+    expect(
+      await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      })
+    ).toBe(true);
+    mocks.access.mockResolvedValueOnce('admitted');
+    expect(
+      await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx)
+    ).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 2);
+    mocks.access.mockResolvedValueOnce('not_member');
+    await expect(
+      revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx)
+    ).rejects.toMatchObject({ status: 403 });
+    mocks.access.mockResolvedValueOnce('admitted');
+    expect(
+      await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      })
+    ).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 4);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not cache non-admitted %s organization decisions for non-fresh preview revalidation',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const afterAdmit = mocks.access.mock.calls.length;
+    mocks.access.mockResolvedValueOnce('not_member');
+    await expect(
+      revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      })
+    ).rejects.toMatchObject({ status: 403 });
+    mocks.access.mockResolvedValueOnce('unavailable');
+    await expect(
+      revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      })
+    ).rejects.toMatchObject({ status: 503 });
+    mocks.access.mockResolvedValueOnce('admitted');
+    expect(
+      await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      })
+    ).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 3);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'coalesces concurrent non-fresh %s organization SSO lookups',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const afterAdmit = mocks.access.mock.calls.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.access.mockImplementationOnce(async () => {
+      await gate;
+      return 'admitted';
+    });
+    const first = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+      fresh: false,
+    });
+    const second = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+      fresh: false,
+    });
+    await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1));
+    expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1);
+    release();
+    expect(await Promise.all([first, second])).toEqual([true, true]);
+    expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not let an in-flight non-fresh %s org lookup repopulate the cache after a fresh denial',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const afterAdmit = mocks.access.mock.calls.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.access.mockImplementationOnce(async () => {
+      await gate;
+      return 'admitted';
+    });
+    const nonFresh = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+      fresh: false,
+    });
+    await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1));
+
+    mocks.access.mockResolvedValueOnce('not_member');
+    await expect(
+      revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx)
+    ).rejects.toMatchObject({ status: 403 });
+    release();
+    expect(await nonFresh).toBe(true);
+
+    mocks.access.mockResolvedValueOnce('admitted');
+    expect(
+      await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      })
+    ).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 3);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not let an in-flight non-fresh %s org lookup repopulate a cleared cache',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const afterAdmit = mocks.access.mock.calls.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.access.mockImplementationOnce(async () => {
+      await gate;
+      return 'admitted';
+    });
+    const nonFresh = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+      fresh: false,
+    });
+    await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1));
+
+    clearOrgRevalidationCache();
+    release();
+    expect(await nonFresh).toBe(true);
+
+    mocks.access.mockResolvedValueOnce('admitted');
+    expect(
+      await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      })
+    ).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 2);
+  }
+);
+
 const SANDBOX_ID = crypto.randomUUID();
 const SANDBOX = `/v1/sandboxes/${SANDBOX_ID}`;
 const CHAT = '/v1/chats/chat-1';
@@ -363,6 +813,599 @@ const WORKTREE = `worktree_${SANDBOX_ID}`;
 const TURN = { prompt: 'Continue', model: 'test/model' };
 const COMMAND = { argv: ['echo', 'ok'] };
 const BINDING = { kind: 'cloudflare-containers' };
+
+const grantId = crypto.randomUUID();
+const factory = {
+  workspaceId: crypto.randomUUID(),
+  workflowId: crypto.randomUUID(),
+  activationVersion: crypto.randomUUID(),
+  repository: 'org/repo',
+};
+const factoryHeaders = { 'x-kilocode-organizationid': ORG_ID };
+const approvedRepository = {
+  platform: 'github',
+  fullName: factory.repository,
+  branch: 'main',
+} as const;
+
+function workflow(overrides: Partial<FixtureClaims> = {}) {
+  const iat = Math.floor(Date.now() / 1000);
+  return fixture.mint({
+    aud: 'cloud-agent-next',
+    sub: USER,
+    org: ORG_ID,
+    client_id: 'kilo-web',
+    scope: SANDBOX_V1_SCOPES.use,
+    workflow_grant: true,
+    sid: grantId,
+    req: 'factory',
+    act: { sub: 'factory' },
+    iat,
+    exp: iat + 300,
+    ...overrides,
+  });
+}
+
+function liveGrant() {
+  const verify = vi.fn(async (url: string, init: RequestInit) => {
+    expect(new URL(url).pathname).toBe(UTS_FACTORY_WORKFLOW_VERIFY_PATH);
+    expect(init.redirect).toBe('manual');
+    if (typeof init.body !== 'string') throw new Error('Expected JSON verification');
+    expect(JSON.parse(init.body)).toEqual({ grant_id: grantId, user_id: USER, org: ORG_ID });
+    return Response.json({ factory });
+  });
+  vi.stubGlobal('fetch', verify);
+  return verify;
+}
+
+it('admits only org-bound Factory calls on the selected routes, without interactive or preview authority', async () => {
+  const verify = liveGrant();
+  const token = await workflow();
+  for (const route of [
+    'GET /v1/sandboxes',
+    'GET /v1/chats',
+    'POST /v1/sandboxes/:id/exec',
+    'GET /v1/sandboxes/:id/files',
+    'POST /v1/sandboxes/:id/previews',
+    'POST /v1/profiles',
+    'POST /v1/sandboxes/:id/terminals',
+    'POST /v1/chats/:id/interrupt',
+  ] as const)
+    await expect(admit(token, ORG_ID, route)).rejects.toBeDefined();
+  for (const claims of [
+    { req: 'web' },
+    { act: { sub: 'factory', act: { sub: 'web' } } },
+    { org: crypto.randomUUID() },
+  ]) {
+    await expect(admit(await workflow(claims), ORG_ID)).rejects.toBeDefined();
+  }
+  await expect(admit(token)).rejects.toBeDefined();
+  expect(verify).not.toHaveBeenCalled();
+  const auth = await admit(token, ORG_ID);
+  if (!auth) throw new Error('Missing grant');
+  expect(auth.factory).toEqual({ ...factory, grantId });
+  for (const route of [
+    'POST /v1/chats/:id/messages',
+    'GET /v1/chats/:id/interactions',
+    'POST /v1/chats/:id/interactions/:iid/reply',
+    'POST /v1/chats/:id/interactions/:iid/reject',
+  ] as const) {
+    await expect(admit(token, ORG_ID, route)).resolves.toMatchObject({
+      factory: { ...factory, grantId },
+    });
+  }
+  expect(decodeJwt(auth.token)).toMatchObject({
+    tokenPurpose: 'internal-service',
+    organizationId: ORG_ID,
+    runtimeAdmission: { source: 'automation', authorizationUserId: USER, factoryGrantId: grantId },
+  });
+  expect(mocks.access).not.toHaveBeenCalled();
+  expect(await revalidatePreviewCredential(env, auth.principal, auth.previewCredential)).toBe(
+    false
+  );
+  expect(await auth.revalidate()).toBe(true);
+  verify.mockResolvedValueOnce(
+    Response.json({ factory: { ...factory, activationVersion: crypto.randomUUID() } })
+  );
+  expect(await auth.revalidate()).toBe(false);
+  verify.mockResolvedValue(new Response(null, { status: 403 }));
+  expect(await auth.revalidate()).toBe(false);
+  await expect(admit(token, ORG_ID)).rejects.toMatchObject({ status: 403 });
+  verify.mockResolvedValue(Response.json({}));
+  await expect(admit(token, ORG_ID)).rejects.toMatchObject({ status: 503 });
+});
+
+it('logs only allowlisted Factory admission fields', async () => {
+  liveGrant();
+  const token = await workflow();
+  const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  try {
+    await expect(admit(token, ORG_ID)).resolves.toMatchObject({ credential: 'workflow' });
+    const entries = log.mock.calls
+      .flat()
+      .filter(entry => entry?.diagnosticEvent === 'cloud_agent_sandbox_v1_workflow_admitted');
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toEqual({
+      diagnosticEvent: 'cloud_agent_sandbox_v1_workflow_admitted',
+      logTag: 'sandbox_control',
+      route: 'POST__v1_sandboxes',
+      actor: 'factory',
+      message: 'Sandbox control diagnostic',
+      level: 'info',
+      time: expect.any(String),
+      tags: expect.any(Object),
+    });
+  } finally {
+    log.mockRestore();
+  }
+});
+
+it('rejects unapproved repositories and indirect access before reserving a sandbox', async () => {
+  liveGrant();
+  const token = await workflow();
+  const approved = { repositories: [approvedRepository] };
+  for (const body of [
+    {},
+    { repositories: [{ ...approvedRepository, fullName: 'org/another' }] },
+    { repositories: [{ ...approvedRepository, platform: 'gitlab' }] },
+    { repositories: [approvedRepository, approvedRepository] },
+    { ...approved, environmentId: crypto.randomUUID() },
+    { ...approved, profileId: crypto.randomUUID() },
+  ]) {
+    expect((await http(token, 'POST', '/v1/sandboxes', body, factoryHeaders)).status).toBe(403);
+  }
+  expect((await http(token, 'POST', '/v1/sandboxes', approved, factoryHeaders)).status).toBe(400);
+  expect(mocks.claim).not.toHaveBeenCalled();
+  expect(mocks.createSandbox).not.toHaveBeenCalled();
+});
+
+it('recovers a lost Factory create response and replays the chat after browser sign-out', async () => {
+  const verify = liveGrant();
+  await fixture.setRevokedSessions([interactiveSession]);
+  const { handle } = installWorkspace();
+  handle.row.orgId = ORG_ID;
+  const receipts = new Map<string, { status: number; body: unknown; resourceId: string }>();
+  mocks.claim.mockImplementation(async (_env: Env, input: IdempotencyRequest) => {
+    const key = JSON.stringify([input.operation, input.parentId, input.key]);
+    const prior = receipts.get(key);
+    if (prior) {
+      await input.beforeReplay?.(prior.resourceId);
+      return { kind: 'replay', ...prior };
+    }
+    return {
+      kind: 'fresh',
+      resourceId: input.resourceId ?? SANDBOX_ID,
+      complete: (receipt: { status: number; body: unknown; resourceId: string }) =>
+        receipts.set(key, receipt),
+      fail: vi.fn(),
+    };
+  });
+  const installation = vi
+    .fn()
+    .mockResolvedValue({ success: true, githubToken: 'fixture-installation' });
+  mocks.createSandbox.mockImplementation(
+    async (_env: Env, auth: NonNullable<Awaited<ReturnType<typeof admit>>>) => {
+      await gitCredential(
+        { ...env, GIT_TOKEN_SERVICE: { getCloudAgentAuthForRepo: installation } } as Env,
+        auth,
+        approvedRepository
+      );
+      return {
+        id: SANDBOX_ID,
+        status: 'running',
+        provider: 'kilo-managed',
+        size: 'small',
+        persistence: 'durable',
+        workspaceMode: 'repository',
+        repositories: [approvedRepository],
+        label: null,
+        environmentId: null,
+        profileId: null,
+        idleTimeoutSeconds: null,
+        createdAt: null,
+        updatedAt: null,
+        deletionState: 'active',
+        errorCode: null,
+      };
+    }
+  );
+  const chat = {
+    id: 'chat-1',
+    sandboxId: SANDBOX_ID,
+    kiloSessionId: 'ses_1',
+    status: 'idle',
+    createdAt: null,
+  };
+  mocks.createChat.mockResolvedValue({ chat, initialTurn: { messageId: 'initial' } });
+  mocks.requireChat.mockResolvedValue({
+    cloudAgentSessionId: chat.id,
+    sessionId: chat.kiloSessionId,
+    worktreeId: WORKTREE,
+    stub: { getSession: async () => ({ type: 'session', status: 'idle' }) },
+  });
+  await expect(admit(await interactive(ORG_ID), ORG_ID)).rejects.toMatchObject({ status: 401 });
+  let loseCreateResponse = true;
+  const client = createClient({
+    url: 'https://example.test',
+    token: await workflow(),
+    organizationId: ORG_ID,
+    scope: SANDBOX_V1_SCOPES.use,
+    fetch: async (url, init) => {
+      const target = new URL(url);
+      const response = await app.request(target.href, init, env, ctx);
+      if (loseCreateResponse && target.pathname === '/v1/sandboxes') {
+        loseCreateResponse = false;
+        expect(response.status).toBe(201);
+        await response.body?.cancel();
+        throw new Error('Synthetic lost response');
+      }
+      return response;
+    },
+  });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const sandbox = await client.sandboxes.create(
+      { repositories: [approvedRepository] },
+      { idempotencyKey: 'sandbox' }
+    );
+    expect(sandbox.id).toBe(SANDBOX_ID);
+    const created = await sandbox.chats.create(TURN, { idempotencyKey: 'chat' });
+    expect(created.chat.id).toBe(chat.id);
+    expect(created.initialTurn.messageId).toBe('initial');
+  }
+  verify.mockResolvedValue(new Response(null, { status: 403 }));
+  await expect(client.chats.get(chat.id)).rejects.toMatchObject({ status: 403 });
+  expect(loseCreateResponse).toBe(false);
+  expect(mocks.claim.mock.calls[0]?.[1]).toMatchObject({ orgId: ORG_ID, parentId: grantId });
+  expect(mocks.createSandbox).toHaveBeenCalledOnce();
+  expect(mocks.createChat).toHaveBeenCalledOnce();
+  expect(mocks.balance).toHaveBeenCalledWith(expect.any(String), ORG_ID, env);
+  expect(installation).toHaveBeenCalledExactlyOnceWith({
+    githubRepo: factory.repository,
+    userId: USER,
+    orgId: ORG_ID,
+    accessPurpose: 'workflow',
+    allowUserAuthorization: false,
+  });
+});
+
+it('checks the grant organization balance before dispatching a Factory chat', async () => {
+  liveGrant();
+  installWorkspace();
+  const token = await workflow();
+  mocks.claim.mockResolvedValue({ kind: 'fresh', fail: vi.fn() });
+  mocks.balance.mockResolvedValue({ success: false, status: 402 });
+  const response = await http(token, 'POST', `${SANDBOX}/chats`, TURN, {
+    ...factoryHeaders,
+    'idempotency-key': 'initial-chat',
+  });
+  expect(response.status).toBe(402);
+  expect(await response.json()).toMatchObject({ error: { code: 'insufficient_credits' } });
+  expect(mocks.balance).toHaveBeenCalledExactlyOnceWith(expect.any(String), ORG_ID, env);
+  expect(mocks.createChat).not.toHaveBeenCalled();
+});
+
+it('rejects Factory BYOC chat admission but still accepts its stop request', async () => {
+  liveGrant();
+  const { control, handle } = installWorkspace();
+  const spec = handle.runtime?.workspace?.spec;
+  if (!spec) throw new Error('Missing workspace fixture');
+  spec.factoryGrantId = grantId;
+  spec.providerBinding = {
+    kind: 'aws-ec2',
+    source: { kind: 'byoc', userId: USER, credentialId: crypto.randomUUID() },
+  };
+  const token = await workflow();
+  mocks.claim.mockResolvedValue({ kind: 'fresh', fail: vi.fn() });
+  const chat = await http(token, 'POST', `${SANDBOX}/chats`, TURN, {
+    ...factoryHeaders,
+    'idempotency-key': 'initial-chat',
+  });
+  expect(chat.status).toBe(403);
+  expect(await chat.json()).toMatchObject({ error: { code: 'compute_not_entitled' } });
+  expect(mocks.createChat).not.toHaveBeenCalled();
+  const stop = await http(token, 'POST', `${SANDBOX}/stop`, undefined, {
+    ...factoryHeaders,
+    'idempotency-key': 'cleanup',
+  });
+  expect(stop.status).toBe(200);
+  expect(control.stopFactoryWorkspace).toHaveBeenCalledOnce();
+});
+
+it('does not turn an expired, revoked or unavailable Factory grant into stop evidence', async () => {
+  const verify = liveGrant();
+  const { control } = installWorkspace();
+  control.stopFactoryWorkspace.mockResolvedValueOnce('pending').mockResolvedValueOnce('confirmed');
+  const stop = (bearer: string) =>
+    http(bearer, 'POST', `${SANDBOX}/stop`, undefined, {
+      ...factoryHeaders,
+      'idempotency-key': 'original-stop',
+    });
+  const token = await workflow();
+  const pending = await stop(token);
+  expect(pending.status).toBe(202);
+  expect(pending.headers.get('retry-after')).toBe('2');
+  const { operationId } = await pending.json<{ operationId: string }>();
+  const past = Math.floor(Date.now() / 1000) - 60;
+  const expired = await stop(await workflow({ iat: past - 300, exp: past }));
+  expect(expired.status).toBe(401);
+  const renewed = await stop(await workflow({ exp: Math.floor(Date.now() / 1000) + 240 }));
+  expect(renewed.status).toBe(200);
+  expect(await renewed.json()).toEqual({ operationId, status: 'stopped' });
+  expect(control.stopFactoryWorkspace.mock.calls[0]).toEqual(
+    control.stopFactoryWorkspace.mock.calls[1]
+  );
+
+  verify.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  const revoked = await stop(token);
+  expect(revoked.status).toBe(403);
+  expect(await revoked.json()).toMatchObject({ error: { code: 'organization_not_admitted' } });
+  verify.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  const unavailable = await stop(token);
+  expect(unavailable.status).toBe(503);
+  expect(await unavailable.json()).not.toHaveProperty('status', 'stopped');
+  expect(control.stopFactoryWorkspace).toHaveBeenCalledTimes(2);
+  expect(mocks.createSandbox).not.toHaveBeenCalled();
+});
+
+it('refuses a Factory sandbox create replay after deletion starts, before reading the receipt', async () => {
+  liveGrant();
+  installWorkspace();
+  const token = await workflow();
+  const readReceipt = vi.fn(() => ({
+    kind: 'replay',
+    status: 201,
+    body: { id: SANDBOX_ID },
+    resourceId: SANDBOX_ID,
+  }));
+  mocks.claim.mockImplementation(async (_env: Env, request: IdempotencyRequest) => {
+    await request.beforeReplay?.(SANDBOX_ID);
+    return readReceipt();
+  });
+  const replay = () =>
+    http(
+      token,
+      'POST',
+      '/v1/sandboxes',
+      { repositories: [approvedRepository] },
+      {
+        ...factoryHeaders,
+        'idempotency-key': 'sandbox',
+      }
+    );
+
+  mocks.requireSandbox.mockRejectedValueOnce(
+    conflict('workspace_deleting', 'The sandbox is being deleted')
+  );
+  const deleted = await replay();
+  expect(deleted.status).toBe(404);
+  await expect(deleted.json()).resolves.toMatchObject({
+    error: { code: 'not_found', message: 'No such sandbox', retryable: false },
+  });
+
+  mocks.requireSandbox.mockRejectedValueOnce(
+    unavailable('workspace_unavailable', 'The workspace is unavailable', 2)
+  );
+  expect((await replay()).status).toBe(503);
+  expect(readReceipt).not.toHaveBeenCalled();
+  expect(mocks.createSandbox).not.toHaveBeenCalled();
+});
+
+it('returns retryable 503 on Factory chat operations when the Session metadata read fails', async () => {
+  liveGrant();
+  installWorkspace();
+  const token = await workflow();
+  const getMetadata = vi.fn().mockRejectedValue(new Error('Session DO reset'));
+  Object.assign(changesSession, { getMetadata });
+  mocks.loadChat.mockResolvedValue({
+    orgId: ORG_ID,
+    sessionId: 'ses_1',
+    cloudAgentSessionId: CHAT_SESSION,
+    worktreeId: WORKTREE,
+  });
+  getFactoryChatClaim.mockResolvedValue({
+    grantId,
+    sessionId: CHAT_SESSION,
+    kiloSessionId: 'ses_1',
+  });
+  const { requireChat } = await vi.importActual<typeof ChatsModule>('../../src/v1/chats.js');
+  mocks.requireChat.mockImplementation(requireChat);
+  const chatPath = `/v1/chats/${CHAT_SESSION}`;
+  for (const [method, path] of [
+    ['GET', chatPath],
+    ['GET', `${chatPath}/events`],
+    ['POST', `${chatPath}/stop`],
+  ]) {
+    const response = await http(token, method, path, undefined, factoryHeaders);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('1');
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: 'chat_unavailable', retryable: true },
+    });
+  }
+  expect(getMetadata).toHaveBeenCalledTimes(3);
+  expect(mocks.stop).not.toHaveBeenCalled();
+
+  getMetadata.mockResolvedValueOnce(null);
+  expect((await http(token, 'GET', chatPath, undefined, factoryHeaders)).status).toBe(404);
+});
+
+it.each([
+  { name: 'absent', body: undefined, error: null },
+  { name: 'explicitly empty', body: '', error: null },
+  { name: 'whitespace-only', body: ' \t\r\n ', error: null },
+  { name: 'an empty JSON object', body: {}, error: null },
+  { name: 'a nonempty JSON object', body: { unexpected: true }, error: 'invalid_request' },
+  { name: 'JSON null', body: 'null', error: 'invalid_request' },
+  { name: 'a JSON array', body: [], error: 'invalid_request' },
+  { name: 'malformed JSON', body: '{', error: 'invalid_json' },
+  { name: 'oversized whitespace', body: ' '.repeat(64 * 1024 + 1), error: 'payload_too_large' },
+])('validates a body that is $name on Factory stop and delete routes', async ({ body, error }) => {
+  liveGrant();
+  const { control } = installWorkspace();
+  const stopFactoryMessages = vi
+    .fn<ChatsModule.ChatHandle['stub']['stopFactoryMessages']>()
+    .mockResolvedValue({ type: 'stopped', dropped: 0, interrupted: false });
+  mocks.requireChat.mockResolvedValue({ stub: { stopFactoryMessages } });
+  const token = await workflow();
+  const headers = {
+    ...factoryHeaders,
+    'idempotency-key': 'cleanup',
+    'content-type': 'application/json',
+  };
+
+  const sandboxStop = await http(token, 'POST', `${SANDBOX}/stop`, body, headers);
+  const sandboxDelete = await http(token, 'DELETE', SANDBOX, body, headers);
+  const chatStop = await http(token, 'POST', `${CHAT}/stop`, body, headers);
+  const responses = [sandboxStop, sandboxDelete, chatStop];
+  const mutations = [control.stopFactoryWorkspace, mocks.deleteSandbox, stopFactoryMessages];
+
+  if (error === null) {
+    expect(responses.map(response => response.status)).toEqual([200, 202, 200]);
+    for (const mutate of mutations) expect(mutate).toHaveBeenCalledOnce();
+  } else {
+    const status = error === 'payload_too_large' ? 413 : 400;
+    for (const response of responses) {
+      expect(response.status).toBe(status);
+      await expect(response.json()).resolves.toMatchObject({ error: { code: error } });
+    }
+    for (const mutate of mutations) expect(mutate).not.toHaveBeenCalled();
+  }
+});
+
+it('routes renewed Factory tokens through exact chat claims and the questions-only API', async () => {
+  const verifier = liveGrant();
+  const { handle } = installWorkspace();
+  const token = await workflow();
+  const fresh = await workflow({ exp: Math.floor(Date.now() / 1000) + 240 });
+  const worktreeId = handle.row.worktreeId;
+  const getMetadata = vi.fn().mockResolvedValue({
+    metadataSchemaVersion: 2,
+    auth: { factoryGrantId: grantId, kiloSessionId: 'ses_1' },
+    identity: {
+      userId: USER,
+      orgId: ORG_ID,
+      sessionId: CHAT_SESSION,
+      createdOnPlatform: 'sandbox-v1',
+    },
+    workspace: {
+      worktreeId,
+      sandboxId: handle.sandboxId,
+      workspacePath: `/workspace/${worktreeId}`,
+      sandboxProvider: 'cloudflare-containers',
+    },
+    repository: { type: 'github', repo: factory.repository },
+    lifecycle: { version: 1, timestamp: 1 },
+  });
+  const claimFactoryMessage = vi
+    .fn()
+    .mockResolvedValueOnce({ type: 'message', messageId: 'msg_followup', admitted: false })
+    .mockResolvedValue({ type: 'message', messageId: 'msg_followup', admitted: true });
+  const answerFactoryQuestion = vi
+    .fn()
+    .mockResolvedValueOnce('accepted')
+    .mockResolvedValue('settled');
+  const getFactoryQuestions = vi.fn().mockResolvedValue([{ id: 'q1', sessionID: 'ses_1' }]);
+  Object.assign(changesSession, {
+    getMetadata,
+    claimFactoryMessage,
+    answerFactoryQuestion,
+    getFactoryQuestions,
+  });
+  mocks.loadChat.mockResolvedValue({
+    orgId: ORG_ID,
+    sessionId: 'ses_1',
+    cloudAgentSessionId: CHAT_SESSION,
+    worktreeId,
+  });
+  getFactoryChatClaim.mockResolvedValue({
+    grantId,
+    sessionId: CHAT_SESSION,
+    kiloSessionId: 'ses_1',
+  });
+  const { requireChat } = await vi.importActual<typeof ChatsModule>('../../src/v1/chats.js');
+  mocks.requireChat.mockImplementation(requireChat);
+  const chatPath = `/v1/chats/${CHAT_SESSION}`;
+  const requestBody = { answers: [['continue']] };
+  const replyPath = `${chatPath}/interactions/q1/reply`;
+  const rejectPath = `${chatPath}/interactions/q1/reject`;
+  const key = (name: string) => ({ ...factoryHeaders, 'idempotency-key': name });
+
+  expect((await http(token, 'POST', replyPath, requestBody, factoryHeaders)).status).toBe(400);
+  expect((await http(token, 'POST', rejectPath, {}, factoryHeaders)).status).toBe(400);
+  expect((await http(token, 'POST', `${chatPath}/messages`, TURN, factoryHeaders)).status).toBe(
+    400
+  );
+  await expect(
+    (await http(token, 'GET', `${chatPath}/interactions`, undefined, factoryHeaders)).json()
+  ).resolves.toEqual({
+    items: [
+      { id: 'q1', kind: 'question', createdAt: null, payload: { id: 'q1', sessionID: 'ses_1' } },
+    ],
+  });
+  expect(getFactoryQuestions).toHaveBeenCalledWith(grantId);
+  const reply = await http(token, 'POST', replyPath, requestBody, key('reply'));
+  expect(reply.status).toBe(202);
+  await expect(reply.json()).resolves.toEqual({ interactionId: 'q1', status: 'accepted' });
+  const recovered = await http(fresh, 'POST', replyPath, requestBody, key('reply'));
+  expect(recovered.status).toBe(200);
+  await expect(recovered.json()).resolves.toEqual({
+    interactionId: 'q1',
+    status: 'settled',
+    replied: true,
+  });
+  expect(answerFactoryQuestion.mock.calls[0]).toEqual(answerFactoryQuestion.mock.calls[1]);
+  expect(mocks.reply).not.toHaveBeenCalled();
+  expect(mocks.reject).not.toHaveBeenCalled();
+
+  mocks.sendMessage.mockResolvedValueOnce({ messageId: 'msg_followup', delivery: 'sent' });
+  const sent = await http(token, 'POST', `${chatPath}/messages`, TURN, key('followup'));
+  expect(sent.status).toBe(200);
+  await expect(sent.json()).resolves.toEqual({ messageId: 'msg_followup', delivery: 'queued' });
+  const replay = await http(fresh, 'POST', `${chatPath}/messages`, TURN, key('followup'));
+  expect(replay.headers.get('idempotent-replayed')).toBe('true');
+  await expect(replay.json()).resolves.toEqual({ messageId: 'msg_followup', delivery: 'queued' });
+  expect(mocks.sendMessage).toHaveBeenCalledOnce();
+  expect(mocks.balance).toHaveBeenCalledExactlyOnceWith(expect.any(String), ORG_ID, env);
+
+  expect(
+    (
+      await http(fresh, 'POST', replyPath, requestBody, {
+        ...key('reply'),
+        'x-kilocode-organizationid': crypto.randomUUID(),
+      })
+    ).status
+  ).toBe(403);
+  getFactoryChatClaim.mockResolvedValueOnce({
+    grantId,
+    sessionId: 'another-chat',
+    kiloSessionId: 'ses_1',
+  });
+  expect((await http(fresh, 'POST', replyPath, requestBody, key('reply'))).status).toBe(404);
+  verifier.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  expect((await http(fresh, 'POST', replyPath, requestBody, key('reply'))).status).toBe(503);
+  verifier.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  expect((await http(fresh, 'POST', replyPath, requestBody, key('reply'))).status).toBe(403);
+  expect(answerFactoryQuestion).toHaveBeenCalledTimes(2);
+
+  mocks.billing.mockResolvedValue('shadow');
+  const notEntitled = await http(fresh, 'POST', replyPath, requestBody, key('new-answer'));
+  expect(notEntitled.status).toBe(403);
+  await expect(notEntitled.json()).resolves.toMatchObject({
+    error: { code: 'byoc_or_paid_compute_required' },
+  });
+  expect(answerFactoryQuestion).toHaveBeenCalledTimes(2);
+  for (const body of [undefined, '', ' \t\r\n ']) {
+    const missingObject = await http(fresh, 'POST', rejectPath, body, key('reject'));
+    expect(missingObject.status).toBe(400);
+    await expect(missingObject.json()).resolves.toMatchObject({
+      error: { code: 'invalid_request' },
+    });
+  }
+  const rejected = await http(fresh, 'POST', rejectPath, {}, key('reject'));
+  expect(rejected.status).toBe(200);
+  await expect(rejected.json()).resolves.toMatchObject({ rejected: true });
+  expect(answerFactoryQuestion).toHaveBeenCalledTimes(3);
+});
 
 function http(
   token: string,
@@ -392,34 +1435,42 @@ function installWorkspace() {
   mocks.listWorkspaceChats.mockResolvedValue([
     { sessionId: 'ses_1', cloudAgentSessionId: CHAT_SESSION },
   ]);
-  changesSession = {
-    getWorktreeChangeStates: vi.fn(async () => ({
-      snapshot: { revision: 7, files: [{ path: 'note.txt', revision: 7 }], truncated: false },
-      states: [],
-    })),
-    getWorktreeFile: vi.fn(async () => ({
-      status: 'available',
-      file: {
-        revision: 7,
-        content: { status: 'available', source: 'current', text: 'fixture file contents' },
-        diff: { status: 'available', patch: 'fixture patch' },
-      },
-      capturedAt: '2026-01-01T00:00:00.000Z',
-      comparison: { status: 'available' },
-    })),
-  };
+  changesSession = {} as ChangesSessionStub;
+  const getSavedWorktreeChanges: ReturnType<typeof vi.fn> = vi.fn(async () => ({
+    snapshot: { revision: 7, files: [{ path: 'note.txt', revision: 7 }], truncated: false },
+  }));
+  const getSavedWorktreeFile: ReturnType<typeof vi.fn> = vi.fn(async () => ({
+    status: 'available',
+    file: {
+      revision: 7,
+      content: { status: 'available', source: 'current', text: 'fixture file contents' },
+      diff: { status: 'available', patch: 'fixture patch' },
+    },
+    capturedAt: '2026-01-01T00:00:00.000Z',
+    comparison: { status: 'available' },
+  }));
   const control = {
+    getSavedWorktreeChanges,
+    getSavedWorktreeFile,
     startWorkspaceProcess: vi.fn(async ({ processId }: { processId: string }) => ({
       ok: true,
       processId,
     })),
-    readWorkspaceProcessOutput: vi.fn().mockResolvedValue({ ok: true, chunks: [] }),
+    readWorkspaceProcessOutput: vi.fn().mockResolvedValue({ ok: true, chunks: [], process: null }),
+    getWorkspaceProcess: vi.fn(),
     getWorkspaceProcesses: vi.fn(),
+    getV1WorkspaceSummary: vi.fn(),
     wakeWorkspaceSandbox: vi.fn().mockResolvedValue({
       preparing: false,
       error: { code: 'quota_exceeded', message: 'Quota exceeded', retryable: false },
     }),
     stopWorkspaceSandbox: vi.fn().mockResolvedValue({ stopRequested: true }),
+    stopFactoryWorkspace: vi
+      .fn<SandboxHandle['control']['stopFactoryWorkspace']>()
+      .mockResolvedValue('confirmed'),
+    stopIsolatedRepositoryWorkspace: vi
+      .fn<SandboxHandle['control']['stopIsolatedRepositoryWorkspace']>()
+      .mockResolvedValue('confirmed'),
     listWorkspaceFiles: vi
       .fn()
       .mockResolvedValue({ ok: true, value: { items: [], nextCursor: null } }),
@@ -427,6 +1478,8 @@ function installWorkspace() {
     writeWorkspaceFile: vi.fn().mockResolvedValue({ ok: true, value: { size: 4 } }),
     removeWorkspacePath: vi.fn().mockResolvedValue({ ok: true }),
     signalWorkspaceProcess: vi.fn().mockResolvedValue({ ok: true }),
+    createWorkspaceTerminal: vi.fn().mockResolvedValue({ ok: true, result: {} }),
+    closeWorkspaceTerminal: vi.fn().mockResolvedValue({ ok: true, result: {} }),
     execWorkspaceCommand: vi.fn(async (input: { processId: string }) => ({
       ok: true,
       processId: input.processId,
@@ -448,15 +1501,28 @@ function installWorkspace() {
       updatedAt: '2026-01-01T00:00:00.000Z',
     },
     status: 'running',
+    sandboxId: 'ses-0123456789abcdef',
     control,
     runtime: {
       status: 'active',
       workspace: {
-        spec: { providerBinding: BINDING, allocation: 'cloudflare-containers-standard-3' },
+        workspaceId: WORKTREE,
+        contract: 'sandbox_v1',
+        desiredState: 'ready',
+        spec: {
+          owner: { userId: USER, orgId: null },
+          providerBinding: BINDING,
+          allocation: 'cloudflare-containers-standard-3',
+        },
       },
     },
   } as unknown as SandboxHandle;
+  control.getV1WorkspaceSummary.mockResolvedValue(handle.runtime);
   mocks.requireSandbox.mockResolvedValue(handle);
+  mocks.findWorkspaceDeletion.mockResolvedValue({
+    deletionStartedAt: null,
+    deletionCompletedAt: null,
+  });
   const chat = { worktreeId: WORKTREE, cloudAgentSessionId: 'chat-1', sessionId: 'session-1' };
   mocks.requireChat.mockResolvedValue(chat);
   mocks.loadChat.mockResolvedValue(chat);
@@ -494,6 +1560,44 @@ it('uses one real sandbox use PAT for HTTP create, files, exec, chat and delete'
   expect((await http(token, 'POST', `${SANDBOX}/chats`, TURN)).status).toBe(201);
   expect((await http(token, 'DELETE', SANDBOX)).status).toBe(202);
   expect((await http(token, 'GET', SANDBOX)).status).toBe(404);
+});
+
+it('refuses terminal create and delete on an older wrapper with 409 terminal_unsupported', async () => {
+  const { token } = await personalAccessToken();
+  const { control } = installWorkspace();
+  const unsupported = {
+    ok: false,
+    error: {
+      code: 'terminal_unsupported',
+      message: 'This sandbox runs an older runtime without terminals.',
+      retryable: false,
+    },
+  };
+  control.createWorkspaceTerminal.mockResolvedValue(unsupported);
+  control.closeWorkspaceTerminal.mockResolvedValue(unsupported);
+  const terminalId = '00000000-0000-4000-8000-000000000001';
+
+  const create = await http(token, 'POST', `${SANDBOX}/terminals`, { cols: 80, rows: 24 });
+  expect(create.status).toBe(409);
+  expect(await create.json()).toMatchObject({ error: { code: 'terminal_unsupported' } });
+
+  const remove = await http(token, 'DELETE', `${SANDBOX}/terminals/${terminalId}`);
+  expect(remove.status).toBe(409);
+  expect(await remove.json()).toMatchObject({ error: { code: 'terminal_unsupported' } });
+  expect(control.closeWorkspaceTerminal).toHaveBeenCalledWith(terminalId);
+});
+
+it('answers terminal delete on a stopped sandbox with not_found', async () => {
+  const { token } = await personalAccessToken();
+  const { handle } = installWorkspace();
+  mocks.requireSandbox.mockResolvedValue({
+    ...handle,
+    status: 'stopped',
+  } as unknown as SandboxHandle);
+  const terminalId = '00000000-0000-4000-8000-000000000001';
+  const remove = await http(token, 'DELETE', `${SANDBOX}/terminals/${terminalId}`);
+  expect(remove.status).toBe(404);
+  expect(await remove.json()).toMatchObject({ error: { code: 'not_found' } });
 });
 
 it('replays a settled chat turn without re-running the balance or compute gates', async () => {
@@ -634,11 +1738,21 @@ it('matches the HTTP request and response contract in OpenAPI', async () => {
     400
   );
   const processId = crypto.randomUUID();
+  const missingProcessId = crypto.randomUUID();
   const signal = `${SANDBOX}/processes/${processId}/signal`;
+  const processRecord = {
+    pid: processId,
+    status: 'exited',
+    exitCode: 0,
+    signal: null,
+    startedAt: 1000,
+    endedAt: 2000,
+  };
   control.startWorkspaceProcess.mockResolvedValue({ ok: true, processId });
-  control.getWorkspaceProcesses.mockResolvedValue([
-    { pid: processId, status: 'exited', exitCode: 0 },
-  ]);
+  control.getWorkspaceProcess.mockImplementation(async (pid: string) =>
+    pid === processId ? processRecord : null
+  );
+  control.getWorkspaceProcesses.mockResolvedValue([processRecord]);
   control.signalWorkspaceProcess
     .mockResolvedValueOnce({
       ok: false,
@@ -678,6 +1792,22 @@ it('matches the HTTP request and response contract in OpenAPI', async () => {
       { accept: 'application/x-ndjson' },
     ],
     ['POST', `${CHAT}/messages`, '/v1/chats/{id}/messages', TURN, 200, 'application/json'],
+    [
+      'GET',
+      `${SANDBOX}/processes/${processId}`,
+      `${base}/processes/{pid}`,
+      undefined,
+      200,
+      'application/json',
+    ],
+    [
+      'GET',
+      `${SANDBOX}/processes/${missingProcessId}`,
+      `${base}/processes/{pid}`,
+      undefined,
+      404,
+      'application/json',
+    ],
     ['POST', signal, `${base}/processes/{pid}/signal`, { signal: 'TERM' }, 409, 'application/json'],
     ['POST', signal, `${base}/processes/{pid}/signal`, { signal: 'TERM' }, 202, 'application/json'],
     ['POST', signal, `${base}/processes/{pid}/signal`, { signal: 'TERM' }, 200, 'application/json'],
@@ -759,6 +1889,35 @@ it('checks live compute and balance before use, and permits cleanup after a bloc
   expect(mocks.purgeChat).toHaveBeenCalledOnce();
 });
 
+it('does not stop a sandbox with a PAT while its summary is unavailable', async () => {
+  const { token } = await personalAccessToken();
+  const { handle, control } = installWorkspace();
+  const workspace = handle.runtime?.workspace;
+  if (!workspace) throw new Error('Expected a workspace fixture');
+  workspace.spec.repositoryPolicy = 'isolated-read-only';
+  const headers = { 'idempotency-key': 'original-stop' };
+  mocks.requireSandbox.mockResolvedValue({ ...handle, runtime: null, summaryUnavailable: true });
+
+  for (const requestHeaders of [undefined, headers]) {
+    const response = await http(token, 'POST', `${SANDBOX}/stop`, undefined, requestHeaders);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('2');
+    expect(await response.json()).toMatchObject({
+      error: { code: 'sandbox_summary_unavailable', retryable: true },
+    });
+  }
+  expect(control.stopWorkspaceSandbox).not.toHaveBeenCalled();
+  expect(control.stopIsolatedRepositoryWorkspace).not.toHaveBeenCalled();
+
+  mocks.requireSandbox.mockResolvedValue(handle);
+  const retry = await http(token, 'POST', `${SANDBOX}/stop`, undefined, headers);
+  expect(retry.status).toBe(200);
+  expect(control.stopIsolatedRepositoryWorkspace).toHaveBeenCalledExactlyOnceWith(
+    expect.stringMatching(/^[a-f0-9]{64}$/)
+  );
+  expect(control.stopWorkspaceSandbox).not.toHaveBeenCalled();
+});
+
 it('answers a live interaction without a balance check', async () => {
   const { token } = await personalAccessToken();
   installWorkspace();
@@ -810,6 +1969,114 @@ it('refuses explicit start and implicit wake at the allocation quota', async () 
   expect(control.execWorkspaceCommand).not.toHaveBeenCalled();
 });
 
+it('rechecks the live grant before renewing physical compute even without a chat', async () => {
+  const verify = liveGrant();
+  const owner = { userId: USER, orgId: ORG_ID };
+  const options = {
+    env,
+    owner,
+    providerBinding: BINDING,
+    allocation: 'cloudflare-containers-standard-3',
+    factoryWorkspace: {
+      factoryGrantId: grantId,
+      mode: 'repository',
+      owner,
+      payer: { type: 'org', id: ORG_ID },
+      environmentId: null,
+      environment: null,
+      profileId: null,
+      repositories: [{ fullName: factory.repository }],
+    } as WorkspaceSpecPayload,
+  };
+  await expect(admitWorkspaceCompute(options)).resolves.toMatchObject({ ok: true });
+  await expect(
+    admitWorkspaceCompute({
+      ...options,
+      factoryWorkspace: { ...options.factoryWorkspace, provider: 'aws-ec2' },
+      allocation: 'aws-ec2-4g',
+      providerBinding: {
+        kind: 'aws-ec2',
+        source: { kind: 'byoc', userId: USER, credentialId: crypto.randomUUID() },
+      },
+    })
+  ).resolves.toEqual({ ok: false, reason: 'factory_managed_compute_required' });
+  mocks.pepper.mockRejectedValueOnce(new Error('Account lookup offline'));
+  verify.mockRejectedValueOnce(new Error('Offline'));
+  await expect(admitWorkspaceCompute(options)).resolves.toEqual({
+    ok: false,
+    reason: 'authentication_unavailable',
+    retryable: true,
+    factoryVerifierUnavailable: true,
+  });
+  await expect(admitWorkspaceCompute(options)).resolves.toEqual({
+    ok: false,
+    reason: 'account_check_unavailable',
+    retryable: true,
+  });
+  verify.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  await expect(admitWorkspaceCompute(options)).resolves.toEqual({
+    ok: false,
+    reason: 'workflow_not_authorized',
+  });
+  await expect(
+    admitWorkspaceCompute({ ...options, env: { ...env, ENVIRONMENT: 'production' } })
+  ).resolves.toEqual({ ok: false, reason: 'workflow_not_authorized' });
+  expect(verify).toHaveBeenCalledTimes(5);
+});
+
+it('checks the Factory grant even when the billing generation cannot be read', async () => {
+  const verify = liveGrant();
+  const owner = { userId: USER, orgId: ORG_ID };
+  const loadRecordedAdmission = vi.fn(async () => 'unavailable' as const);
+  const options = {
+    env,
+    owner,
+    providerBinding: BINDING,
+    allocation: 'cloudflare-containers-standard-3',
+    factoryWorkspace: {
+      factoryGrantId: grantId,
+      mode: 'repository',
+      owner,
+      payer: { type: 'org', id: ORG_ID },
+      environmentId: null,
+      environment: null,
+      profileId: null,
+      repositories: [{ fullName: factory.repository }],
+    } as WorkspaceSpecPayload,
+    loadRecordedAdmission,
+  };
+  verify.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  await expect(admitWorkspaceCompute(options)).resolves.toEqual({
+    ok: false,
+    reason: 'workflow_not_authorized',
+  });
+  expect(loadRecordedAdmission).not.toHaveBeenCalled();
+  await expect(admitWorkspaceCompute(options)).resolves.toEqual({
+    ok: false,
+    reason: 'billing_generation_unavailable',
+    retryable: true,
+  });
+  expect(loadRecordedAdmission).toHaveBeenCalledOnce();
+});
+
+it('denies an org workspace with a recorded admission after organization membership is revoked', async () => {
+  mocks.membership.mockResolvedValue(false);
+  await expect(
+    admitWorkspaceCompute({
+      env,
+      owner: { userId: USER, orgId: ORG_ID },
+      providerBinding: BINDING,
+      allocation: 'cloudflare-containers-standard-3',
+      recordedAdmission: { admitted: true, policy: 'charged', billingGeneration: 'gen-1' },
+    })
+  ).resolves.toEqual({ ok: false, reason: 'organization_access_revoked' });
+  expect(mocks.membership).toHaveBeenCalledOnce();
+  expect(mocks.membership.mock.calls[0]?.[1]).toEqual({
+    kiloUserId: USER,
+    organizationId: ORG_ID,
+  });
+});
+
 it('rechecks a downgrade, preserves the managed allowlist, and treats billing failure as retryable', async () => {
   const options = {
     env,
@@ -817,7 +2084,10 @@ it('rechecks a downgrade, preserves the managed allowlist, and treats billing fa
     providerBinding: BINDING,
     allocation: 'cloudflare-containers-standard-3',
   };
-  await expect(admitWorkspaceCompute(options)).resolves.toEqual({ ok: true });
+  await expect(admitWorkspaceCompute(options)).resolves.toEqual({
+    ok: true,
+    freshAdmission: { policy: 'charged', admitted: true },
+  });
   mocks.billing.mockResolvedValue('shadow');
   await expect(admitWorkspaceCompute(options)).resolves.toEqual({
     ok: false,
@@ -828,7 +2098,10 @@ it('rechecks a downgrade, preserves the managed allowlist, and treats billing fa
       ...options,
       env: { ...env, SANDBOX_V1_MANAGED_COMPUTE_IDS: USER },
     })
-  ).resolves.toEqual({ ok: true });
+  ).resolves.toEqual({
+    ok: true,
+    freshAdmission: { policy: 'shadow', admitted: true },
+  });
   mocks.billing.mockRejectedValue(new Error('Billing unavailable'));
   await expect(admitWorkspaceCompute(options)).resolves.toEqual({
     ok: false,
@@ -902,12 +2175,21 @@ it.each(['expired UTS', 'revoked UTS', 'revoked PAT'] as const)(
     const pat = await personalAccessToken();
     const expiresAt = Math.floor(Date.now() / 1000) + 30;
     const token = authority === 'revoked PAT' ? pat.token : await interactive(undefined, expiresAt);
-    control.getWorkspaceProcesses.mockImplementation(async () => [
-      {
-        pid: control.startWorkspaceProcess.mock.calls[0]?.[0].processId,
-        status: 'running',
-      },
-    ]);
+    control.readWorkspaceProcessOutput.mockImplementation(
+      async ({ processId }: { processId: string }) => ({
+        ok: true,
+        chunks: [],
+        process: {
+          pid: processId,
+          status: 'running',
+          exitCode: null,
+          signal: null,
+          timedOut: false,
+          error: null,
+          lastSeq: 0,
+        },
+      })
+    );
     const response = await http(token, 'POST', `${SANDBOX}/exec`, COMMAND, {
       accept: 'application/x-ndjson',
     });
@@ -922,7 +2204,7 @@ it.each(['expired UTS', 'revoked UTS', 'revoked PAT'] as const)(
       } else {
         await nextHead();
         if (authority === 'revoked PAT') await fixture.setRevokedPats([pat.patId]);
-        else await fixture.setRevokedSessions([FIXTURE_SESSION]);
+        else await fixture.setRevokedSessions([interactiveSession]);
         vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5_100);
       }
       const exit = await reader.read();
@@ -948,36 +2230,53 @@ it('allows passive change metadata with read scope and refuses access to file co
     files: [{ path: 'note.txt', revision: 7 }],
     truncated: false,
   });
+  expect(mocks.listWorkspaceChats).not.toHaveBeenCalled();
   expect(
     (await http(token, 'GET', `${SANDBOX}/changes/file?path=note.txt&revision=7`)).status
   ).toBe(403);
 });
 
+it('refuses an unsafe change-file path or revision before reading any changes', async () => {
+  const { control } = installWorkspace();
+  const { token } = await personalAccessToken();
+  for (const query of [
+    'path=a%2F%2Fb&revision=1',
+    'path=a%2F..%2Fb&revision=1',
+    'path=..&revision=1',
+    'path=a%00b&revision=1',
+    'path=src%2Fa.ts&revision=9007199254740992',
+    'path=src%2Fa.ts&revision=0',
+  ]) {
+    const response = await http(token, 'GET', `${SANDBOX}/changes/file?${query}`);
+    expect(response.status, query).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: { code: 'invalid_request' } });
+  }
+  expect(control.getSavedWorktreeFile).not.toHaveBeenCalled();
+  expect(mocks.listWorkspaceChats).not.toHaveBeenCalled();
+});
+
 it('binds change-file bytes and the ETag to the captured revision', async () => {
-  installWorkspace();
+  const { control } = installWorkspace();
   const { token } = await personalAccessToken();
   const first = await http(token, 'GET', `${SANDBOX}/changes/file?path=note.txt&revision=7`);
   expect(first.status).toBe(200);
   expect(first.headers.get('etag')).toBe('"7"');
   expect(await first.text()).toBe('fixture file contents');
 
-  changesSession.getWorktreeChangeStates.mockResolvedValue({
-    snapshot: { revision: 8, files: [{ path: 'note.txt' }], truncated: false },
-    states: [],
-  });
-  changesSession.getWorktreeFile.mockImplementation(async (query: { expectedRevision: number }) =>
-    query.expectedRevision === 8
-      ? {
-          status: 'available',
-          file: {
-            revision: 8,
-            content: { status: 'available', source: 'current', text: 'second revision' },
-            diff: { status: 'available', patch: 'second patch' },
-          },
-          capturedAt: '2026-01-01T00:00:00.000Z',
-          comparison: { status: 'available' },
-        }
-      : { status: 'stale', currentRevision: 8 }
+  control.getSavedWorktreeFile.mockImplementation(
+    async (_worktreeId: string, query: { expectedRevision: number }) =>
+      query.expectedRevision === 8
+        ? {
+            status: 'available',
+            file: {
+              revision: 8,
+              content: { status: 'available', source: 'current', text: 'second revision' },
+              diff: { status: 'available', patch: 'second patch' },
+            },
+            capturedAt: '2026-01-01T00:00:00.000Z',
+            comparison: { status: 'available' },
+          }
+        : { status: 'stale', currentRevision: 8 }
   );
 
   const second = await http(token, 'GET', `${SANDBOX}/changes/file?path=note.txt&revision=8`);
@@ -1016,7 +2315,9 @@ it('refuses a command the wrapper would reject before reserving a process', asyn
 });
 
 it('answers 409 when the workspace has no captured changes', async () => {
-  installWorkspace();
+  const { control } = installWorkspace();
+  control.getSavedWorktreeChanges.mockResolvedValue({ snapshot: null });
+  control.getSavedWorktreeFile.mockResolvedValue({ status: 'not_captured' });
   mocks.listWorkspaceChats.mockResolvedValue([]);
   const { token } = await personalAccessToken();
   const metadata = await http(token, 'GET', `${SANDBOX}/changes`);
@@ -1024,24 +2325,65 @@ it('answers 409 when the workspace has no captured changes', async () => {
   expect(await metadata.json()).toMatchObject({ error: { code: 'changes_not_captured' } });
   const file = await http(token, 'GET', `${SANDBOX}/changes/file?path=note.txt&revision=7`);
   expect(file.status).toBe(409);
+  expect(mocks.listWorkspaceChats).toHaveBeenCalledTimes(2);
+  expect(control.getSavedWorktreeChanges).toHaveBeenCalledWith(WORKTREE);
+  expect(control.getSavedWorktreeFile).toHaveBeenCalledWith(WORKTREE, {
+    path: 'note.txt',
+    expectedRevision: 7,
+  });
+});
+
+it('seeds a legacy session-local capture when the Sandbox object has none', async () => {
+  const { control } = installWorkspace();
+  control.getSavedWorktreeChanges.mockResolvedValue({ snapshot: null });
+  control.getSavedWorktreeFile.mockResolvedValue({ status: 'not_captured' });
+  const getWorktreeChangeStates = vi.fn(async () => ({
+    snapshot: { revision: 7, files: [{ path: 'note.txt', revision: 7 }], truncated: false },
+    states: [],
+  }));
+  const getWorktreeFile = vi.fn(async () => ({
+    status: 'available',
+    file: {
+      schemaVersion: 1,
+      revision: 7,
+      path: 'note.txt',
+      diff: { status: 'available', patch: 'fixture patch' },
+      content: { status: 'available', source: 'current', text: 'fixture file contents' },
+    },
+    capturedAt: '2026-01-01T00:00:00.000Z',
+    comparison: { baseRef: 'main', mergeBase: 'a'.repeat(40), head: 'b'.repeat(40) },
+  }));
+  Object.assign(changesSession, { getWorktreeChangeStates, getWorktreeFile });
+  const { token } = await personalAccessToken();
+
+  const metadata = await http(token, 'GET', `${SANDBOX}/changes`);
+  expect(metadata.status).toBe(200);
+  expect(await metadata.json()).toEqual({
+    revision: 7,
+    files: [{ path: 'note.txt', revision: 7 }],
+    truncated: false,
+  });
+  expect(mocks.listWorkspaceChats).toHaveBeenCalledTimes(1);
+  expect(getWorktreeChangeStates).toHaveBeenCalledTimes(1);
+
+  const file = await http(token, 'GET', `${SANDBOX}/changes/file?path=note.txt&revision=7`);
+  expect(file.status).toBe(200);
+  expect(await file.text()).toBe('fixture file contents');
+  expect(getWorktreeFile).toHaveBeenCalledWith({ path: 'note.txt', expectedRevision: 7 });
+  expect(mocks.listWorkspaceChats).toHaveBeenCalledTimes(2);
 });
 
 it('answers the terminal failure observed during Prefer: wait', async () => {
-  const { handle } = installWorkspace();
-  mocks.requireSandbox
-    .mockResolvedValueOnce({ ...handle, status: 'starting' })
-    .mockResolvedValueOnce({
-      ...handle,
-      status: 'failed',
-      runtime: {
-        status: 'error',
-        workspace: {
-          ...handle.runtime.workspace,
-          spec: { ...handle.runtime.workspace.spec, repositories: [] },
-          lastError: 'workspace_setup_failed',
-        },
-      },
-    });
+  const { handle, control } = installWorkspace();
+  mocks.requireSandbox.mockResolvedValueOnce({ ...handle, status: 'starting' });
+  control.getV1WorkspaceSummary.mockResolvedValue({
+    status: 'error',
+    workspace: {
+      ...handle.runtime.workspace,
+      spec: { ...handle.runtime.workspace.spec, repositories: [] },
+      lastError: 'workspace_setup_failed',
+    },
+  });
   const { token } = await personalAccessToken();
   const response = await http(token, 'POST', `${SANDBOX}/exec`, COMMAND, { prefer: 'wait=1' });
   expect(response.status).toBe(409);

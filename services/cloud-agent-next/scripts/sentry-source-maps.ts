@@ -28,17 +28,34 @@ export function runSentryCli(args: string[]): void {
   execFileSync(require.resolve('@sentry/cli/bin/sentry-cli'), args, { stdio: 'inherit' });
 }
 
-export async function prepareBunSentryArtifact(directory: string, file: string): Promise<void> {
+export async function prepareBunSentryArtifact(
+  directory: string,
+  file: string,
+  release?: string
+): Promise<void> {
   const codePath = join(directory, file);
   const mapPath = `${codePath}.map`;
   const [code, rawMap] = await Promise.all([readFile(codePath, 'utf8'), readFile(mapPath, 'utf8')]);
-  const map = z.looseObject({ debugId: z.string().optional() }).parse(JSON.parse(rawMap));
+  const map = z
+    .looseObject({ debugId: z.string().optional(), mappings: z.string().optional() })
+    .parse(JSON.parse(rawMap));
   // CLI skips Bun's native marker, which does not register an ID with the SDK.
   delete map.debugId;
-  await Promise.all([
-    writeFile(codePath, code.replace(/^\/\/# debugId=.*\n?/gm, '')),
-    writeFile(mapPath, JSON.stringify(map)),
-  ]);
+  let nextCode = code.replace(/^\/\/# debugId=.*\n?/gm, '');
+  if (release !== undefined) {
+    const shebang = nextCode.startsWith('#!') ? (nextCode.match(/^#![^\n]*\n?/)?.[0] ?? '') : '';
+    const prefix = shebang && !shebang.endsWith('\n') ? `${shebang}\n` : shebang;
+    const banner = `globalThis.SENTRY_RELEASE = { id: ${JSON.stringify(release)} };`;
+    nextCode = `${prefix}${banner}\n${nextCode.slice(shebang.length)}`;
+    if (map.mappings === undefined) {
+      throw new Error(`Missing source map mappings in ${file}`);
+    }
+    const mappings = map.mappings.split(';');
+    // Keep existing mappings on their original generated lines below the banner.
+    mappings.splice(prefix ? 1 : 0, 0, '');
+    map.mappings = mappings.join(';');
+  }
+  await Promise.all([writeFile(codePath, nextCode), writeFile(mapPath, JSON.stringify(map))]);
 }
 
 export async function readSentryArtifact(

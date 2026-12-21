@@ -6,6 +6,7 @@ import {
   MirrorPayloadSchema,
   DEFAULT_AUTO_ROUTER,
   poolAliasTargets,
+  resolveVariantIdentity,
   taxonomyRouteKey,
   type AutoRoutingDecision,
   type AutoRoutingDecisionResponse,
@@ -49,9 +50,11 @@ import {
   getHotCachedClassification,
   readConversationState,
   putCachedClassification,
+  putConversationState,
   putStickyDecision,
 } from './decision-cache';
-import type { ConversationState, DecisionScope, StickyDecision } from './decision-cache';
+import type { ConversationState, StickyDecision } from './decision-cache';
+import type { DecisionScope } from './decision-cache-scope';
 import {
   computeDecision,
   computeShadowDecision,
@@ -97,10 +100,14 @@ function classificationFromRouteKey(routeKey: string): ClassifierOutput | null {
   return parsed.success ? parsed.data : null;
 }
 
+// Sticky identity for a decision, including legacy effort-only decisions (whose
+// variant resolves from reasoningEffort). During a rolling deploy an old worker
+// still running the previous release sees those decisions as variant: null, so
+// it misses the sticky_immediate fast path, re-classifies once, and rewrites the
+// sticky entry with variant: null; this transient classifier churn self-heals
+// once the rollout finishes.
 function decisionVariant(decision: AutoRoutingDecision): string | null {
-  if (decision.variant !== undefined && decision.variant !== null) return decision.variant;
-  // Legacy effort-only decisions: sticky stores null variant (model-only).
-  return null;
+  return resolveVariantIdentity(decision);
 }
 
 // Isolate-scoped request counter, used to correlate latency with isolate
@@ -278,7 +285,7 @@ function recordDecision(
   });
 
   const incumbentModel = incumbent?.model ?? null;
-  const decidedVariant = decision?.variant ?? null;
+  const decidedVariant = decision ? resolveVariantIdentity(decision) : null;
   const switched =
     decision !== null &&
     incumbentModel !== null &&
@@ -386,12 +393,16 @@ async function loadPlatformRouting(
   timings?: DecisionTimings
 ): Promise<RoutingPrerequisites> {
   const router = payload.router ?? DEFAULT_AUTO_ROUTER;
+  // Start one routing-table read for the whole request and share it with the
+  // capability lookup, so a cold or expired table is fetched, parsed, and
+  // validated once rather than once per consumer.
+  const routingTablePromise = getRoutingTable(c.env, router, requestContext(c));
   const [configuredMode, [routingTable, shadowRoutingTable], capabilities] = await Promise.all([
     resolveAutoRoutingMode(c.env, payload),
     (async () => {
       const startedAt = performance.now();
       const tables = await Promise.all([
-        getRoutingTable(c.env, router, requestContext(c)),
+        routingTablePromise,
         router === 'efficient' && timings ? getShadowRoutingTable(c.env) : null,
       ]);
       if (timings) timings.tableMs = performance.now() - startedAt;
@@ -403,6 +414,7 @@ async function loadPlatformRouting(
           const startedAt = performance.now();
           const result = await getModelCapabilities(c.env, {
             router,
+            routingTable: routingTablePromise,
             waitUntil: promise => c.executionCtx.waitUntil(promise),
           });
           if (timings) timings.capabilitiesMs = performance.now() - startedAt;
@@ -724,27 +736,22 @@ export async function runDecision(
             routingMode,
             { ...decisionOptions, confidence: classifier.classification.confidence }
           );
-          await Promise.all([
-            putCachedClassification(
-              c.env,
-              ctx.conversationKey,
-              ctx.hashes.exact,
-              classifier.classifierModel,
-              classifier.classification,
-              scope
-            ),
+          await putConversationState(
+            c.env,
+            ctx.conversationKey,
+            ctx.hashes.exact,
+            classifier.classifierModel,
+            classifier.classification,
             decision
-              ? putStickyDecision(
-                  c.env,
-                  ctx.conversationKey,
-                  decision.model,
-                  decisionVariant(decision),
-                  taxonomyRouteKey(classifier.classification),
-                  generation,
-                  scope
-                )
-              : Promise.resolve(),
-          ]);
+              ? {
+                  model: decision.model,
+                  variant: decisionVariant(decision),
+                  routeKey: taxonomyRouteKey(classifier.classification),
+                }
+              : null,
+            generation,
+            scope
+          );
           recordDecision(
             c.env,
             backgroundCtx,
@@ -810,6 +817,8 @@ export async function runDecision(
       onSelection: captureSelection,
     });
     if (decision) {
+      // Always send the sticky write: the DO advances its stored generation even when the
+      // value is unchanged, fencing out older requests that settle later.
       c.executionCtx.waitUntil(
         putStickyDecision(
           c.env,
@@ -879,16 +888,6 @@ export async function runDecision(
   try {
     if (outcome.kind === 'error') throw outcome.error;
     const classifier = outcome.classifier;
-    c.executionCtx.waitUntil(
-      putCachedClassification(
-        c.env,
-        ctx.conversationKey,
-        ctx.hashes.exact,
-        classifier.classifierModel,
-        classifier.classification,
-        scope
-      )
-    );
     const decision = computeDecision(
       classifier.classification,
       routingTable,
@@ -901,24 +900,54 @@ export async function runDecision(
         onSelection: captureSelection,
       }
     );
-    if (decision) {
-      const writeSticky = () =>
-        putStickyDecision(
+    if (pendingCacheRead !== null) {
+      c.executionCtx.waitUntil(
+        putCachedClassification(
           c.env,
           ctx.conversationKey,
-          decision.model,
-          decisionVariant(decision),
-          taxonomyRouteKey(classifier.classification),
+          ctx.hashes.exact,
+          classifier.classifierModel,
+          classifier.classification,
+          scope
+        )
+      );
+      if (decision) {
+        const model = decision.model;
+        const variant = decisionVariant(decision);
+        const routeKey = taxonomyRouteKey(classifier.classification);
+        c.executionCtx.waitUntil(
+          pendingCacheRead.then(lateState => {
+            if (lateState?.sticky != null) return;
+            return putStickyDecision(
+              c.env,
+              ctx.conversationKey,
+              model,
+              variant,
+              routeKey,
+              generation,
+              scope
+            );
+          })
+        );
+      }
+    } else {
+      c.executionCtx.waitUntil(
+        putConversationState(
+          c.env,
+          ctx.conversationKey,
+          ctx.hashes.exact,
+          classifier.classifierModel,
+          classifier.classification,
+          decision
+            ? {
+                model: decision.model,
+                variant: decisionVariant(decision),
+                routeKey: taxonomyRouteKey(classifier.classification),
+              }
+            : null,
           generation,
           scope
-        );
-      c.executionCtx.waitUntil(
-        pendingCacheRead !== null
-          ? pendingCacheRead.then(lateState => {
-              if (lateState?.sticky != null) return;
-              return writeSticky();
-            })
-          : writeSticky()
+        )
       );
     }
     recordDecision(
@@ -1067,12 +1096,19 @@ function previewMeasurements(
   table: RoutingTable,
   classification: ClassifierOutput
 ): (pair: BenchmarkPair) => PreviewMeasurement {
-  const measured = new Map<string, Pick<PreviewMeasurement, 'accuracy' | 'avgCostUsd'> | null>();
+  type Numbers = Pick<PreviewMeasurement, 'accuracy' | 'avgCostUsd' | 'benchmarkRuns'>;
+  const measured = new Map<string, Numbers | null>();
   for (const candidate of table.routes[taxonomyRouteKey(classification)] ?? []) {
     const key = benchmarkPairKey(pairOf(candidate));
     measured.set(
       key,
-      measured.has(key) ? null : { accuracy: candidate.accuracy, avgCostUsd: candidate.avgCostUsd }
+      measured.has(key)
+        ? null
+        : {
+            accuracy: candidate.accuracy,
+            avgCostUsd: candidate.avgCostUsd,
+            benchmarkRuns: candidate.cases ?? null,
+          }
     );
   }
   return ({ model, variant }) => ({
@@ -1081,6 +1117,7 @@ function previewMeasurements(
     ...(measured.get(benchmarkPairKey({ model, variant })) ?? {
       accuracy: null,
       avgCostUsd: null,
+      benchmarkRuns: null,
     }),
   });
 }
@@ -1166,6 +1203,7 @@ export const draftPreviewHandler: Handler<HonoEnv> = async c => {
         : null;
     const comparisonContext: AutoRoutingPreviewComparisonContext = {
       tableVersion: routing.routingTable.version,
+      tableGeneratedAt: routing.routingTable.generatedAt,
       minAccuracy: routing.routingTable.minAccuracy,
       eligibleCandidates: eligibleCandidates.map(measure),
       currentModel: current?.accuracy != null ? current : null,

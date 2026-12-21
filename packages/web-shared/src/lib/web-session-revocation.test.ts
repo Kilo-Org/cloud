@@ -1,6 +1,7 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   cleanupExpiredWebSessionRevocations,
+  cleanupExpiredWebSessionSignOutAttempts,
   hasWebSessionSignOutAttempt,
   isWebSessionCurrent,
   isWebSessionRevoked,
@@ -102,6 +103,48 @@ describe('web session revocation', () => {
       .from(web_session_revoked_sessions)
       .where(eq(web_session_revoked_sessions.kilo_user_id, user.id));
     expect(rows).toEqual([]);
+  });
+
+  it('cleans up sign-out attempt receipts only past the retention window in bounded batches', async () => {
+    const user = await insertTestUser();
+    const now = new Date();
+    const oldCreatedAt = '2000-01-01T00:00:00.000Z';
+    const recentCreatedAt = new Date(now.getTime() - 29 * 24 * 60 * 60 * 1000).toISOString();
+    await db.insert(web_session_signout_attempts).values([
+      { kilo_user_id: user.id, attempt_key: 'retention-old-1', created_at: oldCreatedAt },
+      { kilo_user_id: user.id, attempt_key: 'retention-old-2', created_at: oldCreatedAt },
+      { kilo_user_id: user.id, attempt_key: 'retention-old-3', created_at: oldCreatedAt },
+      { kilo_user_id: user.id, attempt_key: 'retention-recent', created_at: recentCreatedAt },
+    ]);
+
+    const firstSweep = await cleanupExpiredWebSessionSignOutAttempts({
+      now,
+      batchSize: 2,
+      maxBatches: 1,
+    });
+    expect(firstSweep).toBe(2);
+
+    const afterFirstSweep = await db
+      .select({ attempt_key: web_session_signout_attempts.attempt_key })
+      .from(web_session_signout_attempts)
+      .where(eq(web_session_signout_attempts.kilo_user_id, user.id));
+    expect(afterFirstSweep.map(row => row.attempt_key)).toContain('retention-recent');
+    expect(
+      afterFirstSweep.filter(row => row.attempt_key.startsWith('retention-old-'))
+    ).toHaveLength(1);
+
+    const secondSweep = await cleanupExpiredWebSessionSignOutAttempts({
+      now,
+      batchSize: 2,
+      maxBatches: 10,
+    });
+    expect(secondSweep).toBeGreaterThanOrEqual(1);
+
+    const finalRows = await db
+      .select({ attempt_key: web_session_signout_attempts.attempt_key })
+      .from(web_session_signout_attempts)
+      .where(eq(web_session_signout_attempts.kilo_user_id, user.id));
+    expect(finalRows.map(row => row.attempt_key)).toEqual(['retention-recent']);
   });
 
   async function insertProof(userId: string) {
@@ -306,8 +349,8 @@ describe('web session revocation', () => {
   });
 
   it('rotates the pepper of a hold-enrolled account without mutating its held authority row', async () => {
-    const saved = process.env.UTS_WEB_ACCOUNT_COPY;
-    process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+    const saved = process.env.UTS_BROWSER_SESSIONS;
+    process.env.UTS_BROWSER_SESSIONS = 'on';
     // A copy-enabled deployment advances the authority version on an ordinary sign-out, but a
     // hold-enrolled row belongs to its prepared hold: only the local pepper may rotate.
     const user = await insertTestUser({ web_session_pepper: 'held-before' });
@@ -337,8 +380,8 @@ describe('web session revocation', () => {
       await db
         .delete(uts_web_authority_versions)
         .where(eq(uts_web_authority_versions.subject, user.id));
-      if (saved === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
-      else process.env.UTS_WEB_ACCOUNT_COPY = saved;
+      if (saved === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+      else process.env.UTS_BROWSER_SESSIONS = saved;
     }
   });
 

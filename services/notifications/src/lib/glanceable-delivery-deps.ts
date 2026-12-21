@@ -5,16 +5,15 @@ import { pushDataSchema, SESSION_LIVE_ACTIVITY_MAX_AGE_MS } from '@kilocode/noti
 import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { MintBinding } from '@kilocode/service-token-client';
 import { STS_WEB_GLANCEABLE_SNAPSHOT_READ } from '@kilocode/sts-contracts';
-import {
-  productionWebInternalAuth,
-  webInternalCredential,
-} from '@kilocode/worker-utils/web-internal-credential';
+import { withTimeoutSignal } from '@kilocode/worker-utils';
+import { webStsCredential } from '@kilocode/worker-utils/web-internal-credential';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { checkWidgetGrantRevocations } from '../auth';
-import { readNotificationsSecret, secretsSource } from '../secrets';
+import { stsBrokerProof, readNotificationsSecret, secretsSource } from '../secrets';
 import { withDiagnosticStage } from './diagnostic-error';
+import { canonicalizeApnsDeviceToken } from './apns-device-token';
 import { sendLiveActivityApns, type ApnsCredentials } from './apns-live-activity';
 import { sendWidgetApns } from './apns-widget';
 import { deliverableRows, utsGrantLiveness, type DeliveryGrantRow } from './delivery-grants';
@@ -29,6 +28,35 @@ const deliveryExtrasSchema = z.object({
 
 /** The identity store's widget-grant read accepts at most 200 SIDs per request. */
 const WIDGET_GRANT_STATUS_CHUNK = 200;
+
+/**
+ * One glanceable refresh reads the same `(user_id, organization_id)` rows for several
+ * surfaces. Keep the shared read short-lived and bounded so a long-lived deps instance
+ * cannot accumulate scopes or serve stale rows after its own mutations.
+ */
+const SCOPED_ACTIVITY_READ_CACHE_TTL_MS = 5_000;
+const SCOPED_ACTIVITY_READ_CACHE_MAX_ENTRIES = 8;
+
+type UserActivityTokenKind = (typeof user_activity_tokens.$inferSelect)['kind'];
+
+type ScopedActivityTokenRow = {
+  id: string;
+  token: string;
+  kind: UserActivityTokenKind;
+  updated_at: string;
+  sessionId: string | null;
+  superseded_at: string | null;
+  retired_at: string | null;
+  utsSid: string | null;
+  grant_id: string | null;
+  grant_expires_at: string | null;
+  expired: boolean;
+};
+
+type CanonicalActivityTokenRow = ScopedActivityTokenRow & { storedToken: string };
+
+const scopedActivityKey = (userId: string, organizationId: string | null) =>
+  JSON.stringify([userId, organizationId]);
 
 /**
  * How long one snapshot read may stay open. The refresh runs inside a caller's
@@ -83,7 +111,6 @@ export function selectWidgetTargets<
  */
 export function glanceableDeliveryDeps(
   env: Env & {
-    GLANCEABLE_SNAPSHOT_SENDER_AUTH?: string;
     STS?: BundleBinding & MintBinding;
   },
   ctx: SecretsExecutionContext
@@ -123,9 +150,97 @@ export function glanceableDeliveryDeps(
         liveness
       )
     ).rows.map(row => row.item);
+  const scopedActivityReads = new Map<
+    string,
+    { loadedAt: number; rows: Promise<ScopedActivityTokenRow[]> }
+  >();
+  const invalidateScopedActivity = (userId: string, organizationId: string | null) => {
+    scopedActivityReads.delete(scopedActivityKey(userId, organizationId));
+  };
+  const loadScopedActivityTokens = (
+    userId: string,
+    organizationId: string | null
+  ): Promise<ScopedActivityTokenRow[]> => {
+    const key = scopedActivityKey(userId, organizationId);
+    const now = Date.now();
+    const cached = scopedActivityReads.get(key);
+    if (cached !== undefined) {
+      if (now - cached.loadedAt <= SCOPED_ACTIVITY_READ_CACHE_TTL_MS) return cached.rows;
+      scopedActivityReads.delete(key);
+    }
+    const orgPredicate =
+      organizationId === null
+        ? isNull(user_activity_tokens.organization_id)
+        : eq(user_activity_tokens.organization_id, organizationId);
+    // ActivityKit ends a card at its maximum lifetime, often with no APNs
+    // rejection to tell the server. Compare on the database clock.
+    const expired = sql<boolean>`${user_activity_tokens.created_at} <= now() - make_interval(secs => ${SESSION_LIVE_ACTIVITY_MAX_AGE_MS / 1000})`;
+    const rows: Promise<ScopedActivityTokenRow[]> = getDbForCall()
+      .select({
+        id: user_activity_tokens.id,
+        token: user_activity_tokens.token,
+        kind: user_activity_tokens.kind,
+        updated_at: user_activity_tokens.updated_at,
+        sessionId: user_activity_tokens.session_id,
+        superseded_at: user_activity_tokens.superseded_at,
+        retired_at: user_activity_tokens.retired_at,
+        utsSid: user_activity_tokens.uts_sid,
+        grant_id: user_activity_tokens.grant_id,
+        grant_expires_at: user_activity_tokens.grant_expires_at,
+        expired,
+      })
+      .from(user_activity_tokens)
+      .where(
+        and(
+          eq(user_activity_tokens.user_id, userId),
+          orgPredicate,
+          or(
+            inArray(user_activity_tokens.kind, ['ios_activity', 'ios_push_to_start']),
+            eq(user_activity_tokens.kind, 'android_ongoing'),
+            and(
+              inArray(user_activity_tokens.kind, [
+                'ios_session_activity',
+                'android_session_ongoing',
+              ]),
+              isNull(user_activity_tokens.superseded_at),
+              isNotNull(user_activity_tokens.session_id)
+            ),
+            and(
+              eq(user_activity_tokens.kind, 'ios_widget'),
+              isNull(user_activity_tokens.retired_at),
+              or(
+                isNull(user_activity_tokens.grant_expires_at),
+                gt(user_activity_tokens.grant_expires_at, sql`now()`)
+              )
+            )
+          )
+        )
+      )
+      // Newest registration first, so `apnsSendsForTokens` can pick one live
+      // target deterministically and never thrash between two candidates.
+      .orderBy(desc(user_activity_tokens.updated_at), desc(user_activity_tokens.id))
+      .then(rows => rows);
+    const entry = { loadedAt: now, rows };
+    scopedActivityReads.set(key, entry);
+    if (scopedActivityReads.size > SCOPED_ACTIVITY_READ_CACHE_MAX_ENTRIES) {
+      for (const candidate of scopedActivityReads.keys()) {
+        if (scopedActivityReads.size <= SCOPED_ACTIVITY_READ_CACHE_MAX_ENTRIES) break;
+        if (candidate !== key) scopedActivityReads.delete(candidate);
+      }
+    }
+    void rows.catch(() => {
+      if (scopedActivityReads.get(key) === entry) scopedActivityReads.delete(key);
+    });
+    return rows;
+  };
+  const activityScopes = new Map<string, { userId: string; organizationId: string | null }>();
   const iosTargets = new Map<
     string,
-    Pick<typeof user_activity_tokens.$inferSelect, 'id' | 'updated_at' | 'kind'>
+    Pick<typeof user_activity_tokens.$inferSelect, 'id' | 'updated_at' | 'kind'> & {
+      userId: string;
+      organizationId: string | null;
+      storedToken: string;
+    }
   >();
   // Retire a token that can no longer reach a card: a successful end, or an
   // APNs 410 on any event. A delayed end must not delete another activity or a
@@ -139,12 +254,45 @@ export function glanceableDeliveryDeps(
         .where(
           and(
             eq(user_activity_tokens.id, target.id),
-            eq(user_activity_tokens.token, token),
+            eq(user_activity_tokens.token, target.storedToken),
             eq(user_activity_tokens.kind, target.kind),
             eq(user_activity_tokens.updated_at, target.updated_at)
           )
         )
     );
+    invalidateScopedActivity(target.userId, target.organizationId);
+  };
+  const normalizeStoredActivityRows = (
+    rows: readonly ScopedActivityTokenRow[]
+  ): CanonicalActivityTokenRow[] => {
+    const selected = new Map<string, CanonicalActivityTokenRow>();
+    for (const row of rows) {
+      const token = canonicalizeApnsDeviceToken(row.token);
+      const candidate: CanonicalActivityTokenRow = {
+        ...row,
+        token,
+        storedToken: row.token,
+      };
+      const key = `${token}\u0000${row.sessionId ?? ''}`;
+      const current = selected.get(key);
+      if (current === undefined) {
+        selected.set(key, candidate);
+        continue;
+      }
+      const candidateGrant = candidate.grant_id !== null;
+      const currentGrant = current.grant_id !== null;
+      if (candidateGrant !== currentGrant) {
+        if (candidateGrant) selected.set(key, candidate);
+        continue;
+      }
+      if (
+        candidate.updated_at > current.updated_at ||
+        (candidate.updated_at === current.updated_at && candidate.id > current.id)
+      ) {
+        selected.set(key, candidate);
+      }
+    }
+    return [...selected.values()];
   };
 
   return {
@@ -154,170 +302,145 @@ export function glanceableDeliveryDeps(
         console.warn('KILO_WEB_API_BASE_URL missing; skipping glanceable aggregate delivery');
         return null;
       }
-      const credential = await webInternalCredential(
-        productionWebInternalAuth(
-          {
-            WEB_INTERNAL_AUTH: env.GLANCEABLE_SNAPSHOT_SENDER_AUTH,
-            STS: env.STS,
-            STS_ISSUER: env.STS_ISSUER,
-          },
-          env.WORKER_ENV === 'production'
-        ),
+      const credential = await webStsCredential(
+        { STS: env.STS, STS_ISSUER: env.WORKER_ENV === 'production' ? undefined : env.STS_ISSUER },
         STS_WEB_GLANCEABLE_SNAPSHOT_READ,
-        {
-          header: 'x-internal-secret',
-          secret: async () => {
-            try {
-              return await readNotificationsSecret(env, 'INTERNAL_API_SECRET', ctx);
-            } catch {
-              return undefined;
-            }
-          },
-        },
         baseUrl,
-        { ctx }
+        { ctx, brokerProof: stsBrokerProof(env) }
       );
       if (credential.kind === 'unavailable') {
-        if (credential.reason === 'secret_missing') {
-          console.warn('INTERNAL_API_SECRET missing; skipping glanceable aggregate delivery');
-        } else {
-          console.warn('Glanceable snapshot credential unavailable; skipping aggregate delivery', {
-            reason: credential.reason,
-          });
-        }
+        console.warn('Glanceable snapshot credential unavailable; skipping aggregate delivery', {
+          reason: credential.reason,
+        });
         return null;
       }
 
       // One deadline covers the request and its body: a body read that outlives it
-      // is the same failed read, not an invalid snapshot.
-      const signal = AbortSignal.timeout(GLANCEABLE_SNAPSHOT_READ_TIMEOUT_MS);
-      let response: Response;
-      try {
-        response = await fetch(`${baseUrl}/api/internal/glanceable-agents-snapshot`, {
-          method: 'POST',
-          headers: {
-            accept: 'application/json',
-            'content-type': 'application/json',
-            [credential.header]: credential.value,
-          },
-          body: JSON.stringify({ userId, organizationId }),
-          // A redirect would carry the credential to wherever it points; a 3xx is a failed read
-          // below (not `ok`, not a 403), so the cards stay.
-          redirect: 'manual',
-          signal,
-        });
-      } catch (error) {
-        // An unclosed read is a failed read, like a 5xx: keep the cards and let
-        // the next status change refresh them. Without the bound the caller's
-        // post-response budget expired first and cancelled the whole refresh.
-        logSnapshotReadFailure(signal, error);
-        return null;
-      }
-      if (!response.ok) {
-        console.warn('Glanceable snapshot route failed', { status: response.status });
-        // The route rechecks organization membership: a 403 means the user
-        // lost the scope, so its session cards must end at once. A 403 with a
-        // `WWW-Authenticate` challenge refuses this Worker's credential
-        // instead and says nothing about the user, so the cards stay.
-        return response.status === 403 && !response.headers.has('www-authenticate')
-          ? 'access_denied'
-          : null;
-      }
-      if (response.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') {
-        console.warn('Glanceable snapshot route returned a non-JSON response');
-        return null;
-      }
-      let raw: unknown;
-      try {
-        raw = await response.json();
-      } catch (error) {
-        logSnapshotReadFailure(signal, error);
-        return null;
-      }
-      const body = typeof raw === 'object' && raw !== null ? raw : {};
-      const parsed = pushDataSchema.safeParse({ type: 'active_agents_glanceable', ...body });
-      if (!parsed.success || parsed.data.type !== 'active_agents_glanceable') {
-        console.warn('Glanceable snapshot route returned an invalid snapshot');
-        return null;
-      }
-      // Server-only fields beside the snapshot. A web build older than session
-      // cards omits both, and the aggregate card then counts every session.
-      const extras = deliveryExtrasSchema.safeParse(body);
-      const liveActivity =
-        extras.success && extras.data.liveActivitySnapshot !== undefined
-          ? pushDataSchema.safeParse({
-              type: 'active_agents_glanceable',
-              ...extras.data.liveActivitySnapshot,
-            })
-          : undefined;
-      if (
-        !extras.success ||
-        (liveActivity !== undefined &&
-          (!liveActivity.success || liveActivity.data.type !== 'active_agents_glanceable'))
-      ) {
-        console.warn('Glanceable snapshot route returned invalid session card facts');
-        return null;
-      }
-      return {
-        ...parsed.data,
-        ...(liveActivity?.success && liveActivity.data.type === 'active_agents_glanceable'
-          ? { liveActivitySnapshot: liveActivity.data }
-          : {}),
-        ...(extras.data.sessionCards === undefined
-          ? {}
-          : { sessionCards: extras.data.sessionCards }),
-      };
+      // is the same failed read, not an invalid snapshot. The timer is cleared as
+      // soon as the read settles: `AbortSignal.timeout` cannot be cleared, and its
+      // pending timer holds this Durable Object invocation to the full deadline
+      // after the read has already finished.
+      return await withTimeoutSignal(GLANCEABLE_SNAPSHOT_READ_TIMEOUT_MS, async signal => {
+        let response: Response;
+        try {
+          response = await fetch(`${baseUrl}/api/internal/glanceable-agents-snapshot`, {
+            method: 'POST',
+            headers: {
+              accept: 'application/json',
+              'content-type': 'application/json',
+              [credential.header]: credential.value,
+            },
+            body: JSON.stringify({ userId, organizationId }),
+            // A redirect would carry the credential to wherever it points; a 3xx is a failed read
+            // below (not `ok`, not a 403), so the cards stay.
+            redirect: 'manual',
+            signal,
+          });
+        } catch (error) {
+          // An unclosed read is a failed read, like a 5xx: keep the cards and let
+          // the next status change refresh them. Without the bound the caller's
+          // post-response budget expired first and cancelled the whole refresh.
+          logSnapshotReadFailure(signal, error);
+          return null;
+        }
+        if (!response.ok) {
+          // The read discards this body; cancel it so a stalled answer cannot hold
+          // the invocation open now that the deadline timer no longer aborts it.
+          void response.body?.cancel().catch(() => undefined);
+          console.warn('Glanceable snapshot route failed', { status: response.status });
+          // The route rechecks organization membership: a 403 means the user
+          // lost the scope, so its session cards must end at once. A 403 with a
+          // `WWW-Authenticate` challenge refuses this Worker's credential
+          // instead and says nothing about the user, so the cards stay.
+          return response.status === 403 && !response.headers.has('www-authenticate')
+            ? 'access_denied'
+            : null;
+        }
+        if (response.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') {
+          // Same for a body this read will not parse.
+          void response.body?.cancel().catch(() => undefined);
+          console.warn('Glanceable snapshot route returned a non-JSON response');
+          return null;
+        }
+        let raw: unknown;
+        try {
+          raw = await response.json();
+        } catch (error) {
+          logSnapshotReadFailure(signal, error);
+          return null;
+        }
+        const body = typeof raw === 'object' && raw !== null ? raw : {};
+        const parsed = pushDataSchema.safeParse({ type: 'active_agents_glanceable', ...body });
+        if (!parsed.success || parsed.data.type !== 'active_agents_glanceable') {
+          console.warn('Glanceable snapshot route returned an invalid snapshot');
+          return null;
+        }
+        // Server-only fields beside the snapshot. A web build older than session
+        // cards omits both, and the aggregate card then counts every session.
+        const extras = deliveryExtrasSchema.safeParse(body);
+        const liveActivity =
+          extras.success && extras.data.liveActivitySnapshot !== undefined
+            ? pushDataSchema.safeParse({
+                type: 'active_agents_glanceable',
+                ...extras.data.liveActivitySnapshot,
+              })
+            : undefined;
+        if (
+          !extras.success ||
+          (liveActivity !== undefined &&
+            (!liveActivity.success || liveActivity.data.type !== 'active_agents_glanceable'))
+        ) {
+          console.warn('Glanceable snapshot route returned invalid session card facts');
+          return null;
+        }
+        return {
+          ...parsed.data,
+          ...(liveActivity?.success && liveActivity.data.type === 'active_agents_glanceable'
+            ? { liveActivitySnapshot: liveActivity.data }
+            : {}),
+          ...(extras.data.sessionCards === undefined
+            ? {}
+            : { sessionCards: extras.data.sessionCards }),
+        };
+      });
     },
     listIosSessionActivityTokens: async (userId, organizationId) => {
-      // ActivityKit ends a card at its maximum lifetime, often with no APNs
-      // rejection to tell the server. Compare on the database clock.
-      const expired = sql<boolean>`${user_activity_tokens.created_at} <= now() - make_interval(secs => ${SESSION_LIVE_ACTIVITY_MAX_AGE_MS / 1000})`;
-      const rows = await getDbForCall()
-        .select({
-          token: user_activity_tokens.token,
-          sessionId: user_activity_tokens.session_id,
-          kind: user_activity_tokens.kind,
-          id: user_activity_tokens.id,
-          updated_at: user_activity_tokens.updated_at,
-          expired,
-          utsSid: user_activity_tokens.uts_sid,
-        })
-        .from(user_activity_tokens)
-        .where(
-          and(
-            eq(user_activity_tokens.user_id, userId),
-            organizationId === null
-              ? isNull(user_activity_tokens.organization_id)
-              : eq(user_activity_tokens.organization_id, organizationId),
-            eq(user_activity_tokens.kind, 'ios_session_activity'),
-            isNull(user_activity_tokens.superseded_at),
-            isNotNull(user_activity_tokens.session_id)
-          )
-        );
+      const rows = (await loadScopedActivityTokens(userId, organizationId)).filter(
+        row =>
+          row.kind === 'ios_session_activity' &&
+          row.superseded_at === null &&
+          row.sessionId !== null
+      );
       // An expired row can no longer reach a card: drop it, so its session
       // counts as unfollowed again. The age check repeats in the delete, so a
       // row renewed meanwhile stays.
-      await withDiagnosticStage('activity_token_cleanup', () =>
-        Promise.all(
-          rows
-            .filter(row => row.expired)
-            .map(row =>
-              getDbForCall()
-                .delete(user_activity_tokens)
-                .where(
-                  and(
-                    eq(user_activity_tokens.id, row.id),
-                    eq(user_activity_tokens.kind, 'ios_session_activity'),
-                    expired
-                  )
-                )
+      const expiredIds = rows.filter(row => row.expired).map(row => row.id);
+      if (expiredIds.length > 0) {
+        const expired = sql<boolean>`${user_activity_tokens.created_at} <= now() - make_interval(secs => ${SESSION_LIVE_ACTIVITY_MAX_AGE_MS / 1000})`;
+        await withDiagnosticStage('activity_token_cleanup', () =>
+          getDbForCall()
+            .delete(user_activity_tokens)
+            .where(
+              and(
+                inArray(user_activity_tokens.id, expiredIds),
+                eq(user_activity_tokens.kind, 'ios_session_activity'),
+                expired
+              )
             )
-        )
-      );
-      const live = rows.filter(row => !row.expired);
+        );
+        invalidateScopedActivity(userId, organizationId);
+      }
+      const live = normalizeStoredActivityRows(rows.filter(row => !row.expired));
       remember(userId, live, 'token');
       for (const row of live) {
-        iosTargets.set(row.token, row);
+        iosTargets.set(row.token, {
+          id: row.id,
+          updated_at: row.updated_at,
+          kind: row.kind,
+          userId,
+          organizationId,
+          storedToken: row.storedToken,
+        });
       }
       return live.flatMap(row =>
         row.sessionId === null ? [] : [{ token: row.token, sessionId: row.sessionId }]
@@ -348,25 +471,16 @@ export function glanceableDeliveryDeps(
       return result.ok === 1;
     },
     listAndroidSessionTokens: async (userId, organizationId) => {
-      const rows = await getDbForCall()
-        .select({
-          token: user_activity_tokens.token,
-          sessionId: user_activity_tokens.session_id,
-          utsSid: user_activity_tokens.uts_sid,
-        })
-        .from(user_activity_tokens)
-        .where(
-          and(
-            eq(user_activity_tokens.user_id, userId),
-            organizationId === null
-              ? isNull(user_activity_tokens.organization_id)
-              : eq(user_activity_tokens.organization_id, organizationId),
-            eq(user_activity_tokens.kind, 'android_session_ongoing'),
-            isNull(user_activity_tokens.superseded_at),
-            isNotNull(user_activity_tokens.session_id)
-          )
-        );
+      const rows = (await loadScopedActivityTokens(userId, organizationId)).filter(
+        row =>
+          row.kind === 'android_session_ongoing' &&
+          row.superseded_at === null &&
+          row.sessionId !== null
+      );
       remember(userId, rows, 'session');
+      for (const row of rows) {
+        activityScopes.set(grantKey(row.token, row.sessionId), { userId, organizationId });
+      }
       return rows.flatMap(row =>
         row.sessionId === null ? [] : [{ token: row.token, sessionId: row.sessionId }]
       );
@@ -400,39 +514,31 @@ export function glanceableDeliveryDeps(
               )
             )
         );
+        const scope = activityScopes.get(grantKey(send.token, send.sessionId));
+        if (scope !== undefined) {
+          invalidateScopedActivity(scope.userId, scope.organizationId);
+        }
       }
       return accepted;
     },
     listIosActivityTokens: async (userId, organizationId) => {
-      const orgPredicate =
-        organizationId === null
-          ? isNull(user_activity_tokens.organization_id)
-          : eq(user_activity_tokens.organization_id, organizationId);
-      const rows = await getDbForCall()
-        .select({
-          token: user_activity_tokens.token,
-          kind: user_activity_tokens.kind,
-          id: user_activity_tokens.id,
-          updated_at: user_activity_tokens.updated_at,
-          superseded_at: user_activity_tokens.superseded_at,
-          utsSid: user_activity_tokens.uts_sid,
-        })
-        .from(user_activity_tokens)
-        .where(
-          and(
-            eq(user_activity_tokens.user_id, userId),
-            orgPredicate,
-            inArray(user_activity_tokens.kind, ['ios_activity', 'ios_push_to_start'])
-          )
+      const rows = normalizeStoredActivityRows(
+        (await loadScopedActivityTokens(userId, organizationId)).filter(
+          row => row.kind === 'ios_activity' || row.kind === 'ios_push_to_start'
         )
-        // Newest registration first, so `apnsSendsForTokens` can pick one live
-        // target deterministically and never thrash between two candidates.
-        .orderBy(desc(user_activity_tokens.updated_at), desc(user_activity_tokens.id));
+      );
       remember(userId, rows, 'token');
       // Both kinds: an APNs 410 retires whichever registration it names, and a
       // dead push-to-start row would otherwise keep raising rejected starts.
       for (const row of rows) {
-        iosTargets.set(row.token, row);
+        iosTargets.set(row.token, {
+          id: row.id,
+          updated_at: row.updated_at,
+          kind: row.kind,
+          userId,
+          organizationId,
+          storedToken: row.storedToken,
+        });
       }
       return rows.map(row => ({
         token: row.token,
@@ -483,34 +589,14 @@ export function glanceableDeliveryDeps(
       }
     },
     sendIosWidgetHints: async (userId, organizationId, isCurrent) => {
-      const orgPredicate =
-        organizationId === null
-          ? isNull(user_activity_tokens.organization_id)
-          : eq(user_activity_tokens.organization_id, organizationId);
-      const rows = await getDbForCall()
-        .select({
-          id: user_activity_tokens.id,
-          token: user_activity_tokens.token,
-          updated_at: user_activity_tokens.updated_at,
-          grant_id: user_activity_tokens.grant_id,
-          grant_expires_at: user_activity_tokens.grant_expires_at,
+      const rows = normalizeStoredActivityRows(
+        (await loadScopedActivityTokens(userId, organizationId)).filter(row => {
+          if (row.kind !== 'ios_widget' || row.retired_at !== null) return false;
+          if (row.grant_expires_at === null) return true;
+          const expiresAt = Date.parse(row.grant_expires_at);
+          return Number.isFinite(expiresAt) && expiresAt > Date.now();
         })
-        .from(user_activity_tokens)
-        .where(
-          and(
-            eq(user_activity_tokens.user_id, userId),
-            orgPredicate,
-            eq(user_activity_tokens.kind, 'ios_widget'),
-            // A retired row is a tombstone for the ownership order, not a target.
-            isNull(user_activity_tokens.retired_at),
-            // A grant that has ended stops waking the installation. Legacy rows carry no
-            // expiry and keep the behaviour they had.
-            or(
-              isNull(user_activity_tokens.grant_expires_at),
-              gt(user_activity_tokens.grant_expires_at, sql`now()`)
-            )
-          )
-        );
+      );
       // An installation may still hold a row from a grant that a newer grant
       // replaced. Deliver only the newest grant-bound row per installation, and
       // never a legacy row beside one.
@@ -572,6 +658,9 @@ export function glanceableDeliveryDeps(
             )
         );
       }
+      if (grants.some(grant => revoked.has(grant.sid))) {
+        invalidateScopedActivity(userId, organizationId);
+      }
       const deliverable = live.filter(row => {
         if (row.grant_id === null) return true;
         if (unavailableSids.has(row.grant_id)) return false;
@@ -617,6 +706,7 @@ export function glanceableDeliveryDeps(
                     )
                   );
           });
+          invalidateScopedActivity(userId, organizationId);
         },
       });
     },
@@ -651,22 +741,8 @@ export function glanceableDeliveryDeps(
       return rows.map(row => ({ token: row.token, locale: row.locale }));
     },
     hasAndroidOngoingToken: async (userId, organizationId) => {
-      const orgPredicate =
-        organizationId === null
-          ? isNull(user_activity_tokens.organization_id)
-          : eq(user_activity_tokens.organization_id, organizationId);
-      const [row] = await getDbForCall()
-        .select({ id: user_activity_tokens.id })
-        .from(user_activity_tokens)
-        .where(
-          and(
-            eq(user_activity_tokens.user_id, userId),
-            orgPredicate,
-            eq(user_activity_tokens.kind, 'android_ongoing')
-          )
-        )
-        .limit(1);
-      return row !== undefined;
+      const rows = await loadScopedActivityTokens(userId, organizationId);
+      return rows.some(row => row.kind === 'android_ongoing');
     },
     sendExpoPush: async (messages, isCurrent) => {
       if (messages.length === 0) return;

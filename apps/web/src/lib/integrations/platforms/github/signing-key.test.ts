@@ -4,23 +4,25 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
+  github_signing_key_cleanups,
   kilocode_users,
   organization_memberships,
   organizations,
   user_github_app_tokens,
 } from '@kilocode/db/schema';
 import { generateOpenSshEd25519KeyPair } from '@kilocode/encryption';
-import {
-  generateGitHubUserSigningKey,
-  removeGitHubUserSigningKey,
-  setGitHubUserSigningKey,
-} from './signing-key';
+import { generateGitHubUserSigningKey, removeGitHubUserSigningKey } from './signing-key';
+import { GitHubSigningKeyKmsError } from './signing-key-kms';
 import { getGitHubUserAuthorizationStatus } from './user-authorization';
 import { storeGitHubIdentity } from './identity-store';
 import { revokeStoredGitHubUserAuthorization } from './user-authorization';
 
 const mockEnabledUserIds = { value: '*' };
 const mockEnabledOrganizationIds = { value: '' };
+const mockKms = {
+  createKey: jest.fn<Promise<{ keyArn: string; publicKey: string }>, []>(),
+  scheduleKeyDeletion: jest.fn<Promise<'scheduled' | 'already_unavailable'>, [string]>(),
+};
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   IS_IN_AUTOMATED_TEST: true,
@@ -43,7 +45,39 @@ jest.mock('@kilocode/web-shared/lib/encryption', () => ({
     `envelope:${value}:${aad}`,
 }));
 
+jest.mock('./signing-key-kms', () => ({
+  GitHubSigningKeyKmsError: class GitHubSigningKeyKmsError extends Error {
+    constructor(
+      readonly code: string,
+      readonly unregisteredKeyArn?: string
+    ) {
+      super(code);
+      this.name = 'GitHubSigningKeyKmsError';
+    }
+  },
+  getGitHubSigningKeyManager: () => mockKms,
+}));
+
 const NOW = () => new Date().toISOString();
+const KEY_ARN_1 = 'arn:aws:kms:us-east-1:111122223333:key/11111111-2222-4333-8444-555555555555';
+const KEY_ARN_2 = 'arn:aws:kms:us-east-1:111122223333:key/22222222-2222-4333-8444-555555555555';
+let generatedKey: Awaited<ReturnType<typeof generateOpenSshEd25519KeyPair>>;
+let rotatedKey: Awaited<ReturnType<typeof generateOpenSshEd25519KeyPair>>;
+
+beforeAll(async () => {
+  generatedKey = await generateOpenSshEd25519KeyPair();
+  rotatedKey = await generateOpenSshEd25519KeyPair();
+});
+
+beforeEach(() => {
+  mockKms.createKey.mockReset();
+  mockKms.scheduleKeyDeletion.mockReset();
+  mockKms.createKey.mockResolvedValue({
+    keyArn: KEY_ARN_1,
+    publicKey: generatedKey.publicKey,
+  });
+  mockKms.scheduleKeyDeletion.mockResolvedValue('scheduled');
+});
 
 async function insertAuthorization(
   kiloUserId: string,
@@ -78,6 +112,25 @@ async function readAuthorization(id: string) {
   return row;
 }
 
+async function insertLegacySigningKey(
+  rowId: string,
+  key: Awaited<ReturnType<typeof generateOpenSshEd25519KeyPair>>
+) {
+  await db
+    .update(user_github_app_tokens)
+    .set({
+      signing_key_encrypted: `envelope:${key.privateKeyPem}:legacy`,
+      signing_public_key: key.publicKey,
+      signing_key_updated_at: NOW(),
+      signing_key_version: 1,
+    })
+    .where(eq(user_github_app_tokens.id, rowId));
+}
+
+async function readCleanupRows() {
+  return db.select().from(github_signing_key_cleanups);
+}
+
 const createdOrganizationIds: string[] = [];
 
 async function createOrganizationOwnedBy(ownerId: string): Promise<string> {
@@ -96,12 +149,13 @@ afterEach(async () => {
     await db.delete(organizations).where(inArray(organizations.id, [...createdOrganizationIds]));
     createdOrganizationIds.length = 0;
   }
+  await db.delete(github_signing_key_cleanups);
   await db.delete(user_github_app_tokens);
   await db.delete(kilocode_users);
 });
 
-describe('GitHub user signing key storage', () => {
-  it('generates and stores a key without returning the private half or moving credential_version', async () => {
+describe('GitHub user KMS signing key storage (simulated KMS manager)', () => {
+  it('generates a KMS key and stores only its reference, public key and lifecycle metadata', async () => {
     const user = await insertTestUser();
     const row = await insertAuthorization(user.id, { credential_version: 7 });
 
@@ -112,43 +166,188 @@ describe('GitHub user signing key storage', () => {
     expect(generated).toMatchObject({
       authorizationId: row.id,
       signingKeyVersion: 1,
-      publicKey: expect.stringMatching(/^ssh-ed25519 /),
+      publicKey: generatedKey.publicKey,
     });
     expect(JSON.stringify(generated)).not.toContain('OPENSSH PRIVATE KEY');
+    expect(mockKms.createKey).toHaveBeenCalledTimes(1);
+    expect(mockKms.scheduleKeyDeletion).not.toHaveBeenCalled();
 
     const stored = await readAuthorization(row.id);
     expect(stored.credential_version).toBe(7);
     expect(stored.signing_key_version).toBe(1);
-    expect(stored.signing_public_key).toBe(generated.publicKey);
+    expect(stored.signing_public_key).toBe(generatedKey.publicKey);
+    expect(stored.signing_key_kms_key_arn).toBe(KEY_ARN_1);
+    expect(stored.signing_key_encrypted).toBeNull();
     expect(stored.signing_key_updated_at).not.toBeNull();
-    expect(stored.signing_key_encrypted).toContain(
-      `:github-user-authorization:v1:${user.id}:standard:42:signing_key`
-    );
-    expect(stored.signing_key_encrypted).toContain(['BEGIN OPENSSH', 'PRIVATE', 'KEY'].join(' '));
+    await expect(readCleanupRows()).resolves.toEqual([]);
   });
 
-  it('accepts a pasted key and refuses input that is not an unencrypted ed25519 key', async () => {
+  it('reports KMS creation failure safely without changing the stored key', async () => {
     const user = await insertTestUser();
     const row = await insertAuthorization(user.id);
-    const key = await generateOpenSshEd25519KeyPair();
+    mockKms.createKey.mockRejectedValueOnce(new GitHubSigningKeyKmsError('ThrottlingException'));
 
     await expect(
-      setGitHubUserSigningKey(user.id, {
-        privateKey: key.privateKeyPem,
+      generateGitHubUserSigningKey(user.id, {
         expected: { authorizationId: row.id, signingKeyVersion: 0 },
       })
-    ).resolves.toMatchObject({ publicKey: key.publicKey, signingKeyVersion: 1 });
+    ).rejects.toMatchObject({ reason: 'key_service_unavailable' });
+    const stored = await readAuthorization(row.id);
+    expect(stored.signing_key_version).toBe(0);
+    expect(stored.signing_key_kms_key_arn).toBeNull();
+    expect(stored.signing_public_key).toBeNull();
+  });
+
+  it('keeps the active key when the database commits but the client receives an error', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id);
+    const transaction = db.transaction.bind(db);
+    const spy = jest.spyOn(db, 'transaction').mockImplementationOnce(async (callback, config) => {
+      await transaction(callback, config);
+      throw new Error('Commit acknowledgement lost');
+    });
+
+    try {
+      await expect(
+        generateGitHubUserSigningKey(user.id, {
+          expected: { authorizationId: row.id, signingKeyVersion: 0 },
+        })
+      ).rejects.toThrow('Commit acknowledgement lost');
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect((await readAuthorization(row.id)).signing_key_kms_key_arn).toBe(KEY_ARN_1);
+    expect(mockKms.scheduleKeyDeletion).not.toHaveBeenCalled();
+    await expect(readCleanupRows()).resolves.toEqual([]);
+  });
+
+  it('keeps the unused key in the outbox when public-key retrieval and retirement fail', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id);
+    mockKms.createKey.mockRejectedValueOnce(
+      new GitHubSigningKeyKmsError('GetPublicKeyFailed', KEY_ARN_1)
+    );
+    mockKms.scheduleKeyDeletion.mockRejectedValueOnce(new GitHubSigningKeyKmsError('AccessDenied'));
 
     await expect(
-      setGitHubUserSigningKey(user.id, {
-        privateKey: 'not a key',
+      generateGitHubUserSigningKey(user.id, {
+        expected: { authorizationId: row.id, signingKeyVersion: 0 },
+      })
+    ).rejects.toMatchObject({ reason: 'key_service_unavailable' });
+
+    expect((await readAuthorization(row.id)).signing_key_kms_key_arn).toBeNull();
+    await expect(readCleanupRows()).resolves.toEqual([
+      expect.objectContaining({ kms_key_arn: KEY_ARN_1, reason: 'abandoned' }),
+    ]);
+  });
+
+  it('rotates to a new KMS key and schedules the old key for deletion', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id);
+    await generateGitHubUserSigningKey(user.id, {
+      expected: { authorizationId: row.id, signingKeyVersion: 0 },
+    });
+
+    mockKms.createKey.mockResolvedValueOnce({
+      keyArn: KEY_ARN_2,
+      publicKey: rotatedKey.publicKey,
+    });
+    const rotated = await generateGitHubUserSigningKey(user.id, {
+      expected: { authorizationId: row.id, signingKeyVersion: 1 },
+    });
+    expect(rotated).toMatchObject({
+      signingKeyVersion: 2,
+      publicKey: rotatedKey.publicKey,
+    });
+    expect(mockKms.scheduleKeyDeletion).toHaveBeenCalledWith(KEY_ARN_1);
+    const stored = await readAuthorization(row.id);
+    expect(stored.signing_key_kms_key_arn).toBe(KEY_ARN_2);
+    expect(stored.signing_public_key).toBe(rotatedKey.publicKey);
+    await expect(readCleanupRows()).resolves.toEqual([]);
+  });
+
+  it('keeps a cleanup outbox row when immediate KMS deletion scheduling fails', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id);
+    await generateGitHubUserSigningKey(user.id, {
+      expected: { authorizationId: row.id, signingKeyVersion: 0 },
+    });
+    mockKms.createKey.mockResolvedValueOnce({
+      keyArn: KEY_ARN_2,
+      publicKey: rotatedKey.publicKey,
+    });
+    mockKms.scheduleKeyDeletion.mockRejectedValueOnce(
+      new GitHubSigningKeyKmsError('ThrottlingException')
+    );
+
+    await generateGitHubUserSigningKey(user.id, {
+      expected: { authorizationId: row.id, signingKeyVersion: 1 },
+    });
+    await expect(readCleanupRows()).resolves.toEqual([
+      expect.objectContaining({ kms_key_arn: KEY_ARN_1, reason: 'replaced', attempts: 0 }),
+    ]);
+  });
+
+  it('retires a newly created key when the row update loses its revision race', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id);
+    mockKms.createKey.mockImplementationOnce(async () => {
+      await db
+        .update(user_github_app_tokens)
+        .set({ signing_key_version: 9 })
+        .where(eq(user_github_app_tokens.id, row.id));
+      return { keyArn: KEY_ARN_1, publicKey: generatedKey.publicKey };
+    });
+
+    await expect(
+      generateGitHubUserSigningKey(user.id, {
+        expected: { authorizationId: row.id, signingKeyVersion: 0 },
+      })
+    ).rejects.toMatchObject({ reason: 'connection_conflict' });
+    expect(mockKms.scheduleKeyDeletion).toHaveBeenCalledWith(KEY_ARN_1);
+    await expect(readCleanupRows()).resolves.toEqual([]);
+  });
+
+  it('removes a KMS key and schedules deletion, even after revocation', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id);
+    await generateGitHubUserSigningKey(user.id, {
+      expected: { authorizationId: row.id, signingKeyVersion: 0 },
+    });
+    await db
+      .update(user_github_app_tokens)
+      .set({ revoked_at: NOW() })
+      .where(eq(user_github_app_tokens.id, row.id));
+
+    await expect(
+      removeGitHubUserSigningKey(user.id, {
         expected: { authorizationId: row.id, signingKeyVersion: 1 },
       })
-    ).rejects.toMatchObject({ reason: 'invalid_signing_key' });
-
+    ).resolves.toEqual({ authorizationId: row.id, signingKeyVersion: 2 });
+    expect(mockKms.scheduleKeyDeletion).toHaveBeenCalledWith(KEY_ARN_1);
     const stored = await readAuthorization(row.id);
-    expect(stored.signing_key_version).toBe(1);
-    expect(stored.signing_public_key).toBe(key.publicKey);
+    expect(stored.signing_key_encrypted).toBeNull();
+    expect(stored.signing_key_kms_key_arn).toBeNull();
+    expect(stored.signing_public_key).toBeNull();
+    expect(stored.signing_key_updated_at).toBeNull();
+    await expect(readCleanupRows()).resolves.toEqual([]);
+  });
+
+  it('still removes a legacy uploaded key without scheduling a KMS cleanup', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id);
+    await insertLegacySigningKey(row.id, generatedKey);
+
+    await expect(
+      removeGitHubUserSigningKey(user.id, {
+        expected: { authorizationId: row.id, signingKeyVersion: 1 },
+      })
+    ).resolves.toEqual({ authorizationId: row.id, signingKeyVersion: 2 });
+    expect(mockKms.scheduleKeyDeletion).not.toHaveBeenCalled();
+    const stored = await readAuthorization(row.id);
+    expect(stored.signing_key_encrypted).toBeNull();
+    expect(stored.signing_public_key).toBeNull();
   });
 
   it('uses signing_key_version as the optimistic lock and never credential_version', async () => {
@@ -158,8 +357,6 @@ describe('GitHub user signing key storage', () => {
       expected: { authorizationId: row.id, signingKeyVersion: 0 },
     });
 
-    // A concurrent OAuth refresh advanced credential_version. A signing write
-    // that read the key revision before it must still succeed.
     await db
       .update(user_github_app_tokens)
       .set({ credential_version: 5 })
@@ -173,6 +370,7 @@ describe('GitHub user signing key storage', () => {
     const stored = await readAuthorization(row.id);
     expect(stored.credential_version).toBe(5);
     expect(stored.signing_key_encrypted).toBeNull();
+    expect(stored.signing_key_kms_key_arn).toBeNull();
     expect(stored.signing_public_key).toBeNull();
     expect(stored.signing_key_updated_at).toBeNull();
   });
@@ -180,35 +378,22 @@ describe('GitHub user signing key storage', () => {
   it('requires a new connection before a key when the generation is missing', async () => {
     const user = await insertTestUser();
     const row = await insertAuthorization(user.id, { connection_generation: null });
-    const key = await generateOpenSshEd25519KeyPair();
 
     await expect(
       generateGitHubUserSigningKey(user.id, {
         expected: { authorizationId: row.id, signingKeyVersion: 0 },
       })
     ).rejects.toMatchObject({ reason: 'reconnect_required' });
-    await expect(
-      setGitHubUserSigningKey(user.id, {
-        privateKey: key.privateKeyPem,
-        expected: { authorizationId: row.id, signingKeyVersion: 0 },
-      })
-    ).rejects.toMatchObject({ reason: 'reconnect_required' });
+    expect(mockKms.createKey).not.toHaveBeenCalled();
     await expect(getGitHubUserAuthorizationStatus(user.id)).resolves.toMatchObject({
       reconnectRequired: true,
       signingKey: null,
+      signingKeySource: null,
     });
 
     // A key stored before this rule (or left behind when the generation was
     // cleared) must stay removable, under the same revision check.
-    await db
-      .update(user_github_app_tokens)
-      .set({
-        signing_key_encrypted: 'encrypted-signing-key',
-        signing_public_key: key.publicKey,
-        signing_key_updated_at: NOW(),
-        signing_key_version: 1,
-      })
-      .where(eq(user_github_app_tokens.id, row.id));
+    await insertLegacySigningKey(row.id, generatedKey);
     await expect(
       removeGitHubUserSigningKey(user.id, {
         expected: { authorizationId: row.id, signingKeyVersion: 1 },
@@ -217,12 +402,13 @@ describe('GitHub user signing key storage', () => {
     expect((await readAuthorization(row.id)).signing_public_key).toBeNull();
   });
 
-  it('refuses a stale revision and another authorization', async () => {
+  it('refuses a stale revision and another authorization before creating a KMS key', async () => {
     const user = await insertTestUser();
     const row = await insertAuthorization(user.id);
     await generateGitHubUserSigningKey(user.id, {
       expected: { authorizationId: row.id, signingKeyVersion: 0 },
     });
+    mockKms.createKey.mockClear();
 
     await expect(
       generateGitHubUserSigningKey(user.id, {
@@ -235,6 +421,7 @@ describe('GitHub user signing key storage', () => {
         expected: { authorizationId: crypto.randomUUID(), signingKeyVersion: 1 },
       })
     ).rejects.toMatchObject({ reason: 'connection_conflict' });
+    expect(mockKms.createKey).not.toHaveBeenCalled();
   });
 
   it('still removes a stored key after revocation or provided-token expiry', async () => {
@@ -248,11 +435,13 @@ describe('GitHub user signing key storage', () => {
       .set({ revoked_at: NOW() })
       .where(eq(user_github_app_tokens.id, revokedRow.id));
 
+    mockKms.createKey.mockClear();
     await expect(
       generateGitHubUserSigningKey(revokedUser.id, {
         expected: { authorizationId: revokedRow.id, signingKeyVersion: 1 },
       })
     ).rejects.toMatchObject({ reason: 'not_connected' });
+    expect(mockKms.createKey).not.toHaveBeenCalled();
     await expect(
       removeGitHubUserSigningKey(revokedUser.id, {
         expected: { authorizationId: revokedRow.id, signingKeyVersion: 1 },
@@ -265,11 +454,7 @@ describe('GitHub user signing key storage', () => {
       github_user_id: '43',
       github_login: 'other-user',
     });
-    const key = await generateOpenSshEd25519KeyPair();
-    await setGitHubUserSigningKey(expiredUser.id, {
-      privateKey: key.privateKeyPem,
-      expected: { authorizationId: expiredRow.id, signingKeyVersion: 0 },
-    });
+    await insertLegacySigningKey(expiredRow.id, rotatedKey);
     await db
       .update(user_github_app_tokens)
       .set({
@@ -286,12 +471,6 @@ describe('GitHub user signing key storage', () => {
       })
     ).rejects.toMatchObject({ reason: 'not_connected' });
     await expect(
-      setGitHubUserSigningKey(expiredUser.id, {
-        privateKey: key.privateKeyPem,
-        expected: { authorizationId: expiredRow.id, signingKeyVersion: 1 },
-      })
-    ).rejects.toMatchObject({ reason: 'not_connected' });
-    await expect(
       removeGitHubUserSigningKey(expiredUser.id, {
         expected: { authorizationId: expiredRow.id, signingKeyVersion: 1 },
       })
@@ -302,9 +481,7 @@ describe('GitHub user signing key storage', () => {
   it('preserves the signing key when the same account replaces its token', async () => {
     const user = await insertTestUser();
     const row = await insertAuthorization(user.id);
-    const key = await generateOpenSshEd25519KeyPair();
-    await setGitHubUserSigningKey(user.id, {
-      privateKey: key.privateKeyPem,
+    await generateGitHubUserSigningKey(user.id, {
       expected: { authorizationId: row.id, signingKeyVersion: 0 },
     });
     const before = await readAuthorization(row.id);
@@ -329,18 +506,20 @@ describe('GitHub user signing key storage', () => {
 
     const after = await readAuthorization(row.id);
     expect(after.signing_key_encrypted).toBe(before.signing_key_encrypted);
+    expect(after.signing_key_kms_key_arn).toBe(before.signing_key_kms_key_arn);
     expect(after.signing_public_key).toBe(before.signing_public_key);
     expect(after.signing_key_updated_at).toEqual(before.signing_key_updated_at);
     expect(after.signing_key_version).toBe(before.signing_key_version);
     expect(after.credential_version).toBe(before.credential_version + 1);
   });
 
-  it('clears the key and advances its revision on webhook revocation', async () => {
+  it('clears the key, advances its revision and enqueues cleanup on webhook revocation', async () => {
     const user = await insertTestUser();
     const row = await insertAuthorization(user.id);
     await generateGitHubUserSigningKey(user.id, {
       expected: { authorizationId: row.id, signingKeyVersion: 0 },
     });
+    mockKms.scheduleKeyDeletion.mockClear();
 
     await expect(
       revokeStoredGitHubUserAuthorization('42', 'standard', 'github_app_uninstalled')
@@ -349,22 +528,30 @@ describe('GitHub user signing key storage', () => {
     const stored = await readAuthorization(row.id);
     expect(stored.revoked_at).not.toBeNull();
     expect(stored.signing_key_encrypted).toBeNull();
+    expect(stored.signing_key_kms_key_arn).toBeNull();
     expect(stored.signing_public_key).toBeNull();
     expect(stored.signing_key_updated_at).toBeNull();
     expect(stored.signing_key_version).toBe(2);
     expect(stored.credential_version).toBe(row.credential_version);
+    expect(mockKms.scheduleKeyDeletion).not.toHaveBeenCalled();
+    await expect(readCleanupRows()).resolves.toEqual([
+      expect.objectContaining({ kms_key_arn: KEY_ARN_1, reason: 'revoked' }),
+    ]);
   });
 
-  it('reports the rollout state and enforces the allowlist on writes but not removal', async () => {
+  it('reports the key source in status and enforces the rollout allowlist on writes but not removal', async () => {
     const user = await insertTestUser();
     const row = await insertAuthorization(user.id);
     await expect(getGitHubUserAuthorizationStatus(user.id)).resolves.toMatchObject({
       signingKeyEnabled: true,
+      signingKeySource: null,
     });
-    const key = await generateOpenSshEd25519KeyPair();
-    await setGitHubUserSigningKey(user.id, {
-      privateKey: key.privateKeyPem,
+    await generateGitHubUserSigningKey(user.id, {
       expected: { authorizationId: row.id, signingKeyVersion: 0 },
+    });
+    await expect(getGitHubUserAuthorizationStatus(user.id)).resolves.toMatchObject({
+      signingKeyEnabled: true,
+      signingKeySource: 'kms',
     });
 
     mockEnabledUserIds.value = 'another-user';
@@ -373,12 +560,6 @@ describe('GitHub user signing key storage', () => {
     });
     await expect(
       generateGitHubUserSigningKey(user.id, {
-        expected: { authorizationId: row.id, signingKeyVersion: 1 },
-      })
-    ).rejects.toMatchObject({ reason: 'feature_disabled' });
-    await expect(
-      setGitHubUserSigningKey(user.id, {
-        privateKey: key.privateKeyPem,
         expected: { authorizationId: row.id, signingKeyVersion: 1 },
       })
     ).rejects.toMatchObject({ reason: 'feature_disabled' });
@@ -460,7 +641,7 @@ describe('GitHub user signing key storage', () => {
     ).rejects.toMatchObject({ reason: 'feature_disabled' });
   });
 
-  it('enforces the all-null or complete-standard-key database constraint', async () => {
+  it('enforces the all-null, legacy, or KMS signing key database constraint', async () => {
     const user = await insertTestUser();
     const row = await insertAuthorization(user.id);
     let failure = '';
@@ -468,6 +649,24 @@ describe('GitHub user signing key storage', () => {
       await db
         .update(user_github_app_tokens)
         .set({ signing_public_key: 'ssh-ed25519 AAAA' })
+        .where(eq(user_github_app_tokens.id, row.id));
+    } catch (error) {
+      const cause = (error as { cause?: { message?: string } }).cause?.message ?? '';
+      failure = `${(error as Error).message} ${cause}`;
+    }
+    expect(failure).toContain('user_github_app_tokens_signing_key_check');
+
+    failure = '';
+    try {
+      await db
+        .update(user_github_app_tokens)
+        .set({
+          signing_key_encrypted: 'legacy-encrypted-key',
+          signing_key_kms_key_arn: KEY_ARN_1,
+          signing_public_key: 'ssh-ed25519 AAAA',
+          signing_key_updated_at: NOW(),
+          signing_key_version: 1,
+        })
         .where(eq(user_github_app_tokens.id, row.id));
     } catch (error) {
       const cause = (error as { cause?: { message?: string } }).cause?.message ?? '';

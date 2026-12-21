@@ -192,6 +192,7 @@ export class SessionSyncDO extends DurableObject<Env> {
     | { tenant: Tenant; sessionID: string; creatorID?: string }
     | undefined;
   private dataRateLimit = new DataRateLimit();
+  private blobCount = new blob.BlobCountCache();
   private initialized: Promise<void> | undefined;
   private schemaReady = false;
   private pendingNotifications = 0;
@@ -334,7 +335,8 @@ export class SessionSyncDO extends DurableObject<Env> {
     principal: z.infer<typeof principalSchema>,
     sessionID: string,
     operation: DiagnosticOperation,
-    fn: () => T
+    fn: () => T,
+    onRollback?: (error?: unknown) => void
   ): Promise<Result<T>> {
     return this.serial(async () => {
       let reapplying = false;
@@ -349,6 +351,7 @@ export class SessionSyncDO extends DurableObject<Env> {
             }
             return value;
           });
+          if (!result.ok) onRollback?.();
           diagnostic(this.env, {
             operation,
             stage: reapplying ? 'lease_reapply' : 'sql_transaction',
@@ -359,6 +362,7 @@ export class SessionSyncDO extends DurableObject<Env> {
           });
           return result;
         } catch (error) {
+          onRollback?.(error);
           diagnostic(this.env, {
             operation,
             stage: 'sql_transaction',
@@ -813,8 +817,33 @@ export class SessionSyncDO extends DurableObject<Env> {
     const { principal, sessionID, blob: ref } = parsed.value;
     const missing = this.missingSession();
     if (missing) return missing;
-    const begun = await this.leased(principal, sessionID, 'beginBlob', () =>
-      blob.begin(this.db, principal, sessionID, ref, Date.now(), producer.value)
+    let inserted = false;
+    const begun = await this.leased(
+      principal,
+      sessionID,
+      'beginBlob',
+      () => {
+        inserted = false;
+        const value = blob.begin(
+          this.db,
+          principal,
+          sessionID,
+          ref,
+          Date.now(),
+          producer.value,
+          this.blobCount
+        );
+        inserted = value.status === 'upload';
+        return value;
+      },
+      error => {
+        if (error !== undefined && !(error instanceof LeaseRequired)) {
+          this.blobCount.invalidate();
+        } else if (inserted) {
+          this.blobCount.onDelete(1);
+        }
+        inserted = false;
+      }
     );
     if (
       !begun.ok &&
@@ -1568,8 +1597,17 @@ export class SessionSyncDO extends DurableObject<Env> {
         this.purgeRetryAt = 0;
         await this.ctx.storage.delete('purgeRetryAt');
       }
-      const finished = this.tx(() => blob.finish(this.db, claimed.value, Date.now()));
-      if (!finished.ok) throw new Error(finished.error.message);
+      let finished: Result<void>;
+      try {
+        finished = this.tx(() => blob.finish(this.db, claimed.value, Date.now(), this.blobCount));
+      } catch (error) {
+        this.blobCount.invalidate();
+        throw error;
+      }
+      if (!finished.ok) {
+        this.blobCount.invalidate();
+        throw new Error(finished.error.message);
+      }
     }
     await this.scheduleSweep();
     return r2Ms;

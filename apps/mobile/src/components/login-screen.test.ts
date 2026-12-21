@@ -13,11 +13,13 @@ import { recordPendingLinkOutcome, setPendingLinkOffer } from '@/lib/auth/pendin
 import { i18n } from '@/i18n';
 import { persistLoginDrafts, restoreLoginDrafts } from '@/lib/login-draft';
 import LoginRoute from '@/app/(auth)/login';
+import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { LoginScreen } from './login-screen';
 import {
   errorMessage,
   resolveBottomChromePadding,
   resolveFieldActionReserve,
+  resolveShortLocaleCode,
 } from './login-screen-state';
 
 // ── Hoisted mocks for the mounted globe tests ──────────────────────────────
@@ -42,6 +44,9 @@ const authState = vi.hoisted(() => ({
 // Per-test safe-area insets: the header row reserves the top inset, so the
 // mounted test drives it to a non-zero status bar instead of the zero default.
 const safeInsets = vi.hoisted(() => ({ top: 0, bottom: 0, left: 0, right: 0 }));
+// The compact sign-in layout keys off the window height, so the layout tests
+// toggle this object instead of re-mocking react-native per case.
+const windowDims = vi.hoisted(() => ({ width: 400, height: 800, fontScale: 1 }));
 
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push }),
@@ -59,7 +64,7 @@ vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
   Pressable: 'Pressable',
   View: 'View',
-  useWindowDimensions: () => ({ width: 400, height: 800, fontScale: 1 }),
+  useWindowDimensions: () => windowDims,
 }));
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => safeInsets,
@@ -112,6 +117,28 @@ function findGlobe(root: TestRenderer.ReactTestInstance): TestRenderer.ReactTest
   const globe = pressables.find(pressable => pressable.props.accessibilityLabel === 'Language');
   if (!globe) {
     throw new Error('language globe not found');
+  }
+  return globe;
+}
+
+function findLanguagePillByValue(
+  root: TestRenderer.ReactTestInstance,
+  localeCode: string
+): TestRenderer.ReactTestInstance {
+  const pressables = root.findAll(
+    node => typeof node.type === 'string' && (node.type as string) === 'Pressable'
+  );
+  const globe = pressables.find(pressable => {
+    const value: unknown = pressable.props.accessibilityValue;
+    return (
+      typeof value === 'object' &&
+      value !== null &&
+      'text' in value &&
+      (value as { text?: unknown }).text === localeCode
+    );
+  });
+  if (!globe) {
+    throw new Error(`language pill for ${localeCode} not found`);
   }
   return globe;
 }
@@ -174,6 +201,26 @@ describe('login-screen error mapping', () => {
   });
 });
 
+describe('login-screen short locale code', () => {
+  it('derives the uppercase primary subtag from a BCP-47 language tag', () => {
+    expect(resolveShortLocaleCode('en-US')).toBe('EN');
+    expect(resolveShortLocaleCode('ja')).toBe('JA');
+    expect(resolveShortLocaleCode('ar')).toBe('AR');
+    expect(resolveShortLocaleCode('zh-Hans-CN')).toBe('ZH');
+  });
+
+  it('normalizes underscore tags and falls back to EN when empty', () => {
+    expect(resolveShortLocaleCode('pt_BR')).toBe('PT');
+    expect(resolveShortLocaleCode('  ')).toBe('EN');
+    expect(resolveShortLocaleCode('')).toBe('EN');
+  });
+
+  it('upper-cases with the en-US locale so Turkish i stays I', () => {
+    expect(resolveShortLocaleCode('tr')).toBe('TR');
+    expect(resolveShortLocaleCode('it')).toBe('IT');
+  });
+});
+
 describe('login-screen bottom chrome padding', () => {
   it('floors the reported inset at the platform bottom chrome', () => {
     // The reported inset is not a reliable floor for the chrome the platform
@@ -218,21 +265,64 @@ describe('login-screen language globe', () => {
     setLanguagePickerBridge.mockClear();
   });
 
-  it('renders the globe and names it Language', async () => {
+  it('renders a labeled Focus pill that names the active language', async () => {
     const renderer = await mountLoginScreen();
     const globe = findGlobe(renderer.root);
 
     expect(globe.props.accessibilityRole).toBe('button');
     expect(globe.props.accessibilityLabel).toBe('Language');
+    expect(globe.props.accessibilityValue).toEqual({ text: 'EN' });
     expect(globe.props.disabled).toBe(false);
     expect(globe.props.accessibilityState).toEqual({ disabled: false });
 
-    const icons = renderer.root.findAll(
+    const className = String(globe.props.className);
+    expect(className).toContain(TOUCH_TARGET_CLASS);
+    expect(className).toContain('rounded-full');
+    expect(className).toContain('border');
+    expect(className).toContain('border-border');
+    expect(className).toContain('bg-secondary');
+    expect(className).toContain('px-3');
+    expect(className).toContain('flex-row');
+    expect(className).toContain('items-center');
+    expect(className).toContain('justify-center');
+    expect(className).toContain('gap-1.5');
+
+    const icons = globe.findAll(
       node => typeof node.type === 'string' && (node.type as string) === 'Globe'
     );
     expect(icons).toHaveLength(1);
+    expect(icons[0]?.props.size).toBe(16);
+
+    const labels = globe.findAll(
+      node => typeof node.type === 'string' && (node.type as string) === 'Text'
+    );
+    expect(labels).toHaveLength(1);
+    expect(labels[0]?.props.variant).toBe('mono');
+    expect(labels[0]?.props.numberOfLines).toBe(1);
+    expect(labels[0]?.props.className).toContain('text-foreground');
+    expect(labels[0]?.props.children).toBe('EN');
 
     renderer.unmount();
+  });
+
+  it('updates the pill locale code when the active language changes', async () => {
+    await act(async () => {
+      await i18n.changeLanguage('ja');
+    });
+    try {
+      const renderer = await mountLoginScreen();
+      const globe = findLanguagePillByValue(renderer.root, 'JA');
+      expect(globe.props.accessibilityValue).toEqual({ text: 'JA' });
+      const label = globe.findAll(
+        node => typeof node.type === 'string' && (node.type as string) === 'Text'
+      )[0];
+      expect(label?.props.children).toBe('JA');
+      renderer.unmount();
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage('en');
+      });
+    }
   });
 
   it('reserves a header row above the scroll content for the globe', async () => {
@@ -254,9 +344,10 @@ describe('login-screen language globe', () => {
     // The row comes first and the scroller after it, so the scroll content
     // starts below the control instead of running under an absolute overlay.
     expect(screen.children.indexOf(headerRow)).toBeLessThan(scrollViewIndex);
-    // The row clears the status bar before the globe's own 48dp box.
+    // The row clears the status bar before the pill's own 44dp box.
     expect(headerRow.props.style).toMatchObject({ paddingTop: 24 + 8, paddingEnd: 16 });
     expect(globe.props.className).not.toMatch(/\bz-/);
+    expect(String(globe.props.className)).toContain(TOUCH_TARGET_CLASS);
     // The scroller keeps room under the focused field for whatever the form
     // renders below it, and can scroll that far because the keyboard spacer
     // participates in layout.
@@ -326,11 +417,16 @@ describe('login route language refresh', () => {
       await act(async () => {
         await Promise.resolve();
       });
-      const pressableLabels = renderer.root
-        .findAll(node => typeof node.type === 'string' && (node.type as string) === 'Pressable')
-        .map(node => node.props.accessibilityLabel);
+      const pressables = renderer.root.findAll(
+        node => typeof node.type === 'string' && (node.type as string) === 'Pressable'
+      );
+      const pressableLabels = pressables.map(node => node.props.accessibilityLabel);
       expect(pressableLabels).toContain(i18n.t('common.language'));
       expect(pressableLabels).not.toContain('Language');
+      const languagePill = pressables.find(
+        node => node.props.accessibilityLabel === i18n.t('common.language')
+      );
+      expect(languagePill?.props.accessibilityValue).toEqual({ text: 'JA' });
       // The remount keeps the address the person had typed, so a language
       // change does not blank the field it re-labels.
       const idleAuth = findByType(renderer.root, 'IdleAuth')[0];
@@ -390,12 +486,13 @@ describe('login-screen idle form', () => {
     renderer.unmount();
   });
 
-  it('top-aligns the column so the logo never moves', async () => {
+  it('centers the column vertically on tall viewports', async () => {
     const renderer = await mountLoginScreen();
 
     const scroller = findByType(renderer.root, 'KeyboardAwareScrollView')[0];
-    expect(scroller?.props.contentContainerClassName).toContain('items-center');
-    expect(scroller?.props.contentContainerClassName).not.toMatch(/\bjustify-/);
+    const content = String(scroller?.props.contentContainerClassName);
+    expect(content).toContain('items-center');
+    expect(content).toContain('justify-center');
 
     renderer.unmount();
   });
@@ -600,6 +697,7 @@ describe('login-screen browser sign-in hints', () => {
     expect(signInWithUts).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), {
       kind: 'sso',
       domain: 'example.com',
+      loginHint: 'person@example.com',
     });
     renderer.unmount();
   });
@@ -615,12 +713,118 @@ describe('login-screen browser sign-in hints', () => {
     renderer.unmount();
   });
 
+  it('pre-fills the typed address on the ordinary browser sign-in', async () => {
+    const renderer = await mountLoginScreen();
+
+    await startFromForm(renderer, 'signin', ' User@Example.com ');
+
+    expect(signInWithUts).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), {
+      kind: 'email',
+      loginHint: 'user@example.com',
+    });
+    renderer.unmount();
+  });
+
+  it('adds no hint for an ordinary browser sign-in without a usable address', async () => {
+    const renderer = await mountLoginScreen();
+
+    await startFromForm(renderer, 'signin', 'not-an-email');
+
+    expect(signInWithUts).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), undefined);
+    renderer.unmount();
+  });
+
   it('adds no hint for the ordinary browser sign-in', async () => {
     const renderer = await mountLoginScreen();
 
     await startFromForm(renderer, 'signin');
 
     expect(signInWithUts).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), undefined);
+    renderer.unmount();
+  });
+});
+
+describe('login-screen sign-in layout hierarchy', () => {
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    authState.token = undefined;
+    authState.isLoading = false;
+    safeInsets.top = 0;
+    windowDims.height = 800;
+    vi.mocked(restoreLoginDrafts).mockResolvedValue({ email: '', ssoRecovery: null });
+  });
+
+  it('renders no duplicate browser sign-in button and centers the sign-in composition on tall viewports', async () => {
+    const renderer = await mountLoginScreen();
+
+    expect(findByType(renderer.root, 'Button')).toHaveLength(0);
+
+    const idle = findByType(renderer.root, 'IdleAuth');
+    expect(idle).toHaveLength(1);
+    const formWrapper = idle[0]?.parent;
+    expect(formWrapper?.props.className).toBe('w-full max-w-sm gap-3');
+    expect(formWrapper?.parent?.type).toBe('KeyboardAwareScrollView');
+
+    const scroller = findByType(renderer.root, 'KeyboardAwareScrollView')[0];
+    const content = String(scroller?.props.contentContainerClassName);
+    expect(content).toContain('flex-grow');
+    expect(content).toContain('justify-center');
+
+    renderer.unmount();
+  });
+
+  it('renders the stacked brand lockup with logo, heading, and subtitle', async () => {
+    const renderer = await mountLoginScreen();
+
+    const images = findByType(renderer.root, 'Image');
+    expect(images).toHaveLength(1);
+    const logo = images[0];
+    if (!logo) {
+      throw new Error('brand logo not found');
+    }
+    expect(logo.props.transition).toBe(0);
+    expect(logo.props.accessibilityLabel).toBe('Kilo logo');
+    expect(logo.props.className).toContain('size-14');
+
+    const hero = logo.parent;
+    expect(hero?.props.className).toBe('w-full max-w-sm items-center gap-3 pt-2');
+    expect(hero?.props.className).not.toMatch(/\bflex-row\b/);
+
+    const texts = findByType(renderer.root, 'Text');
+    const heading = texts.find(node => node.props.variant === 'h3');
+    expect(heading?.props.children).toBe('Welcome');
+    const subtitle = texts.find(node => node.props.variant === 'muted');
+    expect(subtitle?.props.className).toBe('text-center');
+    expect(subtitle?.props.children).toBe('Sign in to continue to Kilo.');
+
+    renderer.unmount();
+  });
+
+  it('tightens the brand lockup and form spacing on a compact viewport', async () => {
+    windowDims.height = 640;
+    safeInsets.top = 24;
+    const renderer = await mountLoginScreen();
+
+    const logo = findByType(renderer.root, 'Image')[0];
+    expect(logo?.props.className).toBe('size-12');
+    expect(logo?.parent?.props.className).toBe('w-full max-w-sm items-center gap-2');
+
+    const scroller = findByType(renderer.root, 'KeyboardAwareScrollView')[0];
+    const content = String(scroller?.props.contentContainerClassName);
+    expect(content).toContain('gap-2');
+    expect(content).not.toMatch(/\bgap-6\b/);
+    expect(content).toContain('pt-1');
+    expect(content).toContain('pb-1');
+    expect(content).not.toContain('pb-8');
+    expect(content).not.toMatch(/\bjustify-/);
+
+    const globe = findGlobe(renderer.root);
+    expect(globe.parent?.props.style).toMatchObject({ paddingTop: 24 + 4, paddingEnd: 16 });
+
+    const idle = findByType(renderer.root, 'IdleAuth')[0];
+    expect(idle?.props.compact).toBe(true);
+    expect(idle?.parent?.props.className).toBe('w-full max-w-sm gap-3');
+
     renderer.unmount();
   });
 });

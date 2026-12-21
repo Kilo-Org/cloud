@@ -4,14 +4,13 @@ import { useMemo } from 'react';
 import { skipToken, useQuery } from '@tanstack/react-query';
 import { useSetAtom } from 'jotai';
 import { usePathname, useRouter } from 'next/navigation';
-import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
+import { useTRPC } from '@/lib/trpc/utils';
 import type { ChatStackInfo } from './ChatHeader';
 import { stackedWorkspaceTargetAtom } from './store/stacked-workspace-atoms';
 import { useWorkspaceSummaryLookup, type WorkspaceSummary } from './hooks/useWorkspaceSummaries';
 import { repositoryKey, shortBranchRef } from './worktree-meta';
 import { stackedWorkspacePushReason } from './stacked-workspace-preparation';
 import { useSavedWorktreeChanges } from './useSavedWorktreeChanges';
-import { isControlPlaneSessionId } from './worktree-changes';
 import type { WorktreeBranchOperationTarget } from './useWorktreeBranchOperations';
 import {
   selectWorkspaceStack,
@@ -107,7 +106,6 @@ export function useChatStackInfo({
   openSession: (sessionId: string) => void;
 }): ChatStackInfo | null {
   const trpc = useTRPC();
-  const trpcClient = useRawTRPCClient();
   const router = useRouter();
   const pathname = usePathname();
   const setStackedWorkspaceTarget = useSetAtom(stackedWorkspaceTargetAtom);
@@ -117,6 +115,7 @@ export function useChatStackInfo({
   );
   const { workspaces: rows } = useWorkspaceSummaryLookup({
     organizationId: organizationId ?? null,
+    userId,
     worktreeIds: requestedWorktreeIds,
     enabled,
   });
@@ -209,26 +208,13 @@ export function useChatStackInfo({
     refreshToken,
     enabled: Boolean(enabled && cloudAgentSessionId && parentWorkspace),
   });
-  const parentSnapshotQuery = useQuery({
-    queryKey: [
-      'chat-stack-parent-changes',
-      userId,
-      organizationId ?? null,
-      parentCloudSessionId,
-      refreshToken,
-    ] as const,
-    queryFn: () =>
-      organizationId
-        ? trpcClient.organizations.cloudAgentNext.getWorktreeChanges.query({
-            organizationId,
-            cloudAgentSessionId: parentCloudSessionId ?? '',
-          })
-        : trpcClient.cloudAgentNext.getWorktreeChanges.query({
-            cloudAgentSessionId: parentCloudSessionId ?? '',
-          }),
-    enabled: Boolean(enabled && currentWorktreeId && isControlPlaneSessionId(parentCloudSessionId)),
-    staleTime: 5_000,
-    retry: false,
+  const { saved: parentSnapshotQuery } = useSavedWorktreeChanges({
+    userId,
+    organizationId,
+    cloudAgentSessionId: parentCloudSessionId ?? '',
+    worktreeId: parentWorkspace?.worktreeId,
+    refreshToken,
+    enabled: Boolean(enabled && currentWorktreeId && parentWorkspace),
   });
 
   const currentSnapshot = currentSnapshotQuery.data?.snapshot;

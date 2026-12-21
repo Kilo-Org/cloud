@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 import type { AuditEvent } from './audit';
 import { OCSF_API_ACTIVITY, OCSF_CLASS } from './audit';
 import {
+  INTERNAL_READ_PROXY_AUDIT_EVENT_TYPES,
+  INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX,
+  INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX,
   INTERNAL_READ_PROXY_AUDIT_STREAMS,
+  INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX,
   INTERNAL_READ_PROXY_DB_MAX_ROWS,
   INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS,
   INTERNAL_READ_PROXY_KNOWN_SERVICES,
@@ -12,6 +16,7 @@ import {
   InternalReadProxyMintRequestSchema,
   InternalReadProxyServiceErrorSchema,
   InternalReadProxyTokenNameSchema,
+  internalReadProxyAuditSource,
   isInternalReadProxyAuditEvent,
   isInternalReadProxyServiceEnabled,
   isValidInternalReadProxyStreamRest,
@@ -81,7 +86,8 @@ describe('internal-read-proxy contracts', () => {
     for (const service of INTERNAL_READ_PROXY_KNOWN_SERVICES) {
       expect(INTERNAL_READ_PROXY_TOKEN_PATTERN.test(tokenOf(service))).toBe(true);
     }
-    expect(INTERNAL_READ_PROXY_TOKEN_PATTERN.test(tokenOf('posthog'))).toBe(false);
+    expect(INTERNAL_READ_PROXY_TOKEN_PATTERN.test(tokenOf('posthog'))).toBe(true);
+    expect(INTERNAL_READ_PROXY_TOKEN_PATTERN.test(tokenOf('datadog'))).toBe(false);
 
     expect(
       InternalReadProxyMintRequestSchema.safeParse({
@@ -94,7 +100,7 @@ describe('internal-read-proxy contracts', () => {
     expect(isInternalReadProxyServiceEnabled('axiom')).toBe(true);
     expect(
       InternalReadProxyMintRequestSchema.safeParse({
-        service: 'posthog',
+        service: 'datadog',
         name: 'Unknown',
         permissionGeneration: 1,
       }).success
@@ -401,15 +407,42 @@ describe('internal-read-proxy contracts', () => {
     ).toBe(false);
   });
 
+  it('derives audit streams, sources, and event types from canonical prefixes', () => {
+    expect(INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX).toBe('internal-read-proxy:');
+    expect(INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX).toBe('kilo:internal-read-proxy:');
+    expect(INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX).toBe('ai.kilo.internal_read_proxy.');
+    for (const environment of ['production', 'development'] as const) {
+      expect(internalReadProxyAuditSource(environment)).toBe(
+        `${INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX}${environment}`
+      );
+      expect(
+        INTERNAL_READ_PROXY_AUDIT_STREAMS.query(environment, 0).startsWith(
+          INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX
+        )
+      ).toBe(true);
+    }
+    for (const service of INTERNAL_READ_PROXY_KNOWN_SERVICES) {
+      expect(
+        INTERNAL_READ_PROXY_AUDIT_STREAMS.ledger('production', service).startsWith(
+          INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX
+        )
+      ).toBe(true);
+    }
+    for (const type of INTERNAL_READ_PROXY_AUDIT_EVENT_TYPES) {
+      expect(type.startsWith(INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX)).toBe(true);
+    }
+  });
+
   it('validates proxy streams and rejects forbidden audit attributes', () => {
     expect(isValidInternalReadProxyStreamRest('ledger:db')).toBe(true);
     expect(isValidInternalReadProxyStreamRest('query:0')).toBe(true);
     expect(isValidInternalReadProxyStreamRest('query:3')).toBe(true);
     expect(isValidInternalReadProxyStreamRest('query:4')).toBe(false);
-    for (const service of ['axiom', 'sentry', 'r2', 'analytics-engine']) {
+    for (const service of ['axiom', 'sentry', 'r2', 'analytics-engine', 'pylon', 'perf-profile']) {
       expect(isValidInternalReadProxyStreamRest(`ledger:${service}`)).toBe(true);
     }
-    expect(isValidInternalReadProxyStreamRest('ledger:posthog')).toBe(false);
+    expect(isValidInternalReadProxyStreamRest('ledger:posthog')).toBe(true);
+    expect(isValidInternalReadProxyStreamRest('ledger:datadog')).toBe(false);
     expect(isValidInternalReadProxyStreamRest('ledger:db:extra')).toBe(false);
     expect(INTERNAL_READ_PROXY_AUDIT_STREAMS.ledger('production', 'analytics-engine')).toBe(
       'internal-read-proxy:production:ledger:analytics-engine'
@@ -529,7 +562,15 @@ describe('internal-read-proxy contracts', () => {
         })
       )
     ).toBe(true);
-    for (const service of ['axiom', 'sentry', 'r2', 'analytics-engine']) {
+    for (const service of [
+      'axiom',
+      'sentry',
+      'r2',
+      'analytics-engine',
+      'pylon',
+      'posthog',
+      'perf-profile',
+    ]) {
       expect(
         isInternalReadProxyAuditEvent(
           eventWith('ai.kilo.internal_read_proxy.token.issued', {

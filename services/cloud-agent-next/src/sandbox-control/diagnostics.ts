@@ -1,7 +1,10 @@
 import { logger } from '../logger.js';
 
 export type ControlDiagnosticFields = Record<string, string | number | boolean | null | undefined>;
-type ControlDiagnosticOptions = { coalesceIdentity?: string };
+type ControlDiagnosticOptions = {
+  coalesceIdentity?: string;
+  coalesceIgnoredFields?: readonly string[];
+};
 
 export const CONTROL_DIAGNOSTIC_COALESCE_LIMIT = 128;
 
@@ -128,9 +131,10 @@ export function logControlDiagnostic(
       emit(bounded);
       return;
     }
+    const ignored = new Set(options.coalesceIgnoredFields);
     const stableFields = JSON.stringify(
       Object.entries(bounded)
-        .filter(([key]) => key !== 'durationMs' && key !== 'occurrences')
+        .filter(([key]) => key !== 'durationMs' && key !== 'occurrences' && !ignored.has(key))
         .sort(([left], [right]) => left.localeCompare(right))
     );
     const previous = coalescedDiagnostics.get(options.coalesceIdentity);

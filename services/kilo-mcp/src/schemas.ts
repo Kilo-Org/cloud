@@ -4,8 +4,9 @@
  *
  * Trusted data is deliberately NOT re-validated here: apps/web tRPC responses
  * and the committed `catalog.json` are trusted artifacts. The catalog tool
- * `input` stays validated by AJV against the published JSON Schema
- * (`src/call.ts`); zod covers the transport/envelope and the tool arguments.
+ * `input` stays validated by `@cfworker/json-schema` against the published
+ * JSON Schema (`src/call.ts`); zod covers the transport/envelope and the tool
+ * arguments.
  */
 import { z } from 'zod';
 import { MAX_SEARCH_LIMIT, MAX_SEARCH_QUERY_LENGTH } from './search';

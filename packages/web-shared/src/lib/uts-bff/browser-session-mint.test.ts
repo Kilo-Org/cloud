@@ -81,6 +81,19 @@ test('refuses a session with a live authority reservation without calling UTS', 
   expect(mint).not.toHaveBeenCalled();
 });
 
+test('refuses an expired session without calling UTS', async () => {
+  const mint = jest.fn<() => Promise<KiloWebOutcome<MintedToken>>>();
+  const outcome = await mintFromRequestSession({
+    session: { ...session, expiresAt: Math.floor(Date.now() / 1000) - 1 },
+    userId: USER,
+    webSessionId: SID,
+    target: TARGET,
+    setup: setupWith(mint),
+  });
+  expect(outcome).toEqual({ kind: 'invalid_session' });
+  expect(mint).not.toHaveBeenCalled();
+});
+
 function issuedSetup(overrides: Record<string, unknown> = {}) {
   return setupWith(async () => ({
     kind: 'ok',

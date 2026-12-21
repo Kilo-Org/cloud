@@ -103,6 +103,72 @@ describe('runDeciderCheck: regex', () => {
   it('fails when the pattern does not match', () => {
     expect(runDeciderCheck({ kind: 'regex', pattern: '^\\d+$' }, 'not a number')).toBe(false);
   });
+
+  it('evaluates multiline checks against every line terminator sequence', () => {
+    const pattern = '^\\s*A\\s*,\\s*D\\s*,\\s*B\\s*,\\s*C\\s*$';
+    expect(
+      runDeciderCheck(
+        { kind: 'regex', pattern, flags: 'im' },
+        'Reasoning first\r\n a , d, b , c \r\nmore prose'
+      )
+    ).toBe(true);
+    expect(
+      runDeciderCheck({ kind: 'regex', pattern, flags: 'im' }, 'A\u2028nope\u2029A, D, B, C')
+    ).toBe(true);
+    expect(
+      runDeciderCheck({ kind: 'regex', pattern, flags: 'im' }, 'Reasoning\nnot an answer')
+    ).toBe(false);
+  });
+
+  it('preserves empty-line, trailing-newline, and CRLF behavior', () => {
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^$', flags: 'm' }, '')).toBe(true);
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^$', flags: 'm' }, 'answer\n')).toBe(true);
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^$', flags: 'm' }, 'answer')).toBe(false);
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^$', flags: 'm' }, 'a\r\nb')).toBe(true);
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^\\s*$', flags: 'm' }, 'a\r\nb')).toBe(true);
+    expect(
+      runDeciderCheck({ kind: 'regex', pattern: '^\\d+$', flags: 'm' }, 'note\r\n42\r\n')
+    ).toBe(true);
+  });
+
+  it('keeps full-string semantics for constructs that can match line terminators', () => {
+    expect(
+      runDeciderCheck(
+        {
+          kind: 'regex',
+          pattern: '^\\s*A\\s*,\\s*D\\s*,\\s*B\\s*,\\s*C\\s*$',
+          flags: 'im',
+        },
+        'A,\nD,\nB,\nC'
+      )
+    ).toBe(true);
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^a\\cJb$', flags: 'm' }, 'a\nb')).toBe(true);
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^a\\cMb$', flags: 'm' }, 'a\rb')).toBe(true);
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^a\\12b$', flags: 'm' }, 'a\nb')).toBe(true);
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^a\\15b$', flags: 'm' }, 'a\rb')).toBe(true);
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^a[^x]b$', flags: 'm' }, 'a\nb')).toBe(true);
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^[\\s\\S]$', flags: 'm' }, '\n')).toBe(true);
+  });
+
+  it('keeps full-string semantics for dotAll and explicit line-terminator patterns', () => {
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^a.b$', flags: 'ms' }, 'a\nb')).toBe(true);
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^a\\nb$', flags: 'm' }, 'a\nb')).toBe(true);
+  });
+
+  it('grades long multiline inputs without quadratic backtracking', () => {
+    const pattern = '^\\s*A\\s*,\\s*D\\s*,\\s*B\\s*,\\s*C\\s*$';
+    const inputs = ['\n'.repeat(50_000), ' \n'.repeat(25_000)];
+    for (const output of inputs) {
+      const started = performance.now();
+      expect(runDeciderCheck({ kind: 'regex', pattern, flags: 'im' }, output)).toBe(false);
+      expect(performance.now() - started).toBeLessThan(250);
+    }
+    const started = performance.now();
+    expect(
+      runDeciderCheck({ kind: 'regex', pattern: '^a[^x]*b$', flags: 'm' }, '\n'.repeat(50_000))
+    ).toBe(false);
+    expect(performance.now() - started).toBeLessThan(250);
+  });
 });
 
 describe('runDeciderCheck: json_equal', () => {

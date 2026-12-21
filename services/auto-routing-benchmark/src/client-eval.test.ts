@@ -22,7 +22,9 @@ import {
 } from './client-eval';
 import {
   deleteClientCaseUpload,
+  ensureClientProfile,
   listOwnerClientProfiles,
+  materializeOwnerClientProfiles,
   refreshClientProfileRollup,
   rollUpClientCases,
 } from './client-profiles';
@@ -80,6 +82,102 @@ if (!exactCase || exactCase.check.kind !== 'exact' || !judgedCase) {
 }
 const exactAnswer = exactCase.check.value;
 
+function countingDb(db: D1Database): {
+  db: D1Database;
+  rowsRead: () => number;
+  queries: () => string[];
+  batchSizes: () => number[];
+  reset: () => void;
+} {
+  let rowsRead = 0;
+  const queries: string[] = [];
+  const batchSizes: number[] = [];
+  const rowCount = (result: unknown): number => {
+    if (Array.isArray(result)) return result.length;
+    const rows = (result as { results?: unknown } | null)?.results;
+    return Array.isArray(rows) ? rows.length : 0;
+  };
+  const originals = new WeakMap<D1PreparedStatement, D1PreparedStatement>();
+  const wrap = (stmt: D1PreparedStatement): D1PreparedStatement => {
+    const wrapped = new Proxy(stmt, {
+      get(target, property) {
+        if (property === 'bind') {
+          return (...values: unknown[]) => wrap(target.bind(...(values as never[])));
+        }
+        if (property === 'all') {
+          return async () => {
+            const result = await target.all();
+            rowsRead += rowCount(result);
+            return result;
+          };
+        }
+        if (property === 'run') {
+          return async () => {
+            const result = await target.run();
+            rowsRead += rowCount(result);
+            return result;
+          };
+        }
+        if (property === 'first') {
+          return async (...values: unknown[]) => {
+            const result = await target.first(values[0] as never);
+            if (result !== null && result !== undefined) rowsRead += 1;
+            return result;
+          };
+        }
+        if (property === 'raw') {
+          return async (options?: { columnNames?: boolean }) => {
+            const result = await target.raw(options as never);
+            rowsRead += Math.max(0, result.length - (options?.columnNames ? 1 : 0));
+            return result;
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    originals.set(wrapped, stmt);
+    return wrapped;
+  };
+  const proxy = new Proxy(db, {
+    get(target, property) {
+      if (property === 'prepare') {
+        return (sql: string) => {
+          queries.push(sql);
+          return wrap(target.prepare(sql));
+        };
+      }
+      if (property === 'batch') {
+        return async (statements: D1PreparedStatement[]) => {
+          batchSizes.push(statements.length);
+          const results = await target.batch(
+            statements.map(statement => originals.get(statement) ?? statement)
+          );
+          for (const result of Array.isArray(results) ? results : []) rowsRead += rowCount(result);
+          return results;
+        };
+      }
+      const value = Reflect.get(target, property);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) as D1Database;
+  return {
+    db: proxy,
+    rowsRead: () => rowsRead,
+    queries: () => [...queries],
+    batchSizes: () => [...batchSizes],
+    reset: () => {
+      rowsRead = 0;
+      queries.length = 0;
+      batchSizes.length = 0;
+    },
+  };
+}
+
+async function clientEvalAuthorization(): Promise<string> {
+  return ['Bearer', await stsBearer('POST', CUSTOM_ROUTER_EVAL_RESULT_PATH)].join(' ');
+}
+
 function upload(
   partial: Partial<InternalClientEvalResultRequest> = {}
 ): InternalClientEvalResultRequest {
@@ -130,6 +228,40 @@ describe('client eval (real SQLite)', () => {
       writeUsage,
       now: () => new Date('2026-10-16T12:00:00.000Z'),
     };
+  });
+
+  it('fetches an existing client profile without writing or resetting its state', async () => {
+    const identity = {
+      ownerType: context.ownerType,
+      ownerId: context.ownerId,
+      router: 'efficient' as const,
+      entry: toCustomRouterEntryRef(localModel),
+      variant: 'low',
+      engineIdentity: ENGINE,
+      repetitions: 3,
+    };
+    const created = await ensureClientProfile(db, identity, '2026-01-01T00:00:00.000Z');
+    expect(created.status).toBe('pending');
+    sqlite
+      .prepare(
+        `UPDATE client_profiles SET status = 'ready', updated_at = '2026-01-02T00:00:00.000Z' WHERE id = ?`
+      )
+      .run(created.id);
+
+    let roundTrips = 0;
+    const counted = sqliteD1(sqlite, () => {
+      roundTrips++;
+    });
+    const changesBefore = sqlite.prepare('SELECT total_changes() AS changes').get();
+    const existing = await ensureClientProfile(counted, identity, '2026-10-16T12:00:00.000Z');
+
+    expect(existing).toEqual({
+      ...created,
+      status: 'ready',
+      updated_at: '2026-01-02T00:00:00.000Z',
+    });
+    expect(roundTrips).toBe(1);
+    expect(sqlite.prepare('SELECT total_changes() AS changes').get()).toEqual(changesBefore);
   });
 
   it('plans every variant, case and repetition until uploaded, then only what is missing', async () => {
@@ -235,7 +367,7 @@ describe('client eval (real SQLite)', () => {
       await gradeClientEvalResult(db, CONFIG, upload({ output: 'wrong answer' }), deps)
     ).toEqual({ score: 1 });
 
-    const [profile] = await listOwnerClientProfiles(db, context, 'efficient');
+    const [profile] = await materializeOwnerClientProfiles(db, context, 'efficient');
     expect(profile).toMatchObject({
       status: 'ready',
       results: 2,
@@ -257,6 +389,126 @@ describe('client eval (real SQLite)', () => {
     expect(writeUsage).not.toHaveBeenCalled();
   });
 
+  it('materializes dirty profiles from one case read without changing updated_at', async () => {
+    const counted = countingDb(db);
+    const cases = DECIDER_CASES.slice(0, 6);
+    for (const [index, benchCase] of cases.entries()) {
+      await gradeClientEvalResult(
+        counted.db,
+        CONFIG,
+        upload({ caseId: benchCase.id, exitCode: 1, output: 'down', durationMs: 1000 + index }),
+        deps
+      );
+    }
+    expect(counted.rowsRead()).toBe(cases.length * 2);
+    expect(
+      sqlite.prepare('SELECT upload_seq, results, p50_latency_ms FROM client_profiles').get()
+    ).toEqual({
+      upload_seq: cases.length,
+      results: 0,
+      p50_latency_ms: null,
+    });
+
+    counted.reset();
+    expect(await listOwnerClientProfiles(counted.db, context, 'efficient')).toEqual([
+      expect.objectContaining({ results: 0, upload_seq: cases.length }),
+    ]);
+    expect(counted.rowsRead()).toBe(1);
+
+    counted.reset();
+    const [profile] = await materializeOwnerClientProfiles(counted.db, context, 'efficient');
+    expect(profile).toMatchObject({
+      status: 'pending',
+      results: cases.length,
+      errors: cases.length,
+      updated_at: '2026-10-16T12:00:00.000Z',
+    });
+    expect(profile?.p50_latency_ms).not.toBeNull();
+    expect(counted.rowsRead()).toBe(cases.length + 1);
+    expect(counted.queries()).toHaveLength(3);
+    expect(counted.batchSizes()).toEqual([1]);
+    const updateSql = counted.queries().find(query => /^update "client_profiles"/i.test(query));
+    if (!updateSql) throw new Error('rollup update was not prepared');
+    expect(updateSql).not.toContain('json_each');
+    const plan = sqlite
+      .prepare(`EXPLAIN QUERY PLAN ${updateSql}`)
+      .all()
+      .map(row => String((row as { detail: unknown }).detail))
+      .join('\n');
+    expect(plan).toContain(
+      'SEARCH client_case_results USING INDEX sqlite_autoindex_client_case_results_1 (profile_id=?)'
+    );
+
+    counted.reset();
+    await materializeOwnerClientProfiles(counted.db, context, 'efficient');
+    expect(counted.rowsRead()).toBe(1);
+    expect(counted.queries()).toHaveLength(1);
+    expect(counted.batchSizes()).toEqual([]);
+  });
+
+  it('keeps a materialized zero-case profile clean after its only upload is deleted', async () => {
+    const judged = { caseId: judgedCase.id };
+    await gradeClientEvalResult(db, CONFIG, upload({ ...judged, exitCode: 1 }), deps);
+    const [stored] = await listOwnerClientProfiles(db, context, 'efficient');
+    if (!stored) throw new Error('profile missing');
+    await materializeOwnerClientProfiles(db, context, 'efficient');
+    expect(
+      sqlite.prepare('SELECT upload_seq, results, p50_latency_ms FROM client_profiles').get()
+    ).toEqual({ upload_seq: 1, results: 1, p50_latency_ms: 1200 });
+
+    await deleteClientCaseUpload(db, {
+      profileId: stored.id,
+      caseId: judgedCase.id,
+      rep: 0,
+      revision: 1,
+    });
+    const counted = countingDb(db);
+    const [profile] = await materializeOwnerClientProfiles(counted.db, context, 'efficient');
+    expect(profile).toMatchObject({
+      status: 'pending',
+      results: 0,
+      p50_latency_ms: null,
+      upload_seq: 1,
+    });
+    expect(counted.rowsRead()).toBe(1);
+    counted.reset();
+    await materializeOwnerClientProfiles(counted.db, context, 'efficient');
+    expect(counted.rowsRead()).toBe(1);
+    expect(counted.queries()).toHaveLength(1);
+    expect(counted.batchSizes()).toEqual([]);
+  });
+
+  it('materializes dirty profiles in bounded D1 batches', async () => {
+    const insert = sqlite.prepare(
+      `INSERT INTO client_profiles (
+        id, owner_type, owner_id, router, entry_kind, provider, model, variant,
+        engine_identity, repetitions, status, results, upload_seq, created_at, updated_at
+      ) VALUES (?, 'org', ?, 'efficient', 'client', 'ollama', ?, 'low', ?, 3, 'pending', 1, 1, ?, ?)`
+    );
+    for (let index = 0; index < 45; index++) {
+      insert.run(
+        `dirty-${index}`,
+        ORG_ID,
+        `qwen3:${index}`,
+        ENGINE,
+        '2026-10-16T11:59:00.000Z',
+        '2026-10-16T11:59:00.000Z'
+      );
+    }
+    const counted = countingDb(db);
+    const rows = await materializeOwnerClientProfiles(counted.db, context, 'efficient');
+    expect(rows).toHaveLength(45);
+    expect(counted.batchSizes()).toEqual([40, 5]);
+    expect(
+      sqlite.prepare('SELECT COUNT(*) AS n FROM client_profiles WHERE results = 0').get()
+    ).toEqual({ n: 45 });
+
+    counted.reset();
+    await materializeOwnerClientProfiles(counted.db, context, 'efficient');
+    expect(counted.rowsRead()).toBe(45);
+    expect(counted.batchSizes()).toEqual([]);
+  });
+
   it('scores a failed run zero without grading', async () => {
     expect(
       await gradeClientEvalResult(
@@ -267,7 +519,7 @@ describe('client eval (real SQLite)', () => {
       )
     ).toEqual({ score: 0 });
     expect(judge).not.toHaveBeenCalled();
-    const [profile] = await listOwnerClientProfiles(db, context, 'efficient');
+    const [profile] = await materializeOwnerClientProfiles(db, context, 'efficient');
     expect(profile).toMatchObject({ status: 'pending', errors: 1 });
   });
 
@@ -325,15 +577,61 @@ describe('client eval (real SQLite)', () => {
     await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, deps)).rejects.toMatchObject({
       code: 'internal_error',
     });
-    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_grading_claims').get()).toEqual({
-      n: 0,
-    });
+    expect(
+      sqlite.prepare('SELECT attempts, lease_until FROM client_case_grading_claims').get()
+    ).toEqual({ attempts: 1, lease_until: 0 });
 
     await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, deps)).resolves.toEqual({
       score: 0.75,
     });
     expect(judge).toHaveBeenCalledTimes(2);
     expect(writeUsage).toHaveBeenCalledOnce();
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_grading_claims').get()).toEqual({
+      n: 0,
+    });
+  });
+
+  it('bounds judged output before calling the platform judge', async () => {
+    const output = `${'x'.repeat(40_000)}tail`;
+    expect(
+      await gradeClientEvalResult(db, CONFIG, upload({ caseId: judgedCase.id, output }), deps)
+    ).toEqual({ score: 0.75 });
+    expect(judge).toHaveBeenCalledOnce();
+    const input = judge.mock.calls[0]![0];
+    expect(input.output).toHaveLength(32_000);
+    expect(input.output).toBe(output.slice(0, 32_000));
+  });
+
+  it('bounds judged grading attempts per case and resets after the attempt window', async () => {
+    const judgedUpload = upload({ caseId: judgedCase.id });
+    judge.mockRejectedValue(new Error('judge down'));
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, deps)).rejects.toMatchObject({
+        code: 'internal_error',
+      });
+      expect(
+        sqlite.prepare('SELECT attempts, lease_until FROM client_case_grading_claims').get()
+      ).toEqual({ attempts: attempt, lease_until: 0 });
+    }
+    await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, deps)).rejects.toMatchObject({
+      code: 'quota_exceeded',
+      retryAt: '2026-10-17T12:00:00.000Z',
+    });
+    expect(createJudge).toHaveBeenCalledTimes(3);
+    expect(judge).toHaveBeenCalledTimes(3);
+
+    judge.mockResolvedValue({ probability: 0.75, costUsd: 0.0021 });
+    const retryDeps = {
+      ...deps,
+      now: () => new Date(Date.parse('2026-10-16T12:00:00.000Z') + 24 * 60 * 60 * 1000 + 1),
+    };
+    await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, retryDeps)).resolves.toEqual({
+      score: 0.75,
+    });
+    expect(judge).toHaveBeenCalledTimes(4);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_grading_claims').get()).toEqual({
+      n: 0,
+    });
   });
 
   it('takes over a grading claim whose holder stopped responding', async () => {
@@ -388,7 +686,7 @@ describe('client eval (real SQLite)', () => {
     await expect(
       gradeClientEvalResult(db, CONFIG, upload({ caseId: judgedCase.id }), deps)
     ).rejects.toMatchObject({ code: 'internal_error' });
-    const [profile] = await listOwnerClientProfiles(db, context, 'efficient');
+    const [profile] = await materializeOwnerClientProfiles(db, context, 'efficient');
     expect(profile?.results).toBe(0);
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_results').get()).toEqual({ n: 0 });
 
@@ -419,7 +717,7 @@ describe('client eval (real SQLite)', () => {
       {
         method: 'POST',
         headers: {
-          authorization: `Bearer ${await stsBearer('POST', CUSTOM_ROUTER_EVAL_RESULT_PATH)}`,
+          authorization: await clientEvalAuthorization(),
           'content-type': 'application/json',
         },
         body: JSON.stringify(upload({ engineIdentity: 'efficient:v0:old' })),
@@ -433,9 +731,99 @@ describe('client eval (real SQLite)', () => {
       } as unknown as Env
     );
     expect(response.status).toBe(409);
-    expect(CustomRouterErrorResponseSchema.parse(await response.json()).error.code).toBe(
-      'stale_engine_identity'
+    const body = CustomRouterErrorResponseSchema.parse(await response.json());
+    expect(body.error.code).toBe('stale_engine_identity');
+    expect(body.error.retryAt).toBeUndefined();
+  });
+
+  it('returns retryAt with a quota-limited grading rejection over HTTP', async () => {
+    await saveBenchmarkConfig(db, CONFIG, 'test');
+    const createdAt = new Date().toISOString();
+    const retryAt = new Date(Date.parse(createdAt) + 24 * 60 * 60 * 1000).toISOString();
+    const profile = await ensureClientProfile(
+      db,
+      {
+        ownerType: context.ownerType,
+        ownerId: context.ownerId,
+        router: 'efficient',
+        entry: toCustomRouterEntryRef(localModel),
+        variant: 'low',
+        engineIdentity: ENGINE,
+        repetitions: 3,
+      },
+      createdAt
     );
+    sqlite
+      .prepare(`INSERT INTO client_case_grading_claims
+        (profile_id, case_id, rep, token, lease_until, attempts, created_at)
+        VALUES (?, ?, 0, 'spent', 0, 3, ?)`)
+      .run(profile.id, judgedCase.id, createdAt);
+    const response = await app.request(
+      `https://bench.example.com${CUSTOM_ROUTER_EVAL_RESULT_PATH}`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: await clientEvalAuthorization(),
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(upload({ caseId: judgedCase.id })),
+      },
+      {
+        ...STS_ENV,
+        BENCH_DB: db,
+        INTERNAL_API_SECRET_PROD: { get: async () => 'bench-token' },
+        STS: stsBinding({ INTERNAL_API_SECRET: 'bench-token' }),
+        KILO_WEB_API_BASE_URL: 'https://app.test',
+      } as unknown as Env
+    );
+    expect(response.status).toBe(429);
+    await expect(response.json()).resolves.toEqual({
+      error: {
+        code: 'quota_exceeded',
+        message: `This case has reached its judged grading attempt limit; retry after ${retryAt}.`,
+        retryAt,
+      },
+    });
+    expect(judge).not.toHaveBeenCalled();
+  });
+
+  it('checks client-eval config availability without loading catalog model rows', async () => {
+    await saveBenchmarkConfig(db, CONFIG, 'test');
+    for (let index = 0; index < 20; index++) {
+      sqlite
+        .prepare(`INSERT INTO config_classifier_models (router, model) VALUES ('efficient', ?)`)
+        .run(`classifier/extra-${index}`);
+      sqlite
+        .prepare(`INSERT INTO config_decider_models (router, model) VALUES ('efficient', ?)`)
+        .run(`decider/extra-${index}`);
+    }
+    const counted = countingDb(db);
+    const response = await app.request(
+      `https://bench.example.com${CUSTOM_ROUTER_EVAL_RESULT_PATH}`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: await clientEvalAuthorization(),
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(upload({ engineIdentity: 'efficient:v0:old' })),
+      },
+      {
+        ...STS_ENV,
+        BENCH_DB: counted.db,
+        INTERNAL_API_SECRET_PROD: { get: async () => 'bench-token' },
+        STS: stsBinding({ INTERNAL_API_SECRET: 'bench-token' }),
+        KILO_WEB_API_BASE_URL: 'https://app.test',
+      } as unknown as Env
+    );
+    expect(response.status).toBe(409);
+    const catalogQueries = counted
+      .queries()
+      .filter(query => /config_(?:classifier|decider)_models/.test(query));
+    expect(catalogQueries).toHaveLength(1);
+    for (const query of catalogQueries) {
+      expect(query).toMatch(/EXISTS\s*\(/i);
+    }
   });
 
   it('rejects eval calls without a bearer', async () => {
@@ -458,7 +846,7 @@ describe('client eval (real SQLite)', () => {
     );
 
     expect(await gradeClientEvalResult(db, CONFIG, upload(), deps)).toEqual({ score: 1 });
-    const [profile] = await listOwnerClientProfiles(db, context, 'efficient');
+    const [profile] = await materializeOwnerClientProfiles(db, context, 'efficient');
     expect(profile).toMatchObject({ status: 'ready', results: 1, errors: 0, accuracy: 1 });
   });
 
@@ -466,7 +854,7 @@ describe('client eval (real SQLite)', () => {
     await gradeClientEvalResult(db, CONFIG, upload(), deps);
     sqlite.exec(`UPDATE client_profiles SET results = 0, accuracy = NULL, status = 'pending'`);
     expect(await gradeClientEvalResult(db, CONFIG, upload(), deps)).toEqual({ score: 1 });
-    const [profile] = await listOwnerClientProfiles(db, context, 'efficient');
+    const [profile] = await materializeOwnerClientProfiles(db, context, 'efficient');
     expect(profile).toMatchObject({ status: 'ready', results: 1, accuracy: 1 });
   });
 
@@ -497,22 +885,60 @@ describe('client eval (real SQLite)', () => {
   it('lowers the rollup when a replacing upload is removed after billing fails', async () => {
     const judged = { caseId: judgedCase.id };
     await gradeClientEvalResult(db, CONFIG, upload({ ...judged, exitCode: 1 }), deps);
-    expect((await listOwnerClientProfiles(db, context, 'efficient'))[0]?.results).toBe(1);
+    expect((await materializeOwnerClientProfiles(db, context, 'efficient'))[0]?.results).toBe(1);
     writeUsage.mockRejectedValueOnce(new Error('network'));
     await expect(gradeClientEvalResult(db, CONFIG, upload(judged), deps)).rejects.toMatchObject({
       code: 'internal_error',
     });
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_results').get()).toEqual({ n: 0 });
-    expect((await listOwnerClientProfiles(db, context, 'efficient'))[0]).toMatchObject({
+    expect((await materializeOwnerClientProfiles(db, context, 'efficient'))[0]).toMatchObject({
       results: 0,
       accuracy: null,
       status: 'pending',
     });
   });
 
+  it('keeps a concurrent upload timestamp when lazy materialization races it', async () => {
+    await gradeClientEvalResult(db, CONFIG, upload({ exitCode: 1, output: 'down' }), deps);
+    let raced = false;
+    const racing = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (query: string) => {
+            if (!raced && /^update "client_profiles"/i.test(query)) {
+              raced = true;
+              sqlite.exec(
+                `UPDATE client_profiles SET upload_seq = upload_seq + 1, updated_at = 'fresh', p50_latency_ms = NULL`
+              );
+            }
+            return target.prepare(query);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    await materializeOwnerClientProfiles(racing, context, 'efficient');
+    expect(raced).toBe(true);
+    expect(
+      sqlite.prepare('SELECT upload_seq, results, updated_at FROM client_profiles').get()
+    ).toEqual({ upload_seq: 2, results: 0, updated_at: 'fresh' });
+
+    const [profile] = await materializeOwnerClientProfiles(db, context, 'efficient');
+    expect(profile).toMatchObject({
+      upload_seq: 2,
+      updated_at: 'fresh',
+      results: 1,
+      status: 'pending',
+    });
+    expect(
+      sqlite.prepare('SELECT upload_seq, results, updated_at FROM client_profiles').get()
+    ).toEqual({ upload_seq: 2, results: 1, updated_at: 'fresh' });
+  });
+
   it('drops a stale rollup when a concurrent upload replaces a case in the same millisecond', async () => {
     await gradeClientEvalResult(db, CONFIG, upload({ exitCode: 1, output: 'down' }), deps);
-    const [profile] = await listOwnerClientProfiles(db, context, 'efficient');
+    const [profile] = await materializeOwnerClientProfiles(db, context, 'efficient');
     if (!profile) throw new Error('profile missing');
     const uploads = sqlite
       .prepare('SELECT uploaded_at FROM client_case_results ORDER BY case_id')
@@ -748,5 +1174,22 @@ describe('rollUpClientCases', () => {
         2
       )
     ).toMatchObject({ status: 'ready' });
+  });
+
+  it('computes rounded accuracy, cost, and p50/p95 latencies', () => {
+    const rows = Array.from({ length: 21 }, (_, i) => ({
+      ...failedCase(`c${i}`),
+      timed_out: false,
+      exit_code: 0,
+      score: i < 7 ? 1 : 0,
+      cost_usd: 0.00001234,
+      duration_ms: (i + 1) * 100,
+    }));
+    expect(rollUpClientCases(profile, rows, 21)).toMatchObject({
+      accuracy: 0.3333,
+      avg_cost_usd: 0.00001234,
+      p50_latency_ms: 1100,
+      p95_latency_ms: 2000,
+    });
   });
 });

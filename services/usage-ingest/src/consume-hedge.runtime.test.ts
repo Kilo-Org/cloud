@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { createTestHarness, unstable_readConfig } from 'wrangler';
 import { expect, it, vi } from 'vitest';
-import { stsStandIn } from './sts-stand-in.test-fixture';
+import { STS_STAND_IN_BROKER_KEY, stsStandIn } from './sts-stand-in.test-fixture';
 import { usage, wireUsage } from './usage.test-fixture';
 
 it('consumes a copy published to the hedge queue once, and its EU duplicate as duplicate', async () => {
@@ -47,9 +47,8 @@ it('consumes a copy published to the hedge queue once, and its EU duplicate as d
           configPath,
           vars: {
             STS_ENVIRONMENT: 'development',
+            STS_BROKER_CALLER_HMAC_KEY: STS_STAND_IN_BROKER_KEY,
             USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
-            // The main local send is fast, so a hedge would only add a timing-dependent copy.
-            USAGE_INGEST_HEDGE_MODE: 'off',
           },
           secrets: { USAGE_INGEST_PUBLISH_SECRET: 'local-publisher' },
         },

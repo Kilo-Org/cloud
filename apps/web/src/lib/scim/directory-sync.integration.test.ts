@@ -3,6 +3,7 @@ import {
   github_app_installations,
   github_review_repository_assignments,
   kilocode_users,
+  kiloclaw_instances,
   organization_audit_logs,
   organization_sso_domains,
   organization_membership_removals,
@@ -31,6 +32,7 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import { advanceOrganizationAuthorityVersion } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { WORKOS_PROOF_ISSUER } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import {
   deleteTransactionalEmailLogForUsers,
   insertTestUser,
@@ -40,6 +42,11 @@ import { createChildOrganization } from '@/lib/organizations/organization-hierar
 import { createOrUpdateUser } from '@/lib/user';
 import { PUT as putOrganization } from '@/app/api/internal/scim/organizations/[directoryId]/route';
 import { PUT as putSubOrganization } from '@/app/api/internal/scim/sub-organizations/[directoryGroupId]/route';
+
+const mockDestroy = jest.fn().mockResolvedValue({ ok: true });
+jest.mock('@/lib/kiloclaw/kiloclaw-internal-client', () => ({
+  KiloClawInternalClient: jest.fn().mockImplementation(() => ({ destroy: mockDestroy })),
+}));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api', () => ({
   createAnthropicUserProfile: jest.fn(),
@@ -123,6 +130,8 @@ const getWorkOsClient = jest.requireMock<{ getWorkOsClient: jest.Mock }>(
   '@/lib/workos'
 ).getWorkOsClient;
 let getWorkOsOrganization: jest.Mock;
+let getWorkOsOrganizationByExternalId: jest.Mock;
+let listWorkOsConnections: jest.Mock;
 
 import {
   addDirectoryMembership,
@@ -172,15 +181,32 @@ beforeEach(() => {
   organizationBilling.getOrCreateStripeCustomerIdForOrganization.mockClear();
   organizationBilling.syncOrganizationStripeRootMetadata.mockClear();
   jest.mocked(createAnthropicUserProfile).mockReset();
+  mockDestroy.mockReset();
+  mockDestroy.mockResolvedValue({ ok: true });
   getWorkOsOrganization = jest
     .fn()
     .mockRejectedValue(Object.assign(new Error('WorkOS organization not found'), { status: 404 }));
-  getWorkOsClient.mockResolvedValue({ organizations: { getOrganization: getWorkOsOrganization } });
+  getWorkOsOrganizationByExternalId = jest
+    .fn()
+    .mockRejectedValue(Object.assign(new Error('WorkOS organization not found'), { status: 404 }));
+  listWorkOsConnections = jest.fn().mockResolvedValue({ data: [], listMetadata: { after: null } });
+  getWorkOsClient.mockResolvedValue({
+    organizations: {
+      getOrganization: getWorkOsOrganization,
+      getOrganizationByExternalId: getWorkOsOrganizationByExternalId,
+    },
+    sso: {
+      listConnections: listWorkOsConnections,
+    },
+  });
 });
 
 afterEach(async () => {
   jest.restoreAllMocks();
   if (createdOrganizationIds.length > 0) {
+    await db
+      .delete(kiloclaw_instances)
+      .where(inArray(kiloclaw_instances.organization_id, createdOrganizationIds));
     await db
       .delete(organization_audit_logs)
       .where(inArray(organization_audit_logs.organization_id, createdOrganizationIds));
@@ -198,6 +224,7 @@ afterEach(async () => {
     createdOrganizationIds.length = 0;
   }
   if (createdUserIds.length > 0) {
+    await db.delete(kiloclaw_instances).where(inArray(kiloclaw_instances.user_id, createdUserIds));
     // A takeover links WorkOS over the account's other sign-in methods, which
     // sends the owner a security notice whose outbox row references the user.
     await deleteTransactionalEmailLogForUsers(createdUserIds);
@@ -1044,7 +1071,7 @@ describe('upsertDirectorySubOrganization', () => {
     const rootId = await seedOrganizationWithDomain(`enrolled-${suffix}.test`);
     const childId = await seedSubOrganization();
     const previous = process.env;
-    process.env = { ...previous, UTS_WEB_AUTHORITY_SCRUB: 'on', UTS_WEB_AUTHORITY_OUTBOX: 'on' };
+    process.env = { ...previous, UTS_BROWSER_SESSIONS: 'on' };
     try {
       // A version row a previous release wrote for the retired organization stream. Nothing
       // reads it now, so it must not refuse the rebind. Seeding the root above already
@@ -1639,6 +1666,299 @@ describe('upsertDirectoryUser', () => {
     expect(noticeKeys[0]).toMatch(/^sign_in_method_linked:/);
   });
 
+  test('preserves an existing WorkOS SSO method and session when binding external_id', async () => {
+    const organizationId = await seedOrganization();
+    const domain = `sso-only-${suffix}.test`;
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain,
+    });
+
+    const ssoEmail = `member-${suffix}@${domain}`;
+    const ssoProfileId = `prof_${suffix}`;
+    const liveConnectionId = `conn_${suffix}`;
+    const priorSso = await createOrUpdateUser(
+      {
+        google_user_email: ssoEmail,
+        google_user_name: 'SSO Member',
+        google_user_image_url: '',
+        hosted_domain: domain,
+        provider: 'workos',
+        provider_account_id: ssoProfileId,
+      },
+      undefined,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { skipSignupAdmission: true }
+    );
+    if (!priorSso.success) throw new Error(`setup failed: ${priorSso.error}`);
+    createdUserIds.push(priorSso.user.id);
+    await db
+      .update(user_auth_provider)
+      .set({
+        uts_import_proof: {
+          provider: 'workos',
+          providerAccountId: ssoProfileId,
+          subject: ssoProfileId,
+          issuer: WORKOS_PROOF_ISSUER,
+          clientId: 'client_test',
+          verifiedEmail: null,
+          observedAt: new Date().toISOString(),
+          sourceEnvironment: 'development',
+          workosConnectionId: liveConnectionId,
+          workosOrganizationId: workOSOrganizationId,
+        },
+      })
+      .where(eq(user_auth_provider.kilo_user_id, priorSso.user.id));
+
+    getWorkOsOrganizationByExternalId.mockResolvedValue({
+      id: workOSOrganizationId,
+      externalId: organizationId,
+      domains: [{ domain, state: 'verified' }],
+    });
+    listWorkOsConnections.mockResolvedValue({
+      data: [{ id: liveConnectionId, state: 'active', organizationId: workOSOrganizationId }],
+      listMetadata: { after: null },
+    });
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_BROWSER_SESSIONS: 'on',
+      UTS_WEB_AUTHORITY: 'on',
+      UTS_ACCOUNT_IMPORT: 'on',
+    });
+
+    const bound = await upsertDirectoryUser(externalId, {
+      directoryId,
+      email: ssoEmail,
+      firstName: 'SSO',
+      lastName: 'Member',
+    });
+
+    expect(bound.id).toBe(priorSso.user.id);
+    expect(bound.created).toBe(false);
+
+    const [row] = await db.select().from(kilocode_users).where(eq(kilocode_users.id, bound.id));
+    expect(row.external_id).toBe(externalId);
+    // Active SSO session must survive directory binding.
+    expect(row.web_session_pepper).toBe(priorSso.user.web_session_pepper);
+
+    // Live interactive WorkOS profile id must not be overwritten with `directory_user_…`.
+    const providers = await db
+      .select({
+        provider: user_auth_provider.provider,
+        providerAccountId: user_auth_provider.provider_account_id,
+      })
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, bound.id));
+    expect(providers).toEqual([{ provider: 'workos', providerAccountId: ssoProfileId }]);
+
+    // No `workos-relink` outbox event emitted for an already WorkOS-only account.
+    const outbox = await db
+      .select({ kind: uts_web_authority_outbox.kind })
+      .from(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, bound.id));
+    expect(outbox).toEqual([]);
+  });
+
+  test('fails closed on WorkOS-only bind when UTS account copy is active and no single WorkOS connection verifies the domain', async () => {
+    const organizationId = await seedOrganization();
+    const domain = `sso-no-conn-${suffix}.test`;
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain,
+    });
+
+    const ssoEmail = `member-${suffix}@${domain}`;
+    const ssoProfileId = `prof_${suffix}`;
+    const priorSso = await createOrUpdateUser(
+      {
+        google_user_email: ssoEmail,
+        google_user_name: 'SSO Member',
+        google_user_image_url: '',
+        hosted_domain: domain,
+        provider: 'workos',
+        provider_account_id: ssoProfileId,
+      },
+      undefined,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { skipSignupAdmission: true }
+    );
+    if (!priorSso.success) throw new Error(`setup failed: ${priorSso.error}`);
+    createdUserIds.push(priorSso.user.id);
+    await db
+      .update(user_auth_provider)
+      .set({
+        uts_import_proof: {
+          provider: 'workos',
+          providerAccountId: ssoProfileId,
+          subject: ssoProfileId,
+          issuer: WORKOS_PROOF_ISSUER,
+          clientId: 'client_test',
+          verifiedEmail: null,
+          observedAt: new Date().toISOString(),
+          sourceEnvironment: 'development',
+          workosConnectionId: `conn_old_${suffix}`,
+          workosOrganizationId: workOSOrganizationId,
+        },
+      })
+      .where(eq(user_auth_provider.kilo_user_id, priorSso.user.id));
+
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_BROWSER_SESSIONS: 'on',
+      UTS_WEB_AUTHORITY: 'on',
+      UTS_ACCOUNT_IMPORT: 'on',
+    });
+
+    await expect(
+      upsertDirectoryUser(externalId, {
+        directoryId,
+        email: ssoEmail,
+        firstName: 'SSO',
+        lastName: 'Member',
+      })
+    ).rejects.toThrow(DirectorySyncConflictError);
+
+    const [row] = await db
+      .select({ external_id: kilocode_users.external_id })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, priorSso.user.id));
+    expect(row.external_id).toBeNull();
+  });
+
+  test('passes the live WorkOS connection id on workos-relink during non-SSO takeover', async () => {
+    const organizationId = await seedOrganization();
+    const domain = `takeover-${suffix}.test`;
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain,
+    });
+
+    const capturedEmail = `google-holder-${suffix}@${domain}`;
+    const priorHolder = await createOrUpdateUser(
+      {
+        google_user_email: capturedEmail,
+        google_user_name: 'Google Holder',
+        google_user_image_url: '',
+        hosted_domain: domain,
+        provider: 'google',
+        provider_account_id: `google_${suffix}`,
+      },
+      undefined,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { skipSignupAdmission: true }
+    );
+    if (!priorHolder.success) throw new Error(`setup failed: ${priorHolder.error}`);
+    createdUserIds.push(priorHolder.user.id);
+
+    const liveConnectionId = `conn_${suffix}`;
+    getWorkOsOrganizationByExternalId.mockResolvedValue({
+      id: workOSOrganizationId,
+      externalId: organizationId,
+      domains: [{ domain, state: 'verified' }],
+    });
+    listWorkOsConnections.mockResolvedValue({
+      data: [{ id: liveConnectionId, state: 'active', organizationId: workOSOrganizationId }],
+      listMetadata: { after: null },
+    });
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_BROWSER_SESSIONS: 'on',
+      UTS_WEB_AUTHORITY: 'on',
+      UTS_ACCOUNT_IMPORT: 'on',
+    });
+
+    const taken = await upsertDirectoryUser(externalId, {
+      directoryId,
+      email: capturedEmail,
+      firstName: 'Google',
+      lastName: 'Holder',
+    });
+    expect(taken.id).toBe(priorHolder.user.id);
+
+    const relinkRows = await db
+      .select({ kind: uts_web_authority_outbox.kind, body: uts_web_authority_outbox.body })
+      .from(uts_web_authority_outbox)
+      .where(
+        and(
+          eq(uts_web_authority_outbox.subject, taken.id),
+          eq(uts_web_authority_outbox.kind, 'workos-relink')
+        )
+      );
+    expect(relinkRows).toHaveLength(1);
+    expect(relinkRows[0].body).toMatchObject({
+      workos_connection_id: liveConnectionId,
+      provider_subject: externalId,
+    });
+  });
+
+  test('fails closed on non-SSO takeover when UTS account copy is active and no single WorkOS connection verifies the domain', async () => {
+    const organizationId = await seedOrganization();
+    const domain = `no-conn-${suffix}.test`;
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain,
+    });
+
+    const capturedEmail = `google-holder-${suffix}@${domain}`;
+    const priorHolder = await createOrUpdateUser(
+      {
+        google_user_email: capturedEmail,
+        google_user_name: 'Google Holder',
+        google_user_image_url: '',
+        hosted_domain: domain,
+        provider: 'google',
+        provider_account_id: `google_${suffix}`,
+      },
+      undefined,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { skipSignupAdmission: true }
+    );
+    if (!priorHolder.success) throw new Error(`setup failed: ${priorHolder.error}`);
+    createdUserIds.push(priorHolder.user.id);
+
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_BROWSER_SESSIONS: 'on',
+      UTS_WEB_AUTHORITY: 'on',
+      UTS_ACCOUNT_IMPORT: 'on',
+    });
+
+    await expect(
+      upsertDirectoryUser(externalId, {
+        directoryId,
+        email: capturedEmail,
+        firstName: 'Google',
+        lastName: 'Holder',
+      })
+    ).rejects.toThrow(DirectorySyncConflictError);
+
+    const outbox = await db
+      .select({ kind: uts_web_authority_outbox.kind })
+      .from(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, priorHolder.user.id));
+    expect(outbox).toEqual([]);
+  });
+
   test('refuses to take over an account whose domain the organization never captured', async () => {
     const organizationId = await seedOrganization();
     await db.insert(organization_sso_domains).values({
@@ -2227,6 +2547,92 @@ describe('directory membership', () => {
     expect(replay.revokedParentMembership).toBe(false);
   });
 
+  test('leaving the last group tears down the group and parent KiloClaw instances', async () => {
+    const parentId = await seedOrganization();
+    const childId = await seedSubOrganization();
+    const userId = await seedUser();
+    await addDirectoryMembership({ directoryGroupId, externalId });
+
+    const [childInstance, parentInstance, personalInstance] = await db
+      .insert(kiloclaw_instances)
+      .values([
+        { user_id: userId, sandbox_id: `child-${crypto.randomUUID()}`, organization_id: childId },
+        { user_id: userId, sandbox_id: `parent-${crypto.randomUUID()}`, organization_id: parentId },
+        { user_id: userId, sandbox_id: `personal-${crypto.randomUUID()}` },
+      ])
+      .returning({ id: kiloclaw_instances.id });
+
+    const result = await removeDirectoryMembership({ directoryGroupId, externalId });
+
+    expect(result.revokedParentMembership).toBe(true);
+    const rows = await db
+      .select({ id: kiloclaw_instances.id, destroyedAt: kiloclaw_instances.destroyed_at })
+      .from(kiloclaw_instances)
+      .where(
+        inArray(kiloclaw_instances.id, [childInstance.id, parentInstance.id, personalInstance.id])
+      );
+    const destroyedAt = new Map(rows.map(row => [row.id, row.destroyedAt]));
+    expect(destroyedAt.get(childInstance.id)).not.toBeNull();
+    expect(destroyedAt.get(parentInstance.id)).not.toBeNull();
+    expect(destroyedAt.get(personalInstance.id)).toBeNull();
+
+    expect(mockDestroy).toHaveBeenCalledTimes(2);
+    expect(mockDestroy).toHaveBeenCalledWith(userId, childInstance.id, {
+      reason: 'org_member_cleanup',
+    });
+    expect(mockDestroy).toHaveBeenCalledWith(userId, parentInstance.id, {
+      reason: 'org_member_cleanup',
+    });
+  });
+
+  test('leaving one of several groups tears down only that group KiloClaw instances', async () => {
+    const parentId = await seedOrganization();
+    const childId = await seedSubOrganization();
+    const userId = await seedUser();
+    const siblingGroupId = `directory_group_sibling_${suffix}`;
+    const sibling = await upsertDirectorySubOrganization(siblingGroupId, {
+      directoryId,
+      directoryIdpId: `idp_group_sibling_${suffix}`,
+      name: `on-call-${suffix}`,
+    });
+    trackOrganization(sibling.id);
+
+    await addDirectoryMembership({ directoryGroupId, externalId });
+    await addDirectoryMembership({ directoryGroupId: siblingGroupId, externalId });
+
+    const [childInstance, parentInstance, siblingInstance] = await db
+      .insert(kiloclaw_instances)
+      .values([
+        { user_id: userId, sandbox_id: `child-${crypto.randomUUID()}`, organization_id: childId },
+        { user_id: userId, sandbox_id: `parent-${crypto.randomUUID()}`, organization_id: parentId },
+        {
+          user_id: userId,
+          sandbox_id: `sibling-${crypto.randomUUID()}`,
+          organization_id: sibling.id,
+        },
+      ])
+      .returning({ id: kiloclaw_instances.id });
+
+    const result = await removeDirectoryMembership({ directoryGroupId, externalId });
+
+    expect(result.revokedParentMembership).toBe(false);
+    const rows = await db
+      .select({ id: kiloclaw_instances.id, destroyedAt: kiloclaw_instances.destroyed_at })
+      .from(kiloclaw_instances)
+      .where(
+        inArray(kiloclaw_instances.id, [childInstance.id, parentInstance.id, siblingInstance.id])
+      );
+    const destroyedAt = new Map(rows.map(row => [row.id, row.destroyedAt]));
+    expect(destroyedAt.get(childInstance.id)).not.toBeNull();
+    expect(destroyedAt.get(parentInstance.id)).toBeNull();
+    expect(destroyedAt.get(siblingInstance.id)).toBeNull();
+
+    expect(mockDestroy).toHaveBeenCalledTimes(1);
+    expect(mockDestroy).toHaveBeenCalledWith(userId, childInstance.id, {
+      reason: 'org_member_cleanup',
+    });
+  });
+
   test('a customer-created sibling does not keep the parent membership alive', async () => {
     const parentId = await seedOrganization();
     await seedSubOrganization();
@@ -2400,9 +2806,8 @@ describe('revokeAllDirectoryMemberships', () => {
 
   describe('membership-removed authority events', () => {
     const authorityEnv = {
-      UTS_WEB_AUTHORITY_SCRUB: 'on',
-      UTS_WEB_AUTHORITY_OUTBOX: 'on',
-      UTS_WEB_ACCOUNT_COPY: 'off',
+      UTS_BROWSER_SESSIONS: 'on',
+      UTS_WEB_AUTHORITY_HOLD: 'on',
     };
 
     async function offboardTwoSiblings() {
@@ -2479,7 +2884,7 @@ describe('revokeAllDirectoryMemberships', () => {
         .insert(uts_web_authority_versions)
         .values({ stream: 'user', subject: userId, source_version: 40, hold_required: true });
       const previous = process.env;
-      process.env = { ...previous, ...authorityEnv, UTS_WEB_AUTHORITY_HOLD: 'on' };
+      process.env = { ...previous, ...authorityEnv };
       try {
         const first = await revokeAllDirectoryMemberships(externalId, { directoryId });
         const replay = await revokeAllDirectoryMemberships(externalId, { directoryId });
@@ -2596,6 +3001,38 @@ describe('revokeAllDirectoryMemberships', () => {
         and(eq(organization_memberships.kilo_user_id, userId), isNull(organizations.deleted_at))
       );
     expect(remaining).toEqual([]);
+  });
+
+  test('revokes KiloClaw instances for every revoked organization', async () => {
+    const parentId = await seedOrganization();
+    const childId = await seedSubOrganization();
+    const userId = await seedUser();
+    await addDirectoryMembership({ directoryGroupId, externalId });
+
+    const [childInstance, parentInstance, personalInstance] = await db
+      .insert(kiloclaw_instances)
+      .values([
+        { user_id: userId, sandbox_id: `child-${crypto.randomUUID()}`, organization_id: childId },
+        { user_id: userId, sandbox_id: `parent-${crypto.randomUUID()}`, organization_id: parentId },
+        { user_id: userId, sandbox_id: `personal-${crypto.randomUUID()}` },
+      ])
+      .returning({ id: kiloclaw_instances.id });
+
+    const result = await revokeAllDirectoryMemberships(externalId, { directoryId });
+
+    expect(result.revokedOrganizationIds.toSorted()).toEqual([parentId, childId].toSorted());
+    const rows = await db
+      .select({ id: kiloclaw_instances.id, destroyedAt: kiloclaw_instances.destroyed_at })
+      .from(kiloclaw_instances)
+      .where(
+        inArray(kiloclaw_instances.id, [childInstance.id, parentInstance.id, personalInstance.id])
+      );
+    const destroyedAt = new Map(rows.map(row => [row.id, row.destroyedAt]));
+    expect(destroyedAt.get(childInstance.id)).not.toBeNull();
+    expect(destroyedAt.get(parentInstance.id)).not.toBeNull();
+    expect(destroyedAt.get(personalInstance.id)).toBeNull();
+
+    expect(mockDestroy).toHaveBeenCalledTimes(2);
   });
 
   test('an unknown directory user converges with an empty list', async () => {
@@ -3040,7 +3477,7 @@ describe('deleteDirectoryOrganization', () => {
     trackOrganization(directoryChild.id);
 
     const member = await insertTestUser({
-      google_user_email: `disconnect-member-${suffix}@example.test`,
+      google_user_email: `disconnect-member-${suffix}@${adoptedDomain}`,
     });
     createdUserIds.push(member.id);
     await addUserToOrganization(adoptedRoot.id, member.id, 'member');

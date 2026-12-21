@@ -1,13 +1,27 @@
 import 'server-only';
 
 import type { CodeReviewPayload } from '../triggers/prepare-review-payload';
-import type { CancelReviewTerminalReason } from '@kilocode/app-shared/code-review';
+import {
+  CodeReviewWorkerActionResponseSchema,
+  CodeReviewWorkerDispatchResponseSchema,
+  CodeReviewWorkerStatusResponseSchema,
+  type CancelReviewTerminalReason,
+  type CodeReviewWorkerActionResponse,
+  type CodeReviewWorkerDispatchResponse,
+  type CodeReviewWorkerStatusResponse,
+} from '@kilocode/app-shared/code-review';
+import {
+  STS_CODE_REVIEW_CANCEL as cancel,
+  STS_CODE_REVIEW_DISPATCH as dispatch,
+  STS_CODE_REVIEW_RETRY_FRESH as retryFresh,
+  STS_CODE_REVIEW_STATUS_READ as statusRead,
+} from '@kilocode/sts-contracts';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
   type ServiceSenderAuth,
 } from '@kilocode/web-shared/lib/service-sender-auth';
-import * as z from 'zod';
+import type { ZodType } from 'zod';
 
 // One deadline per call, in milliseconds: the credential read (a cold STS mint included) and the
 // request share it.
@@ -39,68 +53,18 @@ const CODE_REVIEW_PRODUCTION_ORIGIN = 'https://kilo-code-review-worker.engineeri
 /** An STS token is for the Worker's origin only: a redirect fails rather than carry it on. */
 const STS_REQUEST: RequestInit = { redirect: 'error' };
 
-/**
- * The STS audience and scopes of the Code Review Worker's routes (E4, p4's scope handoff): one
- * scope per action, granted to the `web` workload only. They join `STS_SCOPE_REGISTRY` in
- * `@kilocode/sts-contracts` with the registry-and-grants change; until then STS refuses them as
- * `unknown_scope`.
- */
-const CODE_REVIEW_AUDIENCE = 'code-review';
-export const CODE_REVIEW_WORKER_SCOPES = {
-  dispatch: { audience: CODE_REVIEW_AUDIENCE, scope: 'code-review:review.dispatch' },
-  statusRead: { audience: CODE_REVIEW_AUDIENCE, scope: 'code-review:review.status-read' },
-  cancel: { audience: CODE_REVIEW_AUDIENCE, scope: 'code-review:review.cancel' },
-  retryFresh: { audience: CODE_REVIEW_AUDIENCE, scope: 'code-review:review.retry-fresh' },
-} as const;
+/** Code Review Worker STS scopes from the canonical `@kilocode/sts-contracts` registry. */
+export const CODE_REVIEW_WORKER_SCOPES = { dispatch, statusRead, cancel, retryFresh } as const;
 
 type CodeReviewWorkerAction = keyof typeof CODE_REVIEW_WORKER_SCOPES;
 
-export type DispatchReviewResponse = {
-  reviewId: string;
-  attemptId?: string;
-  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
-};
+// Re-exported from the shared worker HTTP contract to preserve this module's public API.
+export type DispatchReviewResponse = CodeReviewWorkerDispatchResponse;
+export type CancelReviewResponse = CodeReviewWorkerActionResponse;
+export type RetryReviewFreshResponse = CodeReviewWorkerActionResponse;
+export type ReviewStatusResponse = CodeReviewWorkerStatusResponse;
 
-export type CancelReviewResponse = {
-  success: boolean;
-  reviewId: string;
-};
-
-export type RetryReviewFreshResponse = {
-  success: boolean;
-  reviewId: string;
-};
-
-const DispatchReviewResponseSchema = z.object({
-  reviewId: z.string(),
-  attemptId: z.string().optional(),
-  status: z.enum(['queued', 'running', 'completed', 'failed', 'cancelled']),
-});
-
-const ReviewActionResponseSchema = z.looseObject({
-  success: z.boolean(),
-  reviewId: z.string(),
-});
-
-const ReviewStatusResponseSchema = z.object({
-  reviewId: z.string(),
-  attemptId: z.string().optional(),
-  status: z.enum(['queued', 'running', 'completed', 'failed', 'cancelled']),
-  sessionId: z.string().optional(),
-  cliSessionId: z.string().optional(),
-  startedAt: z.string().optional(),
-  completedAt: z.string().optional(),
-  model: z.string().optional(),
-  totalTokensIn: z.number().optional(),
-  totalTokensOut: z.number().optional(),
-  totalCost: z.number().optional(),
-  errorMessage: z.string().optional(),
-  terminalReason: z.string().optional(),
-});
-
-export type ReviewStatusResponse = z.infer<typeof ReviewStatusResponseSchema>;
-
-async function parseWorkerResponse<T>(response: Response, schema: z.ZodType<T>): Promise<T> {
+async function parseWorkerResponse<T>(response: Response, schema: ZodType<T>): Promise<T> {
   try {
     return schema.parse(await response.json());
   } catch {
@@ -248,7 +212,7 @@ class CodeReviewWorkerClient {
           void response.body?.cancel().catch(() => {});
           throw new Error(`Worker returned ${response.status}`);
         }
-        return parseWorkerResponse(response, DispatchReviewResponseSchema);
+        return parseWorkerResponse(response, CodeReviewWorkerDispatchResponseSchema);
       }
     );
 
@@ -281,7 +245,7 @@ class CodeReviewWorkerClient {
           void response.body?.cancel().catch(() => {});
           throw new Error(`Worker returned ${response.status}`);
         }
-        return parseWorkerResponse(response, ReviewActionResponseSchema);
+        return parseWorkerResponse(response, CodeReviewWorkerActionResponseSchema);
       }
     );
   }
@@ -306,7 +270,7 @@ class CodeReviewWorkerClient {
           void response.body?.cancel().catch(() => {});
           throw new Error(`Worker returned ${response.status}`);
         }
-        return parseWorkerResponse(response, ReviewActionResponseSchema);
+        return parseWorkerResponse(response, CodeReviewWorkerActionResponseSchema);
       }
     );
   }
@@ -328,7 +292,7 @@ class CodeReviewWorkerClient {
           void response.body?.cancel().catch(() => {});
           throw new Error(`Failed to fetch review status: ${response.status}`);
         }
-        return parseWorkerResponse(response, ReviewStatusResponseSchema);
+        return parseWorkerResponse(response, CodeReviewWorkerStatusResponseSchema);
       }
     );
   }

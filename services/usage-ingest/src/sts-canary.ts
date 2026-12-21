@@ -1,8 +1,7 @@
 import {
-  workerServiceTokensFor,
   HTTP_ATTEMPT_TIMEOUT_MS,
   ServiceTokenError,
-  type MintBinding,
+  workerServiceTokensFor,
 } from '@kilocode/service-token-client';
 import {
   STS_CANARY_HELD_STORE_TIMEOUT_MS,
@@ -33,24 +32,21 @@ import {
   emitScheduledJobEvent,
   type ScheduledJobMetadata,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { RESOURCE_METADATA_PATH, stsVerifyConfig, USAGE_INGEST_RESOURCE_ORIGINS } from './sts';
 import { logSafely } from './diagnostics';
+import { pinnedOrigin } from './pinned-destination';
+import {
+  RESOURCE_METADATA_PATH,
+  USAGE_INGEST_RESOURCE_ORIGINS,
+  stsVerifyConfig,
+  usageIngestBrokerProof,
+  type StsEnv,
+} from './sts';
 
 /**
  * The STS canary (decision D6c, services/usage-ingest README "STS canary"). It never touches the
  * usage publish or consume paths, their queues or their credentials.
  */
-export type StsCanaryEnv = {
-  STS?: MintBinding;
-  /** Exactly `true` runs the scheduled canary; anything else, absent included, skips it. */
-  STS_CANARY_ENABLED?: string;
-  /** The STS issuer: the `iss` the verify route accepts and the base of its key-set URL. */
-  STS_URL?: string;
-  /**
-   * The STS environment, `production` or `staging`: the one `env` claim the verify route accepts.
-   * It must be the environment `STS_ISSUERS` names `STS_URL` under.
-   */
-  STS_ENVIRONMENT?: string;
+export type StsCanaryEnv = StsEnv & {
   WEB_STS_CANARY_URL?: string;
   /** Staging only: the web app's staging deployment sits behind Vercel deployment protection. */
   USAGE_WRITER_PROTECTION_BYPASS?: string;
@@ -59,13 +55,13 @@ export type StsCanaryEnv = {
 export const STS_CANARY_JOB_NAME = 'usage_ingest.sts_canary';
 /**
  * The web route's slowest run: a cold key-set fetch to verify this Worker's token
- * (`JWKS_FETCH_TIMEOUT_MS`, 5 s), one mint attempt (`HTTP_ATTEMPT_TIMEOUT_MS`, 30 s, both tries
+ * (`JWKS_FETCH_TIMEOUT_MS`, 7.5 s), one mint attempt (`HTTP_ATTEMPT_TIMEOUT_MS`, 30 s, both tries
  * after an identity refusal included), then four calls to this Worker
  * (`STS_CANARY_VERIFY_CALL_TIMEOUT_MS`, 10 s each) with the denied mint, one more 30 s attempt,
  * alongside them, then the write of its held tokens (`STS_CANARY_HELD_STORE_TIMEOUT_MS`, 2 s):
- * 5 + 30 + max(4 x 10, 30) + 2 = 77 s. This Worker waits 3 s past that, 80 s, under the route's
- * 90 s `maxDuration` (`STS_CANARY_ROUTE_MAX_DURATION_SECONDS`), so even the slowest run lands its
- * report here.
+ * 7.5 + 30 + max(4 x 10, 30) + 2 = 79.5 s. This Worker waits 3 s past that, 82.5 s, under the
+ * route's 90 s `maxDuration` (`STS_CANARY_ROUTE_MAX_DURATION_SECONDS`), so even the slowest run
+ * lands its report here.
  */
 export const WEB_CALL_TIMEOUT_MS =
   JWKS_FETCH_TIMEOUT_MS +
@@ -88,43 +84,21 @@ const CANONICAL_WEB_ORIGINS: Readonly<Record<string, string>> = {
 /** The Web app's canary route, the one `WEB_STS_CANARY_URL` names in each environment. */
 const WEB_CANARY_PATH = '/api/internal/sts-canary';
 
-const LOOPBACK_WEB_HOSTS: Readonly<Record<string, true>> = {
-  localhost: true,
-  '127.0.0.1': true,
-  '[::1]': true,
-};
-
 /**
  * `WEB_STS_CANARY_URL` when it is exactly the Web canary route of this environment, or an explicit
  * loopback route for local development; null for any other destination. The environment is the one
  * `stsVerifyConfig` accepts, so a mismatched URL mints nothing.
  */
 function pinnedWebCanaryUrl(env: StsCanaryEnv): string | null {
-  const configured = env.WEB_STS_CANARY_URL;
-  if (configured === undefined) return null;
-  let url: URL;
-  try {
-    url = new URL(configured);
-  } catch {
-    return null;
-  }
-  if (
-    url.pathname !== WEB_CANARY_PATH ||
-    url.search !== '' ||
-    url.hash !== '' ||
-    url.username !== '' ||
-    url.password !== ''
-  ) {
-    return null;
-  }
   const environment = stsVerifyConfig(env)?.environment;
   const canonical = environment === undefined ? undefined : CANONICAL_WEB_ORIGINS[environment];
-  const loopback =
-    env.STS_ENVIRONMENT !== 'production' &&
-    url.protocol === 'http:' &&
-    url.port !== '' &&
-    Object.hasOwn(LOOPBACK_WEB_HOSTS, url.hostname);
-  return url.origin === canonical || loopback ? `${url.origin}${WEB_CANARY_PATH}` : null;
+  const origin = pinnedOrigin(
+    env.WEB_STS_CANARY_URL,
+    WEB_CANARY_PATH,
+    canonical,
+    env.STS_ENVIRONMENT
+  );
+  return origin === null ? null : `${origin}${WEB_CANARY_PATH}`;
 }
 
 /**
@@ -142,7 +116,10 @@ function verifierFor(stsUrl: string, environment: StsEnvironment): Verifier<fals
         audience: USAGE_INGEST_CANARY_TOKEN.audience,
         environment,
         resourceMetadataUrl: `${USAGE_INGEST_RESOURCE_ORIGINS[environment]}${STS_CANARY_METADATA_PATH}`,
-        sts: { issuer: stsUrl, jwks: httpJwksSource(stsUrl) },
+        sts: {
+          issuer: stsUrl,
+          jwks: httpJwksSource(stsUrl),
+        },
       }),
     };
   }
@@ -279,7 +256,10 @@ async function runChecks(
   }
   let token: string;
   try {
-    token = await workerServiceTokensFor(env.STS).get(WEB_CANARY_TOKEN, ctx);
+    token = await workerServiceTokensFor(env.STS, { brokerProof: usageIngestBrokerProof(env) }).get(
+      WEB_CANARY_TOKEN,
+      ctx
+    );
     metadata.mint_result = 'issued';
   } catch (error) {
     if (error instanceof ServiceTokenError) {
@@ -321,14 +301,13 @@ async function runChecks(
 
 /**
  * The scheduled run: one `scheduled_job.completed` event (job `usage_ingest.sts_canary`) with the
- * outcome and each check's result and status, never a token. Skipped entirely unless enabled.
+ * outcome and each check's result and status, never a token.
  */
 export async function runStsCanary(
   controller: Pick<ScheduledController, 'cron' | 'scheduledTime'>,
   env: StsCanaryEnv,
   ctx: ExecutionContext
 ): Promise<void> {
-  if (env.STS_CANARY_ENABLED !== 'true') return;
   const context = createScheduledJobRunContext();
   const metadata: ScheduledJobMetadata = {
     schedule: controller.cron,

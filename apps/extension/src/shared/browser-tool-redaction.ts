@@ -2,7 +2,6 @@
  * Value redaction for browser network tool output, shared by both renderers.
  */
 /* eslint-disable max-lines -- header, JSON, form, and base64 replacement stay in one module so every renderer shares one rule set */
-import { z } from 'zod';
 
 /** Values of headers whose name matches one of these fragments are replaced. */
 const REPLACED_HEADER_NAME_FRAGMENTS = [
@@ -112,37 +111,15 @@ export const redactSensitiveHeaders = (
   return result;
 };
 
-/**
- * The JSON value shapes a request body can carry. Parsed values are the JSON
- * primitives, arrays, and plain objects; anything else fails the walk and
- * leaves the body untouched.
- */
-interface JsonObject {
-  [key: string]: JsonValue;
-}
-type JsonValue = string | number | boolean | null | JsonValue[] | JsonObject;
+/** A JSON container produced by `JSON.parse`. */
+type JsonContainer = unknown[] | Record<string, unknown>;
 
-const jsonValueUnion = z.union([
-  z.string(),
-  z.number(),
-  z.boolean(),
-  z.null(),
-  z.array(z.lazy(() => jsonValueSchema)),
-  z.record(
-    z.string(),
-    z.lazy(() => jsonValueSchema)
-  ),
-]);
-
-/** A zod schema matching the JSON value union, built once at module init. */
-const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() => jsonValueUnion as z.ZodType<JsonValue>);
-
-const isJsonContainer = (value: JsonValue): value is Exclude<JsonValue, null> =>
+const isJsonContainer = (value: unknown): value is JsonContainer =>
   value !== null && (Array.isArray(value) || value instanceof Object);
 
 /** A parsed JSON string leaf, as opposed to a number, boolean, null, array, or object. */
-const isJsonString = (value: JsonValue): value is string =>
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- a value that already passed jsonValueSchema; the walk branches on the leaf kind and a schema parse per value would allocate for every string in the body
+const isJsonString = (value: unknown): value is string =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- the walk branches on the leaf kind; a schema or wrapper per value would allocate for every string in the body
   typeof value === 'string';
 
 /** A redacted rendering plus whether the walk replaced any value. */
@@ -151,74 +128,94 @@ interface RedactedBody {
   readonly text: string;
 }
 
-interface RedactedJson {
-  readonly changed: boolean;
-  readonly value: JsonValue;
-}
+/**
+ * Assigns an own data property even for `"__proto__"`, which a plain assignment
+ * would route through `Object.prototype.__proto__` and turn into a prototype
+ * mutation instead of replacing the parsed key.
+ */
+const setJsonProperty = (target: Record<string, unknown>, key: string, value: unknown): void => {
+  Object.defineProperty(target, key, {
+    configurable: true,
+    enumerable: true,
+    value,
+    writable: true,
+  });
+};
 
-const redactJsonContainer = (value: Exclude<JsonValue, null>): RedactedJson => {
-  if (Array.isArray(value)) {
-    let changed = false;
-
-    const elements = value.map(element => {
-      if (isJsonContainer(element)) {
-        const nested = redactJsonContainer(element);
-        changed ||= nested.changed;
-
-        return nested.value;
-      }
-
-      if (isJsonString(element) && containsPrivateKeyMaterial(element)) {
-        changed = true;
-
-        return BODY_MASK;
-      }
-
-      return element;
-    });
-
-    return { changed, value: elements };
-  }
-
+const redactJsonArray = (container: unknown[], stack: JsonContainer[]): boolean => {
   let changed = false;
-  const result: JsonObject = {};
 
-  for (const [key, rawEntry] of Object.entries(value)) {
-    const entry: JsonValue = jsonValueSchema.parse(rawEntry);
+  for (let index = 0; index < container.length; index += 1) {
+    const entry = container[index];
 
-    if (matchesAnyFragment(key, REPLACED_BODY_KEY_FRAGMENTS)) {
-      result[key] = BODY_MASK;
-      changed = true;
-    } else if (isJsonContainer(entry)) {
-      const nested = redactJsonContainer(entry);
-      changed ||= nested.changed;
-      result[key] = nested.value;
+    if (isJsonContainer(entry)) {
+      stack.push(entry);
     } else if (isJsonString(entry) && containsPrivateKeyMaterial(entry)) {
-      result[key] = BODY_MASK;
+      container[index] = BODY_MASK;
       changed = true;
-    } else {
-      result[key] = entry;
     }
   }
 
-  return { changed, value: result };
+  return changed;
+};
+
+const redactJsonObject = (container: Record<string, unknown>, stack: JsonContainer[]): boolean => {
+  let changed = false;
+
+  for (const key of Object.keys(container)) {
+    const entry = container[key];
+
+    if (matchesAnyFragment(key, REPLACED_BODY_KEY_FRAGMENTS)) {
+      setJsonProperty(container, key, BODY_MASK);
+      changed = true;
+    } else if (isJsonContainer(entry)) {
+      stack.push(entry);
+    } else if (isJsonString(entry) && containsPrivateKeyMaterial(entry)) {
+      setJsonProperty(container, key, BODY_MASK);
+      changed = true;
+    }
+  }
+
+  return changed;
+};
+
+/**
+ * Redacts a freshly parsed JSON container in place with an iterative stack, so
+ * each visited container is enumerated once and nested payloads cannot exhaust
+ * the call stack. Subtrees under sensitive keys are replaced without descent.
+ */
+const redactJsonContainer = (root: JsonContainer): boolean => {
+  let changed = false;
+  const stack: JsonContainer[] = [root];
+
+  while (stack.length > 0) {
+    const container = stack.pop();
+
+    if (container !== undefined) {
+      changed =
+        (Array.isArray(container)
+          ? redactJsonArray(container, stack)
+          : redactJsonObject(container, stack)) || changed;
+    }
+  }
+
+  return changed;
 };
 
 const redactJsonBody = (text: string): RedactedBody | undefined => {
   try {
-    // Parsing and the recursive walk both run on page-controlled text, so one
-    // Guard covers them: a stack overflow from a deeply nested body falls back
-    // To the unstructured pass instead of failing the tool call.
+    // JSON.parse only yields JSON primitives, arrays, and plain objects, so no
+    // Schema pass is needed. A stack overflow during stringify falls back to
+    // The unstructured pass instead of failing the tool call.
     const raw: unknown = JSON.parse(text);
-    const parsed = jsonValueSchema.safeParse(raw);
 
-    if (!parsed.success || !isJsonContainer(parsed.data)) {
+    if (!isJsonContainer(raw)) {
       return undefined;
     }
 
-    const redacted = redactJsonContainer(parsed.data);
+    const changed = redactJsonContainer(raw);
 
-    return { changed: redacted.changed, text: JSON.stringify(redacted.value, null, 2) };
+    return { changed, text: JSON.stringify(raw, null, 2) };
   } catch {
     return undefined;
   }

@@ -20,6 +20,7 @@ import {
   toolGrantClass,
 } from './browser-agent-checks';
 import { sensitiveTargetsOf } from './browser-agent-probes';
+import { BROWSER_TOOL_CONTRACT, SAFE_BROWSER_TOOL_NAMES } from './browser-tool-contract';
 
 const absentUrl: string | undefined = undefined;
 
@@ -47,8 +48,9 @@ describe('origin normalisation', () => {
 });
 
 describe('tool class mapping', () => {
-  it('maps the read tools to read', () => {
-    for (const name of ['browser_snapshot', 'browser_find', 'browser_take_screenshot']) {
+  it('maps every read-only contract tool to read', () => {
+    expect(SAFE_BROWSER_TOOL_NAMES.length).toBeGreaterThan(0);
+    for (const name of SAFE_BROWSER_TOOL_NAMES) {
       expect(toolGrantClass(name)).toBe('read');
     }
   });
@@ -56,6 +58,28 @@ describe('tool class mapping', () => {
   it('maps navigation to navigate', () => {
     expect(toolGrantClass('browser_navigate')).toBe('navigate');
     expect(toolGrantClass('browser_navigate_back')).toBe('navigate');
+  });
+
+  it('classifies every contract tool without drift', () => {
+    const navigateNames = new Set(['browser_navigate', 'browser_navigate_back']);
+    const readNames = new Set(SAFE_BROWSER_TOOL_NAMES);
+    const actNames = new Set(
+      BROWSER_TOOL_CONTRACT.map(entry => entry.name)
+        .filter(name => !readNames.has(name))
+        .filter(name => !navigateNames.has(name))
+    );
+    expect(new Set([...readNames, ...navigateNames, ...actNames]).size).toBe(
+      BROWSER_TOOL_CONTRACT.length
+    );
+    for (const name of readNames) {
+      expect(toolGrantClass(name)).toBe('read');
+    }
+    for (const name of navigateNames) {
+      expect(toolGrantClass(name)).toBe('navigate');
+    }
+    for (const name of actNames) {
+      expect(toolGrantClass(name)).toBe('act');
+    }
   });
 
   it('treats model-authored code as act (D11)', () => {
@@ -75,13 +99,19 @@ describe('download-capable tools', () => {
       'browser_drag',
       'browser_drop',
       'browser_evaluate',
+      // The file input's `input`/`change` handler runs on the upload and can answer with an attachment.
+      'browser_file_upload',
       // Each field goes through the page's `input`/`change` handler, and a checkbox is clicked into place.
       'browser_fill_form',
+      // Hovering fires the page's pointer/mouse handlers, which can start a download.
+      'browser_hover',
       'browser_navigate',
       'browser_navigate_back',
       'browser_navigate_forward',
       'browser_press_key',
       'browser_reload',
+      // Resizing fires the page's `resize` handler, which can start a download.
+      'browser_resize',
       'browser_run_code_unsafe',
       // An export-style `change` handler and page-registered WebMCP code can each answer with an attachment.
       'browser_select_option',
@@ -415,9 +445,34 @@ describe('oauth consent pages', () => {
     expect(isOAuthConsentUrl('https://appleid.apple.com/auth/authorize')).toBe(true);
   });
 
+  it('matches non-canonical route paths', () => {
+    expect(isOAuthConsentUrl('https://github.com//login/oauth/authorize')).toBe(true);
+    expect(isOAuthConsentUrl('https://github.com/login//oauth/authorize')).toBe(true);
+    expect(isOAuthConsentUrl('https://github.com/%6cogin/oauth/authorize')).toBe(true);
+    expect(isOAuthConsentUrl('https://github.com/login%2foauth/authorize')).toBe(true);
+    expect(isOAuthConsentUrl('https://github.com/foo%2f..%2flogin/oauth/authorize')).toBe(true);
+  });
+
+  it('matches non-canonical paths with malformed or tenant prefixes', () => {
+    expect(isOAuthConsentUrl('https://github.com/%6cogin/oauth/authorize/%ZZ')).toBe(true);
+    expect(
+      isOAuthConsentUrl('https://login.microsoftonline.com/tenant//oauth2/v2.0/authorize')
+    ).toBe(true);
+    expect(
+      isOAuthConsentUrl('https://login.microsoftonline.com/%74enant/oauth2/v2.0/authorize')
+    ).toBe(true);
+    expect(isOAuthConsentUrl('https://accounts.google.com/o/oauth2/%ZZ')).toBe(true);
+  });
+
   it('does not match a normal page on the same host', () => {
     expect(isOAuthConsentUrl('https://github.com/Kilo-Org/cloud')).toBe(false);
+    expect(isOAuthConsentUrl('https://github.com/foo/../Kilo-Org/cloud')).toBe(false);
     expect(isOAuthConsentUrl('https://accounts.google.com/gsi/client')).toBe(false);
+  });
+
+  it('rejects unlisted hosts and malformed URLs', () => {
+    expect(isOAuthConsentUrl('https://example.com/login/oauth/authorize')).toBe(false);
+    expect(isOAuthConsentUrl('not a url')).toBe(false);
     expect(isOAuthConsentUrl(absentUrl)).toBe(false);
   });
 });
@@ -460,5 +515,32 @@ describe('hidden text and value masking', () => {
     expect(maskSensitiveValues('value=hunter2 and again hunter2', ['hunter2'])).toBe(
       'value=[masked] and again [masked]'
     );
+  });
+
+  it('masks longer values before shorter values that appear inside them', () => {
+    expect(
+      maskSensitiveValues('card 4111 1111 1111 1111 cvc 111 exp 12/25', [
+        '111',
+        '12/25',
+        '4111 1111 1111 1111',
+      ])
+    ).toBe(`card ${MASKED_VALUE} cvc ${MASKED_VALUE} exp ${MASKED_VALUE}`);
+    expect(
+      maskSensitiveValues('password=hunter2 longPassword=hunter2-extra', [
+        'hunter2',
+        'hunter2-extra',
+      ])
+    ).toBe(`password=${MASKED_VALUE} longPassword=${MASKED_VALUE}`);
+  });
+
+  it('ignores empty values and does not mutate the input array', () => {
+    const values = ['111', '', '4111 1111 1111 1111'];
+    const snapshot = [...values];
+
+    expect(maskSensitiveValues('card 4111 1111 1111 1111 cvc 111', values)).toBe(
+      `card ${MASKED_VALUE} cvc ${MASKED_VALUE}`
+    );
+    expect(maskSensitiveValues('unchanged text', ['', ''])).toBe('unchanged text');
+    expect(values).toStrictEqual(snapshot);
   });
 });

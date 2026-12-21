@@ -162,6 +162,38 @@ beforeEach(() => {
   }) as never);
   jest.spyOn(db, 'execute').mockImplementation((async (statement: SQL) => {
     const { sql: text, params } = dialect.sqlToQuery(statement);
+    if (text.includes('AS authorized')) {
+      // sign-out prepare: the user and live authority lock CTE.
+      const [userId, , , bindingHash, generation] = params;
+      const authorized =
+        (userId === oldUser.id || userId === newUser.id) &&
+        bindingHash === authority.binding_hash &&
+        generation === authority.generation;
+      return { rows: [{ authorized }] };
+    }
+    if (text.includes('WITH live AS')) {
+      // sign-out prepare: the live-cap count and continuation insert CTE.
+      const [, , proofHash, bindingHash, generation, userId, facts, expiresAt] = params;
+      if (
+        typeof proofHash !== 'string' ||
+        bindingHash !== authority.binding_hash ||
+        typeof generation !== 'string' ||
+        typeof userId !== 'string'
+      ) {
+        return { rows: [] };
+      }
+      pending = {
+        proof_hash: proofHash,
+        binding_hash: authority.binding_hash,
+        generation,
+        kind: 'sign_out',
+        user_id: userId,
+        captcha_guid: null,
+        facts: typeof facts === 'string' ? JSON.parse(facts) : null,
+        expires_at: typeof expiresAt === 'string' ? new Date(expiresAt).toISOString() : '',
+      };
+      return { rows: [{ proof_hash: proofHash }] };
+    }
     if (text.includes('DELETE FROM web_browser_continuations')) {
       if (
         !pending ||

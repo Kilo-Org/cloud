@@ -9,7 +9,11 @@ import type { CloudAgentSendPayload } from '@kilocode/cloud-agent-sdk/transport'
 import { generateMessageId } from '@kilocode/cloud-agent-sdk/message-id';
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits';
 import { errorShapeSchema } from '@kilocode/cloud-agent-sdk/schemas';
-import { cloudAgentWorktreeIdSchema, sessionIdSchema } from '@kilocode/session-ingest-contracts';
+import {
+  cloudAgentSessionIdSchema,
+  cloudAgentWorktreeIdSchema,
+  sessionIdSchema,
+} from '@kilocode/session-ingest-contracts';
 import { normalizeAlias } from './session-config';
 
 export type WorktreeReviewSubmission = {
@@ -81,7 +85,7 @@ type ReviewSendDependencies = {
   getMessageResult: (submission: WorktreeReviewSubmission) => Promise<ReviewMessageResult | null>;
 };
 
-const controlPlaneSessionIdSchema = z.templateLiteral(['workspace_', z.uuid()]);
+const controlPlaneSessionIdSchema = cloudAgentSessionIdSchema;
 const promptSchema = z
   .string()
   .min(1)

@@ -220,6 +220,8 @@ export const PublicOrganizationMemberSchema = z.discriminatedUnion('status', [
 
 export const PublicOrganizationMembersSchema = z.array(PublicOrganizationMemberSchema);
 
+export type PublicOrganizationMember = z.infer<typeof PublicOrganizationMemberSchema>;
+
 // Member-visible variants returned by `organizations.withMembers` for `member`
 // callers. The member response omits the Stripe customer id, the invite
 // secret, and per-member daily usage, so the type reflects the stripped shape

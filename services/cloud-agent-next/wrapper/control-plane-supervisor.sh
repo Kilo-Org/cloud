@@ -46,7 +46,7 @@ if [ "$RESTART_WINDOW_S" -lt 1 ]; then
   RESTART_WINDOW_S=1
 fi
 
-# Native-only operational stderr. SDK and Vercel exec this script with the gate
+# Native-only operational stderr. Other launchers exec this script with the gate
 # unset and must not gain these lines. The JSON carries closed numeric fields
 # only; never an environment dump.
 NATIVE_LOGS="${CONTROL_PLANE_NATIVE_LOGS:-}"

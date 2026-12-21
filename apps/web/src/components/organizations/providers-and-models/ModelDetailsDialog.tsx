@@ -18,10 +18,10 @@ import { MarkdownProse } from '@/components/security-agent/MarkdownProse';
 import {
   ByokOnlyPriceCell,
   ByokOnlyTag,
-  PolicyPill,
-  PromptRetentionLegend,
+  OpenRouterRequiredTag,
+  DataPrivacyCells,
+  DataPrivacyLegend,
 } from '@/components/organizations/providers-and-models/PolicyPills';
-import { GatewayAvailabilityList } from '@/components/organizations/providers-and-models/GatewayAvailabilityList';
 import { InferenceRegionFlags } from '@/components/organizations/providers-and-models/InferenceRegionFlags';
 import type {
   ModelRow,
@@ -29,7 +29,6 @@ import type {
 } from '@/components/organizations/providers-and-models/providersAndModels.types';
 
 export function ModelDetailsDialog({
-  organizationId,
   showGatewayAvailability,
   open,
   canEdit,
@@ -38,12 +37,10 @@ export function ModelDetailsDialog({
   offerings,
   allowedModelIds,
   enabledProviderSlugs,
-  formatPriceCompact,
   onToggleModelAllowed,
   onToggleProviderEnabled,
   onClose,
 }: {
-  organizationId: string;
   showGatewayAvailability: boolean;
   open: boolean;
   canEdit: boolean;
@@ -58,16 +55,15 @@ export function ModelDetailsDialog({
   offerings: ReadonlyArray<ProviderOffering>;
   allowedModelIds: ReadonlySet<string>;
   enabledProviderSlugs: ReadonlySet<string>;
-  formatPriceCompact: (raw: string) => string;
   onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
   onToggleProviderEnabled: (providerSlug: string, nextEnabled: boolean) => void;
   onClose: () => void;
 }) {
   return (
     <Dialog open={open} onOpenChange={nextOpen => (nextOpen ? null : onClose())}>
-      <DialogContent className="flex max-h-[85vh] max-w-3xl flex-col">
-        <DialogHeader>
-          <div className="flex items-center gap-3">
+      <DialogContent className="flex max-h-[85vh] max-w-3xl flex-col max-lg:p-4">
+        <DialogHeader className="text-left wrap-anywhere">
+          <div className="flex flex-wrap items-center gap-3 pr-9">
             <DialogTitle className="leading-none">
               {infoModel ? infoModel.modelName : 'Model details'}
             </DialogTitle>
@@ -93,7 +89,7 @@ export function ModelDetailsDialog({
             <div className="space-y-3">
               <MarkdownProse markdown={infoBaseModel.description} />
 
-              <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-x-8 gap-y-2 text-xs sm:grid-cols-2">
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-muted-foreground">Context length</span>
                   <span className="font-medium">
@@ -120,87 +116,84 @@ export function ModelDetailsDialog({
             </div>
           ) : null}
 
-          <PromptRetentionLegend />
+          <DataPrivacyLegend />
 
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Enabled</TableHead>
-                <TableHead>Provider</TableHead>
-                <TableHead>In</TableHead>
-                <TableHead>Out</TableHead>
-                <TableHead>Trains</TableHead>
-                <TableHead>Retains</TableHead>
-                {showGatewayAvailability ? <TableHead>Regions</TableHead> : null}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {offerings.map(offering => {
-                const isProviderEnabled = enabledProviderSlugs.has(offering.providerSlug);
-                return (
-                  <TableRow key={offering.providerSlug}>
-                    <TableCell>
-                      <Checkbox
-                        checked={isProviderEnabled}
-                        disabled={!canEdit}
-                        onCheckedChange={nextChecked => {
-                          onToggleProviderEnabled(offering.providerSlug, Boolean(nextChecked));
-                        }}
-                      />
-                    </TableCell>
-                    <TableCell className="font-medium">
-                      <div className="flex items-center gap-2">
-                        <div className="h-4 w-4 shrink-0">
-                          {offering.providerIconUrl ? (
-                            <img
-                              src={offering.providerIconUrl}
-                              alt=""
-                              referrerPolicy="no-referrer"
-                              className="h-4 w-4 object-contain"
-                            />
-                          ) : null}
-                        </div>
-                        <span>{offering.providerDisplayName}</span>
-                        <ByokOnlyTag
-                          value={offering.byokOnly}
-                          description={offering.byokOnlyDescription}
-                        />
-                      </div>
-                    </TableCell>
-                    {offering.byokOnly ? (
-                      <TableCell colSpan={2}>
-                        <ByokOnlyPriceCell />
-                      </TableCell>
-                    ) : (
-                      <>
-                        <TableCell>{formatPriceCompact(offering.promptPrice)}</TableCell>
-                        <TableCell>{formatPriceCompact(offering.completionPrice)}</TableCell>
-                      </>
-                    )}
-                    <TableCell>
-                      <PolicyPill value={offering.trains} variant="trains" />
-                    </TableCell>
-                    <TableCell>
-                      <PolicyPill
-                        value={offering.retainsPrompts}
-                        variant="retainsPrompts"
-                        safetyRetention={offering.safetyRetention}
-                      />
-                    </TableCell>
-                    {showGatewayAvailability ? (
+          <div className="relative overflow-x-auto">
+            <Table className="[&_td]:px-1.5 [&_td]:py-2 [&_th]:h-10 [&_th]:px-1.5 [&_tr]:h-10">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Enabled</TableHead>
+                  <TableHead>Provider</TableHead>
+                  <TableHead>In</TableHead>
+                  <TableHead>Out</TableHead>
+                  <TableHead className="text-center whitespace-nowrap">No training</TableHead>
+                  <TableHead className="text-center">ZDR</TableHead>
+                  {showGatewayAvailability ? <TableHead>Regions</TableHead> : null}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {offerings.map(offering => {
+                  const isProviderEnabled = enabledProviderSlugs.has(offering.providerSlug);
+                  return (
+                    <TableRow key={offering.providerSlug}>
                       <TableCell>
-                        <InferenceRegionFlags regions={offering.inferenceRegions} />
+                        <Checkbox
+                          className="block"
+                          checked={isProviderEnabled}
+                          disabled={!canEdit}
+                          onCheckedChange={nextChecked => {
+                            onToggleProviderEnabled(offering.providerSlug, Boolean(nextChecked));
+                          }}
+                        />
                       </TableCell>
-                    ) : null}
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
-
-          {infoModel && showGatewayAvailability ? (
-            <GatewayAvailabilityList organizationId={organizationId} modelId={infoModel.modelId} />
-          ) : null}
+                      <TableCell className="font-medium whitespace-nowrap">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <div className="flex items-center gap-2">
+                            <div className="h-4 w-4 shrink-0">
+                              {offering.providerIconUrl ? (
+                                <img
+                                  src={offering.providerIconUrl}
+                                  alt=""
+                                  referrerPolicy="no-referrer"
+                                  className="h-4 w-4 object-contain"
+                                />
+                              ) : null}
+                            </div>
+                            <span>{offering.providerDisplayName}</span>
+                          </div>
+                          {showGatewayAvailability &&
+                          offering.openRouterRequired &&
+                          !offering.byokOnly ? (
+                            <OpenRouterRequiredTag />
+                          ) : null}
+                          <ByokOnlyTag
+                            value={offering.byokOnly}
+                            description={offering.byokOnlyDescription}
+                          />
+                        </div>
+                      </TableCell>
+                      {offering.byokOnly ? (
+                        <TableCell colSpan={2}>
+                          <ByokOnlyPriceCell />
+                        </TableCell>
+                      ) : (
+                        <>
+                          <TableCell>{offering.promptPrice}</TableCell>
+                          <TableCell>{offering.completionPrice}</TableCell>
+                        </>
+                      )}
+                      <DataPrivacyCells policy={offering} />
+                      {showGatewayAvailability ? (
+                        <TableCell>
+                          <InferenceRegionFlags regions={offering.inferenceRegions} />
+                        </TableCell>
+                      ) : null}
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </div>
         </div>
       </DialogContent>
     </Dialog>

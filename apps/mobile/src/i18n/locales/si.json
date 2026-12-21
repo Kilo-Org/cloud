@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "සාදරයෙන් පිළිගනිමු",
+    "subtitle": "Kilo වෙත ඉදිරියට යාමට පිවිසෙන්න.",
     "logo": "Kilo ලාංඡනය",
-    "openSignInPageInBrowser": "බ්‍රවුසරයේ පිවිසුම් පිටුව විවෘත කරන්න",
     "organizationUsesSso": "ඔබේ සංවිධානය තනි පිවිසුම භාවිතා කරයි.",
     "continueWithSso": "SSO හරහා ඉදිරියට යන්න",
     "useDifferentEmail": "වෙනත් විද්‍යුත් තැපැල් ලිපිනයක් භාවිතා කරන්න",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "මෙම ලිපිනය සුදුසුකම් සපුරන්නේ නම්, මිනිත්තුවක් ඇතුළත කේතය ලැබේ.",
     "verifyCode": "කේතය සත්‍යාපනය කරන්න",
     "resendCode": "කේතය නැවත යවන්න",
-    "termsPrefix": "ඉදිරියට යාමෙන් ඔබ පිළිගන්නේ අපගේ ",
-    "termsInSentence": "සේවා නියමයන්",
-    "terms": "නියමයන්",
-    "termsConnector": " සහ ",
-    "termsSuffix": ".",
     "moreSignInOptions": "තවත් පිවිසුම් විකල්ප",
     "passkeyCancelled": "ප්‍රවේශ යතුරෙන් පිවිසීම අවලංගු කරන ලදි. නැවත උත්සාහ කරන්න.",
     "passkeyNotFound": "මෙම උපාංගය සඳහා ප්‍රවේශ යතුරක් සුරකින ලද නැත. ඒ වෙනුවට Apple, Google හෝ ඔබගේ ඊමේල් සමඟ පිවිසෙන්න.",
@@ -258,7 +253,8 @@
     "codeSent": "කේතය යවන ලදී",
     "pleaseEnterEmail": "කරුණාකර ඔබේ විද්‍යුත් තැපැල් ලිපිනය ඇතුළත් කරන්න.",
     "signInCodeField": "පිවිසුම් කේතය",
-    "or": "හෝ"
+    "or": "හෝ",
+    "termsLeadIn": "ඉදිරියට යාමෙන් ඔබ පිළිගන්නේ:"
   },
   "pendingLink": {
     "description": "{{email}} දැනටමත් ගිණුමක් භාවිත කරයි. {{provider}} එක් කිරීමට එහි එක් ක්‍රමයකින් පිවිසෙන්න.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "පුරනය වීමේ ක්‍රම",
-      "unlink": "සම්බන්ධය ඉවත් කරන්න",
-      "unlinkProvider": "{{provider}} සම්බන්ධය ඉවත් කරන්න",
-      "unlinkTitle": "{{provider}} සම්බන්ධය ඉවත් කරන්නද?",
-      "unlinkMessage": "ඔබට තවදුරටත් {{provider}} සමඟ පුරනය විය නොහැක. ඔබේ අනෙකුත් ක්‍රම එලෙසම පවතී.",
-      "unlinked": "{{provider}} සම්බන්ධය ඉවත් කරන ලදී",
-      "lastMethod": "ඔබට ඔබේ එකම පුරනය වීමේ ක්‍රමය සම්බන්ධය ඉවත් කළ නොහැක. පළමුව වෙනත් ක්‍රමයක් සම්බන්ධ කරන්න.",
-      "notLinked": "{{provider}} තවදුරටත් ඔබේ ගිණුමට සම්බන්ධ නැත.",
       "linkAnother": "වෙනත් සපයන්නෙකු සම්බන්ධ කරන්න",
       "linkAnotherSubtitle": "kilo.ai හි සම්බන්ධිත ගිණුම් පිටුව විවෘත කරයි",
       "emptyTitle": "පුරනය වීමේ ක්‍රම නැත",
@@ -431,7 +420,6 @@
       "testIncomplete": "සපයන්නා පරීක්ෂාව අවසන් වීමට පෙර නතර කළේය. නැවත උත්සාහ කරන්න.",
       "testUnsupportedProvider": "මෙම සපයන්නා තවදුරටත් සහාය නොදක්වයි. යතුර ඉවත් කරන්න.",
       "testUnreadableKey": "ගබඩා කර ඇති යතුර කියවිය නොහැකි විය. පසුව නැවත උත්සාහ කරන්න.",
-      "testDeprecatedProvider": "මෙම සපයන්නා යල් පැන ගොස් ඇති බැවින් එහි යතුර පරීක්ෂා කළ නොහැක.",
       "keyManagedByCodingPlan": "කේතන සැලසුමක් මෙම සපයන්නාගේ යතුර කළමනාකරණය කරන අතර එම යතුර කියවීමට පමණක් වේ. ඔබේම යතුරක් එක් කිරීමට කේතන සැලසුම අවලංගු කරන්න.",
       "providerUnavailable": "මෙම සපයන්නා තවම ලබාගත නොහැකි බැවින් ඔබට ඒ සඳහා යතුරක් එක් කළ නොහැක.",
       "testFailed": "යතුර පරීක්ෂාව අසාර්ථක විය. නැවත උත්සාහ කරන්න.",
@@ -448,7 +436,6 @@
       "privateKeyBlockRequired": "BEGIN පේළියේ සිට END පේළිය දක්වා සම්පූර්ණ යතුරු කොටස අලවන්න.",
       "privateKeyEncrypted": "මෙම යතුරු කොටස මුරපද වැකියකින් ආරක්ෂා කර ඇත. මුරපද වැකියක් නොමැති සේවා ගිණුමේ යතුරක් අලවන්න.",
       "names": {
-        "codestral": "පැරණි Codestral පමණක්",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT හරහා පිවිසෙන්න)",
         "xiaomi": "Xiaomi (භාවිතය අනුව ගෙවන්න)",
@@ -3337,11 +3324,9 @@
     "aiProvidersTitle": "AI මාදිලි සැපයුම්කරුවන්",
     "gatewayTitle": "Kilo Gateway (අපගේ සේවාදායක පද්ධතිය)",
     "crashReportingTitle": "බිඳවැටීම් වාර්තා කිරීම",
-    "crashReportingNote": "විකල්ප බෙදාගැනීම සක්‍රීය කළ විට පමණක් බිඳවැටීම් වාර්තාවලට තිර රූ ඇතුළත් වේ (පහත බලන්න). අපි කිසි විටෙක ඔබේ තිරයේ දෘශ්‍ය අංගවල ධුරාවලිය සටහන් නොකරමු.",
+    "crashReportingNote": "බිඳවැටීම් වාර්තාවලට කිසි විටෙක තිර රූ හෝ ඔබේ තිරයේ දෘශ්‍ය අංගවල ධුරාවලිය ඇතුළත් නොවේ.",
     "productAnalyticsTitle": "යෙදුම් භාවිත විශ්ලේෂණ",
     "productAnalyticsNote": "යෙදුම් භාවිත විශ්ලේෂණ සඳහා ඉල්ලීම් හෝ සංවාදවල අන්තර්ගතය යවන්නේ නැත.",
-    "errorScreenshotsTitle": "දෝෂ ඇති විට තිර රූ සහ සැසි නැවත බැලීම",
-    "errorScreenshotsNote": "කිසිවක් යැවීමට පෙර ඔබේ උපාංගයේදීම පෙළ සහ රූප ආවරණය කරයි.",
     "installAttributionTitle": "ස්ථාපන මූලාශ්‍රය හඳුනාගැනීම",
     "voiceTranscriptionTitle": "හඬ පෙළට හැරවීම",
     "retentionPrefix": "දත්ත රඳවා ගන්නා සම්පූර්ණ කාල සීමා, ඔබේ අයිතිවාසිකම් සහ සම්බන්ධතා තොරතුරු දැක්වෙන ප්‍රතිපත්තිය:",
@@ -3379,12 +3364,6 @@
     "productAnalyticsWhat": "යෙදුම් සිදුවීම් (විවෘත කිරීම්, නරඹන ලද තිර, විශේෂාංග භාවිතය), උපාංග වර්ගය, යෙදුම් අනුවාදය.",
     "productAnalyticsWhy": "යෙදුමේ කාර්ය සාධනය මැනීමට සහ විශේෂාංග භාවිත කරන ආකාරය තේරුම් ගැනීමට.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "දෝෂයක් ඇති විට ගන්නා ආවරණය කළ තිර රූ සහ සැසි කුඩා නියැදියක ආවරණය කළ පටිගත කිරීම්.",
-    "errorScreenshotsWhy": "දෝෂයක් ඇති වූ විට යෙදුම පෙන්වූ දේ බැලීමට.",
-    "performanceProfilingTitle": "ක්‍රියාකාරිත්ව පැතිකඩකරණය",
-    "performanceProfilingWhat": "සැසි කුඩා නියැදියකින් ගත් CPU පැතිකඩ, ශ්‍රිත නාම සහ ඇමතුම් ඩිම්බ ඇතුළත්ව.",
-    "performanceProfilingWhy": "යෙදුම මන්දගාමී කරන කේතය සොයා නිවැරදි කිරීම.",
-    "performanceProfilingNote": "පැතිකඩවල ශ්‍රිත නාම සහ ඇමතුම් ඩිම්බ පමණක් ඇත, ඔබේ ඉල්ලීම් හෝ සංවාද අන්තර්ගතය කිසිවිටෙක නැත.",
     "installAttributionWhat": "ස්ථාපන මූලාශ්‍රය සහ ප්‍රචාරණ වැඩසටහන් හඳුනාගැනීමේ කේත.",
     "installAttributionWhy": "නව පරිශීලකයන් පැමිණෙන මාර්ග හඳුනාගැනීමට.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3876,8 @@
     "signInTimedOut": "පිවිසීමට නියමිත කාලය ඉකුත් විය. කරුණාකර නැවත උත්සාහ කරන්න.",
     "tooManySignInAttempts": "පිවිසීමට උත්සාහ කළ වාර ගණන වැඩියි. කරුණාකර මොහොතක් රැඳී සිට නැවත උත්සාහ කරන්න.",
     "emailLinkSent": "අපි ඔබේ විද්‍යුත් තැපෑලට පිවිසුම් සබැඳියක් යවා ඇත. පිවිසීමට එය විවෘත කරන්න, නැතහොත් '$t(login.moreSignInOptions)' භාවිත කරන්න.",
-    "emailCodesStopped": "මෙම විද්‍යුත් තැපෑල සඳහා පිවිසුම් කේත තාවකාලිකව ලබා ගත නොහැක. ඔබේ එන ලිපි වල ඇති පිවිසුම් සබැඳිය භාවිත කරන්න හෝ '$t(login.moreSignInOptions)' භාවිත කරන්න."
+    "emailCodesStopped": "මෙම විද්‍යුත් තැපෑල සඳහා පිවිසුම් කේත තාවකාලිකව ලබා ගත නොහැක. ඔබේ එන ලිපි වල ඇති පිවිසුම් සබැඳිය භාවිත කරන්න හෝ '$t(login.moreSignInOptions)' භාවිත කරන්න.",
+    "grantLimit": "සක්‍රිය පිවිසුම් ගණන වැඩියි. app.kilo.ai/account/sessions වෙත ගොස් උපාංගයකින් ඉවත් වී මිනිත්තු 20කින් පමණ නැවත උත්සාහ කරන්න."
   },
   "models": {
     "auto": {
@@ -4978,7 +4958,23 @@
     "historyPartialNotice": "{{date}} ට පෙර භාවිතය තවම ලබා ගත නොහැක, එබැවින් මෙම එකතු කිරීම් අසම්පූර්ණ විය හැක.",
     "historyNotBuiltNotice": "භාවිත ඉතිහාසය තවම ලබා ගත නොහැක.",
     "viewDetails": "භාවිත විස්තර බලන්න",
-    "orgSelfEntryTitle": "ඔබගේ භාවිතය"
+    "orgSelfEntryTitle": "ඔබගේ භාවිතය",
+    "viewPicker": "භාවිත දසුන",
+    "compute": {
+      "title": "ගණනය ගාස්තු",
+      "groupPicker": "ගණනය ගාස්තු කාණ්ඩගත කරන්න",
+      "byDay": "දින අනුව",
+      "bySession": "සැසිය අනුව",
+      "payerPersonal": "පුද්ගලික ගිණුම",
+      "payerNotice": "ගෙවන ලද්දේ: {{payer}}. ආකෘති ගාස්තු වෙන වෙනම ලැයිස්තුගත කර ඇත. දින සඳහා UTC භාවිත වේ.",
+      "emptyTitle": "මෙම කාලය තුළ ගණනය ගාස්තු නැත.",
+      "truncated": "තවත් ගාස්තු ඇත. ඒවා බැලීමට කෙටි දින පරාසයක් තෝරන්න.",
+      "sharedSession": "බෙදාගත් හෝ පැවරී නොමැති ගණනය",
+      "unassignedMember": "පැවරී නොමැති",
+      "page": "පිටුව {{page}} · පේළි 100ක් දක්වා",
+      "previous": "පෙර",
+      "next": "ඊළඟ"
+    }
   },
   "integrations": {
     "title": "ඒකාබද්ධ කිරීම්",
@@ -5178,17 +5174,20 @@
         "description": "උපදෙස් අභිබවා යාමට හෝ ආකෘතිය ජේල්බ්‍රේක් කිරීමට ගන්නා උත්සාහ හඳුනා ගනී."
       },
       "pii": {
-        "label": "PII සහ රහස්"
+        "label": "PII සහ රහස්",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API යතුරු",
+      "contactInformation": "සම්බන්ධතා තොරතුරු",
       "personalData": {
         "label": "පුද්ගලික දත්ත",
         "description": "නම්, විද්‍යුත් තැපැල් ලිපින සහ දුරකථන අංක."
       },
       "secrets": {
         "label": "රහස්",
-        "description": "API යතුරු, ටෝකන සහ මුරපද."
+        "description": "API යතුරු, ටෝකන."
       }
     }
   },
@@ -5243,5 +5242,24 @@
       "notifications": "ඇඟවීම්|දැනුම්දීම්",
       "privacy": "විශ්ලේෂණ|ලුහුබැඳීම"
     }
+  },
+  "codingPlans": {
+    "title": "කේතීකරණ සැලසුම්",
+    "profileSubtitle": "ඔබගේ කේතීකරණ සැලසුම් දායකත්වයන් බලන්න",
+    "intro": "Kilo Credits වලින් ගෙවන සැපයුම්කරු සැලසුම්.",
+    "emptyTitle": "කේතීකරණ සැලසුම් නැත",
+    "emptyDescription": "ඔබ දායක වන කේතීකරණ සැලසුම් මෙහි දිස්වනු ඇත.",
+    "sectionLive": "ක්‍රියාකාරී සැලසුම්",
+    "sectionEnded": "අවසන් වූ සැලසුම්",
+    "statusCanceled": "අවලංගු කරන ලදි",
+    "priceMonthly": "මසකට {{amount}}",
+    "priceForDays": "දින {{days}} කට වරක් {{amount}}",
+    "billingDateEndedAt": "අවසන් වූයේ",
+    "billingDateGraceExpires": "ග්‍රේස් කාලය අවසන් වේ",
+    "billingDateAccessEnds": "ප්‍රවේශය අවසන් වේ",
+    "billingDateRenewsAt": "නැවත අලුත් වන්නේ",
+    "attentionPastDue": "{{date}} ට පෙර ගෙවීම් ප්‍රකෘතිමත් කිරීම අවශ්‍යයි.",
+    "attentionPendingCancellation": "{{date}} දක්වා ප්‍රවේශය සක්‍රීයව පවතී.",
+    "staleRefresh": "ඔබගේ කේතීකරණ සැලසුම් නැවුම් කිරීමට නොහැකි විය."
   }
 }

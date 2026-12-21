@@ -6,6 +6,7 @@ const mockTryDispatchPendingReviews = jest.fn();
 const mockCancelReview = jest.fn();
 const mockSettleOperation = jest.fn();
 const mockGetBitbucketCodeReviewerReadiness = jest.fn();
+const mockGetIntegrationById = jest.fn();
 const mockBitbucketSigningKeys = JSON.stringify({
   active: Buffer.alloc(32, 31).toString('base64'),
   previous: Buffer.alloc(32, 47).toString('base64'),
@@ -42,6 +43,19 @@ jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-reposit
   getBitbucketCodeReviewerReadiness: (...args: unknown[]) =>
     mockGetBitbucketCodeReviewerReadiness(...args),
 }));
+
+jest.mock('@/lib/integrations/db/platform-integrations', () => {
+  const actual = jest.requireActual('@/lib/integrations/db/platform-integrations') as {
+    getIntegrationById: (...args: unknown[]) => unknown;
+  };
+  return {
+    ...actual,
+    getIntegrationById: (...args: unknown[]) => {
+      mockGetIntegrationById(...args);
+      return actual.getIntegrationById(...args);
+    },
+  };
+});
 
 import { createHmac, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
@@ -813,6 +827,28 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
     expect(mockSettleOperation).toHaveBeenCalledTimes(1);
     expect((await organizationReviews())[0]).toEqual(
       expect.objectContaining({ id: reviewId, status: 'cancelled', terminal_reason: 'superseded' })
+    );
+  });
+
+  it('starts a manual review from the readiness integration without reloading the integration row', async () => {
+    const integration = await insertIntegrationAndConfig();
+    mockGetBitbucketCodeReviewerReadiness.mockResolvedValue(readinessFor(integration));
+
+    const result = await triggerManualBitbucketCodeReview({
+      organizationId: organization.id,
+      pullRequestUrl: `https://bitbucket.org/${REPOSITORY_FULL_NAME}/pull-requests/${PULL_REQUEST_ID}`,
+    });
+
+    expect(result.status).toBe('queued');
+    expect(mockGetIntegrationById).not.toHaveBeenCalled();
+    const reviews = await organizationReviews();
+    expect(reviews).toHaveLength(1);
+    expect(reviews[0]).toEqual(
+      expect.objectContaining({
+        id: result.reviewId,
+        platform_integration_id: integration.id,
+        trigger_source: 'manual',
+      })
     );
   });
 

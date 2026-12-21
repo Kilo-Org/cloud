@@ -303,6 +303,35 @@ export function redirectSystemPath({
     if (creditsPackPrices) {
       return `/(app)/credits-pack-prices-fixture?state=${creditsPackPrices[1]}`;
     }
+    // Dev-only compute charges states (`kiloapp:///dev/compute-charges-fixture?state=happy`
+    // or `.../compute-charges-fixture/<state>`): the fixture renders each fixed
+    // answer state without a backend.
+    const computeChargesFixture =
+      /(?:^|\/)dev\/compute-charges-fixture(?:\/([a-z][a-z-]*))?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(
+        path
+      );
+    if (computeChargesFixture) {
+      const state = computeChargesFixture[1];
+      const query = computeChargesFixture[2];
+      if (state !== undefined) {
+        return `/(auth)/compute-charges-fixture?state=${state}`;
+      }
+      return `/(auth)/compute-charges-fixture${query ? `?${query}` : ''}`;
+    }
+    // Dev-only Coding Plans list states (`kiloapp:///dev/coding-plans-fixture?state=happy`
+    // or `.../coding-plans-fixture/<state>`): the fixture renders each fixed answer state.
+    const codingPlansFixture =
+      /(?:^|\/)dev\/coding-plans-fixture(?:\/(happy|empty|loading|error))?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(
+        path
+      );
+    if (codingPlansFixture) {
+      const state = codingPlansFixture[1];
+      const query = codingPlansFixture[2];
+      if (state !== undefined) {
+        return `/(auth)/coding-plans-fixture?state=${state}`;
+      }
+      return `/(auth)/coding-plans-fixture${query ? `?${query}` : ''}`;
+    }
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

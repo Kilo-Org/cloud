@@ -1,3 +1,4 @@
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { testSts } from './sts-test-fixture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -19,10 +20,13 @@ import {
   persistCompletedExport,
   recoverInterruptedMultipartUpload,
   resolveSourceAdapter,
+  streamExportSources,
+  writeExportRecords,
   type ExportEnv,
 } from './worker';
 import { SourceReadError, TerminalExportError } from './errors';
 import type { ExportJob } from './databases';
+import type { ExportCursor } from './contracts';
 import type { SourceAdapter } from './source-adapters';
 
 afterEach(() => vi.restoreAllMocks());
@@ -520,16 +524,16 @@ describe('account-deletion object cleanup', () => {
       pendingObjectDeletions: vi
         .fn()
         .mockResolvedValue([{ object_key: 'exports/id/file.gz', multipart_upload_id: null }]),
-      completeObjectDeletion: vi.fn(),
-      recordObjectDeletionFailure: vi.fn(),
+      completeObjectDeletions: vi.fn(),
+      recordObjectDeletionFailures: vi.fn(),
     };
     const bucket = { delete: vi.fn(), resumeMultipartUpload: vi.fn() };
 
     await deletePendingObjects(bucket, state);
 
-    expect(bucket.delete).toHaveBeenCalledWith('exports/id/file.gz');
-    expect(state.completeObjectDeletion).toHaveBeenCalledWith('exports/id/file.gz');
-    expect(state.recordObjectDeletionFailure).not.toHaveBeenCalled();
+    expect(bucket.delete).toHaveBeenCalledWith(['exports/id/file.gz']);
+    expect(state.completeObjectDeletions).toHaveBeenCalledWith(['exports/id/file.gz']);
+    expect(state.recordObjectDeletionFailures).not.toHaveBeenCalled();
   });
 
   it('retains the tombstone and records a failed R2 deletion attempt', async () => {
@@ -540,8 +544,8 @@ describe('account-deletion object cleanup', () => {
       pendingObjectDeletions: vi
         .fn()
         .mockResolvedValue([{ object_key: objectKey, multipart_upload_id: null }]),
-      completeObjectDeletion: vi.fn(),
-      recordObjectDeletionFailure: vi.fn(),
+      completeObjectDeletions: vi.fn(),
+      recordObjectDeletionFailures: vi.fn(),
     };
     const bucket = {
       delete: vi.fn().mockRejectedValue(new Error('R2 unavailable')),
@@ -550,8 +554,8 @@ describe('account-deletion object cleanup', () => {
 
     await deletePendingObjects(bucket, state);
 
-    expect(state.completeObjectDeletion).not.toHaveBeenCalled();
-    expect(state.recordObjectDeletionFailure).toHaveBeenCalledWith(objectKey);
+    expect(state.completeObjectDeletions).not.toHaveBeenCalled();
+    expect(state.recordObjectDeletionFailures).toHaveBeenCalledWith([objectKey]);
     expect(parsedLog(warn)).toEqual({
       event: 'account_export_object_cleanup_failed',
       service: 'user-data-export',
@@ -570,8 +574,8 @@ describe('account-deletion object cleanup', () => {
         .mockResolvedValue([
           { object_key: 'exports/id/file.gz', multipart_upload_id: 'upload-id' },
         ]),
-      completeObjectDeletion: vi.fn(),
-      recordObjectDeletionFailure: vi.fn(),
+      completeObjectDeletions: vi.fn(),
+      recordObjectDeletionFailures: vi.fn(),
     };
     const bucket = {
       delete: vi.fn(),
@@ -582,8 +586,8 @@ describe('account-deletion object cleanup', () => {
 
     expect(bucket.resumeMultipartUpload).toHaveBeenCalledWith('exports/id/file.gz', 'upload-id');
     expect(abort).toHaveBeenCalledOnce();
-    expect(bucket.delete).toHaveBeenCalledWith('exports/id/file.gz');
-    expect(state.completeObjectDeletion).toHaveBeenCalledWith('exports/id/file.gz');
+    expect(bucket.delete).toHaveBeenCalledWith(['exports/id/file.gz']);
+    expect(state.completeObjectDeletions).toHaveBeenCalledWith(['exports/id/file.gz']);
   });
 
   it('deletes a completed object when its former multipart upload no longer exists', async () => {
@@ -594,8 +598,8 @@ describe('account-deletion object cleanup', () => {
         .mockResolvedValue([
           { object_key: 'exports/id/file.gz', multipart_upload_id: 'upload-id' },
         ]),
-      completeObjectDeletion: vi.fn(),
-      recordObjectDeletionFailure: vi.fn(),
+      completeObjectDeletions: vi.fn(),
+      recordObjectDeletionFailures: vi.fn(),
     };
     const bucket = {
       delete: vi.fn(),
@@ -606,13 +610,101 @@ describe('account-deletion object cleanup', () => {
 
     await deletePendingObjects(bucket, state);
 
-    expect(bucket.delete).toHaveBeenCalledWith('exports/id/file.gz');
-    expect(state.completeObjectDeletion).toHaveBeenCalledWith('exports/id/file.gz');
+    expect(bucket.delete).toHaveBeenCalledWith(['exports/id/file.gz']);
+    expect(state.completeObjectDeletions).toHaveBeenCalledWith(['exports/id/file.gz']);
+  });
+
+  it('deletes all eligible keys in one batch call', async () => {
+    const state = {
+      pendingObjectDeletions: vi.fn().mockResolvedValue([
+        { object_key: 'exports/a/file.gz', multipart_upload_id: null },
+        { object_key: 'exports/b/file.gz', multipart_upload_id: null },
+      ]),
+      completeObjectDeletions: vi.fn(),
+      recordObjectDeletionFailures: vi.fn(),
+    };
+    const bucket = { delete: vi.fn(), resumeMultipartUpload: vi.fn() };
+
+    await deletePendingObjects(bucket, state);
+
+    expect(bucket.delete).toHaveBeenCalledExactlyOnceWith([
+      'exports/a/file.gz',
+      'exports/b/file.gz',
+    ]);
+    expect(state.completeObjectDeletions).toHaveBeenCalledExactlyOnceWith([
+      'exports/a/file.gz',
+      'exports/b/file.gz',
+    ]);
+  });
+
+  it('isolates a failed multipart abort from keys that can still be deleted', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const failedKey = 'exports/id/bad.gz';
+    const goodKey = 'exports/id/good.gz';
+    const state = {
+      pendingObjectDeletions: vi.fn().mockResolvedValue([
+        { object_key: failedKey, multipart_upload_id: 'bad-upload' },
+        { object_key: goodKey, multipart_upload_id: 'good-upload' },
+      ]),
+      completeObjectDeletions: vi.fn(),
+      recordObjectDeletionFailures: vi.fn(),
+    };
+    const bucket = {
+      delete: vi.fn(),
+      resumeMultipartUpload: vi.fn((key: string) => ({
+        abort:
+          key === failedKey
+            ? vi.fn().mockRejectedValue(new Error('abort failed'))
+            : vi.fn().mockResolvedValue(undefined),
+      })) as unknown as R2Bucket['resumeMultipartUpload'],
+    };
+
+    await deletePendingObjects(bucket, state);
+
+    expect(state.recordObjectDeletionFailures).toHaveBeenCalledExactlyOnceWith([failedKey]);
+    expect(bucket.delete).toHaveBeenCalledExactlyOnceWith([goodKey]);
+    expect(state.completeObjectDeletions).toHaveBeenCalledExactlyOnceWith([goodKey]);
+    expect(warn.mock.calls[0]?.[0]).not.toContain(failedKey);
+  });
+
+  it('bounds multipart abort concurrency and batches the resulting deletion', async () => {
+    const items = Array.from({ length: 20 }, (_, index) => ({
+      object_key: `exports/id/file-${index}.gz`,
+      multipart_upload_id: `upload-${index}`,
+    }));
+    let active = 0;
+    let maxActive = 0;
+    const state = {
+      pendingObjectDeletions: vi.fn().mockResolvedValue(items),
+      completeObjectDeletions: vi.fn(),
+      recordObjectDeletionFailures: vi.fn(),
+    };
+    const bucket = {
+      delete: vi.fn(),
+      resumeMultipartUpload: vi.fn(() => ({
+        abort: vi.fn(async () => {
+          active++;
+          maxActive = Math.max(maxActive, active);
+          await new Promise(resolve => setTimeout(resolve, 1));
+          active--;
+        }),
+      })) as unknown as R2Bucket['resumeMultipartUpload'],
+    };
+
+    await deletePendingObjects(bucket, state);
+
+    expect(maxActive).toBeLessThanOrEqual(8);
+    expect(maxActive).toBeGreaterThan(1);
+    expect(bucket.delete).toHaveBeenCalledExactlyOnceWith(items.map(item => item.object_key));
+    expect(state.completeObjectDeletions).toHaveBeenCalledExactlyOnceWith(
+      items.map(item => item.object_key)
+    );
   });
 });
 
 describe('scheduled export maintenance isolation', () => {
-  const claim = { id: 'outbox-id', version: 'fixture-version' };
+  const claimedRow = { id: 'outbox-id', export_id: 'export-id', generation: 2, version: 'v1' };
+  const claim = { id: 'outbox-id', version: 'v1' };
 
   it('continues to multipart cleanup and outbox dispatch after an expiry delete fails', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -627,12 +719,9 @@ describe('scheduled export maintenance isolation', () => {
         .fn()
         .mockResolvedValue([{ id: 'failed-id', multipart_upload_id: 'upload-id' }]),
       clearMultipartUpload: vi.fn(),
-      pendingOutbox: vi
-        .fn()
-        .mockResolvedValue([{ id: 'outbox-id', export_id: 'export-id', generation: 2 }]),
-      claimOutboxGeneration: vi.fn().mockResolvedValue(claim),
-      completeOutboxClaim: vi.fn(),
-      releaseOutboxClaim: vi.fn(),
+      claimPendingOutbox: vi.fn().mockResolvedValue([claimedRow]),
+      completeOutboxClaims: vi.fn(),
+      releaseOutboxClaims: vi.fn(),
     };
     const env = {
       EXPORT_BUCKET: {
@@ -650,7 +739,8 @@ describe('scheduled export maintenance isolation', () => {
     expect(send).toHaveBeenCalledWith(
       expect.objectContaining({ exportId: 'export-id', generation: 2 })
     );
-    expect(state.releaseOutboxClaim).not.toHaveBeenCalled();
+    expect(state.completeOutboxClaims).toHaveBeenCalledWith([claim]);
+    expect(state.releaseOutboxClaims).not.toHaveBeenCalled();
     warn.mockRestore();
   });
 
@@ -662,10 +752,9 @@ describe('scheduled export maintenance isolation', () => {
         .fn()
         .mockResolvedValue([{ id: 'failed-id', multipart_upload_id: 'upload-id' }]),
       clearMultipartUpload: vi.fn(),
-      pendingOutbox: vi.fn().mockResolvedValue([]),
-      claimOutboxGeneration: vi.fn(),
-      completeOutboxClaim: vi.fn(),
-      releaseOutboxClaim: vi.fn(),
+      claimPendingOutbox: vi.fn().mockResolvedValue([]),
+      completeOutboxClaims: vi.fn(),
+      releaseOutboxClaims: vi.fn(),
     };
     const env = {
       EXPORT_BUCKET: {
@@ -680,6 +769,7 @@ describe('scheduled export maintenance isolation', () => {
     await processScheduledExportWork(env, state);
 
     expect(state.clearMultipartUpload).toHaveBeenCalledWith('failed-id');
+    expect(state.completeOutboxClaims).not.toHaveBeenCalled();
   });
 
   it('continues to outbox dispatch after a failed multipart abort', async () => {
@@ -692,12 +782,9 @@ describe('scheduled export maintenance isolation', () => {
         .fn()
         .mockResolvedValue([{ id: 'failed-id', multipart_upload_id: 'upload-id' }]),
       clearMultipartUpload: vi.fn(),
-      pendingOutbox: vi
-        .fn()
-        .mockResolvedValue([{ id: 'outbox-id', export_id: 'export-id', generation: 2 }]),
-      claimOutboxGeneration: vi.fn().mockResolvedValue(claim),
-      completeOutboxClaim: vi.fn(),
-      releaseOutboxClaim: vi.fn(),
+      claimPendingOutbox: vi.fn().mockResolvedValue([claimedRow]),
+      completeOutboxClaims: vi.fn(),
+      releaseOutboxClaims: vi.fn(),
     };
     const env = {
       EXPORT_BUCKET: {
@@ -715,7 +802,7 @@ describe('scheduled export maintenance isolation', () => {
     expect(send).toHaveBeenCalledWith(
       expect.objectContaining({ exportId: 'export-id', generation: 2 })
     );
-    expect(state.releaseOutboxClaim).not.toHaveBeenCalled();
+    expect(state.releaseOutboxClaims).not.toHaveBeenCalled();
     warn.mockRestore();
   });
 
@@ -730,13 +817,12 @@ describe('scheduled export maintenance isolation', () => {
       markExpired: vi.fn(),
       failedMultipartUploads: vi.fn().mockResolvedValue([]),
       clearMultipartUpload: vi.fn(),
-      pendingOutbox: vi.fn().mockResolvedValue([
-        { id: 'outbox-1', export_id: 'export-1', generation: 1 },
-        { id: 'outbox-2', export_id: 'export-2', generation: 2 },
+      claimPendingOutbox: vi.fn().mockResolvedValue([
+        { id: 'outbox-1', export_id: 'export-1', generation: 1, version: 'v1' },
+        { id: 'outbox-2', export_id: 'export-2', generation: 2, version: 'v2' },
       ]),
-      claimOutboxGeneration: vi.fn().mockResolvedValue(claim),
-      completeOutboxClaim: vi.fn(),
-      releaseOutboxClaim: vi.fn(),
+      completeOutboxClaims: vi.fn(),
+      releaseOutboxClaims: vi.fn(),
     };
     const env = {
       EXPORT_BUCKET: { delete: vi.fn(), resumeMultipartUpload: vi.fn() },
@@ -745,8 +831,12 @@ describe('scheduled export maintenance isolation', () => {
 
     await processScheduledExportWork(env, state);
 
-    expect(state.releaseOutboxClaim).toHaveBeenCalledExactlyOnceWith(claim);
-    expect(state.completeOutboxClaim).toHaveBeenCalledExactlyOnceWith(claim);
+    expect(state.releaseOutboxClaims).toHaveBeenCalledExactlyOnceWith([
+      { id: 'outbox-1', version: 'v1' },
+    ]);
+    expect(state.completeOutboxClaims).toHaveBeenCalledExactlyOnceWith([
+      { id: 'outbox-2', version: 'v2' },
+    ]);
     expect(send).toHaveBeenLastCalledWith({
       version: 1,
       operation: 'generate',
@@ -754,6 +844,213 @@ describe('scheduled export maintenance isolation', () => {
       generation: 2,
     });
     warn.mockRestore();
+  });
+
+  it('dispatches claimed rows with one batched queue call and completes the claims', async () => {
+    const send = vi.fn();
+    const sendBatch = vi.fn();
+    const state = {
+      expiredObjects: vi.fn().mockResolvedValue([]),
+      markExpired: vi.fn(),
+      failedMultipartUploads: vi.fn().mockResolvedValue([]),
+      clearMultipartUpload: vi.fn(),
+      claimPendingOutbox: vi.fn().mockResolvedValue([
+        { id: 'outbox-1', export_id: 'export-1', generation: 1, version: 'v1' },
+        { id: 'outbox-2', export_id: 'export-2', generation: 2, version: 'v2' },
+      ]),
+      completeOutboxClaims: vi.fn(),
+      releaseOutboxClaims: vi.fn(),
+    };
+    const env = {
+      EXPORT_BUCKET: { delete: vi.fn(), resumeMultipartUpload: vi.fn() },
+      EXPORT_QUEUE: { send, sendBatch },
+    };
+
+    await processScheduledExportWork(env, state);
+
+    expect(sendBatch).toHaveBeenCalledExactlyOnceWith([
+      { body: { version: 1, operation: 'generate', exportId: 'export-1', generation: 1 } },
+      { body: { version: 1, operation: 'generate', exportId: 'export-2', generation: 2 } },
+    ]);
+    expect(send).not.toHaveBeenCalled();
+    expect(state.completeOutboxClaims).toHaveBeenCalledExactlyOnceWith([
+      { id: 'outbox-1', version: 'v1' },
+      { id: 'outbox-2', version: 'v2' },
+    ]);
+    expect(state.releaseOutboxClaims).not.toHaveBeenCalled();
+  });
+
+  it('releases all claims when the batched queue send fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const state = {
+      expiredObjects: vi.fn().mockResolvedValue([]),
+      markExpired: vi.fn(),
+      failedMultipartUploads: vi.fn().mockResolvedValue([]),
+      clearMultipartUpload: vi.fn(),
+      claimPendingOutbox: vi.fn().mockResolvedValue([
+        { id: 'outbox-1', export_id: 'export-1', generation: 1, version: 'v1' },
+        { id: 'outbox-2', export_id: 'export-2', generation: 2, version: 'v2' },
+      ]),
+      completeOutboxClaims: vi.fn(),
+      releaseOutboxClaims: vi.fn(),
+    };
+    const env = {
+      EXPORT_BUCKET: { delete: vi.fn(), resumeMultipartUpload: vi.fn() },
+      EXPORT_QUEUE: {
+        send: vi.fn(),
+        sendBatch: vi.fn().mockRejectedValue(new Error('Queue unavailable')),
+      },
+    };
+
+    await processScheduledExportWork(env, state);
+
+    expect(state.completeOutboxClaims).not.toHaveBeenCalled();
+    expect(state.releaseOutboxClaims).toHaveBeenCalledExactlyOnceWith([
+      { id: 'outbox-1', version: 'v1' },
+      { id: 'outbox-2', version: 'v2' },
+    ]);
+    warn.mockRestore();
+  });
+
+  it('does not let a failed claim release mask the batch queue failure', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const state = {
+      expiredObjects: vi.fn().mockResolvedValue([]),
+      markExpired: vi.fn(),
+      failedMultipartUploads: vi.fn().mockResolvedValue([]),
+      clearMultipartUpload: vi.fn(),
+      claimPendingOutbox: vi.fn().mockResolvedValue([
+        { id: 'outbox-1', export_id: 'export-1', generation: 1, version: 'v1' },
+        { id: 'outbox-2', export_id: 'export-2', generation: 2, version: 'v2' },
+      ]),
+      completeOutboxClaims: vi.fn(),
+      releaseOutboxClaims: vi.fn().mockRejectedValue(new Error('State unavailable')),
+    };
+    const env = {
+      EXPORT_BUCKET: { delete: vi.fn(), resumeMultipartUpload: vi.fn() },
+      EXPORT_QUEUE: {
+        send: vi.fn(),
+        sendBatch: vi.fn().mockRejectedValue(new Error('Queue unavailable')),
+      },
+    };
+
+    await expect(processScheduledExportWork(env, state)).resolves.toBeUndefined();
+
+    const events = warn.mock.calls.map(
+      call => JSON.parse(String(call[0])) as Record<string, unknown>
+    );
+    expect(events).toEqual([
+      expect.objectContaining({
+        event: 'export_outbox_dispatch_failed',
+        exportId: 'export-1',
+        stage: 'release',
+        errorName: 'Error',
+      }),
+      expect.objectContaining({
+        event: 'export_outbox_dispatch_failed',
+        exportId: 'export-2',
+        stage: 'release',
+        errorName: 'Error',
+      }),
+      expect.objectContaining({
+        event: 'export_outbox_dispatch_failed',
+        exportId: 'export-1',
+        errorName: 'Error',
+      }),
+      expect.objectContaining({
+        event: 'export_outbox_dispatch_failed',
+        exportId: 'export-2',
+        errorName: 'Error',
+      }),
+    ]);
+    expect(state.completeOutboxClaims).not.toHaveBeenCalled();
+  });
+
+  it('continues dispatching later rows when a claim state update fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const send = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Queue unavailable'))
+      .mockResolvedValueOnce(undefined);
+    const state = {
+      expiredObjects: vi.fn().mockResolvedValue([]),
+      markExpired: vi.fn(),
+      failedMultipartUploads: vi.fn().mockResolvedValue([]),
+      clearMultipartUpload: vi.fn(),
+      claimPendingOutbox: vi.fn().mockResolvedValue([
+        { id: 'outbox-1', export_id: 'export-1', generation: 1, version: 'v1' },
+        { id: 'outbox-2', export_id: 'export-2', generation: 2, version: 'v2' },
+      ]),
+      completeOutboxClaims: vi.fn().mockRejectedValueOnce(new Error('State unavailable')),
+      releaseOutboxClaims: vi.fn().mockRejectedValueOnce(new Error('State unavailable')),
+    };
+    const env = {
+      EXPORT_BUCKET: { delete: vi.fn(), resumeMultipartUpload: vi.fn() },
+      EXPORT_QUEUE: { send },
+    };
+
+    await expect(processScheduledExportWork(env, state)).resolves.toBeUndefined();
+
+    expect(state.releaseOutboxClaims).toHaveBeenCalledExactlyOnceWith([
+      { id: 'outbox-1', version: 'v1' },
+    ]);
+    expect(state.completeOutboxClaims).toHaveBeenCalledExactlyOnceWith([
+      { id: 'outbox-2', version: 'v2' },
+    ]);
+    expect(send).toHaveBeenLastCalledWith({
+      version: 1,
+      operation: 'generate',
+      exportId: 'export-2',
+      generation: 2,
+    });
+    const events = warn.mock.calls.map(
+      call => JSON.parse(String(call[0])) as Record<string, unknown>
+    );
+    expect(events.map(event => [event.event, event.stage])).toEqual([
+      ['export_outbox_dispatch_failed', 'release'],
+      ['export_outbox_dispatch_failed', undefined],
+      ['export_outbox_dispatch_failed', 'complete'],
+    ]);
+  });
+
+  it('does not log dispatched rows when the batch claim completion fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const state = {
+      expiredObjects: vi.fn().mockResolvedValue([]),
+      markExpired: vi.fn(),
+      failedMultipartUploads: vi.fn().mockResolvedValue([]),
+      clearMultipartUpload: vi.fn(),
+      claimPendingOutbox: vi.fn().mockResolvedValue([
+        { id: 'outbox-1', export_id: 'export-1', generation: 1, version: 'v1' },
+        { id: 'outbox-2', export_id: 'export-2', generation: 2, version: 'v2' },
+      ]),
+      completeOutboxClaims: vi.fn().mockRejectedValue(new Error('State unavailable')),
+      releaseOutboxClaims: vi.fn(),
+    };
+    const env = {
+      EXPORT_BUCKET: { delete: vi.fn(), resumeMultipartUpload: vi.fn() },
+      EXPORT_QUEUE: { send: vi.fn(), sendBatch: vi.fn() },
+    };
+
+    await expect(processScheduledExportWork(env, state)).resolves.toBeUndefined();
+
+    expect(log).not.toHaveBeenCalled();
+    const events = warn.mock.calls.map(
+      call => JSON.parse(String(call[0])) as Record<string, unknown>
+    );
+    expect(events).toEqual([
+      expect.objectContaining({
+        event: 'export_outbox_dispatch_failed',
+        exportId: 'export-1',
+        stage: 'complete',
+      }),
+      expect.objectContaining({
+        event: 'export_outbox_dispatch_failed',
+        exportId: 'export-2',
+        stage: 'complete',
+      }),
+    ]);
   });
 });
 
@@ -877,6 +1174,246 @@ describe('source advance', () => {
   });
 });
 
+describe('streamExportSources', () => {
+  const subject = { type: 'user' as const, kiloUserId: 'user-1' };
+  const snapshotAt = '2026-01-01T00:00:00.000000Z';
+
+  function streamingWriter(onWrite?: (call: number) => Promise<void> | void): {
+    chunks: Uint8Array[];
+    write: (chunk: Uint8Array) => Promise<unknown>;
+  } {
+    const chunks: Uint8Array[] = [];
+    const write = vi.fn(async (chunk: Uint8Array) => {
+      await onWrite?.(write.mock.calls.length);
+      chunks.push(chunk);
+    });
+    return { chunks, write };
+  }
+
+  it('starts the next page read while the current page is still being written', async () => {
+    const readPage = vi.fn(async ({ cursor }: { cursor: ExportCursor | null }) =>
+      cursor
+        ? {
+            records: [{ source: 'widgets', field: 'id', value: '2' }],
+            nextCursor: null,
+          }
+        : {
+            records: [{ source: 'widgets', field: 'id', value: '1' }],
+            nextCursor: { key: ['1'] },
+          }
+    );
+    const adapter: SourceAdapter = { name: 'widgets', warehouseTable: 'widgets', readPage };
+    let releaseWrite!: () => void;
+    const writeGate = new Promise<void>(resolve => {
+      releaseWrite = resolve;
+    });
+    let writeStarted!: () => void;
+    const firstWriteStarted = new Promise<void>(resolve => {
+      writeStarted = resolve;
+    });
+    let writes = 0;
+    const writer = {
+      write: vi.fn(async () => {
+        writes += 1;
+        if (writes === 1) {
+          writeStarted();
+          await writeGate;
+        }
+      }),
+    };
+
+    const running = streamExportSources({
+      adapters: [adapter],
+      initialAdapter: adapter,
+      subject,
+      snapshotAt,
+      writer,
+      encoder: new TextEncoder(),
+      processingStartedAt: Date.now(),
+    });
+
+    await firstWriteStarted;
+    const readsWhileWriting = readPage.mock.calls.length;
+    releaseWrite();
+    const result = await running;
+
+    expect(readsWhileWriting).toBe(2);
+    expect(result.failedSources).toEqual([]);
+    expect(result.pageCount).toBe(2);
+    expect(result.recordCount).toBe(2);
+  });
+
+  it('keeps at most one warehouse query in flight and preserves page and source order', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const first: SourceAdapter = {
+      name: 'first',
+      warehouseTable: 'first',
+      readPage: async ({ cursor }) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await Promise.resolve();
+        inFlight -= 1;
+        return cursor
+          ? { records: [{ source: 'first', field: 'id', value: '2' }], nextCursor: null }
+          : {
+              records: [{ source: 'first', field: 'id', value: '1' }],
+              nextCursor: { key: ['1'] },
+            };
+      },
+    };
+    const second: SourceAdapter = {
+      name: 'second',
+      warehouseTable: 'second',
+      readPage: async ({ cursor }) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await Promise.resolve();
+        inFlight -= 1;
+        return cursor
+          ? { records: [{ source: 'second', field: 'id', value: '4' }], nextCursor: null }
+          : {
+              records: [{ source: 'second', field: 'id', value: '3' }],
+              nextCursor: { key: ['1'] },
+            };
+      },
+    };
+    const writer = streamingWriter();
+
+    const result = await streamExportSources({
+      adapters: [first, second],
+      initialAdapter: first,
+      subject,
+      snapshotAt,
+      writer,
+      encoder: new TextEncoder(),
+      processingStartedAt: Date.now(),
+    });
+
+    const output = writer.chunks.map(chunk => new TextDecoder().decode(chunk)).join('');
+    expect(maxInFlight).toBe(1);
+    expect(output).toBe(
+      [
+        { source: 'first', field: 'id', value: '1' },
+        { source: 'first', field: 'id', value: '2' },
+        { source: 'second', field: 'id', value: '3' },
+        { source: 'second', field: 'id', value: '4' },
+      ]
+        .map(record => `${JSON.stringify(record)}\n`)
+        .join('')
+    );
+    expect(result).toMatchObject({ failedSources: [], pageCount: 4, recordCount: 4 });
+  });
+
+  it('isolates a prefetched cross-source read failure and advances past it', async () => {
+    const failed = vi.fn();
+    const a: SourceAdapter = {
+      name: 'a',
+      warehouseTable: 'a',
+      readPage: async () => ({
+        records: [{ source: 'a', field: 'id', value: '1' }],
+        nextCursor: null,
+      }),
+    };
+    const b: SourceAdapter = {
+      name: 'b',
+      warehouseTable: 'b',
+      readPage: async () => {
+        throw new Error('table b is unavailable');
+      },
+    };
+    const c: SourceAdapter = {
+      name: 'c',
+      warehouseTable: 'c',
+      readPage: async () => ({
+        records: [{ source: 'c', field: 'id', value: '3' }],
+        nextCursor: null,
+      }),
+    };
+    const writer = streamingWriter();
+
+    const result = await streamExportSources({
+      adapters: [a, b, c],
+      initialAdapter: a,
+      subject,
+      snapshotAt,
+      writer,
+      encoder: new TextEncoder(),
+      processingStartedAt: Date.now(),
+      onSourceFailed: failed,
+    });
+
+    expect(result.failedSources).toEqual(['b']);
+    expect(failed).toHaveBeenCalledWith('b', expect.any(Error));
+    expect(result.recordCount).toBe(2);
+    expect(writer.chunks.map(chunk => new TextDecoder().decode(chunk)).join('')).toContain(
+      '"source":"c"'
+    );
+  });
+
+  it('propagates a terminal error raised by a prefetched read unchanged', async () => {
+    const terminal = new TerminalExportError(
+      'export_identity_row_missing',
+      'Your account was not found in the data snapshot this export reads from.',
+      'Identity row was not present in the export warehouse'
+    );
+    const a: SourceAdapter = {
+      name: 'a',
+      warehouseTable: 'a',
+      readPage: async () => ({
+        records: [{ source: 'a', field: 'id', value: '1' }],
+        nextCursor: null,
+      }),
+    };
+    const b: SourceAdapter = {
+      name: 'b',
+      warehouseTable: 'b',
+      readPage: async () => {
+        throw terminal;
+      },
+    };
+    const onSourceFailed = vi.fn();
+
+    await expect(
+      streamExportSources({
+        adapters: [a, b],
+        initialAdapter: a,
+        subject,
+        snapshotAt,
+        writer: streamingWriter(),
+        encoder: new TextEncoder(),
+        processingStartedAt: Date.now(),
+        onSourceFailed,
+      })
+    ).rejects.toBe(terminal);
+    expect(onSourceFailed).not.toHaveBeenCalled();
+  });
+
+  it('does not launch a lookahead read once the source processing deadline has passed', async () => {
+    const readPage = vi.fn(async () => ({
+      records: [{ source: 'widgets', field: 'id', value: '1' }],
+      nextCursor: { key: ['1'] },
+    }));
+    const adapter: SourceAdapter = { name: 'widgets', warehouseTable: 'widgets', readPage };
+    const times = [0, 1_000_000];
+    const now = vi.fn(() => times.shift() ?? 1_000_000);
+
+    await expect(
+      streamExportSources({
+        adapters: [adapter],
+        initialAdapter: adapter,
+        subject,
+        snapshotAt,
+        writer: streamingWriter(),
+        encoder: new TextEncoder(),
+        processingStartedAt: 0,
+        now,
+      })
+    ).rejects.toMatchObject({ failureCode: 'export_deadline_exceeded' });
+    expect(readPage).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('dispatchReadyNotifications', () => {
   const pending = { pendingNotifications: async () => [{ id: 'export-1' }, { id: 'export-2' }] };
   const sts = (minted: unknown[]) => ({
@@ -900,7 +1437,7 @@ describe('dispatchReadyNotifications', () => {
     },
   });
 
-  it('sends each ready callback with a web:user-data-exports.ready STS token under sts', async () => {
+  it('sends each ready callback with a web:user-data-exports.ready STS token on the local stack', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const minted: unknown[] = [];
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null));
@@ -908,8 +1445,9 @@ describe('dispatchReadyNotifications', () => {
     await dispatchReadyNotifications(
       {
         USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
-        WEB_INTERNAL_AUTH: 'sts',
+        STS_ISSUER: LOCAL_STS_ISSUER,
         STS: sts(minted),
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-user-data-export-test-broker-key',
       },
       pending
     );
@@ -929,7 +1467,7 @@ describe('dispatchReadyNotifications', () => {
     ]);
   });
 
-  it('sends the internal secret, and mints nothing, while WEB_INTERNAL_AUTH is unset', async () => {
+  it('sends the internal secret, and mints nothing, outside production and the local stack', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const minted: unknown[] = [];
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null));
@@ -939,6 +1477,7 @@ describe('dispatchReadyNotifications', () => {
       {
         USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
         STS: { ...sts(minted), getBundle },
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-user-data-export-test-broker-key',
       },
       pending
     );
@@ -971,7 +1510,7 @@ describe('dispatchReadyNotifications', () => {
     await dispatchReadyNotifications(
       {
         USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
-        WEB_INTERNAL_AUTH: 'sts',
+        WORKER_ENV: 'production',
       },
       pending
     );
@@ -992,6 +1531,7 @@ describe('dispatchReadyNotifications', () => {
         USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
         WORKER_ENV: 'production',
         STS: sts(minted),
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-user-data-export-test-broker-key',
       },
       state
     );
@@ -1017,15 +1557,16 @@ describe('dispatchReadyNotifications', () => {
       {
         USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
         WORKER_ENV: 'production',
-        WEB_INTERNAL_AUTH: 'legacy',
         STS: { getBundle, mintTokens },
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-user-data-export-test-broker-key',
       },
       pending
     );
 
-    expect(mintTokens).toHaveBeenCalledWith({
-      tokens: [{ audience: 'web', scope: 'web:user-data-exports.ready' }],
-    });
+    expect(mintTokens).toHaveBeenCalledWith(
+      { tokens: [{ audience: 'web', scope: 'web:user-data-exports.ready' }] },
+      expect.any(String)
+    );
     expect(fetchMock).not.toHaveBeenCalled();
     expect(getBundle).not.toHaveBeenCalled();
   });
@@ -1042,5 +1583,110 @@ describe('dispatchReadyNotifications', () => {
     ).resolves.toBeUndefined();
 
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('writeExportRecords', () => {
+  const records = [
+    { source: 'kilocode_users', field: 'email', value: 'a@example.com' },
+    { source: 'kilocode_users', field: 'name', value: 'Zoë 🚀' },
+    { source: 'kilocode_users', field: 'active', value: true },
+  ];
+
+  function collectingWriter() {
+    const chunks: Uint8Array[] = [];
+    return {
+      chunks,
+      write: vi.fn(async (chunk: Uint8Array) => {
+        chunks.push(chunk);
+      }),
+    };
+  }
+
+  it('writes byte-for-byte identical JSONL with bounded chunk writes', async () => {
+    const writer = collectingWriter();
+    const encoder = new TextEncoder();
+    const bytes = await writeExportRecords(records, writer, { encoder, maxChunkChars: 128 });
+    const expected = encoder.encode(records.map(record => `${JSON.stringify(record)}\n`).join(''));
+
+    expect(writer.chunks.length).toBeGreaterThan(1);
+    expect(writer.chunks.length).toBeLessThan(records.length);
+    expect(writer.write).toHaveBeenCalledTimes(writer.chunks.length);
+
+    const combined = new Uint8Array(bytes);
+    let offset = 0;
+    for (const chunk of writer.chunks) {
+      const text = new TextDecoder().decode(chunk);
+      expect(text.length).toBeLessThanOrEqual(128);
+      expect(text.endsWith('\n')).toBe(true);
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    expect(offset).toBe(bytes);
+    expect(combined).toEqual(expected);
+  });
+
+  it('counts UTF-8 bytes rather than UTF-16 code units', async () => {
+    const writer = collectingWriter();
+    const value = 'Zoë 🚀';
+    const bytes = await writeExportRecords(
+      [{ source: 'kilocode_users', field: 'name', value }],
+      writer
+    );
+
+    const serialized = JSON.stringify({ source: 'kilocode_users', field: 'name', value });
+    expect(bytes).toBe(new TextEncoder().encode(`${serialized}\n`).byteLength);
+    expect(bytes).toBeGreaterThan(serialized.length + 1);
+  });
+
+  it('performs zero encodes and zero writes for an empty page', async () => {
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    const writer = collectingWriter();
+
+    try {
+      await expect(writeExportRecords([], writer, { encoder: new TextEncoder() })).resolves.toBe(0);
+
+      expect(encode).not.toHaveBeenCalled();
+      expect(writer.write).not.toHaveBeenCalled();
+    } finally {
+      encode.mockRestore();
+    }
+  });
+
+  it('flushes a single record larger than the chunk bound on its own', async () => {
+    const oversized = { source: 'kilocode_users', field: 'bio', value: 'x'.repeat(200) };
+    const writer = collectingWriter();
+
+    const bytes = await writeExportRecords([oversized], writer, { maxChunkChars: 128 });
+
+    expect(writer.chunks).toHaveLength(1);
+    expect(bytes).toBe(writer.chunks[0]?.byteLength);
+    expect(new TextDecoder().decode(writer.chunks[0])).toBe(`${JSON.stringify(oversized)}\n`);
+  });
+
+  it('encodes once per written chunk rather than once per record', async () => {
+    const many = Array.from({ length: 500 }, (_, index) => ({
+      source: 'kilocode_users',
+      field: 'row',
+      value: index,
+    }));
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    const writer = collectingWriter();
+
+    try {
+      await writeExportRecords(many, writer, { encoder: new TextEncoder() });
+
+      expect(writer.write.mock.calls.length).toBeLessThan(many.length / 10);
+      expect(encode).toHaveBeenCalledTimes(writer.write.mock.calls.length);
+    } finally {
+      encode.mockRestore();
+    }
+  });
+
+  it('propagates writer rejections unchanged', async () => {
+    const failure = new Error('stream aborted');
+    const writer = { write: vi.fn().mockRejectedValue(failure) };
+
+    await expect(writeExportRecords(records, writer)).rejects.toBe(failure);
   });
 });

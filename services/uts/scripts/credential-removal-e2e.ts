@@ -13,7 +13,10 @@ import pg from 'pg';
 import { isLoopbackHost } from './connection';
 import { localDatabaseUrl } from './e2e-store';
 
-// Run one local mint Worker with credential removal and SSO policy checks enabled, and one with only authority sync.
+// Run one local mint Worker with UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE=on at UTS_E2E_BASE_URL and
+// one with it off at UTS_E2E_DISABLED_BASE_URL; UTS_E2E_ADMIN_URL is the admin Postgres
+// connection. The expected 503 Retry-After: 60 response is the unbound IDENTITY_STORE route
+// guard, not the SSO policy mode.
 function base(name: string) {
   const url = new URL(process.env[name] ?? '');
   assert(
@@ -251,13 +254,16 @@ try {
     source_version: 8,
     credential: { kind: 'passkey', credential_id: randomBytes(32).toString('base64url') },
   };
-  const lateAnswer = await postRevocation(path, lateRemoval);
-  assert.equal(lateAnswer.status, 409);
-  assert.deepEqual(lateAnswer.body, {
-    outcome: 'refused',
-    error: 'credential_recovery_required',
-    operation_id: lateRemoval.operation_id,
+  // Google still signs the account in, so a passkey removal it never held changes nothing.
+  assert.deepEqual(await postRevocation(path, lateRemoval), {
+    status: 200,
+    retry: null,
+    body: { outcome: 'already_applied', operation_id: lateRemoval.operation_id },
   });
+  assert.deepEqual(
+    (await admin.query('SELECT status::text FROM uts.accounts WHERE id = $1', [lateSubject])).rows,
+    [{ status: 'active' }]
+  );
 
   const mailboxSubject = `mailbox-move-e2e:${randomUUID()}`;
   const oldEmail = `${randomUUID()}@example.test`;

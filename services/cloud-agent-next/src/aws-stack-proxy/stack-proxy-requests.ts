@@ -1,11 +1,14 @@
+import { Buffer } from 'node:buffer';
 import { validateGitCommitForSigning } from '@kilocode/encryption';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
+  AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS,
   awsStackProxyWorkerMessageSchema,
   type AwsStackProxyGrant,
   type AwsStackProxyMessage,
   type AwsStackProxyWorkerMessage,
 } from '@kilocode/worker-utils/aws-stack-proxy';
+import { GIT_TOKEN_RPC_SCM_REDEMPTION_METHODS } from '@kilocode/sts-contracts';
 import type { AwsEgressProof } from '../egress/aws-egress-identity.js';
 import type { AwsScmAdmission } from '../egress/aws-scm-admission.js';
 import type {
@@ -13,9 +16,14 @@ import type {
   AwsNetworkSecretRequest,
 } from '../egress/aws-network-secret-admission.js';
 import { logger } from '../logger.js';
-import { verifyRuntimeCredentialProxyHandle } from '../runtime-credential-proxy.js';
+import {
+  resolveRuntimeHandleIssuer,
+  runtimeHandleVerificationMethod,
+  verifyRuntimeCredentialProxyHandle,
+} from '../runtime-credential-proxy.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import { redeemScmCapabilityHeaders } from '../scm-broker/managed-forwarding.js';
+import { gitTokenRpcAuth } from '../services/git-token-rpc-auth.js';
 import type { ControlPlaneScmForwardAdmissionResult } from '../shared/control-plane-protocol.js';
 import { isControlSession } from '../session-identity.js';
 import type { Env } from '../types.js';
@@ -39,6 +47,25 @@ const PUBLIC_SCM_DOWNLOAD_HEADERS: [string, string][] = [
   ['deploy-token', ''],
   ['x-gitlab-static-object-token', ''],
 ];
+
+const METHOD_OVERRIDE_HEADER_NAMES = new Set<string>(AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS);
+const METHOD_OVERRIDE_CLEARING_HEADERS: [string, string][] =
+  AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS.map((name): [string, string] => [name, '']);
+
+/**
+ * Clears HTTP method-override headers on every forward decision. Admission and capability
+ * redemption see only the request's real method, so upstream hosts must not see an override.
+ */
+function withMethodOverrideClearing(
+  headers: readonly (readonly [string, string])[]
+): [string, string][] {
+  return [
+    ...headers
+      .filter(([name]) => !METHOD_OVERRIDE_HEADER_NAMES.has(name.toLowerCase()))
+      .map(([name, value]) => [name, value] as [string, string]),
+    ...METHOD_OVERRIDE_CLEARING_HEADERS,
+  ];
+}
 
 /** The grant's owner decides; the stack proxy DO only routes. Builds own their builder's grant. */
 function owner(env: Env, grant: AwsStackProxyGrant) {
@@ -67,17 +94,58 @@ function owner(env: Env, grant: AwsStackProxyGrant) {
   };
 }
 
+type Uint8ArrayWithFromBase64 = Uint8ArrayConstructor & {
+  fromBase64?: (base64: string) => Uint8Array;
+};
+
+const BASE64_WHITESPACE_TEST = /[\t\n\f\r ]/;
+const BASE64_WHITESPACE = /[\t\n\f\r ]+/g;
+
 function decodeBase64(value: string): Uint8Array {
-  const binary = atob(value);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-  return bytes;
+  const fromBase64 = (Uint8Array as Uint8ArrayWithFromBase64).fromBase64;
+  if (typeof fromBase64 === 'function') return fromBase64(value);
+  // Match atob and Uint8Array.fromBase64: ignore ASCII whitespace and allow unpadded input.
+  const normalized = BASE64_WHITESPACE_TEST.test(value)
+    ? value.replace(BASE64_WHITESPACE, '')
+    : value;
+  const len = normalized.length;
+  if (len === 0) return new Uint8Array(0);
+  if (
+    len % 4 === 1 ||
+    Buffer.byteLength(normalized, 'utf8') !== len ||
+    normalized.includes('-') ||
+    normalized.includes('_')
+  ) {
+    throw new Error('Invalid base64 payload');
+  }
+  const firstPad = normalized.indexOf('=');
+  let padCount = 0;
+  if (firstPad !== -1) {
+    if (
+      len % 4 !== 0 ||
+      firstPad < len - 2 ||
+      (firstPad === len - 2 && normalized.charCodeAt(len - 1) !== 61)
+    ) {
+      throw new Error('Invalid base64 payload');
+    }
+    padCount = len - firstPad;
+  }
+  const decoded = Buffer.from(normalized, 'base64');
+  const expectedLen = Math.floor(((len - padCount) * 3) / 4);
+  if (decoded.byteLength !== expectedLen) {
+    throw new Error('Invalid base64 payload');
+  }
+  // Buffer.from can return a view into Node's shared pool; expose standalone bytes.
+  return decoded.byteOffset === 0 && decoded.buffer.byteLength === decoded.byteLength
+    ? new Uint8Array(decoded.buffer, 0, decoded.byteLength)
+    : new Uint8Array(decoded);
 }
 
 async function decideScm(
   env: Env,
   grant: AwsStackProxyGrant,
-  message: Extract<ProxyRequest, { type: 'scm' }>
+  message: Extract<ProxyRequest, { type: 'scm' }>,
+  ctx?: SecretsExecutionContext
 ): Promise<ScmDecision> {
   const presented = new Map(message.headers);
   const admission: ControlPlaneScmForwardAdmissionResult = await owner(env, grant).admitScm({
@@ -97,31 +165,42 @@ async function decideScm(
   if (admission.authority.type === 'unmanaged')
     return {
       kind: 'forward',
-      headers:
+      headers: withMethodOverrideClearing(
         admission.authority.exception === 'public-scm-download'
           ? PUBLIC_SCM_DOWNLOAD_HEADERS
-          : message.headers,
+          : message.headers
+      ),
     };
+  let body: { contentType: string; body: Uint8Array } | undefined;
+  if (message.body !== undefined) {
+    const decoded = decodeBase64(message.body.base64);
+    // Do not retain the base64 string alongside the decoded bytes across downstream RPCs.
+    message.body.base64 = '';
+    body = { contentType: message.body.contentType, body: decoded };
+  }
+  const rpcAuth = await gitTokenRpcAuth(
+    env,
+    GIT_TOKEN_RPC_SCM_REDEMPTION_METHODS[admission.authority.provider],
+    ctx
+  );
   const redeemed = await redeemScmCapabilityHeaders(
     {
       method: message.method,
       url: message.url,
-      ...(message.body === undefined
-        ? {}
-        : {
-            contentType: message.body.contentType,
-            body: decodeBase64(message.body.base64),
-          }),
+      ...(body === undefined ? {} : body),
     },
     env.GIT_TOKEN_SERVICE,
     { provider: admission.authority.provider, capability: admission.authority.capability },
-    admission.authority.outboundContainerId
+    admission.authority.outboundContainerId,
+    rpcAuth
   );
   if (!redeemed) return { kind: 'deny', status: 502 };
   return {
     kind: 'forward',
-    headers: Object.entries(redeemed.headers).flatMap(([name, value]) =>
-      value === undefined ? [] : [[name.toLowerCase(), value] as [string, string]]
+    headers: withMethodOverrideClearing(
+      Object.entries(redeemed.headers).flatMap(([name, value]) =>
+        value === undefined ? [] : [[name.toLowerCase(), value] as [string, string]]
+      )
     ),
   };
 }
@@ -188,9 +267,15 @@ async function answerGitSign(
   } catch {
     return deny(400, 'malformed_payload');
   }
+  // Do not retain the base64 string alongside the decoded bytes across downstream RPCs.
+  message.commit.base64 = '';
   // A malformed commit or a tag object must cost no session read and no quota.
   const validation = validateGitCommitForSigning(commitBytes);
   if (!validation.ok) return deny(400, validation.reason);
+  const issuer = resolveRuntimeHandleIssuer(env.RUNTIME_HANDLE_ISSUER);
+  if (runtimeHandleVerificationMethod(issuer, message.handle) === null) {
+    return deny(401, 'handle_invalid');
+  }
   let claims;
   try {
     claims = await verifyRuntimeCredentialProxyHandle(env, message.handle, ctx);
@@ -332,7 +417,7 @@ export async function answerStackProxyRequest(
   }
   let result: ScmDecision = { kind: 'deny', status: 403 };
   try {
-    if (grant) result = await decideScm(env, grant, message);
+    if (grant) result = await decideScm(env, grant, message, ctx);
   } catch (error) {
     // Error messages can carry the target URL; log only the error class.
     logger

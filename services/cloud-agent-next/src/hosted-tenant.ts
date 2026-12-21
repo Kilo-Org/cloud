@@ -1,5 +1,6 @@
 import type { TRPCContext } from './types.js';
 import { TRPCError } from '@trpc/server';
+import { canonicalOrganizationId, sameOrganizationId } from './shared/organization-id.js';
 
 /**
  * The tenant a hosted CLI token is bound to: its verified organization, or `null` for the
@@ -16,11 +17,39 @@ export function assertHostedTenant(
   tenant: HostedTenant | undefined,
   organizationId: string | null | undefined
 ): void {
-  if (tenant === undefined || (organizationId ?? null) === tenant.organizationId) return;
+  if (tenant === undefined) return;
+  if (sameOrganizationId(tenant.organizationId, organizationId)) return;
   throw new TRPCError({
     code: 'FORBIDDEN',
     message: 'Credential is bound to another organization',
   });
+}
+
+function assertBoundTenantInput(ctx: TRPCContext, rawInput: unknown): void {
+  const tenant = effectiveHostedTenant(ctx);
+  if (tenant === undefined) return;
+  if (typeof rawInput !== 'object' || rawInput === null || Array.isArray(rawInput)) return;
+  const input = rawInput as Record<string, unknown>;
+  const candidates: unknown[] = [];
+  for (const key of ['organizationId', 'kilocodeOrganizationId']) {
+    if (Object.hasOwn(input, key) && input[key] !== undefined) candidates.push(input[key]);
+  }
+  const options = input.options;
+  if (typeof options === 'object' && options !== null && !Array.isArray(options)) {
+    const record = options as Record<string, unknown>;
+    if (
+      Object.hasOwn(record, 'kilocodeOrganizationId') &&
+      record.kilocodeOrganizationId !== undefined
+    )
+      candidates.push(record.kilocodeOrganizationId);
+  }
+  for (const value of candidates) {
+    assertHostedTenant(tenant, typeof value === 'string' ? value : null);
+  }
+}
+
+export function assertHostedTenantInput(ctx: TRPCContext, rawInput: unknown): void {
+  assertBoundTenantInput(ctx, rawInput);
 }
 
 /**
@@ -32,10 +61,15 @@ export function effectiveHostedTenant(ctx: {
   hostedTenant?: HostedTenant;
   legacyTokenOrganizationId?: string;
 }): HostedTenant | undefined {
-  if (ctx.hostedTenant !== undefined) return ctx.hostedTenant;
-  return ctx.legacyTokenOrganizationId === undefined
-    ? undefined
-    : { organizationId: ctx.legacyTokenOrganizationId };
+  if (ctx.hostedTenant !== undefined) {
+    if (ctx.hostedTenant.organizationId === null) return ctx.hostedTenant;
+    const organizationId = canonicalOrganizationId(ctx.hostedTenant.organizationId);
+    return organizationId === ctx.hostedTenant.organizationId
+      ? ctx.hostedTenant
+      : { organizationId };
+  }
+  if (ctx.legacyTokenOrganizationId === undefined) return undefined;
+  return { organizationId: canonicalOrganizationId(ctx.legacyTokenOrganizationId) };
 }
 
 export function expectedSessionOrganizationId(ctx: TRPCContext): string | null | undefined {

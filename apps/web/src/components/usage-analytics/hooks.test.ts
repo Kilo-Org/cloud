@@ -1,4 +1,4 @@
-import { periodToDateRange } from './hooks';
+import { periodToDateRange, shouldRetryUsageQuery } from './hooks';
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -90,5 +90,49 @@ describe('periodToDateRange', () => {
     expect(Date.parse(range.endDate) - Date.parse(range.startDate)).toBeLessThanOrEqual(
       366 * 24 * HOUR_MS
     );
+  });
+});
+
+describe('shouldRetryUsageQuery', () => {
+  it('retries transient server, timeout, rate-limit, and network failures twice', () => {
+    for (const error of [
+      { data: { code: 'INTERNAL_SERVER_ERROR' } },
+      { data: { code: 'TIMEOUT' } },
+      { data: { code: 'TOO_MANY_REQUESTS' } },
+      { data: { httpStatus: 408 } },
+      { data: { httpStatus: 503 } },
+      new TypeError('Failed to fetch'),
+    ]) {
+      expect(shouldRetryUsageQuery(0, error)).toBe(true);
+      expect(shouldRetryUsageQuery(1, error)).toBe(true);
+      expect(shouldRetryUsageQuery(2, error)).toBe(false);
+    }
+  });
+
+  it('classifies HTTP-only tRPC errors by response status', () => {
+    for (const status of [408, 429, 500, 502, 503]) {
+      const error = { meta: { response: { status } } };
+      expect(shouldRetryUsageQuery(0, error)).toBe(true);
+      expect(shouldRetryUsageQuery(1, error)).toBe(true);
+      expect(shouldRetryUsageQuery(2, error)).toBe(false);
+    }
+
+    for (const status of [400, 401, 403, 404]) {
+      expect(shouldRetryUsageQuery(0, { meta: { response: { status } } })).toBe(false);
+    }
+  });
+
+  it('fails fast on auth, client, not-found, and step-up errors', () => {
+    for (const error of [
+      { data: { code: 'UNAUTHORIZED' } },
+      { data: { code: 'FORBIDDEN' } },
+      { data: { code: 'BAD_REQUEST' } },
+      { data: { code: 'NOT_FOUND' } },
+      { data: { code: 'PRECONDITION_FAILED' } },
+      { data: { code: 'INTERNAL_SERVER_ERROR', stepUp: { code: 'MFA_REQUIRED' } } },
+      { data: { code: 'PARSE_ERROR' } },
+    ]) {
+      expect(shouldRetryUsageQuery(0, error)).toBe(false);
+    }
   });
 });

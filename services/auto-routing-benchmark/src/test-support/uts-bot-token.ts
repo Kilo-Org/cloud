@@ -76,16 +76,28 @@ export function mintingStsBinding(
   const binding = stsBinding(secrets, workload);
   return {
     ...binding,
-    mintTokens: vi.fn(async (request: { tokens: Array<{ audience: string; scope: string }> }) => ({
-      status: 'ok' as const,
-      tokens: request.tokens.map(token => ({
-        ...token,
-        status: 'issued' as const,
-        jti: 'fixture',
-        token: 'uts-sts-fixture',
-        expiresAt: Math.floor(Date.now() / 1000) + 300,
-      })),
-    })),
+    mintTokens: vi.fn(async (request: { tokens: Array<{ audience: string; scope: string }> }) => {
+      for (const token of request.tokens) {
+        if (
+          token.audience !== UTS_MINT_STS_REQUEST.audience ||
+          token.scope !== UTS_MINT_STS_REQUEST.scope
+        ) {
+          throw new Error(
+            `unexpected service token mint: audience=${token.audience} scope=${token.scope}`
+          );
+        }
+      }
+      return {
+        status: 'ok' as const,
+        tokens: request.tokens.map(token => ({
+          ...token,
+          status: 'issued' as const,
+          jti: 'fixture',
+          token: 'uts-sts-fixture',
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
+      };
+    }),
   };
 }
 

@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { TRPCError } from '@trpc/server';
-import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   organizations,
@@ -15,11 +15,10 @@ import {
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import {
-  SUPPORT_READ_MAX_DURATION_SECONDS,
-  SUPPORT_WRITE_MAX_DURATION_SECONDS,
   SUPPORT_WRITE_REQUEST_TTL_SECONDS,
-  isSupportAccessEnabled,
+  clampSupportDuration,
 } from '@kilocode/web-shared/lib/admin/support-access';
+
 import { userIsSuperadmin } from '@/lib/admin/admin-permissions';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 
@@ -60,14 +59,9 @@ function clampDuration(
   actionClass: SupportAccessActionClass,
   requested: number | undefined
 ): number {
-  const maximum =
-    actionClass === 'support_read'
-      ? SUPPORT_READ_MAX_DURATION_SECONDS
-      : SUPPORT_WRITE_MAX_DURATION_SECONDS;
-  const value = requested ?? maximum;
-  if (!Number.isInteger(value) || value <= 0)
+  if (requested !== undefined && (!Number.isInteger(requested) || requested <= 0))
     throw badRequest('Duration must be a positive integer');
-  return Math.min(value, maximum);
+  return clampSupportDuration(actionClass, requested);
 }
 
 async function lockGrantScope(
@@ -769,31 +763,23 @@ export async function listUnreviewedEmergencyGrants(): Promise<SupportAccessGran
 export async function getActiveSupportGrantsForOrganization(
   organizationId: string
 ): Promise<SupportAccessGrant[]> {
-  const organizationIds = [organizationId];
-  if (isSupportAccessEnabled()) {
-    const [target] = await db
-      .select({ parentOrganizationId: organizations.parent_organization_id })
-      .from(organizations)
-      .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
-      .limit(1);
-    if (target?.parentOrganizationId) {
-      const [liveParent] = await db
-        .select({ id: organizations.id })
-        .from(organizations)
-        .where(
-          and(eq(organizations.id, target.parentOrganizationId), isNull(organizations.deleted_at))
-        )
-        .limit(1);
-      if (liveParent) organizationIds.push(target.parentOrganizationId);
-    }
-  }
-
   return db
     .select()
     .from(support_access_grants)
     .where(
       and(
-        inArray(support_access_grants.organization_id, organizationIds),
+        or(
+          eq(support_access_grants.organization_id, organizationId),
+          sql`exists (
+            select 1
+            from organizations target
+            join organizations parent on parent.id = target.parent_organization_id
+            where target.id = ${organizationId}
+              and target.deleted_at is null
+              and parent.deleted_at is null
+              and parent.id = ${support_access_grants.organization_id}
+          )`
+        ),
         eq(support_access_grants.status, 'active'),
         sql`${support_access_grants.expires_at} > now()`
       )

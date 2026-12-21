@@ -2,8 +2,10 @@ import { type Window, windowRetryAfter } from '../windows';
 
 /**
  * The per-handle limit of the browser-session API (design 3): each isolate lets one session handle
- * make at most 60 calls a minute across `read`, `token`, `end`, `end-all`, `devices/list` and
- * `devices/revoke`, counted before the statement runs. The BFF calls UTS only when its cached
+ * make at most 60 calls a minute across `read`, `token`, `tickets`, `method-add`, `end`, `end-all`,
+ * `devices/list` and `devices/revoke`, counted before the statement runs. `POST
+ * /account/workflow-grants` reuses the same per-handle limit through its own isolate window map.
+ * The BFF calls UTS only when its cached
  * session record is missing or a token for the needed audience has under 2 minutes left
  * (design 5.3), so a handle that goes past 60 a minute is a loop or abuse; the answer is 429
  * `slow_down` with the seconds until the window ends. The count is plain data in the isolate: a

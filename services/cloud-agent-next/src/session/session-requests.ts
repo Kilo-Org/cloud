@@ -33,6 +33,8 @@ export type SessionRepositoryRequest =
       githubAccessPurpose?: 'workflow' | 'agent';
       allowUserAuthorization?: boolean;
       pullRequestNumber?: number;
+      /** Exact pull-request head commit recorded for a synthetic review checkout. */
+      expectedHeadSha?: string;
       branch?: string;
       baseBranch?: string;
       baseSha?: string;

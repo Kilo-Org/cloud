@@ -2,16 +2,6 @@ import jwt from 'jsonwebtoken';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { mintCodeReviewWorkflowToken, mintRetryWorkflowToken } from './workflow-token';
 
-const issuance = { enabled: true };
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
-  isResourceTokenIssuanceEnabled: () => issuance.enabled,
-}));
-
-beforeEach(() => {
-  issuance.enabled = true;
-});
-
 const ORGANIZATION_ID = '11111111-1111-4111-8111-111111111111';
 
 function decodeClaims(token: string): jwt.JwtPayload {

@@ -9,9 +9,19 @@ import {
 import { customRouterModelId } from '@kilocode/auto-routing-contracts';
 import { JWKS_PATH, LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { listUsableCustomRouters } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
+import { isGatewayModelAvailable } from '@kilocode/web-shared/lib/ai-gateway/handlers/model-validation';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import type * as BotGrants from '@/lib/bot-grants';
+import type * as BalanceCheckEligibility from '@/lib/cloud-agent-next/balance-check-eligibility';
+import type * as ModelValidation from '@kilocode/web-shared/lib/ai-gateway/handlers/model-validation';
+import type * as CloudAgentSessionAccess from '@kilocode/worker-utils/cloud-agent-session-access';
+import type * as FindUserById from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { validateBotGrantPayer } from '@/lib/bot-grants';
+import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { eq } from 'drizzle-orm';
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey } from 'jose';
 import { POST } from './route';
@@ -37,6 +47,42 @@ jest.mock(
     getProviderSlugsForModel: async () => new Set(['fixture-provider']),
   })
 );
+jest.mock('@/lib/bot-grants', () => {
+  const actual = jest.requireActual<typeof BotGrants>('@/lib/bot-grants');
+  return { ...actual, validateBotGrantPayer: jest.fn(actual.validateBotGrantPayer) };
+});
+jest.mock('@/lib/cloud-agent-next/balance-check-eligibility', () => {
+  const actual = jest.requireActual<typeof BalanceCheckEligibility>(
+    '@/lib/cloud-agent-next/balance-check-eligibility'
+  );
+  return {
+    ...actual,
+    computeCloudAgentNextBalanceCheckEligibility: jest.fn(
+      actual.computeCloudAgentNextBalanceCheckEligibility
+    ),
+  };
+});
+jest.mock('@kilocode/web-shared/lib/ai-gateway/handlers/model-validation', () => {
+  const actual = jest.requireActual<typeof ModelValidation>(
+    '@kilocode/web-shared/lib/ai-gateway/handlers/model-validation'
+  );
+  return { ...actual, isGatewayModelAvailable: jest.fn(actual.isGatewayModelAvailable) };
+});
+jest.mock('@kilocode/worker-utils/cloud-agent-session-access', () => {
+  const actual = jest.requireActual<typeof CloudAgentSessionAccess>(
+    '@kilocode/worker-utils/cloud-agent-session-access'
+  );
+  return {
+    ...actual,
+    queryAccessibleCloudAgentSession: jest.fn(actual.queryAccessibleCloudAgentSession),
+  };
+});
+jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
+  const actual = jest.requireActual<typeof FindUserById>(
+    '@kilocode/web-shared/lib/user/find-user-by-id'
+  );
+  return { ...actual, findUserById: jest.fn(actual.findUserById) };
+});
 
 const url = 'http://localhost:3000/api/internal/work-grants/authorize-cloud-agent-bot';
 const subject = crypto.randomUUID();
@@ -161,6 +207,69 @@ it('admits only the signed Worker credential for the exact scope and issuer', as
     401
   );
   expect(await check({}, 'not-an-STS-credential')).toBe(401);
+});
+
+it('uses the payer joined by grant validation instead of a separate user lookup', async () => {
+  jest.mocked(validateBotGrantPayer).mockClear();
+  jest.mocked(findUserById).mockClear();
+  expect(await check()).toBe(204);
+  expect(validateBotGrantPayer).toHaveBeenCalledTimes(1);
+  expect(findUserById).not.toHaveBeenCalled();
+});
+
+it('runs the independent read-only admission checks concurrently', async () => {
+  const gate = Promise.withResolvers<void>();
+  let started = 0;
+  // The fourth arrival is the overlap signal; a wall-clock deadline here would
+  // flake under load. The Jest test timeout bounds a sequential implementation.
+  const arrive = async <T>(value: T): Promise<T> => {
+    started += 1;
+    if (started === 4) gate.resolve();
+    await gate.promise;
+    return value;
+  };
+  jest
+    .mocked(validateBotGrantPayer)
+    .mockImplementationOnce(() =>
+      arrive({ id: subject } as NonNullable<Awaited<ReturnType<typeof validateBotGrantPayer>>>)
+    );
+  jest
+    .mocked(queryAccessibleCloudAgentSession)
+    .mockImplementationOnce(() => arrive({ kiloSessionId: sessionId, organizationId: null }));
+  jest.mocked(isGatewayModelAvailable).mockImplementationOnce(() => arrive(true));
+  jest
+    .mocked(computeCloudAgentNextBalanceCheckEligibility)
+    .mockImplementationOnce(() => arrive({ isFree: true, hasUserByokAvailable: false }));
+  expect(await check({ phase: 'initiate' })).toBe(204);
+  expect(started).toBe(4);
+});
+
+it('keeps earlier authorization refusals ahead of later dependency failures', async () => {
+  jest.mocked(validateBotGrantPayer).mockResolvedValueOnce(null);
+  jest
+    .mocked(queryAccessibleCloudAgentSession)
+    .mockRejectedValueOnce(new Error('session store unavailable'));
+  jest
+    .mocked(isGatewayModelAvailable)
+    .mockRejectedValueOnce(new Error('model catalog unavailable'));
+  jest
+    .mocked(computeCloudAgentNextBalanceCheckEligibility)
+    .mockRejectedValueOnce(new Error('eligibility unavailable'));
+  expect(await check({ phase: 'initiate' })).toBe(403);
+
+  jest
+    .mocked(validateBotGrantPayer)
+    .mockResolvedValueOnce({ id: subject } as NonNullable<
+      Awaited<ReturnType<typeof validateBotGrantPayer>>
+    >);
+  jest.mocked(queryAccessibleCloudAgentSession).mockResolvedValueOnce(null);
+  jest
+    .mocked(isGatewayModelAvailable)
+    .mockRejectedValueOnce(new Error('model catalog unavailable'));
+  jest
+    .mocked(computeCloudAgentNextBalanceCheckEligibility)
+    .mockRejectedValueOnce(new Error('eligibility unavailable'));
+  expect(await check({ phase: 'initiate' })).toBe(403);
 });
 
 it('answers a refused credential with the verifier challenge for this route', async () => {

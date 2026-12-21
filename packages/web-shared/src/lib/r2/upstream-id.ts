@@ -1,3 +1,4 @@
+import { RoutingCandidateListSchema, type RoutingCandidate } from '@kilocode/usage-contracts';
 import {
   aiProviderMetadataBucketName,
   aiProviderMetadataKey,
@@ -55,6 +56,8 @@ export const KiloRequestFactsSchema = z.object({
   vercel_request_id: z.string().optional(),
   /** The region the gateway function ran in (`VERCEL_REGION`), such as `fra1` or `sfo1`. */
   vercel_region: z.string().optional(),
+  /** Auto model ranking in engine order. An unreadable ranking must not hide the other facts. */
+  routing_candidates: RoutingCandidateListSchema.optional().catch(undefined),
 });
 
 export type KiloRequestFacts = z.infer<typeof KiloRequestFactsSchema>;
@@ -63,21 +66,21 @@ export type KiloRequestFacts = z.infer<typeof KiloRequestFactsSchema>;
 export function kiloRequestFacts(
   upstreamId: string | undefined,
   vercelRequestId: string | null,
-  maxTokens: unknown
+  maxTokens: unknown,
+  routingCandidates?: RoutingCandidate[] | null
 ): KiloRequestFacts | undefined {
   const vercelRegion = process.env.VERCEL_REGION;
   // The gateway forwards unvalidated client limits. Never archive non-numeric data or round a limit.
   const limit =
     typeof maxTokens === 'number' && Number.isSafeInteger(maxTokens) ? maxTokens : undefined;
-  if (upstreamId === undefined && !vercelRequestId && !vercelRegion && limit === undefined) {
-    return undefined;
-  }
-  return {
+  const facts = {
     ...(upstreamId !== undefined ? { upstream_id: upstreamId } : {}),
     ...(limit !== undefined ? { max_tokens: limit } : {}),
     ...(vercelRequestId ? { vercel_request_id: vercelRequestId } : {}),
     ...(vercelRegion ? { vercel_region: vercelRegion } : {}),
+    ...(routingCandidates ? { routing_candidates: routingCandidates } : {}),
   };
+  return Object.keys(facts).length > 0 ? facts : undefined;
 }
 
 function hasStandaloneFacts(facts: KiloRequestFacts) {
@@ -86,7 +89,7 @@ function hasStandaloneFacts(facts: KiloRequestFacts) {
 
 /**
  * A `<usage_id>.json` object in the AI provider metadata bucket for a request that has no routing
- * decision to archive (embeddings, transcriptions, FIM and System One). Requests with a routing
+ * decision to archive (embeddings, transcriptions and System One). Requests with a routing
  * decision keep the same `kilo` facts in that record instead.
  */
 export const UpstreamIdRecordSchema = z.object({

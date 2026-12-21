@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { WorkOS } from '@workos-inc/node';
-import { and, eq, isNull } from 'drizzle-orm';
-import { organizations } from '@kilocode/db/schema';
+import { and, eq, isNull, sql } from 'drizzle-orm';
+import { organizations, uts_web_authority_versions } from '@kilocode/db/schema';
 import {
   UTS_AUTHORITY_VERSION_HEADER,
   UTS_SSO_MAX_CONNECTIONS,
@@ -17,9 +17,8 @@ import {
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   resolveEffectiveOrganizationSsoPolicy,
-  resolveSsoAuthorityForDomain,
+  resolveSsoAuthoritySnapshotForDomain,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { readAuthoritySourceVersion } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import {
   isWorkosNotFound,
@@ -46,11 +45,13 @@ function misconfigured(reason: UtsSsoMisconfiguredReason): UtsSsoResolveResponse
 }
 
 /**
- * The Postgres facts one answer is built from, read in ONE `REPEATABLE READ` snapshot: the
- * effective policy, the source organization's live name, and its organization-stream authority
- * version. `answered` is a verdict Postgres alone decides; the other two still need the live
- * WorkOS read, which runs after the transaction commits so a provider call never holds a
- * snapshot open. The version therefore fences exactly the policy snapshot, never a later one.
+ * The Postgres facts one answer is built from, read in ONE consistent Postgres snapshot (one
+ * primary `SELECT` for domain lookups, or one `REPEATABLE READ READ ONLY` transaction for
+ * organization lookups): the effective policy, the source organization's live name, and its
+ * organization-stream authority version. `answered` is a verdict Postgres alone decides; the other
+ * two still need the live WorkOS read, which runs after the Postgres read completes so a provider
+ * call never holds a snapshot open. The version therefore fences exactly the policy snapshot,
+ * never a later one.
  */
 type PolicySnapshot =
   | { kind: 'answered'; response: UtsSsoResolveResponse }
@@ -68,14 +69,31 @@ type PolicySnapshot =
       organizationAuthorityVersion: number;
     };
 
-/** The name of a live organization, or null when its row is missing or soft-deleted. */
-async function liveOrganizationName(tx: DrizzleTransaction, id: string): Promise<string | null> {
+/**
+ * A live organization's name and organization-stream authority version, or null when its row is
+ * missing or soft-deleted, read in one statement with a left join on the indexed text subject.
+ */
+async function liveOrganizationFacts(
+  tx: DrizzleTransaction,
+  id: string
+): Promise<{ name: string; authorityVersion: number } | null> {
   const [row] = await tx
-    .select({ name: organizations.name })
+    .select({
+      name: organizations.name,
+      sourceVersion: uts_web_authority_versions.source_version,
+    })
     .from(organizations)
+    .leftJoin(
+      uts_web_authority_versions,
+      and(
+        eq(uts_web_authority_versions.stream, 'organization'),
+        sql`${uts_web_authority_versions.subject} = ${organizations.id}::text`
+      )
+    )
     .where(and(eq(organizations.id, id), isNull(organizations.deleted_at)))
     .limit(1);
-  return row?.name ?? null;
+  if (row === undefined) return null;
+  return { name: row.name, authorityVersion: row.sourceVersion ?? 0 };
 }
 
 async function requiredSnapshot(
@@ -83,19 +101,15 @@ async function requiredSnapshot(
   sourceOrganizationId: string,
   policyDomains: readonly string[]
 ): Promise<PolicySnapshot> {
-  const orgName = await liveOrganizationName(tx, sourceOrganizationId);
-  if (orgName === null)
+  const facts = await liveOrganizationFacts(tx, sourceOrganizationId);
+  if (facts === null)
     return { kind: 'answered', response: misconfigured('organization_not_found') };
   return {
     kind: 'required',
     sourceOrganizationId,
     policyDomains,
-    orgName,
-    organizationAuthorityVersion: await readAuthoritySourceVersion(
-      tx,
-      'organization',
-      sourceOrganizationId
-    ),
+    orgName: facts.name,
+    organizationAuthorityVersion: facts.authorityVersion,
   };
 }
 
@@ -110,26 +124,14 @@ async function organizationSnapshot(
     return requiredSnapshot(tx, policy.sourceOrganizationId, policy.domains);
   // SSO is optional here: the organization needs a live row and its own WorkOS organization, whose
   // connection a member may use, but no sign-in method is refused.
-  const orgName = await liveOrganizationName(tx, organizationId);
-  if (orgName === null) return { kind: 'answered', response: notFound };
+  const facts = await liveOrganizationFacts(tx, organizationId);
+  if (facts === null) return { kind: 'answered', response: notFound };
   return {
     kind: 'optional',
     organizationId,
-    orgName,
-    organizationAuthorityVersion: await readAuthoritySourceVersion(
-      tx,
-      'organization',
-      organizationId
-    ),
+    orgName: facts.name,
+    organizationAuthorityVersion: facts.authorityVersion,
   };
-}
-
-async function domainSnapshot(tx: DrizzleTransaction, domain: string): Promise<PolicySnapshot> {
-  const authorityForDomain = await resolveSsoAuthorityForDomain(domain, tx);
-  if (authorityForDomain.status === 'not_required') return { kind: 'answered', response: notFound };
-  if (authorityForDomain.status === 'misconfigured')
-    return { kind: 'answered', response: misconfigured(authorityForDomain.reason) };
-  return requiredSnapshot(tx, authorityForDomain.sourceOrganizationId, [domain]);
 }
 
 /**
@@ -212,14 +214,20 @@ async function resolveDomain(
   domain: string,
   includeAuthorityVersion = false
 ): Promise<UtsSsoResolveResponse> {
-  return answerSnapshot(
-    await db.transaction(tx => domainSnapshot(tx, domain), {
-      isolationLevel: 'repeatable read',
-      accessMode: 'read only',
-    }),
-    undefined,
-    includeAuthorityVersion
-  );
+  const authorityForDomain = await resolveSsoAuthoritySnapshotForDomain(domain, db);
+  const snapshot: PolicySnapshot =
+    authorityForDomain.status === 'not_required'
+      ? { kind: 'answered', response: notFound }
+      : authorityForDomain.status === 'misconfigured'
+        ? { kind: 'answered', response: misconfigured(authorityForDomain.reason) }
+        : {
+            kind: 'required',
+            sourceOrganizationId: authorityForDomain.sourceOrganizationId,
+            policyDomains: [domain],
+            orgName: authorityForDomain.orgName,
+            organizationAuthorityVersion: authorityForDomain.organizationAuthorityVersion,
+          };
+  return answerSnapshot(snapshot, undefined, includeAuthorityVersion);
 }
 
 async function resolveOrganization(
@@ -298,6 +306,43 @@ async function resolve(
   return resolveOrganization(input.appOrganizationId, undefined, includeAuthorityVersion);
 }
 
+const SAFE_ERROR_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
+
+function errorDetails(error: unknown): {
+  name: string;
+  status?: number;
+  code?: string;
+} {
+  const record =
+    error !== null && typeof error === 'object' ? (error as Record<string, unknown>) : undefined;
+  const rawName =
+    error instanceof Error
+      ? error.name
+      : typeof record?.name === 'string'
+        ? record.name
+        : typeof error;
+  const details: { name: string; status?: number; code?: string } = {
+    name: SAFE_ERROR_CODE.test(rawName) ? rawName : 'Error',
+  };
+  if (typeof record?.status === 'number' && Number.isInteger(record.status)) {
+    details.status = record.status;
+  }
+  const cause =
+    record?.cause !== null && typeof record?.cause === 'object'
+      ? (record.cause as Record<string, unknown>)
+      : undefined;
+  const rawCode =
+    typeof record?.code === 'string'
+      ? record.code
+      : typeof cause?.code === 'string'
+        ? cause.code
+        : undefined;
+  if (rawCode !== undefined && SAFE_ERROR_CODE.test(rawCode)) {
+    details.code = rawCode;
+  }
+  return details;
+}
+
 export async function POST(request: Request): Promise<Response> {
   const admission = await verifyInternalServiceCall(request, grants, retry);
   if (!admission.ok) return admission.response;
@@ -307,7 +352,14 @@ export async function POST(request: Request): Promise<Response> {
   const includeAuthorityVersion = request.headers.get(UTS_AUTHORITY_VERSION_HEADER) === '1';
   try {
     return Response.json(await resolve(parsed.data, includeAuthorityVersion), { headers });
-  } catch {
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: 'uts.sso_resolve.error',
+        kind: parsed.data.kind,
+        error: errorDetails(error),
+      })
+    );
     return Response.json(retry, { status: 503, headers });
   }
 }

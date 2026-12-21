@@ -48,6 +48,8 @@ import {
   OPENAI_ISSUER,
   OPENAI_RESOURCE,
   OPENAI_TOKEN_SHARING_SCOPE,
+  openAiConnectIntentSchema,
+  openAiLinkFingerprintSchema,
 } from '@kilocode/web-shared/lib/auth/openai/config';
 import { isLinkingWebSession, peekAccountLinkingSession } from '@/lib/account-linking-session';
 import {
@@ -79,21 +81,16 @@ const pendingCookie = 'kilo-web-sign-in-proof';
 const receiptPattern = /^[A-Za-z0-9_-]{43}$/;
 const attemptIdSchema = z.uuid();
 const openAiLinkKind = z.enum(['link', 'connect']);
-const fingerprintSchema = z.string().regex(/^[0-9a-f]{64}$/);
 const openAiLinkSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('link'), fingerprint: fingerprintSchema }),
-  z.strictObject({
-    kind: z.literal('connect'),
-    fingerprint: fingerprintSchema,
-    intentId: z.uuid(),
-  }),
+  z.strictObject({ kind: z.literal('link'), fingerprint: openAiLinkFingerprintSchema }),
+  openAiConnectIntentSchema,
 ]);
 const oauthStartSchema = z.strictObject({
   provider: oauthProviders,
   id: attemptIdSchema,
   returnPath: z.string().refine(value => safeReturnPath(value) !== null),
   mode: z.enum(['issue', 'reauth', 'link']),
-  linkFingerprint: fingerprintSchema.optional(),
+  linkFingerprint: openAiLinkFingerprintSchema.optional(),
   openAiLink: openAiLinkSchema.optional(),
 });
 type OAuthStart = z.infer<typeof oauthStartSchema>;
@@ -846,15 +843,13 @@ async function runLegacyBrowserAttempt(
     } else {
       if (mode === 'link') return unavailable();
       if (!isOrigin || request.method !== 'POST') return unavailable();
-      if (mode === 'reauth') {
-        const form = await request
-          .clone()
-          .formData()
-          .catch(() => null);
-        const callbackUrl = form === null ? undefined : onlyString(form.getAll('callbackUrl'));
-        if (callbackUrl !== undefined) {
-          returnPath = legacyBrowserReturnPath(callbackUrl, setup.appOrigin);
-        }
+      const form = await request
+        .clone()
+        .formData()
+        .catch(() => null);
+      const callbackUrl = form === null ? undefined : onlyString(form.getAll('callbackUrl'));
+      if (callbackUrl !== undefined) {
+        returnPath = legacyBrowserReturnPath(callbackUrl, setup.appOrigin);
       }
       const selected = await readBrowserAuthority(cookieHeader, secure);
       settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);

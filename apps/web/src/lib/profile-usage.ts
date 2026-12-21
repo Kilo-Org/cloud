@@ -18,16 +18,20 @@ export type ProfileUsageScope =
   | { kind: 'organization'; organizationId: string };
 
 /**
- * What a read groups each day by, besides the day. `model` is the model requested (falling back
- * to the one served) or the model served; `feature` groups by feature. Rows carry each as a
- * column of the same name.
+ * Optional breakdowns within each day. `requested` falls back to the served model. Organization
+ * labels include the UUID so identically named organizations stay distinct across days.
  */
-export type ProfileUsageGrouping = { model?: 'requested' | 'served'; feature?: boolean };
+export type ProfileUsageGrouping = {
+  model?: 'requested' | 'served';
+  feature?: boolean;
+  organization?: boolean;
+};
 
 export type ProfileUsageRow = {
   date: string;
   model?: string | null;
   feature?: string | null;
+  organization?: string | null;
   total_cost: number;
   request_count: number;
   total_input_tokens: number;
@@ -52,7 +56,7 @@ function rollupWindow(since: string | null, coverage: UsageCoverage | null): Hou
 }
 
 /**
- * A user's usage per day, and per model and feature as `groupBy` asks, since `since` (all of it
+ * A user's usage per day, split by the requested dimensions, since `since` (all of it
  * when null), newest day first.
  *
  * It sums only the usage rollups: whole UTC days from `usage_daily` where it is current and the
@@ -115,6 +119,17 @@ export async function readProfileUsage(
       id: sql`u.feature_id AS feature_id`,
       label: sql`f.feature AS feature`,
       join: sql`LEFT JOIN feature f ON f.feature_id = agg.feature_id`,
+    });
+  }
+  if (groupBy.organization) {
+    groups.push({
+      id: sql`u.organization_numeric_id`,
+      label: sql`CASE
+        WHEN agg.organization_numeric_id IS NULL THEN NULL
+        WHEN o.id IS NULL THEN 'Unknown organization #' || agg.organization_numeric_id
+        ELSE o.name || ' (' || o.id::text || ')'
+      END AS organization`,
+      join: sql`LEFT JOIN organizations o ON o.organization_numeric_id = agg.organization_numeric_id`,
     });
   }
   const groupColumns = sql.raw(

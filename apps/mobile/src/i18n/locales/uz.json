@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "Xush kelibsiz",
+    "subtitle": "Kilo-da davom etish uchun tizimga kiring.",
     "logo": "Kilo logotipi",
-    "openSignInPageInBrowser": "Brauzerda kirish sahifasini ochish",
     "organizationUsesSso": "Tashkilotingiz yagona kirish tizimidan foydalanadi.",
     "continueWithSso": "SSO bilan davom etish",
     "useDifferentEmail": "Boshqa elektron pochta manzilidan foydalanish",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "Agar bu manzil talablarga mos kelsa, kod bir daqiqa ichida keladi.",
     "verifyCode": "Kodni tekshirish",
     "resendCode": "Kodni qayta yuborish",
-    "termsPrefix": "Davom etish orqali quyidagi hujjatlarga rozilik bildirasiz: ",
-    "termsInSentence": "Xizmat shartlari",
-    "terms": "Shartlar",
-    "termsConnector": " va ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Boshqa kirish usullari",
     "passkeyCancelled": "Kirish kaliti bilan kirish bekor qilindi. Qayta urinib koʻring.",
     "passkeyNotFound": "Bu qurilma uchun kirish kaliti saqlanmagan. Buning oʻrniga Apple, Google yoki elektron pochtangiz bilan kiring.",
@@ -258,7 +253,8 @@
     "codeSent": "Kod yuborildi",
     "pleaseEnterEmail": "Iltimos, elektron pochta manzilingizni kiriting.",
     "signInCodeField": "Kirish kodi",
-    "or": "yoki"
+    "or": "yoki",
+    "termsLeadIn": "Davom etish orqali quyidagilarga rozilik bildirasiz:"
   },
   "pendingLink": {
     "description": "{{email}} allaqachon bir hisob tomonidan ishlatilmoqda. {{provider}} qo'shish uchun uning usullaridan biri bilan kiring.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "Kirish usullari",
-      "unlink": "Uzish",
-      "unlinkProvider": "{{provider}} aloqasini uzish",
-      "unlinkTitle": "{{provider}} aloqasi uzilsinmi?",
-      "unlinkMessage": "Endi {{provider}} orqali tizimga kira olmaysiz. Boshqa usullaringiz o'zgarishsiz qoladi.",
-      "unlinked": "{{provider}} aloqasi uzildi",
-      "lastMethod": "Yagona kirish usulingizning aloqasini uza olmaysiz. Avval boshqa usulni bog'lang.",
-      "notLinked": "{{provider}} endi hisobingizga bog'lanmagan.",
       "linkAnother": "Boshqa provayderni bog'lash",
       "linkAnotherSubtitle": "kilo.ai saytidagi bog'langan hisoblar sahifasini ochadi",
       "emptyTitle": "Kirish usullari yo'q",
@@ -431,7 +420,6 @@
       "testIncomplete": "Provayder sinovni yakunlanishidan oldin to'xtatdi. Qayta urinib ko'ring.",
       "testUnsupportedProvider": "Bu provayder endi qo'llab-quvvatlanmaydi. Kalitni olib tashlang.",
       "testUnreadableKey": "Saqlangan kalitni o'qib bo'lmadi. Keyinroq qayta urinib ko'ring.",
-      "testDeprecatedProvider": "Bu provayder eskirgan, shuning uchun uning kalitini sinab bo'lmaydi.",
       "keyManagedByCodingPlan": "Kodlash tarifi ushbu provayderning kalitini boshqaradi va kalit faqat o'qish uchun. O'z kalitingizni qo'shish uchun kodlash tarifini bekor qiling.",
       "providerUnavailable": "Bu provayder hali mavjud emas, shuning uchun unga kalit qoʻshib boʻlmaydi.",
       "testFailed": "Kalit sinovi muvaffaqiyatsiz tugadi. Qayta urinib ko'ring.",
@@ -448,7 +436,6 @@
       "privateKeyBlockRequired": "Butun kalit blokini BEGIN qatoridan END qatorigacha joylang.",
       "privateKeyEncrypted": "Bu kalit bloki parol iborasi bilan himoyalangan. Parol iborasi bo'lmagan xizmat hisobi kalitini joylang.",
       "names": {
-        "codestral": "Faqat eski Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT bilan kirish)",
         "xiaomi": "Xiaomi (foydalanishga qarab to'lov)",
@@ -3337,11 +3324,9 @@
     "aiProvidersTitle": "AI modellarining provayderlari",
     "gatewayTitle": "Kilo Gateway (serverimiz)",
     "crashReportingTitle": "Nosozlik hisobotlari",
-    "crashReportingNote": "Ixtiyoriy ulashish yoqilmasa, nosozlik hisobotlariga ekran suratlari kiritilmaydi (quyiga qarang). Ekraningizdagi elementlarning ierarxik tuzilmasi hech qachon yozib olinmaydi.",
+    "crashReportingNote": "Nosozlik hisobotlariga ekran suratlari yoki ekraningizdagi elementlarning ierarxik tuzilmasi hech qachon kiritilmaydi.",
     "productAnalyticsTitle": "Ilovadan foydalanish tahlili",
     "productAnalyticsNote": "Ilovadan foydalanishni tahlil qilish xizmatiga so'rov yoki suhbat mazmuni yuborilmaydi.",
-    "errorScreenshotsTitle": "Xato paytidagi ekran suratlari va sessiya yozuvlari",
-    "errorScreenshotsNote": "Ma'lumotlar yuborilishidan oldin matn va rasmlar qurilmangizning o'zida yashiriladi.",
     "installAttributionTitle": "O'rnatish manbasini aniqlash",
     "voiceTranscriptionTitle": "Nutqni matnga aylantirish",
     "retentionPrefix": "Barcha saqlash muddatlari, huquqlaringiz va aloqa ma'lumotlari keltirilgan hujjat:",
@@ -3379,12 +3364,6 @@
     "productAnalyticsWhat": "Ilovadagi hodisalar (ochilishi, ko'rilgan ekranlar, funksiyalardan foydalanish), qurilma turi, ilova versiyasi.",
     "productAnalyticsWhy": "Ilova samaradorligini o'lchash va funksiyalardan qanday foydalanilishini tushunish.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Xato yuz berganda olingan ekran suratlari va kam sonli sessiyalarning yozuvlari. Ulardagi matn va rasmlar yashirilgan bo'ladi.",
-    "errorScreenshotsWhy": "Xatolik yuz berganida ilova ekranida nima bo'lganini ko'rish.",
-    "performanceProfilingTitle": "Unumdorlikni profillash",
-    "performanceProfilingWhat": "Kam sonli sessiyalardan olingan CPU profillari, funksiya nomlari va chaqiruv steklari bilan.",
-    "performanceProfilingWhy": "Ilovani sekinlashtiradigan kodni topib tuzatish.",
-    "performanceProfilingNote": "Profillarda faqat funksiya nomlari va chaqiruv steklari bo'ladi, so'rovlaringiz yoki suhbat mazmuni hech qachon bo'lmaydi.",
     "installAttributionWhat": "O'rnatish manbasi va reklama kampaniyalarining identifikatorlari.",
     "installAttributionWhy": "Qaysi kanallar yangi foydalanuvchilarni olib kelishini tushunish.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3876,8 @@
     "signInTimedOut": "Kirish uchun ajratilgan vaqt tugadi. Qayta urinib ko'ring.",
     "tooManySignInAttempts": "Kirish urinishlari juda ko'p. Iltimos, kuting va qayta urinib ko'ring.",
     "emailLinkSent": "Elektron pochtangizga kirish havolasini yubordik. Kirish uchun uni oching yoki '$t(login.moreSignInOptions)' dan foydalaning.",
-    "emailCodesStopped": "Bu elektron pochta uchun kirish kodlari vaqtincha mavjud emas. Pochtangizdagi kirish havolasidan yoki '$t(login.moreSignInOptions)' dan foydalaning."
+    "emailCodesStopped": "Bu elektron pochta uchun kirish kodlari vaqtincha mavjud emas. Pochtangizdagi kirish havolasidan yoki '$t(login.moreSignInOptions)' dan foydalaning.",
+    "grantLimit": "Faol kirishlar juda ko‘p. app.kilo.ai/account/sessions sahifasida biror qurilmadan chiqing va taxminan 20 daqiqadan so‘ng qayta urinib ko‘ring."
   },
   "models": {
     "auto": {
@@ -4978,7 +4958,23 @@
     "historyPartialNotice": "{{date}} dan oldingi foydalanish hozircha mavjud emas, shuning uchun bu jamilar to'liq bo'lmasligi mumkin.",
     "historyNotBuiltNotice": "Foydalanish tarixi hozircha mavjud emas.",
     "viewDetails": "Foydalanish tafsilotlarini ko'rish",
-    "orgSelfEntryTitle": "Sizning foydalanishingiz"
+    "orgSelfEntryTitle": "Sizning foydalanishingiz",
+    "viewPicker": "Foydalanish ko'rinishi",
+    "compute": {
+      "title": "Hisoblash xarajatlari",
+      "groupPicker": "Hisoblash xarajatlarini guruhlash",
+      "byDay": "Kun bo'yicha",
+      "bySession": "Sessiya bo'yicha",
+      "payerPersonal": "Shaxsiy hisob",
+      "payerNotice": "To'lovchi: {{payer}}. Model xarajatlari alohida ko'rsatilgan. Sanalar UTC bo'yicha.",
+      "emptyTitle": "Bu davrda hisoblash xarajatlari yo'q.",
+      "truncated": "Ko'proq xarajatlar mavjud. Ularni ko'rish uchun qisqaroq sana oralig'ini tanlang.",
+      "sharedSession": "Umumiy yoki tayinlanmagan hisoblash",
+      "unassignedMember": "Tayinlanmagan",
+      "page": "Sahifa {{page}} · 100 qatorgacha",
+      "previous": "Oldingi",
+      "next": "Keyingi"
+    }
   },
   "integrations": {
     "title": "Integratsiyalar",
@@ -5178,17 +5174,20 @@
         "description": "Ko'rsatmalarni bekor qilish yoki modelni cheklovlardan chiqarishga urinishlarni aniqlaydi."
       },
       "pii": {
-        "label": "PII va maxfiy ma'lumotlar"
+        "label": "PII va maxfiy ma'lumotlar",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API kalitlari",
+      "contactInformation": "Aloqa ma'lumotlari",
       "personalData": {
         "label": "Shaxsiy ma'lumotlar",
         "description": "Ismlar, elektron pochta manzillari, telefon raqamlari."
       },
       "secrets": {
         "label": "Maxfiy ma'lumotlar",
-        "description": "API kalitlari, tokenlar, parollar."
+        "description": "API kalitlari, tokenlar."
       }
     }
   },
@@ -5243,5 +5242,24 @@
       "notifications": "bildirishnomalar|ogohlantirishlar",
       "privacy": "tahlil|kuzatuv"
     }
+  },
+  "codingPlans": {
+    "title": "Kodlash rejalari",
+    "profileSubtitle": "Kodlash rejasi obunalaringizni ko'ring",
+    "intro": "Provayder rejalari Kilo kreditlari bilan to'lanadi.",
+    "emptyTitle": "Kodlash rejalari yo'q",
+    "emptyDescription": "Siz obuna bo'lgan Kodlash rejalari shu yerda ko'rinadi.",
+    "sectionLive": "Faol rejalar",
+    "sectionEnded": "Tugagan rejalar",
+    "statusCanceled": "Bekor qilingan",
+    "priceMonthly": "oyiga {{amount}}",
+    "priceForDays": "har {{days}} kunda {{amount}}",
+    "billingDateEndedAt": "Tugagan sana",
+    "billingDateGraceExpires": "Imtiyoz muddati tugaydi",
+    "billingDateAccessEnds": "Kirish tugaydi",
+    "billingDateRenewsAt": "Yangilanadi",
+    "attentionPastDue": "{{date}} gacha to'lovni tiklash kerak.",
+    "attentionPendingCancellation": "Kirish {{date}} gacha faol bo'lib qoladi.",
+    "staleRefresh": "Kodlash rejalaringizni yangilab bo'lmadi."
   }
 }

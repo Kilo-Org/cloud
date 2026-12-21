@@ -9,6 +9,7 @@ import {
   getSandboxAllocationProvider,
   isSelectableSandboxAllocation,
   type SandboxAllocation,
+  type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { egressRequestSupported } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -17,10 +18,7 @@ import {
   assertSandboxAllocationAvailable,
   getSandboxSelectionCapabilities,
   isSandboxAllocationAvailable,
-  resolveVercelSelectionReadiness,
   type SandboxAllocationCapability,
-  type SessionRepositoryType,
-  type VercelSelectionReadiness,
 } from '../sandbox-selection.js';
 import { requiredProviderCapability } from '../session-identity.js';
 import type { Env } from '../types.js';
@@ -111,20 +109,16 @@ export async function resolveSavedSandboxAllocation(args: {
   /** The invocation's context, for a secret read's bundle revalidation. */
   ctx?: SecretsExecutionContext;
   owner: SelectionOwner;
-  repositoryType: SessionRepositoryType;
   target?: RepositoryAllocationTarget;
   capability?: SandboxAllocationCapability;
   environmentAllocation?: string;
   runtime?: SessionRuntimeIntent;
-  readiness?: VercelSelectionReadiness;
+  /** Precomputed or in-flight selection capabilities, so callers do not fetch them twice. */
+  capabilities?: SandboxSelectionCapabilities | Promise<SandboxSelectionCapabilities>;
 }): Promise<SandboxAllocation | undefined> {
-  const { db, env, owner, repositoryType, target, capability, environmentAllocation } = args;
+  const { db, env, owner, target, capability, environmentAllocation } = args;
   const selectionOptions = {
-    repositoryType,
     ...(capability ? { capability } : {}),
-    ...(args.readiness?.vercelUnavailableReason
-      ? { vercelUnavailableReason: args.readiness.vercelUnavailableReason }
-      : {}),
     ...(args.ctx === undefined ? {} : { ctx: args.ctx }),
   };
   const candidates = await getSandboxAllocationCandidates(db, profileOwner(owner), target);
@@ -135,20 +129,11 @@ export async function resolveSavedSandboxAllocation(args: {
   const allocations = [...selectableAllocations([environmentAllocation]), ...ownerDefaults];
   if (allocations.length === 0) return undefined;
 
-  let capabilities = await getSandboxSelectionCapabilities(env, owner, selectionOptions);
+  const capabilities = await (args.capabilities ??
+    getSandboxSelectionCapabilities(env, owner, selectionOptions));
   if (!capabilities.enabled) return undefined;
 
-  let readiness = args.readiness;
   for (const allocation of allocations) {
-    if (getSandboxAllocationProvider(allocation) === 'vercel' && readiness === undefined) {
-      readiness = await resolveVercelSelectionReadiness(env, owner, capability, args.ctx);
-      capabilities = await getSandboxSelectionCapabilities(env, owner, {
-        ...selectionOptions,
-        ...(readiness.vercelUnavailableReason
-          ? { vercelUnavailableReason: readiness.vercelUnavailableReason }
-          : {}),
-      });
-    }
     // The same check as the picker, so a saved choice that the picker offered is
     // never skipped here.
     if (isSandboxAllocationAvailable(capabilities, allocation)) return allocation;
@@ -206,7 +191,6 @@ export async function withSavedSandboxAllocation(
     env: args.env,
     ...(args.ctx === undefined ? {} : { ctx: args.ctx }),
     owner: { userId: args.userId, orgId: input.options?.kilocodeOrganizationId },
-    repositoryType: input.repository.type,
     ...(target ? { target } : {}),
     ...(capability ? { capability } : {}),
     ...(input.environmentSandboxAllocation
@@ -263,7 +247,6 @@ export async function withTrustedCodeReviewAllocationFallback(
   args: {
     env: Env;
     userId: string;
-    repositoryType: SessionRepositoryType;
     billingOrigin?: string;
     internalServiceWorkload?: string;
     botGrantPlatform?: string;
@@ -289,7 +272,6 @@ export async function withTrustedCodeReviewAllocationFallback(
       args.env,
       { userId: args.userId, ...(orgId === undefined ? {} : { orgId }) },
       allocation,
-      args.repositoryType,
       'review',
       args.ctx
     );

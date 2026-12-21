@@ -1,5 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import {
+  STS_UTS_WORKFLOW_GRANT_VERIFY,
+  STS_UTS_WORKFLOW_TOKEN_MINT,
+} from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import { policyIndex } from '../../src/policy';
@@ -87,5 +91,20 @@ describe('local policies', () => {
     expect(workloads['cloud-agent-next']?.scopes).toEqual(
       expect.arrayContaining(['uts:sandbox-grant.issue', 'uts:sandbox-token.mint'])
     );
+  });
+
+  it('grants local Factory mint and Cloud Agent verification to separate workloads', () => {
+    const policies = loadPolicies(localPolicySources(workloads), {
+      scopeRegistry: localScopeRegistry(LocalWorkloadOverridesSchema.parse(overrides)),
+    });
+    const factory = policies.get('development', 'factory');
+    const cloudAgent = policies.get('development', 'cloud-agent-next');
+    expect(factory?.audiences).toEqual(['uts']);
+    expect(factory?.scopes).toEqual([STS_UTS_WORKFLOW_TOKEN_MINT.scope]);
+    expect(factory?.secrets).toEqual([]);
+    expect(policies.get('production', 'factory')).toBeNull();
+    expect(cloudAgent?.audiences).toContain('uts');
+    expect(cloudAgent?.scopes).toContain(STS_UTS_WORKFLOW_GRANT_VERIFY.scope);
+    expect(cloudAgent?.scopes).not.toContain(STS_UTS_WORKFLOW_TOKEN_MINT.scope);
   });
 });

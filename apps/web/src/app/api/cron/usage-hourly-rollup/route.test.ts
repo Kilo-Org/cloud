@@ -3,6 +3,11 @@ import { NextRequest } from 'next/server';
 beforeEach(() => {
   process.env.CRON_SECRET = 'cron-secret';
 });
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  db: {
+    execute: jest.fn(async () => ({ rows: [{ now_ms: Date.parse('2026-11-10T08:59:00Z') }] })),
+  },
+}));
 jest.mock('@/lib/usage-hourly-rollup', () => ({
   buildUsageHourlyHours: jest.fn(),
 }));
@@ -97,6 +102,7 @@ describe('GET /api/cron/usage-hourly-rollup', () => {
 
     expect(response.status).toBe(401);
     expect(mockLock).not.toHaveBeenCalled();
+    expect(db.execute).not.toHaveBeenCalled();
     expect(mockBuild).not.toHaveBeenCalled();
     expect(mockBuildDaily).not.toHaveBeenCalled();
   });
@@ -120,6 +126,7 @@ describe('GET /api/cron/usage-hourly-rollup', () => {
       success: true,
       summary: { skipped: 'locked' },
     });
+    expect(db.execute).not.toHaveBeenCalled();
     expect(mockBuild).not.toHaveBeenCalled();
     expect(mockBuildDaily).not.toHaveBeenCalled();
     expect(loggedLine(jest.mocked(logExceptInTest))).toEqual({
@@ -143,7 +150,7 @@ describe('GET /api/cron/usage-hourly-rollup', () => {
     expect(logExceptInTest).not.toHaveBeenCalled();
   });
 
-  test('builds on the primary within a deadline inside the function duration', async () => {
+  test('uses primary time for hour eligibility and local time for the function deadline', async () => {
     const before = Date.now();
     const response = await GET(request('cron-secret'));
 
@@ -154,6 +161,7 @@ describe('GET /api/cron/usage-hourly-rollup', () => {
     });
     const [options] = mockBuild.mock.calls[0];
     expect(options.db).toBe(db);
+    expect(options.now).toEqual(new Date('2026-11-10T08:59:00Z'));
     expect(options.deadline).toBeGreaterThan(before);
     expect(options.deadline).toBeLessThan(before + maxDuration * 1000 - 60_000);
     expect(loggedLine(jest.mocked(logExceptInTest))).toEqual({

@@ -1,3 +1,4 @@
+import { apiKinds } from '@kilocode/harness-sdk';
 import { z } from 'zod';
 
 import { hasControlCharacters } from './backend-url';
@@ -113,7 +114,7 @@ export const backendHeadersSchema = storedBackendHeadersSchema.refine(headers =>
 const draftFields = {
   name: z.string().trim().min(1),
   baseUrl: z.string(),
-  apiKind: z.enum(['chat_completions', 'responses', 'messages']),
+  apiKind: z.enum(apiKinds),
   completionTokenField: z
     .enum(['max_completion_tokens', 'max_tokens'])
     .default('max_completion_tokens'),

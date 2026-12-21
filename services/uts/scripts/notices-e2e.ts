@@ -23,10 +23,10 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { UTS_ENDPOINTS, UTS_SECURITY_PATH, SecurityViewSchema } from '@kilocode/uts-contracts';
-import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
 import { isLoopbackHost } from './connection';
+import { type DpopKey, dpopKey } from './dpop';
 
 const base = z.url().parse(process.env.UTS_E2E_BASE_URL);
 const adminUrl = z.url().parse(process.env.UTS_E2E_ADMIN_URL);
@@ -48,23 +48,7 @@ function check(name: string, ok: boolean, detail: unknown = undefined) {
   );
 }
 
-async function dpopKey() {
-  const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
-  const jwk = await exportJWK(publicKey);
-  return {
-    jkt: await calculateJwkThumbprint(jwk, 'sha256'),
-    proof: () =>
-      new SignJWT({
-        jti: randomUUID(),
-        htm: 'POST',
-        htu: `${issuer}/token`,
-        iat: Math.floor(Date.now() / 1000),
-      })
-        .setProtectedHeader({ alg: 'EdDSA', typ: 'dpop+jwt', jwk })
-        .sign(privateKey),
-  };
-}
-type DeviceKey = Awaited<ReturnType<typeof dpopKey>>;
+type DeviceKey = DpopKey;
 
 async function post(
   path: string,
@@ -190,7 +174,7 @@ async function main() {
     ).rows;
 
   // 1. Sign-ins through the real code exchange.
-  const home = await dpopKey();
+  const home = await dpopKey({ issuer });
   await signIn(home, 'Baseline laptop');
   check('baseline sign-in fires nothing', (await noticesOf('new_device_network')).length === 0);
   const known = await admin.query<{ network_key: string }>(
@@ -204,9 +188,9 @@ async function main() {
     ACCOUNT,
   ]);
 
-  const travel = await dpopKey();
+  const travel = await dpopKey({ issuer });
   const travelGrant = await signIn(travel, 'Travel laptop');
-  await signIn(await dpopKey(), 'Second laptop');
+  await signIn(await dpopKey({ issuer }), 'Second laptop');
   await signIn(travel, 'Travel laptop');
   const signIns = await admin.query<{
     device_label: string;
@@ -259,6 +243,7 @@ async function main() {
     ['suspicious_sign_in', { country: 'FR' }],
     ['sign_in_code_stopped', {}],
     ['bot_key_flagged', { flaggedKeys: 2 }],
+    ['credential_leaked', { credential: 'pat', patId: '00000000-0000-4000-8000-000000000000' }],
   ];
   for (const [kind, details] of produced) {
     const row = await admin.query<{ id: string }>(
@@ -281,7 +266,7 @@ async function main() {
       JSON.stringify(attempts) === JSON.stringify(expected) && row.delivery === 'delivered'
     );
   }
-  check('11 kinds delivered', kinds.rows.length === 11, { kinds: kinds.rows.length });
+  check('12 kinds delivered', kinds.rows.length === 12, { kinds: kinds.rows.length });
   const texts = sent.flatMap(entry =>
     entry.channel === 'push'
       ? [entry.message.title, entry.message.body]
@@ -386,7 +371,7 @@ async function main() {
   );
   check(
     'security view lists the notices with their attempts',
-    view.notices.length === 12 && view.notices.every(notice => notice.attempts.length > 0),
+    view.notices.length === 13 && view.notices.every(notice => notice.attempts.length > 0),
     {
       notices: view.notices.length,
     }

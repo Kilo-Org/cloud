@@ -1,8 +1,8 @@
 /* eslint-disable typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type over interface */
 import { z } from 'zod';
-import { isUsableStoredEndpoint } from './pairing';
+import { createSerialAsyncChain } from '../serial-async-chain';
+import { isUsableStoredEndpoint, localAgentStoredEndpointSchema } from './pairing';
 import type { LocalAgentStoredEndpoint } from './pairing';
-import { createSerialTaskQueue } from './storage';
 import type { LocalAgentStorageArea } from './storage';
 
 /*
@@ -22,11 +22,8 @@ export const LOCAL_AGENT_ENDPOINTS_STORAGE_KEY = 'local:kiloLocalAgentEndpoints'
 export const LOCAL_AGENT_ENDPOINT_STALE_MS = 24 * 60 * 60 * 1000;
 export const LOCAL_AGENT_ENDPOINT_REFRESH_MS = 60 * 60 * 1000;
 
-const storedEndpointSchema = z.object({
-  hubId: z.uuid(),
-  key: z.string().min(1),
+export const storedEndpointSchema = localAgentStoredEndpointSchema.extend({
   lastConnectedAt: z.number().optional(),
-  ws: z.string().min(1),
 });
 
 const storedEndpointsSchema = z
@@ -45,7 +42,7 @@ type LocalAgentReadEndpoint = z.infer<typeof storedEndpointSchema>;
 
 /* Two pairing navigations can land in the same tick; one queue keeps every
    read-modify-write on the endpoints key ordered. */
-const endpointWrites = createSerialTaskQueue();
+const endpointWrites = createSerialAsyncChain();
 
 const readEndpoints = async (storage: LocalAgentStorageArea): Promise<LocalAgentReadEndpoint[]> => {
   const parsed = storedEndpointsSchema.safeParse(
@@ -88,7 +85,7 @@ export const saveLocalAgentEndpoint = (
   endpoint: LocalAgentStoredEndpoint,
   pairedAt: number
 ): Promise<LocalAgentReadEndpoint[]> =>
-  endpointWrites(async () => {
+  endpointWrites.enqueue(async () => {
     const current = await readEndpoints(storage);
 
     if (!isUsableStoredEndpoint(endpoint)) {
@@ -110,7 +107,7 @@ export const touchLocalAgentEndpoint = (
   hubId: string,
   at: number
 ): Promise<void> =>
-  endpointWrites(async () => {
+  endpointWrites.enqueue(async () => {
     const current = await readEndpoints(storage);
     const touched = current.find(endpoint => endpoint.hubId === hubId);
 
@@ -132,7 +129,7 @@ export const pruneLocalAgentEndpoints = (
   storage: LocalAgentStorageArea,
   { isConnected, now }: { isConnected: (hubId: string) => boolean; now: number }
 ): Promise<LocalAgentSavedEndpoint[]> =>
-  endpointWrites(async () => {
+  endpointWrites.enqueue(async () => {
     const current = await readEndpoints(storage);
     let changed = false;
     const next = current.flatMap(endpoint => {

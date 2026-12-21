@@ -607,8 +607,8 @@ ORDER BY r.rolname;
           AND v_priv = 'USAGE'
           AND NOT pg_catalog.has_schema_privilege(v_oid, 'pgsodium', 'CREATE') THEN
           -- Match setup-internal-read-proxy.sql: Supabase's managed `pgsodium` grants PUBLIC
-          -- USAGE (never CREATE) with zero relation/sequence privileges and 8 pinned helpers
-          -- checked below.
+          -- USAGE (never CREATE) with zero relation/sequence privileges and only the 3
+          -- read-only metadata readers pinned below; write-capable helpers fail closed.
           SELECT count(*) INTO v_count
           FROM pg_catalog.pg_class c
           JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -664,14 +664,9 @@ ORDER BY r.rolname;
             'reporting role %I holds EXECUTE directly on SECURITY DEFINER routine %s; run: REVOKE EXECUTE ON ROUTINE %s FROM %I',
             v_readonly, v_relname, v_relname, v_readonly);
         ELSIF v_rel::regprocedure::text IN (
-          'pgsodium.create_key(pgsodium.key_type,text,bytea,bytea,uuid,bytea,timestamp with time zone,text)',
-          'pgsodium.disable_security_label_trigger()',
-          'pgsodium.enable_security_label_trigger()',
           'pgsodium.get_key_by_id(uuid)',
           'pgsodium.get_key_by_name(text)',
-          'pgsodium.get_named_keys(text)',
-          'pgsodium.mask_role(regrole,text,text)',
-          'pgsodium.update_mask(oid,boolean)'
+          'pgsodium.get_named_keys(text)'
         ) THEN
           CONTINUE;
         ELSIF v_rel::regprocedure::text = 'repack.repack_trigger()'

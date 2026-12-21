@@ -23,13 +23,13 @@ export type LocalAgentPairingEndpoint = {
 };
 
 /** What storage keeps after a successful redemption. */
-export type LocalAgentStoredEndpoint = {
-  hubId: string;
-  key: string;
-  ws: string;
-};
+export const localAgentStoredEndpointSchema = z.object({
+  hubId: z.uuid(),
+  key: z.string().min(1),
+  ws: z.string().min(1),
+});
 
-const uuidSchema = z.uuid();
+export type LocalAgentStoredEndpoint = z.infer<typeof localAgentStoredEndpointSchema>;
 
 const pairingFieldsSchema = z.object({
   hub: z.uuid(),
@@ -164,4 +164,4 @@ export const isBrokenPairingUrl = (rawUrl: string): boolean => {
 export const isUsableStoredEndpoint = (endpoint: LocalAgentStoredEndpoint): boolean =>
   parseLoopbackSocketUrl(endpoint.ws) === endpoint.ws &&
   decodePairingKey(endpoint.key) !== null &&
-  uuidSchema.safeParse(endpoint.hubId).success;
+  localAgentStoredEndpointSchema.safeParse(endpoint).success;

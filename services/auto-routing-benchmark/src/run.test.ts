@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CaseResultRow } from './db';
 import { chunkArray } from '@kilocode/worker-utils/chunk-array';
 import {
   BenchmarkJobMessageSchema,
   buildClassifierMessages,
+  clearEngineIdentityCache,
   computeEngineIdentity,
   getDeciderContainerInstanceName,
   runCasesWithConcurrency,
@@ -385,6 +386,48 @@ describe('computeEngineIdentity', () => {
   });
 });
 
+describe('computeEngineIdentity memoization', () => {
+  afterEach(() => {
+    clearEngineIdentityCache();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('serializes the dataset once for repeated calls sharing a normalized key', () => {
+    clearEngineIdentityCache();
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const first = computeEngineIdentity('classifier', 'frontier');
+    const second = computeEngineIdentity('classifier');
+    expect(second).toBe(first);
+    expect(computeEngineIdentity('decider', 'efficient')).toBe(computeEngineIdentity('decider'));
+    expect(stringify).toHaveBeenCalledTimes(2);
+  });
+
+  it('recomputes after the cache TTL expires', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    clearEngineIdentityCache();
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const first = computeEngineIdentity('decider', 'efficient');
+    vi.advanceTimersByTime(5 * 60 * 1000 - 1);
+    expect(computeEngineIdentity('decider', 'efficient')).toBe(first);
+    expect(stringify).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(computeEngineIdentity('decider', 'efficient')).toBe(first);
+    expect(stringify).toHaveBeenCalledTimes(2);
+  });
+
+  it('recomputes after explicit cache invalidation', () => {
+    clearEngineIdentityCache();
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const first = computeEngineIdentity('decider', 'frontier');
+    clearEngineIdentityCache();
+    const second = computeEngineIdentity('decider', 'frontier');
+    expect(second).toBe(first);
+    expect(stringify).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('pickClassifierWinner', () => {
   const summary = (model: string, accuracy: number, avgCostUsd: number | null) => ({
     model,
@@ -617,38 +660,6 @@ describe('decider scheduler message compatibility', () => {
         shard: 3,
       })
     ).toBe('legacy:m1:max:2:3');
-  });
-});
-
-describe('migration 0005 exact-pair backfill', () => {
-  it('rebuild SQL copies rows and backfills variant from reasoning_effort', async () => {
-    const fs = await import('node:fs/promises');
-    const path = await import('node:path');
-    const { fileURLToPath } = await import('node:url');
-    const migrationPath = path.join(
-      path.dirname(fileURLToPath(import.meta.url)),
-      '../migrations/0005_fuzzy_senator_kelly.sql'
-    );
-    const sql = await fs.readFile(migrationPath, 'utf8');
-
-    // Table rebuilds preserve existing columns via INSERT…SELECT.
-    expect(sql).toContain('CREATE TABLE `__new_run_models`');
-    expect(sql).toContain('CREATE TABLE `__new_model_summaries`');
-    expect(sql).toContain('CREATE TABLE `__new_case_results`');
-    expect(sql).toMatch(/INSERT INTO `__new_run_models`[\s\S]*COALESCE\("reasoning_effort", ''\)/);
-    expect(sql).toMatch(
-      /INSERT INTO `__new_model_summaries`[\s\S]*COALESCE\(rm\."reasoning_effort", ''\)/
-    );
-    expect(sql).toMatch(
-      /INSERT INTO `__new_case_results`[\s\S]*COALESCE\(rm\."reasoning_effort", ''\)/
-    );
-    // routing_table_candidates: additive column + backfill from effort.
-    expect(sql).toContain(
-      "ALTER TABLE `routing_table_candidates` ADD `variant` text DEFAULT '' NOT NULL"
-    );
-    expect(sql).toContain(
-      "UPDATE `routing_table_candidates` SET `variant` = COALESCE(`reasoning_effort`, '')"
-    );
   });
 });
 

@@ -26,9 +26,7 @@ import {
   type StripeDisputeActionStatus as DisputeActionStatus,
   type StripeDisputeActionType as DisputeActionType,
   type StripeDisputeCaseStatus as DisputeCaseStatus,
-  type StripeDisputeOwnerClassification as OwnerClassification,
 } from '@kilocode/db/schema-types';
-import { goneOrDeletingBlockedReasonSql } from '@kilocode/db/user-soft-delete';
 import { and, desc, eq, inArray, isNotNull, isNull, lt, not, or, sql } from 'drizzle-orm';
 import type Stripe from 'stripe';
 
@@ -44,6 +42,11 @@ import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocati
 import { blockUser } from '@/lib/user/block';
 import { retireCreditBalance } from '@kilocode/web-shared/lib/creditAdjustments';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
+import {
+  resolveStripeCustomerOwner,
+  type StripeCustomerOwnerResolution as OwnerResolution,
+} from './customer-owner';
 
 type StripeReference = string | { id: string } | null | undefined;
 
@@ -65,13 +68,6 @@ type ObserveStripeDisputeCreatedParams = {
   eventCreated: number;
   dispute: DisputeReference;
   preFetchedCharge?: Stripe.Charge | null;
-};
-
-type OwnerResolution = {
-  classification: OwnerClassification;
-  kiloUserId: string | null;
-  organizationId: string | null;
-  reason: string;
 };
 
 type DisputeCaseValues = {
@@ -183,74 +179,13 @@ function statusForObservedDispute(params: {
   };
 }
 
-async function resolveOwner(
-  database: DrizzleTransaction,
-  customerId: string | null
-): Promise<OwnerResolution> {
-  if (!customerId) {
-    return {
-      classification: StripeDisputeOwnerClassification.Unmatched,
-      kiloUserId: null,
-      organizationId: null,
-      reason: 'Disputed charge has no Stripe customer; manual review required',
-    };
-  }
-
-  const personalOwners = await database
-    .select({ id: kilocode_users.id })
-    .from(kilocode_users)
-    .where(
-      and(
-        eq(kilocode_users.stripe_customer_id, customerId),
-        or(
-          isNull(kilocode_users.blocked_reason),
-          not(goneOrDeletingBlockedReasonSql(kilocode_users.blocked_reason))
-        )
-      )
-    )
-    .limit(2)
-    .for('update');
-  const organizationOwners = await database
-    .select({ id: organizations.id })
-    .from(organizations)
-    .where(and(eq(organizations.stripe_customer_id, customerId), isNull(organizations.deleted_at)))
-    .limit(2)
-    .for('update');
-
-  if (personalOwners.length === 1 && organizationOwners.length === 0) {
-    return {
-      classification: StripeDisputeOwnerClassification.Personal,
-      kiloUserId: personalOwners[0].id,
-      organizationId: null,
-      reason: 'Canonical personal owner matched; admin action required',
-    };
-  }
-
-  if (personalOwners.length === 0 && organizationOwners.length === 1) {
-    return {
-      classification: StripeDisputeOwnerClassification.Organization,
-      kiloUserId: null,
-      organizationId: organizationOwners[0].id,
-      reason: 'Canonical organization owner matched; admin action required',
-    };
-  }
-
-  if (personalOwners.length === 0 && organizationOwners.length === 0) {
-    return {
-      classification: StripeDisputeOwnerClassification.Unmatched,
-      kiloUserId: null,
-      organizationId: null,
-      reason: 'No canonical customer owner matched; manual review required',
-    };
-  }
-
-  return {
-    classification: StripeDisputeOwnerClassification.Ambiguous,
-    kiloUserId: null,
-    organizationId: null,
-    reason: 'Canonical customer ownership is ambiguous; manual review required',
-  };
-}
+const disputeOwnerReasons = {
+  noCustomer: 'Disputed charge has no Stripe customer; manual review required',
+  personal: 'Canonical personal owner matched; admin action required',
+  organization: 'Canonical organization owner matched; admin action required',
+  unmatched: 'No canonical customer owner matched; manual review required',
+  ambiguous: 'Canonical customer ownership is ambiguous; manual review required',
+};
 
 async function upsertDisputeCase(
   database: DrizzleTransaction,
@@ -325,7 +260,12 @@ export async function observeStripeDisputeCreated({
   const evidenceDueBy = stripeTimestampToIso(dispute.evidence_details?.due_by);
 
   await db.transaction(async tx => {
-    const owner = await resolveOwner(tx, customerId);
+    const owner = await resolveStripeCustomerOwner({
+      database: tx,
+      customerId,
+      reasons: disputeOwnerReasons,
+      lockOrganization: true,
+    });
     const observedStatus = statusForObservedDispute({
       stripeStatus: dispute.status ?? null,
       owner,
@@ -1046,6 +986,8 @@ async function cancelOrganizationSeatsForAcceptedDispute(params: {
 
     return purchase;
   });
+
+  invalidateOrganizationEntitlementCache(organizationId);
 
   return {
     status: StripeDisputeActionStatus.Completed,

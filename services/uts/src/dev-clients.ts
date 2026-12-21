@@ -1,4 +1,4 @@
-import { StsEnvironmentSchema } from '@kilocode/sts-contracts';
+import { ACCESS_TOKEN_ALGORITHMS, StsEnvironmentSchema } from '@kilocode/sts-contracts';
 import { UTS_ACCOUNT_AUDIENCE } from '@kilocode/uts-contracts';
 import { type JWTVerifyGetKey, createRemoteJWKSet, jwtVerify } from 'jose';
 import { z } from 'zod';
@@ -17,7 +17,7 @@ import type { MetadataFetcher } from './third-party/metadata';
  *   platform `fetch`, and the URL guards and document checks apply unchanged.
  * * `DEV_STS_JWKS_URL`: the broker exchange accepts STS tokens signed by the run's fake STS signer,
  *   whose public keys this URL serves. The tokens carry the STS service-token profile of
- *   `@kilocode/sts-contracts` (phase 2): `EdDSA`, `typ` `at+jwt`, audience `uts`, `sub`
+ *   `@kilocode/sts-contracts` (phase 2): EdDSA or ML-DSA-87, `typ` `at+jwt`, audience `uts`, `sub`
  *   `service:<workload>`, `client_id` and `req` the workload, one scope, an `env` of a configured
  *   STS environment, at most 5 minutes.
  */
@@ -72,7 +72,7 @@ export function devStsCallers(env: Env): StsCallerVerifier | null {
     try {
       payload = (
         await jwtVerify(token, keys, {
-          algorithms: ['EdDSA'],
+          algorithms: [...ACCESS_TOKEN_ALGORITHMS],
           typ: 'at+jwt',
           issuer: DEV_STS_ISSUER,
           audience: UTS_ACCOUNT_AUDIENCE,

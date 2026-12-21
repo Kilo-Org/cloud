@@ -352,13 +352,13 @@ describe('internal web credentials', () => {
 });
 
 describe('security analysis callback ingress', () => {
-  it('does not admit an HTTP HMAC or caller props in binding-only mode', async () => {
+  it('does not admit an HTTP HMAC or caller props in production', async () => {
     const get = vi.fn(async () => CALLBACK_SECRET);
     const response = await worker.fetch(
       callbackRequest({ 'X-Callback-Token': await callbackTokenFor() }),
       {
         CALLBACK_TOKEN_SECRET: { get },
-        SECURITY_CALLBACK_CREDENTIAL_ACCEPT: 'binding-only',
+        ENVIRONMENT: 'production',
       } as unknown as CloudflareEnv,
       { props: { caller: 'cloud-agent-next' } } as unknown as ExecutionContext
     );
@@ -366,22 +366,23 @@ describe('security analysis callback ingress', () => {
     expect(get).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, 'legacy-only', 'legacy-and-binding'] as const)(
-    'pins production to binding-only when the switch is %j',
-    async mode => {
-      const get = vi.fn(async () => CALLBACK_SECRET);
-      const response = await worker.fetch(
-        callbackRequest({ 'X-Callback-Token': await callbackTokenFor() }),
+  it('rejects production callbacks without an attempt token before reading the callback secret', async () => {
+    const get = vi.fn(async () => CALLBACK_SECRET);
+    const response = await worker.fetch(
+      new Request(
+        `https://security-auto-analysis/internal/security-analysis-callback/${FINDING_ID}`,
         {
-          ENVIRONMENT: 'production',
-          ...(mode === undefined ? {} : { SECURITY_CALLBACK_CREDENTIAL_ACCEPT: mode }),
-          CALLBACK_TOKEN_SECRET: { get },
-        } as unknown as CloudflareEnv
-      );
-      expect(response.status).toBe(401);
-      expect(get).not.toHaveBeenCalled();
-    }
-  );
+          method: 'POST',
+        }
+      ),
+      {
+        CALLBACK_TOKEN_SECRET: { get },
+        ENVIRONMENT: 'production',
+      } as unknown as CloudflareEnv
+    );
+    expect(response.status).toBe(401);
+    expect(get).not.toHaveBeenCalled();
+  });
 
   it('rejects callback traffic without a scoped callback token', async () => {
     const response = await worker.fetch(callbackRequest(), {
@@ -414,16 +415,56 @@ describe('security analysis callback ingress', () => {
     expect(response.status).toBe(401);
   });
 
-  it('rejects callbacks while Worker callback ingress routing is paused', async () => {
+  it('rejects callbacks without an attempt token before reading the callback secret', async () => {
+    const get = vi.fn(async () => CALLBACK_SECRET);
     const response = await worker.fetch(
       new Request(
         `https://security-auto-analysis/internal/security-analysis-callback/${FINDING_ID}`,
         { method: 'POST' }
       ),
-      { SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED: 'false' } as CloudflareEnv
+      {
+        ENVIRONMENT: 'development',
+        CALLBACK_TOKEN_SECRET: { get },
+      } as unknown as CloudflareEnv
     );
 
-    expect(response.status).toBe(503);
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: 'Missing callback attempt token',
+    });
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('rejects callbacks with invalid payloads using the route-specific error', async () => {
+    const queued: MessageSendRequest<unknown>[][] = [];
+    const response = await worker.fetch(
+      new Request(
+        `https://security-auto-analysis/internal/security-analysis-callback/${FINDING_ID}?attempt=${ATTEMPT_TOKEN}`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'X-Callback-Token': await callbackTokenFor(),
+          },
+          body: JSON.stringify({ status: 'not-a-real-status' }),
+        }
+      ),
+      {
+        ENVIRONMENT: 'development',
+        CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
+        CALLBACK_QUEUE: {
+          sendBatch: async (batch: MessageSendRequest<unknown>[]) => {
+            queued.push(batch);
+          },
+        },
+      } as unknown as CloudflareEnv
+    );
+
+    expect(response.status).toBe(400);
+    const body = (await response.json()) as { error: string; issues: unknown[] };
+    expect(body.error).toBe('Invalid callback payload');
+    expect(body.issues.length).toBeGreaterThan(0);
+    expect(queued).toHaveLength(0);
   });
 
   it('accepts authenticated callbacks by enqueuing durable Worker finalization', async () => {
@@ -612,6 +653,56 @@ describe('security analysis callback ingress', () => {
       commandId,
       actorUserId: 'user-123',
     });
+  });
+
+  it('rejects remediation callbacks without an attempt token', async () => {
+    const response = await worker.fetch(
+      new Request(
+        `https://security-auto-analysis/internal/security-remediation-callback/${REMEDIATION_ATTEMPT_ID}`,
+        { method: 'POST' }
+      ),
+      {
+        ENVIRONMENT: 'development',
+        CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
+      } as unknown as CloudflareEnv
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: 'Missing callback attempt token',
+    });
+  });
+
+  it('rejects remediation callbacks with invalid payloads using the route-specific message', async () => {
+    const queued: MessageSendRequest<unknown>[][] = [];
+    const response = await worker.fetch(
+      new Request(
+        `https://security-auto-analysis/internal/security-remediation-callback/${REMEDIATION_ATTEMPT_ID}?attempt=${ATTEMPT_TOKEN}`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'X-Callback-Token': await remediationCallbackTokenFor(),
+          },
+          body: JSON.stringify({ status: 'not-a-real-status' }),
+        }
+      ),
+      {
+        ENVIRONMENT: 'development',
+        CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
+        REMEDIATION_CALLBACK_QUEUE: {
+          sendBatch: async (batch: MessageSendRequest<unknown>[]) => {
+            queued.push(batch);
+          },
+        },
+      } as unknown as CloudflareEnv
+    );
+
+    expect(response.status).toBe(400);
+    const body = (await response.json()) as { error: string; issues: unknown[] };
+    expect(body.error).toBe('Invalid remediation callback payload');
+    expect(body.issues.length).toBeGreaterThan(0);
+    expect(queued).toHaveLength(0);
   });
 
   it('accepts authenticated remediation callbacks by enqueuing durable finalization', async () => {

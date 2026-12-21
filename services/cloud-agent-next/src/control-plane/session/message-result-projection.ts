@@ -10,6 +10,16 @@ import { isTerminalMessage, type SessionMessage } from './messages.js';
 import { projectSettledMessageFailure } from './reports.js';
 import { labelWithoutCommand } from './setup-command-label.js';
 
+/**
+ * Polling is not version-locked with the Worker. The projected message keeps
+ * the specific compute-account guidance, but the public failure code stays the
+ * legacy value a strict pre-upgrade reader already accepts. The terminal
+ * callback carries the dedicated code.
+ */
+const PUBLIC_LEGACY_FAILURE_CODES = {
+  compute_account_limit_reached: 'container_limit_reached',
+} as const;
+
 const RESULT_STATUS: Record<SessionMessage['state'], SafeMessageResultResponse['status']> = {
   queued: 'queued',
   accepted: 'running',
@@ -40,14 +50,24 @@ export function projectMessageResult({
   message,
   readAssistantText,
   readPreparation,
+  computeAccountLimitCode = false,
 }: {
   cloudAgentSessionId: string;
   message: SessionMessage;
   readAssistantText: (assistantMessageId: string) => string | undefined;
   readPreparation: () => PreparationAttempt | null | undefined;
+  computeAccountLimitCode?: boolean;
 }): SafeMessageResultResponse {
   const { settlement } = message;
-  const projected = projectSettledMessageFailure(message, settlement?.facts ?? {});
+  const projected = projectSettledMessageFailure(message, settlement?.facts ?? {}, {
+    computeAccountLimitCode,
+  });
+  const publicProjected =
+    projected === undefined
+      ? undefined
+      : projected.code === 'compute_account_limit_reached'
+        ? { ...projected, code: PUBLIC_LEGACY_FAILURE_CODES[projected.code] }
+        : projected;
   const assistantMessageId =
     message.state === 'completed' ? settlement?.assistantMessageId : undefined;
   const gateResult = message.state === 'completed' ? settlement?.facts?.gateResult : undefined;
@@ -60,11 +80,11 @@ export function projectMessageResult({
     createdAt: message.createdAt,
     ...(message.acceptedAt === null ? {} : { acceptedAt: message.acceptedAt }),
     ...(message.settledAt === null ? {} : { terminalAt: message.settledAt }),
-    ...(projected === undefined
+    ...(publicProjected === undefined || projected === undefined
       ? {}
       : {
           failure: {
-            ...projected,
+            ...publicProjected,
             retryable: isTerminalFailureRetryable({
               failureStage: projected.stage,
               failureCode: projected.code,

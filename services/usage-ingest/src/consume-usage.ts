@@ -1,25 +1,32 @@
 import {
   ENKRYPT_USAGE_WRITE_PATH,
   EXA_USAGE_WRITE_PATH,
+  type EnkryptUsageWrite,
+  type EnkryptUsageWriteResponse,
   type LlmUsageQueueMessage,
 } from '@kilocode/usage-contracts';
 import {
   recordLlmUsage,
   recordEnkryptUsage,
+  recordEnkryptUsageBatch,
   recordExaUsage,
+  type EnkryptUsageBatchWriteOutcome,
   type EnkryptUsageWriteOutcome,
   type ExaUsageWriteOutcome,
   type LlmUsageWriteOutcome,
+  type UsageWriterConfig,
 } from '@kilocode/worker-utils/usage-writer-client';
 import type { Env } from './publish-usage';
 import { logSafely, queueMetrics } from './diagnostics';
 import { logFinalAttemptFailure } from './final-attempt';
 import { parseQueuedUsage, type QueuedUsage } from './queued-usage';
 import { usageRetryDelaySeconds } from './retry-policy';
+import { pinnedOrigin } from './pinned-destination';
 import { createWriterCredentials, type WriterCredential } from './writer-auth';
 
 const INVOCATION_BUDGET_MS = 840_000;
 const MIN_LAUNCH_REMAINING_MS = 180_000;
+const PROCESSING_SLOTS = 2;
 
 const LLM_WRITER_PATH = '/api/internal/usage/record';
 
@@ -30,13 +37,6 @@ const LLM_WRITER_PATH = '/api/internal/usage/record';
  */
 const CANONICAL_WRITER_ORIGINS: Readonly<Record<string, string>> = {
   production: 'https://app.kilo.ai',
-};
-
-/** The explicit local-development writer: a loopback host, never a deployed destination. */
-const LOOPBACK_WRITER_HOSTS: Readonly<Record<string, true>> = {
-  localhost: true,
-  '127.0.0.1': true,
-  '[::1]': true,
 };
 
 /** The three writer endpoints of one batch, all siblings of the validated origin. */
@@ -83,9 +83,8 @@ async function processQueue(
   const lastLaunchAtMs = startedAtMs + INVOCATION_BUDGET_MS - MIN_LAUNCH_REMAINING_MS;
   const diagnostics = diagnosticFields(entryAtMs, batch);
   const batchId = crypto.randomUUID();
-  const parallelism = env.USAGE_INGEST_PARALLELISM === '2' ? 2 : 1;
   let nextIndex = 0;
-  let writerOverloaded = false;
+  const overloadState = { overloaded: false };
   const unexpectedErrors: unknown[] = [];
   async function runSlot(): Promise<void> {
     while (nextIndex < batch.messages.length) {
@@ -103,12 +102,13 @@ async function processQueue(
           batchId,
           lastLaunchAtMs,
           entryAtMs,
-          startedAtMs
+          startedAtMs,
+          overloadState
         );
         acknowledged = result.acknowledged;
         retryDelaySeconds = result.retryDelaySeconds;
         reason = result.reason;
-        writerOverloaded ||= result.overloaded;
+        overloadState.overloaded ||= result.overloaded;
       } catch (error) {
         unexpectedErrors.push(error);
       }
@@ -127,10 +127,10 @@ async function processQueue(
   }
   // Only the fixed number of slots runs concurrently, even for a larger delivered batch.
   await Promise.allSettled(
-    Array.from({ length: Math.min(parallelism, batch.messages.length) }, () => runSlot())
+    Array.from({ length: Math.min(PROCESSING_SLOTS, batch.messages.length) }, () => runSlot())
   );
   // Explicit ACKs/retries survive rejection; wait for every slot before failing the invocation.
-  if (writerOverloaded)
+  if (overloadState.overloaded)
     throw new Error(
       'Usage writer overloaded (HTTP 429/503)' +
         (unexpectedErrors.length > 0 ? `; unexpected errors: ${unexpectedErrors.length}` : ''),
@@ -146,37 +146,21 @@ async function processQueue(
  * elsewhere. The Enkrypt and Exa writers are siblings of that validated origin.
  */
 function writerEndpoints(env: Env): WriterEndpoints | null {
-  const configured = env.USAGE_WRITER_URL;
-  if (configured === undefined) return null;
-  let url: URL;
-  try {
-    url = new URL(configured);
-  } catch {
-    return null;
-  }
-  if (
-    url.pathname !== LLM_WRITER_PATH ||
-    url.search !== '' ||
-    url.hash !== '' ||
-    url.username !== '' ||
-    url.password !== ''
-  ) {
-    return null;
-  }
   const canonical =
     env.STS_ENVIRONMENT === 'production'
       ? CANONICAL_WRITER_ORIGINS[env.STS_ENVIRONMENT]
       : undefined;
-  const loopback =
-    env.STS_ENVIRONMENT !== 'production' &&
-    url.protocol === 'http:' &&
-    url.port !== '' &&
-    Object.hasOwn(LOOPBACK_WRITER_HOSTS, url.hostname);
-  if (url.origin !== canonical && !loopback) return null;
+  const origin = pinnedOrigin(
+    env.USAGE_WRITER_URL,
+    LLM_WRITER_PATH,
+    canonical,
+    env.STS_ENVIRONMENT
+  );
+  if (origin === null) return null;
   return {
-    llm: `${url.origin}${LLM_WRITER_PATH}`,
-    enkrypt: `${url.origin}${ENKRYPT_USAGE_WRITE_PATH}`,
-    exa: `${url.origin}${EXA_USAGE_WRITE_PATH}`,
+    llm: `${origin}${LLM_WRITER_PATH}`,
+    enkrypt: `${origin}${ENKRYPT_USAGE_WRITE_PATH}`,
+    exa: `${origin}${EXA_USAGE_WRITE_PATH}`,
   };
 }
 
@@ -185,7 +169,12 @@ function recordQueuedUsage(
   env: Env,
   writer: WriterEndpoints,
   credential: Exclude<WriterCredential, { unavailable: unknown }>
-): Promise<LlmUsageWriteOutcome | EnkryptUsageWriteOutcome | ExaUsageWriteOutcome> {
+): Promise<
+  | LlmUsageWriteOutcome
+  | EnkryptUsageWriteOutcome
+  | EnkryptUsageBatchWriteOutcome
+  | ExaUsageWriteOutcome
+> {
   const config = {
     ...credential,
     protectionBypass: env.USAGE_WRITER_PROTECTION_BYPASS,
@@ -197,12 +186,64 @@ function recordQueuedUsage(
   if (usage.kind === 'exa_usage') {
     return recordExaUsage(usage.record, { url: writer.exa, ...config });
   }
+  if (usage.kind === 'enkrypt_usage_batch') {
+    return recordEnkryptUsageBatchWithFallback(usage.records, { url: writer.enkrypt, ...config });
+  }
   return recordEnkryptUsage(usage.record, { url: writer.enkrypt, ...config });
+}
+
+type UnavailableUsageWrite = Extract<EnkryptUsageWriteOutcome, { kind: 'unavailable' }>;
+
+/**
+ * Ranks a single-write failure so a later stronger overload or admission signal is not hidden by
+ * an earlier generic error.
+ */
+function unavailableUsagePriority(outcome: UnavailableUsageWrite): number {
+  const status = outcome.reason === 'http_error' ? outcome.status : undefined;
+  if (status === 503 || (status === 429 && !outcome.classOnly)) return 2;
+  if (outcome.admissionReason !== undefined) return 1;
+  return 0;
+}
+
+/**
+ * A writer deployed before batches rejects a batch body with 400 before writing anything, so the
+ * queue consumer can replay those records as single writes without duplicating any ledger row.
+ * The replay writes one record at a time so it never exceeds the two-slot writer admission, and
+ * aggregates every result so the strongest unavailability signal determines the message's retry.
+ */
+async function recordEnkryptUsageBatchWithFallback(
+  records: EnkryptUsageWrite[],
+  config: UsageWriterConfig
+): Promise<EnkryptUsageBatchWriteOutcome> {
+  const outcome = await recordEnkryptUsageBatch(records, config);
+  if (outcome.kind !== 'unavailable' || outcome.reason !== 'http_error' || outcome.status !== 400) {
+    return outcome;
+  }
+  const responses: EnkryptUsageWriteResponse[] = [];
+  let failure: UnavailableUsageWrite | undefined;
+  for (const record of records) {
+    const result = await recordEnkryptUsage(record, config);
+    if (result.kind === 'unavailable') {
+      if (!failure || unavailableUsagePriority(result) > unavailableUsagePriority(failure)) {
+        failure = result;
+      }
+      continue;
+    }
+    responses.push(result.result);
+  }
+  if (failure) return failure;
+  return {
+    kind: responses.every(response => response.status === 'duplicate') ? 'duplicate' : 'recorded',
+    result: { results: responses },
+  };
 }
 
 /** LLM logs keep their existing fields; only tagged messages add `usage_kind`. */
 function usageIdentity(parsed: QueuedUsage, llmFields: (usage: LlmUsageQueueMessage) => object) {
   if (parsed.kind === 'llm') return llmFields(parsed.usage);
+  if (parsed.kind === 'enkrypt_usage_batch') {
+    return { usage_id: parsed.records[0].id, usage_kind: parsed.kind };
+  }
   if (parsed.kind === 'enkrypt_usage' || parsed.kind === 'exa_usage') {
     return { usage_id: parsed.record.id, usage_kind: parsed.kind };
   }
@@ -218,8 +259,10 @@ async function processMessage(
   batchId: string,
   lastLaunchAtMs: number,
   entryAtMs: number,
-  startedAtMs: number
+  startedAtMs: number,
+  overloadState: { overloaded: boolean }
 ) {
+  const isBatchOverloaded = () => overloadState.overloaded;
   const slotWaitMs = Math.max(0, Math.round(performance.now() - startedAtMs));
   const timestampMs = message.timestamp.getTime();
   const queueWaitMs = Math.max(0, Date.now() - timestampMs);
@@ -243,6 +286,7 @@ async function processMessage(
   let outcome:
     | LlmUsageWriteOutcome
     | EnkryptUsageWriteOutcome
+    | EnkryptUsageBatchWriteOutcome
     | ExaUsageWriteOutcome
     | {
         kind: 'unavailable';
@@ -251,11 +295,14 @@ async function processMessage(
           | 'unsupported_kind'
           | 'invocation_budget'
           | 'missing_config'
-          | 'writer_token_unavailable';
+          | 'writer_token_unavailable'
+          | 'batch_overloaded';
       };
   let writerDurationMs: number | undefined;
   if (parsed.kind === 'invalid') {
     outcome = { kind: 'unavailable', reason: parsed.reason };
+  } else if (isBatchOverloaded()) {
+    outcome = { kind: 'unavailable', reason: 'batch_overloaded' };
   } else if (writer === null) {
     // The batch's destination failed validation, so no credential is minted for it.
     outcome = { kind: 'unavailable', reason: 'missing_config' };
@@ -266,6 +313,8 @@ async function processMessage(
     const credential = await writer.credential();
     if ('unavailable' in credential) {
       outcome = { kind: 'unavailable', reason: credential.unavailable };
+    } else if (isBatchOverloaded()) {
+      outcome = { kind: 'unavailable', reason: 'batch_overloaded' };
     } else {
       // One clock read starts the writer duration and, after the STS mint, decides whether the
       // mint spent the launch budget.
@@ -285,6 +334,7 @@ async function processMessage(
     outcome.kind === 'unavailable' && outcome.reason === 'http_error' ? outcome.status : undefined;
   const classOnly = outcome.kind === 'unavailable' && 'classOnly' in outcome && outcome.classOnly;
   const overloaded = (writerStatus === 429 && !classOnly) || writerStatus === 503;
+  if (overloaded) overloadState.overloaded = true;
   const acknowledged =
     outcome.kind === 'recorded' || outcome.kind === 'duplicate' || outcome.kind === 'rejected';
   const admissionReason =

@@ -27,8 +27,8 @@ import {
   hasInferenceProviderUserByokForModel,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { appendLocalFakeDeterministicCatalogModels } from '@kilocode/web-shared/lib/ai-gateway/local-fake-llm';
-import { tagOpenAiChatGptByokModels } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
-import { tagClaudeBillingByokModels } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models';
+import { prepareOpenAiChatGptByokEligibility } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
+import { prepareClaudeBillingByokEligibility } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models';
 import {
   openAiChatGptSharedServicesOwner,
   type OpenAiChatGptOwner,
@@ -36,7 +36,7 @@ import {
 import type { OrganizationModelAudience } from '@kilocode/app-shared/organizations';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import type { Organization } from '@kilocode/db/schema';
-import { kiloRoutesExhaustedFor } from '@kilocode/web-shared/lib/ai-gateway/kilo-routes-exhausted';
+import { withoutUnservableByokOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/catalog-visibility';
 import { kiloRouteIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
 import { getOrganizationGatewaySettings } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
@@ -80,8 +80,12 @@ export async function getAvailableModelsForOrganization(
     countryCode,
     organizationBot = false,
     scopeProvidersToMember = false,
+    includeEnkrypt = true,
   }: {
     fromDb?: typeof db;
+    /** Fold Enkrypt benchmarks into the returned models. Callers that publish
+     * Enkrypt at a later composition boundary, or never need it, pass false. */
+    includeEnkrypt?: boolean;
     /** Scope inference_provider_ids to the member's policy for the dashboard summary. */
     scopeProvidersToMember?: boolean;
     /** An organization bot key: shared-services connections only, never a member's. */
@@ -94,31 +98,49 @@ export async function getAvailableModelsForOrganization(
   const context = await getOrganizationGroupPolicyContext({ organizationId, subject, fromDb });
   const organization = context.organization;
   const policy = evaluateEffectiveModelAccessPolicy(context);
+  const chatGptOwner = chatGptByokOwner(organizationId, subject, audience, organizationBot);
 
-  // `getEnabledByokProviders` and `getAllowedDirectByokCatalogServing` read the
-  // replica on purpose even when the caller injects `fromDb`, so the returned catalog mixes
-  // connections: in the web app, where `fromDb` is the primary, a key that was just disabled
-  // can keep its model listed until the replica catches up. Both values only shape this list,
-  // and inference re-resolves the policy and the keys per request, so the lag cannot change
-  // what a request may use. Threading `fromDb` would instead put both reads on the primary for
-  // list data alone.
-  const [responseData, byokKeys, directByokCatalogServing] = await Promise.all([
-    getEnhancedOpenRouterModels({ countryCode, fromDb }),
-    getEnabledByokProviders(readDb, { type: 'organization', id: organizationId }),
-    getAllowedDirectByokCatalogServing(organizationId, policy),
+  // `getEnabledByokProviders` reads the replica on purpose even when the caller
+  // injects `fromDb`, so the returned catalog mixes connections: in the web app,
+  // where `fromDb` is the primary, a key that was just disabled can keep its model
+  // listed until the replica catches up. That value only shapes this list, and
+  // inference re-resolves the policy and the keys per request, so the lag cannot
+  // change what a request may use. Threading `fromDb` would instead put the read on
+  // the primary for list data alone.
+  // The policy context above is the authorization gate, so no private
+  // eligibility read starts before it succeeds. Once authorized, both
+  // connection eligibility reads run in this same group as the catalog and
+  // BYOK loads: they overlap that work, and the group observes every
+  // rejection immediately instead of leaving one unhandled behind a slower
+  // branch. Tagging still applies to the composed list below, ChatGPT first.
+  const [
+    responseData,
+    { byokKeys, directByokCatalogServing },
+    chatGptEligibility,
+    claudeEligibility,
+  ] = await Promise.all([
+    getEnhancedOpenRouterModels({ countryCode, fromDb, includeEnkrypt: false }),
+    getEnabledByokProviders(readDb, { type: 'organization', id: organizationId }).then(
+      async byokKeys => ({
+        byokKeys,
+        directByokCatalogServing: await getAllowedDirectByokCatalogServing(
+          organizationId,
+          policy,
+          byokKeys
+        ),
+      })
+    ),
+    chatGptOwner ? prepareOpenAiChatGptByokEligibility(chatGptOwner) : Promise.resolve(null),
+    prepareClaudeBillingByokEligibility({ kind: 'organization', organizationId }),
   ]);
   const byokProviderIds = byokKeys.map(key => key.providerId);
-  const restrictionCandidates = [...responseData.data];
-
-  const { filteredModels, allowedProvidersByModel, keyOnlyModelIds } =
-    await applyModelPolicyToCatalog(
-      policy,
-      restrictionCandidates,
-      byokProviderIds,
-      directByokCatalogServing,
-      organization,
-      scopeProvidersToMember
-    );
+  const { filteredModels, allowedProvidersByModel } = await applyModelPolicyToCatalog(
+    policy,
+    responseData.data,
+    byokProviderIds,
+    directByokCatalogServing,
+    scopeProvidersToMember
+  );
 
   let availableModels = addDirectByokCatalogAvailability(
     await addUserByokAvailability(filteredModels, byokProviderIds, modelId =>
@@ -144,26 +166,37 @@ export async function getAvailableModelsForOrganization(
     ))
   );
 
-  const chatGptOwner = chatGptByokOwner(organizationId, subject, audience, organizationBot);
-  if (chatGptOwner) {
-    availableModels = await tagOpenAiChatGptByokModels(chatGptOwner, availableModels);
+  if (chatGptEligibility?.kind === 'active') {
+    availableModels = await chatGptEligibility.tagModels(availableModels);
   }
-  availableModels = await tagClaudeBillingByokModels(
-    { kind: 'organization', organizationId },
-    availableModels
+  if (claudeEligibility.kind === 'active') {
+    availableModels = await claudeEligibility.tagModels(availableModels);
+  }
+  let enterprise: Promise<boolean> | undefined;
+  const isNonTrialEnterprise = () =>
+    (enterprise ??=
+      organization.plan === 'enterprise'
+        ? isNonTrialEnterpriseOrganization(organization.id, readDb)
+        : Promise.resolve(false));
+  availableModels = await withoutUnservableByokOnlyModels(availableModels, {
+    allowedProvidersByModel,
+    isNonTrialEnterprise,
+  });
+  availableModels = await withoutModelsGatewaySettingsRefuse(
+    organization,
+    policy,
+    availableModels,
+    isNonTrialEnterprise
   );
-  availableModels = availableModels.filter(
-    model => !keyOnlyModelIds.has(model.id) || model.hasUserByokAvailable === true
-  );
-  availableModels = await withoutModelsGatewaySettingsRefuse(organization, policy, availableModels);
 
+  const data = appendLocalFakeDeterministicCatalogModels(availableModels);
+  if (!includeEnkrypt) {
+    return { ...responseData, data };
+  }
   const snapshot = await getEnkryptBenchmarks({ fromDb });
   return {
     ...responseData,
-    data: publishEnkryptModels(
-      appendLocalFakeDeterministicCatalogModels(availableModels),
-      snapshot
-    ),
+    data: publishEnkryptModels(data, snapshot),
   };
 }
 
@@ -176,13 +209,13 @@ export async function getAvailableModelsForOrganization(
 async function withoutModelsGatewaySettingsRefuse(
   organization: Pick<Organization, 'id' | 'plan' | 'settings'>,
   policy: EffectiveOrganizationModelPolicy,
-  models: OpenRouterCatalogModel[]
+  models: OpenRouterCatalogModel[],
+  isNonTrialEnterprise: () => Promise<boolean>
 ): Promise<OpenRouterCatalogModel[]> {
   const { openRouterDisabled, dataRegion } = getOrganizationGatewaySettings(organization);
   if (!openRouterDisabled) return models;
   // Without Vercel's catalog every model would look unservable; list them all rather than none.
   if ((await getVercelLanguageModelIdsFromDatabase()).size === 0) return models;
-  let isNonTrialEnterprise: Promise<boolean> | undefined;
   const ineligible = new Set(
     await kiloRouteIneligibleCandidates(
       {
@@ -193,8 +226,7 @@ async function withoutModelsGatewaySettingsRefuse(
         settings: organization.settings,
         requestProvider: undefined,
         effectivePrivacy: getEffectiveProviderPrivacy(undefined, policy.dataCollection),
-        isNonTrialEnterprise: () =>
-          (isNonTrialEnterprise ??= isNonTrialEnterpriseOrganization(organization.id, readDb)),
+        isNonTrialEnterprise,
       },
       models.filter(model => model.hasUserByokAvailable !== true).map(model => model.id)
     )
@@ -238,17 +270,13 @@ async function applyModelPolicyToCatalog(
   candidates: readonly OpenRouterCatalogModel[],
   byokProviderIds: readonly UserByokProviderId[],
   directByokCatalogServing: DirectByokCatalogServing,
-  organization: Pick<Organization, 'id' | 'plan'>,
   scopeProvidersToMember: boolean
 ): Promise<{
   filteredModels: OpenRouterCatalogModel[];
   allowedProvidersByModel: Map<string, ReadonlySet<string>>;
-  /** Allowed models whose allowed providers are all BYOK-only, so only a key can serve them. */
-  keyOnlyModelIds: Set<string>;
 }> {
   const filteredModels: OpenRouterCatalogModel[] = [];
   const allowedProvidersByModel = new Map<string, ReadonlySet<string>>();
-  const keyOnlyModelIds = new Set<string>();
   if (policy.memberGrant.mode === 'unrestricted') {
     if (scopeProvidersToMember && directByokCatalogServing.size > 0) {
       for (const model of candidates) {
@@ -259,17 +287,8 @@ async function applyModelPolicyToCatalog(
     } else {
       filteredModels.push(...candidates);
     }
-    return { filteredModels, allowedProvidersByModel, keyOnlyModelIds };
+    return { filteredModels, allowedProvidersByModel };
   }
-
-  let isNonTrialEnterprise: Promise<boolean> | undefined;
-  const kiloRoutesExhausted = kiloRoutesExhaustedFor(
-    () =>
-      (isNonTrialEnterprise ??=
-        organization.plan === 'enterprise'
-          ? isNonTrialEnterpriseOrganization(organization.id, readDb)
-          : Promise.resolve(false))
-  );
 
   const inferenceCheck = { checked: 0, withoutProviders: 0 };
   for (const model of candidates) {
@@ -295,12 +314,6 @@ async function applyModelPolicyToCatalog(
     );
     if (decision.eligibleProviderRoutes) {
       allowedProvidersByModel.set(model.id, decision.eligibleProviderRoutes);
-      if (
-        decision.allowed &&
-        (await kiloRoutesExhausted(model.id, decision.eligibleProviderRoutes))
-      ) {
-        keyOnlyModelIds.add(model.id);
-      }
     }
   }
   // One record per pass: this loop touches every catalog model, so a per-model
@@ -310,5 +323,5 @@ async function applyModelPolicyToCatalog(
       `[applyModelPolicyToCatalog] no user byok providers for ${inferenceCheck.withoutProviders} of ${inferenceCheck.checked} models`
     );
   }
-  return { filteredModels, allowedProvidersByModel, keyOnlyModelIds };
+  return { filteredModels, allowedProvidersByModel };
 }

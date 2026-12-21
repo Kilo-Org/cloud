@@ -4,7 +4,7 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import { type ThirdPartyStore, identityStoreThirdParty } from '../../src/third-party/store';
-import { TestDatabase } from './harness';
+import { TestDatabase, insertAccount, insertGatePass } from './harness';
 
 /**
  * CIMD cache revalidation (design 5.9): a `304 Not Modified` extends a client's cache time only
@@ -54,17 +54,44 @@ async function stored(name = 'Example MCP client'): Promise<string> {
 describe('client metadata revalidation', () => {
   it('extends the cache time only for the revalidated ETag', async () => {
     const clientId = await stored();
+    expect(await thirdParty.readClient(clientId)).toMatchObject({
+      status: 'active',
+      cacheSeconds: 600,
+    });
     expect(await thirdParty.extendClient(clientId, 900, '"v1"')).toMatchObject({
       status: 'active',
       etag: '"v1"',
+      cacheSeconds: 900,
       fresh: true,
     });
-    expect(await thirdParty.readClient(clientId)).toMatchObject({ fresh: true });
+    expect(await thirdParty.readClient(clientId)).toMatchObject({
+      cacheSeconds: 900,
+      fresh: true,
+    });
+    await expect(
+      owner.query(`UPDATE uts.third_party_clients SET cache_seconds = 299 WHERE client_id = $1`, [
+        clientId,
+      ])
+    ).rejects.toMatchObject({ code: '23514' });
 
     // A 304 for another ETag leaves the row alone: `extendClient` answers what it read.
     expect(await thirdParty.extendClient(clientId, 1800, '"other"')).toMatchObject({
       status: 'active',
       etag: '"v1"',
+      fresh: true,
+    });
+  });
+
+  it('clears the ETag when the 304 private directive names etag', async () => {
+    const clientId = await stored();
+    expect(await thirdParty.extendClient(clientId, 900, '"v1"', true)).toMatchObject({
+      status: 'active',
+      etag: null,
+      fresh: true,
+    });
+    expect(await thirdParty.readClient(clientId)).toMatchObject({
+      status: 'active',
+      etag: null,
       fresh: true,
     });
   });
@@ -112,6 +139,11 @@ describe('client metadata revalidation', () => {
       [clientId]
     );
     expect(await thirdParty.extendClient(clientId, 600, '"v1"')).toEqual({ status: 'blocked' });
+    await expect(
+      owner.query(`UPDATE uts.third_party_clients SET cache_seconds = 1200 WHERE client_id = $1`, [
+        clientId,
+      ])
+    ).rejects.toMatchObject({ code: '23514' });
   });
 
   it('answers a document replaced while the 304 was in flight with its current name and redirects', async () => {
@@ -236,5 +268,65 @@ describe('client metadata revalidation', () => {
       [clientId]
     );
     expect(row.rows).toEqual([{ status: 'blocked', client_name: 'Example MCP client' }]);
+  });
+});
+
+describe('a client whose document names another client id (CIMD section 6.1)', () => {
+  /** A live grant family of `accountId` for `clientId`, behind its own consent. */
+  async function family(accountId: string, clientId: string): Promise<string> {
+    const consent = await owner.query<{ id: string }>(
+      `INSERT INTO uts.third_party_consents (account_id, client_id, scopes, gate_pass_id)
+       VALUES ($1, $2, '{kilo-mcp:catalog.read}', $3) RETURNING id`,
+      [accountId, clientId, await insertGatePass(owner, accountId, 'third_party_approve')]
+    );
+    const inserted = await owner.query<{ id: string }>(
+      `INSERT INTO uts.third_party_grant_families (account_id, client_id, consent_id, scopes,
+         auth_time, amr, expires_at)
+       VALUES ($1, $2, $3, '{kilo-mcp:catalog.read}', now(), '{passkey}', now() + interval '30 days')
+       RETURNING id`,
+      [accountId, clientId, consent.rows[0].id]
+    );
+    return inserted.rows[0].id;
+  }
+
+  it('revokes only that client’s live families as the app login, and answers their feed entries', async () => {
+    const accountId = await insertAccount(owner);
+    const clientId = await stored();
+    const other = await stored();
+    const revoked = await family(accountId, clientId);
+    const kept = await family(accountId, other);
+
+    const entries = await thirdParty.revokeClientFamilies(clientId);
+    expect(entries.map(({ kind, id }) => ({ kind, id }))).toEqual([
+      { kind: 'third_party_family', id: revoked },
+    ]);
+    const families = await owner.query(
+      `SELECT family.id, family.status, family.revoke_reason, entry.id IS NOT NULL AS fed
+       FROM uts.third_party_grant_families AS family
+       LEFT JOIN uts.revocations AS entry
+         ON entry.kind = 'third_party_family' AND entry.subject_id = family.id::text
+       WHERE family.account_id = $1
+       ORDER BY family.id = $2 DESC`,
+      [accountId, revoked]
+    );
+    expect(families.rows).toEqual([
+      { id: revoked, status: 'revoked', revoke_reason: 'client_blocked', fed: true },
+      { id: kept, status: 'active', revoke_reason: null, fed: false },
+    ]);
+    // Active consents for the mismatched client are also revoked so outstanding authorization
+    // codes cannot redeem into a new family; the other client's consent remains active.
+    const consents = await owner.query(
+      `SELECT client_id, status FROM uts.third_party_consents
+       WHERE account_id = $1 ORDER BY client_id = $2 DESC`,
+      [accountId, clientId]
+    );
+    expect(consents.rows).toEqual([
+      { client_id: clientId, status: 'revoked' },
+      { client_id: other, status: 'active' },
+    ]);
+    // The client row itself stays as it was: the refusal, not a block, keeps it from being served.
+    expect(await thirdParty.readClient(clientId)).toMatchObject({ status: 'active' });
+    // Nothing is left to end: a repeat answers no entries and writes nothing.
+    expect(await thirdParty.revokeClientFamilies(clientId)).toEqual([]);
   });
 });

@@ -1,21 +1,25 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import { eq } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { user_notification_preferences, user_push_tokens } from '@kilocode/db/schema';
 import {
-  organizations,
-  user_notification_preferences,
-  user_push_tokens,
-} from '@kilocode/db/schema';
-import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+  canManageOrganizationBilling,
+  spendAlertRuleKindSchema,
+} from '@kilocode/app-shared/organizations';
+import {
+  assertSignedOrganizationTarget,
+  organizationAccessRole,
+  resolveOrganizationAccessAndFetchOrg,
+} from '@kilocode/web-shared/routers/organizations/utils';
+import { loadEffectiveMembershipRowsWithOrganization } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import {
   MICRODOLLARS_PER_USD,
   MIN_THRESHOLD_USD,
   readSpendAlertSettings,
-  saveSpendAlertSettings,
+  writeSpendAlertSettings,
   type SpendAlertRuleConfig,
   type SpendAlertScope,
   type SpendAlertRuleView,
@@ -25,12 +29,11 @@ import {
 // Schemas
 // ---------------------------------------------------------------------------
 
-const SpendAlertRuleKindSchema = z.enum(['threshold', 'anomaly']);
 const SpendAlertWindowHoursSchema = z.union([z.literal(24), z.literal(168), z.literal(720)]);
 
 export const SpendAlertRuleInputSchema = z
   .object({
-    kind: SpendAlertRuleKindSchema,
+    kind: spendAlertRuleKindSchema,
     enabled: z.boolean(),
     /**
      * Rolling-window threshold in USD. Required for the threshold kind. The
@@ -94,7 +97,7 @@ const SpendAlertSpendSchema = z.object({
 });
 
 const SpendAlertRuleOutputSchema = z.object({
-  kind: SpendAlertRuleKindSchema,
+  kind: spendAlertRuleKindSchema,
   enabled: z.boolean(),
   /** Rolling-window threshold in USD. */
   threshold: z.number().nullable(),
@@ -157,34 +160,53 @@ function toStoredRule(rule: z.infer<typeof SpendAlertRuleInputSchema>): SpendAle
 // Read helpers
 // ---------------------------------------------------------------------------
 
-async function readSpendAlertsCategoryEnabled(userId: string): Promise<boolean> {
-  const [row] = await db
-    .select({ enabled: user_notification_preferences.spend_alerts_enabled })
-    .from(user_notification_preferences)
-    .where(eq(user_notification_preferences.user_id, userId))
-    .limit(1);
-  return row?.enabled ?? true;
+async function readViewerPushStatus(userId: string): Promise<{
+  pushCategoryEnabled: boolean;
+  pushChannelBlocked: boolean;
+}> {
+  const { rows } = await db.execute<{
+    categoryEnabled: boolean | null;
+    hasPushToken: boolean;
+  }>(sql`
+    SELECT
+      (
+        SELECT ${user_notification_preferences.spend_alerts_enabled}
+        FROM ${user_notification_preferences}
+        WHERE ${user_notification_preferences.user_id} = ${userId}
+        LIMIT 1
+      ) AS "categoryEnabled",
+      EXISTS (
+        SELECT 1
+        FROM ${user_push_tokens}
+        WHERE ${user_push_tokens.user_id} = ${userId}
+      ) AS "hasPushToken"
+  `);
+  const row = rows[0];
+  return {
+    pushCategoryEnabled: row?.categoryEnabled ?? true,
+    pushChannelBlocked: !row?.hasPushToken,
+  };
 }
 
-async function isPushChannelBlocked(userId: string): Promise<boolean> {
-  const [row] = await db
-    .select({ id: user_push_tokens.id })
-    .from(user_push_tokens)
-    .where(eq(user_push_tokens.user_id, userId))
-    .limit(1);
-  return row === undefined;
-}
-
-async function readOrganizationName(organizationId: string): Promise<string> {
-  const [organization] = await db
-    .select({ name: organizations.name })
-    .from(organizations)
-    .where(eq(organizations.id, organizationId))
-    .limit(1);
-  if (!organization) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-  }
-  return organization.name;
+async function resolveSpendAlertOrganizationAccess(
+  ctx: Parameters<typeof resolveOrganizationAccessAndFetchOrg>[0],
+  organizationId: string
+): Promise<{ role: ReturnType<typeof organizationAccessRole>; scopeName: string }> {
+  // Guard the tenant before reading memberships, so a credential bound to
+  // another organization never reads this organization's rows.
+  assertSignedOrganizationTarget(ctx, organizationId);
+  const membershipRows = await loadEffectiveMembershipRowsWithOrganization(
+    ctx.user.id,
+    organizationId
+  );
+  const resolved = await resolveOrganizationAccessAndFetchOrg(ctx, organizationId, {
+    auditReason: 'organization_access',
+    membershipRows,
+  });
+  return {
+    role: organizationAccessRole(ctx, resolved.access),
+    scopeName: resolved.organization.name,
+  };
 }
 
 function settingsPayload(
@@ -207,28 +229,27 @@ export const spendAlertRouter = createTRPCRouter({
     .input(GetInputSchema)
     .output(SpendAlertOutputSchema)
     .query(async ({ input, ctx }): Promise<SpendAlertOutput> => {
-      const [pushCategoryEnabled, pushChannelBlocked] = await Promise.all([
-        readSpendAlertsCategoryEnabled(ctx.user.id),
-        isPushChannelBlocked(ctx.user.id),
-      ]);
-
       if (!input.organizationId) {
         const scope: SpendAlertScope = { type: 'personal', userId: ctx.user.id };
-        const settings = await readSpendAlertSettings(db, scope);
+        const [pushStatus, settings] = await Promise.all([
+          readViewerPushStatus(ctx.user.id),
+          readSpendAlertSettings(db, scope),
+        ]);
         return {
           scope: 'personal',
           scopeName: ctx.user.google_user_name,
           canManage: true,
-          pushCategoryEnabled,
-          pushChannelBlocked,
+          ...pushStatus,
           ...settingsPayload(settings),
         };
       }
 
       // Any member may see who owns the scope; only a billing role sees the
       // settings themselves.
-      const role = await ensureOrganizationAccess(ctx, input.organizationId);
-      const scopeName = await readOrganizationName(input.organizationId);
+      const [{ role, scopeName }, pushStatus] = await Promise.all([
+        resolveSpendAlertOrganizationAccess(ctx, input.organizationId),
+        readViewerPushStatus(ctx.user.id),
+      ]);
       const canManage = canManageOrganizationBilling(role);
 
       if (!canManage) {
@@ -236,8 +257,7 @@ export const spendAlertRouter = createTRPCRouter({
           scope: 'organization',
           scopeName,
           canManage: false,
-          pushCategoryEnabled,
-          pushChannelBlocked,
+          ...pushStatus,
         };
       }
 
@@ -249,8 +269,7 @@ export const spendAlertRouter = createTRPCRouter({
         scope: 'organization',
         scopeName,
         canManage: true,
-        pushCategoryEnabled,
-        pushChannelBlocked,
+        ...pushStatus,
         ...settingsPayload(settings),
       };
     }),
@@ -264,7 +283,10 @@ export const spendAlertRouter = createTRPCRouter({
       let scopeName: string;
 
       if (input.organizationId) {
-        const role = await ensureOrganizationAccess(ctx, input.organizationId);
+        const { role, scopeName: organizationName } = await resolveSpendAlertOrganizationAccess(
+          ctx,
+          input.organizationId
+        );
         if (!canManageOrganizationBilling(role)) {
           throw new TRPCError({
             code: 'FORBIDDEN',
@@ -272,29 +294,27 @@ export const spendAlertRouter = createTRPCRouter({
           });
         }
         scope = { type: 'organization', organizationId: input.organizationId };
-        scopeName = await readOrganizationName(input.organizationId);
+        scopeName = organizationName;
       } else {
         scope = { type: 'personal', userId: ctx.user.id };
         scopeName = ctx.user.google_user_name;
       }
 
-      const settings = await saveSpendAlertSettings(db, scope, {
+      await writeSpendAlertSettings(db, scope, {
         enabled: input.enabled,
         rules: input.rules.map(toStoredRule),
-        viewerUserId: ctx.user.id,
       });
 
-      const [pushCategoryEnabled, pushChannelBlocked] = await Promise.all([
-        readSpendAlertsCategoryEnabled(ctx.user.id),
-        isPushChannelBlocked(ctx.user.id),
+      const [settings, pushStatus] = await Promise.all([
+        readSpendAlertSettings(db, scope),
+        readViewerPushStatus(ctx.user.id),
       ]);
 
       return {
         scope: scope.type,
         scopeName,
         canManage: true,
-        pushCategoryEnabled,
-        pushChannelBlocked,
+        ...pushStatus,
         ...settingsPayload(settings),
       };
     }),

@@ -37,6 +37,16 @@ import {
   assertOrganizationSso,
   assertSignedOrganizationTarget,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  resolveEffectiveOrganizationSsoPolicies,
+  type EffectiveOrganizationSsoPolicy,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  admitsSsoPolicy,
+  browserSsoProof,
+  interactiveSsoProof,
+  type SsoProof,
+} from '@kilocode/app-shared/organizations/sso-policy';
 
 const ExportIdSchema = z.object({ exportId: z.string().uuid() });
 const OrganizationExportSchema = z.object({ organizationId: z.string().uuid() });
@@ -138,7 +148,22 @@ const EXPORT_COLUMNS = sql`exports.id, exports.subject_type, exports.organizatio
  * export row: a person who has lost the role must stop seeing the organization's
  * exports immediately, including ones they requested themselves while they still held it.
  */
-async function exportableOrganizations(userId: string): Promise<{ id: string; name: string }[]> {
+async function exportableOrganizations(
+  ctx: Pick<
+    TRPCContext,
+    | 'user'
+    | 'signedOrganizationId'
+    | 'utsSignedOrganizationId'
+    | 'utsPersonalScopeOnly'
+    | 'userBearerFamily'
+    | 'utsInteractiveSso'
+    | 'browserSso'
+  >
+): Promise<{ id: string; name: string }[]> {
+  // A personal MCP grant consented to no organization at all, so it has no exportable
+  // organization even if membership rows exist.
+  if (ctx.utsPersonalScopeOnly === true) return [];
+
   // Driven from the caller's own memberships, which are indexed on kilo_user_id, rather
   // than from `organizations` with correlated subqueries per row. This runs on every
   // list() call including each pagination page, so its cost has to scale with how many
@@ -153,7 +178,7 @@ async function exportableOrganizations(userId: string): Promise<{ id: string; na
       SELECT orgs.id, orgs.name
       FROM organization_memberships memberships
       JOIN organizations orgs ON orgs.id = memberships.organization_id
-      WHERE memberships.kilo_user_id = ${userId}
+      WHERE memberships.kilo_user_id = ${ctx.user.id}
         AND memberships.role IN (${EXPORT_ROLES_SQL})
         AND orgs.deleted_at IS NULL
       UNION
@@ -162,14 +187,67 @@ async function exportableOrganizations(userId: string): Promise<{ id: string; na
       FROM organization_memberships memberships
       JOIN organizations orgs ON orgs.parent_organization_id = memberships.organization_id
       JOIN organizations parent_orgs ON parent_orgs.id = memberships.organization_id
-      WHERE memberships.kilo_user_id = ${userId}
+      WHERE memberships.kilo_user_id = ${ctx.user.id}
         AND memberships.role IN (${EXPORT_ROLES_SQL})
         AND orgs.deleted_at IS NULL
         AND parent_orgs.deleted_at IS NULL
     )
     SELECT id, name FROM exportable ORDER BY name, id
   `);
-  return rows;
+
+  // A credential signed for one organization may only see that organization.
+  const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+  const scopedRows =
+    signedOrganizationId === undefined
+      ? rows
+      : rows.filter(row => row.id.toLowerCase() === signedOrganizationId.toLowerCase());
+
+  return filterOrganizationsBySsoPolicy(ctx, scopedRows);
+}
+
+async function filterOrganizationsBySsoPolicy(
+  ctx: Pick<
+    TRPCContext,
+    'signedOrganizationId' | 'userBearerFamily' | 'utsInteractiveSso' | 'browserSso'
+  >,
+  organizations: { id: string; name: string }[]
+): Promise<{ id: string; name: string }[]> {
+  if (organizations.length === 0) return organizations;
+
+  // Mirrors assertOrganizationSso / assertOrganizationsSso: an interactive UTS bearer
+  // proves SSO through its own provenance; a browser session through its browser
+  // provenance; credentials with neither carry no SSO proof and are not filtered here.
+  let proof: SsoProof;
+  if (ctx.userBearerFamily === 'uts' && ctx.utsInteractiveSso !== undefined) {
+    proof = interactiveSsoProof({
+      amr: ctx.utsInteractiveSso.amr,
+      tokenOrganizationId: ctx.signedOrganizationId,
+      workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
+    });
+  } else if (ctx.browserSso !== undefined) {
+    proof = browserSsoProof({
+      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
+      workosOrganizationId: ctx.browserSso.workosOrganizationId,
+    });
+  } else {
+    return organizations;
+  }
+
+  const canonicalIds = organizations.map(organization => organization.id.toLowerCase());
+  let policies: Map<string, EffectiveOrganizationSsoPolicy>;
+  try {
+    policies = await resolveEffectiveOrganizationSsoPolicies(canonicalIds);
+  } catch {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Organization SSO policy is unavailable',
+    });
+  }
+
+  return organizations.filter(organization => {
+    const policy = policies.get(organization.id.toLowerCase());
+    return policy !== undefined && admitsSsoPolicy(policy, proof);
+  });
 }
 
 /**
@@ -501,7 +579,7 @@ export const userExportsRouter = createTRPCRouter({
   /** Organizations the caller may export, for rendering the organization buttons. */
   exportableOrganizations: baseProcedure.query(async ({ ctx }) => {
     requireSignedInSession(ctx);
-    return { organizations: await exportableOrganizations(ctx.user.id) };
+    return { organizations: await exportableOrganizations(ctx) };
   }),
 
   list: baseProcedure
@@ -509,29 +587,30 @@ export const userExportsRouter = createTRPCRouter({
     .input(ListInputSchema)
     .query(async ({ ctx, input }) => {
       requireSignedInSession(ctx);
-      // Two independent reasons an export is visible.
-      //
-      // Anything the caller requested, whatever its subject. Whoever pressed the button
-      // always sees the result, even if the access that admitted the request is not
-      // access this query can still reproduce — an export role revoked afterwards, say.
-      //
-      // Plus every export belonging to an organization they may export, so a second
-      // admin is not refused by the one-active-export-per-org constraint while being
-      // shown nothing that explains why.
-      const organizationIds = (await exportableOrganizations(ctx.user.id)).map(
+      // Only exports belonging to organizations the caller may currently export are
+      // visible. The caller's own previously requested organization exports are not
+      // automatically visible: if the organization is SSO-enforced, out of the
+      // credential's signed scope, or the role was revoked, its metadata must not be
+      // exposed. Personal exports are visible only to personal (unscoped) credentials.
+      const organizationIds = (await exportableOrganizations(ctx)).map(
         organization => organization.id
       );
-      const ownRequests = sql`exports.kilo_user_id = ${ctx.user.id}`;
-      const visibleFilter =
+      const organizationFilter =
         organizationIds.length > 0
-          ? sql`(
-            ${ownRequests}
-            OR (exports.subject_type = 'organization' AND exports.organization_id = ANY(${sql`ARRAY[${sql.join(
+          ? sql`(exports.subject_type = 'organization' AND exports.organization_id = ANY(${sql`ARRAY[${sql.join(
               organizationIds.map(id => sql`${id}::uuid`),
               sql`, `
-            )}]`}))
-          )`
-          : sql`(${ownRequests})`;
+            )}]`}))`
+          : null;
+      const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+      const personalFilter =
+        signedOrganizationId === undefined
+          ? sql`(exports.subject_type = 'user' AND exports.kilo_user_id = ${ctx.user.id})`
+          : null;
+      const visibleFilter =
+        personalFilter && organizationFilter
+          ? sql`(${personalFilter} OR ${organizationFilter})`
+          : (personalFilter ?? organizationFilter ?? sql`FALSE`);
       // The cursor is resolved under the same visibility predicate as the page itself.
       // Without it, any export id in the table resolves to a position, which pages the
       // caller's own rows relative to a row they cannot see — an ordering and existence
@@ -640,4 +719,9 @@ export const userExportsRouter = createTRPCRouter({
     }),
 });
 
-export const __test__ = { requireSignedInSession, serialize, downloadCodeError };
+export const __test__ = {
+  requireSignedInSession,
+  serialize,
+  downloadCodeError,
+  exportableOrganizations,
+};

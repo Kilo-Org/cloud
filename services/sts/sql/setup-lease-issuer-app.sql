@@ -601,7 +601,9 @@ BEGIN
     RAISE EXCEPTION 'PUBLIC holds % on schema %', schema_priv.privilege_type, schema_priv.name;
   END LOOP;
 
-  -- Check SECURITY DEFINER functions across every non-system schema, pinning Supabase's 8 pgsodium helpers.
+  -- Check SECURITY DEFINER functions across every non-system schema, pinning only Supabase's
+  -- 3 read-only pgsodium metadata readers; write-capable pgsodium helpers fail closed because
+  -- `default_transaction_read_only` is USERSET and `kilo_lease_issuer` has no read-only defaults.
   FOR fn IN
     SELECT p.oid::regprocedure AS sig, n.nspname
     FROM pg_catalog.pg_proc p
@@ -616,14 +618,9 @@ BEGIN
       AND acl.grantee = 0
   LOOP
     IF fn.nspname = 'pgsodium' AND fn.sig::text IN (
-      'pgsodium.create_key(pgsodium.key_type,text,bytea,bytea,uuid,bytea,timestamp with time zone,text)',
-      'pgsodium.disable_security_label_trigger()',
-      'pgsodium.enable_security_label_trigger()',
       'pgsodium.get_key_by_id(uuid)',
       'pgsodium.get_key_by_name(text)',
-      'pgsodium.get_named_keys(text)',
-      'pgsodium.mask_role(regrole,text,text)',
-      'pgsodium.update_mask(oid,boolean)'
+      'pgsodium.get_named_keys(text)'
     ) THEN
       CONTINUE;
     END IF;
@@ -1081,7 +1078,11 @@ BEGIN
       RETURN 'kept';
     END IF;
     IF tracked.target IN ('app-readonly', 'app-dml') THEN
-      IF pg_catalog.pg_has_role('kilo_lease_issuer', username, 'MEMBER') THEN
+      IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_auth_members
+        WHERE roleid = tracked.role
+          AND member = 'kilo_lease_issuer'::regrole
+      ) THEN
         EXECUTE pg_catalog.format('REVOKE %I FROM kilo_lease_issuer', username);
       END IF;
       IF pg_ver >= 160000 THEN
@@ -1120,8 +1121,20 @@ BEGIN
       END IF;
     ELSE
       granted_role := tracked.migration_role::text;
-      EXECUTE pg_catalog.format('REVOKE %I FROM %I', granted_role, username);
-      EXECUTE pg_catalog.format('REVOKE %I FROM kilo_lease_issuer', username);
+      IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_auth_members
+        WHERE roleid = tracked.migration_role
+          AND member = tracked.role
+      ) THEN
+        EXECUTE pg_catalog.format('REVOKE %I FROM %I', granted_role, username);
+      END IF;
+      IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_auth_members
+        WHERE roleid = tracked.role
+          AND member = 'kilo_lease_issuer'::regrole
+      ) THEN
+        EXECUTE pg_catalog.format('REVOKE %I FROM kilo_lease_issuer', username);
+      END IF;
       IF pg_ver >= 160000 THEN
         EXECUTE pg_catalog.format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', username);
       ELSE

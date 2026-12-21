@@ -68,6 +68,7 @@ beforeEach(() => {
     mintAccountToken: jest.fn(),
     mintAccountTokenWithDeadline,
     mintAccountTicket: jest.fn(),
+    startMethodAdd: jest.fn(),
     createWorkflowGrant: jest.fn(),
     endAllSessions: jest.fn(),
     endSession: jest.fn(),

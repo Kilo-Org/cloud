@@ -14,6 +14,10 @@ import {
 } from '@simplewebauthn/server';
 import { decodeClientDataJSON, isoBase64URL } from '@simplewebauthn/server/helpers';
 import {
+  PASSKEY_REGISTRATION_ALGORITHMS,
+  describePasskeyAuthenticator,
+} from '@kilocode/uts-contracts';
+import {
   kilocode_users,
   passkey_challenges,
   passkey_credentials,
@@ -22,6 +26,7 @@ import {
   type PasskeyChallenge,
   type PasskeyCredential,
   type PasskeySignInTicket,
+  type User,
 } from '@kilocode/db/schema';
 
 import assetLinks from '../../../public/.well-known/assetlinks.json';
@@ -32,6 +37,13 @@ import {
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
 import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
+import type { SsoDomainAuthority } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  ssoAuthorityForUser,
+  ssoClaimsJoinCondition,
+  ssoClaimsLateral,
+  userEmailDomain,
+} from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
 import {
   advanceUserAuthorityVersion,
   credentialRemovalAuthorityEvent,
@@ -340,6 +352,7 @@ export async function createRegistrationOptions(
     .where(eq(passkey_credentials.kilo_user_id, kiloUserId));
 
   const options = await generateRegistrationOptions({
+    supportedAlgorithmIDs: PASSKEY_REGISTRATION_ALGORITHMS,
     rpName,
     rpID: rpId,
     userName: email,
@@ -398,6 +411,7 @@ async function verifyRegistrationWithAuthorization(
 
   const { registrationInfo } = await verifyOrRefuse(() =>
     verifyRegistrationResponse({
+      supportedAlgorithmIDs: PASSKEY_REGISTRATION_ALGORITHMS,
       response,
       expectedChallenge: challenge.challenge,
       expectedOrigin: expectedOrigins,
@@ -440,6 +454,13 @@ async function verifyRegistrationWithAuthorization(
         device_type: credentialDeviceType,
         backed_up: credentialBackedUp,
         aaguid,
+        // Enrollment takes no name: a new passkey starts with its authenticator's name where the
+        // AAGUID lists one, and stays unnamed (shown as the generic default) otherwise.
+        name: describePasskeyAuthenticator({
+          aaguid,
+          backupEligible: credentialDeviceType === 'multiDevice',
+          backedUp: credentialBackedUp,
+        }).providerName,
       })
       .returning();
 
@@ -774,6 +795,49 @@ export async function readSignInTicket(ticket: string): Promise<PasskeySignInTic
 }
 
 /**
+ * Read a sign-in ticket with its owning account and live SSO authority in one
+ * primary SELECT, without redeeming it. A ticket whose user row is gone reads
+ * as `user: null` so the caller can still attribute the refusal to the ticket's
+ * `kilo_user_id`. `ssoAuthority` is undefined when {@link ssoAuthorityForUser}
+ * cannot decide from this read, so the SSO check falls back to its live
+ * resolver.
+ */
+export async function readSignInTicketWithUserAndSsoAuthority(ticket: string): Promise<{
+  ticket: PasskeySignInTicket;
+  user: User | null;
+  ssoAuthority: SsoDomainAuthority | undefined;
+} | null> {
+  const ticket_hash = hashSignInTicket(ticket);
+  const ssoClaims = ssoClaimsLateral(db);
+
+  const [row] = await db
+    .select({
+      ticket: passkey_sign_in_tickets,
+      user: kilocode_users,
+      ssoClaims: ssoClaims.claims,
+      ssoDomain: userEmailDomain,
+    })
+    .from(passkey_sign_in_tickets)
+    .leftJoin(kilocode_users, eq(kilocode_users.id, passkey_sign_in_tickets.kilo_user_id))
+    .leftJoinLateral(ssoClaims, ssoClaimsJoinCondition)
+    .where(
+      and(
+        eq(passkey_sign_in_tickets.ticket_hash, ticket_hash),
+        isNull(passkey_sign_in_tickets.consumed_at),
+        sql`${passkey_sign_in_tickets.expires_at} > NOW()`
+      )
+    );
+
+  if (!row) return null;
+  const user = row.user ?? null;
+  return {
+    ticket: row.ticket,
+    user,
+    ssoAuthority: ssoAuthorityForUser(user, row.ssoClaims, row.ssoDomain),
+  };
+}
+
+/**
  * Redeem a sign-in ticket. The redemption is a single atomic UPDATE: a ticket
  * is usable exactly once, and never after its two-minute expiry.
  *
@@ -896,6 +960,7 @@ export async function deletePasskey(
 }
 
 async function deletePasskeyRow(tx: DrizzleConnection, userId: string, credentialId: string) {
+  // oxlint-disable-next-line drizzle/credential-delete-owner -- credential-removal passkey, queued by both callers
   const [row] = await tx
     .delete(passkey_credentials)
     .where(

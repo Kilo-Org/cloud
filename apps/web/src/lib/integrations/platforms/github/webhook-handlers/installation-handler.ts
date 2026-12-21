@@ -11,17 +11,10 @@ import { platform_integrations } from '@kilocode/db/schema';
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import {
   autoCompleteInstallation,
-  deleteGitHubInstallationRecords,
-  findConnectedIntegrationByInstallationId,
-  suspendIntegration,
-  suspendIntegrationForOwner,
-  unsuspendIntegration,
-  unsuspendIntegrationForOwner,
   updateRepositoriesForIntegration,
 } from '@/lib/integrations/db/platform-integrations';
 import { fetchGitHubRepositories } from '../adapter';
 import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
-import { isGitHubConnectionManagementEnabled } from '@/lib/integrations/github/multiple-installations';
 import type { IntegrationPermissions } from '@/lib/integrations/core/types';
 import type {
   InstallationCreatedPayload,
@@ -285,9 +278,6 @@ export async function handleInstallationDeleted(
     appType,
     state: 'deleted',
   });
-  if (!isGitHubConnectionManagementEnabled()) {
-    await deleteGitHubInstallationRecords(installationIdStr, appType);
-  }
 
   try {
     // The bot identity store has no app-type dimension and the lite app has no
@@ -312,37 +302,12 @@ export async function handleInstallationSuspend(
   appType: GitHubAppType
 ) {
   const installationIdStr = payload.installation.id.toString();
-  const integration = await findConnectedIntegrationByInstallationId(
-    PLATFORM.GITHUB,
-    installationIdStr,
-    appType
-  );
   await observeGitHubInstallationLifecycle({
     installationId: installationIdStr,
     appType,
     state: 'suspended',
     suspendedAt: new Date().toISOString(),
   });
-  if (!isGitHubConnectionManagementEnabled() && integration) {
-    const suspendedBy = payload.sender?.login || 'unknown';
-    if (integration.owned_by_organization_id) {
-      await suspendIntegration(
-        integration.owned_by_organization_id,
-        PLATFORM.GITHUB,
-        suspendedBy,
-        appType,
-        installationIdStr
-      );
-    } else if (integration.owned_by_user_id) {
-      await suspendIntegrationForOwner(
-        { type: 'user', id: integration.owned_by_user_id },
-        PLATFORM.GITHUB,
-        suspendedBy,
-        appType,
-        installationIdStr
-      );
-    }
-  }
 
   return NextResponse.json({ message: 'Installation suspended' }, { status: 200 });
 }
@@ -352,33 +317,12 @@ export async function handleInstallationUnsuspend(
   appType: GitHubAppType
 ) {
   const installationIdStr = payload.installation.id.toString();
-  const integration = await findConnectedIntegrationByInstallationId(
-    PLATFORM.GITHUB,
-    installationIdStr,
-    appType
-  );
   await observeGitHubInstallationLifecycle({
     installationId: installationIdStr,
     appType,
     state: 'active',
+    recoverLegacyProviderSuspensions: true,
   });
-  if (!isGitHubConnectionManagementEnabled() && integration) {
-    if (integration.owned_by_organization_id) {
-      await unsuspendIntegration(
-        integration.owned_by_organization_id,
-        PLATFORM.GITHUB,
-        appType,
-        installationIdStr
-      );
-    } else if (integration.owned_by_user_id) {
-      await unsuspendIntegrationForOwner(
-        { type: 'user', id: integration.owned_by_user_id },
-        PLATFORM.GITHUB,
-        appType,
-        installationIdStr
-      );
-    }
-  }
 
   return NextResponse.json({ message: 'Installation unsuspended' }, { status: 200 });
 }

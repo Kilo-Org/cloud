@@ -16,7 +16,12 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { maintainRows } from '../../src/audit/outbox';
-import { createUtsDb, IdentityStore, type UtsDb } from '../../src/db/client';
+import {
+  createUtsDb,
+  IdentityStore,
+  type IdentityStoreTransactionOptions,
+  type UtsDb,
+} from '../../src/db/client';
 import { exchangeCode } from '../../src/grants/codes';
 import { maintainThirdPartyClients } from '../../src/grants/maintenance';
 import {
@@ -38,6 +43,7 @@ import {
   insertDeviceSession,
   insertGatePass,
   proofOf,
+  sqlStateOf,
   waitForLockWaiters,
 } from './harness';
 import { AuthorityFixture } from './sso-stub';
@@ -187,9 +193,9 @@ async function ageDeviceCode(id: string, minutes: number) {
 }
 
 /**
- * A store whose pre-read answers a missing family, as an approval that commits between the
- * pre-read and the statement does: the statement sees the family and must ask again, not treat it
- * as a personal grant.
+ * A store that approves a pending code just before its first redemption transaction, as an
+ * approval that commits after the polling statement began: the transaction sees the family and
+ * must ask for authority again, not treat it as a personal grant.
  */
 class ApprovalAfterPrefetch extends IdentityStore {
   #raced = false;
@@ -200,13 +206,15 @@ class ApprovalAfterPrefetch extends IdentityStore {
     this.#approve = approve;
   }
 
-  override async drizzle<Result>(work: (db: UtsDb) => PromiseLike<Result>): Promise<Result> {
-    const result = await super.drizzle(work);
-    if (!this.#raced && result === null) {
+  override async transaction<Result>(
+    work: (tx: UtsDb) => PromiseLike<Result>,
+    options?: IdentityStoreTransactionOptions
+  ): Promise<Result> {
+    if (!this.#raced) {
       this.#raced = true;
       await this.#approve();
     }
-    return result;
+    return super.transaction(work, options);
   }
 }
 
@@ -268,9 +276,6 @@ describe('pre-registered third-party clients', () => {
       [familyId]
     );
     expect(rows).toEqual([{ code_org_id: null, org_id: orgId, consent_id: consent.consentId }]);
-    expect(
-      await grants.introspect({ tokenHash: exchange.refreshTokenHash, clientId, proof: null })
-    ).toMatchObject({ outcome: 'active', grantId: familyId, scopes });
 
     const refreshedTokenHash = sha256(token());
     const refresh = (tokenHash: Uint8Array, newTokenHash: Uint8Array) =>
@@ -287,9 +292,6 @@ describe('pre-registered third-party clients', () => {
       familyId,
       orgId,
     });
-    const introspect = () =>
-      grants.introspect({ tokenHash: refreshedTokenHash, clientId, proof: null });
-    expect(await introspect()).toMatchObject({ outcome: 'active', grantId: familyId });
     expect(
       await thirdParty.withdrawConsent({
         environment,
@@ -301,7 +303,6 @@ describe('pre-registered third-party clients', () => {
       endedFamilies: 1,
       feedEntries: [expect.objectContaining({ kind: 'third_party_family', id: familyId })],
     });
-    expect(await introspect()).toEqual({ outcome: 'inactive' });
     expect(await refresh(refreshedTokenHash, sha256(token()))).toMatchObject({
       outcome: 'invalid_grant',
     });
@@ -752,9 +753,6 @@ describe('third-party device approval and redemption', () => {
         resources: null,
       })
     ).toMatchObject({ outcome: 'issued', familyId: pending.deviceCodeId });
-    expect(
-      await grants.introspect({ tokenHash: refreshedTokenHash, clientId, proof: null })
-    ).toMatchObject({ outcome: 'active' });
     // The organization now serves a different WorkOS connection, so the approval's stored proof
     // no longer names its live authority and the device refresh must stop minting.
     authorityFixture.replaceConnection(orgA, `conn_${randomUUID()}`);
@@ -768,12 +766,9 @@ describe('third-party device approval and redemption', () => {
         resources: null,
       })
     ).toEqual({ outcome: 'invalid_grant', feedEntries: [] });
-    expect(
-      await grants.introspect({ tokenHash: refreshedTokenHash, clientId, proof: null })
-    ).toEqual({ outcome: 'inactive' });
   });
 
-  it('resolves the organization of an approval that committed after the pre-read, once', async () => {
+  it('resolves the organization of an approval that committed after the exchange began, once', async () => {
     const accountId = await insertAccount(owner);
     const sessionTokenHash = await browserSession(accountId);
     const clientId = await client(true);
@@ -1007,6 +1002,117 @@ it('reads the latest consent for the same account and client as the organization
   );
 });
 
+it('reads a consent view in one statement with the live organization default and reusable consents', async () => {
+  const accountId = await insertAccount(owner);
+  const sessionTokenHash = await browserSession(accountId);
+  const clientId = await client();
+  const org = randomUUID();
+  authorityFixture.member(accountId, org, 'member');
+  for (const orgId of [null, org] as const) {
+    expect(
+      await thirdParty.grantConsent({
+        environment,
+        sessionTokenHash,
+        clientId,
+        orgId,
+        scopes: [SCOPE],
+      })
+    ).toMatchObject({ outcome: 'granted' });
+  }
+  const { rows } = await owner.query<{ id: string }>(
+    'SELECT id FROM uts.browser_sessions WHERE token_hash = $1',
+    [sessionTokenHash]
+  );
+  const browserSessionId = rows[0]?.id;
+  if (browserSessionId === undefined) throw new Error('expected the browser session');
+
+  const view = await thirdParty.readConsentView({
+    accountId,
+    clientId,
+    browserSessionId,
+    rpId: RP_ID,
+    scopes: [SCOPE],
+    organizations: true,
+    freshGateStepUp: true,
+    passkey: true,
+    exactConsentedOrganizations: true,
+  });
+  expect(view.organizations).toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: org, lastConsented: true })])
+  );
+  expect(view.hasFreshGateStepUp).toBe(false);
+  expect(view.hasPasskey).toBe(false);
+  expect(view.exactConsentedOrganizations).toEqual(new Set([null, org]));
+});
+
+it('reads a fresh gate step-up and passkey, then skips the checks it short-circuits', async () => {
+  const accountId = await insertAccount(owner);
+  const sessionTokenHash = await browserSession(accountId);
+  const clientId = await client();
+  const org = randomUUID();
+  authorityFixture.member(accountId, org, 'member');
+  expect(
+    await thirdParty.grantConsent({
+      environment,
+      sessionTokenHash,
+      clientId,
+      orgId: org,
+      scopes: [SCOPE],
+    })
+  ).toMatchObject({ outcome: 'granted' });
+  const { rows } = await owner.query<{ id: string }>(
+    'SELECT id FROM uts.browser_sessions WHERE token_hash = $1',
+    [sessionTokenHash]
+  );
+  const browserSessionId = rows[0]?.id;
+  if (browserSessionId === undefined) throw new Error('expected the browser session');
+  const passkey = await owner.query<{ id: string }>(
+    `INSERT INTO uts.passkey_credentials (account_id, credential_id, public_key, backup_eligible,
+       backed_up, rp_id, name, user_handle, gate_pass_id)
+     VALUES ($1, $2, $3, false, false, 'app.kilo.ai', 'laptop', $4, $5)
+     RETURNING id`,
+    [
+      accountId,
+      randomBytes(32),
+      randomBytes(32),
+      randomBytes(32),
+      await insertGatePass(owner, accountId, 'passkey_add'),
+    ]
+  );
+  const passkeyId = passkey.rows[0]?.id;
+  if (passkeyId === undefined) throw new Error('expected the passkey');
+  const read = () =>
+    thirdParty.readConsentView({
+      accountId,
+      clientId,
+      browserSessionId,
+      rpId: 'app.kilo.ai',
+      scopes: [SCOPE],
+      organizations: true,
+      freshGateStepUp: true,
+      passkey: true,
+      exactConsentedOrganizations: true,
+    });
+
+  const beforeStepUp = await read();
+  expect(beforeStepUp.organizations).toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: org, lastConsented: true })])
+  );
+  expect(beforeStepUp.hasFreshGateStepUp).toBe(false);
+  expect(beforeStepUp.hasPasskey).toBe(true);
+  expect(beforeStepUp.exactConsentedOrganizations).toEqual(new Set([org]));
+
+  await owner.query(
+    `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id, expires_at)
+     VALUES ($1, $2, 'gate', $3, now() + interval '10 minutes')`,
+    [accountId, browserSessionId, passkeyId]
+  );
+  const afterStepUp = await read();
+  expect(afterStepUp.hasFreshGateStepUp).toBe(true);
+  expect(afterStepUp.hasPasskey).toBeUndefined();
+  expect(afterStepUp.exactConsentedOrganizations).toBeUndefined();
+});
+
 it('issues no refresh token when grant_types omits refresh_token, and refuses refresh after the metadata drops it', async () => {
   const accountId = await insertAccount(owner);
   const sessionTokenHash = await browserSession(accountId);
@@ -1042,13 +1148,6 @@ it('issues no refresh token when grant_types omits refresh_token, and refuses re
   const issued = await grants.exchangeCode(plainInput);
   if (issued.outcome !== 'issued') throw new Error(`expected issued, got ${issued.outcome}`);
   expect(issued.refreshExpiresAt).not.toBeNull();
-  expect(
-    await grants.introspect({
-      tokenHash: plainInput.refreshTokenHash,
-      clientId: plainId,
-      proof: null,
-    })
-  ).toMatchObject({ outcome: 'active' });
   await owner.query(
     `UPDATE uts.third_party_clients
      SET document = document || '{"grant_types":["authorization_code"]}'::jsonb WHERE client_id = $1`,
@@ -1064,14 +1163,6 @@ it('issues no refresh token when grant_types omits refresh_token, and refuses re
       resources: null,
     })
   ).toMatchObject({ outcome: 'invalid_grant' });
-  // Introspection must agree with refresh redemption about the same eligibility.
-  expect(
-    await grants.introspect({
-      tokenHash: plainInput.refreshTokenHash,
-      clientId: plainId,
-      proof: null,
-    })
-  ).toMatchObject({ outcome: 'inactive' });
 });
 
 it('counts bearer-only grants only while their access credentials can still affect the feed', async () => {
@@ -1505,6 +1596,151 @@ describe('consent', () => {
     expect(
       await thirdParty.exactConsentedOrganizations(await insertAccount(owner), clientId, [SCOPE])
     ).toEqual(new Set());
+  });
+
+  it('keeps one consent per resource set and reuses only the exact set (CIMD section 10.12)', async () => {
+    const accountId = await insertAccount(owner);
+    const clientId = await client();
+    const session = await browserSession(accountId);
+    const API = 'https://api.kilo.ai';
+    const MCP = 'urn:kilo:service:kilo-mcp';
+    const granted = async (resources?: readonly string[]) => {
+      const result = await thirdParty.grantConsent({
+        environment,
+        sessionTokenHash: session,
+        clientId,
+        orgId: null,
+        scopes: [SCOPE],
+        ...(resources !== undefined && { resources }),
+      });
+      if (result.outcome !== 'granted') throw new Error(`expected granted, got ${result.outcome}`);
+      return result.consentId;
+    };
+    const find = (resources?: readonly string[]) =>
+      thirdParty.findConsent({
+        accountId,
+        clientId,
+        orgId: null,
+        scopes: [SCOPE],
+        ...(resources !== undefined && { resources }),
+      });
+
+    const one = await granted([MCP]);
+    // The same set reuses its consent without another tier B pass or audit row.
+    expect(await granted([MCP])).toBe(one);
+    expect(await auditRows(accountId)).toHaveLength(1);
+    expect(await find([MCP])).toBe(one);
+    // A request without resources, or for another set, never answers with a resource-scoped
+    // consent: each is its own consent beside it under the active key.
+    expect(await find()).toBeNull();
+    expect(await find([API, MCP])).toBeNull();
+    const none = await granted();
+    const both = await granted([API, MCP]);
+    expect(new Set([one, none, both]).size).toBe(3);
+    expect(await find()).toBe(none);
+    expect(await find([API, MCP])).toBe(both);
+    expect(await find([API])).toBeNull();
+    const stored = await owner.query<{ id: string; resources: string[] | null }>(
+      'SELECT id, resources FROM uts.third_party_consents WHERE account_id = $1 ORDER BY granted_at',
+      [accountId]
+    );
+    expect(stored.rows).toEqual([
+      { id: one, resources: [MCP] },
+      { id: none, resources: null },
+      { id: both, resources: [API, MCP] },
+    ]);
+    expect(
+      await thirdParty.exactConsentedOrganizations(accountId, clientId, [SCOPE], [MCP])
+    ).toEqual(new Set([null]));
+    expect(
+      await thirdParty.exactConsentedOrganizations(accountId, clientId, [SCOPE], [API])
+    ).toEqual(new Set());
+    // A withdrawn resource consent leaves the others standing.
+    expect(
+      await thirdParty.withdrawConsent({ environment, sessionTokenHash: session, consentId: one })
+    ).toMatchObject({ outcome: 'withdrawn', remainingForClient: 2 });
+    expect(await find([MCP])).toBeNull();
+    expect(await find()).toBe(none);
+  });
+
+  it('never reuses a consent written for an RFC 9396 request to approve a later one', async () => {
+    const accountId = await insertAccount(owner);
+    const clientId = await client();
+    const session = await browserSession(accountId);
+    const input = {
+      environment,
+      sessionTokenHash: session,
+      clientId,
+      orgId: null,
+      scopes: [SCOPE],
+    } as const;
+    const find = () =>
+      thirdParty.findConsent({ accountId, clientId, orgId: null, scopes: [SCOPE] });
+
+    const detailed = await thirdParty.grantConsent({ ...input, requiresReview: true });
+    if (detailed.outcome !== 'granted')
+      throw new Error(`expected granted, got ${detailed.outcome}`);
+    // The approval stands for its own request, but a later request without details finds no
+    // stored consent and goes back to the consent page.
+    expect(await find()).toBeNull();
+    const stored = await owner.query<{ requires_review: boolean }>(
+      'SELECT requires_review FROM uts.third_party_consents WHERE id = $1',
+      [detailed.consentId]
+    );
+    expect(stored.rows).toEqual([{ requires_review: true }]);
+
+    // A plain consent the user gives for the same set stays reusable as before.
+    const otherClient = await client();
+    const plain = await thirdParty.grantConsent({ ...input, clientId: otherClient });
+    if (plain.outcome !== 'granted') throw new Error(`expected granted, got ${plain.outcome}`);
+    expect(
+      await thirdParty.findConsent({
+        accountId,
+        clientId: otherClient,
+        orgId: null,
+        scopes: [SCOPE],
+      })
+    ).toBe(plain.consentId);
+  });
+
+  it('accepts only a canonical resource set and keeps one active consent per set', async () => {
+    const accountId = await insertAccount(owner);
+    const clientId = await client();
+    const insert = async (resources: unknown) =>
+      owner.query(
+        `INSERT INTO uts.third_party_consents (account_id, client_id, scopes, gate_pass_id, resources)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [
+          accountId,
+          clientId,
+          [SCOPE],
+          await insertGatePass(owner, accountId, 'third_party_approve'),
+          resources,
+        ]
+      );
+    for (const resources of [
+      '{}',
+      '{b,a}',
+      '{a,a}',
+      '{a,NULL}',
+      '{""}',
+      // 256 characters.
+      [`https://${'a'.repeat(248)}`],
+      Array.from({ length: 17 }, (_, index) => `r${String(index).padStart(2, '0')}`),
+      '[0:1]={a,b}',
+      '{{a},{b}}',
+    ]) {
+      expect(await sqlStateOf(() => insert(resources)), JSON.stringify(resources)).toBe('23514');
+    }
+    // Byte order, not the database collation: upper case sorts before lower case.
+    await insert(['B', 'a']);
+    await insert(Array.from({ length: 16 }, (_, index) => `r${String(index).padStart(2, '0')}`));
+    // 255 characters.
+    await insert([`https://${'a'.repeat(247)}`]);
+    // NULLS NOT DISTINCT: a second active consent for the same set, or for no set, is refused.
+    await insert(null);
+    expect(await sqlStateOf(() => insert(['B', 'a']))).toBe('23505');
+    expect(await sqlStateOf(() => insert(null))).toBe('23505');
   });
 
   it('refuses a sign-in older than 10 minutes with one denied row a minute, and writes no consent', async () => {
@@ -2087,7 +2323,6 @@ describe('the broker exchange statement', () => {
       if (result.outcome === 'issued') current = next;
       return result;
     };
-    const introspect = () => grants.introspect({ tokenHash: current, clientId, proof: null });
     const delegated = exchangeInput({
       accountId,
       clientId,
@@ -2100,14 +2335,12 @@ describe('the broker exchange statement', () => {
       familyId: grantId,
       orgRole: 'member',
     });
-    await expect(introspect()).resolves.toMatchObject({ outcome: 'active', grantId });
     await expect(grants.exchangeDelegated(delegated)).resolves.toMatchObject({
       outcome: 'issued',
     });
-    // A removed membership refuses the family's refresh, introspection and broker exchange.
+    // A removed membership refuses the family's refresh and broker exchange.
     authorityFixture.removeMember(accountId, orgId);
     await expect(rotate()).resolves.toEqual({ outcome: 'invalid_grant', feedEntries: [] });
-    await expect(introspect()).resolves.toEqual({ outcome: 'inactive' });
     await expect(grants.exchangeDelegated(delegated)).resolves.toEqual({
       outcome: 'invalid_grant',
     });
@@ -2127,7 +2360,6 @@ describe('the broker exchange statement', () => {
     // A re-bound connection no longer matches the proof the family was issued under.
     authorityFixture.replaceConnection(orgId, `conn_${randomUUID()}`);
     await expect(rotate()).resolves.toEqual({ outcome: 'invalid_grant', feedEntries: [] });
-    await expect(introspect()).resolves.toEqual({ outcome: 'inactive' });
     await expect(grants.exchangeDelegated(delegated)).resolves.toEqual({
       outcome: 'invalid_grant',
     });
@@ -2369,16 +2601,8 @@ describe('selected organization MCP delegation', () => {
       [browserSessionId]
     );
     await expect(current()).resolves.toBe(true);
-    const introspect = () =>
-      grants.introspect({ tokenHash: refreshTokenHash, clientId, proof: null });
-    await expect(introspect()).resolves.toMatchObject({
-      outcome: 'active',
-      kind: 'third_party',
-      grantId,
-    });
     authorityFixture.connectionStatus(workosConnectionId, 'inactive');
     await expect(current()).resolves.toBe(false);
-    await expect(introspect()).resolves.toEqual({ outcome: 'inactive' });
     await expect(exchange()).resolves.toEqual({ outcome: 'invalid_grant' });
     authorityFixture.connectionStatus(workosConnectionId, 'active');
     // Re-enabling keeps the same connection ids, so the live authority still names the proof.

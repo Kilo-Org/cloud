@@ -25,16 +25,6 @@ export function isConfirmedProductionRuntime(): boolean {
   });
 }
 
-/**
- * A credential switch whose sender is live on STS in production and does NOT go through
- * `resolveServiceSenderAuth`. In the confirmed Vercel production deployment it always resolves
- * `sts`, so a stale or missing environment value cannot return it to the shared secret. Previews
- * and local development keep the configured switch, so they still exercise the rollback.
- */
-function productionPinnedSenderAuth(value: string | undefined): string | undefined {
-  return isConfirmedVercelProduction(deploymentEnvironment) ? 'sts' : value;
-}
-
 // Config can load before instrumentation registers the secret reader. A confirmed production
 // Gateway reads every enrolled name from the bundle at request time, so its module-scope
 // fallbacks stay empty.
@@ -47,8 +37,6 @@ function gatewaySecretEnvFallback(name: (typeof GATEWAY_PRODUCTION_SECRET_NAMES)
 }
 
 export const IS_IN_AUTOMATED_TEST = !!getEnvVariable('IS_IN_AUTOMATED_TEST');
-export const PAID_CREDIT_EXPIRATION_EFFECTIVE_AT =
-  getEnvVariable('PAID_CREDIT_EXPIRATION_EFFECTIVE_AT') || null;
 export const NEXTAUTH_URL = APP_URL;
 export const MAILGUN_DOMAIN = getEnvVariable('MAILGUN_DOMAIN');
 export const WORKOS_CLIENT_ID = getEnvVariable('WORKOS_CLIENT_ID');
@@ -67,8 +55,6 @@ export const USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY = getEnvVariable(
   'USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY'
 );
 export const GIT_TOKEN_SERVICE_API_URL = getEnvVariable('GIT_TOKEN_SERVICE_API_URL') || '';
-export const CONTRIBUTOR_CHAMPION_TEAM_EMAILS =
-  getEnvVariable('CONTRIBUTOR_CHAMPION_TEAM_EMAILS') || '';
 export const GITLAB_CLIENT_ID = getEnvVariable('GITLAB_CLIENT_ID');
 export const BITBUCKET_CLIENT_ID = getEnvVariable('BITBUCKET_CLIENT_ID');
 export const BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID = getEnvVariable(
@@ -81,36 +67,15 @@ export const BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL =
   getEnvVariable('BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL') || '';
 export const LINKEDIN_CLIENT_ID = getEnvVariable('LINKEDIN_CLIENT_ID');
 export const USAGE_INGEST_URL = getEnvVariable('USAGE_INGEST_URL');
-// The STS issuer for this deployment: https://sts.kiloapps.io in production or the loopback
+// The STS issuer for this deployment: https://sts.kilo-sts.dev in production or the loopback
 // issuer in local development.
 export const STS_URL = getEnvVariable('STS_URL') || '';
-
-export function isBoundedInternalServiceTokenIssuanceEnabled(): boolean {
-  return getEnvVariable('BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED') === 'true';
-}
-export function isSharedResourceTokenIssuanceEnabled(): boolean {
-  return getEnvVariable('SHARED_RESOURCE_TOKENS_ENABLED') === 'true';
-}
-const resourceTokenFamilyFlags = {
-  'cloud-agent-next': 'CLOUD_AGENT_RESOURCE_TOKENS_ENABLED',
-} as const;
-
-export type ResourceTokenFamily = keyof typeof resourceTokenFamilyFlags;
-
-export function isResourceTokenIssuanceEnabled(family: ResourceTokenFamily): boolean {
-  return (
-    isSharedResourceTokenIssuanceEnabled() &&
-    getEnvVariable(resourceTokenFamilyFlags[family]) === 'true'
-  );
-}
 
 export const USER_DATA_EXPORT_WORKER_URL =
   getEnvVariable('USER_DATA_EXPORT_WORKER_URL') ||
   (process.env.NODE_ENV === 'development' ? 'http://127.0.0.1:8818' : '');
-export const IMPACT_ACCOUNT_SID = getEnvVariable('IMPACT_ACCOUNT_SID') || '';
 export const IMPACT_CAMPAIGN_ID = getEnvVariable('IMPACT_CAMPAIGN_ID') || '';
 export const IMPACT_ADVOCATE_TENANT_ALIAS = getEnvVariable('IMPACT_ADVOCATE_TENANT_ALIAS') || '';
-export const IMPACT_ADVOCATE_ACCOUNT_SID = getEnvVariable('IMPACT_ADVOCATE_ACCOUNT_SID') || '';
 export const IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID =
   getEnvVariable('IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID') || '';
 export const IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID =
@@ -119,18 +84,6 @@ export const IMPACT_ADVOCATE_API_BASE_URL =
   getEnvVariable('IMPACT_ADVOCATE_API_BASE_URL') || 'https://app.referralsaasquatch.com';
 export const IMPACT_ADVOCATE_DEBUG_LOGGING =
   getEnvVariable('IMPACT_ADVOCATE_DEBUG_LOGGING') === 'true';
-
-// Gates the Coding Plans UI on the /subscriptions route. Hidden by default so
-// the feature can ship dark; set CODING_PLANS_PURCHASE_ENABLED=true to reveal it.
-export const CODING_PLANS_PURCHASE_ENABLED =
-  getEnvVariable('CODING_PLANS_PURCHASE_ENABLED') === 'true';
-
-// Optional at module initialization so unrelated web processes can start
-// without BytePlus control-plane credentials. BytePlus operations fail closed
-// when either value is absent.
-export const BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID = getEnvVariable(
-  'BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID'
-);
 
 export function isLocalCodeReviewDevelopmentEnabled(): boolean {
   return (
@@ -162,15 +115,6 @@ export function isScheduledAutoRoutingUsageBuildEnabled(): boolean {
   return getEnvVariable('AUTO_ROUTING_USAGE_SCHEDULED_BUILDS_ENABLED') === 'true';
 }
 
-export const ENKRYPT_SYNC_ENABLED = getEnvVariable('ENKRYPT_SYNC_ENABLED') === 'true';
-export const ENKRYPT_PUBLICATION_ENABLED = getEnvVariable('ENKRYPT_PUBLICATION_ENABLED') === 'true';
-
-// Qdrant configuration
-export const QDRANT_HOST = getEnvVariable('QDRANT_HOST');
-// Qdrant cluster RAM size in GB (hard-coded based on cluster tier)
-// Development: 1 GB, Production: 16 GB
-export const QDRANT_CLUSTER_RAM_GB = Number(getEnvVariable('QDRANT_CLUSTER_RAM_GB') || '1');
-
 // Milvus/Zilliz Cloud configuration
 export const MILVUS_ADDRESS = getEnvVariable('MILVUS_ADDRESS');
 
@@ -185,8 +129,7 @@ export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS = getEnvVariable(
   'GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS'
 );
 
-// Comma-separated Kilo organization ids whose members may store a personal GitHub commit
-// signing key. There is no wildcard, and an entry that is not a UUID is ignored.
+// Kilo organization id whose members may store a personal GitHub commit signing key.
 export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS = KILO_ORGANIZATION_ID;
 
 // Comma-separated Kilo user ids that may mint a `/v1` Sandbox API personal access token. Empty
@@ -413,30 +356,8 @@ export const WEBHOOK_AGENT_URL = resolveProductionDefaultedUrl(
 // Model eval ingest Worker
 export const MODEL_EVAL_INGEST_URL = getEnvVariable('MODEL_EVAL_INGEST_URL') || '';
 
-// The credential switch of the web -> webhook-agent-ingest `/api/*` edge
-// (service-sender-auth.ts): absent, empty or `legacy` sends the internal API secret; `sts` only an
-// STS service token. Confirmed Vercel production always resolves `sts`, whatever the value says.
-export const WEBHOOK_AGENT_INGEST_SENDER_AUTH = getEnvVariable('WEBHOOK_AGENT_INGEST_SENDER_AUTH');
-// The web app's edge to the notifications Worker, live on STS in Vercel production. A stale or
-// missing switch cannot return that deployment to the shared secret:
-// `resolveServiceSenderAuth` pins production itself.
-export const NOTIFICATIONS_SENDER_AUTH = getEnvVariable('NOTIFICATIONS_SENDER_AUTH');
-// The AI gateway's own edge to the same dispatch route: the low-balance push only, under its
-// registered `notifications:low-balance.dispatch` scope. Absent or empty keeps the existing
-// NOTIFICATIONS_SENDER_AUTH behavior; `sts` is only used in the ai-gateway build. Confirmed
-// Vercel production resolves `sts` there too (`notifications-worker-client.ts`).
-export const NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH = getEnvVariable(
-  'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH'
-);
-// The web app's post-as-user edge to Kilo Chat (kilo-chat-internal-client.ts): absent, empty or
-// `legacy` sends the internal API secret; `sts` only a `kilo-chat:messages.post-as-user` token.
-export const KILO_CHAT_SENDER_AUTH = getEnvVariable('KILO_CHAT_SENDER_AUTH');
-
 // Session ingest worker (public share proxy)
 export const SESSION_INGEST_WORKER_URL = getEnvVariable('SESSION_INGEST_WORKER_URL') || '';
-export const SESSION_INGEST_WEB_ROUTES_SENDER_AUTH = getEnvVariable(
-  'SESSION_INGEST_WEB_ROUTES_SENDER_AUTH'
-);
 
 // Push-notifications worker (internal dispatch)
 export const NOTIFICATIONS_WORKER_URL = getEnvVariable('NOTIFICATIONS_WORKER_URL') || '';
@@ -448,13 +369,6 @@ export const AUTO_ROUTING_DECISION_SECRET = gatewaySecretEnvFallback(
 );
 
 // Auto routing benchmark worker
-// The Benchmark Worker's `/internal/case-admit` accepts only an STS `case-inference` token in
-// production, so its sender pins `sts` there. It reads the switch directly
-// (`benchmark-case-admission.ts`) rather than through `resolveServiceSenderAuth`, so the
-// production pin lives in this export.
-export const AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH = productionPinnedSenderAuth(
-  getEnvVariable('AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH')
-);
 export const AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN =
   'https://auto-routing-benchmark.kiloapps.io';
 export const AUTO_ROUTING_BENCHMARK_WORKER_URL = resolveProductionDefaultedUrl(
@@ -473,24 +387,22 @@ export const O11Y_SERVICE_URL = getEnvVariable('O11Y_SERVICE_URL') || '';
 // The only proxy origin that may receive an STS service token. Unset or another origin
 // refuses the forward before any token read.
 export const SECURE_PROXY_EXPECTED_ORIGIN = getEnvVariable('SECURE_PROXY_EXPECTED_ORIGIN');
-// The credential for AI Gateway's US-region usage handoffs: unset, empty or `legacy` sends the
-// internal secret; `sts` sends a service token. Confirmed Vercel production resolves `sts` itself
-// (`web-internal-sts.ts`), so the value governs the other deployments only.
-export const WEB_INTERNAL_SENDER_AUTH = getEnvVariable('WEB_INTERNAL_SENDER_AUTH');
+
+let adminStepUpOverrideForTest: boolean | undefined;
+
+/** Test-only override for step-up enforcement; production reads the deployment identity. */
+export function setAdminStepUpEnabledForTest(enabled: boolean | undefined): void {
+  adminStepUpOverrideForTest = enabled;
+}
 
 /**
- * Binary session-bound MFA step-up switch.
+ * Whether the session-bound passkey step-up proof is enforced on admin surfaces.
  *
- * `'true'` enforces step-up on the admin surfaces; anything else, including
- * unset, leaves the application exactly as it was before step-up. This is an
- * environment variable rather than a release toggle so security posture does
- * not depend on PostHog.
+ * A confirmed Vercel production deployment always enforces step-up; previews,
+ * staging and local development keep it off so local admin browsing and tests
+ * do not require a passkey.
  */
 export function isAdminStepUpEnabled(): boolean {
-  // A confirmed Vercel production deployment always enforces step-up, so a
-  // missing, false or misspelled value cannot weaken production. Previews and
-  // local development keep the opt-in switch.
-  if (isConfirmedProductionRuntime()) return true;
-  // Exact match: no trimming or casing variants, so a typo stays off.
-  return getEnvVariable('ADMIN_STEP_UP_ENABLED') === 'true';
+  if (isConfirmedProductionRuntime() || process.env.USE_PRODUCTION_DB === 'true') return true;
+  return adminStepUpOverrideForTest ?? false;
 }

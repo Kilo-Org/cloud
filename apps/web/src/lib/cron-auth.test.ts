@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { cronAuthorizationRefusal, isCronAuthorizationValid } from '@/lib/cron-auth';
 
 describe('cron authorization', () => {
   it('accepts only the exact bearer secret', () => {
@@ -21,36 +22,66 @@ describe('cron authorization', () => {
   });
 });
 
-it('delegates cron and Discord gateway authorization to the shared comparator', () => {
+describe('cron authorization refusal', () => {
+  const request = (authorization: string) =>
+    new Request('http://localhost/api/cron/fixture', { headers: { authorization } });
+
+  afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
+  });
+
+  it('admits the exact bearer and refuses any other as unauthorized', async () => {
+    installServerSecretRead(async () => 'cron-secret');
+    expect(await cronAuthorizationRefusal(request('Bearer cron-secret'))).toBeNull();
+    const refusal = await cronAuthorizationRefusal(request('Bearer wrong-secret'));
+    expect(refusal?.status).toBe(401);
+    expect(refusal?.headers.get('WWW-Authenticate')).toBe('Bearer');
+    expect(refusal?.headers.get('Cache-Control')).toBe('no-store');
+    expect(refusal?.headers.get('Content-Type')).toContain('application/json');
+    expect(await refusal?.json()).toEqual({ error: 'Unauthorized' });
+  });
+
+  it('answers a retryable 503 when the secret cannot be read', async () => {
+    installServerSecretRead(Object.assign(async () => '', { fromSts: () => true }));
+    const refusal = await cronAuthorizationRefusal(request('Bearer cron-secret'));
+    expect(refusal?.status).toBe(503);
+    expect(refusal?.headers.get('Retry-After')).toBe('30');
+  });
+});
+
+it('authorizes every cron route and Discord gateway through cronAuthorizationRefusal', () => {
   const sourceRoot = join(__dirname, '..');
   const cronPath = 'app/api/cron';
-  const routes = readdirSync(join(sourceRoot, cronPath), { encoding: 'utf8', recursive: true })
-    .filter(file => /(?:^|[/\\])route\.ts$/.test(file))
-    .map(file => join(cronPath, file));
-  expect(routes.length).toBeGreaterThan(0);
+  const routes = [
+    ...readdirSync(join(sourceRoot, cronPath), { encoding: 'utf8', recursive: true })
+      .filter(file => /(?:^|[/\\])route\.ts$/.test(file))
+      .map(file => join(cronPath, file)),
+    'app/api/discord/gateway/route.ts',
+  ];
+  expect(routes.length).toBeGreaterThan(1);
 
-  const requiredFiles = ['lib/audit-log-retention.ts', 'app/api/discord/gateway/route.ts'];
-  const violations = [...routes, ...requiredFiles].filter(file => {
-    const source = readFileSync(join(sourceRoot, file), 'utf8');
-    if (/['"`]Bearer\s/.test(source)) return true;
-    if (!requiredFiles.includes(file) && !/['"`]CRON_SECRET['"`]/.test(source)) return false;
-
-    const bindings = [
-      ...source.matchAll(
-        /\bconst\s+(\w+)\s*=\s*await\s+readServerSecret\(\s*['"`]CRON_SECRET['"`]\s*\)/g
-      ),
-    ];
-    if (bindings.length === 0 || !/\bisCronAuthorizationValid\s*\(/.test(source)) return true;
-    return bindings.some(([, name]) => {
-      // A route can bind the secret, check that it is present, or pass it to the comparator.
-      // Any other use can bypass the comparator, including a comparison via an aliased header.
-      const approved = new RegExp(
-        `\\bconst\\s+${name}\\s*=|\\bisCronAuthorizationValid\\s*\\([^;{}]*?,\\s*${name}\\s*\\)|!\\s*${name}\\b(?!\\s*[.?=<>!\\[])`,
-        'g'
+  // Route factories that authorize the request themselves before any work.
+  const factories = {
+    auditLogRetentionCron: 'lib/audit-log-retention.ts',
+    createUtsAccountImportCron: 'lib/uts-account-import-cron.ts',
+  };
+  const refuses = (source: string) =>
+    /\bcronAuthorizationRefusal\(\s*request\s*\)/.test(source) &&
+    !/['"`]CRON_SECRET['"`]|\bisCronAuthorizationValid\b|['"`]Bearer\s/.test(source);
+  const violations = [
+    ...routes.filter(file => {
+      const source = readFileSync(join(sourceRoot, file), 'utf8');
+      if (refuses(source)) return false;
+      return !Object.keys(factories).some(
+        factory =>
+          new RegExp(`\\b${factory}\\(`).test(source) &&
+          !/['"`]CRON_SECRET['"`]|\bisCronAuthorizationValid\b/.test(source)
       );
-      return new RegExp(`\\b${name}\\b`).test(source.replace(approved, ''));
-    });
-  });
+    }),
+    ...Object.values(factories).filter(
+      file => !refuses(readFileSync(join(sourceRoot, file), 'utf8'))
+    ),
+  ];
 
   expect(violations).toEqual([]);
 });

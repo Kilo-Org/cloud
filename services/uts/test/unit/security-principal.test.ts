@@ -11,7 +11,9 @@ import {
 import { afterEach, expect, it, vi } from 'vitest';
 import type { UtsConfig } from '../../src/env';
 import { newExchangeWindows } from '../../src/exchange/limits';
+import { STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION } from '@kilocode/sts-contracts';
 import {
+  automationRuntimeLinkValidator,
   workGrantLinkValidator,
   type PrincipalMintBinding,
 } from '../../src/workflow-grants/security-principal';
@@ -111,7 +113,11 @@ it.each([302, 307])(
         config,
         callers: async () => ({ status: 'verified', workload: 'web' }),
         store: { create: vi.fn(), findRoot: vi.fn(), derive: vi.fn(), exchange: vi.fn(), revoke },
-        validateWebRevocation: workGrantLinkValidator(binding, config, createExecutionContext()),
+        validateWebRevocation: workGrantLinkValidator(binding, config, createExecutionContext(), {
+          key: 'synthetic-uts-work-grant-test-broker-key',
+          caller: 'uts',
+          environment: config.environment,
+        }),
         publish,
       }
     );
@@ -163,4 +169,187 @@ it('charges the per-grant derive budget before the store, Web or a provider is r
   expect(validateLink).not.toHaveBeenCalled();
   // Another root keeps its own budget.
   expect((await derive(crypto.randomUUID())).status).toBe(400);
+});
+
+const webhookSource = {
+  scope: 'cloud-agent-next:webhook.personal.execute',
+  subject: 'user-id',
+  organizationId: null,
+  grantId: '11111111-1111-4111-8111-111111111111',
+  requestId: '22222222-2222-4222-8222-222222222222',
+  target: 'user/user-id/trigger-id',
+} as const;
+const webhookSessionId = 'workspace_33333333-3333-4333-8333-333333333333';
+const webhookBrokerProof = {
+  key: 'synthetic-uts-work-grant-test-broker-key',
+  caller: 'uts',
+  environment: config.environment,
+};
+
+it('sends the STS runtime admission token to webhook-agent-ingest', async () => {
+  const mintTokens = vi.fn<PrincipalMintBinding['mintTokens']>(async () => ({
+    status: 'ok',
+    tokens: [
+      {
+        status: 'issued',
+        ...STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION,
+        token: 'webhook-admission-token',
+        jti: 'webhook-admission-mint',
+        expiresAt: Math.floor(Date.now() / 1000) + 600,
+      },
+    ],
+  }));
+  const authorizeDispatch = vi.fn(async () => true);
+  const validate = automationRuntimeLinkValidator(
+    { mintTokens },
+    config,
+    createExecutionContext(),
+    { authorizeDispatch },
+    webhookBrokerProof
+  );
+
+  await expect(validate(webhookSource, webhookSessionId, 'lease')).resolves.toBe('valid');
+  expect(mintTokens).toHaveBeenCalledOnce();
+  expect(JSON.stringify(mintTokens.mock.calls[0]?.[0])).toContain(
+    STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION.scope
+  );
+  expect(authorizeDispatch).toHaveBeenCalledExactlyOnceWith(
+    { source: webhookSource, cloudAgentSessionId: webhookSessionId, phase: 'lease' },
+    'webhook-admission-token'
+  );
+});
+
+it('reports unavailable without dispatching when the admission token cannot be minted', async () => {
+  const authorizeDispatch = vi.fn(async () => true);
+  const validate = automationRuntimeLinkValidator(
+    { mintTokens: async () => ({ status: 'identity_rejected' }) },
+    config,
+    createExecutionContext(),
+    { authorizeDispatch },
+    webhookBrokerProof
+  );
+
+  await expect(validate(webhookSource, webhookSessionId, 'renew')).resolves.toBe('unavailable');
+  expect(authorizeDispatch).not.toHaveBeenCalled();
+});
+
+it('dispatches without auth when no STS binding is configured', async () => {
+  const authorizeDispatch = vi.fn(async () => false);
+  const validate = automationRuntimeLinkValidator(
+    undefined,
+    config,
+    createExecutionContext(),
+    { authorizeDispatch },
+    webhookBrokerProof
+  );
+
+  await expect(validate(webhookSource, webhookSessionId, 'lease')).resolves.toBe('invalid');
+  expect(authorizeDispatch).toHaveBeenCalledExactlyOnceWith(
+    { source: webhookSource, cloudAgentSessionId: webhookSessionId, phase: 'lease' },
+    undefined
+  );
+});
+
+const admissionTimeoutMs = 5_000;
+
+async function settleOrPending<T>(promise: Promise<T>) {
+  const settled = promise.then(value => ({ status: 'settled' as const, value }));
+  // One microtask later, so an already-settled promise wins the race while a stalled one
+  // still reports pending instead of hanging the test until its timeout.
+  const pending = Promise.resolve().then(() => ({ status: 'pending' as const }));
+  return Promise.race([settled, pending]);
+}
+
+it.each(['lease', 'renew'] as const)(
+  'reports unavailable when webhook admission stalls during %s',
+  async phase => {
+    vi.useFakeTimers();
+    try {
+      const authorizeDispatch = vi.fn(() => new Promise<boolean>(() => {}));
+      const validate = automationRuntimeLinkValidator(
+        undefined,
+        config,
+        createExecutionContext(),
+        { authorizeDispatch },
+        webhookBrokerProof
+      );
+
+      const result = validate(webhookSource, webhookSessionId, phase);
+      await vi.advanceTimersByTimeAsync(admissionTimeoutMs);
+
+      await expect(settleOrPending(result)).resolves.toEqual({
+        status: 'settled',
+        value: 'unavailable',
+      });
+      expect(authorizeDispatch).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+);
+
+it('handles a late admission rejection after the timeout without an unhandled rejection', async () => {
+  vi.useFakeTimers();
+  try {
+    let rejectDispatch: (error: Error) => void = () => {};
+    const authorizeDispatch = vi.fn(
+      () =>
+        new Promise<boolean>((_, reject) => {
+          rejectDispatch = reject;
+        })
+    );
+    const validate = automationRuntimeLinkValidator(
+      undefined,
+      config,
+      createExecutionContext(),
+      { authorizeDispatch },
+      webhookBrokerProof
+    );
+
+    const result = validate(webhookSource, webhookSessionId, 'renew');
+    await vi.advanceTimersByTimeAsync(admissionTimeoutMs);
+    await expect(settleOrPending(result)).resolves.toEqual({
+      status: 'settled',
+      value: 'unavailable',
+    });
+
+    rejectDispatch(new Error('late downstream failure'));
+    await Promise.resolve();
+    await Promise.resolve();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('clears the admission deadline after fast settlement and preserves rejection handling', async () => {
+  vi.useFakeTimers();
+  try {
+    const resolvedValidate = automationRuntimeLinkValidator(
+      undefined,
+      config,
+      createExecutionContext(),
+      { authorizeDispatch: vi.fn(async () => true) },
+      webhookBrokerProof
+    );
+    await expect(resolvedValidate(webhookSource, webhookSessionId, 'lease')).resolves.toBe('valid');
+    expect(vi.getTimerCount()).toBe(0);
+
+    const rejectedValidate = automationRuntimeLinkValidator(
+      undefined,
+      config,
+      createExecutionContext(),
+      {
+        authorizeDispatch: vi.fn(async () => {
+          throw new Error('downstream rejected');
+        }),
+      },
+      webhookBrokerProof
+    );
+    await expect(rejectedValidate(webhookSource, webhookSessionId, 'renew')).resolves.toBe(
+      'unavailable'
+    );
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -33,13 +33,15 @@ const NotFoundSchema = z.object({ error: z.string() });
 
 /** One secret as the manager stores it in one folder. This exact shape is sealed into folder
  * snapshots (`FolderCopySchema` is strict), so CRUD-only fields must never join it. */
-export type ManagerEntry = {
-  path: string;
-  name: string;
-  id: string;
-  version: number;
-  value: string;
-};
+export const ManagerEntrySchema = z.strictObject({
+  path: z.string(),
+  name: z.string(),
+  id: z.string(),
+  version: z.number().int().nonnegative(),
+  value: z.string(),
+});
+
+export type ManagerEntry = z.infer<typeof ManagerEntrySchema>;
 
 export type FolderRead =
   | { status: 'fresh'; entries: ManagerEntry[]; hidden: number; etag: string | null }
@@ -663,7 +665,7 @@ export class InfisicalClient {
             }
             for (const name of children) {
               const child = folder === '/' ? `/${name}` : `${folder}/${name}`;
-              if (child === MINTING_FOLDER || child.startsWith(`${MINTING_FOLDER}/`)) continue;
+              if (isMintingFolder(child)) continue;
               if (seen.has(child)) continue;
               if (child.split('/').filter(Boolean).length > CRUD_MAX_FOLDER_DEPTH) {
                 return { status: 'unreachable' as const, detail: 'manager folder tree too deep' };
@@ -894,7 +896,7 @@ export class InfisicalClient {
       let hidden = 0;
       for (const secret of parsed.data.secrets) {
         const path = (secret.secretPath ?? folder).replace(/(.)\/+$/, '$1');
-        if (path === MINTING_FOLDER || path.startsWith(`${MINTING_FOLDER}/`)) continue;
+        if (isMintingFolder(path)) continue;
         if (secret.type !== 'shared') continue;
         if (secret.secretValueHidden === true) {
           hidden += 1;
@@ -1062,8 +1064,7 @@ export class InfisicalClient {
         throw new ManagerUnreachableError('manager recursive read omitted secret path', null);
       }
       const path = (secret.secretPath ?? folder).replace(/(.)\/+$/, '$1');
-      const minting = path === MINTING_FOLDER || path.startsWith(`${MINTING_FOLDER}/`);
-      if (folder !== MINTING_FOLDER && minting) continue;
+      if (folder !== MINTING_FOLDER && isMintingFolder(path)) continue;
       if (secret.type !== 'shared') continue;
       if (secret.secretValueHidden) {
         hidden += 1;

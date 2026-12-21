@@ -1,16 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { STS_ISSUERS, serviceSubject } from '@kilocode/sts-contracts';
-import { type AccountImportRequest, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import {
+  type AccountImportRequest,
+  UTS_AUTHORITY_READINESS_CHECK_PATH as BULK_READINESS_PATH,
+  UTS_AUTHORITY_READINESS_HEARTBEAT_PATH as BULK_HEARTBEAT_PATH,
+  UTS_ENDPOINTS,
+} from '@kilocode/uts-contracts';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { Env, UtsConfig } from '../../src/env';
 import type { WaitUntil } from '../../src/db/client';
 import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
-import {
-  BULK_HEARTBEAT_PATH,
-  BULK_READINESS_PATH,
-  bulkReadinessDeps,
-} from '../../src/subjects/bulk-readiness';
+import { bulkReadinessDeps } from '../../src/subjects/bulk-readiness';
 import { accountImportDeps, subjectDeps } from '../../src/subjects/deps';
 import { importContinuityFor } from '../../src/subjects/import-continuity';
 import { handleInternalRequest } from '../../src/subjects/routes';
@@ -19,6 +20,7 @@ import { AuthorityFixture } from './sso-stub';
 
 /** The in-memory organization authority each store in this file reads. */
 const authorityFixture = new AuthorityFixture();
+const BROKER_KEY = 'synthetic-uts-bulk-import-test-broker-key';
 
 let database: TestDatabase;
 let heartbeatGeneration = 0;
@@ -52,6 +54,7 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
     UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
     UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS: 'workos',
     STS: stsBinding,
+    STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
   } as Env;
   const bulk = bulkReadinessDeps(env, config, context);
   expect(bulk).not.toBeNull();
@@ -355,6 +358,7 @@ it('reads one request-scoped registration for the admitted bulk receiver', async
     UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS: 'openai',
     ...qualified,
     STS: stsBinding,
+    STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
   } as Env;
   const continuity = (secretState: 'fresh' | 'unavailable' = 'fresh') =>
     importContinuityFor({ ...vars, ...qualified }, config, async () =>
@@ -446,6 +450,7 @@ it('keeps the GitLab legacy path on bulk until the registry names GitLab', async
       IDENTITY_STORE_IMPORT: { connectionString: database.url('uts_import') },
       UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
       STS: stsBinding,
+      STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
       ...(qualified
         ? {
             UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify({ gitlab: pair }),

@@ -4,6 +4,7 @@ import { getCache } from '@vercel/functions';
 import { createHttpServiceTokens } from '@kilocode/service-token-client';
 import { createVerifier, httpJwksSource } from '@kilocode/verify';
 import { STS_URL, USAGE_INGEST_URL } from '@kilocode/web-shared/lib/config.server';
+import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-deployment';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { deploymentStsIdentity } from '@kilocode/web-shared/lib/sts-deployment-identity';
 import { createStsCanaryHandler, stsCanaryConfiguration } from '@/lib/sts-canary';
@@ -14,10 +15,10 @@ import { createStsCanaryHandler, stsCanaryConfiguration } from '@/lib/sts-canary
  * with that token, never with the internal API secret.
  */
 
-// The slowest run is a 5 s key-set fetch, a 30 s mint attempt, then four 10 s calls to usage-ingest
-// with the 30 s denied mint alongside them, then a 2 s write of the held tokens, 77 s; usage-ingest
-// waits 80 s. `STS_CANARY_ROUTE_MAX_DURATION_SECONDS` in `@kilocode/sts-contracts` states the
-// arithmetic; Next.js needs the literal here.
+// The slowest run is a 7.5 s key-set fetch, a 30 s mint attempt, then four 10 s calls to
+// usage-ingest with the 30 s denied mint alongside them, then a 2 s write of the held tokens,
+// 79.5 s; usage-ingest waits 82.5 s. `STS_CANARY_ROUTE_MAX_DURATION_SECONDS` in
+// `@kilocode/sts-contracts` states the arithmetic; Next.js needs the literal here.
 export const maxDuration = 90;
 
 let handler: ((request: Request) => Promise<Response>) | null = null;
@@ -50,18 +51,23 @@ function canaryHandler(): ((request: Request) => Promise<Response>) | null {
   const config = stsCanaryConfiguration(process.env, APP_URL, STS_URL, USAGE_INGEST_URL);
   if (config === null) return null;
   const { environment, metadataUrl, verifyUrl } = config;
+  const stsIssuer = stsIssuerOfDeployment(process.env, STS_URL);
+  if (stsIssuer === null) return null;
   const waitUntil = (promise: Promise<unknown>) => after(promise);
   try {
-    const getIdentityToken = deploymentStsIdentity(STS_URL);
+    const getIdentityToken = deploymentStsIdentity(stsIssuer);
     handler = createStsCanaryHandler({
       verifier: createVerifier({
         audience: 'web',
         environment,
         resourceMetadataUrl: metadataUrl,
-        sts: { issuer: STS_URL, jwks: httpJwksSource(STS_URL) },
+        sts: {
+          issuer: stsIssuer,
+          jwks: httpJwksSource(stsIssuer),
+        },
       }),
-      tokens: createHttpServiceTokens({ stsUrl: STS_URL, getIdentityToken }),
-      newTokens: () => createHttpServiceTokens({ stsUrl: STS_URL, getIdentityToken }),
+      tokens: createHttpServiceTokens({ stsUrl: stsIssuer, getIdentityToken }),
+      newTokens: () => createHttpServiceTokens({ stsUrl: stsIssuer, getIdentityToken }),
       verifyUrl,
       held: { store: getCache({ namespace: 'sts-canary' }), key: heldTokensKey() },
       waitUntil,

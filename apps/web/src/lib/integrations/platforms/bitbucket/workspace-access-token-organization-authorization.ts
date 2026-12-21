@@ -1,10 +1,13 @@
 import 'server-only';
 
 import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import {
+  ORGANIZATION_BILLING_ROLES,
+  type OrganizationRole,
+} from '@kilocode/app-shared/organizations';
 import { buildBitbucketOrganizationCredentialLockKey } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
-import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import type { DrizzleConnection, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { tryLockOrganizationMembershipMutation } from '@kilocode/web-shared/lib/organizations/organizations';
 
@@ -86,6 +89,32 @@ export async function lockBitbucketOrganizationRow(tx: DrizzleTransaction, organ
   return organization !== undefined;
 }
 
+/** The single predicate for roles that make a direct organization membership a manager row. */
+export function isDirectOrganizationManagerRole(role: OrganizationRole): boolean {
+  return ORGANIZATION_BILLING_ROLES.some(allowed => allowed === role);
+}
+
+/**
+ * The organizations where `userId` holds a manager role **directly**. Read-only and lock-free:
+ * callers that need mutation ordering take their own locks before checking membership.
+ */
+export async function loadDirectManagerOrganizationIds(
+  connection: DrizzleConnection,
+  userId: string
+): Promise<string[]> {
+  const rows = await connection
+    .select({
+      organizationId: organization_memberships.organization_id,
+      role: organization_memberships.role,
+    })
+    .from(organization_memberships)
+    .where(eq(organization_memberships.kilo_user_id, userId));
+  const organizationIds = rows
+    .filter(row => isDirectOrganizationManagerRole(row.role))
+    .map(row => row.organizationId);
+  return [...new Set(organizationIds)];
+}
+
 export async function requireBitbucketWorkspaceAccessTokenOrganizationManager(
   tx: DrizzleTransaction,
   organizationId: string,
@@ -118,17 +147,16 @@ export async function requireBitbucketWorkspaceAccessTokenOrganizationManager(
       throw new BitbucketWorkspaceAccessTokenOrganizationAuthorizationError('credential_conflict');
     }
     const [membership] = await tx
-      .select({ id: organization_memberships.id })
+      .select({ id: organization_memberships.id, role: organization_memberships.role })
       .from(organization_memberships)
       .where(
         and(
           eq(organization_memberships.organization_id, organizationId),
-          eq(organization_memberships.kilo_user_id, actorUserId),
-          inArray(organization_memberships.role, ORGANIZATION_BILLING_ROLES)
+          eq(organization_memberships.kilo_user_id, actorUserId)
         )
       )
       .for('update');
-    if (!membership) {
+    if (!membership || !isDirectOrganizationManagerRole(membership.role)) {
       throw new BitbucketWorkspaceAccessTokenOrganizationAuthorizationError('unauthorized');
     }
   }
@@ -159,7 +187,7 @@ export async function hasDirectOrganizationManagerRole(
       )
     )
     .limit(1);
-  return row !== undefined && ORGANIZATION_BILLING_ROLES.some(role => role === row.role);
+  return row !== undefined && isDirectOrganizationManagerRole(row.role);
 }
 
 export async function hasEffectiveBitbucketCodeReviewManagerRole(
@@ -192,7 +220,5 @@ export async function hasEffectiveBitbucketCodeReviewManagerRole(
   }
   // The shared membership query excludes deleted parents and applies the route's inheritance rules.
   const rows = await loadEffectiveMembershipRows(userId, id, tx);
-  return rows.some(row => ORGANIZATION_BILLING_ROLES.some(role => role === row.role))
-    ? 'authorized'
-    : 'denied';
+  return rows.some(row => isDirectOrganizationManagerRole(row.role)) ? 'authorized' : 'denied';
 }

@@ -105,10 +105,10 @@ export async function recordExaUsage(
       const activeTimeoutMs = Math.min(budgetMs, WRITE_ACTIVE_TIMEOUT_MS);
       const idleTimeoutMs = Math.min(budgetMs, WRITE_IDLE_TIMEOUT_MS);
       // PostgreSQL rejects a parameterized SET; Math.floor above proves these are integers.
-      await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${activeTimeoutMs}'`));
-      await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${activeTimeoutMs}'`));
       await tx.execute(
-        sql.raw(`SET LOCAL idle_in_transaction_session_timeout = '${idleTimeoutMs}'`)
+        sql.raw(
+          `SET LOCAL lock_timeout = '${activeTimeoutMs}'; SET LOCAL statement_timeout = '${activeTimeoutMs}'; SET LOCAL idle_in_transaction_session_timeout = '${idleTimeoutMs}'`
+        )
       );
     }
 

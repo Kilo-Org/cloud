@@ -2,7 +2,10 @@ import {
   isPublicCustomLlm,
   type CustomLlm,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
-import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import {
+  customLlmMayTrainOnPrompts,
+  isFreeModel,
+} from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { formatPricePerToken } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import type { OpenRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
@@ -29,9 +32,9 @@ export async function buildPublicCustomLlmSnapshotModels(
       if (!isPublicCustomLlm(definition) || unavailableModelIds.has(public_id.toLowerCase())) {
         return [];
       }
-      const shortRequestPricing = definition.pricing?.[0].pricing;
+      const shortRequestPricing = definition.pricing?.[0];
       const isFree = await isFreeModel(public_id);
-      const training = isFree || definition.may_train_on_prompts !== false;
+      const training = customLlmMayTrainOnPrompts(definition, isFree);
       const model: OpenRouterModel = {
         slug: normalizeModelId(public_id),
         name: definition.display_name,
@@ -47,8 +50,8 @@ export async function buildPublicCustomLlmSnapshotModels(
           is_free: isFree,
           pricing: shortRequestPricing
             ? {
-                prompt: formatPricePerToken(shortRequestPricing.prompt_per_million),
-                completion: formatPricePerToken(shortRequestPricing.completion_per_million),
+                prompt: formatPricePerToken(shortRequestPricing.input),
+                completion: formatPricePerToken(shortRequestPricing.output),
               }
             : { prompt: '0', completion: '0' },
           data_policy: { training, retainsPrompts: true },

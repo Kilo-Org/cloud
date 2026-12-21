@@ -4,26 +4,19 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { mintFromRequestSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { fixtureBrowserMintClaims } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
-import {
-  createControlTokenForRequest,
-  isModernResourceDelegationRequest,
-} from '@/lib/auth/resource-delegation';
+import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import { POST } from './route';
 
 const WEB_SESSION_ID = '0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f';
 const SESSION_EXPIRES_AT = Math.floor(Date.now() / 1000) + 60 * 60;
 const originalEnv = process.env;
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  isResourceTokenIssuanceEnabled: jest.fn(() => true),
-}));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   mintFromRequestSession: jest.fn(),
 }));
 jest.mock('@/lib/auth/resource-delegation', () => ({
   createControlTokenForRequest: jest.fn(),
-  isModernResourceDelegationRequest: jest.fn(),
   TypedResourceDelegationError: class TypedResourceDelegationError extends Error {
     status = 403;
   },
@@ -178,7 +171,6 @@ it('refuses an organization header that is not an organization id', async () => 
 });
 
 it('keeps the bearer exchange in front of the browser arm', async () => {
-  jest.mocked(isModernResourceDelegationRequest).mockResolvedValue(false);
   jest.mocked(getUserFromAuth).mockResolvedValue({
     user,
     organizationId: undefined,

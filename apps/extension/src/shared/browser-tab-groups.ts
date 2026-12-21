@@ -105,10 +105,8 @@ export interface BrowserTabGroupController {
   readonly tabsForSession: (sessionHandle: string) => number[];
 }
 
-/** Where sessions and their groups outlive the service worker (SPEC: state in `storage.session`). */
-export const TAB_GROUP_SESSIONS_STORAGE_KEY = 'session:kiloBrowserTabGroupSessions';
-/** Ended groups kept for `/browser adopt`; every conversation leaves one, and they now outlive the worker. */
-const ENDED_SESSION_LIMIT = 64;
+/** Ended groups kept for `/browser adopt`; every conversation leaves one. */
+export const ENDED_SESSION_LIMIT = 64;
 
 const tabGroupIdSchema = z.number().int().nonnegative();
 const activeTabInfosSchema = z.array(
@@ -122,40 +120,27 @@ const persistedTabGroupSessionSchema = z.object({
   tabs: z.array(z.number().int()),
   title: z.string(),
 });
-const persistedTabGroupSessionsSchema = z.array(persistedTabGroupSessionSchema);
-
 export type PersistedTabGroupSession = z.infer<typeof persistedTabGroupSessionSchema>;
+
+export interface BrowserTabGroupWriteOptions {
+  /** Ended handles whose tabs a live session adopted; their canonical ended rows retire. */
+  readonly adopted?: readonly string[] | undefined;
+}
 
 export interface BrowserTabGroupPersistence {
   /** `undefined` when storage held nothing usable: no session survives. */
   readonly read: () => Promise<PersistedTabGroupSession[] | undefined>;
-  readonly write: (sessions: readonly PersistedTabGroupSession[]) => Promise<void>;
+  /**
+   * Resolves to the store's canonical session list when the store owns both
+   * live and ended rows, so this controller can use the same ended timestamps
+   * as a restored worker. A store that writes the snapshot verbatim returns
+   * nothing, and this controller keeps its own ended ordering.
+   */
+  readonly write: (
+    sessions: readonly PersistedTabGroupSession[],
+    options?: BrowserTabGroupWriteOptions
+  ) => Promise<readonly PersistedTabGroupSession[] | undefined | void>;
 }
-
-/**
- * Sessions survive a service-worker restart in `storage.session`: a CLI whose
- * worker restarted keeps its handle, its group and its tabs, and an ended
- * group stays adoptable (D12).
- */
-export const createStorageSessionTabGroupPersistence = (storageArea: {
-  // oxlint-disable-next-line anti-slop/no-unknown-returns -- storage hands back whatever an earlier write left; `read` parses it with the session schema.
-  readonly getItem: (key: typeof TAB_GROUP_SESSIONS_STORAGE_KEY) => unknown;
-  readonly setItem: (
-    key: typeof TAB_GROUP_SESSIONS_STORAGE_KEY,
-    value: PersistedTabGroupSession[]
-  ) => Promise<void> | void;
-}): BrowserTabGroupPersistence => ({
-  read: async () => {
-    const parsed = persistedTabGroupSessionsSchema.safeParse(
-      await storageArea.getItem(TAB_GROUP_SESSIONS_STORAGE_KEY)
-    );
-
-    return parsed.success ? parsed.data : undefined;
-  },
-  write: async sessions => {
-    await storageArea.setItem(TAB_GROUP_SESSIONS_STORAGE_KEY, [...sessions]);
-  },
-});
 
 interface SessionState {
   ended: boolean;
@@ -189,6 +174,110 @@ export const createBrowserTabGroupController = ({
   /* A write is owed; a burst of changes writes only the newest state. */
   let dirty = false;
   let writing = false;
+  let writingPromise: Promise<void> = Promise.resolve();
+  /* Ended handles adopted into a live session, with their ended order; the next write retires their canonical rows. */
+  const pendingAdopted = new Map<string, number>();
+  /* Handles whose close is still updating the browser group, so adoption waits for it. */
+  const closing = new Set<string>();
+
+  const trimPendingAdopted = (): void => {
+    while (pendingAdopted.size > ENDED_SESSION_LIMIT) {
+      let oldestHandle: string | undefined = undefined;
+      let oldestEndedAt = Number.POSITIVE_INFINITY;
+
+      for (const [sessionHandle, endedAt] of pendingAdopted) {
+        if (endedAt < oldestEndedAt) {
+          oldestEndedAt = endedAt;
+          oldestHandle = sessionHandle;
+        }
+      }
+
+      if (oldestHandle === undefined) {
+        break;
+      }
+
+      pendingAdopted.delete(oldestHandle);
+    }
+  };
+
+  /** Bounds the retirement list to the ended rows a canonical store can still hold. */
+  const rememberAdopted = (sessionHandle: string, endedAt: number): void => {
+    pendingAdopted.delete(sessionHandle);
+    pendingAdopted.set(sessionHandle, endedAt);
+    trimPendingAdopted();
+  };
+
+  /**
+   * Puts a failed batch back ahead of adoptions that arrived while its write
+   * was in flight, so the bounded list still drops the oldest ended rows first.
+   */
+  const restoreAdopted = (adopted: readonly (readonly [string, number])[]): void => {
+    const pending = new Map<string, number>(adopted);
+
+    for (const [sessionHandle, endedAt] of pendingAdopted) {
+      pending.set(sessionHandle, endedAt);
+    }
+
+    pendingAdopted.clear();
+
+    for (const [sessionHandle, endedAt] of pending) {
+      pendingAdopted.set(sessionHandle, endedAt);
+    }
+
+    trimPendingAdopted();
+  };
+
+  /**
+   * Applies the canonical store's ended ordering to sessions this write sent.
+   * A handle the canonical store no longer holds was discarded and is dropped;
+   * one still live there is a browser-first close waiting for the registry move,
+   * which the registry will stamp after every ended row it already has.
+   */
+  const syncCanonical = (
+    sent: readonly PersistedTabGroupSession[],
+    canonical: readonly PersistedTabGroupSession[] | undefined | void
+  ): void => {
+    if (canonical === undefined) {
+      return;
+    }
+
+    const canonicalSessions = canonical as readonly PersistedTabGroupSession[];
+    const sentEnded = new Set(
+      sent.filter(session => session.ended).map(session => session.sessionHandle)
+    );
+    const canonicalByHandle = new Map(
+      canonicalSessions.map(session => [session.sessionHandle, session])
+    );
+    const confirmed = new Set<string>();
+
+    for (const session of sessions.values()) {
+      if (session.ended && sentEnded.has(session.sessionHandle)) {
+        const entry = canonicalByHandle.get(session.sessionHandle);
+
+        if (entry === undefined) {
+          sessions.delete(session.sessionHandle);
+        } else if (entry.ended && entry.endedAt !== undefined) {
+          session.endedAt = entry.endedAt;
+          confirmed.add(session.sessionHandle);
+        }
+      }
+    }
+
+    for (const entry of canonicalSessions) {
+      clock = Math.max(clock, entry.endedAt ?? 0);
+    }
+
+    // Keep browser-first closes ahead of confirmed canonical rows in close order,
+    // Matching the timestamps the registry will assign them.
+    const pending = [...sessions.values()]
+      .filter(session => session.ended && !confirmed.has(session.sessionHandle))
+      .toSorted((first, second) => (first.endedAt ?? 0) - (second.endedAt ?? 0));
+
+    for (const session of pending) {
+      clock = Math.max(clock + 1, session.endedAt ?? 0);
+      session.endedAt = clock;
+    }
+  };
 
   const snapshotSessions = (): PersistedTabGroupSession[] =>
     [...sessions.values()].map(session => {
@@ -258,7 +347,7 @@ export const createBrowserTabGroupController = ({
 
       // Changes made while the stored sessions were unreadable are written now.
       if (dirty) {
-        persist();
+        void persist();
       }
 
       return true;
@@ -277,11 +366,23 @@ export const createBrowserTabGroupController = ({
 
       while (dirty) {
         dirty = false;
+        const adopted = [...pendingAdopted];
+        pendingAdopted.clear();
+        const sent = snapshotSessions();
 
         try {
           // eslint-disable-next-line no-await-in-loop -- one write at a time, always the newest state
-          await store.write(snapshotSessions());
+          const canonical = await store.write(
+            sent,
+            adopted.length === 0
+              ? undefined
+              : { adopted: adopted.map(([sessionHandle]) => sessionHandle) }
+          );
+
+          syncCanonical(sent, canonical);
         } catch (error) {
+          restoreAdopted(adopted);
+
           console.warn('Failed to persist browser tab group sessions:', error);
         }
       }
@@ -290,17 +391,24 @@ export const createBrowserTabGroupController = ({
     }
   };
 
-  const persist = (): void => {
+  /**
+   * Awaits the write once the initial restore has succeeded: before that the
+   * restore itself is the pending decision, and awaiting a failed read would
+   * stall the caller instead of letting the next attempt retry it.
+   */
+  const persist = (): Promise<void> => {
     if (persistence === undefined) {
-      return;
+      return Promise.resolve();
     }
 
     dirty = true;
 
     if (!writing) {
       writing = true;
-      void drain(persistence);
+      writingPromise = drain(persistence);
     }
+
+    return restored ? writingPromise : Promise.resolve();
   };
 
   const attempt = async <Value>(run: () => MaybeAsync<Value>): Promise<Value | undefined> => {
@@ -318,20 +426,28 @@ export const createBrowserTabGroupController = ({
     }
     const created: SessionState = { ended: false, sessionHandle, tabs: [], title: sessionHandle };
     sessions.set(sessionHandle, created);
-    persist();
     return created;
   };
   /** A tab sits in one group at a time: joining this session's group takes it out of every other session's record. */
-  const recordTab = (session: SessionState, tabId: number): void => {
+  const recordTab = (session: SessionState, tabId: number): boolean => {
+    let changed = false;
+
     for (const other of sessions.values()) {
       if (other !== session) {
-        other.tabs = other.tabs.filter(id => id !== tabId);
+        const remaining = other.tabs.filter(id => id !== tabId);
+
+        if (remaining.length !== other.tabs.length) {
+          other.tabs = remaining;
+          changed = true;
+        }
       }
     }
     if (!session.tabs.includes(tabId)) {
       session.tabs.push(tabId);
-      persist();
+      changed = true;
     }
+
+    return changed;
   };
   const createGroup = async (tabIds: number[], groupId?: number): Promise<number | undefined> => {
     const { group } = api;
@@ -362,12 +478,12 @@ export const createBrowserTabGroupController = ({
    * but a group id can be missing (the first grouping never reported one) or
    * stale (Chrome recreated the group), and the tabs always know the truth.
    */
-  const liveGroupId = async (session: SessionState): Promise<number | undefined> => {
+  const liveGroupId = async (tabs: readonly number[]): Promise<number | undefined> => {
     const { tabGroupOf } = api;
-    if (session.groupId !== undefined || tabGroupOf === undefined) {
-      return session.groupId;
+    if (tabGroupOf === undefined) {
+      return undefined;
     }
-    for (const tabId of session.tabs) {
+    for (const tabId of tabs) {
       // eslint-disable-next-line no-await-in-loop -- one tab lookup per tab, in order
       const groupId = await attempt(() => tabGroupOf(tabId));
       if (groupId !== undefined && groupId >= 0) {
@@ -390,14 +506,16 @@ export const createBrowserTabGroupController = ({
     return parsed.data.find(tab => tab.active === true)?.id ?? parsed.data[0]?.id;
   };
 
-  const openSession = (input: BrowserOpenSessionInput): Promise<BrowserTabGroupOpenResult> => {
+  const openSession = async (
+    input: BrowserOpenSessionInput
+  ): Promise<BrowserTabGroupOpenResult> => {
     const session = ensureSession(input.sessionHandle);
     session.ended = false;
     delete session.endedAt;
     session.title = input.title;
-    persist();
+    await persist();
     // Chrome rejects an empty tabs.group, so the group is created with the first tab.
-    return Promise.resolve(session.groupId === undefined ? {} : { groupId: session.groupId });
+    return session.groupId === undefined ? {} : { groupId: session.groupId };
   };
 
   const closeSession = async ({ sessionHandle }: BrowserSessionRef): Promise<void> => {
@@ -405,32 +523,45 @@ export const createBrowserTabGroupController = ({
     if (session === undefined) {
       return;
     }
-    clock = now === undefined ? clock + 1 : Math.max(clock + 1, now());
-    session.ended = true;
-    session.endedAt = clock;
-    pruneEnded();
-    persist();
-    const props = {
-      collapsed: true,
-      color: BROWSER_TAB_GROUP_COLOR,
-      title: browserTabGroupEndedTitle(),
-    } as const;
-    const groupId = await liveGroupId(session);
-    if (groupId === undefined) {
-      return;
-    }
-    // The group outlives the session; its tab ids stay targetable only after adoption.
-    session.groupId = groupId;
-    persist();
-    if (await updateGroup(groupId, props)) {
-      return;
-    }
-    // A recorded id that no longer updates is stale: retry once with the group the tab is actually in.
-    const recovered = await liveGroupId({ ...session, groupId: undefined });
-    if (recovered !== undefined && recovered !== groupId) {
-      session.groupId = recovered;
-      persist();
-      await updateGroup(recovered, props);
+
+    closing.add(sessionHandle);
+
+    try {
+      clock = now === undefined ? clock + 1 : Math.max(clock + 1, now());
+      session.ended = true;
+      session.endedAt = clock;
+      pruneEnded();
+      // Start the write without delaying the recorded-group update; await it before returning.
+      let pendingWrite = persist();
+      const props = {
+        collapsed: true,
+        color: BROWSER_TAB_GROUP_COLOR,
+        title: browserTabGroupEndedTitle(),
+      } as const;
+      const groupId = session.groupId ?? (await liveGroupId(session.tabs));
+      if (groupId === undefined) {
+        await pendingWrite;
+        return;
+      }
+      // The group outlives the session; its tab ids stay targetable only after adoption.
+      if (session.groupId !== groupId) {
+        session.groupId = groupId;
+        pendingWrite = persist();
+      }
+      if (await updateGroup(groupId, props)) {
+        await pendingWrite;
+        return;
+      }
+      // A recorded id that no longer updates is stale: retry once with the group the tab is actually in.
+      const recovered = await liveGroupId(session.tabs);
+      if (recovered !== undefined && recovered !== groupId) {
+        session.groupId = recovered;
+        pendingWrite = persist();
+        await updateGroup(recovered, props);
+      }
+      await pendingWrite;
+    } finally {
+      closing.delete(sessionHandle);
     }
   };
 
@@ -444,7 +575,6 @@ export const createBrowserTabGroupController = ({
 
     if (session.groupId === undefined) {
       session.groupId = groupId;
-      persist();
       await updateGroup(groupId, {
         color: BROWSER_TAB_GROUP_COLOR,
         title: browserTabGroupTitle(session.title),
@@ -462,7 +592,9 @@ export const createBrowserTabGroupController = ({
   const adoptEnded = async ({
     sessionHandle,
   }: BrowserSessionRef): Promise<BrowserTabGroupAdoptResult> => {
-    const ended = [...sessions.values()].filter(session => session.ended);
+    const ended = [...sessions.values()].filter(
+      session => session.ended && !closing.has(session.sessionHandle)
+    );
     const adopted = ended.reduce<SessionState | undefined>(
       (best, session) =>
         best === undefined || (session.endedAt ?? 0) > (best.endedAt ?? 0) ? session : best,
@@ -475,16 +607,22 @@ export const createBrowserTabGroupController = ({
     }
     if (adopted === undefined) {
       ensureSession(sessionHandle);
+      await persist();
       return { kind: 'none' };
     }
 
     // The group outlives its session's handle: re-key it to the caller, or the caller could not reach a single tab in it.
-    sessions.delete(adopted.sessionHandle);
+    const adoptedHandle = adopted.sessionHandle;
+    const adoptedEndedAt = adopted.endedAt ?? 0;
+    sessions.delete(adoptedHandle);
     adopted.sessionHandle = sessionHandle;
     sessions.set(sessionHandle, adopted);
     adopted.ended = false;
     delete adopted.endedAt;
-    persist();
+    if (persistence !== undefined) {
+      rememberAdopted(adoptedHandle, adoptedEndedAt);
+    }
+    await persist();
     if (adopted.groupId === undefined) {
       return { kind: 'adopted' };
     }
@@ -515,6 +653,7 @@ export const createBrowserTabGroupController = ({
     if (api.group !== undefined) {
       await groupTab(session, resolved);
     }
+    await persist();
     return session.groupId === undefined
       ? { kind: 'shared', tabId: resolved }
       : { groupId: session.groupId, kind: 'shared', tabId: resolved };
@@ -548,11 +687,17 @@ export const createBrowserTabGroupController = ({
       removedBeforeRestore.add(tabId);
     }
 
+    let changed = false;
+
     for (const session of sessions.values()) {
       if (session.tabs.includes(tabId)) {
         session.tabs = session.tabs.filter(id => id !== tabId);
-        persist();
+        changed = true;
       }
+    }
+
+    if (changed) {
+      void persist();
     }
   };
   const noteTabAdded = (tabId: number, groupId?: number): void => {
@@ -563,8 +708,8 @@ export const createBrowserTabGroupController = ({
             candidate => !candidate.ended && candidate.groupId === groupId
           );
     // An ended session's group still exists, but it must not swallow new tabs.
-    if (session !== undefined) {
-      recordTab(session, tabId);
+    if (session !== undefined && recordTab(session, tabId)) {
+      void persist();
     }
   };
 

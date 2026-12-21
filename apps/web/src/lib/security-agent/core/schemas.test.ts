@@ -34,6 +34,15 @@ describe('SaveSecurityConfigInputSchema SLA days', () => {
     expect(parsed.success).toBe(true);
   });
 
+  it.each(SLA_FIELDS)('rejects %s outside whole days 1 through 365', field => {
+    expect(
+      SaveSecurityConfigInputSchema.safeParse({ expectedRevision: 1, [field]: 0 }).success
+    ).toBe(false);
+    expect(
+      SaveSecurityConfigInputSchema.safeParse({ expectedRevision: 1, [field]: 366 }).success
+    ).toBe(false);
+  });
+
   it('keeps every SLA day optional', () => {
     const parsed = SaveSecurityConfigInputSchema.safeParse({ expectedRevision: null });
 
@@ -59,6 +68,13 @@ describe('SaveSecurityConfigInputSchema SLA days', () => {
 
     expect(parsed.success).toBe(true);
     expect(parseSecurityAgentConfig({ sla_low_days: 365 }).sla_low_days).toBe(365);
+  });
+
+  it.each(SLA_FIELDS)('rejects the out-of-range %s before config parsing sees it', field => {
+    expect(
+      SaveSecurityConfigInputSchema.safeParse({ expectedRevision: 1, [field]: 366 }).success
+    ).toBe(false);
+    expect(() => parseSecurityAgentConfig({ [STORED_SLA_FIELDS[field]]: 366 })).toThrow();
   });
 });
 

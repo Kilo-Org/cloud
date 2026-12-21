@@ -595,6 +595,61 @@ describe('reconcileStaleServiceFeeRollbackClaims', () => {
 });
 
 describe('getServiceFeeRollbackOverview', () => {
+  test('starts all overview queries concurrently', async () => {
+    let activeQueries = 0;
+    let maxActiveQueries = 0;
+
+    const wrapBuilder = (builder: object): object =>
+      new Proxy(builder, {
+        get(target, prop) {
+          const value = Reflect.get(target, prop, target);
+          if (prop === 'then') {
+            return (resolve: (value: unknown) => void, reject: (reason: unknown) => void) =>
+              new Promise((settle, fail) => {
+                activeQueries += 1;
+                maxActiveQueries = Math.max(maxActiveQueries, activeQueries);
+                setTimeout(() => {
+                  const query = value.call(target, resolve, reject);
+                  Promise.resolve(query).then(
+                    () => {
+                      activeQueries -= 1;
+                      settle(undefined);
+                    },
+                    error => {
+                      activeQueries -= 1;
+                      fail(error);
+                    }
+                  );
+                }, 10);
+              });
+          }
+          if (typeof value === 'function') {
+            return (...args: unknown[]) => {
+              const result = value.apply(target, args);
+              return result && typeof result === 'object' && 'then' in result
+                ? wrapBuilder(result)
+                : result;
+            };
+          }
+          return value;
+        },
+      });
+
+    const trackingDb = new Proxy(db, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target);
+        if (prop === 'select') {
+          return (...args: unknown[]) => wrapBuilder(value.apply(target, args));
+        }
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    await getServiceFeeRollbackOverview(trackingDb as typeof db);
+
+    expect(maxActiveQueries).toBe(5);
+  });
+
   test('summarizes remaining fees and lists unsettled fees separately', async () => {
     const stripe = createFakeStripe();
     await seedChargedFee({ kiloUserId: customerId, stripe, feeMinor: 250 });

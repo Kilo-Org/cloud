@@ -1,14 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentMemory, PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
 import { MAX_MEMORY_COUNT, MAX_MEMORY_NOTE_LENGTH } from '@/src/shared/agent-memories';
-import { AgentMemoryStoreFullError } from '@/src/shared/agent-memories-storage';
 import {
   buildDeleteMemoryAriaLabel,
   buildDraftSelectionPreview,
   buildMemoryPreviewLabel,
-  classifySaveError,
   deriveNoteCharacterCount,
   deriveSaveCardState,
+  formatDraftSelectionHiddenNotice,
 } from './pending-memory-save-card-state';
 
 const draft = (overrides: Partial<PendingAgentMemoryDraft> = {}): PendingAgentMemoryDraft => ({
@@ -29,13 +28,11 @@ const memory = (overrides: Partial<AgentMemory> = {}): AgentMemory => ({
 });
 
 const baseInput = {
-  fullOutcome: false,
   isLoaded: true,
   loadError: false,
   memories: [] as AgentMemory[],
   pendingDraft: undefined as PendingAgentMemoryDraft | undefined,
   saveError: undefined as string | undefined,
-  savedConfirmation: false,
 };
 
 const fullMemories = (): AgentMemory[] =>
@@ -54,7 +51,7 @@ describe('save card state machine', () => {
     ).toStrictEqual({ kind: 'hidden' });
   });
 
-  it('hides when there is no draft and no confirmation (branch 2)', () => {
+  it('hides when there is no draft (branch 2)', () => {
     expect(deriveSaveCardState(baseInput)).toStrictEqual({ kind: 'hidden' });
   });
 
@@ -98,16 +95,14 @@ describe('save card state machine', () => {
     ).toStrictEqual({ kind: 'full' });
   });
 
-  it('shows full from actual outcome when count is below max', () => {
-    // Memories count below max, but the persist layer reported full.
+  it('derives capacity solely from memories and returns to draft below max', () => {
     expect(
       deriveSaveCardState({
         ...baseInput,
-        fullOutcome: true,
-        memories: [],
+        memories: fullMemories().slice(1),
         pendingDraft: draft(),
       })
-    ).toStrictEqual({ kind: 'full' });
+    ).toStrictEqual({ kind: 'draft' });
   });
 
   it('does not show full while loadError is set even if count is max', () => {
@@ -143,72 +138,71 @@ describe('save card state machine', () => {
     ).toStrictEqual({ kind: 'draft' });
   });
 
-  it('shows confirmation when savedConfirmation is true and no draft (fallthrough)', () => {
+  it('hides when no draft remains after approval', () => {
     expect(
       deriveSaveCardState({
         ...baseInput,
-        savedConfirmation: true,
+        pendingDraft: undefined,
       })
-    ).toStrictEqual({ kind: 'confirmation' });
-  });
-
-  it('loadError + confirmation yields confirmation (no draft → branches 1–2 miss; 3 needs draft)', () => {
-    expect(
-      deriveSaveCardState({
-        ...baseInput,
-        loadError: true,
-        savedConfirmation: true,
-      })
-    ).toStrictEqual({ kind: 'confirmation' });
-  });
-
-  it('draft wins over confirmation when both are present', () => {
-    expect(
-      deriveSaveCardState({
-        ...baseInput,
-        pendingDraft: draft(),
-        savedConfirmation: true,
-      })
-    ).toStrictEqual({ kind: 'draft' });
-  });
-
-  it('encodes new-draft-wins after effect clears savedConfirmation', () => {
-    expect(
-      deriveSaveCardState({
-        ...baseInput,
-        pendingDraft: draft({ createdAt: 2 }),
-        // Effect clears confirmation when a new draft arrives.
-        savedConfirmation: false,
-      })
-    ).toStrictEqual({ kind: 'draft' });
-  });
-});
-
-describe('save error classification', () => {
-  it('classifies AgentMemoryStoreFullError as full', () => {
-    expect(classifySaveError(new AgentMemoryStoreFullError())).toBe('full');
-  });
-
-  it('classifies generic Error with full-error name as full', () => {
-    const error = new Error('Memory store is full.');
-    error.name = 'AgentMemoryStoreFullError';
-    expect(classifySaveError(error)).toBe('full');
-  });
-
-  it('classifies other errors as retryable', () => {
-    expect(classifySaveError(new Error('quota'))).toBe('retryable');
-    expect(classifySaveError('string error')).toBe('retryable');
-    expect(classifySaveError(null)).toBe('retryable');
+    ).toStrictEqual({ kind: 'hidden' });
   });
 });
 
 describe('draft selection preview', () => {
-  it('returns the first three lines', () => {
-    expect(buildDraftSelectionPreview('a\nb\nc\nd\ne')).toBe('a\nb\nc');
+  it('returns the first three lines and hidden content metadata', () => {
+    expect(buildDraftSelectionPreview('a\nb\nc\nd\ne')).toStrictEqual({
+      hiddenChars: 4,
+      hiddenLines: 2,
+      isTruncated: true,
+      preview: 'a\nb\nc',
+      totalLines: 5,
+    });
   });
 
-  it('returns the full text when fewer than three lines', () => {
-    expect(buildDraftSelectionPreview('only one')).toBe('only one');
+  it('counts CRLF characters in the hidden portion', () => {
+    expect(buildDraftSelectionPreview('a\r\nb\r\nc\r\nd\r\ne')).toStrictEqual({
+      hiddenChars: 6,
+      hiddenLines: 2,
+      isTruncated: true,
+      preview: 'a\nb\nc',
+      totalLines: 5,
+    });
+  });
+
+  it('does not treat a trailing newline as a hidden line', () => {
+    expect(buildDraftSelectionPreview('a\nb\nc\n')).toStrictEqual({
+      hiddenChars: 0,
+      hiddenLines: 0,
+      isTruncated: false,
+      preview: 'a\nb\nc',
+      totalLines: 3,
+    });
+  });
+
+  it('returns the full text with no truncation when three or fewer lines', () => {
+    expect(buildDraftSelectionPreview('only one')).toStrictEqual({
+      hiddenChars: 0,
+      hiddenLines: 0,
+      isTruncated: false,
+      preview: 'only one',
+      totalLines: 1,
+    });
+    expect(buildDraftSelectionPreview('a\nb\nc')).toStrictEqual({
+      hiddenChars: 0,
+      hiddenLines: 0,
+      isTruncated: false,
+      preview: 'a\nb\nc',
+      totalLines: 3,
+    });
+  });
+
+  it('formats singular and plural hidden-content notices', () => {
+    expect(formatDraftSelectionHiddenNotice({ hiddenChars: 1, hiddenLines: 1 })).toContain(
+      '1 more line (1 character) hidden'
+    );
+    expect(formatDraftSelectionHiddenNotice({ hiddenChars: 12, hiddenLines: 2 })).toContain(
+      '2 more lines (12 characters) hidden'
+    );
   });
 });
 

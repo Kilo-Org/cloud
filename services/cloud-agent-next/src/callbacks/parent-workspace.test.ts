@@ -22,7 +22,15 @@ vi.mock('../control-plane/workspace/workspace-stub.js', () => ({
   getWorkspaceStub: (_env: unknown, owner: string, workspaceSessionId: string) =>
     owner === userId && workspaceSessionId === parentId
       ? { describe: describeWorkspace, authorizeChat }
-      : { describe: async () => ({ state: 'unestablished' }), authorizeChat },
+      : {
+          describe: async () => ({ state: 'unestablished' }),
+          authorizeChat: async () => {
+            throw new TRPCError({
+              code: 'FORBIDDEN',
+              message: 'Cloud Agent parent authority denied',
+            });
+          },
+        },
 }));
 vi.mock('../router/handlers/session-worktree.js', () => ({
   createWorkspaceCallbackSession: createSession,
@@ -90,7 +98,11 @@ describe('parent workspace callback delivery', () => {
       job.parentSession!.messageId
     );
     expect(await deliverParentWorkspaceCallback(env, job, 1)).toEqual({ type: 'success' });
-    expect(authorizeChat).toHaveBeenCalledWith({ chatSessionId: ids.siblingSessionId });
+    expect(authorizeChat).toHaveBeenCalledWith({
+      chatSessionId: ids.siblingSessionId,
+      expectedOrganizationId: 'org',
+    });
+    expect(describeWorkspace).not.toHaveBeenCalled();
     const [input] = createSession.mock.calls[0];
     expect(input).toMatchObject({
       userId,
@@ -126,31 +138,18 @@ describe('parent workspace callback delivery', () => {
     expect(first.operationKey).toMatch(/^[0-9a-f-]{36}$/);
   });
 
-  it.each([
-    'missing lineage',
-    'self',
-    'another workspace',
-    'organization',
-    'unestablished',
-    'revoked',
-    'deleted',
-    'no worktree',
-  ])('does not create a chat with invalid workspace routing: %s', async condition => {
-    const described = await describeWorkspace();
-    if (condition === 'missing lineage') delete child.parentCloudAgentSessionId;
-    if (condition === 'self') child.parentCloudAgentSessionId = childId;
-    if (condition === 'another workspace')
-      child.parentCloudAgentSessionId = 'workspace_22345678-1234-4234-8234-123456789abc';
-    if (condition === 'organization') described.organizationId = 'another-org';
-    if (condition === 'unestablished' || condition === 'revoked' || condition === 'deleted') {
-      described.state = condition;
+  it.each(['missing lineage', 'self', 'another workspace'])(
+    'does not authorize a chat with invalid child lineage: %s',
+    async condition => {
+      if (condition === 'missing lineage') delete child.parentCloudAgentSessionId;
+      if (condition === 'self') child.parentCloudAgentSessionId = childId;
+      if (condition === 'another workspace')
+        child.parentCloudAgentSessionId = 'workspace_22345678-1234-4234-8234-123456789abc';
+      expect(await deliverParentWorkspaceCallback(env, job, 1)).toMatchObject({ type: 'failed' });
+      expect(authorizeChat).not.toHaveBeenCalled();
+      expect(createSession).not.toHaveBeenCalled();
     }
-    if (condition === 'no worktree') described.worktreeId = null;
-    describeWorkspace.mockResolvedValue(described);
-    expect(await deliverParentWorkspaceCallback(env, job, 1)).toMatchObject({ type: 'failed' });
-    expect(authorizeChat).not.toHaveBeenCalled();
-    expect(createSession).not.toHaveBeenCalled();
-  });
+  );
 
   it('creates the chat after the chat that created the workspace was deleted', async () => {
     expect(await deliverParentWorkspaceCallback(env, job, 1)).toEqual({ type: 'success' });

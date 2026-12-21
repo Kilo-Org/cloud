@@ -25,7 +25,7 @@ export const SESSION_SCOPE = 'session-ingest:session.manage';
 /** Registered for UTS tokens, but no PAT may carry it. */
 export const NO_PAT_SCOPE = 'session-ingest:admin.read';
 export const STS_ISSUER = 'https://sts.test';
-export const STS_SECONDARY_ISSUER = 'https://sts-secondary.test';
+export const STS_FOREIGN_ISSUER = 'https://sts-foreign.test';
 export const UTS_ISSUER = 'https://uts.test';
 export const RESOURCE_METADATA = 'https://session-ingest.test/.well-known/oauth-protected-resource';
 
@@ -53,11 +53,15 @@ export type Issuer = {
   privateKey: CryptoKey;
 };
 
-export async function createIssuer(issuer: string, kidPrefix = ''): Promise<Issuer> {
-  const { privateKey, publicKey } = await generateKeyPair('EdDSA', { extractable: true });
+export async function createIssuer(
+  issuer: string,
+  kidPrefix = '',
+  alg: 'EdDSA' | 'ML-DSA-87' = 'EdDSA'
+): Promise<Issuer> {
+  const { privateKey, publicKey } = await generateKeyPair(alg, { extractable: true });
   const exported = await exportJWK(publicKey);
   const kid = `${kidPrefix}${await calculateJwkThumbprint(exported)}`;
-  return { issuer, kid, jwk: { ...exported, kid, alg: 'EdDSA', use: 'sig' }, privateKey };
+  return { issuer, kid, jwk: { ...exported, kid, alg, use: 'sig' }, privateKey };
 }
 
 export async function sign(
@@ -65,12 +69,13 @@ export async function sign(
   claims: Record<string, unknown>,
   header: Record<string, unknown> = {}
 ): Promise<string> {
+  const alg = issuer.privateKey.algorithm.name === 'Ed25519' ? 'EdDSA' : 'ML-DSA-87';
   return await new SignJWT(claims)
-    .setProtectedHeader({ typ: 'at+jwt', kid: issuer.kid, ...header, alg: 'EdDSA' })
+    .setProtectedHeader({ typ: 'at+jwt', kid: issuer.kid, ...header, alg })
     .sign(issuer.privateKey);
 }
 
-/** A compact JWS with exactly this header and payload, signed with Ed25519 whatever `alg` says. */
+/** A compact JWS with exactly this header and payload, signed with the key whatever `alg` says. */
 export async function signCompact(
   privateKey: CryptoKey,
   header: Record<string, unknown>,
@@ -79,7 +84,11 @@ export async function signCompact(
   const encode = (value: unknown) => base64url.encode(JSON.stringify(value));
   const encoded = `${encode(header)}.${encode(payload)}`;
   const signature = new Uint8Array(
-    await crypto.subtle.sign('Ed25519', privateKey, new TextEncoder().encode(encoded))
+    await crypto.subtle.sign(
+      privateKey.algorithm.name,
+      privateKey,
+      new TextEncoder().encode(encoded)
+    )
   );
   return `${encoded}.${base64url.encode(signature)}`;
 }
@@ -242,15 +251,17 @@ export type FakeFeed = {
   sharded: boolean;
   /** Serve wrong bytes for every shard hash. */
   tamperShard: boolean;
-  /** Real delay per `source.list` call, so a test can tell parallel fetches from sequential. */
+  /** Real delay per `source.list` or `source.lists` call. */
   listDelayMs: number;
   mode: SourceMode;
   gate: Gate | null;
   /** Head fetches. */
   calls: number;
-  /** List fetches. */
+  /** Single list fetches (`source.list`). */
   listsSent: number;
-  /** Every hash passed to `source.list`, in call order. */
+  /** Batched list fetches (`source.lists`), each with its requested hashes in call order. */
+  listBatches: string[][];
+  /** Every hash passed to `source.list` or `source.lists`, in call order. */
   listFetches: string[];
   /** The shard hashes the latest signed head names, in shard order; empty until one is signed. */
   shardHashes: string[];
@@ -316,6 +327,7 @@ export function fakeFeed(signer: Issuer): FakeFeed {
     gate: null,
     calls: 0,
     listsSent: 0,
+    listBatches: [],
     listFetches: [],
     shardHashes: [],
     wholeHash: '',
@@ -338,7 +350,7 @@ export function fakeFeed(signer: Issuer): FakeFeed {
       const issuedAtMs = fake.headIssuedAt ?? Date.now() - fake.headAgeMs;
       const head = await signCompact(
         fake.signer.privateKey,
-        { alg: 'EdDSA', typ: FEED_HEAD_TYPE, kid: fake.signer.kid, ...fake.header },
+        { alg: fake.signer.jwk.alg, typ: FEED_HEAD_TYPE, kid: fake.signer.kid, ...fake.header },
         {
           iat: Math.floor(issuedAtMs / 1000),
           list_hash: hash,
@@ -369,6 +381,22 @@ export function fakeFeed(signer: Issuer): FakeFeed {
         return fake.tamperList || (fake.tamperShard && fake.shardHashes.includes(hash))
           ? encodeList({ ...emptyList(), revokedSids: new Set(['x']) })
           : bytes;
+      },
+      async lists(hashes) {
+        fake.listBatches.push([...hashes]);
+        for (const hash of hashes) fake.listFetches.push(hash);
+        if (fake.listDelayMs > 0) {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          setTimeout(resolve, fake.listDelayMs);
+          await promise;
+        }
+        return hashes.map(hash => {
+          const bytes = served.get(hash);
+          if (bytes === undefined) throw new Error('unknown list hash');
+          return fake.tamperList || (fake.tamperShard && fake.shardHashes.includes(hash))
+            ? encodeList({ ...emptyList(), revokedSids: new Set(['x']) })
+            : bytes;
+        });
       },
     },
   };
@@ -435,7 +463,6 @@ export async function harness(
     botKeys?: BotKeyConfig;
     bootstrap?: boolean;
     environment?: AcceptedEnvironment;
-    stsAdditionalIssuers?: readonly string[];
   } = {}
 ): Promise<Harness> {
   noJitter();
@@ -453,7 +480,6 @@ export async function harness(
     resourceMetadataUrl: RESOURCE_METADATA,
     sts: {
       issuer: STS_ISSUER,
-      additionalIssuers: options.stsAdditionalIssuers,
       jwks: stsJwks.source,
       scopeRegistry: STS_REGISTRY,
     },

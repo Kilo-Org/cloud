@@ -1,6 +1,7 @@
 import {
   type BotKeyList,
   CreateBotKeyRequestSchema,
+  CreateOidcTrustPolicyRequestSchema,
   type CreatedBotKey,
   type CreatedPat,
   CreatePatRequestSchema,
@@ -56,17 +57,21 @@ export function chargeAccountRouteQuota(accountId: string, now = Date.now()): nu
 }
 
 /**
- * The account API for PATs and org bot keys (design 5.3, 5.5, 5.8, 5.11). Every route takes a UTS
- * access token for the `uts` audience with the route's scope and a `sid`, from the CLI or from the
- * web BFF `kilo-web`; each action is one statement that checks the session `sid` names (a CLI
- * grant and its device session, or the BFF's browser session) for the token's subject, so an ended
- * session fails there at once, runs the tier B gate for a create on that session, and writes the
- * audit row with the credential.
+ * The account API for PATs, org bot keys, and OIDC trust policies (design 5.3, 5.5, 5.8, 5.11).
+ * Every route takes a UTS access token for the `uts` audience with the route's scope and a `sid`,
+ * from the CLI or from the web BFF `kilo-web`. Each PAT and bot-key action checks the session
+ * `sid` names (a CLI grant and its device session, or the BFF's browser session) for the token's
+ * subject inside its read or write statement, so an ended session fails there at once; its writes
+ * record the audit row with the credential, and the tier B gate runs for PAT create, bot-key
+ * create, bot-key keep, and OIDC policy create. OIDC policy create and revoke validate the session
+ * inside their write transaction and write audit rows; the OIDC policy list validates the session
+ * with a separate read-only query after the org-admin admission read.
  *
  * | Route | Scope |
  * |---|---|
  * | `POST /account/pats`, `GET /account/pats`, `DELETE /account/pats/<id>` | `uts:pats.manage` |
  * | `POST`/`GET /account/orgs/<org>/bot-keys`, `DELETE .../<id>`, `POST .../<id>/keep` | `uts:bot-keys.manage`, as an owner or admin of `<org>` |
+ * | `POST`/`GET /account/orgs/<org>/oidc-policies`, `DELETE .../oidc-policies/<id>` | `uts:bot-keys.manage`, as an owner or admin of `<org>` |
  *
  * A PAT or bot key value appears once, in the create answer, and never in a log or an audit row.
  */
@@ -90,13 +95,17 @@ const PAT_ITEM = new RegExp(`^${UTS_PATS_PATH}/(${UUID})$`);
 const BOT_KEYS = new RegExp(`^${UTS_ORGS_PATH}/(${UUID})/bot-keys$`);
 const BOT_KEY_ITEM = new RegExp(`^${UTS_ORGS_PATH}/(${UUID})/bot-keys/(${UUID})$`);
 const BOT_KEY_KEEP = new RegExp(`^${UTS_ORGS_PATH}/(${UUID})/bot-keys/(${UUID})/keep$`);
+const OIDC_POLICIES = new RegExp(`^${UTS_ORGS_PATH}/(${UUID})/oidc-policies$`);
+const OIDC_POLICY_ITEM = new RegExp(`^${UTS_ORGS_PATH}/(${UUID})/oidc-policies/(${UUID})$`);
 
 type Route =
   | { kind: 'pats' }
   | { kind: 'pat'; patId: string }
   | { kind: 'bot_keys'; orgId: string }
   | { kind: 'bot_key'; orgId: string; keyId: string }
-  | { kind: 'bot_key_keep'; orgId: string; keyId: string };
+  | { kind: 'bot_key_keep'; orgId: string; keyId: string }
+  | { kind: 'oidc_policies'; orgId: string }
+  | { kind: 'oidc_policy'; orgId: string; policyId: string };
 
 /** Whether `pathname` names an account route, by the same matching `routeOf` answers with. */
 export function isAccountPath(pathname: string): boolean {
@@ -113,6 +122,11 @@ function routeOf(pathname: string): Route | null {
   if (botKey !== null) return { kind: 'bot_key', orgId: botKey[1], keyId: botKey[2] };
   const keep = BOT_KEY_KEEP.exec(pathname);
   if (keep !== null) return { kind: 'bot_key_keep', orgId: keep[1], keyId: keep[2] };
+  const oidcPolicies = OIDC_POLICIES.exec(pathname);
+  if (oidcPolicies !== null) return { kind: 'oidc_policies', orgId: oidcPolicies[1] };
+  const oidcPolicy = OIDC_POLICY_ITEM.exec(pathname);
+  if (oidcPolicy !== null)
+    return { kind: 'oidc_policy', orgId: oidcPolicy[1], policyId: oidcPolicy[2] };
   return null;
 }
 
@@ -314,6 +328,7 @@ async function createBotKey(
       lastFour: credential.lastFour,
       scope,
       lifetimeDays: body.value.expires_in_days ?? UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS,
+      ...(body.value.bot_user_id ? { botUserId: body.value.bot_user_id } : {}),
     })
   );
   switch (result.outcome) {
@@ -323,6 +338,12 @@ async function createBotKey(
       return gateRequiredResponse();
     case 'not_org_admin':
       return notOrgAdmin();
+    case 'bot_user_not_found':
+      return accountError(
+        'bot_user_not_found',
+        404,
+        'the bot user is not an active member of the organization'
+      );
     case 'org_sso_required':
       return orgSsoRequired();
     case 'unavailable':
@@ -347,6 +368,7 @@ async function createBotKey(
         id: result.id,
         token: credential.token,
         org: orgId,
+        ...(body.value.bot_user_id ? { bot_user_id: body.value.bot_user_id } : {}),
         name,
         audience: audienceOfScope(scope),
         scope,
@@ -477,7 +499,128 @@ async function botKeyRoute(
           return dependencyUnavailable(2);
         case 'gate_required':
           return gateRequiredResponse();
+        default:
+          return dependencyUnavailable(2);
       }
+    }
+    case 'oidc_policies': {
+      if (request.method === 'GET') {
+        const botUserId = new URL(request.url).searchParams.get('bot_user_id') ?? undefined;
+        const result = await deps.account(store => store.listOidcPolicies(session, botUserId));
+        if (result.outcome !== 'listed') {
+          if (result.outcome === 'invalid_session') return invalidSession(deps.config);
+          if (result.outcome === 'org_sso_required') return orgSsoRequired();
+          if (result.outcome === 'unavailable') return dependencyUnavailable(2);
+          return notOrgAdmin();
+        }
+        return jsonResponse(
+          {
+            policies: result.policies.map(p => ({
+              id: p.id,
+              org: p.orgId,
+              bot_user_id: p.botUserId,
+              name: p.name,
+              issuer: p.issuer,
+              audience: p.audience ?? deps.config.endpoints.issuer,
+              subject_pattern: p.subjectPattern,
+              extra_claims: p.extraClaims,
+              max_ttl_seconds: p.maxTtlSeconds,
+              created_by: p.createdBy,
+              created_at: new Date(p.createdAt).toISOString(),
+              last_used_at: p.lastUsedAt ? new Date(p.lastUsedAt).toISOString() : null,
+            })),
+          },
+          200
+        );
+      }
+      if (request.method !== 'POST') return methodNotAllowed('GET, POST');
+      const body = await readJson(request, CreateOidcTrustPolicyRequestSchema);
+      if (body.status === 'invalid') return body.response;
+      const result = await deps.account(store =>
+        store.createOidcPolicy({
+          ...session,
+          environment: deps.config.environment,
+          botUserId: body.value.bot_user_id,
+          name: body.value.name,
+          issuer: body.value.issuer,
+          audience: body.value.audience,
+          subjectPattern: body.value.subject_pattern,
+          extraClaims: body.value.extra_claims,
+          maxTtlSeconds: body.value.max_ttl_seconds,
+        })
+      );
+      if (result.outcome !== 'created') {
+        if (result.outcome === 'invalid_session') return invalidSession(deps.config);
+        if (result.outcome === 'gate_required') return gateRequiredResponse();
+        if (result.outcome === 'invalid_request') {
+          return accountError('invalid_request', 400, result.message ?? 'invalid OIDC policy');
+        }
+        if (result.outcome === 'bot_user_not_found') {
+          return accountError(
+            'bot_user_not_found',
+            404,
+            'the bot user is not an active member of the organization'
+          );
+        }
+        if (result.outcome === 'org_sso_required') return orgSsoRequired();
+        if (result.outcome === 'unavailable') return dependencyUnavailable(2);
+        return notOrgAdmin();
+      }
+      notify(deps, {
+        kind: 'oidc_policy_created',
+        accountId: caller.accountId,
+        credentialId: result.policy.id,
+      });
+      const p = result.policy;
+      return jsonResponse(
+        {
+          id: p.id,
+          org: p.orgId,
+          bot_user_id: p.botUserId,
+          name: p.name,
+          issuer: p.issuer,
+          audience: p.audience ?? deps.config.endpoints.issuer,
+          subject_pattern: p.subjectPattern,
+          extra_claims: p.extraClaims,
+          max_ttl_seconds: p.maxTtlSeconds,
+          created_by: p.createdBy,
+          created_at: new Date(p.createdAt).toISOString(),
+          last_used_at: p.lastUsedAt ? new Date(p.lastUsedAt).toISOString() : null,
+        },
+        201
+      );
+    }
+    case 'oidc_policy': {
+      if (request.method !== 'DELETE') return methodNotAllowed('DELETE');
+      const outcome = await deps.account(store =>
+        store.revokeOidcPolicy({
+          ...session,
+          environment: deps.config.environment,
+          policyId: route.policyId,
+        })
+      );
+      if (outcome === 'revoked') {
+        // Best-effort immediate publish of the `grant` sid revocation entry; the row is already
+        // committed in `uts.revocations`, so backfill covers any transient publish failure.
+        const nowMs = Date.now();
+        await deps
+          .publish([
+            {
+              kind: 'grant',
+              id: route.policyId,
+              revokedAt: nowMs,
+              expiresAt: nowMs + 20 * 60 * 1000,
+              revokedBefore: null,
+            },
+          ])
+          .catch(() => undefined);
+        return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
+      }
+      if (outcome === 'invalid_session') return invalidSession(deps.config);
+      if (outcome === 'not_found') return accountError('not_found', 404, 'OIDC policy not found');
+      if (outcome === 'org_sso_required') return orgSsoRequired();
+      if (outcome === 'unavailable') return dependencyUnavailable(2);
+      return notOrgAdmin();
     }
   }
 }

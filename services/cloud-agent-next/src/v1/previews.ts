@@ -1,3 +1,8 @@
+import {
+  UTS_PREVIEW_OPEN_PATH,
+  UTS_PREVIEW_TICKET_AUDIENCE,
+  UTS_TICKET_LIFETIME_SECONDS,
+} from '@kilocode/uts-contracts';
 import type { V1Auth } from './auth.js';
 import { assertWorkspaceEntitled } from './admission.js';
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
@@ -9,12 +14,6 @@ import type { Env } from '../types.js';
 import type { SandboxHandle } from './workspaces.js';
 import { V1Failure, invalid } from './errors.js';
 import { requireRunning } from './workspaces.js';
-
-/** The one audience and purpose the Worker's preview entry accepts. */
-const PREVIEW_AUDIENCE = 'cloud-agent-preview';
-const ENTRY_TTL_SECONDS = 60;
-/** The Worker hop that turns the ticket into a redirect to the preview host. */
-const PREVIEW_OPEN_PATH = '/preview/open';
 
 export type PreviewLink = { url: string; expiresAt: string };
 
@@ -30,6 +29,8 @@ export async function createPreview(
   handle: SandboxHandle,
   input: { port: number; path?: string }
 ): Promise<PreviewLink> {
+  if (auth.factory)
+    throw new V1Failure(403, 'insufficient_scope', 'Workflow previews are not permitted');
   requireRunning(handle);
   await assertWorkspaceEntitled(env, auth.principal, handle.runtime?.workspace ?? null);
   const { sandboxId } = handle;
@@ -70,7 +71,7 @@ export async function createPreview(
     });
   }
   const issuedAt = Math.floor(Date.now() / 1000);
-  const expiresAt = Math.min(issuedAt + ENTRY_TTL_SECONDS, auth.previewCredential.exp);
+  const expiresAt = Math.min(issuedAt + UTS_TICKET_LIFETIME_SECONDS, auth.previewCredential.exp);
   const ticket = await new SignJWT({
     type: 'stream_ticket',
     purpose: 'preview',
@@ -82,12 +83,12 @@ export async function createPreview(
     credential: auth.previewCredential,
     nonce: crypto.randomUUID(),
   })
-    .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+    .setProtectedHeader({ alg: 'HS384', typ: 'JWT' })
     .setIssuedAt(issuedAt)
     .setExpirationTime(expiresAt)
-    .setAudience(PREVIEW_AUDIENCE)
+    .setAudience(UTS_PREVIEW_TICKET_AUDIENCE)
     .sign(new TextEncoder().encode(secret));
-  const url = new URL(PREVIEW_OPEN_PATH, env.WORKER_URL);
+  const url = new URL(UTS_PREVIEW_OPEN_PATH, env.WORKER_URL);
   url.searchParams.set('ticket', ticket);
   if (input.path !== undefined) url.searchParams.set('path', input.path);
   return { url: url.toString(), expiresAt: new Date(expiresAt * 1000).toISOString() };

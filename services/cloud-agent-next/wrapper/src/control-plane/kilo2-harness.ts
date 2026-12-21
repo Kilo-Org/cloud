@@ -6,7 +6,12 @@ import { needsRegisteredAgents, resolveRuntimeAgent } from '../../../src/shared/
 import { fetchKiloServer, type KiloServer } from '../kilo-server-auth.js';
 import { DrainSessionError, isKiloServerUnreachableError } from '../kilo-api.js';
 import { logToFile } from '../utils.js';
-import type { Harness, HarnessSession } from './harness.js';
+import type {
+  Harness,
+  HarnessSession,
+  ModelCatalogCheck,
+  ModelCatalogFailureKind,
+} from './harness.js';
 import { readSessionSnapshot } from './session-snapshot.js';
 import { createKilo2Api, Kilo2HttpError, kilo2FormSchema, kilo2SessionPath } from './kilo2-api.js';
 import { createKilo2Reads, kilo2LocationQuery as locationQuery } from './kilo2-reads.js';
@@ -48,6 +53,26 @@ const modelCatalogSchema = z.array(
   })
 );
 type ModelCatalogEntry = z.infer<typeof modelCatalogSchema>[number];
+const catalogFailureSchema = z.object({
+  kind: z.string(),
+  status: z.number().int().optional(),
+});
+const catalogStatusSchema = z.object({ failure: catalogFailureSchema.nullish() });
+type CatalogFailure = z.infer<typeof catalogFailureSchema>;
+/** A settled catalog failure that a fresh runtime process can recover from. */
+function transientCatalogFailureKind(failure: CatalogFailure): ModelCatalogFailureKind | undefined {
+  if (failure.kind === 'network') return 'network';
+  if (failure.kind === 'http' && failure.status === 500) return 'http';
+  return undefined;
+}
+/**
+ * One elapsed-time budget covers the model reads, status reads and sleeps of a
+ * pre-dispatch catalog check. The Gateway catalog fetch continues in the
+ * background after the first activation wait, so an empty list or an
+ * unavailable status RPC is polled only inside that budget.
+ */
+const CATALOG_CHECK_BUDGET_MS = 10_000;
+const CATALOG_STATUS_SETTLE_DELAY_MS = 250;
 const mcpServerSchema = z.object({
   name: z.string(),
   status: z.object({ status: z.string() }),
@@ -60,6 +85,7 @@ export function createKilo2Harness(options: {
   log?: (message: string) => void;
   onTerminalDiagnostic?: ControlDiagnosticReporter;
   wait?: (delayMs: number, signal?: AbortSignal) => Promise<void>;
+  catalogCheckBudgetMs?: number;
 }): Harness {
   const api = createKilo2Api(options.server);
   const { reads, session, list } = createKilo2Reads(api, options.directory);
@@ -80,6 +106,78 @@ export function createKilo2Harness(options: {
   const modelCatalogs = new Map<string, ModelCatalogEntry[]>();
   function findCatalogModel(catalog: readonly ModelCatalogEntry[] | undefined, model: string) {
     return catalog?.find(entry => entry.providerID === 'kilo' && entry.id === model);
+  }
+  /**
+   * The pinned v2 `kilocode.gateway` catalog status RPC. It reports the stored
+   * catalog result; it does not force a fetch. `rpc.unavailable` means the
+   * location plugins have not registered the RPC yet, so the result is unknown.
+   */
+  async function readCatalogStatus(input: HarnessSession) {
+    try {
+      const raw = await api.request(
+        `/api/rpc/kilocode.gateway/catalog.status?${locationQuery(input.directory)}`,
+        { method: 'POST', body: { input: {} }, signal: input.signal }
+      );
+      const parsed = z.object({ output: catalogStatusSchema }).safeParse(raw);
+      return parsed.success ? parsed.data.output : undefined;
+    } catch {
+      input.signal?.throwIfAborted();
+      return undefined;
+    }
+  }
+  async function checkModelCatalog(
+    input: HarnessSession & { model: string }
+  ): Promise<ModelCatalogCheck> {
+    input.signal?.throwIfAborted();
+    const deadline = Date.now() + (options.catalogCheckBudgetMs ?? CATALOG_CHECK_BUDGET_MS);
+    const requestSignal = (): AbortSignal => {
+      const timeout = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
+      return input.signal === undefined ? timeout : AbortSignal.any([input.signal, timeout]);
+    };
+    try {
+      for (;;) {
+        input.signal?.throwIfAborted();
+        if (Date.now() >= deadline) return { state: 'unavailable' };
+        const catalog = modelCatalogSchema.parse(
+          await api.data(`/api/model?${locationQuery(input.directory)}`, {
+            signal: requestSignal(),
+          })
+        );
+        if (findCatalogModel(catalog, input.model)) {
+          modelCatalogs.set(input.directory, catalog);
+          return { state: 'ready' };
+        }
+        if (Date.now() >= deadline) return { state: 'unavailable' };
+        const status = await readCatalogStatus({
+          sessionId: input.sessionId,
+          directory: input.directory,
+          signal: requestSignal(),
+        });
+        input.signal?.throwIfAborted();
+        const failure = status?.failure ?? undefined;
+        if (failure) {
+          const kind = transientCatalogFailureKind(failure);
+          if (kind) {
+            return {
+              state: 'transient_failure',
+              kind,
+              ...(failure.status === undefined ? {} : { status: failure.status }),
+            };
+          }
+          return { state: 'unavailable' };
+        }
+        // A settled healthy non-empty catalog with a missing model is not a
+        // pending startup. An unavailable status RPC or an empty catalog may
+        // still move from pending to failed while the Gateway fetch runs.
+        if (status !== undefined && catalog.length > 0) return { state: 'unavailable' };
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return { state: 'unavailable' };
+        await wait(Math.min(CATALOG_STATUS_SETTLE_DELAY_MS, remaining), input.signal);
+      }
+    } catch {
+      input.signal?.throwIfAborted();
+      return { state: 'unavailable' };
+    }
   }
   // The registered agents of a location, read fresh for every selection that
   // depends on them. `architect` is the only accepted mode whose dispatch does.
@@ -329,6 +427,7 @@ export function createKilo2Harness(options: {
       });
     },
     supportsHistoryPreload: true,
+    checkModelCatalog,
     async open(input) {
       try {
         const existing = await session(input.sessionId, input.signal);
@@ -336,7 +435,7 @@ export function createKilo2Harness(options: {
           throw new Error('Kilo v2 session belongs to another directory');
       } catch (error) {
         if (!(error instanceof Kilo2HttpError && error.status === 404)) throw error;
-        if (await restoreKilo2History(api, input)) {
+        if (!input.freshAllocation && (await restoreKilo2History(api, input))) {
           // Cloud history carries no workspace patches for v2, so only messages restore.
           if (input.restoreFiles)
             logToFile(`kilo2 restore sessionId=${input.sessionId} phase=files_unsupported`);

@@ -79,13 +79,15 @@ export const builds = sqliteTable(
     capture_result: text('capture_result'),
     /**
      * JSON of non-secret provider reconciliation markers for a builder whose
-     * provider keeps no per-build record of its own (Vercel). Null for native.
+     * provider keeps no per-build record of its own (AWS EC2). Null for native.
      */
     provider_state: text('provider_state'),
     /** JSON of a V2 build: the commit and branch each repository was cloned at, for display. */
     pin_group: text('pin_group'),
     /** The `/v1` admission that entitled this build, or null for a legacy caller. */
     admission: text('admission', { enum: BUILD_ADMISSIONS }),
+    /** JSON of the fresh billing admission recorded when the build launched. */
+    billing_admission: text('billing_admission'),
     cleanup_attempts: integer('cleanup_attempts').notNull(),
     cleanup_error: text('cleanup_error'),
     next_cleanup_at: integer('next_cleanup_at'),

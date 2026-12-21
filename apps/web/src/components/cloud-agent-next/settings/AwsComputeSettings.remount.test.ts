@@ -745,3 +745,64 @@ describe('AWS compute settings check window', () => {
     expect(validate.mutate).toHaveBeenCalledTimes(1);
   });
 });
+
+it('reopens manual update steps when copying the template URL fails', async () => {
+  const stackId = `arn:aws:cloudformation:eu-west-1:${accountId}:stack/${stackName}/example`;
+  const templateUrl = 'https://example.com/template.ec2.json';
+  mockData.mockReturnValue(
+    data({
+      status: {
+        ...status(generation),
+        data: {
+          state: 'ready',
+          stackId,
+          accountId,
+          region: 'eu-west-1',
+          roleArn: `arn:aws:iam::${accountId}:role/kilo-example`,
+          egressIp: '203.0.113.10',
+          lastVerifiedAt: '2026-01-01T00:00:00.000Z',
+        },
+      },
+      updateInstructions: mutation({
+        data: {
+          stackId,
+          accountId,
+          region: 'eu-west-1',
+          updateAvailable: true,
+          changeSetCommand: 'aws cloudformation create-change-set',
+          templateUrl,
+          proxy: { connected: true },
+        },
+      }),
+    })
+  );
+  renderPanel();
+  const input = domDocument.querySelector<HTMLInputElement>(
+    '[aria-label="CloudFormation template URL"]'
+  );
+  const details = input?.closest('details');
+  if (!input || !details) throw new Error('Missing template URL disclosure');
+
+  const copy = Promise.withResolvers<void>();
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: () => copy.promise },
+  });
+  const focus = jest.fn(() => details.open);
+  const select = jest.fn();
+  Object.assign(input, { focus, select });
+
+  try {
+    details.open = true;
+    await openStep('Copy template URL');
+    details.open = false;
+    await act(async () => copy.reject(new Error('Clipboard access denied')));
+    expect(focus).toHaveReturnedWith(true);
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(input.value).toBe(templateUrl);
+  } finally {
+    if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+  }
+});

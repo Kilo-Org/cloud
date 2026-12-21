@@ -38,6 +38,40 @@ describe('mergeOrderedSessionPages', () => {
     expect(second.hasMore).toBe(false);
   });
 
+  it('computes each order key once per row and preserves input order on ties', () => {
+    const rows = Array.from({ length: 64 }, (_, index) =>
+      row(
+        `session-${index}`,
+        index % 2 === 0 ? 'legacy' : 'hosted',
+        `2026-12-09T${String(index).padStart(2, '0')}:00:00.000Z`
+      )
+    );
+    const input = [...rows];
+    let calls = 0;
+    const result = mergeOrderedSessionPages(
+      rows,
+      value => {
+        calls += 1;
+        return value.order;
+      },
+      { offset: 0, limit: rows.length }
+    );
+
+    expect(calls).toBe(rows.length);
+    expect(rows).toEqual(input);
+    expect(result.page).toEqual([...rows].reverse());
+    expect(result.hasMore).toBe(false);
+
+    const tied = [
+      row('first-local', 'legacy', '2026-12-09T10:00:00.000Z'),
+      row('second-hosted', 'hosted', '2026-12-09T10:00:00.000Z'),
+      row('third-local', 'legacy', '2026-12-09T10:00:00.000Z'),
+    ];
+    expect(
+      mergeOrderedSessionPages(tied, value => value.order, { offset: 0, limit: 3 }).page
+    ).toEqual(tied);
+  });
+
   it('reports no next page when the merged set ends exactly at the page boundary', () => {
     const rows = [
       row('local-1', 'legacy', '2026-12-09T10:00:00.000Z'),

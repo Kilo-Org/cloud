@@ -59,7 +59,14 @@ describe('recordCodeReviewPublicationOutcome', () => {
       body: '<!-- kilo-review -->\n## Code Review Summary\nLooks good.',
     });
 
-    await expect(recordCodeReviewPublicationOutcome(BASE)).resolves.toBe('recorded');
+    await expect(recordCodeReviewPublicationOutcome(BASE)).resolves.toEqual({
+      result: 'recorded',
+      observation: {
+        kind: 'found',
+        commentId: 5,
+        body: '<!-- kilo-review -->\n## Code Review Summary\nLooks good.',
+      },
+    });
     expect(mockFindKiloReviewComment).toHaveBeenCalledTimes(1);
     expect(mockClaim).toHaveBeenCalledWith({
       attemptId: 'attempt-1',
@@ -79,6 +86,43 @@ describe('recordCodeReviewPublicationOutcome', () => {
     expect(mockLogExceptInTest.mock.calls[0]?.[1]).not.toHaveProperty('recheckResult');
   });
 
+  it('uses the already-resolved integration and client scope without another lookup', async () => {
+    const clientScope = { get: jest.fn() };
+    const integration = {
+      platform_installation_id: '123',
+      github_app_type: 'standard',
+    };
+    mockFindKiloReviewComment.mockResolvedValueOnce({
+      commentId: 7,
+      body: '<!-- kilo-review -->\n## Code Review Summary\nLooks good.',
+    });
+
+    await expect(
+      recordCodeReviewPublicationOutcome({
+        ...BASE,
+        integration: integration as never,
+        clientScope,
+      })
+    ).resolves.toEqual({
+      result: 'recorded',
+      observation: {
+        kind: 'found',
+        commentId: 7,
+        body: '<!-- kilo-review -->\n## Code Review Summary\nLooks good.',
+      },
+    });
+
+    expect(mockGetIntegrationById).not.toHaveBeenCalled();
+    expect(mockFindKiloReviewComment).toHaveBeenCalledWith(
+      '123',
+      'acme',
+      'widgets',
+      42,
+      'standard',
+      clientScope
+    );
+  }, 10_000);
+
   it('records published when the summary appears on the bounded re-read', async () => {
     jest.useFakeTimers();
     try {
@@ -89,7 +133,14 @@ describe('recordCodeReviewPublicationOutcome', () => {
 
       const pending = recordCodeReviewPublicationOutcome(BASE);
       await jest.advanceTimersByTimeAsync(PUBLICATION_RECHECK_DELAY_MS);
-      await expect(pending).resolves.toBe('recorded');
+      await expect(pending).resolves.toEqual({
+        result: 'recorded',
+        observation: {
+          kind: 'found',
+          commentId: 5,
+          body: '<!-- kilo-review -->\n## Code Review Summary\nLooks good.',
+        },
+      });
 
       expect(mockFindKiloReviewComment).toHaveBeenCalledTimes(2);
       expect(mockClaim).toHaveBeenCalledTimes(1);
@@ -119,7 +170,10 @@ describe('recordCodeReviewPublicationOutcome', () => {
     try {
       const pending = recordCodeReviewPublicationOutcome(BASE);
       await jest.advanceTimersByTimeAsync(PUBLICATION_RECHECK_DELAY_MS);
-      await expect(pending).resolves.toBe('recorded');
+      await expect(pending).resolves.toEqual({
+        result: 'recorded',
+        observation: { kind: 'missing' },
+      });
 
       expect(mockFindKiloReviewComment).toHaveBeenCalledTimes(2);
       expect(mockClaim).toHaveBeenCalledTimes(1);
@@ -158,7 +212,7 @@ describe('recordCodeReviewPublicationOutcome', () => {
         previousSummaryObserved: true,
       });
       await jest.advanceTimersByTimeAsync(PUBLICATION_RECHECK_DELAY_MS);
-      await expect(pending).resolves.toBe('recorded');
+      await expect(pending).resolves.toMatchObject({ result: 'recorded' });
 
       // An unchanged summary gives no evidence that this attempt published it.
       expect(mockClaim).toHaveBeenCalledWith({
@@ -185,7 +239,7 @@ describe('recordCodeReviewPublicationOutcome', () => {
 
       const pending = recordCodeReviewPublicationOutcome(BASE);
       await jest.advanceTimersByTimeAsync(PUBLICATION_RECHECK_DELAY_MS);
-      await expect(pending).resolves.toBe('recorded');
+      await expect(pending).resolves.toMatchObject({ result: 'recorded' });
 
       expect(mockClaim).toHaveBeenCalledWith({
         attemptId: 'attempt-1',
@@ -217,7 +271,7 @@ describe('recordCodeReviewPublicationOutcome', () => {
 
       const pending = recordCodeReviewPublicationOutcome(BASE);
       await jest.advanceTimersByTimeAsync(PUBLICATION_RECHECK_DELAY_MS);
-      await expect(pending).resolves.toBe('recorded');
+      await expect(pending).resolves.toMatchObject({ result: 'recorded' });
 
       expect(mockClaim).toHaveBeenCalledWith({
         attemptId: 'attempt-1',
@@ -252,7 +306,7 @@ describe('recordCodeReviewPublicationOutcome', () => {
       await jest.advanceTimersByTimeAsync(PUBLICATION_RECHECK_ADDED_WAIT_MS - 1);
       expect(settledAt).toBeNull();
       await jest.advanceTimersByTimeAsync(1);
-      await expect(pending).resolves.toBe('recorded');
+      await expect(pending).resolves.toMatchObject({ result: 'recorded' });
 
       expect(settledAt).toBe(startedAt + PUBLICATION_RECHECK_ADDED_WAIT_MS);
       expect(mockFindKiloReviewComment).toHaveBeenCalledTimes(2);
@@ -288,7 +342,7 @@ describe('recordCodeReviewPublicationOutcome', () => {
       await jest.advanceTimersByTimeAsync(9_999);
       expect(settledAt).toBeNull();
       await jest.advanceTimersByTimeAsync(1);
-      await expect(pending).resolves.toBe('recorded');
+      await expect(pending).resolves.toMatchObject({ result: 'recorded' });
 
       expect(settledAt).toBe(startedAt + 10_000);
       // The wait used the remaining budget, so no second read started.
@@ -308,7 +362,10 @@ describe('recordCodeReviewPublicationOutcome', () => {
   it('records unknown with the unverifiable sentence when the lookup throws', async () => {
     mockFindKiloReviewComment.mockRejectedValue(new Error('github down'));
 
-    await expect(recordCodeReviewPublicationOutcome(BASE)).resolves.toBe('recorded');
+    await expect(recordCodeReviewPublicationOutcome(BASE)).resolves.toEqual({
+      result: 'recorded',
+      observation: { kind: 'not_read' },
+    });
     expect(mockClaim).toHaveBeenCalledWith({
       attemptId: 'attempt-1',
       reviewId: 'review-1',
@@ -323,7 +380,7 @@ describe('recordCodeReviewPublicationOutcome', () => {
       mockFindKiloReviewComment.mockReturnValue(new Promise(() => {}));
       const pending = recordCodeReviewPublicationOutcome(BASE);
       await jest.advanceTimersByTimeAsync(10_000);
-      await expect(pending).resolves.toBe('recorded');
+      await expect(pending).resolves.toMatchObject({ result: 'recorded' });
       // A first-read failure is unknown, so it never triggers the re-read.
       expect(mockFindKiloReviewComment).toHaveBeenCalledTimes(1);
       expect(mockClaim).toHaveBeenCalledWith({
@@ -340,7 +397,10 @@ describe('recordCodeReviewPublicationOutcome', () => {
   it('records unknown when the integration is missing', async () => {
     mockGetIntegrationById.mockResolvedValue(null);
 
-    await expect(recordCodeReviewPublicationOutcome(BASE)).resolves.toBe('recorded');
+    await expect(recordCodeReviewPublicationOutcome(BASE)).resolves.toEqual({
+      result: 'recorded',
+      observation: { kind: 'not_read' },
+    });
     expect(mockClaim).toHaveBeenCalledWith({
       attemptId: 'attempt-1',
       reviewId: 'review-1',
@@ -352,7 +412,10 @@ describe('recordCodeReviewPublicationOutcome', () => {
   it('records not_applicable for a non-provider review without a lookup', async () => {
     await expect(
       recordCodeReviewPublicationOutcome({ ...BASE, shouldPublish: false })
-    ).resolves.toBe('recorded');
+    ).resolves.toEqual({
+      result: 'recorded',
+      observation: { kind: 'not_read' },
+    });
     expect(mockClaim).toHaveBeenCalledWith({
       attemptId: 'attempt-1',
       reviewId: 'review-1',
@@ -372,7 +435,10 @@ describe('recordCodeReviewPublicationOutcome', () => {
   it('does not log a second event when the outcome is already recorded', async () => {
     mockGetStatus.mockResolvedValue(CodeReviewPublicationStatus.Published);
 
-    await expect(recordCodeReviewPublicationOutcome(BASE)).resolves.toBe('already_recorded');
+    await expect(recordCodeReviewPublicationOutcome(BASE)).resolves.toEqual({
+      result: 'already_recorded',
+      observation: { kind: 'not_read' },
+    });
     expect(mockLogExceptInTest).not.toHaveBeenCalled();
     expect(mockFindKiloReviewComment).not.toHaveBeenCalled();
   });
@@ -380,7 +446,10 @@ describe('recordCodeReviewPublicationOutcome', () => {
   it('returns already_recorded without a lookup when a status is stored', async () => {
     mockGetStatus.mockResolvedValue(CodeReviewPublicationStatus.Published);
 
-    await expect(recordCodeReviewPublicationOutcome(BASE)).resolves.toBe('already_recorded');
+    await expect(recordCodeReviewPublicationOutcome(BASE)).resolves.toEqual({
+      result: 'already_recorded',
+      observation: { kind: 'not_read' },
+    });
     expect(mockClaim).not.toHaveBeenCalled();
     expect(mockFindKiloReviewComment).not.toHaveBeenCalled();
   });
@@ -388,13 +457,19 @@ describe('recordCodeReviewPublicationOutcome', () => {
   it('returns write_failed when the initial status read throws', async () => {
     mockGetStatus.mockRejectedValue(new Error('db down'));
 
-    await expect(recordCodeReviewPublicationOutcome(BASE)).resolves.toBe('write_failed');
+    await expect(recordCodeReviewPublicationOutcome(BASE)).resolves.toEqual({
+      result: 'write_failed',
+      observation: { kind: 'not_read' },
+    });
     expect(mockClaim).not.toHaveBeenCalled();
   });
 
-  it('returns write_failed when the claim fails', async () => {
+  it('returns write_failed with the observed summary when the claim fails', async () => {
     mockClaim.mockResolvedValue('write_failed');
 
-    await expect(recordCodeReviewPublicationOutcome(BASE)).resolves.toBe('write_failed');
+    await expect(recordCodeReviewPublicationOutcome(BASE)).resolves.toEqual({
+      result: 'write_failed',
+      observation: { kind: 'missing' },
+    });
   });
 });

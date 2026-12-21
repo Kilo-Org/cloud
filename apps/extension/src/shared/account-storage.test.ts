@@ -1,3 +1,4 @@
+/* eslint-disable vitest/max-expects -- One quarantine sweep asserts every moved and kept key together. */
 import { describe, expect, it } from 'vitest';
 import {
   clearAccountStorage,
@@ -64,6 +65,7 @@ describe('account storage on sign-out', () => {
       kiloPendingAgentMemoryDraft: { content: 'draft' },
       kiloPendingWorkflowSave: { name: 'draft' },
       kiloRemoteMcpServers: { servers: [] },
+      kiloRemoteMcpTools: { tools: {} },
       kiloSelectedOrganizationId: 'org-1',
       kiloSidePanelMode: 'agents',
       kiloWebMcpSettings: { enabled: true },
@@ -83,44 +85,112 @@ describe('account storage on sign-out', () => {
 
   it('cleans one account’s scoped stores and leaves another account’s', async () => {
     const { local, storage } = createLocalStorage({
+      'kiloAgentConversationItem::conv-unscoped': { events: [] },
+      'kiloAgentConversationItem:user-1::conv-1': { events: ['old'] },
+      'kiloAgentConversationItem:user-2::conv-2': { events: ['kept'] },
       'kiloAgentConversations:user-1': { conversations: ['old'] },
       'kiloAgentConversations:user-2': { conversations: ['kept'] },
       kiloAgentDrafts: { unscoped: 'legacy' },
       'kiloAgentDrafts:user-1': { 'conversation-1': 'half typed' },
       'kiloRemoteMcpServers:user-2': { servers: [] },
+      'kiloRemoteMcpTools:user-1': { tools: { 'server-1': [] } },
+      'kiloRemoteMcpTools:user-2': { tools: { 'server-2': [] } },
     });
 
     await clearAccountStorage(storage, 'user-1');
 
     expect(Object.fromEntries(local)).toStrictEqual({
+      'kiloAgentConversationItem:user-2::conv-2': { events: ['kept'] },
       'kiloAgentConversations:user-2': { conversations: ['kept'] },
       'kiloRemoteMcpServers:user-2': { servers: [] },
+      'kiloRemoteMcpTools:user-2': { tools: { 'server-2': [] } },
     });
+  });
+
+  it('attributes encoded per-conversation item keys to their exact subject', async () => {
+    const { local, storage } = createLocalStorage({
+      'kiloAgentConversationItem:team%3A%3Aalice::conv-1': { events: ['alice'] },
+      'kiloAgentConversationItem:team%3A%3Abob::conv-2': { events: ['bob'] },
+    });
+
+    await clearAccountStorage(storage, 'user-1');
+    expect(local.get('kiloAgentConversationItem:team%3A%3Aalice::conv-1')).toStrictEqual({
+      events: ['alice'],
+    });
+    expect(local.get('kiloAgentConversationItem:team%3A%3Abob::conv-2')).toStrictEqual({
+      events: ['bob'],
+    });
+
+    await clearAccountStorage(storage, 'team::alice');
+    expect(local.has('kiloAgentConversationItem:team%3A%3Aalice::conv-1')).toBe(false);
+    expect(local.get('kiloAgentConversationItem:team%3A%3Abob::conv-2')).toStrictEqual({
+      events: ['bob'],
+    });
+  });
+
+  it('attributes a colon-prefixed subject to its account', async () => {
+    const { local, storage } = createLocalStorage({
+      'kiloAgentConversationItem:%3Aalice::conv-1': { events: ['alice'] },
+      kiloAgentConversations: { conversations: ['legacy'] },
+      'kiloAgentConversations::alice': { conversations: ['alice'] },
+    });
+
+    await clearAccountStorage(storage, 'user-1');
+    expect(local.has('kiloAgentConversations')).toBe(false);
+    expect(local.get('kiloAgentConversations::alice')).toStrictEqual({
+      conversations: ['alice'],
+    });
+    expect(local.get('kiloAgentConversationItem:%3Aalice::conv-1')).toStrictEqual({
+      events: ['alice'],
+    });
+
+    await clearAccountStorage(storage, ':alice');
+    expect(local.has('kiloAgentConversations::alice')).toBe(false);
+    expect(local.has('kiloAgentConversationItem:%3Aalice::conv-1')).toBe(false);
+  });
+
+  it('migrates unkeyed conversation items under the encoded subject key', async () => {
+    const { local, storage } = createLocalStorage({
+      'kiloAgentConversationItem::conv-1': { events: ['legacy'] },
+    });
+
+    await migrateAccountStorage(storage, 'team::alice');
+
+    expect(local.get('kiloAgentConversationItem:team%3A%3Aalice::conv-1')).toStrictEqual({
+      events: ['legacy'],
+    });
+    expect(local.has('kiloAgentConversationItem::conv-1')).toBe(false);
   });
 
   it('migrates unkeyed stores to the first admitted account exactly once', async () => {
     const { local, storage } = createLocalStorage({
       kiloAgentConversation: { events: [] },
+      'kiloAgentConversationItem::conv-1': { events: ['legacy'] },
       kiloAgentConversations: { conversations: ['legacy'] },
       kiloAgentDrafts: { 'conversation-1': 'half typed' },
       kiloRemoteMcpServers: { servers: [] },
+      kiloRemoteMcpTools: { tools: { 'server-1': [] } },
     });
 
     await migrateAccountStorage(storage, 'user-1');
 
     expect(Object.fromEntries(local)).toStrictEqual({
       'kiloAgentConversation:user-1': { events: [] },
+      'kiloAgentConversationItem:user-1::conv-1': { events: ['legacy'] },
       'kiloAgentConversations:user-1': { conversations: ['legacy'] },
       'kiloAgentDrafts:user-1': { 'conversation-1': 'half typed' },
       'kiloRemoteMcpServers:user-1': { servers: [] },
+      'kiloRemoteMcpTools:user-1': { tools: { 'server-1': [] } },
     });
 
     await migrateAccountStorage(storage, 'user-2');
     expect([...local.keys()].toSorted()).toStrictEqual([
       'kiloAgentConversation:user-1',
+      'kiloAgentConversationItem:user-1::conv-1',
       'kiloAgentConversations:user-1',
       'kiloAgentDrafts:user-1',
       'kiloRemoteMcpServers:user-1',
+      'kiloRemoteMcpTools:user-1',
     ]);
   });
 });
@@ -129,15 +199,25 @@ describe('legacy store quarantine', () => {
   it('moves unowned account data aside and keeps device settings', async () => {
     const { local, storage } = createLocalStorage({
       kiloAccountOwner: { grantId: 'grant-1', subject: 'user-1' },
+      'kiloAgentConversationItem::conv-1': { events: ['old'] },
       kiloAgentConversations: { conversations: [{ title: 'old' }] },
       kiloAgentDrafts: { draft: true },
       kiloLocalAgentSettings: { enabled: true },
+      kiloRemoteMcpTools: { tools: { 'server-1': [] } },
     });
 
     await quarantineAccountStorage(storage, 'user-1');
 
+    expect(local.get('kiloAgentConversationItem::conv-1')).toBeUndefined();
     expect(local.get('kiloAgentConversations')).toBeUndefined();
     expect(local.get('kiloAgentDrafts')).toBeUndefined();
+    expect(local.get('kiloRemoteMcpTools')).toBeUndefined();
+    expect(local.get('kiloQuarantined:user-1:kiloAgentConversationItem::conv-1')).toStrictEqual({
+      events: ['old'],
+    });
+    expect(local.get('kiloQuarantined:user-1:kiloRemoteMcpTools')).toStrictEqual({
+      tools: { 'server-1': [] },
+    });
     expect(local.get('kiloQuarantined:user-1:kiloAgentConversations')).toStrictEqual({
       conversations: [{ title: 'old' }],
     });

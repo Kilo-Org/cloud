@@ -3,19 +3,30 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import type { Env } from './types.js';
 
-const { queryAccessibleCloudAgentSessionMock, admitsOrganizationCredentialMock } = vi.hoisted(
-  () => ({
+const {
+  getWorkerDbMock,
+  queryAccessibleCloudAgentSessionMock,
+  queryAccessibleCloudAgentSessionsMock,
+  admitsOrganizationCredentialMock,
+} = vi.hoisted(() => {
+  const getWorkerDbMock = vi.fn(() => ({
+    select: vi.fn(),
+  }));
+  return {
+    getWorkerDbMock,
     queryAccessibleCloudAgentSessionMock: vi.fn(),
+    queryAccessibleCloudAgentSessionsMock: vi.fn(),
     admitsOrganizationCredentialMock: vi.fn(),
-  })
-);
+  };
+});
 
 vi.mock('@kilocode/db/client', () => ({
-  getWorkerDb: vi.fn(() => ({ select: vi.fn() })),
+  getWorkerDb: getWorkerDbMock,
 }));
 
 vi.mock('@kilocode/worker-utils/cloud-agent-session-access', () => ({
   queryAccessibleCloudAgentSession: queryAccessibleCloudAgentSessionMock,
+  queryAccessibleCloudAgentSessions: queryAccessibleCloudAgentSessionsMock,
 }));
 
 vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
@@ -23,8 +34,12 @@ vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
   admitsInteractiveOrganizationCredential: admitsOrganizationCredentialMock,
 }));
 
-const { projectSessionAccessHttpError, requireCurrentSessionAccess } =
-  await import('./session-access.js');
+const {
+  projectSessionAccessHttpError,
+  requireCurrentSessionAccess,
+  resolveCurrentSessionsAccess,
+  withValidatedSessionAccessCache,
+} = await import('./session-access.js');
 const { withInteractiveSessionSso } = await import('./interactive-session-sso.js');
 
 function createEnv(): Pick<Env, 'HYPERDRIVE'> {
@@ -146,6 +161,85 @@ describe('requireCurrentSessionAccess', () => {
       })
     ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
   });
+
+  it('reuses request-scoped validated access for the matching session without querying', async () => {
+    const cached = {
+      kiloUserId: 'usr_owner',
+      cloudAgentSessionId: 'agent_owned',
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+    };
+
+    await expect(
+      withValidatedSessionAccessCache([cached], () =>
+        requireCurrentSessionAccess({
+          env: createEnv(),
+          kiloUserId: 'usr_owner',
+          cloudAgentSessionId: 'agent_owned',
+          expectedOrganizationId: 'ORG_CURRENT',
+          expectedKiloSessionId: 'ses_12345678901234567890123456',
+        })
+      )
+    ).resolves.toEqual({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+    });
+    expect(queryAccessibleCloudAgentSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('does not bypass expected organization or owner binding with cached access', async () => {
+    const cached = {
+      kiloUserId: 'usr_owner',
+      cloudAgentSessionId: 'agent_owned',
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+    };
+    queryAccessibleCloudAgentSessionMock.mockResolvedValue(null);
+
+    await expect(
+      withValidatedSessionAccessCache([cached], () =>
+        requireCurrentSessionAccess({
+          env: createEnv(),
+          kiloUserId: 'usr_owner',
+          cloudAgentSessionId: 'agent_owned',
+          expectedOrganizationId: 'org_other',
+        })
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      withValidatedSessionAccessCache([cached], () =>
+        requireCurrentSessionAccess({
+          env: createEnv(),
+          kiloUserId: 'usr_other',
+          cloudAgentSessionId: 'agent_owned',
+        })
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(queryAccessibleCloudAgentSessionMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retain cached access after the request scope completes', async () => {
+    const cached = {
+      kiloUserId: 'usr_owner',
+      cloudAgentSessionId: 'agent_owned',
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+    };
+    queryAccessibleCloudAgentSessionMock.mockResolvedValue({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+    });
+
+    await withValidatedSessionAccessCache([cached], () => Promise.resolve());
+    await expect(
+      requireCurrentSessionAccess({
+        env: createEnv(),
+        kiloUserId: 'usr_owner',
+        cloudAgentSessionId: 'agent_owned',
+      })
+    ).resolves.toMatchObject({ organizationId: 'org_current' });
+    expect(queryAccessibleCloudAgentSessionMock).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('requireCurrentSessionAccess organization SSO', () => {
@@ -235,6 +329,27 @@ describe('requireCurrentSessionAccess organization SSO', () => {
     ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
   });
 
+  it('gates request-scoped cached access with interactive SSO too', async () => {
+    admitsOrganizationCredentialMock.mockResolvedValue(false);
+
+    await expect(
+      withInteractiveSessionSso({ amr: ['oauth'] }, () =>
+        withValidatedSessionAccessCache(
+          [
+            {
+              kiloUserId: 'usr_owner',
+              cloudAgentSessionId: 'agent_owned',
+              kiloSessionId: 'ses_12345678901234567890123456',
+              organizationId: 'organization_current',
+            },
+          ],
+          () => requireCurrentSessionAccess(request)
+        )
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(queryAccessibleCloudAgentSessionMock).not.toHaveBeenCalled();
+  });
+
   it('gates the already-validated access path too', async () => {
     admitsOrganizationCredentialMock.mockResolvedValue(false);
 
@@ -252,6 +367,90 @@ describe('requireCurrentSessionAccess organization SSO', () => {
       )
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(queryAccessibleCloudAgentSessionMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('resolveCurrentSessionsAccess', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('resolves a page on one database client and filters inaccessible sessions', async () => {
+    queryAccessibleCloudAgentSessionsMock.mockResolvedValue([
+      { kiloSessionId: 'kilo_a', organizationId: null },
+      null,
+      { kiloSessionId: 'kilo_c', organizationId: 'org_c' },
+    ]);
+
+    const result = await resolveCurrentSessionsAccess({
+      env: createEnv(),
+      kiloUserId: 'usr_owner',
+      cloudAgentSessionIds: ['session_a', 'session_b', 'session_c', 'session_a'],
+      expectedOrganizationId: null,
+    });
+
+    expect(getWorkerDbMock).toHaveBeenCalledTimes(1);
+    expect(queryAccessibleCloudAgentSessionsMock).toHaveBeenCalledTimes(1);
+    expect(queryAccessibleCloudAgentSessionsMock).toHaveBeenCalledWith(expect.anything(), [
+      { kiloUserId: 'usr_owner', cloudAgentSessionId: 'session_a', expectedOrganizationId: null },
+      { kiloUserId: 'usr_owner', cloudAgentSessionId: 'session_b', expectedOrganizationId: null },
+      { kiloUserId: 'usr_owner', cloudAgentSessionId: 'session_c', expectedOrganizationId: null },
+    ]);
+    expect([...result.entries()]).toEqual([
+      ['session_a', { kiloSessionId: 'kilo_a', organizationId: null }],
+    ]);
+  });
+
+  it('maps database failures to SERVICE_UNAVAILABLE', async () => {
+    queryAccessibleCloudAgentSessionsMock.mockRejectedValue(new Error('database unavailable'));
+
+    await expect(
+      resolveCurrentSessionsAccess({
+        env: createEnv(),
+        kiloUserId: 'usr_owner',
+        cloudAgentSessionIds: ['session_a'],
+      })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  });
+
+  it('enforces interactive SSO once per organization and drops forbidden organizations', async () => {
+    queryAccessibleCloudAgentSessionsMock.mockResolvedValue([
+      { kiloSessionId: 'kilo_a', organizationId: 'org_allowed' },
+      { kiloSessionId: 'kilo_b', organizationId: 'org_allowed' },
+      { kiloSessionId: 'kilo_c', organizationId: 'org_forbidden' },
+    ]);
+    admitsOrganizationCredentialMock.mockImplementation(
+      async (_db: unknown, { organizationId }: { organizationId: string }) =>
+        organizationId !== 'org_forbidden'
+    );
+
+    const result = await withInteractiveSessionSso({ amr: ['oauth'] }, () =>
+      resolveCurrentSessionsAccess({
+        env: createEnv(),
+        kiloUserId: 'usr_owner',
+        cloudAgentSessionIds: ['session_a', 'session_b', 'session_c'],
+      })
+    );
+
+    expect([...result.keys()]).toEqual(['session_a', 'session_b']);
+    expect(admitsOrganizationCredentialMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('propagates an organization SSO policy outage', async () => {
+    queryAccessibleCloudAgentSessionsMock.mockResolvedValue([
+      { kiloSessionId: 'kilo_a', organizationId: 'org_allowed' },
+    ]);
+    admitsOrganizationCredentialMock.mockRejectedValue(new Error('database unavailable'));
+
+    await expect(
+      withInteractiveSessionSso({ amr: ['oauth'] }, () =>
+        resolveCurrentSessionsAccess({
+          env: createEnv(),
+          kiloUserId: 'usr_owner',
+          cloudAgentSessionIds: ['session_a'],
+        })
+      )
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
   });
 });
 

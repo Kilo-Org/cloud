@@ -26,8 +26,10 @@ import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-util
 import type { MicrodollarUsageContext } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import type { StreamObserver } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 
 type RespondInput = {
+  streamObserver?: StreamObserver;
   upstream: Extract<Awaited<ReturnType<typeof sendUpstreamAttempt>>, { type: 'success' }>;
   /** The request as sent upstream; provider transforms may have removed its model. */
   request: GatewayRequest;
@@ -178,16 +180,18 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
   return declineAfterAnswer(
     setResolvedModelHeader(
       await rewriteModelResponse({
+        streamObserver: input.streamObserver,
         response,
         model,
         providerId: provider.type,
         kind: request.kind,
         isFree: usageContext.is_free,
         userByok: usageContext.user_byok,
-        customLlmPricing: usageContext.custom_llm_pricing,
+        pricing: usageContext.pricing,
         logging: input.logging,
         responseTransforms: provider.responseTransforms,
-        upstreamIdCapture: usageContext.providerMetadataCapture,
+        providerMetadataCapture: usageContext.providerMetadataCapture,
+        onUsageLimit: upstream.onUsageLimit,
         keepAliveUntilFirstByte: input.keepAliveUntilFirstByte,
       }),
       model,

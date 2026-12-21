@@ -1,22 +1,23 @@
-import { and, desc, eq, gte, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
-  kilo2ConversationMessageSchema,
+  type kilo2ConversationMessageSchema,
   kilo2ConversationSourceSchema,
   type Kilo2Message,
 } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import {
-  decodeSessionHistoryCursor,
-  encodeCursor,
-  MAX_SESSION_PAGE_BYTES,
-  MAX_SESSION_PREVIEW_PAGE_BYTES,
-  type readSessionMessagesPage,
+  createHistoryCursor,
+  finalizeHistoryPage,
+  resolveHistoryCursor,
+  sessionPageBudget,
   type HistoryCursor,
+  type readSessionMessagesPage,
   type SessionSnapshotRows,
+  type TurnBoundary,
 } from './history.js';
-import { isKilocodeRow } from './event-queries.js';
 import { events } from './sqlite-schema.js';
 import { projectKilo2MessageForDisplay } from '../../shared/tool-display-projection.js';
+import { storedConversationMessageSchema } from './stored-event-payload.js';
 
 export type Kilo2MessagesPage = {
   kind: 'success';
@@ -50,40 +51,44 @@ export function readKilo2MessagesPage(
   input: Input,
   source: Kilo2MessagesPage['source']
 ): Kilo2MessagesPage {
-  const { db, sessionId, rootKiloSessionId, kiloSessionId } = input;
-  const cursor = input.cursor === undefined ? undefined : decodeSessionHistoryCursor(input.cursor);
-  if (
-    cursor &&
-    (cursor.sessionId !== sessionId ||
-      cursor.rootKiloSessionId !== rootKiloSessionId ||
-      cursor.kiloSessionId !== kiloSessionId)
-  )
-    throw new Error('Session history cursor belongs to another session');
+  const { db, storage, sessionId, rootKiloSessionId, kiloSessionId } = input;
+  const ownership = { sessionId, rootKiloSessionId, kiloSessionId };
+  const cursor = resolveHistoryCursor(input.cursor, ownership);
   if (source.session.id !== kiloSessionId)
     throw new Error('Conversation source belongs to another session');
+  // Keep malformed payloads a read failure instead of silently dropping the row
+  // the partial index excludes. Pin the malformed-message index so the broader
+  // message/turn-digest index cannot displace it.
+  const [malformed] = [
+    ...storage.sql.exec<{ id: number }>(
+      `SELECT "events"."id" FROM "events" INDEXED BY idx_events_malformed_messages
+       WHERE "events"."session_id" = ?
+         AND "events"."stream_event_type" = 'kilocode'
+         AND "events"."entity_id" >= 'message/'
+         AND "events"."entity_id" < 'message0'
+         AND json_valid("events"."payload") = 0
+       LIMIT 1`,
+      sessionId
+    ),
+  ];
+  if (malformed !== undefined) throw new Error('malformed JSON');
   const createdAt = sql<number>`json_extract(${events.payload}, '$.properties.message.time.created')`;
   const messageId = sql<string>`json_extract(${events.payload}, '$.properties.message.id')`;
-  // Keep the read on the message entity range, as the v1 history reader does.
+  // Keep the read on the message entity range, as the v1 history reader does, and
+  // render the predicates literally so SQLite can use idx_events_kilo2_messages.
   const scope = and(
     eq(events.session_id, sessionId),
-    isKilocodeRow,
-    gte(events.entity_id, 'message/'),
-    lt(events.entity_id, 'message0'),
-    eq(sql<string>`json_extract(${events.payload}, '$.event')`, 'conversation.message.updated'),
+    sql`${events.stream_event_type} = 'kilocode'`,
+    sql`${events.entity_id} >= 'message/'`,
+    sql`${events.entity_id} < 'message0'`,
+    sql`json_valid(${events.payload})`,
+    sql`json_extract(${events.payload}, '$.event') = 'conversation.message.updated'`,
     eq(sql<string>`json_extract(${events.payload}, '$.properties.sessionID')`, kiloSessionId)
   );
   const before =
     cursor === undefined
       ? undefined
-      : or(
-          lt(createdAt, cursor.createdAt),
-          and(eq(createdAt, cursor.createdAt), lt(messageId, cursor.messageId)),
-          and(
-            eq(createdAt, cursor.createdAt),
-            eq(messageId, cursor.messageId),
-            lt(events.id, cursor.rowId)
-          )
-        );
+      : sql`(${createdAt}, ${messageId}, ${events.id}) < (${cursor.createdAt}, ${cursor.messageId}, ${cursor.rowId})`;
   const page: Kilo2MessagesPage = {
     kind: 'success',
     source,
@@ -99,23 +104,19 @@ export function readKilo2MessagesPage(
     updateCursor: input.queries.getUpdateCursor(),
     totalCostMicrodollars: input.queries.getTotalCostMicrodollars(sessionId, kiloSessionId),
   };
-  const size = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
-  const preview = input.toolDisplay === 'preview';
   // The caller's appended rows stay outside the hard cap; the soft budget still
   // decides when a page stops early.
-  const pageLimit = MAX_SESSION_PAGE_BYTES - (input.reservedBytes ?? 0);
-  const softBudget = preview ? MAX_SESSION_PREVIEW_PAGE_BYTES : MAX_SESSION_PAGE_BYTES;
+  const { preview, pageLimit, softBudget, limit, size } = sessionPageBudget(input);
   // Reserve the maximum cursor before accepting a native message. Read payloads
   // only after checking their stored size, as in the v1 history reader.
   let bytes = size({ ...page, nextCursor: 'x'.repeat(2048) });
-  const limit = input.limit ?? 50;
   const rows = db
     .select({
       id: events.id,
       createdAt,
       messageId,
       revision: events.mutation_cursor,
-      bytes: sql<number>`length(cast(${events.payload} as blob))`,
+      bytes: sql<number>`octet_length(${events.payload})`,
     })
     .from(events)
     .where(and(scope, before))
@@ -123,26 +124,65 @@ export function readKilo2MessagesPage(
     .limit(limit + 1)
     .all();
   let consumed: HistoryCursor | undefined;
-  let turnBoundary:
-    | { messageCount: number; cursor: HistoryCursor; omittedItemCount: number }
-    | undefined;
+  let turnBoundary: TurnBoundary | undefined;
   let more = rows.length > limit;
-  for (const row of rows.slice(0, limit)) {
-    const key: HistoryCursor = {
-      version: 1,
-      sessionId,
-      rootKiloSessionId,
-      kiloSessionId,
-      createdAt: row.createdAt,
-      messageId: row.messageId,
-      rowId: row.id,
-    };
+  const candidates = rows.slice(0, limit);
+  const payloads = new Map<number, string>();
+  const readPayloads = (ids: number[]) => {
+    // Durable Object SQLite allows 100 bound parameters per query; stay well below it.
+    for (let start = 0; start < ids.length; start += 64) {
+      const chunk = ids.slice(start, start + 64);
+      const loaded = db
+        .select({ id: events.id, payload: events.payload })
+        .from(events)
+        .where(inArray(events.id, chunk))
+        .all();
+      for (const entry of loaded) payloads.set(entry.id, entry.payload);
+    }
+  };
+  const prefetch = (startIndex: number) => {
+    const remaining = Math.min(softBudget, pageLimit) - bytes;
+    const ids: number[] = [];
+    let requested = 0;
+    for (let index = startIndex; index < candidates.length; index++) {
+      const candidate = candidates[index];
+      if (!candidate) break;
+      // Oversized preview rows are checked alone, and rows past either budget are never read.
+      if (preview && bytes + candidate.bytes > softBudget) break;
+      if (page.messages.length && bytes + candidate.bytes > softBudget) break;
+      if (bytes + candidate.bytes > pageLimit) break;
+      const cost = candidate.bytes + 1;
+      if (ids.length > 0 && requested + cost > remaining) break;
+      ids.push(candidate.id);
+      requested += cost;
+    }
+    if (ids.length > 0) readPayloads(ids);
+  };
+  for (const [index, row] of candidates.entries()) {
+    const key = createHistoryCursor(ownership, row);
+    // Once the page is past the soft budget, no further row can fit; stop before reading it.
+    if (page.messages.length && bytes > softBudget) {
+      more = true;
+      break;
+    }
     // A stored row above the budget is read only when its projection may fit.
-    const read = () =>
-      db.select({ payload: events.payload }).from(events).where(eq(events.id, row.id)).get();
-    let stored = !preview || bytes + row.bytes <= softBudget ? undefined : read();
-    let parsed = stored === undefined ? undefined : parseMessage(stored.payload, preview, row);
-    const rowBytes = parsed?.success ? size(displayItem(parsed.data.properties)) : row.bytes;
+    const oversizedPreview = preview && bytes + row.bytes > softBudget;
+    let parsed: ReturnType<typeof parseMessage> | undefined;
+    let item: ReturnType<typeof displayItem> | undefined;
+    let itemBytes: number | undefined;
+    if (oversizedPreview) {
+      const stored = db
+        .select({ payload: events.payload })
+        .from(events)
+        .where(eq(events.id, row.id))
+        .get();
+      parsed = stored ? parseMessage(stored.payload, preview, row) : undefined;
+      if (parsed?.success) {
+        item = displayItem(parsed.data.properties);
+        itemBytes = size(item);
+      }
+    }
+    const rowBytes = itemBytes ?? row.bytes;
     if (page.messages.length && bytes + rowBytes > softBudget) {
       more = true;
       break;
@@ -152,8 +192,12 @@ export function readKilo2MessagesPage(
       page.omittedItemCount++;
       continue;
     }
-    stored ??= read();
-    parsed ??= stored ? parseMessage(stored.payload, preview, row) : undefined;
+    if (!oversizedPreview) {
+      if (!payloads.has(row.id)) prefetch(index);
+      const payload = payloads.get(row.id);
+      payloads.delete(row.id);
+      parsed = payload === undefined ? undefined : parseMessage(payload, preview, row);
+    }
     if (
       !parsed?.success ||
       parsed.data.properties.sessionID !== kiloSessionId ||
@@ -162,35 +206,28 @@ export function readKilo2MessagesPage(
       page.omittedItemCount++;
       continue;
     }
-    const item = displayItem(parsed.data.properties);
+    item ??= displayItem(parsed.data.properties);
+    itemBytes ??= size(item);
     page.messages.push(item);
-    bytes += size(item) + 1;
+    bytes += itemBytes + 1;
     if (preview && (item.message.type === 'user' || item.message.type === 'synthetic')) {
       turnBoundary = {
         messageCount: page.messages.length,
         cursor: key,
-        omittedItemCount: page.omittedItemCount,
+        omittedCount: page.omittedItemCount,
       };
     }
   }
-  if (more && turnBoundary) {
-    page.messages.length = turnBoundary.messageCount;
-    consumed = turnBoundary.cursor;
-    page.omittedItemCount = turnBoundary.omittedItemCount;
-  }
-  if (more && consumed) page.nextCursor = encodeCursor(consumed);
-  page.messages.reverse();
-  return page;
+  return finalizeHistoryPage(page, more, consumed, turnBoundary);
 }
-
-const storedMessageSchema = z.object({ properties: kilo2ConversationMessageSchema });
 
 function parseMessage(
   payload: string,
   preview: boolean,
   row: { revision: number | null | undefined }
 ) {
-  const parsed = storedMessageSchema.safeParse(JSON.parse(payload));
+  const parsed = storedConversationMessageSchema.safeParse(JSON.parse(payload));
+
   if (!parsed.success || !preview || row.revision == null) return parsed;
   const properties = parsed.data.properties;
   return {

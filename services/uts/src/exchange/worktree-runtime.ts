@@ -13,13 +13,14 @@ import {
   KILO_WEB_CLIENT_ID,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
 } from '@kilocode/uts-contracts';
-import { withIdentityStore, type WaitUntil } from '../db/client';
+import { withIdentityStore, type IdentityStore, type WaitUntil } from '../db/client';
 import type { UtsConfig } from '../env';
 import {
   resolveOrgAuthorityOrNull,
   ssoAuthorityForConnection,
   type AuthorityPorts,
   type OrgAuthority,
+  type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
 import { browserSessionConnectionById, worktreeSessionConnection } from '../sso-authority/prefetch';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
@@ -28,7 +29,7 @@ import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
-import { slowDown, verifySubject } from './endpoint';
+import { slowDown, verifyExchangeCaller, verifySubject } from './endpoint';
 import { exchangeRetryAfter, type ExchangeWindows } from './limits';
 import { revokeWorktreeGrant, worktreeGrant } from './workspace-grant-store';
 
@@ -86,6 +87,48 @@ export async function readWorkspaceBrowserAdmission(
   } as const;
 }
 
+type SessionConnectionTarget = { connection: string | null };
+
+/**
+ * Prefetch the authority and the session connection's SSO authority in parallel before entering
+ * the identity-store transaction: the lookup connection closes before any authority or SSO network
+ * call is awaited, and `run` opens a fresh transaction connection only after both settle.
+ */
+export async function withWorkspaceGrantPrefetch<Result>(
+  deps: WorkspaceGrantDeps,
+  binding: { ownerId: string; organizationId: string | null },
+  sessionConnection: (store: IdentityStore) => Promise<SessionConnectionTarget | null>,
+  run: (
+    store: IdentityStore,
+    authority: OrgAuthorityAnswer | null,
+    sessionSso: OrgAuthority | null | undefined
+  ) => Promise<Result>
+): Promise<Result> {
+  let authorityFailed = false;
+  const authority = resolveOrgAuthorityOrNull(deps.ports, binding.ownerId, binding.organizationId);
+  // An early failure in authority must not reject unobserved while the store opens or queries run.
+  authority.catch(() => {
+    authorityFailed = true;
+  });
+  const sessionSso = (async (): Promise<OrgAuthority | null | undefined> => {
+    const target = await withIdentityStore(deps.connectionString, deps.ctx, async store => {
+      if (authorityFailed) {
+        await authority;
+      }
+      return await sessionConnection(store);
+    });
+    if (authorityFailed || target === null) return undefined;
+    if (target.connection === null) return null;
+    return await ssoAuthorityForConnection(deps.ports.sso, target.connection);
+  })();
+  const [authorityResult, sessionResult] = await Promise.allSettled([authority, sessionSso]);
+  if (authorityResult.status === 'rejected') throw authorityResult.reason;
+  if (sessionResult.status === 'rejected') throw sessionResult.reason;
+  return withIdentityStore(deps.connectionString, deps.ctx, store =>
+    run(store, authorityResult.value, sessionResult.value)
+  );
+}
+
 export async function handleWorktreeRuntimeGrant(
   request: Request,
   deps: WorkspaceGrantDeps
@@ -95,14 +138,11 @@ export async function handleWorktreeRuntimeGrant(
   }
   const invalidGrant = () => oauthError('invalid_grant', 403);
   try {
-    const caller = await deps.callers(
-      request.headers.get('authorization'),
-      UTS_RUNTIME_DELEGATION_STS_SCOPE
-    );
-    if (caller.status === 'unavailable') return temporarilyUnavailable();
-    if (caller.status !== 'verified' || caller.workload !== WORKTREE_GRANT_ACTOR) {
-      return oauthError('invalid_client', 401, undefined, { 'WWW-Authenticate': 'Bearer' });
-    }
+    const caller = await verifyExchangeCaller(deps, request, {
+      scope: UTS_RUNTIME_DELEGATION_STS_SCOPE,
+      workload: WORKTREE_GRANT_ACTOR,
+    });
+    if (caller instanceof Response) return caller;
     const parsed = WorktreeGrantRequestSchema.safeParse(await readBoundedJson(request, 12 * 1024));
     if (!parsed.success) return oauthError('invalid_request', 400);
     const input = parsed.data;
@@ -134,32 +174,24 @@ export async function handleWorktreeRuntimeGrant(
       if (verified.status !== 'valid') return invalidGrant();
       source = verified.source;
     }
-    const authority = await resolveOrgAuthorityOrNull(
-      deps.ports,
-      destination.ownerId,
-      destination.organizationId
-    );
-    const row = await withIdentityStore(deps.connectionString, deps.ctx, async store => {
-      const target =
+    const row = await withWorkspaceGrantPrefetch(
+      deps,
+      destination,
+      store =>
         source !== null
-          ? await store.drizzle(db => browserSessionConnectionById(db, source.id))
-          : await store.drizzle(db => worktreeSessionConnection(db, destination.grantId));
-      const sessionSso: OrgAuthority | null | undefined =
-        target === null
-          ? undefined
-          : target.connection === null
-            ? null
-            : await ssoAuthorityForConnection(deps.ports.sso, target.connection);
-      return worktreeGrant(
-        store,
-        deps.config.environment,
-        input,
-        destination,
-        source,
-        authority,
-        sessionSso
-      );
-    });
+          ? store.drizzle(db => browserSessionConnectionById(db, source.id))
+          : store.drizzle(db => worktreeSessionConnection(db, destination.grantId)),
+      (store, authority, sessionSso) =>
+        worktreeGrant(
+          store,
+          deps.config.environment,
+          input,
+          destination,
+          source,
+          authority,
+          sessionSso
+        )
+    );
     const now = Math.floor(Date.now() / 1000);
     if (!row || row.deadline <= now) return invalidGrant();
     const checkedDestination = row.destination;

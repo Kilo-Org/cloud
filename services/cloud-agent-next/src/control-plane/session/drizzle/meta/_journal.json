@@ -71,6 +71,34 @@
       "when": 1796331453310,
       "tag": "0009_cloud_wakeups",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1797000000000,
+      "tag": "0010_events_kilocode_removals_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1797500000000,
+      "tag": "0011_events_kilo2_messages_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1797634798000,
+      "tag": "0012_events_prunable_mutation_cursor_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1797634800000,
+      "tag": "0013_events_messages_session_id_index",
+      "breakpoints": true
     }
   ]
 }

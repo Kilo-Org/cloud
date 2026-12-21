@@ -346,6 +346,57 @@ describe('UTS-bound shell sessions', () => {
     await expect(requireAppShellUser()).resolves.toMatchObject({ id: 'user-1' });
   });
 
+  test('carries verified UTS browser SSO provenance on the active lookup', async () => {
+    const user = shellUser('user-1');
+    const session = bindAppShellSession('user-1', user.web_session_pepper, UTS_SESSION_ID);
+
+    await expect(
+      loadAppShellUser(session, {
+        browser: {
+          status: 'active',
+          sessionId: UTS_SESSION_ID,
+          userId: 'user-1',
+          user,
+          ssoSourceOrganizationId: 'org_kilo',
+          browserSessionSsoOrganization: 'org_workos',
+        },
+      })
+    ).resolves.toEqual({
+      status: 'active',
+      user,
+      browserSso: {
+        ssoOrganizationId: 'org_kilo',
+        workosOrganizationId: 'org_workos',
+      },
+    });
+  });
+
+  test('presents an empty browserSso for a UTS-backed session without SSO provenance', async () => {
+    const user = shellUser('user-1');
+    const session = bindAppShellSession('user-1', user.web_session_pepper, UTS_SESSION_ID);
+
+    await expect(
+      loadAppShellUser(session, {
+        browser: {
+          status: 'active',
+          sessionId: UTS_SESSION_ID,
+          userId: 'user-1',
+          user,
+        },
+      })
+    ).resolves.toEqual({ status: 'active', user, browserSso: {} });
+  });
+
+  test('omits browserSso for a legacy pepper-only shell session', async () => {
+    const user = shellUser('user-1');
+    mockFindUserById.mockResolvedValue(user);
+
+    await expect(loadAppShellUser(bindAppShellSession('user-1', null))).resolves.toEqual({
+      status: 'active',
+      user,
+    });
+  });
+
   test('refuses when the request resolved to a different current UTS session', async () => {
     await expect(
       loadAppShellUser(bindAppShellSession('user-1', null, UTS_SESSION_ID), {

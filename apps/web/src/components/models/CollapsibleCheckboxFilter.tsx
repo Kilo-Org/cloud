@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { ChevronUp, ChevronDown } from 'lucide-react';
 import { Checkbox } from '@/components/ui/checkbox';
 
@@ -9,6 +9,7 @@ interface CollapsibleCheckboxFilterProps {
   selected: string[];
   onChange: (selected: string[]) => void;
   maxVisible?: number;
+  renderOption?: (option: string) => ReactNode;
 }
 
 export function CollapsibleCheckboxFilter({
@@ -16,6 +17,7 @@ export function CollapsibleCheckboxFilter({
   selected,
   onChange,
   maxVisible = 5,
+  renderOption,
 }: CollapsibleCheckboxFilterProps) {
   const [showAll, setShowAll] = useState(false);
 
@@ -40,7 +42,7 @@ export function CollapsibleCheckboxFilter({
               onCheckedChange={() => handleToggle(option)}
             />
             <label className="cursor-pointer text-sm" onClick={() => handleToggle(option)}>
-              {option}
+              {renderOption ? renderOption(option) : option}
             </label>
           </div>
         ))}

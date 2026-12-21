@@ -40,6 +40,13 @@ describe('stsIssuerOfDeployment', () => {
     expect(stsIssuerOfDeployment(PRODUCTION, FOREIGN_ISSUER)).toBeNull();
   });
 
+  it('refuses every issuer other than the production primary in confirmed production', () => {
+    expect(STS_ISSUERS.production).toBe('https://sts.kilo-sts.dev');
+    expect(stsIssuerOfDeployment(PRODUCTION, FOREIGN_ISSUER)).toBeNull();
+    expect(stsIssuerOfDeployment(LOCAL, FOREIGN_ISSUER)).toBeNull();
+    expect(stsIssuerOfDeployment(STAGING, FOREIGN_ISSUER)).toBeNull();
+  });
+
   it('admits only the loopback issuer outside Vercel', () => {
     expect(stsIssuerOfDeployment(LOCAL, LOCAL_STS_ISSUER)).toBe(LOCAL_STS_ISSUER);
     expect(stsIssuerOfDeployment(LOCAL, FOREIGN_ISSUER)).toBeNull();
@@ -53,7 +60,15 @@ describe('local issuer helpers', () => {
     expect(isLocalStsIssuer(LOCAL_STS_ISSUER)).toBe(true);
     expect(isLocalStsIssuer('http://localhost:9999')).toBe(false);
     expect(isLoopbackStsUrl('http://localhost:8825')).toBe(true);
+    expect(isLoopbackStsUrl('http://[::1]:8825')).toBe(true);
+    expect(isLoopbackStsUrl('http://127.0.0.1:80')).toBe(true);
+    expect(isLoopbackStsUrl('http://[::1]:80')).toBe(true);
+    expect(isLoopbackStsUrl('http://user@127.0.0.1:8825')).toBe(false);
+    expect(isLoopbackStsUrl('http:\\\\127.0.0.1:8825')).toBe(false);
+    expect(isLoopbackStsUrl('http:/\\127.0.0.1:8825')).toBe(false);
+    expect(isLoopbackStsUrl('HTTP://127.0.0.1:8825')).toBe(false);
     expect(isLoopbackStsUrl('https://localhost:8825')).toBe(false);
+    expect(isLoopbackStsUrl('http://receiver.example.test:8825')).toBe(false);
   });
 });
 

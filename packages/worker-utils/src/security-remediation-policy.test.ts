@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ACTIVE_REMEDIATION_ATTEMPT_STATUSES,
+  AUTOMATIC_REMEDIATION_DEDUPE_STATUSES,
+  RETRYABLE_REMEDIATION_TERMINAL_STATUSES,
   buildSecurityFindingAnalysisInput,
   computeSecurityRemediationAnalysisFingerprint,
   decideSecurityRemediationEligibility,
+  isActiveRemediationStatus,
+  isAutomaticRemediationDedupeStatus,
+  isRetryableRemediationTerminalStatus,
   type SecurityRemediationConfig,
   type SecurityRemediationFinding,
 } from './security-remediation-policy.js';
@@ -79,6 +85,29 @@ const emptyBlockState = {
   hasAutomaticTerminalForFingerprint: false,
   hasRetryableTerminalForFinding: false,
 };
+
+describe('remediation status policy re-exports', () => {
+  it('classifies statuses from the canonical groupings', () => {
+    expect([...ACTIVE_REMEDIATION_ATTEMPT_STATUSES]).toEqual(['queued', 'launching', 'running']);
+    expect([...AUTOMATIC_REMEDIATION_DEDUPE_STATUSES]).toEqual([
+      'queued',
+      'launching',
+      'running',
+      'pr_opened',
+      'blocked',
+      'no_changes_needed',
+    ]);
+    expect([...RETRYABLE_REMEDIATION_TERMINAL_STATUSES]).toEqual([
+      'failed',
+      'blocked',
+      'no_changes_needed',
+      'cancelled',
+    ]);
+    expect(isActiveRemediationStatus('launching')).toBe(true);
+    expect(isAutomaticRemediationDedupeStatus('no_changes_needed')).toBe(true);
+    expect(isRetryableRemediationTerminalStatus('blocked')).toBe(true);
+  });
+});
 
 describe('decideSecurityRemediationEligibility', () => {
   it('admits exploitable findings with concrete fix path', () => {

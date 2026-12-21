@@ -113,11 +113,8 @@ function scans(node: PlanNode): { relation: string; node: string; index: string 
 }
 
 async function functionBody(signature: string): Promise<string> {
-  const result = await owner.query<{ prosrc: string }>(
-    'SELECT prosrc FROM pg_proc WHERE oid = $1::regprocedure',
-    [signature]
-  );
-  return result.rows[0].prosrc;
+  const query = `SELECT COALESCE(regexp_replace(prosrc, '\\m' || NULLIF(proargnames[1], '') || '\\M', '$1', 'g'), prosrc) AS prosrc FROM pg_proc WHERE oid = $1::regprocedure`;
+  return (await owner.query<{ prosrc: string }>(query, [signature])).rows[0].prosrc;
 }
 
 const BROWSER_SESSION_READ = `
@@ -128,12 +125,12 @@ const BROWSER_SESSION_READ = `
 const CASES: [string, () => Promise<string>, Record<string, string>][] = [
   [
     'a PAT lookup',
-    () => functionBody('uts.lookup_pat_v2(bytea)'),
+    () => functionBody('uts.lookup_pat_v3(bytea)'),
     { personal_access_tokens: 'personal_access_tokens_token_hash_key', accounts: 'accounts_pkey' },
   ],
   [
     'an org bot key lookup',
-    () => functionBody('uts.lookup_bot_key(bytea)'),
+    () => functionBody('uts.lookup_bot_key_v2(bytea)'),
     { org_bot_keys: 'org_bot_keys_token_hash_key' },
   ],
   [

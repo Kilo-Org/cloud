@@ -13,7 +13,7 @@ vi.mock('./remote-mcp-client', () => ({ callRemoteMcpTool: mocks.callRemoteMcpTo
 // eslint-disable-next-line import/first
 import { executeRemoteMcpToolCall } from './agent-remote-mcp-tool-runtime';
 // eslint-disable-next-line import/first
-import { toRemoteMcpToolCallEvents } from './agent-tool-call-events';
+import { toToolCallEvents } from './agent-tool-call-events';
 // eslint-disable-next-line import/first
 import { createRemoteMcpToolCall } from '@/src/shared/agent-conversation';
 // eslint-disable-next-line import/first
@@ -49,6 +49,13 @@ const searchEvent = (
     serverName: 'Acme',
   });
 
+const remoteMcpRouting = (routes: ReadonlyMap<string, RemoteMcpToolRoute>) => ({
+  mode: 'dangerous' as const,
+  remoteMcpRoutes: routes,
+  selectedTabId: 7,
+  webMcpRoutes: new Map(),
+});
+
 describe('remote MCP tool-call event converter', () => {
   it('builds serverId/serverName/remoteToolName from the matching route', () => {
     const routes = routesFor([connectedServer()]);
@@ -58,7 +65,7 @@ describe('remote MCP tool-call event converter', () => {
       name: 'mcp_acme_search',
     };
 
-    const [event] = toRemoteMcpToolCallEvents([toolCall], routes);
+    const [event] = toToolCallEvents([toolCall], remoteMcpRouting(routes));
 
     expect(event).toMatchObject({
       arguments: { query: 'hi' },
@@ -71,9 +78,9 @@ describe('remote MCP tool-call event converter', () => {
   });
 
   it('emits an event with empty route fields when the route is gone', () => {
-    const [event] = toRemoteMcpToolCallEvents(
+    const [event] = toToolCallEvents(
       [{ arguments: {}, id: 'call-x', name: 'mcp_gone_tool' }],
-      new Map()
+      remoteMcpRouting(new Map())
     );
 
     expect(event).toMatchObject({ name: 'mcp_gone_tool', serverId: '', serverName: '' });
@@ -81,9 +88,16 @@ describe('remote MCP tool-call event converter', () => {
 
   it('drops non-mcp tool calls', () => {
     expect(
-      toRemoteMcpToolCallEvents(
-        [{ arguments: {}, id: 'c', name: 'kilo_browser_evaluate' }],
-        new Map()
+      toToolCallEvents(
+        [
+          {
+            arguments: {},
+            id: 'c',
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- fixture name outside the gateway tool union
+            name: 'unknown_tool' as KiloGatewayToolCallRequest['name'],
+          },
+        ],
+        remoteMcpRouting(new Map())
       )
     ).toHaveLength(0);
   });

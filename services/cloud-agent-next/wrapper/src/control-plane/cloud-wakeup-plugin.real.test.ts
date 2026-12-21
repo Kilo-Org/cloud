@@ -167,6 +167,7 @@ async function fixture(
     KILO_DISABLE_MODELS_FETCH: '1',
     KILO_DISABLE_FFF: '1',
     KILO_USE_RELEASE_CONFIG: '1',
+    ...(wakeupEndpoint ? { KILO_CLOUD_WAKEUP_SECRET: 'fixture' } : {}),
     KILO_CONFIG_CONTENT: JSON.stringify({
       model: `kilo/${modelId}`,
       agents: {
@@ -185,9 +186,7 @@ async function fixture(
       plugins: [
         {
           package: pathToFileURL(plugin).href,
-          options: wakeupEndpoint
-            ? { url: wakeupEndpoint.url.href, secret: 'fixture' }
-            : { recordPath },
+          options: wakeupEndpoint ? { url: wakeupEndpoint.url.href } : { recordPath },
         },
       ],
       snapshots: false,

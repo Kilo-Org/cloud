@@ -33,6 +33,56 @@ export type DiscordConversationContext = {
   errors: string[];
 };
 
+export const DISCORD_CHANNEL_INFO_CACHE_TTL_MS = 5 * 60_000;
+export const MAX_CACHED_DISCORD_CHANNELS = 500;
+
+type ChannelInfoResult = { ok: true; channel: DiscordChannelInfo } | { ok: false; error: string };
+
+type CachedDiscordChannelInfo = {
+  channel: DiscordChannelInfo;
+  expiresAtMs: number;
+};
+
+type InFlightChannelInfoRequest = {
+  promise: Promise<ChannelInfoResult>;
+  token: symbol;
+};
+
+const channelInfoCache = new Map<string, CachedDiscordChannelInfo>();
+const inFlightChannelInfoRequests = new Map<string, InFlightChannelInfoRequest>();
+
+export function invalidateDiscordChannelInfoCache(channelId?: string): void {
+  if (channelId === undefined) {
+    channelInfoCache.clear();
+    inFlightChannelInfoRequests.clear();
+    return;
+  }
+  channelInfoCache.delete(channelId);
+  inFlightChannelInfoRequests.delete(channelId);
+}
+
+function trimChannelInfoCache(now: number): void {
+  for (const [channelId, entry] of channelInfoCache) {
+    if (entry.expiresAtMs <= now) channelInfoCache.delete(channelId);
+  }
+
+  while (channelInfoCache.size > MAX_CACHED_DISCORD_CHANNELS) {
+    const oldestChannelId = channelInfoCache.keys().next().value;
+    if (oldestChannelId === undefined) return;
+    channelInfoCache.delete(oldestChannelId);
+  }
+}
+
+function cacheChannelInfo(channelId: string, channel: DiscordChannelInfo): void {
+  const now = Date.now();
+  channelInfoCache.delete(channelId);
+  channelInfoCache.set(channelId, {
+    channel,
+    expiresAtMs: now + DISCORD_CHANNEL_INFO_CACHE_TTL_MS,
+  });
+  trimChannelInfoCache(now);
+}
+
 const DiscordIdSchema = z.string().refine(isDiscordSnowflake);
 const DiscordChannelSchema = z.object({
   id: DiscordIdSchema,
@@ -76,16 +126,7 @@ async function fetchDiscordApi<T>(
   }
 }
 
-async function getChannelInfo(
-  channelId: string
-): Promise<{ ok: true; channel: DiscordChannelInfo } | { ok: false; error: string }> {
-  let validatedChannelId: string;
-  try {
-    validatedChannelId = parseDiscordSnowflake(channelId, 'channel ID');
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : 'Invalid channel ID' };
-  }
-
+async function fetchChannelInfo(validatedChannelId: string): Promise<ChannelInfoResult> {
   const result = await fetchDiscordApi(['channels', validatedChannelId], DiscordChannelSchema);
   if (!result.ok) return result;
 
@@ -98,6 +139,49 @@ async function getChannelInfo(
       topic: result.data.topic ?? null,
     },
   };
+}
+
+async function getChannelInfo(channelId: string): Promise<ChannelInfoResult> {
+  let validatedChannelId: string;
+  try {
+    validatedChannelId = parseDiscordSnowflake(channelId, 'channel ID');
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : 'Invalid channel ID' };
+  }
+
+  const now = Date.now();
+  const cached = channelInfoCache.get(validatedChannelId);
+  if (cached) {
+    if (cached.expiresAtMs > now) {
+      channelInfoCache.delete(validatedChannelId);
+      channelInfoCache.set(validatedChannelId, cached);
+      return { ok: true, channel: cached.channel };
+    }
+    channelInfoCache.delete(validatedChannelId);
+  }
+
+  const pending = inFlightChannelInfoRequests.get(validatedChannelId);
+  if (pending) return pending.promise;
+
+  const token = Symbol();
+  const promise = fetchChannelInfo(validatedChannelId).then(
+    result => {
+      if (inFlightChannelInfoRequests.get(validatedChannelId)?.token === token) {
+        inFlightChannelInfoRequests.delete(validatedChannelId);
+        if (result.ok) cacheChannelInfo(validatedChannelId, result.channel);
+      }
+      return result;
+    },
+    error => {
+      if (inFlightChannelInfoRequests.get(validatedChannelId)?.token === token) {
+        inFlightChannelInfoRequests.delete(validatedChannelId);
+      }
+      throw error;
+    }
+  );
+  inFlightChannelInfoRequests.set(validatedChannelId, { promise, token });
+
+  return promise;
 }
 
 async function getChannelMessages(

@@ -270,6 +270,7 @@ vi.mock('@kilocode/harness-sdk', () => {
     }
   }
   return {
+    EFFORTS: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const,
     ToolMissingError: FakeToolMissingError,
     // Failure copy is read from the error itself before any model error cause.
     ModelError: modelError.ModelError,

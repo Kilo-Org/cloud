@@ -35,6 +35,7 @@ type CompletionRequest = {
 type OptionalOperation = {
   request: CompletionRequest;
   abort: AbortController;
+  dispose(): void;
 };
 
 /**
@@ -129,8 +130,16 @@ type CompletionInput = {
   reserveDelivery(barrier: Promise<void>): void;
   submitPublication(client: Harness, signal: AbortSignal): Promise<void>;
   interruptAndFinalize(client: Harness, nativeRuntimeId: string): void;
-  autoCommit: (client: Harness, signal: AbortSignal) => Promise<void>;
+  autoCommit: (
+    client: Harness,
+    signal: AbortSignal,
+    beforeCommit?: (signal: AbortSignal) => Promise<boolean>,
+    branchAccepted?: Promise<boolean>
+  ) => Promise<void>;
   condense: (client: Harness, signal: AbortSignal) => Promise<void>;
+  /** Reads the branch the agent left checked out; it never throws. */
+  observeBranch(): Promise<{ branch: string; repoFullName?: string } | undefined>;
+  observedBranch(branch: { branch: string; repoFullName?: string } | undefined): void;
   finalizing(): void;
   log(message: string): void;
   /** The control-log batch reporter; the inventory also becomes one uploaded record. */
@@ -385,27 +394,6 @@ export function createTurnCompletion(input: CompletionInput) {
     });
   }
 
-  async function optionalStep(
-    turn: CompletionState,
-    request: CompletionRequest,
-    run: (client: Harness, signal: AbortSignal) => Promise<void>
-  ): Promise<void> {
-    const operation: OptionalOperation = { request, abort: new AbortController() };
-    turn.operation = operation;
-    const timer = scheduler.setTimeout(
-      () => operation.abort.abort(new Error('finalization timed out')),
-      DEFAULT_CONDENSE_TIMEOUT_MS
-    );
-    try {
-      await cancellable(run(request.client, operation.abort.signal), operation.abort.signal);
-    } catch (error) {
-      if (input.isActive()) input.warn(error instanceof Error ? error.message : String(error));
-    } finally {
-      scheduler.clearTimeout(timer);
-      if (turn.operation === operation) turn.operation = undefined;
-    }
-  }
-
   /**
    * Starts a best-effort background observation when a quiet drain expires. The
    * shared reader can return a partial inventory, so the counts describe what was
@@ -512,18 +500,171 @@ export function createTurnCompletion(input: CompletionInput) {
         if (turn.publication?.recover()) continue;
         if (!isCurrent(turn, request)) continue;
         input.finalizing();
-        if (
-          ownsNativeClient(turn, request) &&
-          turn.prompts.some(entry => entry.payload.finalization?.autoCommit)
-        )
-          await optionalStep(turn, request, input.autoCommit);
+        const ownsClient = ownsNativeClient(turn, request);
+        const autoCommit =
+          ownsClient && turn.prompts.some(entry => entry.payload.finalization?.autoCommit);
+        const condense =
+          ownsClient && turn.prompts.some(entry => entry.payload.finalization?.condenseOnComplete);
+        const observedPromise = input.observeBranch();
+        if (!autoCommit && !condense) {
+          const observed = await observedPromise;
+          if (!isCurrent(turn, request)) continue;
+          input.observedBranch(observed);
+          input.outcome('completed');
+          continue;
+        }
+        // All optional work shares one operation and timeout so disposal, pending-work
+        // tracking and `ownsOptionalFailure` cover every running step.
+        let silent = false;
+        let timedOut = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = Promise.withResolvers<void>();
+        const branchGate = Promise.withResolvers<boolean>();
+        const tasks: Promise<void>[] = [];
+        let activeTasks = 0;
+        const closeOperation = () => {
+          if (timer !== undefined) {
+            scheduler.clearTimeout(timer);
+            timer = undefined;
+          }
+          if (turn.operation === operation) turn.operation = undefined;
+        };
+        const discard = (reason: Error) => {
+          silent = true;
+          branchGate.resolve(false);
+          if (!operation.abort.signal.aborted) operation.abort.abort(reason);
+        };
+        const operation: OptionalOperation = {
+          request,
+          abort: new AbortController(),
+          dispose: () => {
+            discard(new Error('Completion disposed'));
+            closeOperation();
+            timeout.resolve();
+          },
+        };
+        const startOperation = () => {
+          if (turn.operation === operation) return;
+          turn.operation = operation;
+          timer = scheduler.setTimeout(() => {
+            timedOut = true;
+            branchGate.resolve(false);
+            operation.abort.abort(new Error('finalization timed out'));
+            if (!silent && input.isActive()) input.warn('finalization timed out');
+            closeOperation();
+            timeout.resolve();
+          }, DEFAULT_CONDENSE_TIMEOUT_MS);
+        };
+        const track = (
+          run: (signal: AbortSignal) => Promise<void>,
+          gate?: Promise<boolean>
+        ): void => {
+          startOperation();
+          activeTasks += 1;
+          let raw: Promise<void>;
+          try {
+            raw = Promise.resolve(run(operation.abort.signal));
+          } catch (error) {
+            raw = Promise.reject(error);
+          }
+          let settled = false;
+          const settle = () => {
+            if (settled) return;
+            settled = true;
+            activeTasks -= 1;
+            if (activeTasks === 0) closeOperation();
+          };
+          tasks.push(
+            raw.then(
+              () => {
+                settle();
+              },
+              async error => {
+                settle();
+                if (silent || timedOut) return;
+                if (gate !== undefined) {
+                  const proceed = await gate;
+                  if (!proceed || silent || timedOut) return;
+                }
+                if (!input.isActive()) return;
+                input.warn(error instanceof Error ? error.message : String(error));
+              }
+            )
+          );
+        };
+        // The branch observation accepts or rejects every optional step. Auto-commit
+        // preparation starts immediately as read-only speculation, so invalidation
+        // while the branch read is still pending discards it. Condense mutates the
+        // session and starts only once the branch read accepts the completion. Once
+        // the branch read settles, this listener is removed so already-accepted
+        // condense or authorized roots are not aborted by a later follow-up.
+        const onRequestAbort = () => {
+          discard(new Error('Completion superseded'));
+        };
+        request.abort.signal.addEventListener('abort', onRequestAbort, { once: true });
+        if (request.abort.signal.aborted) onRequestAbort();
+        if (autoCommit) {
+          const beforeCommit = (signal: AbortSignal): Promise<boolean> =>
+            new Promise<boolean>((resolve, reject) => {
+              const abort = () => {
+                signal.removeEventListener('abort', abort);
+                reject(signal.reason ?? new Error('Completion cancelled'));
+              };
+              if (signal.aborted) {
+                abort();
+                return;
+              }
+              signal.addEventListener('abort', abort, { once: true });
+              void branchGate.promise.then(accepted => {
+                signal.removeEventListener('abort', abort);
+                if (signal.aborted) {
+                  reject(signal.reason ?? new Error('Completion cancelled'));
+                  return;
+                }
+                const proceed =
+                  accepted &&
+                  !timedOut &&
+                  isCurrent(turn, request) &&
+                  ownsNativeClient(turn, request);
+                resolve(proceed);
+              });
+            });
+          track(
+            signal => input.autoCommit(request.client, signal, beforeCommit, branchGate.promise),
+            branchGate.promise
+          );
+        }
+        let observed: { branch: string; repoFullName?: string } | undefined;
+        let branchError: unknown;
+        try {
+          observed = await observedPromise;
+        } catch (error) {
+          branchError = error;
+        } finally {
+          request.abort.signal.removeEventListener('abort', onRequestAbort);
+        }
+        const proceed =
+          branchError === undefined &&
+          !timedOut &&
+          !operation.abort.signal.aborted &&
+          isCurrent(turn, request) &&
+          ownsNativeClient(turn, request);
+        branchGate.resolve(proceed);
+        if (!proceed) {
+          discard(branchError instanceof Error ? branchError : new Error('Completion superseded'));
+        } else if (condense) {
+          // Condense writes session state (model/instructions and the compaction
+          // itself), so it must not run speculatively before branch acceptance.
+          track(signal => input.condense(request.client, signal), branchGate.promise);
+        }
+        if (tasks.length > 0) {
+          await Promise.race([Promise.all(tasks).then(() => undefined), timeout.promise]);
+          closeOperation();
+        }
+        if (branchError !== undefined) throw branchError;
         if (!isCurrent(turn, request)) continue;
-        if (
-          ownsNativeClient(turn, request) &&
-          turn.prompts.some(entry => entry.payload.finalization?.condenseOnComplete)
-        )
-          await optionalStep(turn, request, input.condense);
-        if (isCurrent(turn, request)) input.outcome('completed');
+        input.observedBranch(observed);
+        input.outcome('completed');
       } catch (error) {
         if (request.publicationSubmission && isCurrent(turn, request)) {
           invalidateCompletion(turn);
@@ -687,10 +828,11 @@ export function createTurnCompletion(input: CompletionInput) {
       turn.gap = undefined;
       turn.closedThrough = undefined;
       invalidateCompletion(turn);
-      turn.operation?.abort.abort();
+      turn.operation?.dispose();
       turn.publicationCleanup?.request.abort.abort();
       turn.publicationCleanup?.release();
     },
+
     async submitPublication(signal: AbortSignal): Promise<void> {
       const runtime = input.runtime();
       if (!runtime) throw new Error('Kilo runtime unavailable');

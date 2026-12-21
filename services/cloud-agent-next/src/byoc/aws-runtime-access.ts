@@ -1,3 +1,12 @@
+export type AwsRoleSessionCacheOptions = {
+  /**
+   * Share an in-flight session mint across concurrent callers. Deployment runtimes isolate each
+   * request's I/O context, so a cache that crosses requests must not await another request's
+   * pending promise; such callers pass `false` and only reuse settled sessions.
+   */
+  coalesceInFlight?: boolean;
+};
+
 /**
  * Cache role sessions inside one owner. Each caller still checks current connection authorization.
  * `current` reads the inputs a session must be minted from and is awaited before every return,
@@ -7,8 +16,10 @@
 export function createAwsRoleSessionCache<Config, Key, Access extends { expiresAt: number }>(
   current: (config: Config) => Promise<{ cacheKey: string; key: Key }>,
   resolve: (config: Config, key: Key) => Promise<Access>,
-  now = Date.now
+  now = Date.now,
+  options: AwsRoleSessionCacheOptions = {}
 ) {
+  const coalesceInFlight = options.coalesceInFlight ?? true;
   let cached: Access | undefined;
   let cachedKey: string | undefined;
   let pending: Promise<Access> | undefined;
@@ -17,17 +28,19 @@ export function createAwsRoleSessionCache<Config, Key, Access extends { expiresA
     const { cacheKey, key } = await current(configuration);
     if (cached !== undefined && cachedKey === cacheKey && cached.expiresAt > now() + 15 * 60_000)
       return cached;
-    if (pending !== undefined && pendingKey === cacheKey) return pending;
+    if (coalesceInFlight && pending !== undefined && pendingKey === cacheKey) return pending;
     const request = resolve(configuration, key);
-    pending = request;
-    pendingKey = cacheKey;
+    if (coalesceInFlight) {
+      pending = request;
+      pendingKey = cacheKey;
+    }
     try {
       const resolved = await request;
       cached = resolved;
       cachedKey = cacheKey;
       return resolved;
     } finally {
-      if (pending === request) {
+      if (coalesceInFlight && pending === request) {
         pending = undefined;
         pendingKey = undefined;
       }

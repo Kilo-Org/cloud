@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mintNetworkSecretGrants } from '../network-secrets/grants.js';
+import { mintNetworkSecretGrants, type NetworkSecretGrant } from '../network-secrets/grants.js';
 import { sessionScmMemberIds } from '../scm-broker/admission.js';
 import {
   prepareCredentialGrant,
@@ -66,10 +66,19 @@ async function fixture(
     allowlist: policy.allowlist,
     ec2: { config: { installation: policy.installation ?? installation } },
   };
+  const workspaceGrant = mintNetworkSecretGrants(
+    sandboxId,
+    { WORKSPACE_TOKEN: { ...secret, allowedHosts: ['api.example.com'], locations: ['header'] } },
+    []
+  )[0]!;
   let failure: Error | undefined;
+  let acceptedCalls = 0;
+  let workspaceCalls = 0;
+  let workspace: { grants: NetworkSecretGrant[]; memberId: string } | null = null;
   const identity = {
     now: () => now,
     accepted: async <T>(_proof: unknown, operation: (value: typeof context) => Promise<T>) => {
+      acceptedCalls += 1;
       if (failure) throw failure;
       return operation(context);
     },
@@ -80,14 +89,23 @@ async function fixture(
         identity: identity as never,
         memberIds: sessionScmMemberIds,
         excludedUrls: ['https://worker.example.com'],
+        workspace: () => {
+          workspaceCalls += 1;
+          return workspace;
+        },
       },
       proof,
       { credential, url, method: 'POST' }
     );
   return {
     alias: grant.networkSecrets?.[0]?.alias ?? '',
+    workspaceAlias: workspaceGrant.alias,
+    sessionGrants: grant.networkSecrets ?? [],
     admit,
     fail: (error: Error) => (failure = error),
+    acceptWorkspace: (grants: NetworkSecretGrant[] = [workspaceGrant]) =>
+      (workspace = { grants, memberId: 'workspace-1' }),
+    counts: () => ({ acceptedCalls, workspaceCalls }),
   };
 }
 
@@ -133,6 +151,31 @@ describe('EC2 network secret admission', () => {
         },
       })
     ).rejects.toThrow('These network secrets are stored by Kilo.');
+  });
+
+  it('resolves a workspace secret in the same single identity pass', async () => {
+    const f = await fixture();
+    f.acceptWorkspace();
+    await expect(f.admit(f.workspaceAlias)).resolves.toEqual({
+      kind: 'resolved',
+      secret: {
+        key: 'WORKSPACE_TOKEN',
+        allowedHosts: ['api.example.com'],
+        locations: ['header'],
+        aws: ref,
+      },
+    });
+    expect(f.counts()).toEqual({ acceptedCalls: 1, workspaceCalls: 1 });
+  });
+
+  it('keeps session grants ahead of workspace grants without reading workspace authority', async () => {
+    const f = await fixture();
+    f.acceptWorkspace(f.sessionGrants);
+    await expect(f.admit(f.alias)).resolves.toMatchObject({
+      kind: 'resolved',
+      secret: { key: 'SERVICE_TOKEN' },
+    });
+    expect(f.counts()).toEqual({ acceptedCalls: 1, workspaceCalls: 0 });
   });
 
   it('applies the egress allowlist and reports a lost identity as retryable', async () => {

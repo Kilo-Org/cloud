@@ -9,6 +9,7 @@ import {
   recordAdminAction,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { invalidateActiveMaintenanceWindowsCache } from '@/routers/maintenance-router';
 
 const MaintenanceWindowInput = z
   .object({
@@ -79,6 +80,8 @@ export const adminMaintenanceRouter = createTRPCRouter({
         })
         .returning();
 
+      invalidateActiveMaintenanceWindowsCache();
+
       await recordAdminAction(ctx, {
         action: 'maintenance.create',
         target: { type: 'other', id: window.id },
@@ -113,6 +116,7 @@ export const adminMaintenanceRouter = createTRPCRouter({
         .returning({ id: maintenance_windows.id });
 
       if (updated) {
+        invalidateActiveMaintenanceWindowsCache();
         return { cancelled: true as const, status: 'cancelled' as const };
       }
 

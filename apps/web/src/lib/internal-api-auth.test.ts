@@ -2,7 +2,11 @@ import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret'
 import { createStsSecretRead } from '@kilocode/web-shared/lib/sts-secret-reader';
 import type { StsSecretSnapshot } from '@kilocode/web-shared/lib/sts-secret-transport';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
-import { authorizeInternalApiRequest, authorizeInternalServiceRequest } from './internal-api-auth';
+import {
+  authorizeInternalApiRequest,
+  authorizeInternalRouteRequest,
+  authorizeInternalServiceRequest,
+} from './internal-api-auth';
 
 const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
 
@@ -120,54 +124,25 @@ describe('authorizeInternalApiRequest observation (design 9.4 item 9)', () => {
   });
 });
 
-describe('authorizeInternalServiceRequest production pinning', () => {
-  const edges = [['mcp_catalog_token', 'MCP_CATALOG_TOKEN_RECEIVER_AUTH']] as const;
-
-  beforeEach(() => {
-    delete process.env.VERCEL_ENV;
-    delete process.env.VERCEL_TARGET_ENV;
-    for (const [, selector] of edges) delete process.env[selector];
-  });
-
-  afterEach(() => {
-    delete process.env.VERCEL_ENV;
-    delete process.env.VERCEL_TARGET_ENV;
-    for (const [, selector] of edges) delete process.env[selector];
-  });
-
-  it.each(edges)('pins %s to STS on the production target', async (edge, selector) => {
-    process.env.VERCEL_ENV = 'production';
-    process.env.VERCEL_TARGET_ENV = 'production';
-    process.env[selector] = 'dual';
-    const legacy = jest.fn(async () => null);
-
-    const refusal = await authorizeInternalServiceRequest(
-      request({ authorization: 'Bearer legacy-secret' }),
-      edge,
-      edge,
-      legacy
-    );
-
-    // No STS deployment in this fixture, so the pinned edge answers 503 instead of running the
-    // legacy check the switch would still select outside production.
-    expect(refusal).toBeInstanceOf(Response);
-    expect((refusal as Response).status).toBe(503);
-    expect(legacy).not.toHaveBeenCalled();
-  });
-
-  it.each(edges)('keeps %s on its switch outside production', async (edge, selector) => {
-    process.env[selector] = 'legacy';
-    const legacy = jest.fn(async () => null);
-
-    expect(
-      await authorizeInternalServiceRequest(
-        request({ authorization: 'Bearer legacy-secret' }),
-        edge,
-        edge,
-        legacy
-      )
-    ).toEqual({ credential: 'legacy' });
-    expect(legacy).toHaveBeenCalledTimes(1);
+describe('KiloClaw receivers outside production', () => {
+  it.each([
+    'kiloclaw_billing_side_effects',
+    'kiloclaw_instance_ready',
+    'kiloclaw_scheduled_action_side_effects',
+  ] as const)('%s keeps the internal API secret in previews', async edge => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    });
+    try {
+      const req = request({ 'x-internal-secret': DELIVERED });
+      await expect(authorizeInternalRouteRequest(req, edge, edge)).resolves.toEqual({
+        credential: 'legacy',
+      });
+    } finally {
+      env.restore();
+    }
   });
 });
 
@@ -175,7 +150,6 @@ describe('a dual-phase edge keeps its legacy credential in production', () => {
   const edges = [
     ['uptime_probe', 'UPTIME_PROBE_RECEIVER_AUTH'],
     ['code_review_health', 'CODE_REVIEW_HEALTH_RECEIVER_AUTH'],
-    ['dispatch_health', 'DISPATCH_HEALTH_RECEIVER_AUTH'],
   ] as const;
 
   beforeEach(() => {

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { restoreWorktreeRecovery } from './worktree-recovery.js';
 
@@ -80,6 +80,40 @@ describe('local worktree recovery', () => {
     }
   });
 
+  it('applies a patch without a redundant pre-check subprocess', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'local-recovery-test-'));
+    const shim = await fs.mkdtemp(path.join(os.tmpdir(), 'local-recovery-shim-'));
+    const log = path.join(shim, 'git.log');
+    const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    try {
+      await exec('git', ['init', root]);
+      const gitPath = path.join(shim, 'git');
+      await fs.writeFile(
+        gitPath,
+        '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$GIT_SHIM_LOG"\nexec "$GIT_SHIM_REAL" "$@"\n',
+        { mode: 0o755 }
+      );
+      const diff = await restoreWorktreeRecovery(
+        root,
+        { files: [{ path: 'added.txt', status: 'added', patch: added('added.txt') }] },
+        {
+          ...process.env,
+          PATH: `${shim}:${process.env.PATH ?? ''}`,
+          GIT_SHIM_LOG: log,
+          GIT_SHIM_REAL: realGit,
+        },
+        AbortSignal.timeout(10_000)
+      );
+      expect(diff.applied).toBe(1);
+      const lines = (await fs.readFile(log, 'utf8')).trim().split('\n');
+      expect(lines.some(line => line.startsWith('apply --check '))).toBe(false);
+      expect(lines.some(line => line.startsWith('apply --whitespace=nowarn '))).toBe(true);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+      await fs.rm(shim, { recursive: true, force: true });
+    }
+  });
+
   it('skips conflicts, missing patches, traversal, symlinks and multi-file patches', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'local-recovery-test-'));
     const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'local-recovery-outside-'));
@@ -128,6 +162,34 @@ describe('local worktree recovery', () => {
     } finally {
       await fs.rm(root, { recursive: true, force: true });
       await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects when the recovery signal is already aborted', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'local-recovery-test-'));
+    try {
+      await exec('git', ['init', root]);
+      const controller = new AbortController();
+      const reason = new Error('recovery cancelled');
+      controller.abort(reason);
+      const rejection = await restoreWorktreeRecovery(
+        root,
+        { files: [{ path: 'added.txt', status: 'added', patch: added('added.txt') }] },
+        process.env,
+        controller.signal
+      ).then(
+        () => undefined,
+        error => error
+      );
+      expect(rejection).toBe(reason);
+      expect(
+        await fs.access(path.join(root, 'added.txt')).then(
+          () => true,
+          () => false
+        )
+      ).toBe(false);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
     }
   });
 });

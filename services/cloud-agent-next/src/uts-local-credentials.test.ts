@@ -1,7 +1,15 @@
 import type { BundleResult, MintRequest, MintResult } from '@kilocode/sts-contracts';
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { requestUtsLocalCredential } from './uts-local-credentials.js';
-import { retireSandboxGrants, UTS_SANDBOX_GRANT_KEY } from './uts-sandbox-grant.js';
+import { localCredentialIssuer, requestUtsLocalCredential } from './uts-local-credentials.js';
+import {
+  retireSandboxGrants,
+  sandboxGrantSelected,
+  UTS_SANDBOX_GRANT_KEY,
+  type SandboxGrantEnv,
+} from './uts-sandbox-grant.js';
 
 const sts = {
   async getBundle(): Promise<BundleResult> {
@@ -21,7 +29,11 @@ const sts = {
     };
   },
 };
-const env = { ENVIRONMENT: 'development', STS: sts };
+const env = {
+  ENVIRONMENT: 'development',
+  STS: sts,
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+};
 const END = { session_id: 'session-1:0', authorization_id: 'a', allocation_id: 'b' };
 
 function answer(status: number, body: string | null = null) {
@@ -32,6 +44,52 @@ function answer(status: number, body: string | null = null) {
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe('localCredentialIssuer', () => {
+  it.each([
+    [undefined, 'legacy'],
+    ['', 'legacy'],
+    ['legacy', 'legacy'],
+    ['uts', 'uts'],
+    ['future', null],
+    ['UTS', null],
+    [' uts', null],
+  ] as const)('maps %j to %j', (value, expected) => {
+    expect(localCredentialIssuer(value)).toBe(expected);
+  });
+
+  it('selects the sandbox grant only for the parsed uts issuer', () => {
+    const env = (value: string | undefined) => ({ SANDBOX_GRANT_ISSUER: value }) as SandboxGrantEnv;
+    expect(sandboxGrantSelected(env(undefined))).toBe(false);
+    expect(sandboxGrantSelected(env('legacy'))).toBe(false);
+    expect(sandboxGrantSelected(env('future'))).toBe(false);
+    expect(sandboxGrantSelected(env('uts'))).toBe(true);
+  });
+});
+
+const srcDir = dirname(fileURLToPath(import.meta.url));
+
+function productionSources(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return productionSources(path);
+    return entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts') ? [path] : [];
+  });
+}
+
+describe('issuer source of truth', () => {
+  it('keeps every production issuer check behind the canonical parsers', () => {
+    const rawComparison = /\b(?:RUNTIME_HANDLE_ISSUER|SANDBOX_GRANT_ISSUER)\b\s*(?:===|!==|==|!=)/;
+    const offenders = productionSources(srcDir).flatMap(file =>
+      readFileSync(file, 'utf8')
+        .split('\n')
+        .flatMap((line, index) =>
+          rawComparison.test(line) ? [`${relative(srcDir, file)}:${index + 1}`] : []
+        )
+    );
+    expect(offenders).toEqual([]);
+  });
+});
 
 describe('requestUtsLocalCredential', () => {
   it('confirms an end only with 204', async () => {

@@ -1,24 +1,23 @@
 import {
+  EnkryptUsageBatchWriteResponseSchema,
   EnkryptUsageWriteResponseSchema,
   ExaUsageWriteResponseSchema,
   UsageRecordResponseSchema,
   USAGE_CLASS_LIMIT_HEADER,
+  UsageWriterAdmissionRejectionSchema,
   toUsageRecordWireBody,
+  type EnkryptUsageBatchWriteResponse,
   type EnkryptUsageWrite,
   type EnkryptUsageWriteResponse,
   type ExaUsageRecord,
   type ExaUsageWriteResponse,
   type UsageRecordRequest,
   type UsageRecordResponse,
+  type UsageWriterAdmissionRejectionReason,
 } from '@kilocode/usage-contracts';
 import { readBoundedStream } from './bounded-stream-reader';
-import { z } from 'zod';
 
-const AdmissionRejectionSchema = z.strictObject({
-  error: z.literal('Usage writer overloaded'),
-  reason: z.enum(['queue_limit', 'pool_waiting', 'pool_busy']),
-});
-type AdmissionReason = z.infer<typeof AdmissionRejectionSchema>['reason'];
+type AdmissionReason = UsageWriterAdmissionRejectionReason;
 
 /** Exactly one credential: the legacy shared secret or an STS service token, never both. */
 export type UsageWriterConfig = {
@@ -51,6 +50,10 @@ export type LlmUsageWriteOutcome =
 
 export type EnkryptUsageWriteOutcome =
   | AcknowledgedWrite<EnkryptUsageWriteResponse>
+  | UnavailableWrite;
+
+export type EnkryptUsageBatchWriteOutcome =
+  | AcknowledgedWrite<EnkryptUsageBatchWriteResponse>
   | UnavailableWrite;
 
 /**
@@ -146,7 +149,7 @@ async function sendUsageWrite<Result, Status extends WriterStatus>(
             const value: unknown = JSON.parse(
               new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(body.bytes)
             );
-            const parsed = AdmissionRejectionSchema.safeParse(value);
+            const parsed = UsageWriterAdmissionRejectionSchema.safeParse(value);
             if (parsed.success) admissionReason = parsed.data.reason;
           }
         }
@@ -244,6 +247,34 @@ export function recordEnkryptUsage(
         const parsed = EnkryptUsageWriteResponseSchema.safeParse(value);
         if (!parsed.success || parsed.data.usageId !== record.id) return 'invalid';
         return { kind: parsed.data.status, result: parsed.data };
+      },
+    },
+    config,
+    fetchWriter
+  );
+}
+
+/** Posts a bounded Enkrypt usage batch and requires one matching echo per record. */
+export function recordEnkryptUsageBatch(
+  records: EnkryptUsageWrite[],
+  config: UsageWriterConfig,
+  fetchWriter: typeof fetch = fetch
+): Promise<EnkryptUsageBatchWriteOutcome> {
+  return sendUsageWrite(
+    {
+      usageId: records[0].id,
+      usageKind: 'enkrypt_usage',
+      body: { records },
+      acknowledge(value) {
+        const parsed = EnkryptUsageBatchWriteResponseSchema.safeParse(value);
+        if (!parsed.success || parsed.data.results.length !== records.length) return 'invalid';
+        for (let index = 0; index < records.length; index++) {
+          if (parsed.data.results[index].usageId !== records[index].id) return 'invalid';
+        }
+        const kind = parsed.data.results.every(result => result.status === 'duplicate')
+          ? 'duplicate'
+          : 'recorded';
+        return { kind, result: parsed.data };
       },
     },
     config,

@@ -53,6 +53,9 @@ const ALLOWED: Record<string, string> = {
   // The one deliberate single-commit swap: it dispatches only after the
   // navigator has settled, which is the safe shape for a route-guard bounce.
   'src/lib/navigation/settled-replace.ts': 'the settle-then-swap hook itself',
+  // Native replace on iOS (avoids promoting routes pushed over a modal into
+  // stacked page sheets on regular-width displays); push-then-retire on Android.
+  'src/lib/navigation/stack-safe-replace.ts': 'the stack-safe replace hook itself',
 };
 
 /**

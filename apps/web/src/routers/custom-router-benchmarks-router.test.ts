@@ -31,6 +31,7 @@ import { lockOwner } from '@/lib/auto-routing-custom-routers';
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client', () => ({
   getCustomRouterStatus: jest.fn(),
+  getCustomRouterStatusesBatch: jest.fn(),
   getCustomRouterTable: jest.fn(),
   getPaidBenchmarkProgress: jest.fn(),
   getPlatformMeasurements: jest.fn(),

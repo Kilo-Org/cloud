@@ -4,6 +4,7 @@ import { cloud_agent_worktrees } from '@kilocode/db/schema';
 
 import {
   checkWorkspaceChatTarget,
+  queryAccessibleCloudAgentSessions,
   queryAccessibleKiloSession,
   resolveWorktreeAccess,
 } from './cloud-agent-session-access.js';
@@ -40,6 +41,42 @@ function createCapturingDb(rows: unknown[] = []) {
       return whereConditions.at(-1);
     },
   };
+}
+
+function createSequentialCapturingDb(responses: unknown[][]) {
+  const captures: Array<{
+    joins: { table: unknown; condition: unknown }[];
+    whereConditions: unknown[];
+  }> = [];
+
+  const select = vi.fn(() => {
+    const capture = {
+      joins: [] as { table: unknown; condition: unknown }[],
+      whereConditions: [] as unknown[],
+    };
+    captures.push(capture);
+    const rows = responses.shift() ?? [];
+    const chain = {
+      from: vi.fn((): unknown => chain),
+      leftJoin: vi.fn((table: unknown, condition: unknown): unknown => {
+        capture.joins.push({ table, condition });
+        return chain;
+      }),
+      where: vi.fn((condition: unknown): unknown => {
+        capture.whereConditions.push(condition);
+        return chain;
+      }),
+      then: (resolve: (value: unknown) => void, reject?: (reason: unknown) => void) =>
+        Promise.resolve(rows).then(resolve, reject),
+    };
+    return chain;
+  });
+
+  return { db: { select }, captures };
+}
+
+function countOccurrences(haystack: string, needle: string): number {
+  return haystack.split(needle).length - 1;
 }
 
 describe('checkWorkspaceChatTarget', () => {
@@ -81,10 +118,284 @@ describe('checkWorkspaceChatTarget', () => {
     // this caller's answer: the lookup is scoped to the caller and its personal tenant.
     expect(manifestWhere.sql).toContain('"cloud_agent_worktrees"."kilo_user_id" = $1');
     expect(manifestWhere.sql).toContain('"cloud_agent_worktrees"."organization_id" is null');
-    expect(manifestWhere.params).toEqual(expect.arrayContaining(['usr_1', 'workspace-chat']));
+    expect(manifestWhere.sql).toContain('@>');
+    expect(manifestWhere.sql).toContain('::jsonb');
+    expect(manifestWhere.sql).not.toContain('jsonb_array_elements');
+    expect(manifestWhere.params).toEqual(
+      expect.arrayContaining(['usr_1', JSON.stringify([{ cloudAgentSessionId: 'workspace-chat' }])])
+    );
     expect(
       captured.orderings.map(ordering => dialect.sqlToQuery(ordering as never).sql).join(' ')
     ).toContain('"cloud_agent_worktrees"."worktree_id"');
+  });
+
+  it('encodes arbitrary runtime ids into a bound JSONB containment probe', async () => {
+    const captured = createCapturingDb();
+    const cloudAgentSessionId = `workspace_'";\\}]`;
+    await checkWorkspaceChatTarget(captured.db as never, {
+      cloudAgentSessionId,
+      userId: 'usr_1',
+      organizationId: null,
+    });
+
+    const dialect = new PgDialect();
+    const manifestWhere = dialect.sqlToQuery(captured.whereConditions[0] as never);
+    expect(manifestWhere.sql).toContain('@>');
+    expect(manifestWhere.sql).not.toContain('jsonb_array_elements');
+    expect(manifestWhere.sql).not.toContain(cloudAgentSessionId);
+    expect(manifestWhere.params).toContain(JSON.stringify([{ cloudAgentSessionId }]));
+    expect(manifestWhere.params).not.toContain(cloudAgentSessionId);
+  });
+
+  it('treats lone surrogates and NUL as matches-nothing rather than a failing jsonb cast', async () => {
+    const dialect = new PgDialect();
+    for (const cloudAgentSessionId of ['workspace_\ud800', 'workspace_\udc00', 'workspace_\0']) {
+      const captured = createCapturingDb();
+      await checkWorkspaceChatTarget(captured.db as never, {
+        cloudAgentSessionId,
+        userId: 'usr_1',
+        organizationId: null,
+      });
+      const manifestWhere = dialect.sqlToQuery(captured.whereConditions[0] as never);
+      expect(manifestWhere.sql).not.toContain('::jsonb');
+      expect(manifestWhere.params).not.toContain(JSON.stringify([{ cloudAgentSessionId }]));
+    }
+  });
+});
+
+describe('queryAccessibleCloudAgentSessions', () => {
+  it('uses one manifest query and one fallback query for manifest misses', async () => {
+    const manifestRow = {
+      worktree_id: 'worktree_1',
+      kilo_user_id: 'usr_1',
+      organization_id: null,
+      deletion_started_at: null,
+      session_manifest: [
+        {
+          sessionId: 'ses_000000000000AbCdEfGhIjKlMn',
+          cloudAgentSessionId: 'agent_1',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    };
+    const legacyRow = {
+      kiloUserId: 'usr_1',
+      cloudAgentSessionId: 'agent_2',
+      kiloSessionId: 'ses_000000000001AbCdEfGhIjKlMn',
+      organizationId: null,
+      cloudAgentSessionScopeId: 'agent_2',
+    };
+    const rows = [[manifestRow], [legacyRow]];
+    const select = vi.fn(() => {
+      const response = rows.shift() ?? [];
+      const chain = {
+        from: vi.fn((): unknown => chain),
+        leftJoin: vi.fn((): unknown => chain),
+        where: vi.fn((): unknown => chain),
+        limit: vi.fn(async () => response),
+        then: (resolve: (value: unknown) => void) => Promise.resolve(response).then(resolve),
+      };
+      return chain;
+    });
+
+    await expect(
+      queryAccessibleCloudAgentSessions({ select } as never, [
+        { kiloUserId: 'usr_1', cloudAgentSessionId: 'agent_1', expectedOrganizationId: null },
+        { kiloUserId: 'usr_1', cloudAgentSessionId: 'agent_2', expectedOrganizationId: null },
+      ])
+    ).resolves.toEqual([
+      { kiloSessionId: 'ses_000000000000AbCdEfGhIjKlMn', organizationId: null },
+      { kiloSessionId: 'ses_000000000001AbCdEfGhIjKlMn', organizationId: null },
+    ]);
+    expect(select).toHaveBeenCalledTimes(2);
+  });
+
+  it('groups manifest and legacy predicates by tenant and combines session ids per group', async () => {
+    const legacyRows = [
+      {
+        kiloUserId: 'usr_1',
+        cloudAgentSessionId: 'agent_1',
+        kiloSessionId: 'kilo_1',
+        organizationId: null,
+      },
+      {
+        kiloUserId: 'usr_1',
+        cloudAgentSessionId: 'agent_2',
+        kiloSessionId: 'kilo_2',
+        organizationId: null,
+      },
+      {
+        kiloUserId: 'usr_1',
+        cloudAgentSessionId: 'agent_3',
+        kiloSessionId: 'kilo_3',
+        organizationId: 'org_a',
+      },
+      {
+        kiloUserId: 'usr_2',
+        cloudAgentSessionId: 'agent_4',
+        kiloSessionId: 'kilo_4',
+        organizationId: 'org_b',
+      },
+    ];
+    const { db, captures } = createSequentialCapturingDb([[], legacyRows]);
+
+    await expect(
+      queryAccessibleCloudAgentSessions(db as never, [
+        { kiloUserId: 'usr_1', cloudAgentSessionId: 'agent_1', expectedOrganizationId: null },
+        { kiloUserId: 'usr_1', cloudAgentSessionId: 'agent_2', expectedOrganizationId: null },
+        { kiloUserId: 'usr_1', cloudAgentSessionId: 'agent_3', expectedOrganizationId: 'org_a' },
+        { kiloUserId: 'usr_2', cloudAgentSessionId: 'agent_4' },
+      ])
+    ).resolves.toEqual([
+      { kiloSessionId: 'kilo_1', organizationId: null },
+      { kiloSessionId: 'kilo_2', organizationId: null },
+      { kiloSessionId: 'kilo_3', organizationId: 'org_a' },
+      { kiloSessionId: 'kilo_4', organizationId: 'org_b' },
+    ]);
+    expect(db.select).toHaveBeenCalledTimes(2);
+
+    const dialect = new PgDialect();
+    const manifest = dialect.sqlToQuery(captures[0]!.whereConditions[0] as never);
+    // Three groups: (usr_1, personal), (usr_1, org_a), (usr_2, any scope). The two personal
+    // session ids share one group predicate rather than repeating the owner and deletion filters.
+    expect(countOccurrences(manifest.sql, '"cloud_agent_worktrees"."kilo_user_id" = ')).toBe(3);
+    expect(
+      countOccurrences(manifest.sql, '"cloud_agent_worktrees"."deletion_started_at" is null')
+    ).toBe(3);
+    expect(
+      countOccurrences(manifest.sql, '"cloud_agent_worktrees"."deletion_completed_at" is null')
+    ).toBe(3);
+    expect(manifest.sql).toContain('"cloud_agent_worktrees"."organization_id" is null');
+    expect(manifest.sql).toContain('"organization_memberships"');
+    expect(manifest.sql).toContain('parent_organization_id');
+    expect(manifest.sql).toContain('@>');
+    expect(manifest.sql).not.toContain('jsonb_array_elements');
+    expect(manifest.params).toEqual(
+      expect.arrayContaining([
+        'usr_1',
+        'usr_2',
+        'org_a',
+        JSON.stringify([{ cloudAgentSessionId: 'agent_1' }]),
+        JSON.stringify([{ cloudAgentSessionId: 'agent_2' }]),
+        JSON.stringify([{ cloudAgentSessionId: 'agent_3' }]),
+        JSON.stringify([{ cloudAgentSessionId: 'agent_4' }]),
+      ])
+    );
+
+    const legacy = dialect.sqlToQuery(captures[1]!.whereConditions[0] as never);
+    expect(countOccurrences(legacy.sql, '"cli_sessions_v2"."kilo_user_id" = ')).toBe(3);
+    expect(countOccurrences(legacy.sql, '"cli_sessions_v2"."cloud_agent_session_id" in')).toBe(3);
+    expect(legacy.sql).toContain('"cli_sessions_v2"."organization_id" is null');
+    expect(legacy.sql).toContain('"parent_organizations"');
+    expect(legacy.sql).toContain('"parent_organization_memberships"');
+    expect(captures[1]!.joins).toHaveLength(4);
+    expect(legacy.params).toEqual(
+      expect.arrayContaining([
+        'usr_1',
+        'usr_2',
+        'org_a',
+        'agent_1',
+        'agent_2',
+        'agent_3',
+        'agent_4',
+      ])
+    );
+  });
+
+  it('matches legacy fallback rows only to queries with the same expected tenant', async () => {
+    const { db } = createSequentialCapturingDb([
+      [],
+      [
+        {
+          kiloUserId: 'usr_1',
+          cloudAgentSessionId: 'agent_1',
+          kiloSessionId: 'kilo_org',
+          organizationId: 'org_a',
+        },
+        {
+          kiloUserId: 'usr_1',
+          cloudAgentSessionId: 'agent_2',
+          kiloSessionId: 'kilo_personal',
+          organizationId: null,
+        },
+      ],
+    ]);
+
+    await expect(
+      queryAccessibleCloudAgentSessions(db as never, [
+        { kiloUserId: 'usr_1', cloudAgentSessionId: 'agent_1', expectedOrganizationId: null },
+        { kiloUserId: 'usr_1', cloudAgentSessionId: 'agent_1', expectedOrganizationId: 'org_a' },
+        { kiloUserId: 'usr_1', cloudAgentSessionId: 'agent_2', expectedOrganizationId: 'org_a' },
+        { kiloUserId: 'usr_1', cloudAgentSessionId: 'agent_2', expectedOrganizationId: null },
+      ])
+    ).resolves.toEqual([
+      null,
+      { kiloSessionId: 'kilo_org', organizationId: 'org_a' },
+      null,
+      { kiloSessionId: 'kilo_personal', organizationId: null },
+    ]);
+  });
+
+  it('filters manifest workspaces by each query tenant in a mixed-tenant batch', async () => {
+    const manifestRow = {
+      worktree_id: 'worktree_1',
+      kilo_user_id: 'usr_1',
+      organization_id: 'org_a',
+      deletion_started_at: null,
+      session_manifest: [
+        {
+          sessionId: 'ses_000000000000AbCdEfGhIjKlMn',
+          cloudAgentSessionId: 'agent_1',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    };
+    const { db } = createSequentialCapturingDb([[manifestRow], []]);
+
+    await expect(
+      queryAccessibleCloudAgentSessions(db as never, [
+        { kiloUserId: 'usr_1', cloudAgentSessionId: 'agent_1', expectedOrganizationId: null },
+        { kiloUserId: 'usr_1', cloudAgentSessionId: 'agent_1', expectedOrganizationId: 'org_a' },
+      ])
+    ).resolves.toEqual([
+      null,
+      { kiloSessionId: 'ses_000000000000AbCdEfGhIjKlMn', organizationId: 'org_a' },
+    ]);
+    expect(db.select).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips every query for an empty batch and skips the fallback when the manifest answers', async () => {
+    const select = vi.fn();
+    await expect(queryAccessibleCloudAgentSessions({ select } as never, [])).resolves.toEqual([]);
+    expect(select).not.toHaveBeenCalled();
+
+    const manifestRow = {
+      worktree_id: 'worktree_1',
+      kilo_user_id: 'usr_1',
+      organization_id: null,
+      deletion_started_at: null,
+      session_manifest: [
+        {
+          sessionId: 'ses_000000000000AbCdEfGhIjKlMn',
+          cloudAgentSessionId: 'agent_1',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    };
+    const chain = {
+      from: vi.fn((): unknown => chain),
+      leftJoin: vi.fn((): unknown => chain),
+      where: vi.fn((): unknown => chain),
+      limit: vi.fn(async () => []),
+      then: (resolve: (value: unknown) => void) => Promise.resolve([manifestRow]).then(resolve),
+    };
+    const manifestSelect = vi.fn(() => chain);
+    await expect(
+      queryAccessibleCloudAgentSessions({ select: manifestSelect } as never, [
+        { kiloUserId: 'usr_1', cloudAgentSessionId: 'agent_1' },
+      ])
+    ).resolves.toEqual([{ kiloSessionId: 'ses_000000000000AbCdEfGhIjKlMn', organizationId: null }]);
+    expect(manifestSelect).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -116,6 +427,27 @@ describe('queryAccessibleKiloSession', () => {
     expect(joinSql).toContain('"parent_organization_memberships"."kilo_user_id"');
     expect(joinSql).toContain('"parent_organization_memberships"."role"');
     expect(joinSql).toContain('"parent_organizations"."deleted_at"');
+  });
+
+  it('encodes arbitrary Kilo session ids into a bound JSONB containment probe', async () => {
+    const captured = createCapturingDb();
+    const kiloSessionId = `ses_'";\\}]`;
+
+    await expect(
+      queryAccessibleKiloSession(captured.db as never, {
+        kiloUserId: 'usr_1',
+        kiloSessionId,
+      })
+    ).resolves.toBeNull();
+
+    const dialect = new PgDialect();
+    const manifestWhere = dialect.sqlToQuery(captured.whereConditions[0] as never);
+    expect(manifestWhere.sql).toContain('@>');
+    expect(manifestWhere.sql).toContain('::jsonb');
+    expect(manifestWhere.sql).not.toContain('jsonb_array_elements');
+    expect(manifestWhere.sql).not.toContain(kiloSessionId);
+    expect(manifestWhere.params).toContain(JSON.stringify([{ sessionId: kiloSessionId }]));
+    expect(manifestWhere.params).not.toContain(kiloSessionId);
   });
 });
 

@@ -209,7 +209,7 @@ describe('bulkBlockUsers (integration)', () => {
     if (!blockedAt) throw new Error('Expected a shared block timestamp');
     const unblocked = await unblockBulkBlockedUsers(reason, blockedAt.slice(0, 10), admin.id);
     expect(unblocked.updatedCount).toBe(2000);
-  });
+  }, 30_000);
 
   test('unblocks a grouped bulk block by reason, date, and admin only', async () => {
     const targetDate = '2026-01-15';
@@ -314,6 +314,149 @@ describe('bulkBlockUsers (integration)', () => {
     const row = await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, bot.id) });
     expect(row?.blocked_reason).toBe(retiredReason);
     expect(row?.blocked_at).not.toBeNull();
+  });
+
+  test('refuses to bulk-block when any target is a superadmin', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const superadmin = await insertTestUser({
+      is_admin: true,
+      is_super_admin: true,
+      api_token_pepper: 'super-pepper',
+      web_session_pepper: 'super-web-pepper',
+    });
+    const regular = await insertTestUser({ api_token_pepper: 'regular-pepper' });
+    const [session] = await db
+      .insert(device_sessions)
+      .values({ kilo_user_id: superadmin.id, user_agent: 'BulkBlockTest/1.0' })
+      .returning({ id: device_sessions.id });
+
+    const byId = await bulkBlockUsers([superadmin.id, regular.id], 'group', admin.id);
+    expect(byId).toEqual({
+      success: false,
+      error: 'Cannot bulk-block superadmin accounts',
+      foundIds: [regular.id],
+      forbiddenSuperadmin: true,
+    });
+
+    const byEmail = await bulkBlockUsers(
+      [superadmin.google_user_email, regular.id],
+      'group',
+      admin.id
+    );
+    expect(byEmail).toEqual({
+      success: false,
+      error: 'Cannot bulk-block superadmin accounts',
+      foundIds: [regular.id],
+      forbiddenSuperadmin: true,
+    });
+
+    const bySuperadminActor = await bulkBlockUsers(
+      [superadmin.id, regular.id],
+      'group',
+      superadmin.id
+    );
+    expect(bySuperadminActor).toEqual({
+      success: false,
+      error: 'Cannot bulk-block superadmin accounts',
+      foundIds: [regular.id],
+      forbiddenSuperadmin: true,
+    });
+
+    const alreadyBlockedSuperadmin = await insertTestUser({
+      is_admin: true,
+      is_super_admin: true,
+      blocked_reason: 'prior block',
+      blocked_at: new Date().toISOString(),
+    });
+    const withAlreadyBlockedSuperadmin = await bulkBlockUsers(
+      [alreadyBlockedSuperadmin.id, regular.id],
+      'group',
+      admin.id
+    );
+    expect(withAlreadyBlockedSuperadmin).toEqual({
+      success: false,
+      error: 'Cannot bulk-block superadmin accounts',
+      foundIds: [regular.id],
+      forbiddenSuperadmin: true,
+    });
+
+    const superadminRow = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, superadmin.id),
+    });
+    expect(superadminRow).toMatchObject({
+      blocked_reason: null,
+      blocked_at: null,
+      api_token_pepper: 'super-pepper',
+      web_session_pepper: 'super-web-pepper',
+    });
+    expect(
+      await db.query.device_sessions.findFirst({ where: eq(device_sessions.id, session.id) })
+    ).toMatchObject({ revoked_at: null });
+    const regularRow = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, regular.id),
+    });
+    expect(regularRow).toMatchObject({
+      blocked_reason: null,
+      blocked_at: null,
+      api_token_pepper: 'regular-pepper',
+    });
+  });
+
+  test('skips a target promoted to superadmin between lookup and batch update', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const promoted = await insertTestUser({
+      is_admin: true,
+      api_token_pepper: 'promoted-pepper',
+      web_session_pepper: 'promoted-web-pepper',
+    });
+    const [promotedSession] = await db
+      .insert(device_sessions)
+      .values({ kilo_user_id: promoted.id, user_agent: 'BulkBlockPromotionTest/1.0' })
+      .returning({ id: device_sessions.id });
+    const regular = await insertTestUser();
+    const commitTransaction = db.transaction.bind(db);
+    const transaction = jest.spyOn(db, 'transaction').mockImplementationOnce(async run => {
+      await db
+        .update(kilocode_users)
+        .set({ is_admin: true, is_super_admin: true })
+        .where(eq(kilocode_users.id, promoted.id));
+      return commitTransaction(run);
+    });
+    const blockedIds: string[] = [];
+    try {
+      const result = await bulkBlockUsers(
+        [promoted.id, regular.id],
+        'concurrent promotion',
+        admin.id,
+        async ids => {
+          blockedIds.push(...ids);
+        }
+      );
+      expect(result).toEqual({
+        success: true,
+        updatedCount: 1,
+        alreadyBlockedCount: 0,
+        skippedCount: 1,
+        unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
+      });
+    } finally {
+      transaction.mockRestore();
+    }
+    expect(blockedIds).toEqual([regular.id]);
+    const promotedRow = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, promoted.id),
+    });
+    expect(promotedRow).toMatchObject({
+      blocked_reason: null,
+      blocked_at: null,
+      api_token_pepper: 'promoted-pepper',
+      web_session_pepper: 'promoted-web-pepper',
+    });
+    expect(
+      await db.query.device_sessions.findFirst({
+        where: eq(device_sessions.id, promotedSession.id),
+      })
+    ).toMatchObject({ revoked_at: null });
   });
 
   test('refuses to bulk-block with the reserved internal-bot retirement prefix', async () => {

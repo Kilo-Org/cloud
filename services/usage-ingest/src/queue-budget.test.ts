@@ -23,10 +23,16 @@ it('bounds production EU processing to 450 direct Frankfurt writer calls, 475 wi
     { binding: 'USAGE_INGEST_ENKRYPT_DLQ', queue: 'usage-ingest-enkrypt-dlq-eu' },
   ]);
   expect(production.vars.USAGE_WRITER_URL).toBe('https://app.kilo.ai/api/internal/usage/record');
-  expect(production.vars.USAGE_INGEST_PARALLELISM).toBe('2');
-  expect(production.vars.USAGE_INGEST_HEDGE_MODE).toBe('on');
-  expect(production.vars.USAGE_INGEST_HEDGE_DELAY_MS).toBe('1000');
-  expect(production.vars.USAGE_INGEST_HEDGE_PERCENT).toBe('100');
+  // Successful flags retired into source: production always runs two slots, hedges LLM publishes
+  // at 100% after 1000 ms, and runs the STS canary.
+  for (const name of [
+    'USAGE_INGEST_PARALLELISM',
+    'USAGE_INGEST_HEDGE_MODE',
+    'USAGE_INGEST_HEDGE_DELAY_MS',
+    'USAGE_INGEST_HEDGE_PERCENT',
+    'STS_CANARY_ENABLED',
+  ])
+    expect(production.vars).not.toHaveProperty(name);
   // Source-owned: production sends Enkrypt and Exa fallback usage to the dedicated tagged queue,
   // with no cutover selector left to remove.
   expect(production.vars).not.toHaveProperty('USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED');
@@ -68,7 +74,7 @@ it('bounds production EU processing to 450 direct Frankfurt writer calls, 475 wi
     typeof enkrypt?.max_concurrency !== 'number'
   )
     throw new Error('Missing production queue cap');
-  const parallelism = Number(production.vars.USAGE_INGEST_PARALLELISM);
+  const parallelism = 2;
   expect(main.max_concurrency * parallelism).toBe(450);
   expect(main.max_concurrency * parallelism + hedge.max_concurrency).toBe(475);
   // Single-message batches: the tagged consumer adds at most one writer call per invocation.

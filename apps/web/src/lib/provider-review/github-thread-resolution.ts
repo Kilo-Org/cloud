@@ -163,18 +163,28 @@ export type GitHubThreadResolutionState = {
   truncated: boolean;
 };
 
-type GitHubOctokit = ReturnType<typeof createGitHubOctokit>;
+export type GitHubThreadResolutionClient = ReturnType<typeof createGitHubOctokit>;
+
+type GitHubOctokit = GitHubThreadResolutionClient;
 
 /**
- * The client for one installation. Every call it makes takes the organization's GitHub egress
- * route, so an IP allow list admits it; an installation with no egress route stays direct.
+ * Mint one repository-scoped installation token and build its egress-aware client.
+ * Callers resolving several candidates for the same repository share the result.
  */
-async function createInstallationOctokit(
-  installationId: string,
-  token: string
-): Promise<GitHubOctokit> {
-  const egress = await gitHubEgressFetchForInstallation(installationId);
-  return createGitHubOctokit({ auth: token, egress });
+export async function createGitHubThreadResolutionClient(params: {
+  installationId: string;
+  appType: GitHubAppType;
+  repositoryId: number;
+}): Promise<GitHubThreadResolutionClient> {
+  const [token, egress] = await Promise.all([
+    generateGitHubRepositoryInstallationToken(
+      params.installationId,
+      params.repositoryId,
+      params.appType
+    ),
+    gitHubEgressFetchForInstallation(params.installationId),
+  ]);
+  return createGitHubOctokit({ auth: token.token, egress });
 }
 
 async function readThreads(
@@ -317,15 +327,10 @@ export async function readGitHubThreadResolutionState(params: {
   prNumber: number;
 }): Promise<GitHubThreadResolutionState> {
   const botUserId = getGitHubAppBotUserId(params.appType);
-  const [token, installation] = await Promise.all([
-    generateGitHubRepositoryInstallationToken(
-      params.installationId,
-      params.repositoryId,
-      params.appType
-    ),
+  const [octokit, installation] = await Promise.all([
+    createGitHubThreadResolutionClient(params),
     fetchGitHubInstallationDetails(params.installationId, params.appType),
   ]);
-  const octokit = await createInstallationOctokit(params.installationId, token.token);
 
   const [pr, threadRead, commentRead, reviewRead] = await Promise.all([
     readPullRequest(octokit, params.owner, params.repo, params.prNumber),
@@ -421,14 +426,10 @@ export async function readGitHubChangedPaths(params: {
   repo: string;
   baseSha: string;
   headSha: string;
+  client?: GitHubThreadResolutionClient;
 }): Promise<Set<string> | null> {
   try {
-    const token = await generateGitHubRepositoryInstallationToken(
-      params.installationId,
-      params.repositoryId,
-      params.appType
-    );
-    const octokit = await createInstallationOctokit(params.installationId, token.token);
+    const octokit = params.client ?? (await createGitHubThreadResolutionClient(params));
     const files = new Set<string>();
 
     for (let page = 1; page <= 3; page += 1) {
@@ -482,32 +483,39 @@ export async function recheckGitHubCandidate(params: {
   pinnedHeadSha: string;
   candidate: CodeReviewThreadResolutionCandidate;
   expectedBotUserId: string;
+  client?: GitHubThreadResolutionClient;
 }): Promise<GitHubThreadRecheck> {
-  const token = await generateGitHubRepositoryInstallationToken(
-    params.installationId,
-    params.repositoryId,
-    params.appType
-  );
-  const octokit = await createInstallationOctokit(params.installationId, token.token);
+  const octokit = params.client ?? (await createGitHubThreadResolutionClient(params));
 
   const pr = await readPullRequest(octokit, params.owner, params.repo, params.prNumber);
   if (pr.state !== 'open' || pr.merged === true) return { ok: false, reason: 'pr_not_open' };
   if (pr.head.sha !== params.pinnedHeadSha) return { ok: false, reason: 'head_moved' };
 
-  const thread = await readThread(octokit, params.candidate.threadId);
+  // Both reads depend only on the candidate, so issue them together. Capture a
+  // comment rejection instead of letting it reject the race: thread validation
+  // takes precedence, and the comment error re-throws only if the thread passes.
+  const [thread, commentResult] = await Promise.all([
+    readThread(octokit, params.candidate.threadId),
+    octokit.pulls
+      .getReviewComment({
+        owner: params.owner,
+        repo: params.repo,
+        comment_id: Number(params.candidate.rootCommentId),
+      })
+      .then(
+        response => ({ ok: true as const, data: response.data }),
+        (error: unknown) => ({ ok: false as const, error })
+      ),
+  ]);
   if (!thread) return { ok: false, reason: 'thread_missing' };
   if (thread.isResolved) return { ok: false, reason: 'thread_resolved' };
   if (thread.commentCount !== 1) return { ok: false, reason: 'thread_replied' };
   if (thread.rootCommentId !== params.candidate.rootCommentId) {
     return { ok: false, reason: 'root_changed' };
   }
+  if (!commentResult.ok) throw commentResult.error;
 
-  const { data: comment } = await octokit.pulls.getReviewComment({
-    owner: params.owner,
-    repo: params.repo,
-    comment_id: Number(params.candidate.rootCommentId),
-  });
-  const root = comment as GitHubReviewComment;
+  const root = commentResult.data as GitHubReviewComment;
   if (!isCommentByApp(root, params.expectedBotUserId)) {
     return { ok: false, reason: 'not_app_owned' };
   }
@@ -537,13 +545,9 @@ export async function resolveGitHubThread(params: {
   appType: GitHubAppType;
   repositoryId: number;
   threadId: string;
+  client?: GitHubThreadResolutionClient;
 }): Promise<void> {
-  const token = await generateGitHubRepositoryInstallationToken(
-    params.installationId,
-    params.repositoryId,
-    params.appType
-  );
-  const octokit = await createInstallationOctokit(params.installationId, token.token);
+  const octokit = params.client ?? (await createGitHubThreadResolutionClient(params));
   const response = (await octokit.request('POST /graphql', {
     query: RESOLVE_THREAD_MUTATION,
     variables: { input: { threadId: params.threadId } },

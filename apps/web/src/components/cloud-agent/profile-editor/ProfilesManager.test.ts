@@ -205,6 +205,63 @@ describe('ProfilesManager creation permissions', () => {
     });
   });
 
+  function renderAndFindNewProfileButton(
+    props: ComponentProps<typeof ProfilesManager>
+  ): HTMLButtonElement {
+    act(() => {
+      root.render(createElement(ProfilesManager, props));
+    });
+    const button = Array.from(container.querySelectorAll('button')).find(
+      candidate => candidate.textContent?.trim() === 'New profile'
+    );
+    if (!button) throw new Error('Missing New profile button');
+    return button;
+  }
+
+  it.each([
+    [
+      'member or billing manager',
+      { data: { canManage: false } },
+      'Only organization owners and admins can create organization profiles.',
+    ],
+    ['loading', {}, 'Checking organization permissions...'],
+    [
+      'failed permission query',
+      { error: new Error('Permission lookup failed') },
+      'Could not check organization permissions.',
+    ],
+  ])('disables the New profile action for %s', (_state, permissions, message) => {
+    mockCanManage.mockReturnValue(permissions);
+    const button = renderAndFindNewProfileButton({
+      owner: 'organization',
+      organizationId: 'org-1',
+    });
+
+    expect(button.disabled).toBe(true);
+    expect(
+      document.getElementById(button.getAttribute('aria-describedby') ?? '')?.textContent
+    ).toBe(message);
+
+    act(() => button.click());
+    expect(container.textContent).not.toContain('New Profile');
+    expect(container.querySelector('input')).toBeNull();
+  });
+
+  it.each([
+    ['organization', { data: { canManage: true } }, 'org-1'],
+    ['user', {}, undefined],
+  ] as const)('enables New profile in %s scope', (owner, permissions, organizationId) => {
+    mockCanManage.mockReturnValue(permissions);
+    const button = renderAndFindNewProfileButton({ owner, organizationId });
+
+    expect(button.disabled).toBe(false);
+    expect(button.hasAttribute('aria-describedby')).toBe(false);
+
+    act(() => button.click());
+    expect(container.textContent).toContain('New Profile');
+    expect(container.querySelector('input')).not.toBeNull();
+  });
+
   it.each([
     [
       'member or billing manager',

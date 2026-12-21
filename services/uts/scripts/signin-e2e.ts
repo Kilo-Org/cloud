@@ -28,11 +28,12 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
-import { SignJWT, calculateJwkThumbprint, decodeJwt, exportJWK, generateKeyPair } from 'jose';
+import { decodeJwt } from 'jose';
 import pg from 'pg';
 import { type Page, chromium } from 'playwright';
 import { z } from 'zod';
 import { isLoopbackHost } from './connection';
+import { dpopKey } from './dpop';
 
 const base = new URL(z.url().parse(process.env.UTS_E2E_BASE_URL));
 const adminUrl = z.url().parse(process.env.UTS_E2E_ADMIN_URL);
@@ -139,23 +140,6 @@ const DeviceAuthorizationSchema = z.object({
   expires_in: z.number(),
   interval: z.number(),
 });
-
-async function dpop() {
-  const { publicKey, privateKey } = await generateKeyPair('ES256', { extractable: true });
-  const jwk = await exportJWK(publicKey);
-  return {
-    jkt: await calculateJwkThumbprint(jwk, 'sha256'),
-    proof: (path: string) =>
-      new SignJWT({
-        jti: randomUUID(),
-        htm: 'POST',
-        htu: `${issuer}${path}`,
-        iat: Math.floor(Date.now() / 1000),
-      })
-        .setProtectedHeader({ alg: 'ES256', typ: 'dpop+jwt', jwk })
-        .sign(privateKey),
-  };
-}
 
 async function post(path: string, fields: Record<string, string>, proof?: string) {
   const response = await fetch(new URL(path, base), {
@@ -286,7 +270,7 @@ async function main() {
 
   // 2. Sign in with the passkey on the mobile app's authorization request (no session).
   await context.clearCookies();
-  const mobile = await dpop();
+  const mobile = await dpopKey({ issuer, alg: 'ES256' });
   const verifier = randomBytes(32).toString('base64url');
   const mobileRedirect = await codeFrom(
     page,
@@ -378,7 +362,7 @@ async function main() {
 
   // 3. The CLI's loopback request, like the mobile client's, shows the confirm page on the
   // session however recent the sign-in is (RFC 8252 section 8.6), and completes on Continue.
-  const cli = await dpop();
+  const cli = await dpopKey({ issuer, alg: 'ES256' });
   const cliVerifier = randomBytes(32).toString('base64url');
   const cliUrl = authorizeUrl({
     response_type: 'code',
@@ -599,7 +583,7 @@ async function main() {
   await cdp.send('Network.disable');
   log('4 deferred script entry', deferred);
 
-  const device = await dpop();
+  const device = await dpopKey({ issuer, alg: 'ES256' });
   const authorization = await authorize();
   log('4 device authorization', {
     userCodeShape: authorization.user_code.replace(/[A-Z]/g, 'X'),
@@ -725,7 +709,7 @@ async function main() {
   const retried = await poll();
   const retriedTokens = TokenSchema.parse(retried.body);
   secrets.push(z.string().parse(retriedTokens.refresh_token), retriedTokens.access_token);
-  const thief = await dpop();
+  const thief = await dpopKey({ issuer, alg: 'ES256' });
   const stolen = await post(
     '/token',
     {

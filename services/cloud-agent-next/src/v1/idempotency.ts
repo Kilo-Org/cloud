@@ -42,6 +42,8 @@ export type IdempotencyClaim =
   | {
       kind: 'fresh';
       resourceId: string;
+      /** True only for a newly admitted claim whose resource id was generated here. */
+      isNew: boolean;
       complete: (response: { status: number; body: unknown; resourceId?: string }) => Promise<void>;
       fail: () => Promise<void>;
     }
@@ -63,11 +65,41 @@ export async function requestHash(intent: unknown): Promise<string> {
   return sha256(canonicalJson(intent));
 }
 
-async function sha256(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+/** UTF-8 byte length without allocating a buffer; matches TextEncoder for well-formed input. */
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      const next = text.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        index++;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+const textEncoder = new TextEncoder();
+
+async function sha256Bytes(bytes: BufferSource): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(digest))
     .map(byte => byte.toString(16).padStart(2, '0'))
     .join('');
+}
+
+async function sha256(text: string): Promise<string> {
+  return sha256Bytes(textEncoder.encode(text));
 }
 
 export function readIdempotencyKey(request: Request): string | null {
@@ -130,6 +162,7 @@ export async function claimIdempotency(
         rowId: claim.row.id,
         claimToken,
         resourceId,
+        isNew: claim.admission === 'admitted' && request.resourceId === undefined,
         requestSha256,
         operation: request.operation,
         parentId: request.parentId,
@@ -203,6 +236,7 @@ function freshClaim(
     rowId: string;
     claimToken: string;
     resourceId: string;
+    isNew: boolean;
     requestSha256: string;
     operation: string;
     parentId?: string;
@@ -213,48 +247,83 @@ function freshClaim(
   return {
     kind: 'fresh',
     resourceId,
+    isNew: claim.isNew,
     complete: async response => {
       const receipt = {
         responseStatus: response.status,
         responseResourceId: response.resourceId ?? null,
       };
       const inline = { ...receipt, responseBody: response.body };
-      const size = new TextEncoder().encode(
-        JSON.stringify({
-          requestSha256,
-          resourceId,
-          _claimToken: expectedClaimToken,
-          ...inline,
-        })
-      ).byteLength;
+      // Measure the merged canonical receipt without serializing or encoding
+      // response.body more than once. The envelope is small and fixed; the body
+      // budget above it is exact to the byte.
+      const envelope = JSON.stringify({
+        requestSha256,
+        resourceId,
+        _claimToken: expectedClaimToken,
+        ...receipt,
+      }).slice(0, -1);
+      const envelopeBytes = textEncoder.encode(envelope).byteLength;
+      const bodyJson = JSON.stringify(response.body);
+      // A buffered exec and a sandbox create can serialize larger than the
+      // inline receipt. Their answer is stored in R2 instead, and the sandbox
+      // that serves the resource owns the artifact's expiry. The inline
+      // receipt stays bounded and keeps the replay readable.
+      const parentId =
+        claim.operation === 'exec'
+          ? claim.parentId
+          : claim.operation === 'sandboxes.create' && response.resourceId !== undefined
+            ? `worktree_${response.resourceId}`
+            : undefined;
+      let encodedBody: Uint8Array | undefined;
+      let oversized: boolean;
+      if (bodyJson === undefined) {
+        // JSON.stringify omits an undefined responseBody from the merged receipt.
+        oversized = envelopeBytes + 1 > MAX_CANONICAL_RESULT_BYTES;
+      } else {
+        // `,"responseBody":` plus the closing brace take 17 bytes.
+        const bodyBudget = MAX_CANONICAL_RESULT_BYTES - envelopeBytes - 17;
+        if (bodyJson.length > bodyBudget) {
+          oversized = true;
+        } else if (bodyJson.length * 3 <= bodyBudget) {
+          // UTF-8 never exceeds three bytes per UTF-16 code unit.
+          oversized = false;
+        } else if (parentId === undefined) {
+          // Fail fast for unsupported spills without encoding a full buffer.
+          oversized = utf8ByteLength(bodyJson) > bodyBudget;
+        } else {
+          encodedBody = textEncoder.encode(bodyJson);
+          oversized = encodedBody.byteLength > bodyBudget;
+        }
+      }
       let canonicalResult: Record<string, unknown> = inline;
       let objectKey: string | undefined;
-      if (size > MAX_CANONICAL_RESULT_BYTES) {
-        // A buffered exec and a sandbox create can serialize larger than the
-        // inline receipt. Their answer is stored in R2 instead, and the sandbox
-        // that serves the resource owns the artifact's expiry. The inline
-        // receipt stays bounded and keeps the replay readable.
-        const parentId =
-          claim.operation === 'exec'
-            ? claim.parentId
-            : claim.operation === 'sandboxes.create' && response.resourceId !== undefined
-              ? `worktree_${response.resourceId}`
-              : undefined;
-        if (parentId === undefined) throw replayUnavailable();
-        const body = JSON.stringify(response.body);
-        const sandboxId = await hashToSandboxId(parentId, 'ses');
-        const control = getSandboxControlStub(env, sandboxId);
-        objectKey = await control.queueV1ReplayArtifactExpiry({
-          worktreeId: parentId,
-          rowId,
-          claimToken: expectedClaimToken,
-          expiresAt: claim.expiresAt,
-        });
-        await env.WORKSPACE_ARTIFACTS_BUCKET.put(objectKey, body);
+      if (oversized) {
+        if (parentId === undefined || bodyJson === undefined) throw replayUnavailable();
+        const artifactBytes = encodedBody ?? textEncoder.encode(bodyJson);
+        // Persistence stays strictly ordered so no untracked R2 orphan can be
+        // written, while the digest runs concurrently with that pipeline.
+        const persistence = (async () => {
+          const sandboxId = await hashToSandboxId(parentId, 'ses');
+          const control = getSandboxControlStub(env, sandboxId);
+          const key = await control.queueV1ReplayArtifactExpiry({
+            worktreeId: parentId,
+            rowId,
+            claimToken: expectedClaimToken,
+            expiresAt: claim.expiresAt,
+          });
+          await env.WORKSPACE_ARTIFACTS_BUCKET.put(key, artifactBytes);
+          return key;
+        })();
+        const [key, responseArtifactSha256] = await Promise.all([
+          persistence,
+          sha256Bytes(artifactBytes),
+        ]);
+        objectKey = key;
         canonicalResult = {
           ...receipt,
           responseArtifactKey: objectKey,
-          responseArtifactSha256: await sha256(body),
+          responseArtifactSha256,
         };
       }
 

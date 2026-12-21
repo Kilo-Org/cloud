@@ -16,6 +16,25 @@ export type ClientOptions = {
   scope?: SandboxV1Scope;
   organizationId?: string;
   fetch?: typeof globalThis.fetch;
+  /**
+   * Opens an authenticated WebSocket for terminals. The default uses the global WebSocket with
+   * request headers, which Node 22+, Bun and Deno support and a browser does not.
+   */
+  webSocket?: (url: string, headers: Record<string, string>) => WebSocketLike;
+};
+
+/** The WebSocket surface the SDK uses. */
+export type WebSocketLike = {
+  binaryType: string;
+  readonly readyState: number;
+  send(data: string | Uint8Array): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: 'open' | 'error', listener: () => void): void;
+  addEventListener(type: 'message', listener: (event: { data: unknown }) => void): void;
+  addEventListener(
+    type: 'close',
+    listener: (event: { code: number; reason: string }) => void
+  ): void;
 };
 
 export type RequestOptions = { signal?: AbortSignal; timeoutMs?: number };
@@ -31,9 +50,12 @@ export type DigestQuery = { max?: number };
 export type ChatListQuery = Pick<PageQuery, 'limit'>;
 export type BuildLogQuery = { cursor?: number; limit?: number };
 
-const provider = z.enum(['aws-ec2', 'vercel', 'kilo-managed']);
+const requestProvider = z.enum(['aws-ec2', 'kilo-managed']);
+/** Responses still name the retired `vercel` provider for sandboxes created before it retired. */
+const provider = z.enum([...requestProvider.options, 'vercel']);
 const size = z.enum(['small', 'medium', 'large']);
 const persistence = z.enum(['durable', 'ephemeral']);
+const repositoryPolicy = z.literal('isolated-read-only');
 const repository = z.object({
   platform: z.enum(['github', 'gitlab']),
   fullName: z
@@ -52,8 +74,9 @@ const repository = z.object({
 });
 const sandboxInput = z
   .strictObject({
-    provider: provider.optional(),
+    provider: requestProvider.optional(),
     size: size.optional(),
+    repositoryPolicy: repositoryPolicy.optional(),
     /**
      * One repository without an environment. With an environment, up to one
      * entry per repository, each a branch override for a member the environment
@@ -69,6 +92,13 @@ const sandboxInput = z
     path: ['repositories'],
     message: 'One repository per sandbox without an environment',
   });
+const sandboxPreflight = z.object({
+  repositoryPolicy,
+  provider: z.literal('kilo-managed'),
+  organizationId: z.string(),
+  repository: z.string(),
+  model: z.string(),
+});
 const sandboxUpdate = z.strictObject({ label: z.string().min(1).max(200).nullable() });
 const sandbox = z.object({
   id: z.string(),
@@ -86,6 +116,7 @@ const sandbox = z.object({
   size: size.nullable(),
   persistence: persistence.nullable(),
   workspaceMode: z.enum(['blank', 'repository', 'environment']).nullable(),
+  repositoryPolicy: repositoryPolicy.optional(),
   repositories: z.array(
     z.object({ platform: z.string(), fullName: z.string(), branch: z.string().nullable() })
   ),
@@ -96,7 +127,8 @@ const sandbox = z.object({
   createdAt: z.string().nullable(),
   updatedAt: z.string().nullable(),
   deletionState: z.enum(['active', 'deleting', 'deleted']),
-  errorCode: z.literal('quota_exceeded').nullable(),
+  // Why the sandbox failed. The server may add codes, so any string is accepted.
+  errorCode: z.string().nullable(),
 });
 const lifecycle = z.object({
   operationId: z.uuid(),
@@ -293,6 +325,7 @@ export const wire = {
   me,
   options,
   sandbox,
+  sandboxPreflight,
   sandboxPage: z.object({ items: z.array(sandbox), nextCursor: z.uuid().nullable() }),
   lifecycle,
   preview,
@@ -337,6 +370,14 @@ export type Me = z.infer<typeof me>;
 export type SandboxOptions = z.infer<typeof options>;
 export type SandboxInfo = z.infer<typeof sandbox>;
 export type CreateSandboxInput = z.input<typeof sandboxInput>;
+export type SandboxPreflightInput = Omit<
+  CreateSandboxInput,
+  'repositoryPolicy' | 'provider' | 'repositories' | 'profileId' | 'environmentId'
+> & {
+  repositoryPolicy: 'isolated-read-only';
+  provider?: 'kilo-managed';
+  repositories: [{ platform: 'github'; fullName: string; branch: string }];
+};
 export type UpdateSandboxInput = z.input<typeof sandboxUpdate>;
 export type ChangeScope = z.infer<typeof changeScope>;
 export type PreviewInput = Omit<z.input<typeof previewInput>, 'port'>;

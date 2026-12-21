@@ -2,7 +2,7 @@ import type { FeatureValue } from '@kilocode/web-shared/lib/feature-detection';
 import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import type { MicrodollarUsage, Organization } from '@kilocode/db';
-import type { CustomPricingTiers } from '@kilocode/db/schema-types';
+import type { ModelPricing } from '@kilocode/db/schema-types';
 import type { AnswerRoutingUsage, RoutingUsageMetadata } from '@kilocode/usage-contracts';
 import type { GatewayApiKind } from '@kilocode/usage-contracts';
 import type { SystemPromptKind } from '@kilocode/web-shared/lib/ai-gateway/system-prompt-kind';
@@ -94,7 +94,7 @@ export type NotYetCostedUsageStats = {
 export type JustTheCostsUsageStats = {
   cost_mUsd: number;
   /**
-   * The real cost before any free/BYOK/promo zeroing. Set by processTokenData.
+   * The upstream cost before any free/BYOK/promo zeroing, estimated for direct keys without a reported cost.
    * In microdollars, the same unit as `cost_mUsd`; the row stores it in `market_cost`.
    */
   market_cost?: number;
@@ -106,6 +106,8 @@ export type JustTheCostsUsageStats = {
   nonInferenceCost_mUsd?: number;
   inputTokens: number;
   outputTokens: number;
+  /** Subset of outputTokens used for pricing only. */
+  reasoningTokens?: number;
   cacheWriteTokens: number;
   cacheHitTokens: number;
   is_byok: boolean | null;
@@ -149,8 +151,8 @@ export type MicrodollarUsageContext = SharedUsageRecordFields & {
   requested_model: string;
   /** Context is immutable and always known; the row column is nullable. */
   readonly is_free: boolean;
-  /** The requested custom LLM's pricing, which takes precedence over custom pricing. */
-  custom_llm_pricing: CustomPricingTiers | null;
+  /** The serving route's rates at request start, after applying any UTC schedule. */
+  pricing: ModelPricing | null;
   promptInfo: PromptInfo;
   /** The row stores the same fact as `streamed`. */
   isStreaming: boolean;

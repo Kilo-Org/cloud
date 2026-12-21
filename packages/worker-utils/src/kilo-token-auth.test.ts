@@ -1,16 +1,153 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { SignJWT } from 'jose';
+import { getWorkerDb } from '@kilocode/db/client';
 
 import { clearSecretCacheForTest } from './cached-secret';
 import { KILO_TOKEN_MAX_LIFETIME_SECONDS, signKiloToken } from './kilo-token';
+import { DeviceSessionLookupError } from './device-session-auth';
 import {
+  findKiloUserPepper,
+  findKiloUserPepperWithDeviceSession,
   verifyKiloBearerAgainstCurrentPepper,
   verifyKiloBearerOrInternalAssertionAgainstCurrentPepper,
   type KiloUserPepperResult,
 } from './kilo-token-auth';
 import { signModernKiloToken } from './kilo-token-policy';
 
+vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn() }));
+
 const TEST_JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
+
+describe('findKiloUserPepper', () => {
+  beforeEach(() => {
+    vi.mocked(getWorkerDb).mockReset();
+  });
+
+  function fakeDb(rows: unknown[] | Error) {
+    const limit = vi.fn(async () => {
+      if (rows instanceof Error) throw rows;
+      return rows;
+    });
+    const select = vi.fn(() => ({
+      from: () => ({ where: () => ({ limit }) }),
+    }));
+    return { db: { select }, limit };
+  }
+
+  it('bounds connection and query time for the account lookup', async () => {
+    const { db } = fakeDb([
+      { api_token_pepper: 'pepper-current', blocked_at: null, blocked_reason: null },
+    ]);
+    vi.mocked(getWorkerDb).mockReturnValue(db as unknown as ReturnType<typeof getWorkerDb>);
+
+    await expect(findKiloUserPepper('fixture-connection', 'fixture-user')).resolves.toEqual({
+      pepper: 'pepper-current',
+      blocked: false,
+    });
+    expect(getWorkerDb).toHaveBeenCalledExactlyOnceWith('fixture-connection', {
+      connectionTimeoutMillis: 2_000,
+      query_timeout: 2_000,
+    });
+  });
+});
+
+describe('findKiloUserPepperWithDeviceSession', () => {
+  const dialect = new PgDialect();
+  const deviceSessionId = '11111111-1111-4111-8111-111111111111';
+
+  beforeEach(() => {
+    vi.mocked(getWorkerDb).mockReset();
+  });
+
+  function fakeDb(rows: unknown[] | Error) {
+    const limit = vi.fn(async () => {
+      if (rows instanceof Error) throw rows;
+      return rows;
+    });
+    const select = vi.fn((_fields: Record<string, unknown>) => ({
+      from: () => ({ where: () => ({ limit }) }),
+    }));
+    return { db: { select }, select, limit };
+  }
+
+  it('reads the account and live device session in one query on one connection', async () => {
+    const { db, select, limit } = fakeDb([
+      {
+        api_token_pepper: 'pepper-current',
+        blocked_at: null,
+        blocked_reason: null,
+        device_session_active: true,
+        checked_at: new Date(),
+      },
+    ]);
+    vi.mocked(getWorkerDb).mockReturnValue(db as unknown as ReturnType<typeof getWorkerDb>);
+
+    await expect(
+      findKiloUserPepperWithDeviceSession('fixture-connection', 'fixture-user', deviceSessionId)
+    ).resolves.toEqual({
+      pepper: 'pepper-current',
+      blocked: false,
+      deviceSessionActive: true,
+    });
+    expect(getWorkerDb).toHaveBeenCalledExactlyOnceWith('fixture-connection', {
+      connectionTimeoutMillis: 2_000,
+      query_timeout: 2_000,
+    });
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(limit).toHaveBeenCalledTimes(1);
+
+    const fields = select.mock.calls[0]![0];
+    const exists = dialect.sqlToQuery(fields.device_session_active as SQL);
+    expect(exists.sql).toContain('EXISTS (SELECT 1 FROM "device_sessions"');
+    expect(exists.sql).toContain('"device_sessions"."revoked_at" IS NULL');
+    expect(exists.params).toContain('fixture-user');
+    expect(dialect.sqlToQuery(fields.checked_at as SQL).sql).toBe('NOW()');
+  });
+
+  it('reports a missing user as undefined and a blocked account as blocked', async () => {
+    const missing = fakeDb([]);
+    vi.mocked(getWorkerDb).mockReturnValueOnce(
+      missing.db as unknown as ReturnType<typeof getWorkerDb>
+    );
+    await expect(
+      findKiloUserPepperWithDeviceSession('fixture-connection', 'fixture-user', deviceSessionId)
+    ).resolves.toBeUndefined();
+
+    const blocked = fakeDb([
+      {
+        api_token_pepper: null,
+        blocked_at: new Date(),
+        blocked_reason: 'fixture block',
+        device_session_active: false,
+        checked_at: new Date(),
+      },
+    ]);
+    vi.mocked(getWorkerDb).mockReturnValueOnce(
+      blocked.db as unknown as ReturnType<typeof getWorkerDb>
+    );
+    await expect(
+      findKiloUserPepperWithDeviceSession('fixture-connection', 'fixture-user', deviceSessionId)
+    ).resolves.toEqual({ pepper: null, blocked: true, deviceSessionActive: false });
+  });
+
+  it('scrubs lookup failures without SQL parameters or the original cause', async () => {
+    const { db } = fakeDb(new Error('connection postgres://secret failed'));
+    vi.mocked(getWorkerDb).mockReturnValue(db as unknown as ReturnType<typeof getWorkerDb>);
+
+    const error = await findKiloUserPepperWithDeviceSession(
+      'fixture-connection',
+      'fixture-user',
+      deviceSessionId
+    ).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(DeviceSessionLookupError);
+    expect((error as Error).message).toBe('Device session lookup unavailable');
+    expect((error as Error).cause).toBeUndefined();
+    expect(JSON.stringify(error)).not.toContain('secret');
+  });
+});
 
 const userResultByUserId = new Map<string, KiloUserPepperResult>();
 
@@ -491,6 +628,80 @@ describe('verifyKiloBearerAgainstCurrentPepper', () => {
     ).rejects.toThrow('connection refused');
   });
 
+  it('runs the pre-lookup payload predicate before account lookups and reports refusal', async () => {
+    const { token } = await signKiloToken({
+      userId: 'user-xyz-789',
+      pepper: 'pepper-current',
+      secret: TEST_JWT_SECRET,
+      expiresInSeconds: 3600,
+      env: 'production',
+    });
+    let lookupCount = 0;
+    const refusals: string[] = [];
+    const allowVerifiedPayload = vi.fn(() => false);
+
+    await expect(
+      verifyKiloBearerAgainstCurrentPepper({
+        token,
+        nextAuthSecret: TEST_JWT_SECRET,
+        workerEnv: 'production',
+        connectionString: 'postgres://test',
+        getUserPepper: async (...args) => {
+          lookupCount++;
+          return getUserPepper(...args);
+        },
+        allowVerifiedPayload,
+        onRefusal: reason => refusals.push(reason),
+      })
+    ).resolves.toBeNull();
+    expect(allowVerifiedPayload).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ kiloUserId: 'user-xyz-789', env: 'production' })
+    );
+    expect(lookupCount).toBe(0);
+    expect(refusals).toEqual(['payload_refused']);
+  });
+
+  it('forwards verified organizationId and cloudAgentAuthority claims', async () => {
+    const now = new Date();
+    const expiresAt = Math.floor(now.getTime() / 1000) + 3600;
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const cloudAgentAuthority = {
+      version: 1 as const,
+      ownerId: 'user-xyz-789',
+      parentSessionId: 'workspace_12345678-1234-4234-8234-123456789abc',
+      organizationId,
+      authorizationId: '12345678-1234-4234-8234-123456789abc',
+      expiresAt,
+    };
+    const { token } = await signModernKiloToken({
+      userId: 'user-xyz-789',
+      pepper: 'pepper-current',
+      secret: TEST_JWT_SECRET,
+      expiresInSeconds: 3600,
+      env: 'production',
+      audience: 'cloud-agent-next',
+      tokenPurpose: 'delegated-workload',
+      credentialExchange: false,
+      now,
+      extra: { organizationId, cloudAgentAuthority },
+    });
+
+    await expect(
+      verifyKiloBearerAgainstCurrentPepper({
+        token,
+        nextAuthSecret: TEST_JWT_SECRET,
+        workerEnv: 'production',
+        connectionString: 'postgres://test',
+        getUserPepper,
+        resourceAudience: { audience: 'cloud-agent-next', mode: 'allow-legacy' },
+      })
+    ).resolves.toEqual({
+      userId: 'user-xyz-789',
+      organizationId,
+      cloudAgentAuthority,
+    });
+  });
+
   it('rejects mutually configured audience policies explicitly', async () => {
     await expect(
       verifyKiloBearerAgainstCurrentPepper({
@@ -685,6 +896,57 @@ describe('C15 deviceSessionId compatibility', () => {
       userId: 'user-xyz-789',
       deviceSessionId,
     });
+    expect(lookup).toHaveBeenCalledWith('postgres://test', deviceSessionId, 'user-xyz-789');
+  });
+
+  it('uses one combined connection and query by default for device-session tokens', async () => {
+    vi.mocked(getWorkerDb).mockReset();
+    const select = vi.fn(() => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => [
+            {
+              api_token_pepper: 'pepper-current',
+              blocked_at: null,
+              blocked_reason: null,
+              device_session_active: true,
+              checked_at: new Date(),
+            },
+          ],
+        }),
+      }),
+    }));
+    vi.mocked(getWorkerDb).mockReturnValue({
+      select,
+    } as unknown as ReturnType<typeof getWorkerDb>);
+    const { token } = await signDeviceToken(deviceSessionId);
+
+    await expect(
+      verifyKiloBearerAgainstCurrentPepper({
+        token,
+        nextAuthSecret: { get: async () => TEST_JWT_SECRET },
+        workerEnv: 'production',
+        connectionString: 'postgres://test',
+      })
+    ).resolves.toEqual({ userId: 'user-xyz-789', deviceSessionId });
+    expect(getWorkerDb).toHaveBeenCalledTimes(1);
+    expect(select).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the custom device-session lookup dispatch when an override is supplied', async () => {
+    const { token } = await signDeviceToken(deviceSessionId);
+    const lookup = vi.fn(async () => true);
+
+    await expect(
+      verifyKiloBearerAgainstCurrentPepper({
+        token,
+        nextAuthSecret: { get: async () => TEST_JWT_SECRET },
+        workerEnv: 'production',
+        connectionString: 'postgres://test',
+        getUserPepper,
+        getActiveDeviceSession: lookup,
+      })
+    ).resolves.toEqual({ userId: 'user-xyz-789', deviceSessionId });
     expect(lookup).toHaveBeenCalledWith('postgres://test', deviceSessionId, 'user-xyz-789');
   });
 

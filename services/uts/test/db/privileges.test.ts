@@ -47,6 +47,7 @@ const APP_SELECT_TABLES = [
   'revocations',
   'revocation_feed_meta',
   'dpop_proofs',
+  'backchannel_logout_tokens',
   'personal_access_tokens',
   'org_bot_keys',
   'gate_passes',
@@ -90,6 +91,7 @@ const CLIENT_METADATA_COLUMNS = [
   'etag',
   'fetched_at',
   'cache_expires_at',
+  'cache_seconds',
 ];
 
 const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[] }> = {
@@ -113,6 +115,9 @@ const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[]
       'selected_sso_connection',
       'selected_sso_organization',
       'selected_sso_activation',
+      'service_account_id',
+      'nonce',
+      'authorization_details',
     ],
     UPDATE: ['status', 'consumed_at', 'grant_id'],
   },
@@ -129,6 +134,9 @@ const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[]
       'country',
       'city',
       'sso_organization_id',
+      'provider_issuer',
+      'provider_client_id',
+      'provider_sid',
     ],
     UPDATE: ['last_seen_at'],
   },
@@ -174,6 +182,9 @@ const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[]
       'scopes',
       'gate_pass_id',
       'selected_sso_activation',
+      'service_account_id',
+      'resources',
+      'requires_review',
     ],
     UPDATE: ['status', 'revoked_at'],
   },
@@ -192,6 +203,8 @@ const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[]
       'selected_sso_connection',
       'selected_sso_organization',
       'sso_organization_id',
+      'service_account_id',
+      'authorization_details',
     ],
     UPDATE: ['status', 'revoked_at', 'revoke_reason', 'denied_audited_at'],
   },
@@ -208,6 +221,7 @@ const OAUTH_GUARDED_DELETES = [
   'third_party_refresh_tokens',
   'third_party_rotated_tokens',
   'dpop_proofs',
+  'backchannel_logout_tokens',
 ];
 
 const READER_VIEWS = [
@@ -232,6 +246,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   revocations: 'kind',
   revocation_feed_meta: 'rev',
   dpop_proofs: 'jti',
+  backchannel_logout_tokens: 'jti',
   gate_passes: 'account_id',
   personal_access_tokens: 'account_id',
   device_codes: 'device_code_hash',
@@ -978,6 +993,19 @@ describe('relation privileges', () => {
           'scope',
           'gate_pass_id',
           'expires_at',
+          'bot_user_id',
+        ],
+        oidc_trust_policies: [
+          'org_id',
+          'bot_user_id',
+          'name',
+          'issuer',
+          'audience',
+          'subject_pattern',
+          'extra_claims',
+          'max_ttl_seconds',
+          'created_by',
+          'gate_pass_id',
         ],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'INSERT'))
@@ -1074,6 +1102,7 @@ describe('relation privileges', () => {
           'return_to',
           'expires_at',
           'turnstile_passed',
+          'mailbox_recovery',
         ],
         sign_in_methods: [
           'account_id',
@@ -1175,6 +1204,8 @@ describe('relation privileges', () => {
           'cookie_hash',
           'expires_at',
           'vercel_ja4',
+          'provider_issuer',
+          'provider_sid',
         ],
         sign_in_signup_ja4: ['tx_hash', 'ja4', 'expires_at'],
         device_codes: [
@@ -1201,9 +1232,11 @@ describe('relation privileges', () => {
       ...AUTHORITY_CREDENTIAL_DELETES.map(table => app(`uts.${table}`, 'DELETE')),
       app('uts.sign_in_methods(legacy_credential_ref)', 'SELECT'),
       app('uts.passkey_credentials(imported_at)', 'SELECT'),
+      app('uts.oidc_trust_policies', 'SELECT'),
       ...Object.entries({
         personal_access_tokens: ['last_used_at', 'status', 'revoked_at', 'revoke_reason'],
         org_bot_keys: ['last_used_at', 'status', 'revoked_at', 'revoked_by', 'kept_at', 'kept_by'],
+        oidc_trust_policies: ['last_used_at', 'status', 'revoked_at', 'revoked_by'],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'UPDATE'))
       ),
@@ -1265,8 +1298,14 @@ describe('relation privileges', () => {
         'handle_amr',
         'sso_connection_id',
         'sso_organization_id',
+        'provider_issuer',
+        'provider_client_id',
+        'provider_sid',
       ].map(column => app(`uts.browser_sessions(${column})`, 'INSERT')),
       ...['jkt', 'jti', 'expires_at'].map(column => app(`uts.dpop_proofs(${column})`, 'INSERT')),
+      ...['issuer', 'client_id', 'jti', 'expires_at', 'feed_entries'].map(column =>
+        app(`uts.backchannel_logout_tokens(${column})`, 'INSERT')
+      ),
       ...['status', 'revoked_at', 'revoke_reason'].map(column =>
         app(`uts.device_sessions(${column})`, 'UPDATE')
       ),
@@ -1353,6 +1392,7 @@ describe('relation privileges', () => {
         'org_id',
         'source_bound',
         'server_migration',
+        'factory_binding',
         'sso_connection_id',
         'sso_organization_id',
       ].map(column => app(`uts.workflow_grants(${column})`, 'INSERT')),
@@ -1391,6 +1431,7 @@ describe('relation privileges', () => {
         'source_version',
         'credential_target_ref',
         'credential_recovery_required',
+        'request_digest',
       ].map(column => app(`uts.subject_operations(${column})`, 'SELECT')),
       ...[
         'operation_id',
@@ -1401,6 +1442,7 @@ describe('relation privileges', () => {
         'expires_at',
         'credential_target_ref',
         'credential_recovery_required',
+        'request_digest',
       ].map(column => app(`uts.subject_operations(${column})`, 'INSERT')),
       ...['intent_id', 'subject', 'state', 'batch_digest', 'applied_count'].map(column =>
         app(`uts.authority_holds(${column})`, 'SELECT')
@@ -1656,6 +1698,7 @@ describe('functions', () => {
     );
     expect(result.rows).toEqual([
       { routine: 'anonymous_writer', grantee: 'uts_app' },
+      { routine: 'bind_org_bot_keys_service_account', grantee: 'uts_app' },
       { routine: 'clear_credential_recovery', grantee: 'uts_kid_revoker' },
       { routine: 'email_start_play_budget_day_valid', grantee: 'uts_app' },
       { routine: 'end_long_transactions', grantee: 'uts_app' },
@@ -1663,11 +1706,18 @@ describe('functions', () => {
       { routine: 'feed_entries_of_statement', grantee: 'uts_app' },
       { routine: 'is_audit_event', grantee: 'uts_app' },
       { routine: 'is_audit_event', grantee: 'uts_import' },
+      { routine: 'is_current_credential_reset', grantee: 'uts_app' },
       { routine: 'is_current_web_invalidation_receipt', grantee: 'uts_app' },
+      { routine: 'is_current_workos_relink', grantee: 'uts_app' },
+      { routine: 'is_resource_set', grantee: 'uts_app' },
+      { routine: 'is_resource_set', grantee: 'uts_import' },
       { routine: 'is_scope', grantee: 'uts_app' },
       { routine: 'is_scope_set', grantee: 'uts_app' },
+      { routine: 'list_unbound_org_bot_key_orgs', grantee: 'uts_app' },
       { routine: 'lookup_bot_key', grantee: 'uts_pat' },
+      { routine: 'lookup_bot_key_v2', grantee: 'uts_pat' },
       { routine: 'lookup_pat_v2', grantee: 'uts_pat' },
+      { routine: 'lookup_pat_v3', grantee: 'uts_pat' },
       { routine: 'maintain_audit_partitions', grantee: 'uts_app' },
       { routine: 'revoke_signing_key', grantee: 'uts_kid_revoker' },
     ]);
@@ -1689,6 +1739,7 @@ describe('functions', () => {
       'uts.audit_partition_maintenance_at(timestamp with time zone,integer)',
       'uts.audit_partition_unrelayed_query(text)',
       'uts.authority_effect_digest(text,jsonb)',
+      'uts.bind_org_bot_keys_service_account(uuid,text)',
       'uts.check_credential_lifecycle_evidence()',
       'uts.check_sandbox_end_transition()',
       'uts.check_sandbox_issue_not_retired()',
@@ -1754,6 +1805,7 @@ describe('functions', () => {
       'uts.guard_mailbox_code_windows()',
       'uts.guard_mailbox_reservation_result()',
       'uts.guard_notice_transition()',
+      'uts.guard_oidc_trust_policy_revocation()',
       'uts.guard_operator_audit_event()',
       'uts.guard_operator_key_revocation()',
       'uts.guard_passkey_counter_use()',
@@ -1786,13 +1838,19 @@ describe('functions', () => {
       'uts.guard_workflow_grant_revocation()',
       'uts.guard_worktree_retirement_feed()',
       'uts.is_audit_event(jsonb)',
+      'uts.is_current_credential_reset(text,text)',
       'uts.is_current_web_invalidation_receipt(uuid,text,bigint)',
+      'uts.is_current_workos_relink(text,text)',
+      'uts.is_resource_set(text[])',
       'uts.is_scope_set(text[])',
       'uts.is_scope(text)',
+      'uts.list_unbound_org_bot_key_orgs(uuid,integer)',
       'uts.lock_sandbox_session(text)',
       'uts.lock_subject(text)',
       'uts.lookup_bot_key(bytea)',
+      'uts.lookup_bot_key_v2(bytea)',
       'uts.lookup_pat_v2(bytea)',
+      'uts.lookup_pat_v3(bytea)',
       'uts.maintain_audit_partitions()',
       'uts.protect_blocked_client_metadata()',
       'uts.protect_consumed_authorization_code()',
@@ -2470,6 +2528,14 @@ describe('Wave 2 Apple code revocation', () => {
     const subject = await insertAccount(owner);
     const code = await insertCode(owner, subject, 'native');
     await deleteCode(code, { subject });
+    expect(await codeExists(owner, code)).toBe(false);
+  });
+
+  it('commits an issued native code deletion with its SSF signal device-session evidence', async () => {
+    const owner = await db.connectAsOwner();
+    const subject = await insertAccount(owner);
+    const code = await insertCode(owner, subject, 'native');
+    await deleteCode(code, { subject, reason: 'ssf_signal' });
     expect(await codeExists(owner, code)).toBe(false);
   });
 

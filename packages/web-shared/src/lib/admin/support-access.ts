@@ -20,6 +20,50 @@ export const SUPPORT_READ_MAX_DURATION_SECONDS = 60 * 60;
 export const SUPPORT_WRITE_MAX_DURATION_SECONDS = 15 * 60;
 export const SUPPORT_WRITE_REQUEST_TTL_SECONDS = 30 * 60;
 
+/** The longest window a grant of the given class may issue. */
+export function supportMaxDurationSeconds(actionClass: SupportActionClass): number {
+  return actionClass === 'support_read'
+    ? SUPPORT_READ_MAX_DURATION_SECONDS
+    : SUPPORT_WRITE_MAX_DURATION_SECONDS;
+}
+
+/**
+ * The effective window a support grant writes: an omitted duration defaults to
+ * the class maximum and a larger request clamps to it. Callers that accept
+ * untrusted input validate positivity before calling.
+ */
+export function clampSupportDuration(
+  actionClass: SupportActionClass,
+  requested: number | undefined
+): number {
+  const maximum = supportMaxDurationSeconds(actionClass);
+  return Math.min(requested ?? maximum, maximum);
+}
+
+/**
+ * The target id an approval proof names: the organization, the grant it approves, and the
+ * window it issues.
+ */
+export function supportApprovalTargetId(
+  organizationId: string,
+  approval: { grantId: string; durationSeconds: number }
+): string {
+  return `${organizationId}/grant/${approval.grantId}/${approval.durationSeconds}s`;
+}
+
+/**
+ * The target id an emergency-issue proof names: the organization and the exact
+ * effective window it issues (defaulted to and capped at the write maximum).
+ * Middleware-derived and resolver-minted proofs both use this formatter.
+ */
+export function supportEmergencyIssueTargetId(
+  organizationId: string,
+  durationSeconds?: number
+): string {
+  const effective = clampSupportDuration('support_write', durationSeconds);
+  return `${organizationId}/duration/${effective}s`;
+}
+
 export type SupportDecision =
   | 'member'
   | 'support_grant'
@@ -165,6 +209,7 @@ function writeEntries(entries: readonly WriteEntry[]): SupportAllowEntry[] {
 
 const ORGANIZATION_READS: readonly ReadEntry[] = [
   ['organizations.withMembers'],
+  ['organizations.trialStatus'],
   ['organizations.usageStats'],
   ['usageAnalytics.getCoverage'],
   ['usageAnalytics.getSummary', 'billing'],
@@ -191,7 +236,7 @@ const ORGANIZATION_READS: readonly ReadEntry[] = [
   ['organizations.mcpGuardrails.list', 'manage'],
   ['organizations.modes.list'],
   ['organizations.modes.getById'],
-  ['organizations.sso.getConfig'],
+  ['organizations.sso.getConfig', 'manage'],
   ['organizations.usageDetails.getFeatureAdoption'],
   ['organizations.usageDetails.getRecommendations'],
   ['organizations.usageDetails.getAIAdoptionTimeseries'],
@@ -310,8 +355,6 @@ export const SUPPORT_NEVER_KEYS: readonly string[] = [
   'byok.create',
   'byok.update',
   'byok.delete',
-  'organizations.vercelCompute.add',
-  'organizations.vercelCompute.remove',
   'organizations.cloudAgentNext.createWorktreeChat',
   'organizations.kiloclaw.createAgent',
   'organizations.kiloclaw.destroy',
@@ -365,22 +408,6 @@ export function supportEntrySatisfiesRoles(
 }
 
 /**
- * Support access is binary. Only the exact string `true` enables enforcement;
- * unset, `false`, or any other value is OFF — except in a confirmed Vercel
- * production deployment, where enforcement is pinned on so a missing or
- * misspelled value cannot restore unconditional platform-admin owner access,
- * mirroring `isAdminStepUpEnabled`. This module stays dependency-free, so it
- * reads the deployment identity from the environment directly instead of
- * importing `isConfirmedProductionRuntime` from the server-only config.
- */
-export function isSupportAccessEnabled(): boolean {
-  if (process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production') {
-    return true;
-  }
-  return process.env.SUPPORT_ACCESS_ENABLED === 'true';
-}
-
-/**
  * Narrow step-up port. The implementation lives in `support-step-up.ts` and
  * delegates to PR2's session-bound guard.
  */
@@ -411,9 +438,9 @@ export type SupportStepUpPort = {
      */
     approval?: { grantId: string; durationSeconds: number };
     /**
-     * The effective duration an emergency issue will write, after the default
-     * and cap. When present the proof binds it, so a proof confirmed for one
-     * duration issues no other.
+     * The effective duration an emergency issue will write. Omitted defaults to
+     * and larger values clamp to the write maximum, so a proof confirmed for
+     * one duration issues no other.
      */
     durationSeconds?: number;
     credential?: SupportStepUpCredential;

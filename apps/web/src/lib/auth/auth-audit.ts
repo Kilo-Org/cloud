@@ -17,14 +17,16 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { networkIdentity } from '@kilocode/worker-utils/client-geo';
 import { runAfterResponse } from '@/lib/after-response';
 
 /**
  * Durable record of a self-service authentication action, success or failure.
  *
  * Every event is emitted as an `event:"auth_action"` structured log line
- * (Axiom `vercel` dataset), which carries the request IP the table
- * deliberately does not store. The table `auth_audit_logs` keeps only events
+ * (Axiom `vercel` dataset), which carries a keyed hash of the request's
+ * normalized network rather than the raw IP the table deliberately does not
+ * store. The table `auth_audit_logs` keeps only events
  * that name a subject (a user id or an email): every such success, and every
  * such failure that no rate limit or cap refused. A code lockout is stored
  * once, for the wrong code that locked the account (design section 10 item 6,
@@ -85,7 +87,7 @@ export type AuthActionEvent = {
   stored: boolean;
   /** Whether the row was written; false when it is not stored or the insert failed. */
   persisted: boolean;
-  ip: string | null;
+  ipHash: string | null;
   route: string | null;
 };
 
@@ -132,8 +134,31 @@ export async function authAuditRequestFromCurrentRequest(): Promise<AuthAuditReq
 }
 
 const EMAIL_HASH_DOMAIN = 'auth-audit-email:v1:';
+const IP_HASH_DOMAIN = 'auth-audit-ip:v1:';
 
 let reportedMissingHashKey = false;
+
+async function readAuditHashSecret(): Promise<string | null> {
+  const secret = await readNextAuthSecret().catch(() => '');
+  if (!secret) {
+    if (!reportedMissingHashKey) {
+      reportedMissingHashKey = true;
+      captureException(new Error('auth audit email hash key NEXTAUTH_SECRET is empty'), {
+        tags: { operation: 'auth_audit_email_hash_key' },
+      });
+    }
+    return null;
+  }
+  return secret;
+}
+
+function keyedHash(secret: string, value: string): string {
+  return createHmac('sha256', secret).update(value).digest('base64url');
+}
+
+function networkHash(secret: string, network: string): string {
+  return keyedHash(secret, `${IP_HASH_DOMAIN}${network}`);
+}
 
 /**
  * Keyed hash of the normalized address (HMAC-SHA256 under NEXTAUTH_SECRET,
@@ -145,19 +170,21 @@ let reportedMissingHashKey = false;
  * misconfiguration is reported once per process.
  */
 export async function authAuditEmailHash(email: string): Promise<string | null> {
-  const secret = await readNextAuthSecret().catch(() => '');
-  if (!secret) {
-    if (!reportedMissingHashKey) {
-      reportedMissingHashKey = true;
-      captureException(new Error('auth audit email hash key NEXTAUTH_SECRET is empty'), {
-        tags: { operation: 'auth_audit_email_hash_key' },
-      });
-    }
-    return null;
-  }
-  return createHmac('sha256', secret)
-    .update(`${EMAIL_HASH_DOMAIN}${normalizeEmail(email)}`)
-    .digest('base64url');
+  const secret = await readAuditHashSecret();
+  return secret === null ? null : keyedHash(secret, `${EMAIL_HASH_DOMAIN}${normalizeEmail(email)}`);
+}
+
+/**
+ * Keyed hash of the client's normalized network (`/24` for IPv4, `/48` for
+ * IPv6, IPv4-mapped IPv6 as IPv4 `/24`), domain-separated from the email hash.
+ * Null for a missing/malformed address or when the signer is unavailable; a
+ * raw address or an unkeyed digest is never emitted.
+ */
+export async function authAuditIpHash(ip: string | null): Promise<string | null> {
+  const network = networkIdentity(ip);
+  if (network === null) return null;
+  const secret = await readAuditHashSecret();
+  return secret === null ? null : networkHash(secret, network);
 }
 
 const AuditCode = z.string().regex(/^[a-z0-9][a-z0-9_.:-]{0,63}$/);
@@ -216,10 +243,10 @@ async function responseFailureCode(response: Response): Promise<string> {
   return `http_${response.status}`;
 }
 
-async function subjectEmailHash(email: string | null | undefined): Promise<string | null> {
-  if (!email) return null;
+function subjectEmailHash(secret: string | null, email: string | null | undefined): string | null {
+  if (secret === null || !email) return null;
   try {
-    return await authAuditEmailHash(email);
+    return keyedHash(secret, `${EMAIL_HASH_DOMAIN}${normalizeEmail(email)}`);
   } catch (error) {
     captureException(error, { tags: { operation: 'auth_audit_email_hash' } });
     return null;
@@ -488,30 +515,40 @@ async function writeAuthEvent(
   const failureReason =
     entry.outcome === 'failure' ? auditCode(entry.failureReason, 'failureReason') : null;
   const stored = isStoredEntry(entry, failureReason, rateLimited);
-  const row = stored
-    ? {
-        action: entry.action,
-        outcome: entry.outcome,
-        user_id: requestedUserId,
-        method,
-        failure_reason: failureReason,
-        subject_email_hash: await subjectEmailHash(entry.email),
-        metadata: entry.metadata ?? null,
-      }
-    : null;
+  // Snapshot the entry before the callback runs so caller mutations after
+  // return cannot alter the deferred audit record.
+  const action = entry.action;
+  const outcome = entry.outcome;
+  const email = entry.email;
+  const metadata = entry.metadata ?? null;
+  const ip = request.ip;
+  const route = request.route;
 
   await runAfterResponse(async () => {
+    const network = networkIdentity(ip);
+    // Read the signing key once per event, and only when a hash needs it: both
+    // the email and the network hash derive from it.
+    const secret = email || network !== null ? await readAuditHashSecret() : null;
+    const ipHash = secret === null || network === null ? null : networkHash(secret, network);
     let auditLogId: string | null = null;
-    if (row) {
+    if (stored) {
       try {
-        const inserted = await insertAuthAuditRow(row);
+        const inserted = await insertAuthAuditRow({
+          action,
+          outcome,
+          user_id: requestedUserId,
+          method,
+          failure_reason: failureReason,
+          subject_email_hash: subjectEmailHash(secret, email),
+          metadata,
+        });
         auditLogId = inserted.id;
         // The insert may have anonymized the subject after account deletion.
         userId = inserted.userId;
       } catch (error) {
         captureException(error, {
           tags: { operation: 'auth_audit_insert' },
-          extra: { action: entry.action },
+          extra: { action },
         });
         // The insert never established the account's post-deletion state (a
         // deletion may hold the subject row past the audit deadline), and an
@@ -524,16 +561,16 @@ async function writeAuthEvent(
     try {
       currentSink({
         event: 'auth_action',
-        action: entry.action,
-        outcome: entry.outcome,
+        action,
+        outcome,
         userId,
         method,
         failureReason,
         auditLogId,
         stored,
         persisted: auditLogId !== null,
-        ip: request.ip,
-        route: request.route,
+        ipHash,
+        route,
       });
     } catch (error) {
       captureException(error, { tags: { operation: 'auth_action_log' } });

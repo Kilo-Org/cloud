@@ -11,6 +11,7 @@ export const TEST_BYOK_ONLY_PROVIDERS_CONFIG: ByokOnlyProvidersConfig = {
       excludes: ['gpt-oss'],
       providers: ['amazon-bedrock'],
       includePaidEnterprise: true,
+      note: 'Admin-only reason for the restriction.',
     },
     { includes: ['claude'], providers: ['anthropic'], includePaidEnterprise: false },
   ],

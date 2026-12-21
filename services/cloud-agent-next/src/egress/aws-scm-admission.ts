@@ -64,7 +64,10 @@ export function allowPublicScmDownload(request: {
 }
 
 export async function admitAwsScm<G extends ScopedScmGrant, C extends AwsScopedEgressContext<G>>(
-  deps: Pick<ScopedScmAdmissionDependencies<G, C>, 'resolve' | 'persist' | 'memberIds'> & {
+  deps: Pick<
+    ScopedScmAdmissionDependencies<G, C>,
+    'resolve' | 'persist' | 'revalidate' | 'memberIds'
+  > & {
     env: Env;
     identity: AwsEgressIdentity<G, C>;
   },
@@ -93,6 +96,7 @@ export async function admitAwsScm<G extends ScopedScmGrant, C extends AwsScopedE
       readContext: deps.identity.readContext,
       resolve: deps.resolve,
       persist: deps.persist,
+      ...(deps.revalidate ? { revalidate: deps.revalidate } : {}),
       memberIds: deps.memberIds,
       allowUnmanagedTarget: allowPublicScmDownload,
       now: deps.identity.now,

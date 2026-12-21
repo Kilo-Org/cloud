@@ -38,28 +38,40 @@ function stsBinding(bundle = okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }
 describe('readSessionIngestSecret', () => {
   it.each(NAMES)('reads %s from the bundle', async name => {
     const sts = stsBinding(okBundle({ [name]: 'bundled-value' }));
-    await expect(readSessionIngestSecret({ STS: sts.binding }, name)).resolves.toBe(
-      'bundled-value'
-    );
+    await expect(
+      readSessionIngestSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
+        name
+      )
+    ).resolves.toBe('bundled-value');
     expect(sts.getBundle).toHaveBeenCalledOnce();
   });
 
   it('refuses a name not served by STS', async () => {
     const sts = stsBinding(okBundle({}, ['INTERNAL_API_SECRET']));
     await expect(
-      readSessionIngestSecret({ STS: sts.binding }, 'INTERNAL_API_SECRET')
+      readSessionIngestSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
+        'INTERNAL_API_SECRET'
+      )
     ).rejects.toBeInstanceOf(SecretUnavailableError);
   });
 
   it('fails closed without STS', async () => {
-    await expect(readSessionIngestSecret({}, 'INTERNAL_API_SECRET')).rejects.toThrow(
-      /STS service binding is missing/
-    );
+    await expect(
+      readSessionIngestSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key' },
+        'INTERNAL_API_SECRET'
+      )
+    ).rejects.toThrow(/STS service binding is missing/);
   });
 
   it('serves every read in an isolate from one bundle call', async () => {
     const sts = stsBinding();
-    const env = { STS: sts.binding };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: sts.binding,
+    };
     expect(await readSessionIngestSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
     expect(await readSessionIngestSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
     expect(sts.getBundle).toHaveBeenCalledOnce();
@@ -84,10 +96,16 @@ describe('the selected STS read marker', () => {
     const empty = stsBinding(okBundle({ SESSION_SHARE_JWT_SECRET: '' }));
     const served = stsBinding(okBundle({ SESSION_SHARE_JWT_SECRET: 'bundle-share' }));
 
-    await readSessionIngestSecret({ STS: empty.binding }, 'SESSION_SHARE_JWT_SECRET');
+    await readSessionIngestSecret(
+      { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: empty.binding },
+      'SESSION_SHARE_JWT_SECRET'
+    );
     expect(markerLines(log)).toEqual([]);
 
-    const env = { STS: served.binding };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: served.binding,
+    };
     await readSessionIngestSecret(env, 'SESSION_SHARE_JWT_SECRET');
     await readSessionIngestSecret(env, 'SESSION_SHARE_JWT_SECRET');
 

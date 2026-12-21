@@ -28,10 +28,11 @@ import {
   httpsFeedSources,
   type RevocationListWire,
 } from '@kilocode/uts-contracts';
-import { SignJWT, calculateJwkThumbprint, decodeJwt, exportJWK, generateKeyPair } from 'jose';
+import { decodeJwt } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
 import { startFakeSts } from './fake-sts';
+import { dpopKey } from './dpop';
 import { localDatabaseUrl, lookupInferencePatId } from './e2e-store';
 
 const base = z.url().parse(process.env.UTS_E2E_BASE_URL);
@@ -141,17 +142,7 @@ async function feedUntil(found: (list: RevocationListWire) => boolean, limitS = 
 
 /** A first-party grant through the development sign-in: the CLI or the mobile app. */
 async function grant(client: 'kilo-cli' | 'kilo-mobile') {
-  const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
-  const jwk = await exportJWK(publicKey);
-  const proof = () =>
-    new SignJWT({
-      jti: randomUUID(),
-      htm: 'POST',
-      htu: `${issuer}/token`,
-      iat: Math.floor(Date.now() / 1000),
-    })
-      .setProtectedHeader({ alg: 'EdDSA', typ: 'dpop+jwt', jwk })
-      .sign(privateKey);
+  const key = await dpopKey({ issuer });
   const verifier = randomBytes(32).toString('base64url');
   const redirect = client === 'kilo-cli' ? CLI_CALLBACK : MOBILE_CALLBACK;
   const authorize = new URL('authorize', base);
@@ -163,7 +154,7 @@ async function grant(client: 'kilo-cli' | 'kilo-mobile') {
     code_challenge_method: 'S256',
     scope: client === 'kilo-cli' ? 'uts:pats.manage' : 'notifications:badges.read',
     state: 'subjects-e2e',
-    dpop_jkt: await calculateJwkThumbprint(jwk, 'sha256'),
+    dpop_jkt: key.jkt,
   })) {
     authorize.searchParams.set(name, value);
   }
@@ -178,7 +169,7 @@ async function grant(client: 'kilo-cli' | 'kilo-mobile') {
   const token = async (form: Record<string, string>) => {
     const response = await fetch(new URL('token', base), {
       method: 'POST',
-      headers: { DPoP: await proof() },
+      headers: { DPoP: await key.proof() },
       body: new URLSearchParams({ client_id: client, ...form }),
     });
     const body = z

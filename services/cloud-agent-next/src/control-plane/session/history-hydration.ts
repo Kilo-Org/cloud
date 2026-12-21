@@ -7,6 +7,7 @@ import {
   persistedKiloSdkMessageHistorySchema,
 } from '@kilocode/session-ingest-contracts';
 import type { SessionIngestBinding } from '../../session-ingest-binding.js';
+import { SESSION_INGEST_SERVICE_AUTHORIZATION_HEADER } from '../../session-ingest-auth.js';
 import { MAX_INGEST_EVENT_BYTES, slimPersistedKilocodeEvent } from '../../shared/ingest-frame.js';
 import type { StoredEvent } from '../../websocket/types.js';
 import type { SessionEventQueries } from './event-queries.js';
@@ -221,6 +222,8 @@ export async function hydrateSessionHistory(input: {
   userId: string;
   /** Credential headers of the export call; empty for the service binding. */
   ingestCredential?: Readonly<Record<string, string>>;
+  /** The `session-ingest:rpc.cloud-agent` STS token of the export call; `undefined` sends none. */
+  ingestAuth?: () => Promise<string | undefined>;
   isCurrent: () => boolean;
   broadcast: (event: StoredEvent) => void;
 }): Promise<void> {
@@ -308,12 +311,16 @@ export async function hydrateSessionHistory(input: {
   if (!isRoot && state.phase !== 'applying') {
     input.db.delete(historyImport).where(eq(historyImport.kilo_session_id, scope)).run();
     state = { phase: 'reading', pageSize: 100, omittedItemCount: 0 };
+    const exportToken = await input.ingestAuth?.();
     const response = await input.ingest.fetch(
       new Request(
         `https://session-ingest/internal/session/${encodeURIComponent(input.kiloSessionId)}/export`,
         {
           headers: {
             ...input.ingestCredential,
+            ...(exportToken === undefined
+              ? {}
+              : { [SESSION_INGEST_SERVICE_AUTHORIZATION_HEADER]: `Bearer ${exportToken}` }),
             'X-Kilo-User-Id': input.userId,
           },
           signal: AbortSignal.timeout(CHILD_EXPORT_MS),
@@ -522,6 +529,7 @@ export async function hydrateSessionHistory(input: {
           },
           queries: input.queries,
           partText: input.partText,
+          rootKiloSessionId: input.rootKiloSessionId ?? input.kiloSessionId,
           seed: true,
         });
         if (stored !== null) input.broadcast(stored);

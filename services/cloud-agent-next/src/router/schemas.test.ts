@@ -17,8 +17,10 @@ import {
   StartSessionOutput,
   StartSessionInput,
   SyncWorktreeBranchInput,
+  TransientErrorResponse,
   branchNameSchema,
 } from './schemas.js';
+import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
 import { parseCanonicalBitbucketCloneUrl } from '../types.js';
 import { SAFE_FAILURE_MESSAGE_MAX_LENGTH } from '../session/safe-failure-projection.js';
 
@@ -608,6 +610,33 @@ describe('legacy live attachment input compatibility', () => {
       PrepareSessionInput.safeParse({ ...input, bitbucketRepositoryUuid: undefined }).success
     ).toBe(false);
     expect(PrepareSessionInput.safeParse({ ...input, platform: 'gitlab' }).success).toBe(false);
+  });
+
+  it('validates the GitHub expected head commit on prepareSession', () => {
+    const input = {
+      prompt: 'Review the pull request',
+      mode: 'code',
+      model: 'claude-sonnet-4-5-20250929',
+      githubRepo: 'acme/repo',
+      upstreamBranch: 'refs/pull/42/head',
+    };
+    expect(
+      PrepareSessionInput.safeParse({ ...input, githubExpectedHeadSha: 'a'.repeat(40) }).success
+    ).toBe(true);
+    expect(
+      PrepareSessionInput.safeParse({ ...input, githubExpectedHeadSha: 'abc123' }).success
+    ).toBe(false);
+    expect(
+      PrepareSessionInput.safeParse({ ...input, githubExpectedHeadSha: 'A'.repeat(40) }).success
+    ).toBe(false);
+    expect(
+      PrepareSessionInput.safeParse({
+        ...input,
+        githubRepo: undefined,
+        gitUrl: 'https://example.com/acme/repo.git',
+        githubExpectedHeadSha: 'a'.repeat(40),
+      }).success
+    ).toBe(false);
   });
 
   it('requires complete fenced context only for Bitbucket code-review sessions', () => {
@@ -1445,6 +1474,28 @@ describe('stacked workspace inputs', () => {
       }).success
     ).toBe(false);
   });
+});
+
+describe('TransientErrorResponse', () => {
+  it('accepts WRAPPER_FINALIZING as a retryable transient error code', () => {
+    expect(
+      TransientErrorResponse.parse({
+        error: 'WRAPPER_FINALIZING',
+        message: 'finalizing',
+        retryable: true,
+      })
+    ).toEqual({ error: 'WRAPPER_FINALIZING', message: 'finalizing', retryable: true });
+  });
+
+  it.each(RETRYABLE_RESULT_CODES.map(code => [code] as const))(
+    'accepts every canonical retryable code %s',
+    code => {
+      expect(
+        TransientErrorResponse.safeParse({ error: code, message: 'transient', retryable: true })
+          .success
+      ).toBe(true);
+    }
+  );
 });
 
 describe('worktree branch operation additions', () => {

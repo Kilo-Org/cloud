@@ -2,26 +2,25 @@ import {
   PreviewSessionBindingSchema,
   PreviewSessionClaimsSchema,
   PreviewSessionOwnerSchema,
+  UTS_PREVIEW_TICKET_AUDIENCE,
   previewTicketResource,
   type PreviewSessionIssueSchema,
 } from '@kilocode/uts-contracts';
-import { and, eq, gt, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, gt, gte, isNotNull, isNull, lt, notExists, or, sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import { writeSessionAudit } from '../bff/session-audit';
-import { subjectNotRevoked } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
-import { accounts, browserSessions, previewSessions, tickets } from '../db/schema';
+import { accounts, browserSessions, previewSessions, revocations, tickets } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
   authorityForBoundRow,
-  browserSessionSatisfiesOrgSsoById,
+  browserSessionSatisfiesOrgSso,
   lockSelectedOrgAuthority,
   orgAuthorityIsMember,
   orgAuthorityRole,
   originalConnectionLive,
 } from '../subjects/selected-sso';
-import { redeemTicket } from '../tickets/redeem';
 
 const parentDeadline = sql`least(${browserSessions.expiresAt}, ${browserSessions.idleExpiresAt})`;
 const parentMatches = and(
@@ -40,15 +39,26 @@ function allowedParent(db: UtsDb) {
     eq(browserSessions.status, 'active'),
     isNotNull(browserSessions.handleHash),
     eq(accounts.status, 'active'),
-    subjectNotRevoked(db, browserSessions.accountId, browserSessions.handleIssuedAt)
+    or(isNull(accounts.revokedBefore), lt(accounts.revokedBefore, browserSessions.handleIssuedAt)),
+    notExists(
+      db
+        .select({ id: revocations.id })
+        .from(revocations)
+        .where(
+          and(
+            eq(revocations.kind, 'subject'),
+            eq(revocations.subjectId, browserSessions.accountId),
+            gte(revocations.revokedBefore, browserSessions.handleIssuedAt)
+          )
+        )
+    )
   );
 }
-async function canPreview(
-  tx: UtsDb,
+function canPreview(
   row: {
     organizationId: string | null;
     accountId: string;
-    sessionId: string;
+    sessionId?: string | null;
     ssoConnectionId?: string | null;
     ssoOrganizationId?: string | null;
   },
@@ -64,13 +74,16 @@ async function canPreview(
     }) &&
     (row.organizationId === null ||
       (orgAuthorityIsMember(authority) &&
-        (await browserSessionSatisfiesOrgSsoById(tx, authority, row.sessionId, row.accountId))))
+        browserSessionSatisfiesOrgSso(authority, {
+          ssoConnectionId: row.ssoConnectionId ?? null,
+          ssoOrganizationId: row.ssoOrganizationId ?? null,
+        })))
   );
 }
 const entry = and(
   eq(tickets.status, 'issued'),
   eq(tickets.purpose, 'preview'),
-  eq(tickets.audience, 'cloud-agent-preview'),
+  eq(tickets.audience, UTS_PREVIEW_TICKET_AUDIENCE),
   eq(tickets.clientId, 'kilo-web')
 );
 
@@ -81,6 +94,9 @@ export async function inspectPreviewEntry(
   authority: OrgAuthorityAnswer | null,
   sessionSso?: OrgAuthority | null
 ) {
+  // Only immutable ticket identifiers are read before the selected-organization fence. Mutable
+  // session/account/revocation state must be read afterwards, under a fresh snapshot, so a
+  // concurrent hold or revocation cannot land between the read and the authority lock.
   const [bound] = await db
     .select({ accountId: tickets.accountId, orgId: tickets.orgId })
     .from(tickets)
@@ -102,7 +118,7 @@ export async function inspectPreviewEntry(
         sql`${parentDeadline} > statement_timestamp()`
       )
     );
-  return owner && (await canPreview(db, owner, authority, sessionSso))
+  return owner && canPreview(owner, authority, sessionSso)
     ? PreviewSessionOwnerSchema.parse({
         userId: owner.accountId,
         organizationId: owner.organizationId ?? undefined,
@@ -126,41 +142,57 @@ export async function issuePreviewSession(
       requestTime: sql<string>`statement_timestamp()::text`,
       accountId: tickets.accountId,
       orgId: tickets.orgId,
+      webSessionId: tickets.webSessionId,
     })
     .from(tickets)
     .where(and(match, gt(tickets.expiresAt, sql`statement_timestamp()`)))
     .for('update');
   if (!locked) return null;
-  if (locked.orgId !== null) await lockSelectedOrgAuthority(tx, locked.accountId, authority);
+  await lockSelectedOrgAuthority(tx, locked.accountId, authority);
   const deadline = sql`date_trunc('second', least(${parentDeadline}, ${locked.requestTime}::timestamptz + interval '1 hour'))`;
-  const [parent] = await tx
+  const [parentRow] = await tx
     .select({
-      ...parentAuthority,
+      sessionId: browserSessions.id,
+      ssoConnectionId: browserSessions.ssoConnectionId,
+      ssoOrganizationId: browserSessions.ssoOrganizationId,
       deadline: sql<string>`${deadline}::text`,
       expiry: sql<number>`extract(epoch FROM ${deadline})::integer`,
     })
-    .from(tickets)
-    .innerJoin(browserSessions, parentMatches)
+    .from(browserSessions)
     .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
     .where(
       and(
-        eq(tickets.ticketHash, ticketHash),
+        eq(browserSessions.id, sql`${locked.webSessionId}::uuid`),
+        eq(browserSessions.accountId, locked.accountId),
         allowedParent(tx),
         sql`${deadline} > ${locked.requestTime}::timestamptz`
       )
     );
-  if (!parent || !(await canPreview(tx, parent, authority, sessionSso))) return null;
-  const redeemed = await redeemTicket(
-    tx,
+  const parent = parentRow && {
+    ...parentRow,
+    organizationId: locked.orgId,
+    accountId: locked.accountId,
+  };
+  if (!parent || !canPreview(parent, authority, sessionSso)) return null;
+  const [consumed] = await tx
+    .update(tickets)
+    .set({ status: 'consumed', consumedAt: sql`now()` })
+    .where(and(match, eq(tickets.status, 'issued'), gt(tickets.expiresAt, sql`clock_timestamp()`)))
+    .returning({ status: tickets.status });
+  if (consumed === undefined) return null;
+  const ticketRef = ticketHash.toString('base64url').slice(0, 8);
+  await writeSessionAudit(tx, {
     environment,
-    ticketHash,
-    'cloud-agent-preview',
-    'preview',
-    resource,
-    authority,
-    sessionSso
-  );
-  if (redeemed.outcome !== 'redeemed') return null;
+    type: 'ai.kilo.uts.ticket.redeemed',
+    activity: 2,
+    accountId: locked.accountId,
+    attributes: {
+      ticketRef,
+      purpose: 'preview',
+      audience: UTS_PREVIEW_TICKET_AUDIENCE,
+      grantId: parent.sessionId,
+    },
+  });
   await tx
     .insert(previewSessions)
     .values({ ticketHash, credentialHash, binding, expiresAt: parent.deadline });
@@ -168,12 +200,12 @@ export async function issuePreviewSession(
     environment,
     type: 'ai.kilo.uts.preview_session.issued',
     activity: 1,
-    accountId: redeemed.accountId,
+    accountId: locked.accountId,
     system: true,
     attributes: {
-      ticketRef: ticketHash.toString('base64url').slice(0, 8),
-      sessionId: redeemed.grantId,
-      org: redeemed.orgId,
+      ticketRef,
+      sessionId: parent.sessionId,
+      org: locked.orgId,
       workload: 'cloud-agent-next',
     },
   });
@@ -216,7 +248,7 @@ export async function verifyPreviewSession(
     !row ||
     row.accountId !== binding.accountId ||
     row.organizationId !== binding.orgId ||
-    !(await canPreview(db, row, authority, sessionSso))
+    !canPreview(row, authority, sessionSso)
   ) {
     return null;
   }

@@ -120,6 +120,9 @@ export type CloudAgentPrepareSessionInput = {
   bitbucketPullRequestId?: number;
   bitbucketExpectedHeadSha?: string;
   githubPullRequestNumber?: number;
+  githubExpectedHeadSha?: string;
+  githubIntegrationId?: string;
+  githubAccessPurpose?: 'workflow' | 'agent';
   gitlabMergeRequestIid?: number;
   kilocodeOrganizationId?: string;
   envVars?: Record<string, string>;
@@ -227,6 +230,15 @@ export type CloudAgentInterruptOutput = {
   message: string;
   processesFound: boolean;
 };
+
+/** Shared wire contract for `getAnalysisCreditAdmission`. */
+export const analysisCreditAdmissionResultSchema = z.discriminatedUnion('outcome', [
+  z.object({ outcome: z.literal('admitted') }),
+  z.object({ outcome: z.literal('insufficient_credits'), message: z.string() }),
+  z.object({ outcome: z.literal('unavailable'), message: z.string() }),
+]);
+
+export type AnalysisCreditAdmissionResult = z.infer<typeof analysisCreditAdmissionResultSchema>;
 
 // ---------------------------------------------------------------------------
 // tRPC HTTP helpers

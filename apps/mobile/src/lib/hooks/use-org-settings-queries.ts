@@ -76,7 +76,7 @@ export function useOrgAvailableModels(organizationId: string | null, enabled: bo
 
 /**
  * The gateway's whole catalog, before the organization's policy filters it.
- * `useOrgAvailableModels` omits every denied model, so the deny list needs this
+ * `useOrgAvailableModels` omits denied models, so the editor needs this
  * one to show the models it blocks and let an admin allow them again — the same
  * unfiltered source the web editor's Models tab reads.
  */
@@ -112,9 +112,7 @@ export function useOrgGatewaySettings(organizationId: string | null, enabled: bo
 export type OrgGatewaySettings = RouterOutputs['organizations']['settings']['getGatewaySettings'];
 
 /**
- * Saves both access lists at once, as the web page's Save does: the procedure
- * takes the provider allow list and the model deny list together so one write
- * cannot drop the organization's default model against the other list.
+ * Saves provider access and explicit model changes in one policy update.
  */
 export function useSaveOrgModelAccess(organizationId: string | null, canManageBilling = false) {
   const trpc = useTRPC();

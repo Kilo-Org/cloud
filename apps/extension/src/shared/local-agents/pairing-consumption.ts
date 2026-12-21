@@ -7,20 +7,23 @@
 const DEFAULT_MAX_ENTRIES = 32;
 const DEFAULT_TTL_MS = 10 * 60_000;
 
-export type LocalAgentPairingConsumption = {
+export type BoundedTtlSet = {
   add(key: string): void;
+  delete(key: string): void;
   has(key: string): boolean;
 };
 
-export const createPairingConsumption = ({
-  maxEntries = DEFAULT_MAX_ENTRIES,
+export type LocalAgentPairingConsumption = BoundedTtlSet;
+
+export const createBoundedTtlSet = ({
+  maxEntries,
   now,
-  ttlMs = DEFAULT_TTL_MS,
+  ttlMs,
 }: {
-  maxEntries?: number;
+  maxEntries: number;
   now: () => number;
-  ttlMs?: number;
-}): LocalAgentPairingConsumption => {
+  ttlMs: number;
+}): BoundedTtlSet => {
   /* Insertion order is recency order: a re-add moves the key to the end. */
   const entries = new Map<string, number>();
 
@@ -50,6 +53,9 @@ export const createPairingConsumption = ({
         entries.delete(oldest.value);
       }
     },
+    delete: (key: string) => {
+      entries.delete(key);
+    },
     has: (key: string) => {
       prune();
 
@@ -57,3 +63,13 @@ export const createPairingConsumption = ({
     },
   };
 };
+
+export const createPairingConsumption = ({
+  maxEntries = DEFAULT_MAX_ENTRIES,
+  now,
+  ttlMs = DEFAULT_TTL_MS,
+}: {
+  maxEntries?: number;
+  now: () => number;
+  ttlMs?: number;
+}): LocalAgentPairingConsumption => createBoundedTtlSet({ maxEntries, now, ttlMs });

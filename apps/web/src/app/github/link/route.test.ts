@@ -148,6 +148,84 @@ describe('GET /github/link', () => {
     expect(mockedGetGitHubAppCredentials).toHaveBeenCalledWith('standard');
   });
 
+  test('accepts the Origin: null POST produced by the no-referrer consent page', async () => {
+    const { GET, POST } = await import('./route');
+    const consent = await GET(makeRequest('/github/link?token=signed-token') as never);
+    expect(consent.headers.get('referrer-policy')).toBe('no-referrer');
+
+    const response = await POST(
+      new NextRequest('http://localhost:3000/github/link?token=signed-token', {
+        method: 'POST',
+        headers: {
+          origin: 'null',
+          'sec-fetch-site': 'same-origin',
+        },
+      }) as never
+    );
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toContain('https://github.com/login/oauth/authorize');
+    expect(mockedCreateGitHubBotLinkState).toHaveBeenCalledTimes(1);
+  });
+
+  test('accepts a concrete Origin matching an alternate addressed host', async () => {
+    const { POST } = await import('./route');
+    const response = await POST(
+      new NextRequest('https://app.kilocode.ai/github/link?token=signed-token', {
+        method: 'POST',
+        headers: {
+          host: 'app.kilocode.ai',
+          'x-forwarded-proto': 'https',
+          origin: 'https://app.kilocode.ai',
+          'sec-fetch-site': 'same-origin',
+        },
+      }) as never
+    );
+
+    expect(response.status).toBe(303);
+    expect(mockedCreateGitHubBotLinkState).toHaveBeenCalledTimes(1);
+  });
+
+  test.each<[string, Record<string, string>]>([
+    ['cross-site with Origin: null', { origin: 'null', 'sec-fetch-site': 'cross-site' }],
+    ['same-site with Origin: null', { origin: 'null', 'sec-fetch-site': 'same-site' }],
+    ['Origin: null without Sec-Fetch-Site', { origin: 'null' }],
+    ['missing Origin and Sec-Fetch-Site', {}],
+    [
+      'matching Origin with cross-site Sec-Fetch-Site',
+      { origin: 'http://localhost:3000', 'sec-fetch-site': 'cross-site' },
+    ],
+    [
+      'foreign Origin with same-origin Sec-Fetch-Site',
+      { origin: 'https://evil.example', 'sec-fetch-site': 'same-origin' },
+    ],
+    [
+      'malformed Origin with same-origin Sec-Fetch-Site',
+      { origin: 'not-a-url', 'sec-fetch-site': 'same-origin' },
+    ],
+    [
+      'scheme-downgraded Origin against https addressed host',
+      {
+        host: 'app.kilo.ai',
+        'x-forwarded-proto': 'https',
+        origin: 'http://app.kilo.ai',
+        'sec-fetch-site': 'same-origin',
+      },
+    ],
+  ])('rejects POST %s with 403', async (_label, headers) => {
+    const { POST } = await import('./route');
+    const response = await POST(
+      new NextRequest('http://localhost:3000/github/link?token=signed-token', {
+        method: 'POST',
+        headers,
+      }) as never
+    );
+
+    expect(response.status).toBe(403);
+    expect(mockedGetGitHubAppCredentials).not.toHaveBeenCalled();
+    expect(mockedCreateGitHubBotLinkState).not.toHaveBeenCalled();
+  });
+
   test("picks credentials matching the integration's github_app_type", async () => {
     mockedGetPlatformIntegrationById.mockResolvedValue({
       id: PLATFORM_INTEGRATION_ID,

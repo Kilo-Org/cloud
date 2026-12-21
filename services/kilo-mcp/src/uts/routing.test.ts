@@ -3,8 +3,9 @@ import {
   KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
 } from '@kilocode/uts-contracts';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ORGANIZATION_ID_HEADER } from '../auth';
+import { clearSemanticCandidatesCache } from '../search-knn';
 import bundledCatalog from '../../catalog.json';
 import worker, { createMcpHandler } from '../index';
 import { fetchCatalogCall } from '../call';
@@ -316,6 +317,27 @@ describe('UTS MCP route authority', () => {
     }
   );
 
+  it.each([
+    { path: 'publicReports.getLeaderboardModelProviderUsage', input: {} },
+    { path: 'publicReports.getLeaderboardModelUsage', input: {} },
+    { path: 'publicReports.getLeaderboardProviderRace', input: {} },
+    { path: 'publicReports.listOssSponsors', input: undefined },
+  ])('binds an org invoke grant to the global public report $path', async ({ path, input }) => {
+    const exchange = vi.fn(async () => ['Bearer', 'delegated'].join(' '));
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ result: { data: [] } }));
+    await fetchCatalogCall({
+      row: catalog[path],
+      auth: { ...caller(exchange, true), organizationId },
+      input,
+      webBaseUrl,
+      fetchImpl,
+    });
+    expect(exchange).toHaveBeenCalledWith(path);
+    expect(new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).get(ORGANIZATION_ID_HEADER)).toBe(
+      organizationId
+    );
+  });
+
   it.each([row('user.getMe'), { ...row('agentProfiles.create'), kind: 'mutation' as const }])(
     'preserves the retry delay for the typed pre-dispatch 503 on $path',
     async procedure => {
@@ -448,6 +470,23 @@ describe('authorization server switch', () => {
       );
     }
   );
+
+  it('challenges the resource with a query string and refuses other paths or origins', () => {
+    const env = { ...fixture };
+    const challenge = (url: string) =>
+      utsChallenge(
+        new Request(url, { method: 'POST' }),
+        env,
+        new Response(null, { status: 401, headers: { 'www-authenticate': 'Bearer realm="OAuth"' } })
+      );
+    const response = challenge(`${resource}?codemode=false`);
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe(
+      `Bearer resource_metadata="http://localhost:8815${metadataPath}", scope="kilo-mcp:catalog.read"`
+    );
+    expect(challenge(`${resource}/extra?codemode=false`).status).toBe(404);
+    expect(challenge('https://evil.example/mcp?codemode=false').status).toBe(404);
+  });
 
   it('refuses every legacy consent route, including status poll and org picker', () => {
     const env = { ...fixture };
@@ -652,6 +691,10 @@ describe('UTS /mcp handler wiring', () => {
     return rpc('tools/call', { name: 'search', arguments: { query } });
   }
 
+  beforeEach(() => {
+    clearSemanticCandidatesCache();
+  });
+
   afterEach(() => {
     vi.mocked(readUtsRequest).mockReset();
     vi.restoreAllMocks();
@@ -700,8 +743,21 @@ describe('UTS /mcp handler wiring', () => {
       method: 'POST',
       org: organizationId,
     },
-    { path: 'user.listDeviceSessions', input: undefined, method: 'GET', org: undefined },
-  ])('forwards $path for tenant $org', async ({ path, input, method, org }) => {
+    {
+      path: 'user.listDeviceSessions',
+      input: undefined,
+      method: 'GET',
+      org: undefined,
+      query: '?input=%7B%7D',
+    },
+    {
+      path: 'models.list',
+      input: undefined,
+      method: 'GET',
+      org: undefined,
+      query: '?input=%7B%7D',
+    },
+  ])('forwards $path for tenant $org', async ({ path, input, method, org, query = '' }) => {
     const exchange = vi.fn(async () => 'Bearer delegated');
     vi.mocked(readUtsRequest).mockResolvedValue({ ...caller(exchange, true), organizationId: org });
     const web = vi
@@ -715,7 +771,7 @@ describe('UTS /mcp handler wiring', () => {
     );
     expect(await response.text()).toContain('Call completed');
     expect(exchange).toHaveBeenCalledWith(path);
-    expect(web).toHaveBeenCalledWith(`${webBaseUrl}/api/trpc/${path}`, {
+    expect(web).toHaveBeenCalledWith(`${webBaseUrl}/api/trpc/${path}${query}`, {
       method,
       redirect: 'manual',
       headers: {

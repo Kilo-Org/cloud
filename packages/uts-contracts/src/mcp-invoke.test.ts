@@ -64,6 +64,26 @@ describe('MCP invoke tenant binding', () => {
     }
   );
 
+  it.each([
+    'publicReports.getLeaderboardModelProviderUsage',
+    'publicReports.getLeaderboardModelUsage',
+    'publicReports.getLeaderboardProviderRace',
+    'publicReports.listOssSponsors',
+  ])('binds a signed organization to the global public report %s', path => {
+    const resource = mcpInvokeTenantForTarget(path, [
+      { type: 'object', properties: { limit: { type: 'integer' } } },
+    ]);
+
+    expect(resource).toEqual({ kind: 'resource' });
+    expect(mcpInvokeTenantMatches(null, undefined, resource)).toBe(true);
+    expect(mcpInvokeTenantMatches(org, {}, resource)).toBe(true);
+    expect(mcpInvokeTenantMatches(org, { organizationId: otherOrg }, resource)).toBe(false);
+
+    const inputless = mcpInvokeTenantForTarget(path, []);
+    expect(inputless).toEqual({ kind: 'resource' });
+    expect(mcpInvokeTenantMatches(org, undefined, inputless)).toBe(true);
+  });
+
   describe('guarded MCP targets', () => {
     it.each([
       'cliSessions.share',

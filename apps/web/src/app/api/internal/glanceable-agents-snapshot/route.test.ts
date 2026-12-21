@@ -171,6 +171,48 @@ describe('POST /api/internal/glanceable-agents-snapshot', () => {
     }
   );
 
+  it('answers 503 and warns once for credential unavailability', async () => {
+    mockedBuild.mockRejectedValue(
+      new ActiveSessionsReadError({ reason: 'credential_unavailable', stage: 'operation' })
+    );
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'Snapshot temporarily unavailable' });
+    expect(console.warn).toHaveBeenCalledTimes(1);
+    expect(console.warn).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'glanceable_agents_snapshot_outcome',
+        reason: 'credential_unavailable',
+        stage: 'operation',
+        status: 503,
+      })
+    );
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it('rethrows a non-retryable credential failure at error level', async () => {
+    const error = new ActiveSessionsReadError({
+      reason: 'credential_failure',
+      stage: 'operation',
+    });
+    mockedBuild.mockRejectedValue(error);
+
+    await expect(POST(request())).rejects.toBe(error);
+
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'glanceable_agents_snapshot_outcome',
+        reason: 'credential_failure',
+        stage: 'operation',
+        status: 500,
+      })
+    );
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
   it('preserves 503 when ingest does not return headers in time', async () => {
     mockFetch.mockRejectedValue(new ServiceFetchTimeoutError(4500, 4500, 'fetch_headers'));
     const response = await POST(request());
@@ -282,14 +324,14 @@ describe('POST /api/internal/glanceable-agents-snapshot', () => {
   it.each([
     { blocked_at: new Date(0).toISOString(), blocked_reason: null },
     { blocked_at: null, blocked_reason: 'test block' },
-  ])('returns a generic 500 and warns once for a blocked account (%j)', async account => {
+  ])('returns a generic 403 and warns once for a blocked account (%j)', async account => {
     const refusalId = crypto.randomUUID();
     mockFetch.mockResolvedValue(ingestResponse(401, refusalId));
     mockAccountLookup.mockResolvedValue(account);
 
     const response = await POST(request());
 
-    expect(response.status).toBe(500);
+    expect(response.status).toBe(403);
     expect(await response.text()).toBe('');
     expect([...response.headers]).toEqual([]);
     expect(mockAccountLookup).toHaveBeenCalledTimes(1);
@@ -306,7 +348,7 @@ describe('POST /api/internal/glanceable-agents-snapshot', () => {
         upstreamStatus: 401,
         refusalId,
         classification: 'account_blocked',
-        status: 500,
+        status: 403,
       })
     );
     expect(console.error).not.toHaveBeenCalled();

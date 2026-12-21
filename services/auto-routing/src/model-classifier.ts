@@ -1,3 +1,4 @@
+import { type StsBrokerEnv } from './secrets';
 import { classifyWithSystemOne } from '@kilocode/auto-routing-contracts/classifier';
 import type { ClassifierRunResult } from '@kilocode/auto-routing-contracts/classifier';
 import type {
@@ -10,7 +11,7 @@ import { createSystemOneClient } from './openrouter';
 export { ClassifierRunError } from '@kilocode/auto-routing-contracts/classifier';
 export type { ClassifierRunResult } from '@kilocode/auto-routing-contracts/classifier';
 
-type ClassifierEnv = Pick<Env, 'STS'>;
+type ClassifierEnv = Pick<Env, 'STS'> & StsBrokerEnv;
 
 export async function classifyNormalizedInput(
   env: ClassifierEnv,

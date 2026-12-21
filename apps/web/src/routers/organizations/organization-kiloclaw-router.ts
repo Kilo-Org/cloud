@@ -3,7 +3,13 @@ import 'server-only';
 import * as z from 'zod';
 import { TRPCError } from '@trpc/server';
 import { createTRPCRouter, UpstreamApiError } from '@kilocode/web-shared/lib/trpc/init';
-import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import {
+  generateApiToken,
+  generateKiloClawGoogleSetupToken,
+  TOKEN_EXPIRY,
+} from '@/lib/auth/kilo-token-signing';
+import { requireFreshGoogleSetupBrowserPrincipal } from '@/lib/kiloclaw/google-setup-session';
 import { KiloClawInternalClient, KiloClawApiError } from '@/lib/kiloclaw/kiloclaw-internal-client';
 import {
   AgentIdSchema,
@@ -15,7 +21,7 @@ import {
 import { kiloclawFilePathSchema } from '@/lib/kiloclaw/file-path-schema';
 import { pushPinToWorker } from '@/lib/kiloclaw/pin-sync';
 import { KiloClawUserClient } from '@/lib/kiloclaw/kiloclaw-user-client';
-import { encryptKiloClawSecret } from '@/lib/kiloclaw/encryption';
+import { kiloClawSecretSealer } from '@/lib/kiloclaw/encryption';
 import {
   MORNING_BRIEFING_INTERESTS_MAX_TOPICS,
   MORNING_BRIEFING_INTERESTS_MAX_TOPIC_LENGTH,
@@ -60,7 +66,14 @@ import {
   workerInstanceId,
 } from '@/lib/kiloclaw/instance-registry';
 import { clearSubscriptionLifecycleAfterInstanceDestroy } from '@/lib/kiloclaw/instance-lifecycle';
-import { encryptProvisionSecretsForWorker } from '@/lib/kiloclaw/provision-secrets';
+import {
+  encryptChannelsPatchForWorker,
+  encryptProvisionChannelsForWorker,
+  encryptProvisionSecretsForWorker,
+  encryptSecretsPatchForWorker,
+  SECRETS_PER_WRITE_MESSAGE,
+  withinSecretsPerWrite,
+} from '@/lib/kiloclaw/provision-secrets';
 import { handleProvisionError } from '@/lib/kiloclaw/provision-error-handler';
 import {
   organizationMemberProcedure,
@@ -240,7 +253,10 @@ const channelsSchema = z
 const updateConfigSchema = z.object({
   organizationId: z.uuid(),
   envVars: z.record(z.string(), z.string()).optional(),
-  secrets: z.record(z.string(), z.string().max(MAX_CUSTOM_SECRET_VALUE_LENGTH)).optional(),
+  secrets: z
+    .record(z.string(), z.string().max(MAX_CUSTOM_SECRET_VALUE_LENGTH))
+    .refine(withinSecretsPerWrite, { message: SECRETS_PER_WRITE_MESSAGE })
+    .optional(),
   channels: channelsSchema,
   kilocodeDefaultModel: kilocodeDefaultModelSchema.nullable().optional(),
   userTimezone: userTimezoneSchema.nullable().optional(),
@@ -277,35 +293,6 @@ const patchBotIdentitySchema = z.object({
 });
 
 // ── Helpers ────────────────────────────────────────────────────────
-
-function buildWorkerChannels(channels: z.infer<typeof updateConfigSchema>['channels']) {
-  if (!channels) return undefined;
-  return {
-    telegramBotToken: channels.telegramBotToken
-      ? encryptKiloClawSecret(channels.telegramBotToken)
-      : undefined,
-    discordBotToken: channels.discordBotToken
-      ? encryptKiloClawSecret(channels.discordBotToken)
-      : undefined,
-    slackBotToken: channels.slackBotToken
-      ? encryptKiloClawSecret(channels.slackBotToken)
-      : undefined,
-    slackAppToken: channels.slackAppToken
-      ? encryptKiloClawSecret(channels.slackAppToken)
-      : undefined,
-  };
-}
-
-function buildWorkerChannelsPatch(
-  channels: Omit<z.infer<typeof patchChannelsSchema>, 'organizationId'>
-) {
-  const result: Record<string, ReturnType<typeof encryptKiloClawSecret> | null | undefined> = {};
-  for (const [key, value] of Object.entries(channels)) {
-    if (value === undefined) continue;
-    result[key] = value === null ? null : encryptKiloClawSecret(value);
-  }
-  return result;
-}
 
 type KiloCodeConfigPublicResponse = Pick<
   KiloCodeConfigResponse,
@@ -538,14 +525,18 @@ export const organizationKiloclawRouter = createTRPCRouter({
         throwKiloClawProvisioningUnavailable();
       }
 
-      const encryptedSecrets = encryptProvisionSecretsForWorker(input.secrets);
+      // A fresh provision has no instance yet: the worker assigns it, and with it the sandbox a
+      // Cloud KMS secret binds, so secrets and channels are saved once the instance exists.
+      const client = new KiloClawInternalClient();
+      const sealer = kiloClawSecretSealer({ userId: ctx.user.id, instance: null }, client);
+      const encryptedSecrets = await encryptProvisionSecretsForWorker(input.secrets, sealer);
+      const channels = await encryptProvisionChannelsForWorker(input.channels, sealer);
       const expiresInSeconds = TOKEN_EXPIRY.thirtyDays;
       const kilocodeApiKey = await generateApiToken(ctx.user, undefined, {
         expiresIn: expiresInSeconds,
       });
       const kilocodeApiKeyExpiresAt = new Date(Date.now() + expiresInSeconds * 1000).toISOString();
 
-      const client = new KiloClawInternalClient();
       let result: Awaited<ReturnType<typeof client.provision>>;
       try {
         result = await client.provision(
@@ -553,7 +544,7 @@ export const organizationKiloclawRouter = createTRPCRouter({
           {
             envVars: input.envVars,
             encryptedSecrets,
-            channels: buildWorkerChannels(input.channels),
+            channels,
             kilocodeApiKey,
             kilocodeApiKeyExpiresAt,
             kilocodeDefaultModel: input.kilocodeDefaultModel ?? undefined,
@@ -586,7 +577,11 @@ export const organizationKiloclawRouter = createTRPCRouter({
       // Re-provision: same as provision but expects existing instance
       const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
 
-      const encryptedSecrets = encryptProvisionSecretsForWorker(input.secrets);
+      // Every secret binds the sandbox the instance's DO keeps across re-provisions.
+      const client = new KiloClawInternalClient();
+      const sealer = kiloClawSecretSealer({ userId: ctx.user.id, instance }, client);
+      const encryptedSecrets = await encryptProvisionSecretsForWorker(input.secrets, sealer);
+      const channels = await encryptProvisionChannelsForWorker(input.channels, sealer);
 
       const expiresInSeconds = TOKEN_EXPIRY.thirtyDays;
       const kilocodeApiKey = await generateApiToken(ctx.user, undefined, {
@@ -600,14 +595,13 @@ export const organizationKiloclawRouter = createTRPCRouter({
         .where(eq(kiloclaw_version_pins.instance_id, instance.id))
         .limit(1);
 
-      const client = new KiloClawInternalClient();
       try {
         return await client.provision(
           ctx.user.id,
           {
             envVars: input.envVars,
             encryptedSecrets,
-            channels: buildWorkerChannels(input.channels),
+            channels,
             kilocodeApiKey,
             kilocodeApiKeyExpiresAt,
             kilocodeDefaultModel: input.kilocodeDefaultModel ?? undefined,
@@ -721,11 +715,11 @@ export const organizationKiloclawRouter = createTRPCRouter({
       const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
       const { organizationId: _, ...channelFields } = input;
       const client = new KiloClawInternalClient();
-      return client.patchChannels(
-        ctx.user.id,
-        { channels: buildWorkerChannelsPatch(channelFields) },
-        workerInstanceId(instance)
+      const channels = await encryptChannelsPatchForWorker(
+        channelFields,
+        kiloClawSecretSealer({ userId: ctx.user.id, instance }, client)
       );
+      return client.patchChannels(ctx.user.id, { channels }, workerInstanceId(instance));
     }),
 
   patchExecPreset: organizationMemberMutationProcedure
@@ -777,7 +771,8 @@ export const organizationKiloclawRouter = createTRPCRouter({
               message:
                 'Invalid secret key: must be a catalog field key or valid env var name (A-Z, 0-9, _, no KILOCLAW_ prefix)',
             }
-          ),
+          )
+          .refine(withinSecretsPerWrite, { message: SECRETS_PER_WRITE_MESSAGE }),
         meta: z
           .record(
             z.string(),
@@ -815,13 +810,12 @@ export const organizationKiloclawRouter = createTRPCRouter({
         }
       }
 
-      const encryptedPatch: Record<string, ReturnType<typeof encryptKiloClawSecret> | null> = {};
-      for (const [key, value] of Object.entries(input.secrets)) {
-        encryptedPatch[key] = value === null ? null : encryptKiloClawSecret(value);
-      }
-
       const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
       const client = new KiloClawInternalClient();
+      const encryptedPatch = await encryptSecretsPatchForWorker(
+        input.secrets,
+        kiloClawSecretSealer({ userId: ctx.user.id, instance }, client)
+      );
       try {
         return await client.patchSecrets(
           ctx.user.id,
@@ -1023,10 +1017,11 @@ export const organizationKiloclawRouter = createTRPCRouter({
 
   gatewayStatus: organizationMemberProcedure.query(async ({ ctx, input }) => {
     try {
-      const instance = await getActiveOrgInstance(ctx.user.id, input.organizationId);
+      const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
       const client = new KiloClawInternalClient();
       return await client.getGatewayStatus(ctx.user.id, workerInstanceId(instance));
     } catch (err) {
+      if (err instanceof TRPCError) throw err;
       if (err instanceof KiloClawApiError && (err.statusCode === 404 || err.statusCode === 409)) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Gateway control unavailable' });
       }
@@ -1039,10 +1034,11 @@ export const organizationKiloclawRouter = createTRPCRouter({
 
   gatewayReady: organizationMemberProcedure.query(async ({ ctx, input }) => {
     try {
-      const instance = await getActiveOrgInstance(ctx.user.id, input.organizationId);
+      const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
       const client = new KiloClawInternalClient();
       return await client.getGatewayReady(ctx.user.id, workerInstanceId(instance));
     } catch (err) {
+      if (err instanceof TRPCError) throw err;
       if (err instanceof KiloClawApiError && (err.statusCode === 404 || err.statusCode === 409)) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Gateway ready check unavailable' });
       }
@@ -1054,7 +1050,7 @@ export const organizationKiloclawRouter = createTRPCRouter({
   }),
 
   controllerVersion: organizationMemberProcedure.query(async ({ ctx, input }) => {
-    const instance = await getActiveOrgInstance(ctx.user.id, input.organizationId);
+    const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
     const client = new KiloClawInternalClient();
     return client.getControllerVersion(ctx.user.id, workerInstanceId(instance));
   }),
@@ -1064,7 +1060,7 @@ export const organizationKiloclawRouter = createTRPCRouter({
   listPairingRequests: organizationMemberProcedure
     .input(z.object({ organizationId: z.uuid(), refresh: z.boolean().optional() }))
     .query(async ({ ctx, input }) => {
-      const instance = await getActiveOrgInstance(ctx.user.id, input.organizationId);
+      const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
       const client = new KiloClawInternalClient();
       return client.listPairingRequests(ctx.user.id, input.refresh, workerInstanceId(instance));
     }),
@@ -1091,7 +1087,7 @@ export const organizationKiloclawRouter = createTRPCRouter({
   listDevicePairingRequests: organizationMemberProcedure
     .input(z.object({ organizationId: z.uuid(), refresh: z.boolean().optional() }))
     .query(async ({ ctx, input }) => {
-      const instance = await getActiveOrgInstance(ctx.user.id, input.organizationId);
+      const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
       const client = new KiloClawInternalClient();
       return client.listDevicePairingRequests(
         ctx.user.id,
@@ -1381,20 +1377,37 @@ export const organizationKiloclawRouter = createTRPCRouter({
   // ── Google integration ────────────────────────────────────────
 
   getGoogleSetupCommand: organizationMemberProcedure.query(async ({ ctx, input }) => {
-    const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
-    const token = await generateApiToken(ctx.user, undefined, {
-      expiresIn: TOKEN_EXPIRY.oneHour,
-    });
+    const freshUser = await requireFreshGoogleSetupBrowserPrincipal(ctx);
+    const instance = await requireOrgInstance(freshUser.id, input.organizationId);
     const isDev = process.env.NODE_ENV === 'development';
-    const imageTag = isDev ? ':dev' : ':latest';
+    const token = await generateKiloClawGoogleSetupToken(freshUser, {
+      deviceSessionId: ctx.deviceSessionId,
+      organizationId: input.organizationId,
+      instanceId: instance.id,
+    });
+    const imageTag = isDev ? ':dev' : ':v2';
     const workerFlag = isDev ? ' --worker-url=http://localhost:8795' : '';
-    const gmailPushFlag = isDev ? ' --gmail-push-worker-url=${GMAIL_PUSH_WORKER_URL}' : '';
+    let appFlag = '';
+    if (isDev) {
+      const parsed = new URL(APP_URL);
+      const origin =
+        parsed.protocol === 'https:'
+          ? parsed.origin
+          : `http://127.0.0.1:${process.env.PORT || parsed.port || '3000'}`;
+      appFlag = ` --app-url=${origin}`;
+    } else if (APP_URL !== 'https://app.kilo.ai') {
+      appFlag = ` --app-url=${APP_URL}`;
+    }
+    const gmailPushFlag =
+      isDev && process.env.GMAIL_PUSH_WORKER_URL
+        ? ` --gmail-push-worker-url=${process.env.GMAIL_PUSH_WORKER_URL}`
+        : '';
     // Pass instance ID so the container stores credentials on the org instance,
     // not the personal one. Requires google-setup container support for --instance-id.
     const instanceFlag = ` --instance-id=${instance.id}`;
     const imageUrl = `ghcr.io/kilo-org/google-setup${imageTag}`;
     return {
-      command: `docker pull ${imageUrl} && docker run -it --network host ${imageUrl} --token="${token}"${workerFlag}${gmailPushFlag}${instanceFlag}`,
+      command: `docker pull ${imageUrl} && docker run -it --network host ${imageUrl} --token="${token}"${workerFlag}${appFlag}${gmailPushFlag}${instanceFlag}`,
     };
   }),
 
@@ -1542,7 +1555,7 @@ export const organizationKiloclawRouter = createTRPCRouter({
     .input(z.object({ organizationId: z.uuid(), path: kiloclawFilePathSchema.optional() }))
     .query(async ({ ctx, input }) => {
       try {
-        const instance = await getActiveOrgInstance(ctx.user.id, input.organizationId);
+        const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
         const client = new KiloClawInternalClient();
         const result = await client.getFileTree(ctx.user.id, {
           instanceId: workerInstanceId(instance),
@@ -1558,7 +1571,7 @@ export const organizationKiloclawRouter = createTRPCRouter({
     .input(z.object({ organizationId: z.uuid(), path: kiloclawFilePathSchema }))
     .query(async ({ ctx, input }) => {
       try {
-        const instance = await getActiveOrgInstance(ctx.user.id, input.organizationId);
+        const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
         const client = new KiloClawInternalClient();
         return await client.readFile(ctx.user.id, input.path, workerInstanceId(instance));
       } catch (err) {

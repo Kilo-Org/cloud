@@ -1,11 +1,20 @@
+import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import { describe, expect, it } from 'vitest';
 
 import {
   catalogVariantEfforts,
   effortOfVariant,
+  EFFORTS,
   THINKING_SWITCH_VARIANTS,
   variantOfEffort,
 } from './effort';
+
+describe('the reasoning effort list', () => {
+  it('stays aligned with the canonical app-shared efforts, including xhigh', () => {
+    expect(EFFORTS).toEqual(REASONING_EFFORTS);
+    expect(EFFORTS).toContain('xhigh');
+  });
+});
 
 describe('the effort a picked variant asks for', () => {
   it('reads the effort the catalog gives a variant, whatever the variant is called', () => {

@@ -16,6 +16,7 @@ import {
   groupWorktreeChangesByDirectory,
   groupWorktreeChangesByScope,
   groupWorktreeChangesByRepository,
+  matchesWorktreeChangesQueryKey,
   preserveNewerWorktreeChanges,
   resolveWorktreeChangesSelection,
   worktreeChangesMessages,
@@ -251,6 +252,44 @@ describe('worktree changes capability', () => {
     expect(canOpenWorktreeChanges('workspace_12345678-1234-4234-9234-123456789abc', true)).toBe(
       false
     );
+  });
+});
+
+describe('matchesWorktreeChangesQueryKey', () => {
+  it('matches only canonical worktree snapshot keys for the requested worktree', () => {
+    const scope = {
+      userId: 'user-alice',
+      organizationId: 'org-1',
+      cloudAgentSessionId: 'workspace-chat-a',
+      worktreeId: 'worktree-a',
+    };
+    const key = getWorktreeChangesQueryKey(scope);
+    expect(
+      getWorktreeChangesQueryKey({ ...scope, cloudAgentSessionId: 'workspace-chat-b' })
+    ).toEqual(key);
+    expect(matchesWorktreeChangesQueryKey(key, { worktreeId: 'worktree-a' })).toBe(true);
+    expect(matchesWorktreeChangesQueryKey(key, { worktreeId: 'worktree-b' })).toBe(false);
+    expect(
+      matchesWorktreeChangesQueryKey(
+        getWorktreeFileQueryKey({ ...scope, path: 'src/a.ts', expectedRevision: 3 }),
+        { worktreeId: 'worktree-a' }
+      )
+    ).toBe(false);
+    expect(
+      matchesWorktreeChangesQueryKey(
+        getWorktreeChangesQueryKey({
+          userId: scope.userId,
+          organizationId: scope.organizationId,
+          cloudAgentSessionId: 'workspace-chat-a',
+        }),
+        { worktreeId: 'worktree-a' }
+      )
+    ).toBe(false);
+    expect(
+      matchesWorktreeChangesQueryKey(['other', 'user-alice', null, ['worktree', 'worktree-a']], {
+        worktreeId: 'worktree-a',
+      })
+    ).toBe(false);
   });
 });
 

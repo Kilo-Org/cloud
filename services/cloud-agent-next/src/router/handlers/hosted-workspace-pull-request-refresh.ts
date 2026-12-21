@@ -2,7 +2,7 @@ import { TRPCError } from '@trpc/server';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { z } from 'zod';
-import { readCloudAgentNextSecret } from '../../secrets.js';
+import { stsBrokerProof, readCloudAgentNextSecret } from '../../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { DEFAULT_BACKEND_URL } from '../../constants.js';
 import { getPgDb } from '../../db/pg.js';
@@ -16,8 +16,9 @@ import {
 } from '../../session/workspace-pull-request.js';
 import type { Env } from '../../types.js';
 import { STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH } from '@kilocode/sts-contracts';
-import { webInternalCredential, webSenderAuth } from '../../web-internal-auth.js';
+import { webInternalCredential } from '../../web-internal-auth.js';
 import { protectedProcedure } from '../auth.js';
+import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
 
 const REFRESH_PATH = '/api/internal/cloud-agent-next/hosted-workspace-pull-request/refresh';
 const REFRESH_TIMEOUT_MS = 110_000;
@@ -78,6 +79,7 @@ export const refreshHostedWorkspacePullRequest = protectedProcedure
       if (!allowed) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace access denied' });
       }
+      await requireInteractiveSessionSso(ctx.env, workspace.organizationId);
     }
 
     const refresh = await requestWorkspacePullRequestRefresh(
@@ -112,9 +114,8 @@ async function requestWorkspacePullRequestRefresh(
     .replace(/\/+$/, '');
   const url = `${backendUrl}${REFRESH_PATH}`;
   const credential = await webInternalCredential({
-    auth: webSenderAuth(env, 'PR_REFRESH_SENDER_AUTH'),
     sts: env.STS,
-    stsIssuer: env.STS_ISSUER,
+    brokerProof: () => stsBrokerProof(env),
     production: env.ENVIRONMENT === 'production',
     url,
     token: STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH,

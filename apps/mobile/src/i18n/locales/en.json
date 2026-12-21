@@ -328,8 +328,8 @@
   },
   "login": {
     "welcome": "Welcome",
+    "subtitle": "Sign in to continue to Kilo.",
     "logo": "Kilo logo",
-    "openSignInPageInBrowser": "Open sign-in page in browser",
     "organizationUsesSso": "Your organization uses single sign-on.",
     "continueWithSso": "Continue with SSO",
     "useDifferentEmail": "Use a different email",
@@ -343,11 +343,7 @@
     "codeArrivalHint": "If this address is eligible, the code arrives within a minute.",
     "verifyCode": "Verify code",
     "resendCode": "Resend code",
-    "termsPrefix": "By continuing you agree to our ",
-    "termsInSentence": "Terms of Service",
-    "terms": "Terms",
-    "termsConnector": " and ",
-    "termsSuffix": ".",
+    "termsLeadIn": "By continuing, you agree to:",
     "moreSignInOptions": "More sign-in options",
     "passkeyCancelled": "Passkey sign-in was cancelled. Please try again.",
     "passkeyNotFound": "No passkey is saved for this device. Sign in with Apple, Google, or your email instead.",
@@ -479,13 +475,6 @@
     },
     "signInMethods": {
       "title": "Sign-in methods",
-      "unlink": "Unlink",
-      "unlinkProvider": "Unlink {{provider}}",
-      "unlinkTitle": "Unlink {{provider}}?",
-      "unlinkMessage": "You will no longer be able to sign in with {{provider}}. Your other methods stay as they are.",
-      "unlinked": "{{provider}} unlinked",
-      "lastMethod": "You can't unlink your only sign-in method. Link another method first.",
-      "notLinked": "{{provider}} is no longer linked to your account.",
       "linkAnother": "Link another provider",
       "linkAnotherSubtitle": "Opens the connected accounts page on kilo.ai",
       "emptyTitle": "No sign-in methods",
@@ -533,7 +522,6 @@
       "testIncomplete": "The provider ended the test before it finished. Try again.",
       "testUnsupportedProvider": "This provider is no longer supported. Remove the key.",
       "testUnreadableKey": "The stored key could not be read. Try again later.",
-      "testDeprecatedProvider": "This provider is deprecated, so its key cannot be tested.",
       "keyManagedByCodingPlan": "A coding plan manages this provider's key, and the key is read-only. Cancel the coding plan to add your own.",
       "providerUnavailable": "This provider is not available yet, so you cannot add a key for it.",
       "testFailed": "The key test failed. Try again.",
@@ -550,7 +538,6 @@
       "privateKeyBlockRequired": "Paste the whole key block, from the BEGIN line to the END line.",
       "privateKeyEncrypted": "This key block is passphrase-protected. Paste a service account key that has no passphrase.",
       "names": {
-        "codestral": "Legacy Codestral-only",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Sign in with ChatGPT)",
         "xiaomi": "Xiaomi (pay as you go)",
@@ -3452,11 +3439,9 @@
     "aiProvidersTitle": "AI model providers",
     "gatewayTitle": "Kilo Gateway (our backend)",
     "crashReportingTitle": "Crash reporting",
-    "crashReportingNote": "Crash reports include no screen capture unless optional sharing is on (see below). We never capture your screen's view hierarchy.",
+    "crashReportingNote": "Crash reports never include screen captures or your screen's view hierarchy.",
     "productAnalyticsTitle": "Product analytics",
     "productAnalyticsNote": "No prompt or conversation content is sent to product analytics.",
-    "errorScreenshotsTitle": "Error screenshots and session replay",
-    "errorScreenshotsNote": "Text and images are masked on your device before anything is sent.",
     "installAttributionTitle": "Install attribution",
     "voiceTranscriptionTitle": "Voice transcription",
     "retentionPrefix": "Full retention periods, your rights, and contact information are in the",
@@ -3493,12 +3478,6 @@
     "productAnalyticsWhat": "App events (opens, screens viewed, feature use), device type, app version.",
     "productAnalyticsWhy": "Measure app performance and understand how features are used.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Masked screenshots when an error happens, and masked recordings of a small sample of sessions.",
-    "errorScreenshotsWhy": "See what the app displayed when something broke.",
-    "performanceProfilingTitle": "Performance profiling",
-    "performanceProfilingWhat": "CPU profiles from a small sample of sessions, including function names and call stacks.",
-    "performanceProfilingWhy": "Find and fix the code that makes the app slow.",
-    "performanceProfilingNote": "Profiles capture function names and call stacks, never your prompts or conversation content.",
     "installAttributionWhat": "Install source and campaign identifiers.",
     "installAttributionWhy": "Understand which channels bring new users.",
     "installAttributionWho": "AppsFlyer.",
@@ -4011,7 +3990,8 @@
     "signInTimedOut": "Sign-in timed out. Please try again.",
     "tooManySignInAttempts": "Too many sign-in attempts. Please wait and try again.",
     "emailLinkSent": "We sent a sign-in link to your email. Open it to sign in, or use '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Sign-in codes are temporarily unavailable for this email. Use the sign-in link in your inbox or '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Sign-in codes are temporarily unavailable for this email. Use the sign-in link in your inbox or '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Too many active sign-ins. Sign out of a device at app.kilo.ai/account/sessions and try again in about 20 minutes."
   },
   "models": {
     "auto": {
@@ -4787,6 +4767,25 @@
     "importConfigOverwriteMessage": "Definitions already on this profile are replaced by the ones the import selects. Everything else stays as it is.",
     "importConfigApplied": "Config imported"
   },
+  "codingPlans": {
+    "title": "Coding Plans",
+    "profileSubtitle": "View your Coding Plan subscriptions",
+    "intro": "Provider plans paid with Kilo Credits.",
+    "emptyTitle": "No Coding Plans",
+    "emptyDescription": "Coding Plans you subscribe to will appear here.",
+    "sectionLive": "Active plans",
+    "sectionEnded": "Ended plans",
+    "statusCanceled": "Canceled",
+    "priceMonthly": "{{amount}} per month",
+    "priceForDays": "{{amount}} every {{days}} days",
+    "billingDateEndedAt": "Ended on",
+    "billingDateGraceExpires": "Grace expires",
+    "billingDateAccessEnds": "Access ends",
+    "billingDateRenewsAt": "Renews on",
+    "attentionPastDue": "Payment recovery required before {{date}}.",
+    "attentionPendingCancellation": "Access remains active through {{date}}.",
+    "staleRefresh": "Couldn't refresh your Coding Plans."
+  },
   "credits": {
     "history": {
       "activityUnavailable": "Couldn't load credit activity.",
@@ -4968,6 +4967,7 @@
     "entrySubtitle": "Spend, requests, and tokens",
     "rangePicker": "Time range",
     "range90d": "90 days",
+    "viewPicker": "Usage view",
     "metricPicker": "Chart metric",
     "chartA11y": "{{metric}} per day",
     "avgCostPerRequest": "Avg cost / req",
@@ -4978,7 +4978,22 @@
     "historyPartialNotice": "Usage before {{date}} isn't available yet, so these totals may be incomplete.",
     "historyNotBuiltNotice": "Usage history isn't available yet.",
     "viewDetails": "View usage details",
-    "orgSelfEntryTitle": "Your usage"
+    "orgSelfEntryTitle": "Your usage",
+    "compute": {
+      "title": "Compute charges",
+      "groupPicker": "Group compute charges",
+      "byDay": "By day",
+      "bySession": "By session",
+      "payerPersonal": "Personal account",
+      "payerNotice": "Paid by: {{payer}}. Model charges are listed separately. Dates use UTC.",
+      "emptyTitle": "No compute charges in this period.",
+      "truncated": "More charges are available. Choose a shorter date range to view them.",
+      "sharedSession": "Shared or unassigned compute",
+      "unassignedMember": "Unassigned",
+      "page": "Page {{page}} · Up to 100 rows",
+      "previous": "Previous",
+      "next": "Next"
+    }
   },
   "integrations": {
     "title": "Integrations",
@@ -5178,17 +5193,20 @@
         "description": "Detects attempts to override instructions or jailbreak the model."
       },
       "pii": {
-        "label": "PII and secrets"
+        "label": "PII and secrets",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API keys",
+      "contactInformation": "Contact information",
       "personalData": {
         "label": "Personal data",
         "description": "Names, email addresses, phone numbers."
       },
       "secrets": {
         "label": "Secrets",
-        "description": "API keys, tokens, passwords."
+        "description": "API keys, tokens."
       }
     }
   },

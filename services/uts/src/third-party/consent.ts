@@ -1,11 +1,20 @@
 import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_APPS_PAGE_PATH,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_SIGNIN_CHOICE_PARAM,
+  type UtsAuthorizationDetail,
   isPreregisteredThirdPartyClientId,
+  isServiceAccountUserId,
 } from '@kilocode/uts-contracts';
+import { IdentityStoreError } from '../db/client';
+import {
+  orgMembershipOf,
+  type OrgsDirectory,
+  type ServiceAccountCreator,
+} from '../sso-authority/ports';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
 import type { HandoffResult, PendingAuthorization } from '../oauth/authorize';
@@ -35,8 +44,15 @@ import {
 import { authorizationFormBinding, isSameOriginPost } from '../signin/requests';
 import { sessionCookieValue } from '../signin/session';
 import type { BrowserSession } from '../signin/store';
+import { switchAccountFor } from '../signin/switch-account';
 import { sha256 } from '../token/credentials';
-import type { ConsentCursor, ThirdPartyAccess, ThirdPartyStore } from './store';
+import type {
+  AccountConsents,
+  ConsentCursor,
+  ConsentOrganization,
+  ThirdPartyAccess,
+  ThirdPartyStore,
+} from './store';
 
 /**
  * The consent screen of third-party clients (design 5.9, 5.11). It runs inside the sign-in pages'
@@ -57,7 +73,8 @@ export type ConsentDeps = {
   config: UtsConfig;
   thirdParty: ThirdPartyAccess;
   scopes: ScopeRegistry;
-  organizationPickerEnabled?: boolean;
+  orgs?: OrgsDirectory;
+  createServiceAccount?: ServiceAccountCreator;
   /** The clock the consent screen reads to decide whether the sign-in is recent; tests fix it. */
   now?: () => number;
 };
@@ -99,8 +116,42 @@ export function consentLines(
   return lines;
 }
 
+/**
+ * One consent-page line per RFC 9396 authorization detail, in request order. The lines repeat what
+ * the app says it will do; no Kilo service enforces them yet, so they never read as a limit.
+ */
+export function authorizationDetailLines(details: readonly UtsAuthorizationDetail[]): string[] {
+  return details.map(detail => {
+    const parts = [
+      ...(detail.server === undefined ? [] : [`server ${detail.server}`]),
+      ...(detail.actions === undefined ? [] : [`tools ${detail.actions.join(', ')}`]),
+      ...(detail.repo === undefined ? [] : [`repository ${detail.repo}`]),
+      ...(detail.locations === undefined ? [] : [`locations ${detail.locations.join(', ')}`]),
+      ...(detail.max_usd === undefined ? [] : [`stated budget US$${detail.max_usd.toFixed(2)}`]),
+    ];
+    return parts.length === 0
+      ? 'MCP tool use, with no further details.'
+      : `MCP tool use: ${parts.join('; ')}.`;
+  });
+}
+
 function interaction(response: Response): HandoffResult {
   return { status: 'interaction', response };
+}
+
+function organizationPickerOf(
+  organizations: readonly ConsentOrganization[],
+  scopes: readonly string[],
+  registry: ScopeRegistry,
+  hint: string | null,
+  submitted?: string | null
+): OrganizationPicker {
+  const allowPersonal = orgScopeRefusal(scopes, null, null, registry) === null;
+  const selected =
+    submitted !== undefined
+      ? submitted
+      : (organizations.find(org => org.lastConsented)?.id ?? hint);
+  return { organizations, selected, allowPersonal };
 }
 
 export async function consentOrganizationPicker(
@@ -112,15 +163,10 @@ export async function consentOrganizationPicker(
   hint: string | null,
   submitted?: string | null
 ): Promise<OrganizationPicker> {
-  const allowPersonal = orgScopeRefusal(scopes, null, null, registry) === null;
   const organizations = scopes.some(scope => registry(scope)?.accountOnly === true)
     ? []
     : await readOrganizations(accountId, clientId);
-  const selected =
-    submitted !== undefined
-      ? submitted
-      : (organizations.find(org => org.lastConsented)?.id ?? hint);
-  return { organizations, selected, allowPersonal };
+  return organizationPickerOf(organizations, scopes, registry, hint, submitted);
 }
 
 export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentStep {
@@ -133,10 +179,19 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     }
     const client = pending.client;
     const preregistered = isPreregisteredThirdPartyClientId(client.clientId);
-    const pickerEnabled = preregistered || deps.organizationPickerEnabled === true;
+    // RFC 9396 details are not part of a stored consent, so the user reviews every request that
+    // carries them, as for a pre-registered client: an earlier consent never approves them unseen.
+    const reviewEach = preregistered || pending.authorizationDetails !== undefined;
+    const detailLines =
+      pending.authorizationDetails === undefined
+        ? undefined
+        : authorizationDetailLines(pending.authorizationDetails);
     // Every consent and confirm page is bound to the browser session that rendered it, so a form
     // from another account's tab cannot approve this request under the signed-in account.
+    const requestUrl = new URL(request.url);
+    const formAction = `${requestUrl.pathname}${requestUrl.search}`;
     const formBinding = await authorizationFormBinding(session.sessionId, request);
+    const switchAccount = await switchAccountFor(request);
     const selected =
       pending.orgHint !== null && pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
         ? { organizationId: pending.orgHint, binding: formBinding }
@@ -144,77 +199,98 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     const view = async (
       state: ConsentView['state'],
       submitted?: string | null,
-      checkedScopes?: ReadonlySet<string>
+      checkedScopes?: ReadonlySet<string>,
+      submittedServiceAccountId?: string,
+      submittedNewServiceAccountName?: string,
+      customWarning?: string,
+      findReusableConsent = false
     ): Promise<HandoffResult> => {
       try {
-        const showPicker = pickerEnabled && selected === undefined;
+        const showPicker = selected === undefined;
         const stale = state === 'gate' || needsPasskeyStepUp(session.authTime, now());
-        const { picker, sessionNeedsStepUp, hasPasskey, consentedOrgs } =
-          showPicker || stale
-            ? await deps.thirdParty(async store => {
-                const picker = showPicker
-                  ? await consentOrganizationPicker(
-                      (accountId, clientId) => store.consentOrganizations(accountId, clientId),
-                      session.accountId,
-                      client.clientId,
-                      pending.scopes,
-                      deps.scopes,
-                      pending.orgHint,
-                      submitted
-                    )
-                  : undefined;
-                const denyOnly =
-                  picker !== undefined &&
-                  !picker.allowPersonal &&
-                  picker.organizations.length === 0;
-                const sessionNeedsStepUp =
-                  !denyOnly &&
-                  stale &&
-                  (state === 'gate' ||
-                    !(await store.hasFreshGateStepUp(session.accountId, session.sessionId)));
-                if (!sessionNeedsStepUp) {
-                  return { picker, sessionNeedsStepUp, hasPasskey: true, consentedOrgs: undefined };
-                }
-                const hasPasskey = await store.hasPasskey(
-                  session.accountId,
-                  deps.config.relyingParty.rpId
-                );
-                const consentedOrgs =
-                  picker === undefined
-                    ? undefined
-                    : await store.exactConsentedOrganizations(
-                        session.accountId,
-                        client.clientId,
-                        pending.scopes
-                      );
-                return { picker, sessionNeedsStepUp, hasPasskey, consentedOrgs };
+        const needsOrganizations =
+          showPicker && !pending.scopes.some(scope => deps.scopes(scope)?.accountOnly === true);
+        let picker: OrganizationPicker | undefined;
+        let sessionNeedsStepUp = false;
+        let hasPasskey = true;
+        let consentedOrgs: ReadonlySet<string | null> | undefined;
+        if (needsOrganizations || stale || findReusableConsent) {
+          try {
+            const viewRead = await deps.thirdParty(store =>
+              store.readConsentView({
+                accountId: session.accountId,
+                clientId: client.clientId,
+                browserSessionId: session.sessionId,
+                rpId: deps.config.relyingParty.rpId,
+                scopes: pending.scopes,
+                ...(pending.resources !== undefined && { resources: pending.resources }),
+                organizations: needsOrganizations,
+                freshGateStepUp: stale && state !== 'gate',
+                passkey: stale,
+                exactConsentedOrganizations: showPicker && stale,
+                ...(findReusableConsent && { reusableConsent: { orgId: pending.orgHint } }),
               })
-            : {
-                picker: undefined,
-                sessionNeedsStepUp: false,
-                hasPasskey: true,
-                consentedOrgs: undefined,
-              };
+            );
+            if (findReusableConsent && viewRead.reusableConsentId) {
+              if (client.redirectKind !== 'https') return confirmApp();
+              return approved(session, pending, viewRead.reusableConsentId);
+            }
+            if (showPicker) {
+              picker = organizationPickerOf(
+                needsOrganizations ? viewRead.organizations : [],
+                pending.scopes,
+                deps.scopes,
+                pending.orgHint,
+                submitted
+              );
+            }
+            const denyOnly =
+              picker !== undefined && !picker.allowPersonal && picker.organizations.length === 0;
+            sessionNeedsStepUp =
+              !denyOnly && stale && (state === 'gate' || !viewRead.hasFreshGateStepUp);
+            if (sessionNeedsStepUp) {
+              hasPasskey = viewRead.hasPasskey ?? true;
+              consentedOrgs =
+                picker === undefined ? undefined : viewRead.exactConsentedOrganizations;
+            }
+          } catch (error) {
+            return failed(error, submitted);
+          }
+        } else if (showPicker) {
+          picker = organizationPickerOf(
+            [],
+            pending.scopes,
+            deps.scopes,
+            pending.orgHint,
+            submitted
+          );
+        }
         const retryUnavailable =
           picker !== undefined &&
           typeof submitted === 'string' &&
           !picker.organizations.some(org => org.id === submitted);
         const noEligibleChoice =
           picker !== undefined && !picker.allowPersonal && picker.organizations.length === 0;
-        const effectivePicker = retryUnavailable
-          ? { ...picker, selected: null, requireExplicitChoice: true }
-          : picker;
-        const warning = retryUnavailable
-          ? noEligibleChoice
-            ? 'The requested organization is not available and your account has no organization this app can use. Deny this request to return to the app.'
-            : 'The requested organization is not available for this account. Choose another option below or deny this request.'
-          : undefined;
+        const effectivePicker: OrganizationPicker | undefined =
+          picker === undefined
+            ? undefined
+            : retryUnavailable
+              ? { ...picker, selected: null, requireExplicitChoice: true }
+              : picker;
+        const warning =
+          customWarning ??
+          (retryUnavailable
+            ? noEligibleChoice
+              ? 'The requested organization is not available and your account has no organization this app can use. Deny this request to return to the app.'
+              : 'The requested organization is not available for this account. Choose another option below or deny this request.'
+            : undefined);
         const signInAgainHref = sessionNeedsStepUp ? signInAgainUrl(request.url) : undefined;
         return interaction(
           consentPage({
             clientName: client.name,
             clientId: client.clientId,
             lines,
+            ...(detailLines === undefined ? {} : { authorizationDetails: detailLines }),
             orgId: effectivePicker === undefined ? pending.orgHint : null,
             picker: effectivePicker,
             ...(warning === undefined ? {} : { warning }),
@@ -227,8 +303,18 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             stepUpBlocked: sessionNeedsStepUp && !hasPasskey,
             ...(signInAgainHref === undefined ? {} : { signInAgainHref }),
             signedInAs: session.primaryEmail ?? null,
+            ...(switchAccount === undefined ? {} : { switchAccount }),
             consentedOrgs,
             checkedScopes,
+            allowServiceAccount:
+              pending.scopes.length === 1 && pending.scopes[0] === KILO_GATEWAY_INFERENCE_SCOPE,
+            ...(submittedServiceAccountId !== undefined
+              ? { serviceAccountId: submittedServiceAccountId }
+              : {}),
+            ...(submittedNewServiceAccountName !== undefined
+              ? { newServiceAccountName: submittedNewServiceAccountName }
+              : {}),
+            formAction,
           })
         );
       } catch (error) {
@@ -268,10 +354,13 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         confirmAppPage({
           appName: client.name,
           redirectUri: pending.redirectUri,
+          clientId: client.clientId,
           selected,
           confirmation: formBinding,
           signedInAs: session.primaryEmail ?? null,
+          ...(switchAccount === undefined ? {} : { switchAccount }),
           allowDenial: true,
+          formAction,
         })
       );
 
@@ -282,6 +371,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           clientId: client.clientId,
           orgId: pending.orgHint,
           scopes: pending.scopes,
+          ...(pending.resources !== undefined && { resources: pending.resources }),
           ...(selected !== undefined && {
             selectedOrganizationBrowser: {
               sessionId: session.sessionId,
@@ -297,7 +387,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
      * account that is signed in now reviews it under its own session.
      */
     const fresh = async (): Promise<HandoffResult> => {
-      if (preregistered) return await view('ask');
+      if (reviewEach) return await view('ask');
       let consentId: string | null;
       try {
         consentId = await existing();
@@ -308,8 +398,34 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       return await view('ask');
     };
 
+    // OIDC Core 3.1.2.6 `prompt=none`: never a page. Only a consent the account already holds,
+    // returning over HTTPS without the confirm page's POST, approves; anything else is an error.
+    if (pending.oidc?.promptNone === true) {
+      if (reviewEach) return { status: 'refused', error: 'consent_required' };
+      let consentId: string | null;
+      try {
+        consentId = await existing();
+      } catch (error) {
+        return {
+          status: 'refused',
+          error:
+            classifyFailure(error, 'consent') === 'retryable'
+              ? 'temporarily_unavailable'
+              : 'server_error',
+        };
+      }
+      if (consentId === null) return { status: 'refused', error: 'consent_required' };
+      if (client.redirectKind !== 'https') {
+        return { status: 'refused', error: 'interaction_required' };
+      }
+      return approved(session, pending, consentId);
+    }
+
     if (request.method !== 'POST') {
-      if (new URL(request.url).searchParams.get('prompt') === 'consent') {
+      if (
+        new URL(request.url).searchParams.get('prompt')?.split(' ').includes('consent') ??
+        false
+      ) {
         const retryOrgRaw = new URL(request.url).searchParams.get(RETRY_ORG_PARAM);
         const retrySubmitted =
           retryOrgRaw === null
@@ -319,19 +435,22 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
               : z.uuid().safeParse(retryOrgRaw).data;
         return await view('ask', retrySubmitted);
       }
-      if (preregistered) return await view('ask');
-      let consentId: string | null;
-      try {
-        consentId = await existing();
-      } catch (error) {
-        return failed(error);
+      if (reviewEach) return await view('ask');
+      if (pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)) {
+        let consentId: string | null;
+        try {
+          consentId = await existing();
+        } catch (error) {
+          return failed(error);
+        }
+        if (consentId === null) return await view('ask');
+        // RFC 8252 section 8.6: another app can claim a private-use scheme, and any local process
+        // can listen on a loopback port, so a request that returns to either completes only from
+        // the confirm page's same-origin POST, never a GET.
+        if (client.redirectKind !== 'https') return confirmApp();
+        return approved(session, pending, consentId);
       }
-      if (consentId === null) return await view('ask');
-      // RFC 8252 section 8.6: another app can claim a private-use scheme, and any local process
-      // can listen on a loopback port, so a request that returns to either completes only from
-      // the confirm page's same-origin POST, never a GET.
-      if (client.redirectKind !== 'https') return confirmApp();
-      return approved(session, pending, consentId);
+      return await view('ask', undefined, undefined, undefined, undefined, undefined, true);
     }
 
     if (!isSameOriginPost(request)) {
@@ -362,7 +481,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     const decision = form.params.one('decision');
     if (decision.status === 'present' && decision.value === 'deny') return { status: 'denied' };
     if (decision.status === 'absent') {
-      if (preregistered) return await view('ask');
+      if (reviewEach) return await view('ask');
       // The confirm page's POST: it approves only under a consent the account already holds.
       let consentId: string | null;
       try {
@@ -383,16 +502,15 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     if (
       orgField.status === 'repeated' ||
       submittedOrg === undefined ||
-      (orgField.status !== 'absent' && (selected !== undefined || !pickerEnabled))
+      (orgField.status !== 'absent' && selected !== undefined)
     ) {
       return { status: 'denied' };
     }
     const orgId =
       selected?.organizationId ?? (orgField.status === 'present' ? submittedOrg : pending.orgHint);
     if (
-      pickerEnabled &&
-      (accountOnlyRefusal(pending.scopes, orgId, deps.scopes) !== null ||
-        (orgId === null && orgScopeRefusal(pending.scopes, null, null, deps.scopes) !== null))
+      accountOnlyRefusal(pending.scopes, orgId, deps.scopes) !== null ||
+      (orgId === null && orgScopeRefusal(pending.scopes, null, null, deps.scopes) !== null)
     ) {
       return { status: 'denied' };
     }
@@ -404,6 +522,167 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       !pending.scopes.every(scope => ticked.has(scope))
     ) {
       return await view('untick', orgField.status === 'present' ? submittedOrg : undefined, ticked);
+    }
+    const saField = form.params.one('service_account_id');
+    if (saField.status === 'repeated') return { status: 'denied' };
+    const rawSa = saField.status === 'present' ? saField.value.trim() : '';
+    const newSaNameField = form.params.one('new_service_account_name');
+    if (newSaNameField.status === 'repeated') return { status: 'denied' };
+    const rawNewSaName = newSaNameField.status === 'present' ? newSaNameField.value.trim() : '';
+    let serviceAccountId: string | null = null;
+    if (rawSa.length > 0) {
+      const isCreateRequest = rawSa === '__create__';
+      const isCanonicalSa = isServiceAccountUserId(rawSa);
+      const isInferenceOnly =
+        pending.scopes.length === 1 && pending.scopes[0] === KILO_GATEWAY_INFERENCE_SCOPE;
+      if (
+        (!isCreateRequest && !isCanonicalSa) ||
+        !isInferenceOnly ||
+        orgId === null ||
+        !deps.orgs
+      ) {
+        return { status: 'denied' };
+      }
+      let callerMembership;
+      try {
+        callerMembership = await orgMembershipOf(deps.orgs, session.accountId, orgId);
+        if (callerMembership.kind === 'unavailable') {
+          return failed(
+            new IdentityStoreError('retryable', {
+              sqlState: undefined,
+              constraint: undefined,
+              table: undefined,
+              systemCode: 'orgs_unavailable',
+            }),
+            orgField.status === 'present' ? submittedOrg : undefined
+          );
+        }
+        if (
+          callerMembership.kind !== 'ok' ||
+          (callerMembership.organization.role !== 'owner' &&
+            callerMembership.organization.role !== 'admin')
+        ) {
+          return { status: 'denied' };
+        }
+        if (isCreateRequest) {
+          const preCreateCookie = sessionCookieValue(request);
+          if (!deps.createServiceAccount || preCreateCookie === null) {
+            return { status: 'denied' };
+          }
+          const visibleNewSaName = rawNewSaName.replace(
+            /[\s\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/g,
+            ''
+          );
+          let hasCtrl = false;
+          for (let i = 0; i < rawNewSaName.length; i++) {
+            const code = rawNewSaName.charCodeAt(i);
+            if (code < 0x20 || code === 0x7f) {
+              hasCtrl = true;
+              break;
+            }
+          }
+          if (
+            rawNewSaName.length === 0 ||
+            rawNewSaName.length > 100 ||
+            hasCtrl ||
+            visibleNewSaName.length === 0
+          ) {
+            return await view(
+              'ask',
+              orgField.status === 'present' ? submittedOrg : undefined,
+              ticked,
+              '__create__',
+              rawNewSaName,
+              'Enter a valid Service Account name (1–100 characters) to create one.'
+            );
+          }
+          // Check live session & org SSO policy BEFORE creating a Service Account so a non-SSO
+          // session on an SSO-enforced org never writes an orphan Service Account in Web.
+          const preCreateHash = await sha256(preCreateCookie);
+          const ssoAdmission = await deps.thirdParty(store =>
+            store.checkOrgConsentSso
+              ? store.checkOrgConsentSso(preCreateHash, orgId)
+              : Promise.resolve('org_denied' as const)
+          );
+          if (ssoAdmission !== 'allowed') {
+            return { status: 'denied' };
+          }
+          // Check Tier B step-up BEFORE creating a Service Account so a stale session never leaves an orphan row.
+          if (needsPasskeyStepUp(session.authTime, now())) {
+            const hasStepUp = await deps.thirdParty(store =>
+              store.hasFreshGateStepUp(session.accountId, session.sessionId)
+            );
+            if (!hasStepUp) {
+              return await view(
+                'gate',
+                orgField.status === 'present' ? submittedOrg : undefined,
+                ticked,
+                '__create__',
+                rawNewSaName
+              );
+            }
+          }
+          const created = await deps.createServiceAccount({
+            appUserId: session.accountId,
+            organizationId: orgId,
+            name: rawNewSaName,
+          });
+          if (created.outcome === 'retry') {
+            return failed(
+              new IdentityStoreError('retryable', {
+                sqlState: undefined,
+                constraint: undefined,
+                table: undefined,
+                systemCode: 'service_account_create_unavailable',
+              }),
+              orgField.status === 'present' ? submittedOrg : undefined
+            );
+          }
+          if (created.outcome === 'limit_reached') {
+            return await view(
+              'ask',
+              orgField.status === 'present' ? submittedOrg : undefined,
+              ticked,
+              '__create__',
+              rawNewSaName,
+              'This organization has reached its maximum number of active Service Accounts.'
+            );
+          }
+          if (created.outcome === 'invalid_name') {
+            return await view(
+              'ask',
+              orgField.status === 'present' ? submittedOrg : undefined,
+              ticked,
+              '__create__',
+              rawNewSaName,
+              'Enter a valid Service Account name (1–100 characters).'
+            );
+          }
+          if (created.outcome !== 'created') {
+            return { status: 'denied' };
+          }
+          serviceAccountId = created.serviceAccount.kiloUserId;
+        } else {
+          const saMembership = await orgMembershipOf(deps.orgs, rawSa, orgId);
+          if (saMembership.kind === 'unavailable') {
+            return failed(
+              new IdentityStoreError('retryable', {
+                sqlState: undefined,
+                constraint: undefined,
+                table: undefined,
+                systemCode: 'orgs_unavailable',
+              }),
+              orgField.status === 'present' ? submittedOrg : undefined
+            );
+          }
+          if (saMembership.kind !== 'ok') {
+            return { status: 'denied' };
+          }
+          serviceAccountId = rawSa;
+        }
+      } catch (error) {
+        return failed(error, orgField.status === 'present' ? submittedOrg : undefined);
+      }
     }
     const cookie = sessionCookieValue(request);
     if (cookie === null) return { status: 'denied' };
@@ -417,6 +696,9 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           clientId: client.clientId,
           orgId,
           scopes: pending.scopes,
+          serviceAccountId,
+          ...(pending.resources !== undefined && { resources: pending.resources }),
+          ...(pending.authorizationDetails !== undefined && { requiresReview: true }),
         })
       );
     } catch (error) {
@@ -424,9 +706,14 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     }
     switch (granted.outcome) {
       case 'granted':
-        return approved(session, { ...pending, orgHint: orgId }, granted.consentId);
+        return approved(
+          session,
+          { ...pending, orgHint: orgId },
+          granted.consentId,
+          serviceAccountId
+        );
       case 'gate_required':
-        return await view('gate', orgId, ticked);
+        return await view('gate', orgId, ticked, serviceAccountId ?? undefined);
       case 'no_session': {
         const { pathname, search } = new URL(request.url);
         return interaction(
@@ -449,7 +736,8 @@ function signInAgainUrl(requestUrl: string): string {
 function approved(
   session: BrowserSession,
   pending: PendingAuthorization,
-  consentId: string
+  consentId: string,
+  serviceAccountId: string | null = null
 ): HandoffResult {
   return {
     status: 'approved',
@@ -461,6 +749,7 @@ function approved(
       authTime: session.authTime,
       amr: session.amr,
       orgId: pending.orgHint,
+      ...(serviceAccountId !== null ? { serviceAccountId } : {}),
     },
   };
 }
@@ -521,7 +810,9 @@ function encodeCursor(cursor: ConsentCursor): string {
 /** GET /signin/apps lists the account's apps; POST withdraws one, from this page only. */
 export async function handleAppsPage(request: Request, deps: AppsPageDeps): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'POST') {
-    return messagePage('Apps with access', 'Use the apps page.', 405, UTS_APPS_PAGE_PATH);
+    const response = messagePage('Apps with access', 'Use the apps page.', 405, UTS_APPS_PAGE_PATH);
+    response.headers.set('Allow', 'GET, POST');
+    return response;
   }
   const accountParam = paramsOf(new URL(request.url).searchParams).one('account');
   if (
@@ -555,6 +846,7 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
   let message: string | null = null;
   let status = 200;
   let expectedAccount: string | null = null;
+  let listing: AccountConsents | null;
   try {
     const sessionTokenHash = await sha256(cookie);
     if (request.method === 'POST') {
@@ -595,20 +887,31 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
       }
       if (withdrawn.outcome === 'not_found') {
         message = 'That access was already withdrawn.';
-      } else if ((await deps.publish(withdrawn.feedEntries)) === 'published') {
-        message =
-          withdrawn.remainingForClient > 0
-            ? 'That access was withdrawn. The app still has other access you allowed.'
-            : 'Access withdrawn. The app can no longer act for you.';
+        listing = await deps.thirdParty(store => store.listConsents(sessionTokenHash, cursor));
       } else {
-        message =
-          withdrawn.remainingForClient > 0
-            ? 'That access was withdrawn. It can take a few minutes to stop everywhere. The app still has other access you allowed.'
-            : 'Access withdrawn. It can take a few minutes to stop everywhere.';
-        status = 202;
+        const [published, listed] = await Promise.allSettled([
+          deps.publish(withdrawn.feedEntries),
+          deps.thirdParty(store => store.listConsents(sessionTokenHash, cursor)),
+        ]);
+        if (published.status === 'rejected') throw published.reason;
+        if (listed.status === 'rejected') throw listed.reason;
+        listing = listed.value;
+        if (published.value === 'published') {
+          message =
+            withdrawn.remainingForClient > 0
+              ? 'That access was withdrawn. The app still has other access you allowed.'
+              : 'Access withdrawn. The app can no longer act for you.';
+        } else {
+          message =
+            withdrawn.remainingForClient > 0
+              ? 'That access was withdrawn. It can take a few minutes to stop everywhere. The app still has other access you allowed.'
+              : 'Access withdrawn. It can take a few minutes to stop everywhere.';
+          status = 202;
+        }
       }
+    } else {
+      listing = await deps.thirdParty(store => store.listConsents(sessionTokenHash, cursor));
     }
-    const listing = await deps.thirdParty(store => store.listConsents(sessionTokenHash, cursor));
     const boundAccount = expectedQueryAccount ?? expectedAccount;
     if (listing === null) {
       return signIn(message ?? undefined, appsReturnPath(boundAccount));

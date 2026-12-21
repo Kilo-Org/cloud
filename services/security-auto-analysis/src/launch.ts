@@ -1,3 +1,4 @@
+import { type Env } from './secrets';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
@@ -8,6 +9,7 @@ import { buildSecurityFindingAnalysisInput } from '@kilocode/worker-utils/securi
 import {
   clearSupersededAnalysisStatus,
   getSecurityFindingById,
+  getSecurityFindingStatusById,
   markScheduledAnalysisRegistrationUnconfirmed,
   setFindingPending,
   tryAcquireAnalysisStartLease,
@@ -31,7 +33,6 @@ import {
   interruptAnalysisCloudAgentSession,
 } from './session-interrupt.js';
 import { maybeAutoDismissCompletedAnalysis } from './auto-dismiss.js';
-import { resultReadSelector } from './session-result.js';
 import type { AnalysisMode, AutoAnalysisFailureCode, SecurityFindingAnalysis } from './types.js';
 
 export class InsufficientCreditsError extends Error {
@@ -115,10 +116,12 @@ Provide a markdown analysis with:
 
 type StartSecurityAnalysisParams = {
   db: WorkerDb;
-  env: CloudflareEnv;
+  env: Env;
   /** The invoking request or queue context; a token renewal runs under its `waitUntil`. */
   ctx?: ExecutionContext;
   findingId: string;
+  /** Preloaded finding row; reused when its id matches findingId. */
+  finding?: SecurityFindingRecord;
   actorUser: {
     id: string;
     api_token_pepper: string | null;
@@ -130,7 +133,7 @@ type StartSecurityAnalysisParams = {
   analysisModel: string;
   analysisMode: AnalysisMode;
   nextAuthSecret: string;
-  callbackTokenSecret: string;
+  callbackTokenSecret?: string;
   forceSandbox?: boolean;
   retrySandboxOnly?: boolean;
   manualCommandId?: string;
@@ -147,16 +150,13 @@ type StartSecurityAnalysisParams = {
 };
 
 export async function buildSecurityAnalysisCallbackTarget(
-  env: Pick<
-    CloudflareEnv,
-    | 'SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE'
-    | 'SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL'
-    | 'SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL'
-  >,
+  env: Pick<Env, 'SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL'>,
   findingId: string,
-  callbackTokenSecret: string,
+  callbackTokenSecret: string | undefined,
   attemptToken: string
 ): Promise<{ url: string; headers: Record<string, string> }> {
+  if (callbackTokenSecret === undefined)
+    throw new Error('Development callback secret is not configured');
   const resourceParts = [findingId, attemptToken];
   const headers: Record<string, string> = {
     'X-Callback-Token': await deriveCallbackToken({
@@ -166,19 +166,6 @@ export async function buildSecurityAnalysisCallbackTarget(
     }),
   };
   const encodedAttemptToken = encodeURIComponent(attemptToken);
-  if (env.SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE === 'web') {
-    const baseUrl = env.SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL.replace(/\/$/, '');
-    headers['X-Security-Analysis-Attempt-Proof'] = await deriveCallbackToken({
-      secret: callbackTokenSecret,
-      scope: 'security-analysis-attempt-proof',
-      resourceParts,
-    });
-    return {
-      url: `${baseUrl}/api/internal/security-analysis-callback/${findingId}?attempt=${encodedAttemptToken}`,
-      headers,
-    };
-  }
-
   const baseUrl = env.SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL.replace(/\/$/, '');
   if (!baseUrl) {
     throw new Error(
@@ -219,7 +206,8 @@ export async function startSecurityAnalysis(
 ): Promise<StartSecurityAnalysisResult> {
   const correlationId = randomUUID();
 
-  const finding = await getSecurityFindingById(params.db, params.findingId);
+  const preloadedFinding = params.finding?.id === params.findingId ? params.finding : undefined;
+  const finding = preloadedFinding ?? (await getSecurityFindingById(params.db, params.findingId));
   if (!finding) {
     return { started: false, error: `Finding not found: ${params.findingId}` };
   }
@@ -229,8 +217,23 @@ export async function startSecurityAnalysis(
   const leaseAcquired = preReserved
     ? true
     : await tryAcquireAnalysisStartLease(params.db, params.findingId);
+  // A preloaded row can be stale or deleted. Revalidate only the mutable scalar
+  // status without refetching JSONB when the lease did not prove it is current:
+  // on lease failure, or when a reservation skipped the lease entirely.
+  if (preloadedFinding && (preReserved || !leaseAcquired)) {
+    const current = await getSecurityFindingStatusById(params.db, params.findingId);
+    if (!current) {
+      return { started: false, error: `Finding not found: ${params.findingId}` };
+    }
+    if (current.status !== 'open') {
+      return {
+        started: false,
+        error: `Finding status is '${current.status}', analysis requires 'open' status`,
+      };
+    }
+  }
   if (!leaseAcquired) {
-    if (finding.status !== 'open') {
+    if (!preloadedFinding && finding.status !== 'open') {
       return {
         started: false,
         error: `Finding status is '${finding.status}', analysis requires 'open' status`,
@@ -256,7 +259,6 @@ export async function startSecurityAnalysis(
       params.actorUser,
       params.nextAuthSecret,
       environment,
-      params.env.SHARED_RESOURCE_TOKENS_ENABLED,
       finding.owned_by_organization_id ?? undefined
     );
 
@@ -293,7 +295,7 @@ export async function startSecurityAnalysis(
 
     // The pending write follows admission, and the caller's start-failed
     // transition releases the reservation this write records.
-    const selector = resultReadSelector(params.env);
+    const selector = params.env.ENVIRONMENT === 'production' ? 'sts' : undefined;
     const pending = await setFindingPending(
       params.db,
       params.lifecycleClaim,
@@ -321,7 +323,6 @@ export async function startSecurityAnalysis(
           params.actorUser,
           params.nextAuthSecret,
           environment,
-          params.env.SHARED_RESOURCE_TOKENS_ENABLED,
           finding.owned_by_organization_id ?? undefined
         ),
         model: params.triageModel,
@@ -370,6 +371,7 @@ export async function startSecurityAnalysis(
         findingId: params.findingId,
         finding,
         analysis: triageOnlyAnalysis,
+        ctx: params.ctx,
       });
       return {
         started: true,
@@ -417,6 +419,9 @@ export async function startSecurityAnalysis(
       githubToken: params.githubToken,
       kilocodeOrganizationId: finding.owned_by_organization_id ?? undefined,
       createdOnPlatform: 'security-agent',
+      // Security Agent analysis reads source files. Skip large LFS payloads during clone;
+      // `git lfs pull` can still fetch content when needed.
+      envVars: { GIT_LFS_SKIP_SMUDGE: '1' },
       callbackTarget,
       // A finding with a repository ID binds the sandbox credentials to that ID for the whole
       // session, so a later rename or reused name cannot redirect them.
@@ -430,7 +435,7 @@ export async function startSecurityAnalysis(
 
     let prepareHeaders: HeadersInit;
     try {
-      prepareHeaders = await cloudAgentPrepareHeaders(params.env.STS, controlToken, params.ctx);
+      prepareHeaders = await cloudAgentPrepareHeaders(params.env, controlToken, params.ctx);
     } catch (error) {
       if (!(error instanceof CloudAgentPrepareAuthError)) throw error;
       return {

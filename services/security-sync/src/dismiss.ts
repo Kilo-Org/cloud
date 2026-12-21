@@ -11,6 +11,7 @@ import {
   SecurityAuditLogAction,
   SecurityFindingAuditSourceContext,
 } from '@kilocode/db/schema-types';
+import { isGitHubRateLimitPhrase } from '@kilocode/worker-utils';
 import { parseDependabotDismissalTarget } from '@kilocode/worker-utils/dependabot-dismissal-target';
 import {
   buildSecurityFindingAuditHumanActor,
@@ -45,12 +46,7 @@ function isRateLimitMessage(body: unknown): boolean {
   if (typeof body !== 'object' || body === null || !('message' in body)) return false;
   const message = body.message;
   if (typeof message !== 'string') return false;
-  const normalized = message.toLowerCase();
-  return (
-    normalized.includes('secondary rate limit') ||
-    normalized.includes('rate limit exceeded') ||
-    normalized.includes('abuse detection')
-  );
+  return isGitHubRateLimitPhrase(message);
 }
 
 async function isRateLimitedForbiddenResponse(response: Response): Promise<boolean> {
@@ -220,7 +216,7 @@ export async function processSecurityFindingDismissal(params: {
    * Resolves the GitHub writeback route for an enrolled organization. Called only at the
    * writeback, so a local-only or already-dismissed finding never needs egress configuration.
    */
-  githubEgress?: () => GitHubEgressFetch | null;
+  githubEgress?: () => Promise<GitHubEgressFetch | null>;
 }): Promise<FindingDismissalResult> {
   const stageContext = {
     commandId: params.message.commandId,
@@ -483,7 +479,7 @@ export async function processSecurityFindingDismissal(params: {
       const alertPath = repositoryId
         ? `repositories/${repositoryId}`
         : `repos/${target.repoOwner}/${target.repoName}`;
-      const githubEgress = params.githubEgress?.() ?? null;
+      const githubEgress = (await params.githubEgress?.()) ?? null;
       const response = await (githubEgress ?? fetch)(
         `https://api.github.com/${alertPath}/dependabot/alerts/${target.alertNumber}`,
         {

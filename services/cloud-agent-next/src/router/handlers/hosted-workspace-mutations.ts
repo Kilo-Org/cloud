@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import * as conflicts from '../../session/session-conflict.js';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
   admitOperation,
@@ -16,7 +17,10 @@ import {
 import {
   clientKiloSessionIdSchema,
   managedPersonalSessionDeleteSchema,
+  cloudAgentSessionIdSchema,
   cloudAgentWorktreeIdSchema,
+  CONTROL_PLANE_SESSION_PREFIX,
+  WORKTREE_ID_PREFIX,
   PERSONAL_SESSION_TENANT_CONFLICT,
   SESSION_DELETE_RETRY,
   WORKSPACE_DELETING,
@@ -42,6 +46,7 @@ import {
   createSessionWithLedger,
 } from '../../session/session-registration.js';
 import type { SessionCreateRequest } from '../../session/session-requests.js';
+import { sessionIngest } from '../../session-ingest-auth.js';
 import type { Env } from '../../types.js';
 import { cloudAgentHostedWorkspaceDeleteProcedure, protectedProcedure } from '../auth.js';
 import {
@@ -64,13 +69,16 @@ import {
   additionalHostedRepositoryIdsSchema,
   assertHostedWorkspaceUser,
 } from './hosted-workspace-repositories.js';
+import {
+  canonicalOrganizationUuidSchema,
+  sameOrganizationId,
+} from '../../shared/organization-id.js';
 
 /** Authenticated IDE/Agent Manager Session Host origin. */
 const AGENT_MANAGER_ORIGIN = 'agent-manager';
 const DELETE_LEDGER_LEASE_SECONDS = 120;
 
-const workspaceSessionIdSchema = z.templateLiteral(['workspace_', z.uuid()]);
-type HostedWorkspaceSessionId = z.infer<typeof workspaceSessionIdSchema>;
+type HostedWorkspaceSessionId = z.infer<typeof cloudAgentSessionIdSchema>;
 const RequiredProfileInput = ProfileInputSchema.unwrap()
   .extend({ id: z.uuid().describe('Existing Cloud profile to resolve for this workspace') })
   .strict();
@@ -99,7 +107,7 @@ export const CreateHostedWorkspaceInput = z
       .strict(),
     options: z
       .object({
-        kilocodeOrganizationId: z.uuid().optional(),
+        kilocodeOrganizationId: canonicalOrganizationUuidSchema.optional(),
       })
       .strict()
       .optional(),
@@ -110,7 +118,7 @@ export const CreateHostedWorkspaceInput = z
 export const CreateHostedWorkspaceOutput = z
   .object({
     workspaceId: cloudAgentWorktreeIdSchema,
-    cloudAgentSessionId: workspaceSessionIdSchema,
+    cloudAgentSessionId: cloudAgentSessionIdSchema,
     kiloSessionId: z.string(),
     messageId: MessageIdSchema.optional(),
     replayed: z.boolean().optional(),
@@ -120,7 +128,7 @@ export const CreateHostedWorkspaceOutput = z
 export const DeleteHostedWorkspaceSessionInput = z
   .object({
     workspaceId: cloudAgentWorktreeIdSchema,
-    sessionId: workspaceSessionIdSchema,
+    sessionId: cloudAgentSessionIdSchema,
     operationKey: z.uuid(),
     kiloSessionId: kiloSessionIdSchema.optional(),
   })
@@ -130,7 +138,7 @@ export const DeleteHostedWorkspaceSessionOutput = z
   .object({
     success: z.literal(true),
     workspaceId: cloudAgentWorktreeIdSchema,
-    sessionId: workspaceSessionIdSchema,
+    sessionId: cloudAgentSessionIdSchema,
     cleanup: z.enum(['complete', 'pending']).default('complete'),
   })
   .strict();
@@ -140,7 +148,7 @@ type HostedWorkspaceCreateResult = z.infer<typeof CreateHostedWorkspaceOutput>;
 
 export function workspaceIdForSession(cloudAgentSessionId: string): CloudAgentWorktreeId {
   const parsed = cloudAgentWorktreeIdSchema.safeParse(
-    `worktree_${cloudAgentSessionId.slice('workspace_'.length)}`
+    `${WORKTREE_ID_PREFIX}${cloudAgentSessionId.slice(CONTROL_PLANE_SESSION_PREFIX.length)}`
   );
   if (!parsed.success) {
     throw new TRPCError({
@@ -244,7 +252,7 @@ const createHostedWorkspaceHandler = protectedProcedure
     );
     return {
       workspaceId,
-      cloudAgentSessionId: workspaceSessionIdSchema.parse(registration.cloudAgentSessionId),
+      cloudAgentSessionId: cloudAgentSessionIdSchema.parse(registration.cloudAgentSessionId),
       kiloSessionId: registration.kiloSessionId,
       ...(registration.messageId ? { messageId: registration.messageId } : {}),
       ...(registration.replayed === true ? { replayed: true } : {}),
@@ -260,7 +268,7 @@ type HostedWorkspaceRow = {
 };
 
 const deletionProgressSchema = z.object({
-  cloudAgentSessionId: workspaceSessionIdSchema,
+  cloudAgentSessionId: cloudAgentSessionIdSchema,
   kiloSessionId: kiloSessionIdSchema,
   generation: z.uuid().nullable().optional(),
 });
@@ -324,7 +332,7 @@ const KNOWN_HOSTED_DELETION_ERROR_CODES: ReadonlyArray<readonly [string, string]
   ['session_deletion_incomplete', 'session_deletion_incomplete'],
   ['session_deletion_in_progress', 'session_deletion_in_progress'],
   ['session_deletion_failed', 'session_deletion_failed'],
-  ['operation_key_reuse_mismatch', 'operation_key_reuse_mismatch'],
+  [conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE, conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE],
 ];
 
 /** Bounded, sanitized cause fields. Never forwards a raw error message. */
@@ -375,7 +383,7 @@ async function deleteHostedWorkspaceSessionInIngest(input: {
   personalOnly?: true;
 }): Promise<{ hostedCleanupPending: boolean }> {
   try {
-    const result = await input.env.SESSION_INGEST.deleteHostedWorkspaceSession({
+    const result = await sessionIngest(input.env).deleteHostedWorkspaceSession({
       kiloUserId: input.userId,
       workspaceId: input.workspaceId,
       sessionId: input.kiloSessionId,
@@ -594,7 +602,7 @@ async function resumeMissingSessionDeletion(input: {
     leaseSeconds: DELETE_LEDGER_LEASE_SECONDS,
   });
   if (admission.admission === 'organization_mismatch') {
-    throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
+    throw conflicts.operationConflict();
   }
   assertSessionOperationIdentity(admission.row, {
     userId: input.userId,
@@ -656,46 +664,57 @@ export async function reconcilePersonalSessionDeletes(env: Env): Promise<void> {
   const db = getPgDb(env);
   const ledger = operation_ledgers;
   const retired = cli_session_retirements;
-  const due = db
-    .select({ id: ledger.id })
-    .from(ledger)
-    .innerJoin(
-      retired,
-      and(
-        eq(retired.kilo_user_id, ledger.kilo_user_id),
-        sql`${retired.session_id} = ${ledger.canonical_result}->>'kiloSessionId'`,
-        eq(retired.erase_root_session_id, retired.session_id)
+  // Claim the bounded batch in one transaction: lock the due rows, then update
+  // exactly the ids this transaction selected. A nested LIMIT subquery in the
+  // UPDATE could be evaluated more than once, claiming more than eight rows.
+  const claimed = await db.transaction(async tx => {
+    const due = await tx
+      .select({ id: ledger.id })
+      .from(ledger)
+      .innerJoin(
+        retired,
+        and(
+          eq(retired.kilo_user_id, ledger.kilo_user_id),
+          sql`${retired.session_id} = ${ledger.canonical_result}->>'kiloSessionId'`,
+          eq(retired.erase_root_session_id, retired.session_id)
+        )
       )
-    )
-    .where(
-      and(
-        eq(ledger.domain, 'session'),
-        isNull(ledger.organization_id),
-        inArray(ledger.status, ['admitted', 'reconcile_pending']),
-        sql`${ledger.canonical_result} ? 'generation'`,
-        sql`${ledger.lease_expires_at} < now()`,
-        or(
-          eq(ledger.intent, 'delete_managed_personal_session'),
-          and(
-            eq(ledger.intent, 'delete_workspace_session'),
-            sql`NOT EXISTS (SELECT 1 FROM ${cli_sessions_v2}
-          WHERE ${cli_sessions_v2.kilo_user_id} = ${ledger.kilo_user_id}
-            AND ${cli_sessions_v2.session_id} = ${retired.session_id})`
+      .where(
+        and(
+          eq(ledger.domain, 'session'),
+          isNull(ledger.organization_id),
+          inArray(ledger.status, ['admitted', 'reconcile_pending']),
+          sql`${ledger.canonical_result} ? 'generation'`,
+          sql`${ledger.lease_expires_at} < now()`,
+          or(
+            eq(ledger.intent, 'delete_managed_personal_session'),
+            and(
+              eq(ledger.intent, 'delete_workspace_session'),
+              sql`NOT EXISTS (SELECT 1 FROM ${cli_sessions_v2}
+            WHERE ${cli_sessions_v2.kilo_user_id} = ${ledger.kilo_user_id}
+              AND ${cli_sessions_v2.session_id} = ${retired.session_id})`
+            )
           )
         )
       )
-    )
-    .orderBy(asc(ledger.lease_expires_at), asc(ledger.id))
-    .limit(8)
-    .for('update', { of: ledger, skipLocked: true });
-  const claimed = await db
-    .update(ledger)
-    .set({
-      status: 'reconcile_pending',
-      lease_expires_at: sql`now() + make_interval(secs => ${DELETE_LEDGER_LEASE_SECONDS})`,
-    })
-    .where(inArray(ledger.id, due))
-    .returning();
+      .orderBy(asc(ledger.lease_expires_at), asc(ledger.id))
+      .limit(8)
+      .for('update', { of: ledger, skipLocked: true });
+    if (due.length === 0) return [];
+    return tx
+      .update(ledger)
+      .set({
+        status: 'reconcile_pending',
+        lease_expires_at: sql`now() + make_interval(secs => ${DELETE_LEDGER_LEASE_SECONDS})`,
+      })
+      .where(
+        inArray(
+          ledger.id,
+          due.map(row => row.id)
+        )
+      )
+      .returning();
+  });
 
   const outcomes = await Promise.allSettled(
     claimed.map(async row => {
@@ -720,8 +739,9 @@ export async function reconcilePersonalSessionDeletes(env: Env): Promise<void> {
         });
         if (acknowledged === 'revocation-pending') throw new Error('Session deletion is retryable');
         if (!acknowledged) throw new Error(WORKSPACE_IDENTITY_CONFLICT);
-        await env.SESSION_INGEST.confirmManagedPersonalSessionTeardown(parsed.data);
-        await env.SESSION_INGEST.eraseManagedPersonalSession({
+        const ingest = sessionIngest(env);
+        await ingest.confirmManagedPersonalSessionTeardown(parsed.data);
+        await ingest.eraseManagedPersonalSession({
           kiloUserId,
           sessionId,
           cloudAgentSessionId,
@@ -762,7 +782,7 @@ export async function deleteSandboxV1Chat(target: {
   if (chat !== null) {
     input = {
       workspaceId: cloudAgentWorktreeIdSchema.parse(chat.worktreeId),
-      sessionId: workspaceSessionIdSchema.parse(chat.cloudAgentSessionId),
+      sessionId: cloudAgentSessionIdSchema.parse(chat.cloudAgentSessionId),
       kiloSessionId: chat.sessionId,
       operationKey,
     };
@@ -772,7 +792,7 @@ export async function deleteSandboxV1Chat(target: {
     if (
       !existing?.resource_key ||
       existing.intent !== 'delete_workspace_session' ||
-      existing.organization_id !== organizationId ||
+      !sameOrganizationId(existing.organization_id, organizationId) ||
       !progress ||
       (progress.cloudAgentSessionId !== requestedId && progress.kiloSessionId !== requestedId)
     ) {
@@ -948,7 +968,7 @@ async function deleteHostedWorkspaceSession(
     leaseSeconds: DELETE_LEDGER_LEASE_SECONDS,
   });
   if (admission.admission === 'organization_mismatch') {
-    throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
+    throw conflicts.operationConflict();
   }
   assertSessionOperationIdentity(admission.row, {
     userId,

@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { billingActorSchema, billingSubjectSchema } from '@kilocode/container-usage';
 import { cloud_billing_sku, container_usage_interval } from '@kilocode/db/schema';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import { desc, eq } from 'drizzle-orm';
@@ -15,19 +16,18 @@ import {
   type SandboxStatusSnapshot,
 } from '../../shared/sandbox-status.js';
 import type { WorkspaceRuntimeStatus } from '../../shared/workspace-runtime-status.js';
+import { sessionIngest } from '../../session-ingest-auth.js';
 import type { TRPCContext } from '../../types.js';
 import { protectedProcedure } from '../auth.js';
 import { getAuthorizedHostedWorkspace } from './hosted-workspace-access.js';
+import { canonicalOrganizationUuidSchema } from '../../shared/organization-id.js';
 
 const ROOT_STATUS_ATTEMPTS = 3;
-
-const workspacePayerSchema = z.object({ type: z.enum(['user', 'org']), id: z.string() }).strict();
-const workspaceActorSchema = z.object({ type: z.enum(['user', 'bot']), id: z.string() }).strict();
 
 export const getHostedWorkspaceStatusInput = z
   .object({
     workspaceId: cloudAgentWorktreeIdSchema,
-    kilocodeOrganizationId: z.uuid().optional(),
+    kilocodeOrganizationId: canonicalOrganizationUuidSchema.optional(),
   })
   .strict();
 
@@ -65,9 +65,9 @@ export const getHostedWorkspaceStatusOutput = z
       .strict(),
     billing: z
       .object({
-        payer: workspacePayerSchema.nullable(),
-        actor: workspaceActorSchema.nullable(),
-        onBehalfOf: workspacePayerSchema.nullable(),
+        payer: billingSubjectSchema.nullable(),
+        actor: billingActorSchema.nullable(),
+        onBehalfOf: billingSubjectSchema.nullable(),
         sku: z.string().min(1).max(128).nullable(),
         blocked: z.boolean().nullable(),
         enforcementRequested: z.boolean(),
@@ -120,7 +120,7 @@ export const getHostedWorkspaceStatus = protectedProcedure
     const workspace = await getAuthorizedHostedWorkspace(ctx, input, {
       sessionLimit: ROOT_STATUS_ATTEMPTS,
     });
-    const status = await ctx.env.SESSION_INGEST.getCloudAgentWorkspaceStatus({
+    const status = await sessionIngest(ctx.env, ctx.executionCtx).getCloudAgentWorkspaceStatus({
       kiloUserId: ctx.userId,
       workspaceId: input.workspaceId,
       authorizedWorkspace: {

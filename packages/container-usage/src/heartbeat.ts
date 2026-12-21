@@ -6,6 +6,7 @@ import type {
   RecordAck,
 } from './contracts';
 import {
+  ContainerUsageAdmissionError,
   ContainerUsageContractError,
   isNonRetryableAdmissionError,
   type ContainerUsageClient,
@@ -112,8 +113,16 @@ export function installBillingHeartbeat(
     return result;
   };
 
+  let alarmArmed = false;
+
   const cancelHeartbeat = () => {
+    alarmArmed = false;
     container.deleteSchedules(BILLING_HEARTBEAT_CALLBACK);
+  };
+
+  const armHeartbeat = async (generation: string) => {
+    await container.schedule(heartbeatSeconds, BILLING_HEARTBEAT_CALLBACK, generation);
+    alarmArmed = true;
   };
 
   const scheduleHeartbeat = async () => {
@@ -126,11 +135,7 @@ export function installBillingHeartbeat(
       ? context
       : { ...context, measurementStarted: true, usageMeasuredAtMs: Date.now() };
     cancelHeartbeat();
-    await container.schedule(
-      heartbeatSeconds,
-      BILLING_HEARTBEAT_CALLBACK,
-      startedContext.generation
-    );
+    await armHeartbeat(startedContext.generation);
     if (!context.measurementStarted) {
       const current = await getBillingContext(dependencies.storage);
       if (!current || !isSameBillingGeneration(current, context)) return;
@@ -146,9 +151,28 @@ export function installBillingHeartbeat(
     const current = await getBillingContext(dependencies.storage);
     if (!current || !isSameBillingGeneration(current, expected)) return false;
     cancelHeartbeat();
-    await container.schedule(heartbeatSeconds, BILLING_HEARTBEAT_CALLBACK, current.generation);
+    await armHeartbeat(current.generation);
     return true;
   };
+
+  type PendingHeartbeat = NonNullable<BillingContext['pendingHeartbeat']>;
+
+  const pendingHeartbeatPayload = (context: BillingContext, heartbeat: PendingHeartbeat) => ({
+    instanceId: context.instanceId,
+    startEpochMs: context.startEpochMs,
+    seq: heartbeat.seq,
+    usageSinceLast: heartbeat.usageSinceLast,
+    context: contextForHeartbeat(context),
+  });
+
+  const isSamePendingHeartbeat = (
+    current: PendingHeartbeat | undefined,
+    expected: PendingHeartbeat
+  ): boolean =>
+    current !== undefined &&
+    current.seq === expected.seq &&
+    current.measuredAtMs === expected.measuredAtMs &&
+    current.usageSinceLast === expected.usageSinceLast;
 
   const contextAfterPendingHeartbeat = (context: BillingContext): BillingContext => {
     if (!context.pendingHeartbeat) return context;
@@ -196,15 +220,65 @@ export function installBillingHeartbeat(
     options: { abandonAfterStoppedTimeout: boolean }
   ): Promise<void> => {
     if (isNonRetryableAdmissionError(error)) {
-      const abandoned = await abandonIfCurrent(context, {
-        nonRetryableSkuAdmissionCode: error.code,
-      });
-      if (abandoned) {
-        console.warn('Billing generation abandoned after non-retryable SKU admission rejection', {
-          code: error.code,
-          generation: context.generation,
-          instanceId: context.instanceId,
+      if (error.code === 'shadow_not_admitted' || options.abandonAfterStoppedTimeout) {
+        const abandoned = await abandonIfCurrent(context, {
+          nonRetryableSkuAdmissionCode: error.code,
         });
+        if (abandoned) {
+          console.warn('Billing generation abandoned after non-retryable SKU admission rejection', {
+            code: error.code,
+            generation: context.generation,
+            instanceId: context.instanceId,
+          });
+        }
+        return;
+      }
+      const rescheduled = await rescheduleIfCurrent(context);
+      if (!rescheduled) return;
+      await dependencies.enforceBudgetStop(
+        { verdict: 'stop' },
+        {
+          generation: context.generation,
+          startEpochMs: context.startEpochMs,
+        },
+        'BILLING_UNAVAILABLE'
+      );
+      if (!dependencies.deferBudgetStopFinalSettlement) {
+        const abandoned = await abandonIfCurrent(context, {
+          nonRetryableSkuAdmissionCode: error.code,
+        });
+        if (abandoned) {
+          console.warn('Billing generation abandoned after non-retryable SKU admission rejection', {
+            code: error.code,
+            generation: context.generation,
+            instanceId: context.instanceId,
+          });
+        }
+      }
+      return;
+    }
+    if (error instanceof ContainerUsageAdmissionError && error.code === 'insufficient_credits') {
+      if (options.abandonAfterStoppedTimeout) {
+        await abandonIfCurrent(context);
+        return;
+      }
+      const rescheduled = await rescheduleIfCurrent(context);
+      if (!rescheduled) return;
+      const budget: BudgetVerdict = {
+        verdict: 'stop',
+        ...(error.remainingMicrodollars !== undefined
+          ? { remainingMicrodollars: error.remainingMicrodollars }
+          : {}),
+        ...(error.minimumRequiredMicrodollars !== undefined
+          ? { minimumRequiredMicrodollars: error.minimumRequiredMicrodollars }
+          : {}),
+      };
+      await dependencies.enforceBudgetStop(budget, {
+        generation: context.generation,
+        startEpochMs: context.startEpochMs,
+      });
+      if (!dependencies.deferBudgetStopFinalSettlement) {
+        await abandonIfCurrent(context);
       }
       return;
     }
@@ -251,6 +325,19 @@ export function installBillingHeartbeat(
     };
   };
 
+  const contextWithPendingStop = (
+    context: BillingContext,
+    params: Parameters<BillingHeartbeatController['recordStop']>[0],
+    usageEndedAtMs: number
+  ): BillingContext => {
+    const stopSegment = computeStopSegment(contextAfterPendingHeartbeat(context), usageEndedAtMs);
+    return {
+      ...context,
+      stoppedObservedAtMs: context.stoppedObservedAtMs ?? usageEndedAtMs,
+      pendingStop: { ...params, ...stopSegment },
+    };
+  };
+
   const acknowledgePendingHeartbeat = async (
     context: BillingContext,
     onDeliveryFailure?: StopDeliveryRecovery
@@ -259,23 +346,14 @@ export function installBillingHeartbeat(
     if (!pendingHeartbeat) return context;
     const ack = await deliverForStop(async () => {
       await dependencies.beforeHeartbeatDelivery?.(context);
-      return dependencies.client.recordHeartbeat({
-        instanceId: context.instanceId,
-        startEpochMs: context.startEpochMs,
-        seq: pendingHeartbeat.seq,
-        usageSinceLast: pendingHeartbeat.usageSinceLast,
-        context: contextForHeartbeat(context),
-      });
+      return dependencies.client.recordHeartbeat(
+        pendingHeartbeatPayload(context, pendingHeartbeat)
+      );
     }, onDeliveryFailure);
     if (!ack) return undefined;
     const current = await getBillingContext(dependencies.storage);
     if (!current || !isSameBillingGeneration(current, context)) return context;
-    if (
-      !current.pendingHeartbeat ||
-      current.pendingHeartbeat.seq !== pendingHeartbeat.seq ||
-      current.pendingHeartbeat.measuredAtMs !== pendingHeartbeat.measuredAtMs ||
-      current.pendingHeartbeat.usageSinceLast !== pendingHeartbeat.usageSinceLast
-    ) {
+    if (!isSamePendingHeartbeat(current.pendingHeartbeat, pendingHeartbeat)) {
       return current;
     }
     const updated = contextAfterPendingHeartbeat(current);
@@ -295,12 +373,10 @@ export function installBillingHeartbeat(
       return undefined;
     }
     if (!context.pendingStop) {
-      const stopSegment = computeStopSegment(contextAfterPendingHeartbeat(context), usageEndedAtMs);
-      await updateBillingContext(dependencies.storage, {
-        ...context,
-        stoppedObservedAtMs: context.stoppedObservedAtMs ?? usageEndedAtMs,
-        pendingStop: { ...params, ...stopSegment },
-      });
+      await updateBillingContext(
+        dependencies.storage,
+        contextWithPendingStop(context, params, usageEndedAtMs)
+      );
       const current = await getBillingContext(dependencies.storage);
       if (!current || !isSameBillingGeneration(current, context)) return undefined;
       context = current;
@@ -341,17 +417,14 @@ export function installBillingHeartbeat(
       const context = await getBillingContext(dependencies.storage);
       if (!context) return undefined;
       if (context.pendingStop) return context;
-      const stopSegment = computeStopSegment(contextAfterPendingHeartbeat(context), usageEndedAtMs);
-      const updated = {
-        ...context,
-        stoppedObservedAtMs: context.stoppedObservedAtMs ?? usageEndedAtMs,
-        pendingStop: { ...params, ...stopSegment },
-      };
+      const updated = contextWithPendingStop(context, params, usageEndedAtMs);
       await updateBillingContext(dependencies.storage, updated);
       return updated;
     });
 
   const billingHeartbeatTickForGeneration = async (generation?: string) => {
+    // The one-shot alarm has fired; clear its armed state until this tick reschedules.
+    alarmArmed = false;
     const storedContext = await getBillingContext(dependencies.storage);
     if (!storedContext) {
       cancelHeartbeat();
@@ -441,13 +514,7 @@ export function installBillingHeartbeat(
     try {
       await dependencies.beforeHeartbeatDelivery?.(context);
       ack = await dependencies.client
-        .recordHeartbeat({
-          instanceId: context.instanceId,
-          startEpochMs: context.startEpochMs,
-          seq: pendingHeartbeat.seq,
-          usageSinceLast: pendingHeartbeat.usageSinceLast,
-          context: contextForHeartbeat(context),
-        })
+        .recordHeartbeat(pendingHeartbeatPayload(context, pendingHeartbeat))
         .catch((error: unknown) => {
           if (!(error instanceof ContainerUsageContractError)) throw error;
           return undefined;
@@ -492,20 +559,10 @@ export function installBillingHeartbeat(
       }
       const current = await getBillingContext(dependencies.storage);
       if (!current || !isSameBillingGeneration(current, context)) return;
-      if (
-        !current.pendingHeartbeat ||
-        current.pendingHeartbeat.seq !== pendingHeartbeat.seq ||
-        current.pendingHeartbeat.measuredAtMs !== pendingHeartbeat.measuredAtMs ||
-        current.pendingHeartbeat.usageSinceLast !== pendingHeartbeat.usageSinceLast
-      ) {
+      if (!isSamePendingHeartbeat(current.pendingHeartbeat, pendingHeartbeat)) {
         return;
       }
-      await updateBillingContext(dependencies.storage, {
-        ...current,
-        nextSeq: pendingHeartbeat.seq + 1,
-        usageMeasuredAtMs: pendingHeartbeat.measuredAtMs,
-        pendingHeartbeat: undefined,
-      });
+      await updateBillingContext(dependencies.storage, contextAfterPendingHeartbeat(current));
 
       if (ack.budget.verdict === 'stop') {
         await rescheduleIfCurrent(context);
@@ -528,7 +585,7 @@ export function installBillingHeartbeat(
       }
       await rescheduleIfCurrent(context);
     } catch (error) {
-      await rescheduleIfCurrent(context);
+      if (!alarmArmed) await rescheduleIfCurrent(context);
       throw error;
     }
   };

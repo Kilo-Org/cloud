@@ -14,9 +14,11 @@ import {
   AliasPromotionAcquireResponseSchema,
   AliasPromotionReleaseResponseSchema,
   CUSTOM_ROUTER_BLOCKED_MODELS_PATH,
+  CUSTOM_ROUTER_STATUS_BATCH_PATH,
   CUSTOM_ROUTER_STATUS_PATH,
   CUSTOM_ROUTER_TABLE_PATH,
   CustomRouterBlockedModelsResponseSchema,
+  CustomRouterStatusBatchResponseSchema,
   CustomRouterStatusResponseSchema,
   CustomRoutingTableResponseSchema,
   PAID_BENCHMARK_ADMIN_PATH,
@@ -295,7 +297,7 @@ export async function registerOwnerBenchmarkProfiles(
     },
     body: JSON.stringify(request),
     signal,
-    ...(credential.redirect ? { redirect: credential.redirect } : {}),
+    redirect: credential.redirect === 'manual' ? 'manual' : 'error',
   });
   const body: unknown = await response.json().catch(() => null);
   if (response.ok && BenchmarkProfileStatusesResponseSchema.safeParse(body).success) {
@@ -323,6 +325,19 @@ export function getCustomRouterStatus(request: CustomRouterBenchmarkContext) {
       body: JSON.stringify(request),
     },
     CustomRouterStatusResponseSchema
+  );
+}
+
+export function getCustomRouterStatusesBatch(requests: readonly CustomRouterBenchmarkContext[]) {
+  return fetchBenchmarkAdmin(
+    'benchmarkAdminRead',
+    CUSTOM_ROUTER_STATUS_BATCH_PATH,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ requests }),
+    },
+    CustomRouterStatusBatchResponseSchema
   );
 }
 
@@ -444,7 +459,7 @@ async function postPaidBenchmark<T>(
       },
       body: JSON.stringify(request),
       signal,
-      ...(credential.redirect ? { redirect: credential.redirect } : {}),
+      redirect: credential.redirect === 'manual' ? 'manual' : 'error',
     });
   } catch (error) {
     const timedOut = error instanceof Error && error.name === 'TimeoutError';

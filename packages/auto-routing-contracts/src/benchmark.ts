@@ -20,6 +20,11 @@ import {
   PolicySettingOverridesSchema,
   PolicySettingsStateSchema,
 } from './policy-settings';
+import {
+  DEFAULT_BENCHMARK_ORG_ID,
+  DEFAULT_BENCHMARK_USER_ID,
+  INTERNAL_BOT_USER_ID_PREFIX,
+} from '../../uts-contracts/src/bot-identities';
 
 export const BenchmarkKindSchema = z.enum(['classifier', 'decider']);
 export type BenchmarkKind = z.infer<typeof BenchmarkKindSchema>;
@@ -128,11 +133,9 @@ export const DEFAULT_BENCHMARK_DECIDER_MODEL_IDS: Record<AutoRouter, string> = {
   frontier: '~openai/gpt-sol-latest',
 };
 
-// Decider runs mint their CLI token from apps/web's internal bot-token
-// endpoint, which only issues for `bot-internal-*` bot users in an org.
-export const INTERNAL_BOT_USER_ID_PREFIX = 'bot-internal-';
-export const DEFAULT_BENCHMARK_USER_ID = 'bot-internal-benchmark';
-export const DEFAULT_BENCHMARK_ORG_ID = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
+// Decider runs mint short-lived CLI tokens directly at UTS over the Worker's
+// `uts:bot-token.mint` STS token, bound to the default benchmark identity.
+export { DEFAULT_BENCHMARK_ORG_ID, DEFAULT_BENCHMARK_USER_ID, INTERNAL_BOT_USER_ID_PREFIX };
 
 // Retired per-config concurrency knobs (maxConcurrency, userMaxConcurrency) are
 // gone from the contract: container lanes come from the shared budget in
@@ -153,13 +156,12 @@ export const BenchmarkConfigSchema = z
     // Accuracy threshold for "gets the job done" (per taxonomy route).
     minAccuracy,
     accuracyNoiseBand: accuracyNoiseBand.default(POLICY_SETTING_VALUE_DEFAULTS.accuracyNoiseBand),
-    // Optional override for the Kilo user whose identity/billing the decider
-    // CLI runs execute under. Absent or null means the worker uses
-    // DEFAULT_BENCHMARK_USER_ID. The effective user must be an internal bot
-    // (`bot-internal-*`).
+    // Saved identity override field. Absent or null means the worker uses
+    // DEFAULT_BENCHMARK_USER_ID. The token mint refuses any identity other
+    // than the fixed default pair, so non-default overrides are rejected.
     benchmarkUserId: z.string().trim().min(1).nullable().default(null),
-    // Optional override for the organization context. Null means the worker
-    // uses DEFAULT_BENCHMARK_ORG_ID.
+    // Saved organization override field. Null means the worker uses
+    // DEFAULT_BENCHMARK_ORG_ID; minting accepts only that default org.
     benchmarkOrgId: z.string().trim().min(1).nullable().default(null),
     productionTokenProfile: productionTokenProfile
       .nullable()
@@ -757,9 +759,9 @@ export type CustomRoutingTableRequest = z.input<typeof CustomRoutingTableRequest
 
 export const CustomRoutingTableResponseSchema = z.object({
   table: CustomRoutingTableSchema.nullable(),
-  // Entry key -> concrete gateway target this pool entry dispatches because its serving pin still
-  // has a usable measurement. A pinned entry whose target is gone is absent: its live alias target
-  // serves instead. Optional so a not-yet-redeployed worker still parses.
+  // Entry key -> concrete gateway target this pool entry dispatches because its saved pin names a
+  // catalog-present target, even before a measurement exists. A pinned entry whose target is gone is
+  // absent: its live alias target serves instead. Optional so a not-yet-redeployed worker still parses.
   servingPins: z.record(z.string(), z.string()).optional(),
   // Entry keys whose saved pin names a concrete target the worker's catalog no longer has, so the
   // pool serves the live alias target with a warning. Never set for a retired target the saved pin

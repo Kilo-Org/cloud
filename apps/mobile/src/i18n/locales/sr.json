@@ -227,8 +227,8 @@
   },
   "login": {
     "welcome": "Dobro došao",
+    "subtitle": "Prijavite se da nastavite na Kilo.",
     "logo": "Logotip Kilo",
-    "openSignInPageInBrowser": "Otvori stranicu za prijavu u pregledaču",
     "organizationUsesSso": "Tvoja organizacija koristi jedinstvenu prijavu.",
     "continueWithSso": "Nastavi putem SSO",
     "useDifferentEmail": "Koristi drugu adresu e-pošte",
@@ -242,11 +242,6 @@
     "codeArrivalHint": "Ako ova adresa ispunjava uslove, kod stiže u roku od jednog minuta.",
     "verifyCode": "Potvrdi kod",
     "resendCode": "Pošalji kod ponovo",
-    "termsPrefix": "Nastavkom se slažeš sa našim ",
-    "termsInSentence": "Uslovima korišćenja usluge",
-    "terms": "Uslovima korišćenja",
-    "termsConnector": " i ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Još opcija za prijavu",
     "passkeyCancelled": "Prijava pristupnim ključem je otkazana. Pokušaj ponovo.",
     "passkeyNotFound": "Za ovaj uređaj nije sačuvan nijedan pristupni ključ. Prijavi se umesto toga putem Apple naloga, Google naloga ili svoje e-pošte.",
@@ -259,7 +254,8 @@
     "codeSent": "Kod poslat",
     "pleaseEnterEmail": "Unesi svoju adresu e-pošte.",
     "signInCodeField": "Kod za prijavu",
-    "or": "ili"
+    "or": "ili",
+    "termsLeadIn": "Nastavkom se slažeš sa:"
   },
   "pendingLink": {
     "description": "Nalog već koristi {{email}}. Prijavi se jednim od njegovih načina da dodaš {{provider}}.",
@@ -378,13 +374,6 @@
     },
     "signInMethods": {
       "title": "Načini prijave",
-      "unlink": "Prekini vezu",
-      "unlinkProvider": "Prekini vezu sa nalogom {{provider}}",
-      "unlinkTitle": "Prekinuti vezu sa nalogom {{provider}}?",
-      "unlinkMessage": "Više nećeš moći da se prijaviš putem naloga {{provider}}. Ostali načini prijave ostaju nepromenjeni.",
-      "unlinked": "Veza sa nalogom {{provider}} je prekinuta",
-      "lastMethod": "Ne možeš da prekineš vezu sa svojim jedinim načinom prijave. Prvo poveži drugi način prijave.",
-      "notLinked": "{{provider}} više nije povezan sa tvojim nalogom.",
       "linkAnother": "Poveži drugog provajdera",
       "linkAnotherSubtitle": "Otvara stranicu povezanih naloga na kilo.ai",
       "emptyTitle": "Nema načina prijave",
@@ -432,7 +421,6 @@
       "testIncomplete": "Provajder je prekinuo test pre nego što se završio. Pokušaj ponovo.",
       "testUnsupportedProvider": "Ovaj provajder više nije podržan. Ukloni ključ.",
       "testUnreadableKey": "Sačuvani ključ nije mogao da se pročita. Pokušaj ponovo kasnije.",
-      "testDeprecatedProvider": "Ovaj provajder je zastareo, pa njegov ključ ne može da se testira.",
       "keyManagedByCodingPlan": "Plan za kodiranje upravlja ključem ovog provajdera, a ključ je samo za čitanje. Otkaži plan za kodiranje da bi dodao svoj ključ.",
       "providerUnavailable": "Ovaj provajder još uvek nije dostupan, pa ne možeš da mu dodaš ključ.",
       "testFailed": "Testiranje ključa nije uspelo. Pokušaj ponovo.",
@@ -449,7 +437,6 @@
       "privateKeyBlockRequired": "Nalepi ceo blok ključa, od linije BEGIN do linije END.",
       "privateKeyEncrypted": "Ovaj blok ključa zaštićen je pristupnom frazom. Nalepi privatni ključ servisnog naloga koji nema pristupnu frazu.",
       "names": {
-        "codestral": "Samo zastareli Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Prijavi se putem ChatGPT naloga)",
         "xiaomi": "Xiaomi (plaćanje po potrošnji)",
@@ -3400,11 +3387,9 @@
     "aiProvidersTitle": "Provajderi AI modela",
     "gatewayTitle": "Kilo Gateway (naš serverski sistem)",
     "crashReportingTitle": "Izveštaji o rušenjima",
-    "crashReportingNote": "Izveštaji o rušenjima ne sadrže snimke ekrana osim ako je uključeno opciono deljenje (pogledaj ispod). Nikada ne snimamo hijerarhiju elemenata na tvom ekranu.",
+    "crashReportingNote": "Izveštaji o rušenjima nikada ne sadrže snimke ekrana ni hijerarhiju elemenata na tvom ekranu.",
     "productAnalyticsTitle": "Analitika korišćenja aplikacije",
     "productAnalyticsNote": "Sadržaj upita i razgovora ne šalje se sistemu za analitiku korišćenja aplikacije.",
-    "errorScreenshotsTitle": "Snimci ekrana pri greškama i snimci sesija",
-    "errorScreenshotsNote": "Tekst i slike se skrivaju na tvom uređaju pre nego što se bilo šta pošalje.",
     "installAttributionTitle": "Praćenje izvora instalacije",
     "voiceTranscriptionTitle": "Transkripcija govora",
     "retentionPrefix": "Svi rokovi čuvanja podataka, tvoja prava i podaci za kontakt navedeni su u",
@@ -3442,12 +3427,6 @@
     "productAnalyticsWhat": "Događaji u aplikaciji (otvaranja, pregledani ekrani, korišćenje funkcija), tip uređaja i verzija aplikacije.",
     "productAnalyticsWhy": "Za merenje performansi aplikacije i razumevanje načina korišćenja funkcija.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Snimci ekrana pri greškama i video-snimci malog uzorka sesija, sa skrivenim tekstom i slikama.",
-    "errorScreenshotsWhy": "Za uvid u prikaz aplikacije u trenutku greške.",
-    "performanceProfilingTitle": "Profiliranje performansi",
-    "performanceProfilingWhat": "CPU profili malog uzorka sesija, uključujući nazive funkcija i stekove poziva.",
-    "performanceProfilingWhy": "Pronaći i popraviti kod koji usporava aplikaciju.",
-    "performanceProfilingNote": "Profili beleže nazive funkcija i stekove poziva, nikada vaše upite ili sadržaj razgovora.",
     "installAttributionWhat": "Izvor instalacije i identifikatori kampanje.",
     "installAttributionWhy": "Za utvrđivanje kanala preko kojih dolaze novi korisnici.",
     "installAttributionWho": "AppsFlyer.",
@@ -3967,7 +3946,8 @@
     "signInTimedOut": "Vreme za prijavu je isteklo. Pokušaj ponovo.",
     "tooManySignInAttempts": "Previše pokušaja prijave. Sačekaj i pokušaj ponovo.",
     "emailLinkSent": "Poslali smo ti link za prijavu na imejl. Otvori ga da se prijaviš ili iskoristi „$t(login.moreSignInOptions)“.",
-    "emailCodesStopped": "Kodovi za prijavu su privremeno nedostupni za ovaj imejl. Iskoristi link za prijavu u sandučetu ili „$t(login.moreSignInOptions)“."
+    "emailCodesStopped": "Kodovi za prijavu su privremeno nedostupni za ovaj imejl. Iskoristi link za prijavu u sandučetu ili „$t(login.moreSignInOptions)“.",
+    "grantLimit": "Previše aktivnih prijava. Odjavi se sa nekog uređaja na app.kilo.ai/account/sessions i pokušaj ponovo za oko 20 minuta."
   },
   "models": {
     "auto": {
@@ -5072,7 +5052,23 @@
     "historyPartialNotice": "Korišćenje pre {{date}} još nije dostupno, pa ovi zbirovi mogu biti nepotpuni.",
     "historyNotBuiltNotice": "Istorija korišćenja još nije dostupna.",
     "viewDetails": "Prikaži detalje korišćenja",
-    "orgSelfEntryTitle": "Vaše korišćenje"
+    "orgSelfEntryTitle": "Vaše korišćenje",
+    "viewPicker": "Prikaz korišćenja",
+    "compute": {
+      "title": "Troškovi računanja",
+      "groupPicker": "Grupisanje troškova računanja",
+      "byDay": "Po danu",
+      "bySession": "Po sesiji",
+      "payerPersonal": "Lični nalog",
+      "payerNotice": "Plaća: {{payer}}. Troškovi modela su navedeni odvojeno. Datumi su u UTC.",
+      "emptyTitle": "Nema troškova računanja u ovom periodu.",
+      "truncated": "Dostupno je još troškova. Izaberite kraći vremenski opseg da biste ih prikazali.",
+      "sharedSession": "Deljeno ili nedodeljeno računanje",
+      "unassignedMember": "Nedodeljeno",
+      "page": "Strana {{page}} · do 100 redova",
+      "previous": "Prethodna",
+      "next": "Sledeća"
+    }
   },
   "integrations": {
     "title": "Integracije",
@@ -5272,17 +5268,20 @@
         "description": "Otkriva pokušaje da se prepišu instrukcije ili zaobiđu zaštite modela."
       },
       "pii": {
-        "label": "PII i tajne"
+        "label": "PII i tajne",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API ključevi",
+      "contactInformation": "Podaci za kontakt",
       "personalData": {
         "label": "Lični podaci",
         "description": "Imena, adrese e-pošte, brojevi telefona."
       },
       "secrets": {
         "label": "Tajne",
-        "description": "API ključevi, tokeni, lozinke."
+        "description": "API ključevi, tokeni."
       }
     }
   },
@@ -5337,5 +5336,24 @@
       "notifications": "upozorenja|obaveštenja",
       "privacy": "analitika|praćenje"
     }
+  },
+  "codingPlans": {
+    "title": "Planovi za kodiranje",
+    "profileSubtitle": "Pogledajte svoje pretplate na planove za kodiranje",
+    "intro": "Planovi provajdera plaćeni Kilo kreditima.",
+    "emptyTitle": "Nema planova za kodiranje",
+    "emptyDescription": "Planovi za kodiranje na koje se pretplatite pojaviće se ovde.",
+    "sectionLive": "Aktivni planovi",
+    "sectionEnded": "Završeni planovi",
+    "statusCanceled": "Otkazano",
+    "priceMonthly": "{{amount}} mesečno",
+    "priceForDays": "{{amount}} svakih {{days}} dana",
+    "billingDateEndedAt": "Završeno",
+    "billingDateGraceExpires": "Grejs period ističe",
+    "billingDateAccessEnds": "Pristup se završava",
+    "billingDateRenewsAt": "Obnavlja se",
+    "attentionPastDue": "Potrebno je izvršiti plaćanje pre {{date}}.",
+    "attentionPendingCancellation": "Pristup ostaje aktivan do {{date}}.",
+    "staleRefresh": "Nije moguće osvežiti vaše planove za kodiranje."
   }
 }

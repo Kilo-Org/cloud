@@ -12,8 +12,12 @@ describe('shipped kiloclaw policy', () => {
       environments: ['production'],
       identity: { kind: 'worker-binding' },
       secrets: [],
-      audiences: ['web'],
-      scopes: ['web:kiloclaw.instance-ready.write', 'web:kiloclaw.scheduled-actions.write'],
+      audiences: ['web', 'kilo-chat'],
+      scopes: [
+        'web:kiloclaw.instance-ready.write',
+        'web:kiloclaw.scheduled-actions.write',
+        'kilo-chat:sandbox.destroy',
+      ],
       dynamic: [],
       environmentGrants: {},
     });

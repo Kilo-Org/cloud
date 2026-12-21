@@ -2,6 +2,7 @@ import {
   SecretUnavailableError,
   readLegacyBinding,
   secretsSource as sharedSecretsSource,
+  workerBrokerProofFromEnv,
   workerSecretsFor,
   type BundleBinding,
   type LegacySecretValue,
@@ -10,20 +11,26 @@ import {
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
+export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; STS_ENVIRONMENT?: string };
+
+export function stsBrokerProof(env: StsBrokerEnv) {
+  return workerBrokerProofFromEnv(env, 'cloud-agent-next', env.STS_ENVIRONMENT);
+}
+
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
  * environment suffix) mapped to the binding it reads today. `NEXTAUTH_SECRET` resolves from
  * `/shared`; services/sts/policy/cloud-agent-next.yaml grants it with the secrets that live in
  * `/workloads/cloud-agent-next`.
  *
- * The AWS BYOC names are the bootstrap principal, its role, the pinned release manifest and the
- * approved host images. `BYOC_AWS_IDS` stays a `vars` entry instead, because
- * `sandboxAllocationUnavailableReason` reads it synchronously (src/sandbox-selection.ts).
+ * AWS BYOC reads the bootstrap principal and role here. The legacy release and approved images
+ * support local dev and the move to `AWS_EC2_BYOC_CONFIG` in Wrangler. `BYOC_AWS_IDS` is a `vars`
+ * entry because `sandboxAllocationUnavailableReason` reads it synchronously.
  *
  * `INTERNAL_API_SECRET` keeps its two storage forms for the non-production arms: inbound
  * `x-internal-api-key` checks read the plain Worker secret of that name, and outbound requests
  * present the Secrets Store copy `INTERNAL_API_SECRET_PROD`. Production pins every one of those
- * arms to STS (`INTERNAL_CREDENTIAL_ACCEPT`, the `/internal/*` route acceptance, and both web
+ * arms to STS (the `/internal/*` route acceptance and both web
  * senders), so the policy no longer grants the name and no production read asks for it.
  * `readCloudAgentNextStoreSecret` serves the second family.
  *
@@ -73,11 +80,12 @@ type BindingName =
  * deployment holds, `sts` reads the bundle. An absent selector means `secrets-store`; any other
  * value refuses every read. A failed bundle read fails the read; it never falls back.
  */
-export type CloudAgentNextSecretsEnv = Partial<Record<BindingName, LegacySecretValue>> & {
-  ENVIRONMENT?: string;
-  SECRETS_SOURCE?: string;
-  STS?: BundleBinding;
-};
+export type CloudAgentNextSecretsEnv = StsBrokerEnv &
+  Partial<Record<BindingName, LegacySecretValue>> & {
+    ENVIRONMENT?: string;
+    SECRETS_SOURCE?: string;
+    STS?: BundleBinding;
+  };
 
 export type SecretsSource = 'secrets-store' | 'sts';
 
@@ -99,12 +107,12 @@ export function secretsSource(
 }
 
 /** The isolate's bundle client; a deployment without the binding cannot read the bundle. */
-function bundleSecrets(env: Pick<CloudAgentNextSecretsEnv, 'STS'>): Secrets {
+function bundleSecrets(env: Pick<CloudAgentNextSecretsEnv, 'STS'> & StsBrokerEnv): Secrets {
   const binding = env.STS;
   if (binding === undefined) {
     throw new Error('the STS source is selected but the STS service binding is missing');
   }
-  return workerSecretsFor(binding);
+  return workerSecretsFor(binding, { brokerProof: stsBrokerProof(env) });
 }
 
 /**
@@ -113,7 +121,7 @@ function bundleSecrets(env: Pick<CloudAgentNextSecretsEnv, 'STS'>): Secrets {
  * invocation's `waitUntil`.
  */
 async function readBundleSecret(
-  env: Pick<CloudAgentNextSecretsEnv, 'SECRETS_SOURCE' | 'STS'>,
+  env: Pick<CloudAgentNextSecretsEnv, 'STS'> & StsBrokerEnv,
   name: CloudAgentNextSecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string> {

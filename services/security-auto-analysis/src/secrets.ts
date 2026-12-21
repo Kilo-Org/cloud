@@ -1,11 +1,20 @@
 import {
   readLegacyBinding,
   secretsSource as sharedSecretsSource,
+  workerBrokerProofFromEnv,
   workerSecretsFor,
   type BundleBinding,
   type LegacySecretValue,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+
+export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: string };
+
+export type Env = CloudflareEnv & StsBrokerEnv;
+
+export function stsBrokerProof(env: StsBrokerEnv) {
+  return workerBrokerProofFromEnv(env, 'security-auto-analysis', env.ENVIRONMENT);
+}
 
 /**
  * Every secret this Worker reads over STS, by its STS bundle name (design 4.7: canonical names,
@@ -27,12 +36,13 @@ type BindingName = (typeof BINDINGS)[SecurityAutoAnalysisSecretName];
  * `development` (local `wrangler dev`) reads the Secrets Store bindings. Any other value, an
  * absent one included, reads neither and refuses.
  */
-export type SecurityAutoAnalysisSecretsEnv = Partial<Record<BindingName, LegacySecretValue>> & {
-  /** The pre-STS shared secret of the legacy Web push; no STS bundle grants it. */
-  INTERNAL_API_SECRET?: LegacySecretValue;
-  ENVIRONMENT?: string;
-  STS?: BundleBinding;
-};
+export type SecurityAutoAnalysisSecretsEnv = StsBrokerEnv &
+  Partial<Record<BindingName, LegacySecretValue>> & {
+    /** The pre-STS shared secret of the legacy Web push; no STS bundle grants it. */
+    INTERNAL_API_SECRET?: LegacySecretValue;
+    ENVIRONMENT?: string;
+    STS?: BundleBinding;
+  };
 
 export type SecretsSource = 'secrets-store' | 'sts';
 
@@ -63,17 +73,9 @@ export async function readSecurityAutoAnalysisSecret(
     if (binding === undefined) {
       throw new Error('production requires the STS service binding');
     }
-    return readBundleSecret(binding, name, ctx);
+    return workerSecretsFor(binding, { brokerProof: stsBrokerProof(env) }).get(name, ctx);
   }
   return readLegacyBinding(env, BINDINGS[name]);
-}
-
-function readBundleSecret(
-  binding: BundleBinding,
-  name: SecurityAutoAnalysisSecretName,
-  ctx?: SecretsExecutionContext
-): Promise<string> {
-  return workerSecretsFor(binding).get(name, ctx);
 }
 
 /**

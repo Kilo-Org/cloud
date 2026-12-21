@@ -90,6 +90,19 @@ describe('terminalReasonFromCloudAgentFailure', () => {
     );
   });
 
+  it('separates a compute account limit from the Kilo container limit', () => {
+    expect(terminalReasonFromCloudAgentFailure({ code: 'compute_account_limit_reached' })).toBe(
+      'compute_account_limit_reached'
+    );
+  });
+
+  it('degrades an unknown failure code to message-based inference without throwing', () => {
+    expect(
+      terminalReasonFromCloudAgentFailure({ code: 'future_failure_code' } as never)
+    ).toBeUndefined();
+    expect(terminalReasonFromCloudAgentFailure({ code: 'constructor' } as never)).toBeUndefined();
+  });
+
   it('does not report a blocked account as insufficient credit', () => {
     expect(terminalReasonFromCloudAgentFailure({ code: 'account_blocked' })).toBe(
       'account_blocked'

@@ -13,7 +13,6 @@ import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import {
   createGitHubEgressFetchForOrganization,
   GITHUB_EGRESS_CALLER,
-  GitHubEgressStsBindingMissingError,
 } from '../../scm-broker/github-egress.js';
 import {
   getHostedWorkspacePullRequestFileInput,
@@ -119,7 +118,7 @@ type PullRequestTarget = {
   repoFullName: string;
   number: number;
   token: string;
-  /** The direct transport, or the shared egress for an enrolled workspace organization. */
+  /** The direct transport, or the shared egress for an enabled workspace organization. */
   githubFetch: GitHubEgressFetch;
 };
 
@@ -380,12 +379,32 @@ async function findCachedWorkspacePullRequest(
 const HOSTED_PULL_REQUEST_EGRESS_REFUSED_EVENT = 'hosted_workspace_pull_request_egress_refused';
 
 type HostedPullRequestEgressRefusalCode =
+  | 'egress_route_lookup_failed'
   | 'egress_installation_owner_mismatch'
-  | 'egress_installation_lookup_failed'
-  | 'egress_sts_binding_missing';
+  | 'egress_installation_lookup_failed';
+
+/** A bounded cause for a failed route lookup; closed codes identify installation failures. */
+function routeLookupFailureReason(error: unknown): string {
+  let current: unknown = error;
+  for (
+    let depth = 0;
+    depth < 5 && current instanceof Error && current.cause instanceof Error;
+    depth++
+  ) {
+    current = current.cause;
+  }
+  if (!(current instanceof Error)) return 'unknown_error';
+  if ('query' in current || 'params' in current) return 'query_failed';
+  const code = 'code' in current && typeof current.code === 'string' ? current.code : null;
+
+  const message = current.message.trim();
+  if (message !== '') return (code === null ? message : `${code}: ${message}`).slice(0, 300);
+  if (code !== null) return code.slice(0, 300);
+  return current.name.slice(0, 300);
+}
 
 /**
- * One countable refusal for an enrolled workspace read. A lower layer that already logged the same
+ * One countable refusal for an enabled workspace read. A lower layer that already logged the same
  * failure (an RPC error or an invalid egress configuration) is not logged again.
  */
 function logHostedPullRequestEgressRefusal(
@@ -416,14 +435,25 @@ async function resolveInstallationCredential(
     userId: workspace.userId,
     ...(workspace.organizationId === null ? {} : { orgId: workspace.organizationId }),
   };
-  const organizationRoute = resolveGitHubEgressRouteForOrganization({
-    organizationId: workspace.organizationId,
-    organizationIds: ctx.env.GITHUB_EGRESS_ORG_IDS,
-  });
-  const installation = await resolveCloudAgentGitHubAuthForRepo(ctx.env, {
-    ...params,
-    allowUserAuthorization: false,
-  });
+  let organizationRoute;
+  try {
+    organizationRoute = await resolveGitHubEgressRouteForOrganization({
+      organizationId: workspace.organizationId,
+      legacyOrganizationIds: ctx.env.GITHUB_EGRESS_ORG_IDS,
+      db: getPgDb(ctx.env),
+    });
+  } catch (error) {
+    logHostedPullRequestEgressRefusal(
+      'egress_route_lookup_failed',
+      routeLookupFailureReason(error)
+    );
+    return { kind: 'unavailable', reason: 'github_unavailable' };
+  }
+  const installation = await resolveCloudAgentGitHubAuthForRepo(
+    ctx.env,
+    { ...params, allowUserAuthorization: false },
+    ctx.executionCtx
+  );
   if (installation.success) {
     if (
       installation.value.source !== 'installation' ||
@@ -442,12 +472,8 @@ async function resolveInstallationCredential(
             ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
           }),
         };
-      } catch (error) {
-        // A missing STS binding has no lower-layer line; the egress client logs an invalid origin.
-        if (error instanceof GitHubEgressStsBindingMissingError) {
-          logHostedPullRequestEgressRefusal('egress_sts_binding_missing');
-        }
-        // The egress configuration is unusable; the read fails instead of using the direct path.
+      } catch {
+        // The egress client logs the configuration failure; the read fails instead of using the direct path.
         return { kind: 'unavailable', reason: 'github_unavailable' };
       }
     }
@@ -457,7 +483,7 @@ async function resolveInstallationCredential(
       githubFetch: fetch,
     };
   }
-  // An enrolled organization stops at the installation failure: a user-capable lookup cannot prove
+  // An enabled organization stops at the installation failure: a user-capable lookup cannot prove
   // an organization-owned installation, so its credential would not be usable.
   if (organizationRoute === 'shared') {
     // The RPC failure path already logs its own diagnostic in the token-service client.
@@ -469,10 +495,11 @@ async function resolveInstallationCredential(
     }
     return { kind: 'unavailable', reason: 'installation_unavailable' };
   }
-  const userCapable = await resolveCloudAgentGitHubAuthForRepo(ctx.env, {
-    ...params,
-    allowUserAuthorization: true,
-  });
+  const userCapable = await resolveCloudAgentGitHubAuthForRepo(
+    ctx.env,
+    { ...params, allowUserAuthorization: true },
+    ctx.executionCtx
+  );
   if (userCapable.success && userCapable.value.source === 'user') {
     return { kind: 'credential_required' };
   }

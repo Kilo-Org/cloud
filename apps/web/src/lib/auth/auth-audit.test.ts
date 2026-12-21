@@ -11,6 +11,7 @@ import {
   auditAuthProcedure,
   auditAuthRoute,
   authAuditEmailHash,
+  authAuditIpHash,
   markAuthAuditLockout,
   recordAuthEvent,
   setAuthActionSinkForTest,
@@ -20,6 +21,10 @@ import {
 const { cleanupDbForTest, db } = drizzle;
 
 const request = { ip: '203.0.113.9', route: '/api/auth/callback/google' };
+
+function expectedIpHash(network: string, secret = 'test-only-non-secret'): string {
+  return createHmac('sha256', secret).update(`auth-audit-ip:v1:${network}`).digest('base64url');
+}
 
 let events: AuthActionEvent[];
 
@@ -55,8 +60,10 @@ describe('authAuditEmailHash', () => {
         jest.doMock('@kilocode/web-shared/lib/drizzle', () => drizzle);
         // Reload to give this test its own once-per-process reporting flag.
         const unkeyed = await import('@/lib/auth/auth-audit');
+        unkeyed.setAuthActionSinkForTest(event => events.push(event));
 
         expect(await unkeyed.authAuditEmailHash('someone@example.com')).toBeNull();
+        expect(await unkeyed.authAuditIpHash('203.0.113.9')).toBeNull();
         await unkeyed.recordAuthEvent(request, {
           action: 'auth.sign_in',
           outcome: 'failure',
@@ -75,7 +82,28 @@ describe('authAuditEmailHash', () => {
     expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
       tags: { operation: 'auth_audit_email_hash_key' },
     });
+    expect(events).toEqual([expect.objectContaining({ ipHash: null, route: request.route })]);
+    expect(JSON.stringify(events)).not.toContain('203.0.113.9');
   });
+});
+
+describe('authAuditIpHash', () => {
+  test('is a keyed, domain-separated hash of the normalized network', async () => {
+    expect(await authAuditIpHash('203.0.113.9')).toBe(expectedIpHash('203.0.113.0/24'));
+    expect(await authAuditIpHash('203.0.113.200')).toBe(expectedIpHash('203.0.113.0/24'));
+    expect(await authAuditIpHash('203.0.114.9')).not.toBe(expectedIpHash('203.0.113.0/24'));
+    expect(await authAuditIpHash('2001:db8:abcd:1234::1')).toBe(
+      expectedIpHash('2001:db8:abcd::/48')
+    );
+    expect(await authAuditIpHash('::ffff:203.0.113.9')).toBe(expectedIpHash('203.0.113.0/24'));
+  });
+
+  test.each([null, '', 'not-an-ip', '203.0.113', '2001:db8:::1'])(
+    'omits the hash for a missing or malformed address (%p)',
+    async ip => {
+      expect(await authAuditIpHash(ip)).toBeNull();
+    }
+  );
 });
 
 describe('recordAuthEvent', () => {
@@ -111,13 +139,31 @@ describe('recordAuthEvent', () => {
         auditLogId: rows[0]?.id,
         stored: true,
         persisted: true,
-        ip: '203.0.113.9',
+        ipHash: expectedIpHash('203.0.113.0/24'),
         route: '/api/auth/callback/google',
       },
     ]);
     const recorded = JSON.stringify({ rows, events }).toLowerCase();
     expect(recorded).not.toContain('someone');
     expect(recorded).not.toContain('example.com');
+  });
+
+  test('never emits a raw client IP canary in serialized events', async () => {
+    const canary = { ip: '198.51.100.77', route: '/api/auth/sign-in/email' };
+    await recordAuthEvent(canary, {
+      action: 'auth.sign_in',
+      outcome: 'failure',
+      method: 'email',
+      failureReason: 'invalid_credentials',
+    });
+
+    expect(events).toEqual([
+      expect.objectContaining({
+        ipHash: expectedIpHash('198.51.100.0/24'),
+        route: canary.route,
+      }),
+    ]);
+    expect(JSON.stringify(events)).not.toContain(canary.ip);
   });
 
   test('replaces a failure reason that is not a stable code', async () => {
@@ -153,7 +199,7 @@ describe('recordAuthEvent', () => {
         auditLogId: null,
         stored: false,
         persisted: false,
-        ip: '203.0.113.9',
+        ipHash: expectedIpHash('203.0.113.0/24'),
         route: '/api/auth/callback/google',
       },
     ]);
@@ -254,6 +300,56 @@ describe('recordAuthEvent', () => {
         auditLogId: null,
         stored: true,
         persisted: false,
+      }),
+    ]);
+  });
+
+  test('hashes the email only when the post-response callback runs', async () => {
+    const scheduled: (() => Promise<void>)[] = [];
+    const readNextAuthSecret = jest.fn(async () => 'test-only-non-secret');
+    const deferredRequest = { ip: '203.0.113.9', route: '/api/auth/callback/google' };
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock('@/lib/after-response', () => ({
+        runAfterResponse: async (work: () => Promise<void>) => {
+          scheduled.push(work);
+        },
+      }));
+      jest.doMock('@kilocode/web-shared/lib/drizzle', () => drizzle);
+      jest.doMock('@kilocode/web-shared/lib/tokens', () => ({ readNextAuthSecret }));
+      const deferred = await import('@/lib/auth/auth-audit');
+      deferred.setAuthActionSinkForTest(event => events.push(event));
+
+      await deferred.recordAuthEvent(deferredRequest, {
+        action: 'auth.sign_in',
+        outcome: 'failure',
+        method: 'google',
+        failureReason: 'account_blocked',
+        email: 'Someone@Example.com',
+      });
+      // The address is snapshotted before the deferred work runs.
+      deferredRequest.ip = '198.51.100.77';
+    });
+
+    expect(readNextAuthSecret).not.toHaveBeenCalled();
+    expect(await db.select().from(auth_audit_logs)).toEqual([]);
+    expect(events).toEqual([]);
+    expect(scheduled).toHaveLength(1);
+
+    await scheduled[0]!();
+
+    expect(readNextAuthSecret).toHaveBeenCalledTimes(1);
+    expect(await db.select().from(auth_audit_logs)).toEqual([
+      expect.objectContaining({
+        subject_email_hash: createHmac('sha256', 'test-only-non-secret')
+          .update('auth-audit-email:v1:someone@example.com')
+          .digest('base64url'),
+      }),
+    ]);
+    expect(events).toEqual([
+      expect.objectContaining({
+        stored: true,
+        persisted: true,
+        ipHash: expectedIpHash('203.0.113.0/24'),
       }),
     ]);
   });

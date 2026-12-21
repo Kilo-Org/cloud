@@ -1,85 +1,73 @@
 import {
   BrokerCallerKeySchema,
   WorkloadNameSchema,
-  verifyBrokerCallerProof,
+  importBrokerCallerKey,
+  matchBrokerCallerProofWithKeys,
+  type BrokerCallerKeySlot,
+  type BrokerCallerSigningKeys,
   type BrokerMethod,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import type { StsConfig } from './env';
+import type { Env, StsConfig } from './env';
 
-/**
- * Per-workload `SecretsBroker` caller authentication at the STS receiver (T6-C2).
- *
- * `props.caller` alone is deploy-level trust, so a broker RPC can carry an HMAC proof
- * (`@kilocode/sts-contracts` `broker-auth.ts`) keyed by a per-workload secret. STS holds every
- * workload's key in its own Worker secret `STS_BROKER_CALLER_HMAC_KEYS` — JSON
- * `{"<workload>": "<key>" | ["<current>", "<previous>"]}` (the previous key verifies only,
- * during a rotation) — never an Infisical bundle value, so no workload can read another's key
- * from its bundle.
- *
- * Rollout stays zero-downtime in every mixed state:
- * - Nothing configured (no key map, no mode, no enforce list): every call answers
- *   `legacy/unconfigured`, so deploying this code before any secret exists changes nothing. A
- *   call that already carries a proof (caller-first rollout) also runs, logged
- *   `legacy/unconfigured_with_token`, so provisioning a caller key before the STS map can
- *   never break that caller.
- * - Unparseable top-level JSON, a non-object map, an invalid `STS_BROKER_CALLER_AUTH_MODE`, or
- *   any workload name in the key map or the enforce list that `WorkloadNameSchema` refuses
- *   fails closed for every workload (`malformed`): a mistyped secret must never silently
- *   disable the check the operator meant to turn on (a typo'd enforce entry that simply never
- *   matched a caller would leave that soak dual-accepting forever).
- * - A configured map that holds no entry for this caller, while the caller is not enforced:
- *   the caller is unconfigured from its own point of view, so an absent proof answers
- *   `legacy/absent` and a presented one `legacy/unconfigured_with_token` — a caller-first
- *   rollout stays safe in any order for every workload, not only before the first canary's
- *   key lands in the map. Present-but-invalid still refuses once the caller holds a key.
- * - One workload's malformed entry (bad key shape or length) refuses only that workload: a
- *   typo on one canary must not knock out unrelated production workloads whose keys are fine.
- * - Configured, proof present but invalid: always `refused`, even during dual-accept.
- * - Configured, proof absent: `legacy/absent` under `dual-accept` (the default), `refused`
- *   under `enforce` or when the caller is named in `STS_BROKER_CALLER_ENFORCE_WORKLOADS`
- *   (the incremental per-workload soak). Naming a workload there without a valid key refuses
- *   it fail-closed.
- *
- * Logs carry only `{ event, caller, method, environment }` (plus a fixed `reason` on the
- * legacy path): never a proof, never a key.
- */
-
-export type BrokerCallerEnv = {
-  STS_BROKER_CALLER_HMAC_KEYS?: string;
-  STS_BROKER_CALLER_AUTH_MODE?: string;
-  STS_BROKER_CALLER_ENFORCE_WORKLOADS?: string;
-};
-
-export type BrokerCallerVerdict =
-  | { mode: 'verified' }
-  | { mode: 'legacy'; reason: 'unconfigured' | 'unconfigured_with_token' | 'absent' }
-  | { mode: 'refused' };
-
-export type BrokerCallerConfig =
-  | { kind: 'unconfigured' }
+type BrokerCallerConfig =
   | { kind: 'malformed' }
   | {
       kind: 'configured';
-      keys: ReadonlyMap<string, readonly string[]>;
+      keys: ReadonlyMap<string, readonly BrokerCallerSigningKeys[]>;
       malformedWorkloads: ReadonlySet<string>;
-      mode: 'dual-accept' | 'enforce';
-      enforceWorkloads: ReadonlySet<string>;
     };
 
+export type BrokerCallerRefusedReason =
+  | 'caller_unconfigured'
+  | 'missing_proof'
+  | 'invalid_proof'
+  | 'config_invalid';
+
+type BrokerCallerVerdict =
+  | { mode: 'verified'; keySlot: BrokerCallerKeySlot }
+  | { mode: 'refused'; reason: BrokerCallerRefusedReason };
+
 const CallerKeysSchema = z.union([
-  BrokerCallerKeySchema.transform(key => [key] as readonly string[]),
+  BrokerCallerKeySchema.transform(key => [key]),
   z.array(BrokerCallerKeySchema).min(1).max(2),
 ]);
 
-let warnedMalformedConfig = false;
-const warnedMalformedWorkloads = new Set<string>();
+const TEXT_ENCODER = new TextEncoder();
 
-function logMalformedConfig(): void {
-  if (!warnedMalformedConfig) {
-    warnedMalformedConfig = true;
-    console.error('sts: broker caller keys or mode are set but unusable; refusing every call', {
+let warnedInvalidConfig = false;
+const warnedMalformedWorkloads = new Set<string>();
+let cacheGeneration = 0;
+let cachedConfigDigest: string | undefined;
+let cachedConfig: Promise<BrokerCallerConfig> | undefined;
+const pendingByDigest = new Map<string, Promise<BrokerCallerConfig>>();
+
+function clearCachedConfig(): void {
+  cacheGeneration += 1;
+  if (cachedConfigDigest !== undefined || cachedConfig !== undefined) {
+    cachedConfigDigest = undefined;
+    cachedConfig = undefined;
+    warnedInvalidConfig = false;
+    warnedMalformedWorkloads.clear();
+  }
+}
+
+async function digestRawKeys(rawKeys: string): Promise<string> {
+  const digest = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', TEXT_ENCODER.encode(rawKeys))
+  );
+  let hex = '';
+  for (const byte of digest) {
+    hex += byte.toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+function logInvalidConfig(): void {
+  if (!warnedInvalidConfig) {
+    warnedInvalidConfig = true;
+    console.error('sts: broker caller keys are missing or unusable; refusing every call', {
       event: 'sts.broker.caller_key_invalid',
     });
   }
@@ -101,156 +89,139 @@ function logMalformedWorkload(
   }
 }
 
-/**
- * The broker caller-auth configuration one env carries. Top-level breakage (unparseable JSON,
- * a non-object map, an invalid mode) is `malformed` for every workload; one workload's bad
- * entry lands in `malformedWorkloads` and refuses only that workload.
- */
-export function brokerCallerConfig(env: BrokerCallerEnv): BrokerCallerConfig {
-  const rawMode = env.STS_BROKER_CALLER_AUTH_MODE;
-  if (
-    rawMode !== undefined &&
-    rawMode !== '' &&
-    rawMode !== 'dual-accept' &&
-    rawMode !== 'enforce'
-  ) {
+async function parseBrokerCallerConfig(rawKeys: string): Promise<BrokerCallerConfig> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawKeys);
+  } catch {
     return { kind: 'malformed' };
   }
-  const mode = rawMode === 'enforce' ? 'enforce' : 'dual-accept';
-  const enforceWorkloads = new Set(
-    (env.STS_BROKER_CALLER_ENFORCE_WORKLOADS ?? '')
-      .split(',')
-      .map(workload => workload.trim())
-      .filter(workload => workload.length > 0)
-  );
-  for (const workload of enforceWorkloads) {
-    if (!WorkloadNameSchema.safeParse(workload).success) return { kind: 'malformed' };
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return { kind: 'malformed' };
   }
-  const rawKeys = env.STS_BROKER_CALLER_HMAC_KEYS;
-  if (
-    (rawKeys === undefined || rawKeys === '') &&
-    (rawMode === undefined || rawMode === '') &&
-    enforceWorkloads.size === 0
-  ) {
-    return { kind: 'unconfigured' };
-  }
-  const keys = new Map<string, readonly string[]>();
+  const rawEntries: Array<{ workload: string; secrets: readonly string[] }> = [];
   const malformedWorkloads = new Set<string>();
-  if (rawKeys !== undefined && rawKeys !== '') {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(rawKeys);
-    } catch {
-      return { kind: 'malformed' };
-    }
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      return { kind: 'malformed' };
-    }
-    for (const [workload, value] of Object.entries(parsed)) {
-      if (!WorkloadNameSchema.safeParse(workload).success) return { kind: 'malformed' };
-      const entry = CallerKeysSchema.safeParse(value);
-      if (!entry.success) {
-        malformedWorkloads.add(workload);
-        continue;
-      }
-      keys.set(workload, entry.data);
+  for (const [workload, value] of Object.entries(parsed)) {
+    if (!WorkloadNameSchema.safeParse(workload).success) return { kind: 'malformed' };
+    const entry = CallerKeysSchema.safeParse(value);
+    if (!entry.success) {
+      malformedWorkloads.add(workload);
+    } else {
+      rawEntries.push({ workload, secrets: entry.data });
     }
   }
-  return { kind: 'configured', keys, malformedWorkloads, mode, enforceWorkloads };
+  const keys = new Map<string, readonly BrokerCallerSigningKeys[]>();
+  await Promise.all(
+    rawEntries.map(async ({ workload, secrets }) => {
+      const imported = await Promise.all(secrets.map(importBrokerCallerKey));
+      keys.set(workload, imported);
+    })
+  );
+  return { kind: 'configured', keys, malformedWorkloads };
 }
 
-/**
- * Verifies one broker RPC's presented caller proof against the caller's configured keys.
- * Runs after `props.caller` parses and before any policy, signer or ledger hop.
- */
+async function brokerCallerConfig(rawKeys: string): Promise<BrokerCallerConfig> {
+  const generation = cacheGeneration;
+  const digest = await digestRawKeys(rawKeys);
+  if (cachedConfigDigest === digest && cachedConfig !== undefined) {
+    return cachedConfig;
+  }
+  let pending = pendingByDigest.get(digest);
+  if (pending === undefined) {
+    pending = parseBrokerCallerConfig(rawKeys);
+    pendingByDigest.set(digest, pending);
+    const clearPending = () => {
+      if (pendingByDigest.get(digest) === pending) {
+        pendingByDigest.delete(digest);
+      }
+    };
+    void pending.then(clearPending, clearPending);
+  }
+  if (generation === cacheGeneration) {
+    cacheGeneration += 1;
+    cachedConfigDigest = digest;
+    cachedConfig = pending;
+    void pending.then(
+      config => {
+        if (cachedConfig !== pending) return;
+        if (config.kind === 'configured') {
+          warnedInvalidConfig = false;
+          for (const workload of warnedMalformedWorkloads) {
+            if (!config.malformedWorkloads.has(workload)) {
+              warnedMalformedWorkloads.delete(workload);
+            }
+          }
+        }
+      },
+      () => {
+        if (cachedConfig === pending) {
+          cachedConfigDigest = undefined;
+          cachedConfig = undefined;
+        }
+      }
+    );
+  }
+  return pending;
+}
+
+/** Verifies the proof before any caller policy, signer, bundle or ledger hop. */
 export async function verifyBrokerCaller(
-  env: BrokerCallerEnv,
+  env: Pick<Env, 'STS_BROKER_CALLER_HMAC_KEYS'>,
   config: Pick<StsConfig, 'environment'>,
   method: BrokerMethod,
   caller: string,
   presented: unknown,
   nowMs: number = Date.now()
 ): Promise<BrokerCallerVerdict> {
-  const environment = config.environment;
-  const parsed = brokerCallerConfig(env);
-  if (parsed.kind === 'malformed') {
-    logMalformedConfig();
-    return { mode: 'refused' };
+  const { environment } = config;
+  const rawKeys = env.STS_BROKER_CALLER_HMAC_KEYS;
+  if (rawKeys === undefined) {
+    clearCachedConfig();
+    logInvalidConfig();
+    return { mode: 'refused', reason: 'config_invalid' };
   }
-  if (parsed.kind === 'unconfigured') {
-    if (presented !== undefined) {
-      console.warn(
-        'sts: broker call carried a caller proof but no caller keys are configured yet',
-        {
-          event: 'sts.broker.caller_legacy',
-          caller,
-          method,
-          environment,
-          reason: 'unconfigured_with_token',
-        }
-      );
-      return { mode: 'legacy', reason: 'unconfigured_with_token' };
-    }
-    return { mode: 'legacy', reason: 'unconfigured' };
+  const parsed = await brokerCallerConfig(rawKeys);
+  if (parsed.kind === 'malformed') {
+    logInvalidConfig();
+    return { mode: 'refused', reason: 'config_invalid' };
   }
   if (parsed.malformedWorkloads.has(caller)) {
     logMalformedWorkload(caller, method, environment);
-    return { mode: 'refused' };
+    return { mode: 'refused', reason: 'config_invalid' };
   }
-  const enforced = parsed.mode === 'enforce' || parsed.enforceWorkloads.has(caller);
   const keys = parsed.keys.get(caller);
-  if (presented === undefined) {
-    if (enforced) {
-      console.warn('sts: broker caller proof refused (no proof while enforcing)', {
-        event: 'sts.broker.caller_refused',
-        caller,
-        method,
-        environment,
-      });
-      return { mode: 'refused' };
-    }
-    console.warn('sts: broker call without a caller proof (dual-accept legacy call)', {
-      event: 'sts.broker.caller_legacy',
-      caller,
+  if (keys !== undefined) {
+    const keySlot = await matchBrokerCallerProofWithKeys(
+      keys,
       method,
       environment,
-      reason: 'absent',
-    });
-    return { mode: 'legacy', reason: 'absent' };
-  }
-  if (keys === undefined && !enforced) {
-    // The map is configured for other workloads but holds no entry for this caller yet: the
-    // caller-first rollout case after the first canary. Dual-accept it exactly like the fully
-    // unconfigured case instead of refusing a proof STS cannot check yet.
-    console.warn(
-      'sts: broker call carried a caller proof but no caller key is configured for it yet',
-      {
-        event: 'sts.broker.caller_legacy',
-        caller,
-        method,
-        environment,
-        reason: 'unconfigured_with_token',
-      }
+      caller,
+      presented,
+      nowMs
     );
-    return { mode: 'legacy', reason: 'unconfigured_with_token' };
+    if (keySlot !== null) {
+      console.info('sts: broker caller proof verified', {
+        event: 'sts.broker.caller_verified',
+        caller,
+        method,
+        environment,
+        keySlot,
+      });
+      return { mode: 'verified', keySlot };
+    }
   }
-  if (
-    keys !== undefined &&
-    (await verifyBrokerCallerProof(keys, method, environment, caller, presented, nowMs))
-  ) {
-    console.info('sts: broker caller proof verified', {
-      event: 'sts.broker.caller_verified',
-      caller,
-      method,
-      environment,
-    });
-    return { mode: 'verified' };
-  }
+  const reason =
+    keys === undefined
+      ? 'caller_unconfigured'
+      : presented === undefined
+        ? 'missing_proof'
+        : 'invalid_proof';
   console.warn('sts: broker caller proof refused', {
     event: 'sts.broker.caller_refused',
     caller,
     method,
     environment,
+    reason,
   });
-  return { mode: 'refused' };
+  return { mode: 'refused', reason };
 }

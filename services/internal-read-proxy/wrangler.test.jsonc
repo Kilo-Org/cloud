@@ -3,7 +3,7 @@
   "name": "internal-read-proxy-test",
   "main": "src/index.ts",
   "compatibility_date": "2026-06-10",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "workers_dev": false,
   "preview_urls": false,
   "observability": {
@@ -12,13 +12,11 @@
     "traces": { "enabled": false },
   },
   "vars": {
+    "STS_BROKER_CALLER_HMAC_KEY": "synthetic-sts-worker-test-broker-key",
     "ENVIRONMENT": "development",
     "DO_JURISDICTION": "none",
     "STS_ISSUER": "http://localhost:8825",
     "WEB_ORIGIN": "http://localhost:3000",
-    "IRP_DO_RPC_HMAC_KEY": "irp-do-rpc-test-hmac-key-0123456789",
-    "IRP_DO_RPC_HMAC_KEY_PREVIOUS": "irp-do-rpc-prev-hmac-key-0123456789",
-    "IRP_DO_RPC_AUTH_MODE": "dual-accept",
   },
 
   "queues": {

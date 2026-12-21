@@ -172,7 +172,7 @@ const EXPECTED: Expected[] = [
           { id: 'c8fed203ed3043cba015a93ad1616f1f', name: 'Zone Read', scope: 'zone' },
           { id: '366f57075ffc42689627bcf8242a1b6d', name: 'Queues Write', scope: 'account' },
         ],
-        zones: ['9f7103cbcadbe93a052c120f231e8507'],
+        zones: ['9015982a6cbafaed20fc9ed84b5fdaca'],
         intendedScripts: ['sts'],
         scriptTags: { sts: '1c85818c62ee49379f27b2592db9330a' },
         intendedRoutes: [],
@@ -503,6 +503,7 @@ const EXPECTED: Expected[] = [
     workflow: 'prod-operator-script.yml',
     events: ['workflow_dispatch'],
     secrets: [],
+    mint: { audience: 'web', scope: 'web:operator.read' },
     dynamic: [
       {
         grant: 'db-migration-lease',
@@ -523,6 +524,7 @@ const EXPECTED: Expected[] = [
     workflow: 'prod-operator-script.yml',
     events: ['workflow_dispatch'],
     secrets: [],
+    mint: { audience: 'web', scope: 'web:operator.write' },
     dynamic: [
       {
         grant: 'db-migration-lease',
@@ -536,11 +538,43 @@ const EXPECTED: Expected[] = [
     ],
     carveOut: false,
   },
+  {
+    workload: 'ci-env-sync-github',
+    stsEnvironment: 'production',
+    environment: 'production-env-sync',
+    workflow: 'reconcile-env-vars.yml',
+    events: ['push', 'schedule', 'workflow_dispatch'],
+    callers: ['sync-env-vars.yml'],
+    secrets: [],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-env-sync',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { actions_variables: 'write' },
+        maxPerHour: 12,
+        maxPerRun: 2,
+      },
+    ],
+    carveOut: false,
+  },
+  {
+    workload: 'ci-eas-env-sync',
+    stsEnvironment: 'production',
+    environment: 'production-eas-env-sync',
+    workflow: 'reconcile-env-vars.yml',
+    events: ['push', 'schedule', 'workflow_dispatch'],
+    callers: ['sync-env-vars.yml'],
+    secrets: ['EXPO_TOKEN', 'SENTRY_AUTH_TOKEN'],
+    carveOut: false,
+  },
 ];
 
 /** Every GitHub environment a cloud job can name, plus none. */
 const GITHUB_ENVIRONMENTS = [
   'production',
+  'production-env-sync',
+  'production-eas-env-sync',
   'production-vercel-decision',
   'production-vercel-promote-secure-proxy',
   'production-vercel-app',
@@ -596,6 +630,7 @@ function claims(
     repository_owner: 'Kilo-Org',
     ...(environment === undefined ? {} : { environment }),
     ref,
+    ref_protected: 'true',
     event_name: event,
     job_workflow_ref: pinned(file, ref),
     workflow_ref: pinned(callerFile, ref),
@@ -610,7 +645,7 @@ async function fixture(environment: StsEnvironment): Promise<{
   const verifier = new IdentityVerifier({
     policies: policyIndex.all(),
     environment,
-    audiences: [STS_ISSUER],
+    audience: STS_ISSUER,
     fetch: providerFetch([github]).fetch,
   });
   return { verify: async body => verifier.verify(await signToken(github, body)) };
@@ -635,6 +670,21 @@ function secretHolders(): Set<string> {
 }
 
 describe('shipped Kilo-Org/cloud CI bundle policies', () => {
+  it('require a protected ref on every production policy that runs on main alone', () => {
+    const unpinned = policyIndex
+      .forEnvironment('production')
+      .filter(
+        policy =>
+          policy.identity.kind === 'github-oidc' &&
+          policy.identity.repositoryId === REPOSITORY_ID &&
+          policy.identity.refs.length === 1 &&
+          policy.identity.refs[0] === MAIN &&
+          policy.identity.requireRefProtected !== true
+      )
+      .map(policy => policy.workload);
+    expect(unpinned).toEqual([]);
+  });
+
   it('load with exactly the requested identity and secrets, bundles in /ci', () => {
     const shipped = policyIndex
       .all()

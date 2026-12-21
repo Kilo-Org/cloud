@@ -46,6 +46,7 @@ type FakeElement = {
   tag: string;
   id: string | null;
   hidden: boolean;
+  inert: boolean;
   disabled: boolean;
   /** A checkbox's state, as the script reads it when it builds a decision. */
   checked: boolean;
@@ -151,10 +152,12 @@ function parse(
   let body: FakeElement | null = null;
   let currentForm: FakeElement | null = null;
   let currentSelect: FakeElement | null = null;
+  let currentProviderView: FakeElement | null = null;
   for (const tag of html.matchAll(/<(\/?)([a-z][a-z0-9]*)\b([^>]*)>/g)) {
     if (tag[1] === '/') {
       if (tag[2] === 'form') currentForm = null;
       if (tag[2] === 'select') currentSelect = null;
+      if (tag[2] === 'div' && currentProviderView !== null) currentProviderView = null;
       continue;
     }
     const attributes = new Map<string, string>();
@@ -172,8 +175,9 @@ function parse(
       tag: tag[2],
       id: attributes.get('id') ?? null,
       hidden: attributes.has('hidden'),
+      inert: attributes.has('inert'),
       disabled: false,
-      checked: false,
+      checked: attributes.has('checked'),
       textContent: '',
       name: attributes.get('name') ?? '',
       value: attributes.get('value') ?? '',
@@ -231,6 +235,7 @@ function parse(
       },
       appendChild: child => {
         appended.push(child);
+        element.children.push(child as unknown as FakeElement);
       },
       getAttribute: name => attributes.get(name) ?? null,
       hasAttribute: name => attributes.has(name),
@@ -245,7 +250,9 @@ function parse(
           ? element.buttons
           : selector === 'input[name="consent"]'
             ? element.pageElements.filter(item => item.name === 'consent')
-            : [],
+            : selector === 'input[name="cf-turnstile-response"]'
+              ? element.children.filter(item => item.name === 'cf-turnstile-response')
+              : [],
       // The selectors the script asks a form: its buttons, and Turnstile's widget and token field.
       querySelector: selector => {
         if (selector === 'button') return element.buttons[0] ?? null;
@@ -261,6 +268,9 @@ function parse(
         }
         if (selector === 'option[data-step-up]') {
           return element.options.find(option => option.attributes.has('data-step-up')) ?? null;
+        }
+        if (selector === 'a') {
+          return element.children.find(child => child.tag === 'a') ?? null;
         }
         return null;
       },
@@ -283,6 +293,15 @@ function parse(
       currentForm.children.push(element);
       element.parentElement = currentForm;
     }
+    if (currentProviderView !== null) {
+      currentProviderView.children.push(element);
+    }
+    if (
+      tag[2] === 'div' &&
+      (element.id === 'provider-view-main' || element.id === 'provider-view-other')
+    ) {
+      currentProviderView = element;
+    }
     if (tag[2] === 'form') {
       currentForm = element;
       forms.push(element);
@@ -297,6 +316,19 @@ function parse(
 
 type Capabilities = Record<string, boolean> | 'no method' | 'no webauthn';
 type Reply = { status: number; data: unknown };
+
+type TurnstileParams = {
+  sitekey: string;
+  action: string;
+  'response-field-name': string;
+  theme: string;
+  size: string;
+  appearance?: string;
+  callback: (token: string) => void;
+  'error-callback': () => void;
+  'expired-callback': () => void;
+  'timeout-callback': () => void;
+};
 
 type Browser = {
   host?: string;
@@ -317,12 +349,20 @@ type Browser = {
   get?: (options: { mediation?: string; signal?: AbortSignal }) => Promise<unknown>;
   /** The width every element's `getBoundingClientRect()` gives; 400 when absent. */
   width?: number;
+  /** Whether `CSS.supports('selector(:has(*))')` answers true; defaults to true. */
+  cssHas?: boolean;
   create?: () => Promise<unknown>;
+  /**
+   * The WebAuthn Level 3 signal methods: absent, recorded, or recorded and then refused by the
+   * provider (`rejects`) or thrown synchronously (`throws`).
+   */
+  signals?: 'record' | 'rejects' | 'throws';
   replies?: Record<string, (Reply | Promise<Reply>)[]>;
   /** What Turnstile's API does: records each render and answers a widget id. */
   turnstile?: {
-    render: (selector: string, params: Record<string, string>) => string;
+    render: (selector: string, params: TurnstileParams) => string;
     remove: (id: string) => void;
+    reset?: (id: string) => void;
   };
 };
 
@@ -402,6 +442,7 @@ async function load(response: Response, browser: Browser) {
   }
   const requests: { path: string; body: unknown }[] = [];
   const requestHeaders: Record<string, string>[] = [];
+  const signals: { method: string; options: unknown }[] = [];
   const gets: { mediation?: string; signal?: AbortSignal }[] = [];
   const get: NonNullable<Browser['get']> = browser.get ?? assertionCredential;
   // The script's intervals run only when a test calls `tick`, so no test waits on the clock.
@@ -499,6 +540,10 @@ async function load(response: Response, browser: Browser) {
       const reply = await (queues.get(path)?.shift() ?? { status: 200, data: {} });
       return { ok: reply.status < 400, json: async () => reply.data };
     },
+    CSS: {
+      supports: (condition: string) =>
+        condition === 'selector(:has(*))' ? (browser.cssHas ?? true) : false,
+    },
     atob,
     btoa,
     URLSearchParams,
@@ -526,10 +571,31 @@ async function load(response: Response, browser: Browser) {
       browser.conditional === undefined
         ? {}
         : { isConditionalMediationAvailable: async () => browser.conditional };
+    const mode = browser.signals;
+    const signalMethods =
+      mode === undefined
+        ? {}
+        : Object.fromEntries(
+            [
+              'signalUnknownCredential',
+              'signalAllAcceptedCredentials',
+              'signalCurrentUserDetails',
+            ].map(method => [
+              method,
+              (options: unknown) => {
+                // Copied out of the script's context, so an assertion compares plain values.
+                signals.push({ method, options: JSON.parse(JSON.stringify(options)) });
+                if (mode === 'throws') throw new TypeError('The provider failed.');
+                return mode === 'rejects'
+                  ? Promise.reject(new DOMException('The provider refused.', 'NotAllowedError'))
+                  : Promise.resolve();
+              },
+            ])
+          );
     context.PublicKeyCredential =
       capabilities === 'no method'
-        ? conditional
-        : { getClientCapabilities: async () => capabilities, ...conditional };
+        ? { ...conditional, ...signalMethods }
+        : { getClientCapabilities: async () => capabilities, ...conditional, ...signalMethods };
   }
   const script = signInScript(new Request(`https://${ISSUER_HOST}${SIGNIN_SCRIPT_URL}`));
   runInNewContext(await script.text(), context);
@@ -539,8 +605,14 @@ async function load(response: Response, browser: Browser) {
     if (found === undefined) throw new Error(`no element ${id}`);
     return found;
   };
-  const click = async (id: string) => {
-    for (const listener of element(id).listeners) await listener();
+  const click = async (id: string, event?: unknown) => {
+    const target = element(id);
+    for (const listener of target.listeners) await listener(event);
+    // Match native browser behavior: clicking a checkbox toggles it and fires `change`.
+    if (target.tag === 'input' && target.getAttribute('type') === 'checkbox') {
+      target.checked = !target.checked;
+      for (const listener of target.otherListeners.get('change') ?? []) await listener();
+    }
     await settle();
   };
   /** A navigation that changes only the fragment: the page stays, `hashchange` fires. */
@@ -603,9 +675,12 @@ async function load(response: Response, browser: Browser) {
     pageShow,
     hiddenInputs: () => appended.filter(item => item.tag === 'input' && !item.removed),
     focused: () => body.dataset.focus ?? null,
+    active: () => activeElement,
     forms,
     requests,
     requestHeaders,
+    /** Every WebAuthn Level 3 signal the script sent, in order. */
+    signals,
     gets,
     passTurnstile,
     tick,
@@ -898,15 +973,31 @@ describe('passkey registration on the issuer host', () => {
     expect(page.requests).toEqual([]);
   });
 
-  it('asks for a name before any challenge when the name is empty', async () => {
+  it.each([
+    // An empty name goes as the generic default the server replaces with the authenticator's name;
+    // every Worker version's strict schema still takes it.
+    { typed: undefined, sent: 'Passkey' },
+    { typed: '   ', sent: 'Passkey' },
+    { typed: '  Work laptop ', sent: 'Work laptop' },
+  ])('registers with the name $sent when the field holds $typed', async ({ typed, sent }) => {
     const page = await load(passkeysPage(RP_ID), {
       capabilities: {},
-      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+      create: attestationCredential,
+      ...(typed === undefined ? {} : { values: { 'passkey-name': typed } }),
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [
+          { status: 201, data: { outcome: 'registered', passkey_id: 'p', accepted: [] } },
+        ],
+      },
     });
     await page.submitForm('passkey-register-form', 'passkey-register');
-    expect(page.element('status').textContent).toBe('Enter a name for this passkey.');
-    expect(page.requests).toEqual([]);
-    expect(page.focused()).toBe('passkey-name');
+    expect(page.element('status').textContent).toBe('Passkey added.');
+    expect(page.requests.map(request => request.path)).toEqual([
+      '/signin/passkey/options',
+      '/signin/passkey/verify',
+    ]);
+    expect(page.requests[1].body).toMatchObject({ ceremony: 'registration', name: sent });
   });
 
   it('refuses with the notice when create() throws SecurityError, and verifies nothing', async () => {
@@ -921,6 +1012,152 @@ describe('passkey registration on the issuer host', () => {
     expect(page.element('status').textContent).toBe('');
     expect(page.requests.map(request => request.path)).toEqual(['/signin/passkey/options']);
   });
+});
+
+describe('passkey signals (WebAuthn Level 3)', () => {
+  const EMAIL = 'user@example.test';
+  const USER = 'dXNlcg';
+  const ownedPage = () =>
+    passkeysPage(RP_ID, null, {
+      name: EMAIL,
+      users: [{ userId: USER, credentialIds: ['Y3JlZDE', 'Y3JlZDI'] }],
+      accepted: true,
+    });
+  const REGISTERED: Reply = {
+    status: 201,
+    data: {
+      outcome: 'registered',
+      passkey_id: '0b8c5c1e-6a4e-4d4e-9c1e-000000000001',
+      accepted: [{ user_id: USER, credential_ids: ['Y3JlZDE', 'Y3JlZDI', 'AQID'] }],
+    },
+  };
+  const UNKNOWN: Reply = {
+    status: 400,
+    data: { error: 'passkey_refused', unknown_credential: true },
+  };
+
+  it('names the address and the accepted passkeys of an account UTS manages', async () => {
+    const page = await load(ownedPage(), { capabilities: {}, signals: 'record' });
+    expect(page.signals).toEqual([
+      {
+        method: 'signalCurrentUserDetails',
+        options: { rpId: RP_ID, userId: USER, name: EMAIL, displayName: '' },
+      },
+      {
+        method: 'signalAllAcceptedCredentials',
+        options: { rpId: RP_ID, userId: USER, allAcceptedCredentialIds: ['Y3JlZDE', 'Y3JlZDI'] },
+      },
+    ]);
+    expect(page.requests).toEqual([]);
+  });
+
+  it('never sends an accepted list for an account Web manages, whose list here may lag', async () => {
+    const page = await load(
+      passkeysPage(RP_ID, null, {
+        name: EMAIL,
+        users: [{ userId: USER, credentialIds: ['Y3JlZDE'] }],
+        accepted: false,
+      }),
+      { capabilities: {}, signals: 'record' }
+    );
+    expect(page.signals.map(signal => signal.method)).toEqual(['signalCurrentUserDetails']);
+  });
+
+  it('signals nothing for an account without a passkey', async () => {
+    const page = await load(passkeysPage(RP_ID, null, { name: EMAIL, users: [], accepted: true }), {
+      capabilities: {},
+      signals: 'record',
+    });
+    expect(page.signals).toEqual([]);
+  });
+
+  it('signals the passkeys a registration answers with', async () => {
+    const page = await load(ownedPage(), {
+      capabilities: {},
+      signals: 'record',
+      create: attestationCredential,
+      values: { 'passkey-name': 'Laptop' },
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [REGISTERED],
+      },
+    });
+    await page.submitForm('passkey-register-form', 'passkey-register');
+    expect(page.element('status').textContent).toBe('Passkey added.');
+    expect(page.signals.at(-1)).toEqual({
+      method: 'signalAllAcceptedCredentials',
+      options: {
+        rpId: RP_ID,
+        userId: USER,
+        allAcceptedCredentialIds: ['Y3JlZDE', 'Y3JlZDI', 'AQID'],
+      },
+    });
+  });
+
+  it('asks the provider to drop a passkey the server does not know, and still says why', async () => {
+    const page = await load(signIn(), {
+      capabilities: {},
+      signals: 'record',
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY], '/signin/passkey/verify': [UNKNOWN] },
+    });
+    await page.click('passkey-sign-in');
+    expect(page.signals).toEqual([
+      { method: 'signalUnknownCredential', options: { rpId: RP_ID, credentialId: 'AQID' } },
+    ]);
+    expect(page.element('status').textContent).toBe(
+      'That did not work: That passkey was refused. Try again, or use another sign-in method.'
+    );
+    expect(page.element('passkey-sign-in').disabled).toBe(false);
+  });
+
+  it('keeps a passkey the server refused for another reason', async () => {
+    const page = await load(signIn(), {
+      capabilities: {},
+      signals: 'record',
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [{ status: 400, data: { error: 'passkey_refused' } }],
+      },
+    });
+    await page.click('passkey-sign-in');
+    expect(page.signals).toEqual([]);
+    expect(page.element('status').textContent).toMatch(/^That did not work: /);
+  });
+
+  it.each([
+    { provider: 'refuses the signal', signals: 'rejects' },
+    { provider: 'throws at the signal', signals: 'throws' },
+    { provider: 'has no signal methods', signals: undefined },
+  ] as const)(
+    'adds a passkey and explains a refused sign-in where the browser $provider',
+    async ({ signals }) => {
+      const page = await load(ownedPage(), {
+        capabilities: {},
+        signals,
+        create: attestationCredential,
+        values: { 'passkey-name': 'Laptop' },
+        replies: {
+          '/signin/passkey/options': [OPTIONS_REPLY],
+          '/signin/passkey/verify': [REGISTERED],
+        },
+      });
+      await page.submitForm('passkey-register-form', 'passkey-register');
+      expect(page.element('status').textContent).toBe('Passkey added.');
+
+      const refused = await load(signIn(), {
+        capabilities: {},
+        signals,
+        replies: {
+          '/signin/passkey/options': [OPTIONS_REPLY],
+          '/signin/passkey/verify': [UNKNOWN],
+        },
+      });
+      await refused.click('passkey-sign-in');
+      expect(refused.element('status').textContent).toBe(
+        'That did not work: That passkey was refused. Try again, or use another sign-in method.'
+      );
+    }
+  );
 });
 
 describe('device approval on the issuer host', () => {
@@ -979,6 +1216,34 @@ describe('device approval on the issuer host', () => {
     // The code is no longer pending, so neither button offers another decision.
     expect(page.element('device-approve').disabled).toBe(true);
     expect(page.element('device-deny').disabled).toBe(true);
+  });
+
+  it('links the Devices page on the grant cap, in a new tab, until the next attempt', async () => {
+    const manage = 'http://localhost:3000/account/sessions';
+    const page = await load(approval('typed'), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/device/decision': [
+          { status: 403, data: { error: 'grant_limit', manage_url: manage } },
+          { status: 503, data: { error: 'temporarily_unavailable' } },
+        ],
+      },
+    });
+    const link = page.element('device-manage-devices');
+    expect(link.hidden).toBe(true);
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    await page.click('device-approve');
+    expect(page.element('status').textContent).toContain(
+      'Remove one you no longer use, wait about 20 minutes, then start a new sign-in on your device.'
+    );
+    expect(link.getAttribute('href')).toBe(manage);
+    expect(link.hidden).toBe(false);
+    // A later attempt that fails another way never keeps the stale link.
+    await page.click('device-approve');
+    expect(page.element('status').textContent).toContain('Try again in a moment.');
+    expect(link.hidden).toBe(true);
+    expect(link.getAttribute('href')).toBeNull();
   });
 
   it('disables both buttons after an approval', async () => {
@@ -1398,6 +1663,8 @@ describe('secret change confirmation recovery', () => {
   it.each([
     ['no_passkey', 'secret-crud-account-settings', 'start'],
     ['no_passkey', 'secret-crud-account-settings', 'finish'],
+    ['hardware_passkey_required', 'secret-crud-account-settings', 'start'],
+    ['hardware_passkey_required', 'secret-crud-account-settings', 'finish'],
     ['no_session', 'secret-crud-admin-recovery', 'start'],
     ['no_session', 'secret-crud-admin-recovery', 'finish'],
     ['wrong_account', 'secret-crud-admin-recovery', 'start'],
@@ -1941,6 +2208,38 @@ describe('consent step-up per organization', () => {
 });
 
 describe('passkey step-up page', () => {
+  it.each(['options', 'verify'])(
+    'says a device-bound passkey is required on %s, and keeps the button disabled',
+    async stage => {
+      const refusal = { status: 403, data: { error: 'hardware_passkey_required' } };
+      const page = await load(
+        passkeyStepUpPage(
+          'https://app.kilo.ai/admin/staff',
+          RP_ID,
+          'https://app.kilo.ai/signin',
+          '5f0a1f5e-6f5e-4f5e-8f5e-000000000001'
+        ),
+        {
+          capabilities: { relatedOrigins: true },
+          get: assertionCredential,
+          replies:
+            stage === 'options'
+              ? { '/signin/passkey/options': [refusal] }
+              : {
+                  '/signin/passkey/options': [OPTIONS_REPLY],
+                  '/signin/passkey/verify': [refusal],
+                },
+        }
+      );
+      await page.click('passkey-step-up-button');
+      expect(page.element('status').textContent).toBe(
+        'This check needs a passkey that stays on one device, such as a security key. Add one in your Kilo account settings, then try again.'
+      );
+      expect(page.element('passkey-step-up-button').disabled).toBe(true);
+      expect(page.element('passkey-step-up-failed').hidden).toBe(true);
+    }
+  );
+
   it('says an account without a passkey cannot verify, and keeps the button disabled', async () => {
     const page = await load(
       passkeyStepUpPage(
@@ -1970,7 +2269,6 @@ describe('passkey step-up page', () => {
     });
     expect(page.requestHeaders[0]).toEqual({
       'Content-Type': 'application/json',
-      'X-UTS-Step-Up-Context': 'staff',
     });
     expect(page.element('status').textContent).toBe(
       'This account has no passkey. Add a passkey in your Kilo account settings, then try again.'
@@ -1979,14 +2277,15 @@ describe('passkey step-up page', () => {
     expect(page.element('passkey-step-up-failed').hidden).toBe(true);
   });
 
-  it('B3-33: names the staff purpose on both ceremony calls and returns to the admin page', async () => {
+  it('B3-33: names the exact staff purpose on both ceremony calls and returns to the admin page', async () => {
     const sessionId = '5f0a1f5e-6f5e-4f5e-8f5e-000000000001';
     const page = await load(
       passkeyStepUpPage(
-        'https://app.kilo.ai/admin/staff',
+        'https://app.kilo.ai/admin/secrets',
         RP_ID,
         'https://app.kilo.ai/signin',
-        sessionId
+        sessionId,
+        'staff:sts:secret-crud.manage'
       ),
       {
         capabilities: { relatedOrigins: true },
@@ -2011,8 +2310,41 @@ describe('passkey step-up page', () => {
     ]);
     // The purpose rides a header on both calls, so the bodies keep the strict shape.
     expect(page.requestHeaders).toEqual([
-      { 'Content-Type': 'application/json', 'X-UTS-Step-Up-Context': 'staff' },
-      { 'Content-Type': 'application/json', 'X-UTS-Step-Up-Context': 'staff' },
+      {
+        'Content-Type': 'application/json',
+        'X-UTS-Step-Up-Context': 'staff:sts:secret-crud.manage',
+      },
+      {
+        'Content-Type': 'application/json',
+        'X-UTS-Step-Up-Context': 'staff:sts:secret-crud.manage',
+      },
+    ]);
+    expect(page.assigned).toEqual(['https://app.kilo.ai/admin/secrets']);
+  });
+
+  it('B3-33: sends no staff context header for a generic admin step-up page', async () => {
+    const sessionId = '5f0a1f5e-6f5e-4f5e-8f5e-000000000001';
+    const page = await load(
+      passkeyStepUpPage(
+        'https://app.kilo.ai/admin/staff',
+        RP_ID,
+        'https://app.kilo.ai/signin',
+        sessionId
+      ),
+      {
+        capabilities: { relatedOrigins: true },
+        replies: {
+          '/signin/passkey/options': [OPTIONS_REPLY],
+          '/signin/passkey/verify': [
+            { status: 200, data: { outcome: 'step_up_completed', handle_updated: true } },
+          ],
+        },
+      }
+    );
+    await page.click('passkey-step-up-button');
+    expect(page.requestHeaders).toEqual([
+      { 'Content-Type': 'application/json' },
+      { 'Content-Type': 'application/json' },
     ]);
     expect(page.assigned).toEqual(['https://app.kilo.ai/admin/staff']);
   });
@@ -2823,7 +3155,13 @@ describe('address form with Turnstile', () => {
     const page = await load(check(), { capabilities: { relatedOrigins: true } });
     const form = page.element('email-check-form');
     await page.submitForm('email-check-form');
+    // The optional address form's 3-second window is not enough for a required check.
     for (let round = 0; round < 12; round++) await page.tick();
+    expect(form.requestedSubmits).toBe(0);
+    expect(page.intervals()).toBe(1);
+    expect(form.buttons.every(button => button.disabled)).toBe(true);
+    expect(page.element('status').textContent).toBe('Checking your browser…');
+    for (let round = 0; round < 28; round++) await page.tick();
     expect(form.requestedSubmits).toBe(0);
     expect(page.intervals()).toBe(0);
     expect(form.buttons.every(button => !button.disabled)).toBe(true);
@@ -2849,7 +3187,7 @@ describe('address form with Turnstile', () => {
     const page = await load(card('google'), { capabilities: { relatedOrigins: true } });
     const form = page.element('signup-form');
     await page.submitForm('signup-form');
-    for (let round = 0; round < 12; round++) await page.tick();
+    for (let round = 0; round < 40; round++) await page.tick();
     expect(form.requestedSubmits).toBe(0);
     expect(page.element('status').textContent).toBe(
       'The check did not finish. Try again, or go back and sign in another way.'
@@ -2860,6 +3198,204 @@ describe('address form with Turnstile', () => {
     const email = await load(card('email'), { capabilities: { relatedOrigins: true } });
     expect((await email.submitForm('signup-form')).defaultPrevented).toBe(false);
     expect(email.intervals()).toBe(0);
+  });
+
+  it('fails fast on a Turnstile error or timeout, clears the stale token, and resets for a retry', async () => {
+    const check = () =>
+      emailCheckPage({
+        email: 'a@example.com',
+        returnTo: '/signin/done',
+        deviceCode: null,
+        siteKey: '1x00000000000000000000AA',
+        refused: false,
+      });
+    for (const kind of ['error-callback', 'timeout-callback'] as const) {
+      const resets: string[] = [];
+      let rendered: TurnstileParams | null = null;
+      const readRendered = () => rendered;
+      const page = await load(check(), {
+        capabilities: { relatedOrigins: true },
+        turnstile: {
+          render: (_selector, params) => {
+            rendered = params;
+            return 'w1';
+          },
+          remove: () => undefined,
+          reset: id => resets.push(id),
+        },
+      });
+      page.turnstileReady();
+      const params = readRendered();
+      if (params === null) throw new Error('no widget rendered');
+      const form = page.element('email-check-form');
+      await page.submitForm('email-check-form');
+      expect(page.intervals()).toBe(1);
+      page.passTurnstile('email-check-form', 'stale-token');
+      params[kind]();
+      await setImmediate();
+      expect(page.intervals()).toBe(0);
+      expect(form.requestedSubmits).toBe(0);
+      expect(form.buttons.every(button => !button.disabled)).toBe(true);
+      expect(page.element('status').textContent).toBe(
+        'The check did not finish. Try again, or go back and sign in another way.'
+      );
+      // An error or timeout never resets on its own: a persistent failure must not trigger an
+      // unbounded reset/callback loop before the visitor retries.
+      expect(resets).toEqual([]);
+      params[kind]();
+      await setImmediate();
+      expect(resets).toEqual([]);
+      expect(form.querySelector('input[name="cf-turnstile-response"]')?.value).toBe('');
+      // Pressing send again resets the widget once and starts a fresh wait.
+      await page.submitForm('email-check-form');
+      expect(resets).toEqual(['w1']);
+      expect(page.intervals()).toBe(1);
+      expect(page.element('status').textContent).toBe('Checking your browser…');
+    }
+  });
+
+  it('clears and resets an expired token while a required wait continues', async () => {
+    const resets: string[] = [];
+    let rendered: TurnstileParams | null = null;
+    const readRendered = () => rendered;
+    const page = await load(
+      emailCheckPage({
+        email: 'a@example.com',
+        returnTo: '/signin/done',
+        deviceCode: null,
+        siteKey: '1x00000000000000000000AA',
+        refused: false,
+      }),
+      {
+        capabilities: { relatedOrigins: true },
+        turnstile: {
+          render: (_selector, params) => {
+            rendered = params;
+            return 'w1';
+          },
+          remove: () => undefined,
+          reset: id => resets.push(id),
+        },
+      }
+    );
+    page.turnstileReady();
+    const params = readRendered();
+    if (params === null) throw new Error('no widget rendered');
+    const form = page.element('email-check-form');
+    await page.submitForm('email-check-form');
+    page.passTurnstile('email-check-form', 'expired-token');
+    params['expired-callback']();
+    await setImmediate();
+    expect(resets).toEqual(['w1']);
+    expect(form.querySelector('input[name="cf-turnstile-response"]')?.value).toBe('');
+    expect(page.intervals()).toBe(1);
+    expect(form.buttons.every(button => button.disabled)).toBe(true);
+    await page.tick();
+    expect(form.requestedSubmits).toBe(0);
+  });
+
+  it('accepts a token delivered through the widget callback and posts with it', async () => {
+    let rendered: TurnstileParams | null = null;
+    const readRendered = () => rendered;
+    const page = await load(
+      emailCheckPage({
+        email: 'a@example.com',
+        returnTo: '/signin/done',
+        deviceCode: null,
+        siteKey: '1x00000000000000000000AA',
+        refused: false,
+      }),
+      {
+        capabilities: { relatedOrigins: true },
+        turnstile: {
+          render: (_selector, params) => {
+            rendered = params;
+            return 'w1';
+          },
+          remove: () => undefined,
+        },
+      }
+    );
+    page.turnstileReady();
+    const params = readRendered();
+    if (params === null) throw new Error('no widget rendered');
+    const form = page.element('email-check-form');
+    await page.submitForm('email-check-form');
+    params.callback('callback-token');
+    await page.tick();
+    expect(form.requestedSubmits).toBe(1);
+    expect(page.intervals()).toBe(0);
+    expect(page.element('status').textContent).toBe('');
+  });
+
+  it('never posts a required form from a token field Turnstile cleared or removed', async () => {
+    let rendered: TurnstileParams | null = null;
+    const readRendered = () => rendered;
+    const page = await load(
+      emailCheckPage({
+        email: 'a@example.com',
+        returnTo: '/signin/done',
+        deviceCode: null,
+        siteKey: '1x00000000000000000000AA',
+        refused: false,
+      }),
+      {
+        capabilities: { relatedOrigins: true },
+        turnstile: {
+          render: (_selector, params) => {
+            rendered = params;
+            return 'w1';
+          },
+          remove: () => undefined,
+        },
+      }
+    );
+    page.turnstileReady();
+    const params = readRendered();
+    if (params === null) throw new Error('no widget rendered');
+    const form = page.element('email-check-form');
+    params.callback('stale-token');
+    // Turnstile re-rendered/cleared its own hidden field without going through the script.
+    const field = form.querySelector('input[name="cf-turnstile-response"]');
+    if (field !== null) field.value = '';
+    await page.submitForm('email-check-form');
+    expect(form.requestedSubmits).toBe(0);
+    expect(page.intervals()).toBe(1);
+    for (let round = 0; round < 40; round++) await page.tick();
+    expect(form.requestedSubmits).toBe(0);
+    expect(page.element('status').textContent).toBe(
+      'The check did not finish. Try again, or go back and sign in another way.'
+    );
+  });
+
+  it('clears a stale token and resets the widget when restored from the history cache', async () => {
+    const resets: string[] = [];
+    const page = await load(
+      emailCheckPage({
+        email: 'a@example.com',
+        returnTo: '/signin/done',
+        deviceCode: null,
+        siteKey: '1x00000000000000000000AA',
+        refused: false,
+      }),
+      {
+        capabilities: { relatedOrigins: true },
+        turnstile: {
+          render: () => 'w1',
+          remove: () => undefined,
+          reset: id => resets.push(id),
+        },
+      }
+    );
+    page.turnstileReady();
+    const form = page.element('email-check-form');
+    await page.submitForm('email-check-form');
+    page.passTurnstile('email-check-form', 'stale-token');
+    await page.pageShow();
+    expect(resets).toEqual(['w1']);
+    expect(form.querySelector('input[name="cf-turnstile-response"]')?.value).toBe('');
+    expect(page.intervals()).toBe(0);
+    expect(form.buttons.every(button => !button.disabled)).toBe(true);
   });
 
   it('renders the widget at the width of its card, compact under 300px', async () => {
@@ -3355,5 +3891,123 @@ describe('passkey SSO required', () => {
       'Your organization requires single sign-on. Continue through your organization instead.'
     );
     expect(page.element('passkey-sign-in').disabled).toBe(false);
+  });
+});
+
+describe('provider view switcher', () => {
+  const pageWithSwitcher = (lastUsed: 'google' | 'linkedin' | null = null) =>
+    signInPage({
+      returnTo: '/signin/done',
+      clientOrigin: null,
+      rpId: RP_ID,
+      providers: [
+        { provider: 'anaconda', name: 'Anaconda' },
+        { provider: 'google', name: 'Google' },
+      ],
+      otherProviders: [
+        { provider: 'apple', name: 'Apple' },
+        { provider: 'linkedin', name: 'LinkedIn' },
+      ],
+      email: { turnstileSiteKey: null },
+      sso: false,
+      device: null,
+      lastUsed,
+    });
+
+  it('swaps between main and other provider views with inert, aria-expanded and focus management', async () => {
+    const page = await load(pageWithSwitcher(), { capabilities: { relatedOrigins: true } });
+    const toggle = page.element('other-providers-state');
+    expect(page.element('provider-views').dataset.view).toBe('main');
+    expect(toggle.checked).toBe(false);
+    expect(page.element('provider-view-main').inert).toBe(false);
+    expect(page.element('provider-view-other').inert).toBe(true);
+    expect(toggle.getAttribute('role')).toBe('button');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+
+    // Pointer click toggles to Other without stealing focus onto a secondary link.
+    await page.click('other-providers-state');
+    expect(page.element('provider-views').dataset.view).toBe('other');
+    expect(toggle.checked).toBe(true);
+    expect(page.element('provider-view-main').inert).toBe(true);
+    expect(page.element('provider-view-other').inert).toBe(false);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(page.active()).toBeNull();
+
+    // Second pointer click restores the main view.
+    await page.click('other-providers-state');
+    expect(page.element('provider-views').dataset.view).toBe('main');
+    expect(toggle.checked).toBe(false);
+    expect(page.element('provider-view-main').inert).toBe(false);
+    expect(page.element('provider-view-other').inert).toBe(true);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+
+    // Keyboard Enter toggles to Other and focuses the first secondary provider link.
+    let prevented = false;
+    await page.fire('other-providers-state', 'keydown', {
+      key: 'Enter',
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    expect(prevented).toBe(true);
+    expect(page.element('provider-views').dataset.view).toBe('other');
+    expect(toggle.checked).toBe(true);
+    expect(page.active()?.attributes.get('href')).toBe(
+      '/signin/oauth/apple/start?return_to=%2Fsignin%2Fdone'
+    );
+
+    // Escape inside the secondary view returns to main and restores focus to the toggle.
+    await page.fire('provider-view-other', 'keydown', { key: 'Escape' });
+    expect(page.element('provider-views').dataset.view).toBe('main');
+    expect(toggle.checked).toBe(false);
+    expect(page.element('provider-view-main').inert).toBe(false);
+    expect(page.element('provider-view-other').inert).toBe(true);
+    expect(page.focused()).toBe('other-providers-state');
+
+    // Native keyboard Space (keydown + change) moves focus to the first secondary link when opening.
+    await page.fire('other-providers-state', 'keydown', { key: ' ' });
+    toggle.checked = true;
+    await page.fire('other-providers-state', 'change');
+    expect(page.element('provider-views').dataset.view).toBe('other');
+    expect(page.active()?.attributes.get('href')).toBe(
+      '/signin/oauth/apple/start?return_to=%2Fsignin%2Fdone'
+    );
+
+    // Restoring from bfcache re-syncs inert, data-view and aria-expanded to the checkbox state.
+    toggle.checked = false;
+    await page.pageShow();
+    expect(page.element('provider-views').dataset.view).toBe('main');
+    expect(page.element('provider-view-main').inert).toBe(false);
+    expect(page.element('provider-view-other').inert).toBe(true);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('starts inert on the main view when the last used provider sits in Other', async () => {
+    const page = await load(pageWithSwitcher('linkedin'), {
+      capabilities: { relatedOrigins: true },
+    });
+    const toggle = page.element('other-providers-state');
+    expect(page.element('provider-views').dataset.view).toBe('other');
+    expect(toggle.checked).toBe(true);
+    expect(page.element('provider-view-main').inert).toBe(true);
+    expect(page.element('provider-view-other').inert).toBe(false);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
+    await page.click('other-providers-state');
+    expect(page.element('provider-views').dataset.view).toBe('main');
+    expect(toggle.checked).toBe(false);
+    expect(page.element('provider-view-main').inert).toBe(false);
+    expect(page.element('provider-view-other').inert).toBe(true);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('leaves both views interactive when the browser lacks CSS :has() support', async () => {
+    const page = await load(pageWithSwitcher(), {
+      capabilities: { relatedOrigins: true },
+      cssHas: false,
+    });
+    expect(page.element('provider-view-main').inert).toBe(false);
+    expect(page.element('provider-view-other').inert).toBe(false);
+    expect(page.element('other-providers-state').getAttribute('role')).toBeNull();
   });
 });

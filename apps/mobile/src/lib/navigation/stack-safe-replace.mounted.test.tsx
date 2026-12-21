@@ -1,6 +1,6 @@
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type StackSafeReplaceRouter, useStackSafeReplace } from './stack-safe-replace';
 
@@ -79,6 +79,7 @@ function unmount(renderer: TestRenderer.ReactTestRenderer) {
 
 describe('useStackSafeReplace', () => {
   beforeEach(() => {
+    vi.stubEnv('EXPO_OS', 'android');
     pushMock.mockReset();
     replaceMock.mockReset();
     resetMock.mockReset();
@@ -86,6 +87,10 @@ describe('useStackSafeReplace', () => {
     latestRouter = undefined;
     latestReplace = undefined;
     setStack([TABS, r('new-1', 'agent-chat/new')], 1);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it('pushes instead of replacing, so the stack never swaps both screens at once', () => {
@@ -338,6 +343,24 @@ describe('useStackSafeReplace', () => {
     // The memoised object still replaces the way it did before.
     latestRouter?.replace('/(app)/agent-chat/ses_1');
     expect(pushMock).toHaveBeenCalledExactlyOnceWith('/(app)/agent-chat/ses_1');
+
+    unmount(renderer);
+  });
+
+  it('uses native router.replace on iOS so hand-offs from a modal never stack page sheets', () => {
+    vi.stubEnv('EXPO_OS', 'ios');
+    setStack([TABS, r('tour-1', 'tour')], 1);
+
+    const renderer = mount();
+
+    latestReplace?.('/(app)/agent-chat/new?preselectRunOn=cloud');
+
+    expect(replaceMock).toHaveBeenCalledExactlyOnceWith(
+      '/(app)/agent-chat/new?preselectRunOn=cloud'
+    );
+    expect(pushMock).not.toHaveBeenCalled();
+    expect(nav.transitionEnd).toBeUndefined();
+    expect(resetMock).not.toHaveBeenCalled();
 
     unmount(renderer);
   });

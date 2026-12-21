@@ -1,4 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import {
+  CLOUD_AGENT_PATH_ID_PREFIX_PATTERN,
+  CLOUD_AGENT_SESSION_ID_PATTERN,
+  CLOUD_AGENT_WORKSPACE_KIND_PATTERN,
+  KILO_SESSION_ID_PREFIX,
+  RETIRED_CLOUD_AGENT_SESSION_PREFIXES,
+  WORKSPACE_SESSION_ID_PREFIX,
+  WORKTREE_ID_PREFIX,
+} from '@kilocode/session-ingest-contracts';
 
 import { cloudAgentFileLabel } from './cloud-agent';
 
@@ -99,5 +108,25 @@ describe('cloudAgentFileLabel', () => {
 
   it('leaves a path outside a cloud workspace untouched', () => {
     expect(cloudAgentFileLabel('/Users/me/project/src/a.ts')).toBe('/Users/me/project/src/a.ts');
+  });
+
+  it('derives path stripping from the canonical cloud agent id prefixes', () => {
+    expect(KILO_SESSION_ID_PREFIX).toBe('ses_');
+    expect(RETIRED_CLOUD_AGENT_SESSION_PREFIXES).toEqual(['sess_', 'agent_']);
+    expect(WORKSPACE_SESSION_ID_PREFIX).toBe('workspace_');
+    expect(WORKTREE_ID_PREFIX).toBe('worktree_');
+    expect(CLOUD_AGENT_WORKSPACE_KIND_PATTERN).toBe('(?:sessions|worktrees)');
+    expect(CLOUD_AGENT_PATH_ID_PREFIX_PATTERN).toBe('(?:ses_|sess_|agent_|workspace_|worktree_)');
+    expect(CLOUD_AGENT_SESSION_ID_PATTERN).toMatch(/^workspace_\[0-9a-f\]/);
+
+    const uuid = '12345678-1234-4234-8234-123456789abc';
+    expect(
+      cloudAgentFileLabel(
+        `/workspace/user-1/sessions/${WORKSPACE_SESSION_ID_PREFIX}${uuid}/src/a.ts`
+      )
+    ).toBe('src/a.ts');
+    expect(
+      cloudAgentFileLabel(`/workspace/user-1/worktrees/${WORKTREE_ID_PREFIX}${uuid}/src/a.ts`)
+    ).toBe('src/a.ts');
   });
 });

@@ -16,6 +16,7 @@ import {
   prepareActiveAnalysisRestart,
   reconcileStaleAnalysisQueueRows,
   releaseOrphanedStartReservation,
+  settlePreparedActiveRestartClaim,
 } from './queries.js';
 import { transitionAnalysisCallbackLifecycle } from '../analysis-start-lifecycle.js';
 
@@ -511,6 +512,55 @@ describe('security analysis durable database invariants', () => {
         status: 'pending',
         claimToken: randomToken,
         claimedByJobId: `manual-restart:${commandId}`,
+      });
+    });
+
+    it('settles a prepared pending restart claim without touching running or other claims', async () => {
+      const prepared = await insertRandomClaim('restart-settle-pending', 'pending', null);
+      const running = await insertRandomClaim('restart-settle-running', 'running', 'running');
+      const other = await insertRandomClaim('restart-settle-other', 'pending', null);
+
+      await settlePreparedActiveRestartClaim(client.db as never, {
+        findingId: prepared.findingId,
+        commandId: prepared.commandId,
+        failureCode: 'TEMP_TOKEN_FAILURE',
+        errorMessage: 'GitHub egress route lookup failed',
+      });
+      await settlePreparedActiveRestartClaim(client.db as never, {
+        findingId: running.findingId,
+        commandId: running.commandId,
+        failureCode: 'TEMP_TOKEN_FAILURE',
+        errorMessage: 'GitHub egress route lookup failed',
+      });
+      await settlePreparedActiveRestartClaim(client.db as never, {
+        findingId: other.findingId,
+        commandId: randomUUID(),
+        failureCode: 'TEMP_TOKEN_FAILURE',
+        errorMessage: 'GitHub egress route lookup failed',
+      });
+
+      const [preparedRow] = await client.db
+        .select({
+          status: security_analysis_queue.queue_status,
+          failureCode: security_analysis_queue.failure_code,
+          error: security_analysis_queue.last_error_redacted,
+        })
+        .from(security_analysis_queue)
+        .where(eq(security_analysis_queue.finding_id, prepared.findingId));
+      expect(preparedRow).toEqual({
+        status: 'failed',
+        failureCode: 'TEMP_TOKEN_FAILURE',
+        error: 'GitHub egress route lookup failed',
+      });
+      expect(await queueRow(running.findingId)).toEqual({
+        status: 'running',
+        claimToken: running.randomToken,
+        claimedByJobId: `manual-restart:${running.commandId}`,
+      });
+      expect(await queueRow(other.findingId)).toEqual({
+        status: 'pending',
+        claimToken: other.randomToken,
+        claimedByJobId: `manual-restart:${other.commandId}`,
       });
     });
   });

@@ -29,6 +29,15 @@ vi.mock('./aws-ec2-build-target.js', async () => {
   return { ...actual, resolveAwsEc2BuildConfiguration: target.configuration };
 });
 
+const startup = vi.hoisted(() => ({
+  downloadedStartup: vi.fn<(input: { ctx?: unknown }) => Promise<{ argv: string[] }>>(async () => ({
+    argv: ['echo'],
+  })),
+}));
+vi.mock('../sandbox-control/downloaded-startup.js', () => ({
+  downloadedStartup: startup.downloadedStartup,
+}));
+
 const ETAG = '"0123456789abcdef"';
 
 function stsBinding(secret: string): BundleBinding {
@@ -158,6 +167,7 @@ function fixture(clean: boolean, secrets: { bundleSecret?: string; legacySecret?
   const env = {
     AWS_STACK_PROXY: { getByName: () => ({ revoke }) },
     RUNTIME_RELEASE_DESCRIPTOR: 'test-release',
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
     ...(secrets.bundleSecret === undefined
       ? {}
       : { ENVIRONMENT: 'production', STS: stsBinding(secrets.bundleSecret) }),
@@ -289,8 +299,9 @@ describe('EC2 environment builder launch signing secret', () => {
         bundleSecret: BUNDLE_SECRET,
         ...(legacy === undefined ? {} : { legacySecret: legacy }),
       });
-      const verifyLaunch = failingVerifyLaunch();
-      runtime.mockResolvedValueOnce({ verifyLaunch });
+      runtime.mockClear();
+      target.configuration.mockClear();
+      startup.downloadedStartup.mockClear();
 
       await expect(
         f
@@ -303,7 +314,9 @@ describe('EC2 environment builder launch signing secret', () => {
             { audit: false }
           )
       ).rejects.toBeInstanceOf(BuilderStateInvalidError);
-      expect(verifyLaunch).not.toHaveBeenCalled();
+      expect(runtime).not.toHaveBeenCalled();
+      expect(target.configuration).not.toHaveBeenCalled();
+      expect(startup.downloadedStartup).not.toHaveBeenCalled();
     }
   );
 
@@ -369,5 +382,96 @@ describe('EC2 environment builder launch signing secret', () => {
           { audit: false }
         )
     ).rejects.toBeInstanceOf(BuilderRetryableError);
+  });
+
+  it('overlaps runtime startup preparation with BYOC launch verification and forwards ctx', async () => {
+    const f = fixture(true, { bundleSecret: BUNDLE_SECRET });
+    startup.downloadedStartup.mockClear();
+    const ctx: SecretsExecutionContext = { waitUntil: vi.fn() };
+    let startupStarted = false;
+    let startupInput: { ctx?: unknown } | undefined;
+    startup.downloadedStartup.mockImplementationOnce(async input => {
+      startupStarted = true;
+      startupInput = input;
+      throw new Error('startup preparation failed');
+    });
+    target.configuration.mockImplementationOnce(async () => {
+      if (!startupStarted) throw new Error('startup did not overlap configuration');
+      return f.config;
+    });
+    runtime.mockReset();
+    runtime.mockResolvedValueOnce({
+      verifyLaunch: vi.fn(async () => {
+        if (!startupStarted) throw new Error('startup did not overlap verification');
+        throw new AwsRequestError(503, 'ServiceUnavailable');
+      }),
+    });
+
+    await expect(
+      f
+        .restart(ctx)
+        .launch(
+          f.allocation,
+          launch(launchCredential(BUNDLE_SECRET, f.allocation)),
+          f.state,
+          () => {},
+          { audit: false }
+        )
+    ).rejects.toBeInstanceOf(BuilderRetryableError);
+    expect(startupInput?.ctx).toBe(ctx);
+    expect(startup.downloadedStartup).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a host AMI mismatch error when concurrent startup preparation also fails', async () => {
+    const f = fixture(true, { bundleSecret: BUNDLE_SECRET });
+    startup.downloadedStartup.mockClear();
+    startup.downloadedStartup.mockRejectedValueOnce(new Error('startup preparation failed'));
+    runtime.mockReset();
+    runtime.mockResolvedValueOnce({
+      verifyLaunch: vi.fn(async () => ({
+        config: { ...f.config, imageId: 'ami-fedcba98765432100' },
+        approvedImages: 'ami-fedcba98765432100',
+      })),
+    });
+
+    await expect(
+      f
+        .restart()
+        .launch(
+          f.allocation,
+          launch(launchCredential(BUNDLE_SECRET, f.allocation)),
+          f.state,
+          () => {},
+          { audit: false }
+        )
+    ).rejects.toBeInstanceOf(BuilderTargetMismatchError);
+    expect(startup.downloadedStartup).toHaveBeenCalledOnce();
+  });
+
+  it('propagates startup preparation failures before reserving or launching a host', async () => {
+    const f = fixture(true, { bundleSecret: BUNDLE_SECRET });
+    startup.downloadedStartup.mockClear();
+    startup.downloadedStartup.mockRejectedValueOnce(new AwsRequestError(503, 'ServiceUnavailable'));
+    runtime.mockReset();
+    runtime.mockResolvedValueOnce({
+      verifyLaunch: vi.fn(async () => ({
+        config: f.config,
+        approvedImages: f.config.imageId,
+      })),
+    });
+    const assertActive = vi.fn();
+
+    await expect(
+      f
+        .restart()
+        .launch(
+          f.allocation,
+          launch(launchCredential(BUNDLE_SECRET, f.allocation)),
+          f.state,
+          assertActive,
+          { audit: false }
+        )
+    ).rejects.toBeInstanceOf(BuilderRetryableError);
+    expect(assertActive).not.toHaveBeenCalled();
   });
 });

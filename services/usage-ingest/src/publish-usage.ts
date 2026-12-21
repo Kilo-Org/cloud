@@ -1,7 +1,11 @@
-import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import {
+  isUsageIngestPublishPath,
+  USAGE_INGEST_ENKRYPT_USAGE_PATH,
+  USAGE_INGEST_EXA_USAGE_PATH,
+  USAGE_INGEST_USAGE_PATH,
   UsageRecordRequestSchema,
   toUsageRecordWireBody,
+  type EnkryptUsageBatchQueueMessage,
   type EnkryptUsageQueueMessage,
   type ExaUsageQueueMessage,
   type LlmUsageQueueMessage,
@@ -16,6 +20,7 @@ import {
 } from './publish-auth';
 import { handlePublishEnkryptUsage } from './publish-enkrypt-usage';
 import { handlePublishExaUsage } from './publish-exa-usage';
+import { errorName, errorResponse, readBoundedJsonBody } from './publish-body';
 import { schemaRejectionDetails } from './rejection-diagnostics';
 import { RESOURCE_METADATA_PATH } from './sts';
 
@@ -25,14 +30,9 @@ export type Env = Omit<
   | 'USAGE_INGEST_HEDGE_QUEUE'
   | 'USAGE_INGEST_ENKRYPT_QUEUE'
   | 'USAGE_WRITER_URL'
-  | 'USAGE_INGEST_PARALLELISM'
-  | 'USAGE_INGEST_HEDGE_MODE'
-  | 'USAGE_INGEST_HEDGE_DELAY_MS'
-  | 'USAGE_INGEST_HEDGE_PERCENT'
   // `StsEnv` (sts.ts) types the STS binding and vars, `StsCanaryEnv` (sts-canary.ts) the canary's.
   | 'INTERNAL_AUTH_COUNTER'
   | 'STS'
-  | 'STS_CANARY_ENABLED'
   | 'STS_URL'
   | 'STS_ENVIRONMENT'
   | 'WEB_STS_CANARY_URL'
@@ -41,11 +41,9 @@ export type Env = Omit<
     USAGE_INGEST_QUEUE: Queue<UsageQueueMessage>;
     USAGE_INGEST_HEDGE_QUEUE?: Queue<UsageQueueMessage>;
     /** Enkrypt usage and Exa fallback usage; the name predates Exa joining it. */
-    USAGE_INGEST_ENKRYPT_QUEUE: Queue<EnkryptUsageQueueMessage | ExaUsageQueueMessage>;
-    USAGE_INGEST_PARALLELISM?: string;
-    USAGE_INGEST_HEDGE_MODE?: string;
-    USAGE_INGEST_HEDGE_DELAY_MS?: string;
-    USAGE_INGEST_HEDGE_PERCENT?: string;
+    USAGE_INGEST_ENKRYPT_QUEUE: Queue<
+      EnkryptUsageQueueMessage | EnkryptUsageBatchQueueMessage | ExaUsageQueueMessage
+    >;
     USAGE_WRITER_URL?: string;
     USAGE_WRITER_PROTECTION_BYPASS?: string;
   };
@@ -53,40 +51,36 @@ export type Env = Omit<
 // Queues allow 128,000 bytes including internal metadata; leave 8,000 bytes of headroom.
 export const MAX_USAGE_BYTES = 120_000;
 
-export const DEFAULT_HEDGE_DELAY_MS = 1000;
-export const MIN_HEDGE_DELAY_MS = 250;
-export const MAX_HEDGE_DELAY_MS = 10_000;
-const DEFAULT_HEDGE_PERCENT = 100;
+// Leave headroom for bounded schema expansion (Zod defaults and canonical number formatting).
+const FAST_PATH_MAX_RAW_BYTES = Math.floor(MAX_USAGE_BYTES / 2);
 
-function errorResponse(error: string, status: number): Response {
-  return Response.json({ error }, { status });
-}
+const HEDGE_DELAY_MS = 1000;
 
-async function readUsageBody(request: Request) {
-  if (!request.body) {
-    logSafely('warn', () => ({ event: 'usage_ingest_rejected', category: 'missing_body' }));
-    return { error: errorResponse('Invalid JSON', 400) };
-  }
-
-  // Track the current stage so the catch can classify failures without logging error text.
-  let category = 'body_read_failure';
-  try {
-    const result = await readBoundedStream(
-      request.body as ReadableStream<Uint8Array>,
-      MAX_USAGE_BYTES
-    );
-    if (!result.ok) {
-      return { error: errorResponse('Usage payload too large', 413) };
+/** Exact UTF-8 byte length check without allocating an encoded buffer. */
+function exceedsUtf8ByteLimit(text: string, limit: number): boolean {
+  // UTF-8 encodes every UTF-16 code unit in at least one byte.
+  if (text.length > limit) return true;
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
     }
-    category = 'invalid_utf8';
-    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(result.bytes);
-    category = 'malformed_json';
-    const value: unknown = JSON.parse(text);
-    return { value };
-  } catch {
-    logSafely('warn', () => ({ event: 'usage_ingest_rejected', category }));
-    return { error: errorResponse('Invalid JSON', 400) };
+    if (bytes > limit) return true;
   }
+  return false;
 }
 
 async function handlePublishUsage(
@@ -95,11 +89,13 @@ async function handlePublishUsage(
   entryAtMs: number,
   ctx?: ExecutionContext
 ): Promise<Response> {
-  const auth = await authorizePublish(request, env, '/usage', ctx);
+  const auth = await authorizePublish(request, env, USAGE_INGEST_USAGE_PATH, ctx);
   if (auth instanceof Response) return auth;
 
-  const body = await readUsageBody(request);
-  if (body.error) return body.error;
+  const body = await readBoundedJsonBody(request, MAX_USAGE_BYTES, category =>
+    logSafely('warn', () => ({ event: 'usage_ingest_rejected', category }))
+  );
+  if (!body.ok) return body.response;
   const result = UsageRecordRequestSchema.safeParse(body.value);
   if (!result.success) {
     logSafely('warn', () => ({
@@ -110,12 +106,16 @@ async function handlePublishUsage(
     return errorResponse('Invalid usage payload', 400);
   }
 
-  try {
-    if (new TextEncoder().encode(JSON.stringify(result.data)).byteLength > MAX_USAGE_BYTES) {
+  const needsSerializationCheck =
+    body.byteLength > FAST_PATH_MAX_RAW_BYTES || result.data.bouncer_usage_event != null;
+  if (needsSerializationCheck) {
+    try {
+      if (exceedsUtf8ByteLimit(JSON.stringify(result.data), MAX_USAGE_BYTES)) {
+        return errorResponse('Usage payload too large', 413);
+      }
+    } catch {
       return errorResponse('Usage payload too large', 413);
     }
-  } catch {
-    return errorResponse('Usage payload too large', 413);
   }
 
   // The queued body, with the retired usage keys, so a rolled-back consumer still accepts it.
@@ -123,14 +123,7 @@ async function handlePublishUsage(
   // them could reject a record that fit before the padding.
   const usage = toUsageRecordWireBody(result.data);
 
-  if (
-    hedgeMode(env.USAGE_INGEST_HEDGE_MODE) === 'on' &&
-    hedgeEligible(usage.core.id, hedgePercent(env.USAGE_INGEST_HEDGE_PERCENT))
-  ) {
-    return publishWithHedge(usage, env, entryAtMs, auth, ctx);
-  }
-  const send = startSend(usage, env, entryAtMs, auth, ctx);
-  return send instanceof Response ? send : finishSend(send, usage.core.id);
+  return publishWithHedge(usage, env, entryAtMs, auth, ctx);
 }
 
 type StartedSend = {
@@ -221,38 +214,9 @@ async function finishSend(send: StartedSend, usageId: string): Promise<Response>
   return errorResponse('Queue unavailable', 503);
 }
 
-export function hedgeMode(value: string | undefined): 'on' | 'off' {
-  return value === 'on' ? 'on' : 'off';
-}
-
-export function hedgeDelayMs(value: string | undefined): number {
-  if (value === undefined || !/^\d+$/.test(value)) return DEFAULT_HEDGE_DELAY_MS;
-  return Math.min(MAX_HEDGE_DELAY_MS, Math.max(MIN_HEDGE_DELAY_MS, Number(value)));
-}
-
-export function hedgePercent(value: string | undefined): number {
-  if (value === undefined || !/^\d{1,3}$/.test(value)) return DEFAULT_HEDGE_PERCENT;
-  const percent = Number(value);
-  return percent <= 100 ? percent : DEFAULT_HEDGE_PERCENT;
-}
-
-/**
- * Selects by the usage ID's last hex digit so hedged (treatment) and unhedged (control) events
- * inside the same stall can be told apart in gateway logs from the usage ID alone.
- */
-export function hedgeEligible(usageId: string, percent: number): boolean {
-  const lastCharacter = usageId.at(-1);
-  if (lastCharacter === undefined || !/^[0-9a-f]$/i.test(lastCharacter)) return false;
-  return Number.parseInt(lastCharacter, 16) < Math.round((percent * 16) / 100);
-}
-
 type SendOutcome = 'accepted' | 'unavailable' | 'not_configured' | 'unregistered';
 type SendResult = { outcome: SendOutcome; durationMs?: number; errorName?: string };
 type Winner = 'main' | 'hedge' | 'none';
-
-function errorName(error: unknown): string {
-  return error instanceof Error ? error.name : typeof error;
-}
 
 function unavailable(startedAt: number, error: unknown): SendResult {
   return {
@@ -367,7 +331,7 @@ async function publishWithHedge(
   const usageId = usage.core.id;
   const send = startSend(usage, env, entryAtMs, auth, ctx);
   if (send instanceof Response) return send;
-  const delayMs = hedgeDelayMs(env.USAGE_INGEST_HEDGE_DELAY_MS);
+  const delayMs = HEDGE_DELAY_MS;
   const main = settleSend(send.pending, send.sendStartedAt);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const hedgeDue = new Promise<'hedge_due'>(resolve => {
@@ -411,16 +375,23 @@ export async function handleFetch(
       return metadata;
     }
   }
-  if (pathname !== '/usage' && pathname !== '/enkrypt-usage' && pathname !== '/exa-usage') {
+  if (!isUsageIngestPublishPath(pathname)) {
     return new Response('Not Found', { status: 404 });
   }
   if (request.method !== 'POST') {
     return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
   }
-  if (pathname === '/enkrypt-usage') {
-    return handlePublishEnkryptUsage(request, env, entryAtMs, ctx);
+  switch (pathname) {
+    case USAGE_INGEST_USAGE_PATH:
+      return handlePublishUsage(request, env, entryAtMs, ctx);
+    case USAGE_INGEST_ENKRYPT_USAGE_PATH:
+      return handlePublishEnkryptUsage(request, env, entryAtMs, ctx);
+    case USAGE_INGEST_EXA_USAGE_PATH:
+      return handlePublishExaUsage(request, env, entryAtMs, ctx);
+    default: {
+      const unreachable: never = pathname;
+      void unreachable;
+      return new Response('Not Found', { status: 404 });
+    }
   }
-  if (pathname === '/exa-usage') return handlePublishExaUsage(request, env, entryAtMs, ctx);
-
-  return handlePublishUsage(request, env, entryAtMs, ctx);
 }

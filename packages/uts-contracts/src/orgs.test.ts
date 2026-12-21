@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  OrgRoleSchema,
   UTS_ORGANIZATION_NAME_MAX,
+  UTS_ORG_ROLES,
   UtsOrganizationNameSchema,
   utsOrganizationDisplayName,
 } from './subjects';
+import { UTS_ORG_ROLES as SCOPES_UTS_ORG_ROLES } from './scopes';
 import {
   UTS_AUTHORITY_VERSION_HEADER,
   UTS_ORGS_LIST_MAX,
@@ -161,5 +164,16 @@ describe('the organization display name', () => {
     const splits = utsOrganizationDisplayName(`${'a'.repeat(254)}🚀`, 'org-1');
     expect(splits).toBe('a'.repeat(254));
     expect(splits.isWellFormed()).toBe(true);
+  });
+});
+
+describe('the organization role contract', () => {
+  it('defines the roles once and derives the schema from them', () => {
+    expect(UTS_ORG_ROLES).toEqual(['owner', 'admin', 'member', 'billing_manager']);
+    expect(OrgRoleSchema.options).toEqual([...UTS_ORG_ROLES]);
+  });
+
+  it('re-exports the same role list from the scope registry entrypoint', () => {
+    expect(SCOPES_UTS_ORG_ROLES).toBe(UTS_ORG_ROLES);
   });
 });

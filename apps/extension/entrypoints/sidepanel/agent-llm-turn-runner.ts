@@ -1,10 +1,9 @@
 /* eslint-disable sort-keys -- option and tool-context objects are listed in the order the runner forwards them */
-/* eslint-disable import/max-dependencies */
+/* eslint-disable import/max-dependencies -- The turn runner wires every mode's tool families: browser tools, workflows, remote MCP, and web search. */
 import type {
   AgentConversationEvent,
-  KiloBrowserToolCallEvent,
+  AgentMode,
   RemoteMcpToolCallEvent,
-  WebMcpToolCallEvent,
 } from '@/src/shared/agent-conversation';
 import { createSafeToolDefinitions } from '@/src/shared/agent-llm-harness';
 import { runLlmTurn } from '@/src/shared/agent-llm-turn-runner-core';
@@ -12,24 +11,18 @@ import type { OnTurnUsage } from '@/src/shared/agent-llm-turn-runner-core';
 import { maxAgentToolRounds } from '@/src/shared/agent-tool-round-limit';
 import type { FetchLike } from '@/src/shared/kilo-api-url';
 import type { BrowserCaller } from '@/src/shared/browser-caller';
-import type {
-  KiloGatewayToolCallRequest,
-  KiloGatewayToolDefinition,
-} from '@/src/shared/kilo-api-client';
+import type { KiloGatewayToolDefinition } from '@/src/shared/kilo-api-client';
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
+import type { RemoteMcpToolRoute } from '@/src/shared/remote-mcp-tools';
 import { buildWebMcpToolDefinitions } from '@/src/shared/web-mcp-tools';
 import type { WebMcpToolRoute } from '@/src/shared/web-mcp-tools';
-import { createSafeToolExecutor } from './agent-safe-tool-runtime';
+import { executeSafeToolCall } from './agent-safe-tool-runtime';
 import {
   isKiloBrowserToolCallEvent,
-  isKiloBrowserToolCallName,
   isRemoteMcpToolCallEvent,
-  isRemoteMcpToolName,
   isWebMcpToolCallEvent,
   isWorkflowToolCallEvent,
-  toBrowserToolTurnEvents,
-  toDangerousToolCallEvents,
-  toWebMcpToolCallEvents,
+  toToolCallEvents,
 } from './agent-tool-call-events';
 import { discoverWebMcpTools, executeWebMcpToolCall } from './agent-web-mcp-tool-runtime';
 import { executeKiloBrowserToolCall } from './browser-tool-runtime';
@@ -37,21 +30,20 @@ import { createWebSearchExecutor } from './agent-web-search-tool-runtime';
 import { executeWorkflowToolCall } from './agent-workflow-tool-runtime';
 import type { WorkflowToolContext } from './agent-workflow-tool-runtime';
 
-interface RunDangerousLlmTurnOptions {
+interface RunAgentLlmTurnOptions {
   readonly allowWebMcpInSafeMode?: boolean;
   readonly apiBaseUrl: string;
   readonly appendEvents: (events: AgentConversationEvent[]) => void;
   readonly browserCaller: BrowserCaller;
   readonly conversationEvents: AgentConversationEvent[];
   readonly fetch: FetchLike;
+  readonly mode: AgentMode;
   readonly model: string;
   readonly organizationId?: string | undefined;
+  readonly remoteMcpRoutes?: ReadonlyMap<string, RemoteMcpToolRoute> | undefined;
   readonly remoteMcpTools?: KiloGatewayToolDefinition[] | undefined;
   readonly executeRemoteMcpToolCall?:
     | ((toolCall: RemoteMcpToolCallEvent) => Promise<EvalTabResult>)
-    | undefined;
-  readonly toRemoteMcpToolCallEvents?:
-    | ((toolCalls: KiloGatewayToolCallRequest[]) => RemoteMcpToolCallEvent[])
     | undefined;
   readonly selectedTabId: number;
   readonly onUsage?: OnTurnUsage | undefined;
@@ -70,27 +62,24 @@ interface RunDangerousLlmTurnOptions {
 
 type ToolResultEvent = Extract<AgentConversationEvent, { readonly type: 'tool-result' }>;
 
-type DangerousToolCallEvent =
-  | ReturnType<typeof toDangerousToolCallEvents>[number]
-  | KiloBrowserToolCallEvent
-  | RemoteMcpToolCallEvent
-  | WebMcpToolCallEvent;
+const EMPTY_REMOTE_MCP_ROUTES: ReadonlyMap<string, RemoteMcpToolRoute> = new Map();
 
-export const runDangerousLlmTurn = ({
-  allowWebMcpInSafeMode: _allowWebMcpInSafeMode,
+type RunToolCallEvent = Exclude<ReturnType<typeof toToolCallEvents>[number], ToolResultEvent>;
+
+export const runAgentLlmTurn = ({
+  allowWebMcpInSafeMode = false,
   browserCaller,
   executeRemoteMcpToolCall,
   maxToolRounds = maxAgentToolRounds,
+  mode,
+  remoteMcpRoutes = EMPTY_REMOTE_MCP_ROUTES,
   remoteMcpTools = [],
   selectedTabId,
   supportsImages = false,
-  toRemoteMcpToolCallEvents,
   workflowToolContext,
   workflowTools = [],
   ...options
-}: RunDangerousLlmTurnOptions): Promise<void> => {
-  // One executor per turn: a fresh unchanged-snapshot memory, so a new conversation's first snapshot is served in full.
-  const executeSafeToolCall = createSafeToolExecutor(browserCaller, options.signal);
+}: RunAgentLlmTurnOptions): Promise<void> => {
   // One executor per turn: it carries the abort signal and caps the searches this turn may bill.
   const runWebSearch = createWebSearchExecutor({
     apiBaseUrl: options.apiBaseUrl,
@@ -101,21 +90,22 @@ export const runDangerousLlmTurn = ({
   });
 
   // The fixed tool set never changes within a turn; WebMCP page tools are appended per-request by prepareTools.
-  const fixedTools = [
-    ...createSafeToolDefinitions('dangerous'),
-    ...workflowTools,
-    ...remoteMcpTools,
-  ];
+  const fixedTools = [...createSafeToolDefinitions(mode), ...workflowTools, ...remoteMcpTools];
   // Rebuilt on every discovery so a stale route can never resolve a later call.
   let webMcpRoutes: ReadonlyMap<string, WebMcpToolRoute> = new Map();
 
-  return runLlmTurn<DangerousToolCallEvent>({
+  return runLlmTurn<RunToolCallEvent>({
     ...options,
     getToken: options.getGatewayToken,
     // eslint-disable-next-line require-await -- async normalizes the sync no-executor error branch into the Promise<EvalTabResult> the runner expects.
     executeToolCall: async (toolCall): Promise<EvalTabResult> => {
       if (isKiloBrowserToolCallEvent(toolCall)) {
-        return executeKiloBrowserToolCall(toolCall, browserCaller, options.signal);
+        // Safe mode exposes only the read-only tools, so a dialog answer it cannot call is not offered.
+        return executeKiloBrowserToolCall(
+          toolCall,
+          { caller: browserCaller, safeMode: mode === 'safe' },
+          options.signal
+        );
       }
 
       if (isWebMcpToolCallEvent(toolCall)) {
@@ -149,6 +139,10 @@ export const runDangerousLlmTurn = ({
     prepareTools: async () => {
       webMcpRoutes = new Map();
 
+      if (mode === 'safe' && !allowWebMcpInSafeMode) {
+        return fixedTools;
+      }
+
       const discovery = await discoverWebMcpTools(selectedTabId);
 
       if (discovery === undefined || discovery.documentId === '') {
@@ -162,6 +156,7 @@ export const runDangerousLlmTurn = ({
       } = buildWebMcpToolDefinitions({
         documentId: discovery.documentId,
         tabId: selectedTabId,
+        tabOrigin: discovery.tabOrigin,
         tools: discovery.tools,
       });
       webMcpRoutes = routes;
@@ -174,23 +169,16 @@ export const runDangerousLlmTurn = ({
     },
     supportsImages,
     toToolCallEvents: toolCalls =>
-      toolCalls.flatMap<DangerousToolCallEvent | ToolResultEvent>(toolCall => {
-        if (isKiloBrowserToolCallName(toolCall.name)) {
-          return toBrowserToolTurnEvents([toolCall], selectedTabId, 'dangerous');
-        }
-
-        const webMcpEvents = toWebMcpToolCallEvents([toolCall], webMcpRoutes);
-
-        if (webMcpEvents.length > 0) {
-          return webMcpEvents;
-        }
-
-        return isRemoteMcpToolName(toolCall.name)
-          ? (toRemoteMcpToolCallEvents?.([toolCall]) ?? [])
-          : toDangerousToolCallEvents([toolCall], selectedTabId);
+      toToolCallEvents(toolCalls, {
+        mode,
+        remoteMcpRoutes,
+        selectedTabId,
+        webMcpRoutes,
       }),
     tooManyToolRoundsMessage:
-      'The model requested too many tool rounds. Send another message to continue.',
+      mode === 'safe'
+        ? 'The model requested too many safe read rounds. Send another message to continue.'
+        : 'The model requested too many tool rounds. Send another message to continue.',
     tools: fixedTools,
   });
 };

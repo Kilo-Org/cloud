@@ -128,14 +128,12 @@ const envKeys = [
   'BYOK_KMS_SERVICE_URL',
   'BYOK_KMS_SERVICE_TOKEN',
   'BYOK_KMS_EXPECTED_ORIGIN',
-  'BYOK_KMS_SENDER_AUTH',
   'VERCEL_ENV',
   'VERCEL_TARGET_ENV',
 ] as const;
 const originalEnv = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
 
 beforeEach(() => {
-  delete process.env.BYOK_KMS_SENDER_AUTH;
   process.env.BYOK_KMS_SERVICE_URL = 'http://kms.test/';
   process.env.BYOK_KMS_SERVICE_TOKEN = 'token-1';
   mockRedis.store.clear();
@@ -158,7 +156,6 @@ describe('BYOK KMS STS sender', () => {
   const readLegacy = jest.fn(async () => 'unused-fixture');
 
   beforeEach(() => {
-    process.env.BYOK_KMS_SENDER_AUTH = 'sts';
     process.env.BYOK_KMS_SERVICE_URL = 'https://kms.test/';
     process.env.BYOK_KMS_EXPECTED_ORIGIN = 'https://kms.test';
     process.env.VERCEL_ENV = 'production';
@@ -196,12 +193,11 @@ describe('BYOK KMS STS sender', () => {
     expect(readLegacy).not.toHaveBeenCalled();
   });
 
-  test.each(['wrong origin', 'preview', 'denied mint'])(
+  test.each(['wrong origin', 'denied mint'])(
     'does not contact KMS or read the shared secret after %s',
     async failure => {
       const { fakeFetch } = installFakeKms();
       if (failure === 'wrong origin') process.env.BYOK_KMS_SERVICE_URL = 'https://other.test';
-      if (failure === 'preview') process.env.VERCEL_TARGET_ENV = 'preview';
       mint.mockRejectedValue(
         new ServiceTokenError(
           { reason: 'denied', deniedReason: 'audience_not_allowed' },
@@ -325,75 +321,27 @@ describe('BYOK KMS STS sender', () => {
   });
 });
 
-describe('BYOK KMS sender switch', () => {
-  const mint = jest.mocked(stsServiceTokenWithin);
-  const readLegacy = jest.fn(async (_name: string, _envValue: string) => 'legacy-token');
-
-  beforeEach(() => {
-    process.env.BYOK_KMS_SERVICE_URL = 'https://kms.test/';
-    process.env.BYOK_KMS_EXPECTED_ORIGIN = 'https://kms.test';
+describe('BYOK KMS legacy sender', () => {
+  test.each(['preview', undefined])('uses the shared token for target %s', async target => {
     process.env.VERCEL_ENV = 'production';
-    process.env.VERCEL_TARGET_ENV = 'production';
-    mint.mockReset();
-    jest.mocked(waitUntil).mockClear();
-    readLegacy.mockClear();
+    if (target === undefined) delete process.env.VERCEL_TARGET_ENV;
+    else process.env.VERCEL_TARGET_ENV = target;
+    const mint = jest.mocked(stsServiceTokenWithin);
+    mint.mockClear();
+    const readLegacy = jest.fn(async (_name: string, _envValue: string) => 'legacy-token');
     installServerSecretRead(readLegacy);
+    const { calls } = installFakeKms();
+
+    const envelope = await encryptByokForStorage({ apiKey: 'sk-test', context, actorUserId });
+    await expect(decryptByokEnvelope(envelope, context)).resolves.toBe('sk-test');
+
+    expect(readLegacy).toHaveBeenCalledWith('BYOK_KMS_SERVICE_TOKEN', 'token-1');
+    expect(calls.map(({ init }) => new Headers(init.headers).get('authorization'))).toEqual([
+      'Bearer legacy-token',
+      'Bearer legacy-token',
+    ]);
+    expect(mint).not.toHaveBeenCalled();
   });
-
-  test.each([undefined, 'legacy'] as const)(
-    'pins the confirmed production deployment to sts with BYOK_KMS_SENDER_AUTH=%s',
-    async value => {
-      if (value === undefined) delete process.env.BYOK_KMS_SENDER_AUTH;
-      else process.env.BYOK_KMS_SENDER_AUTH = value;
-      // A stale shared token stays in the environment: production must neither read nor use it.
-      process.env.BYOK_KMS_SERVICE_TOKEN = 'stale-shared-token';
-      mint.mockResolvedValueOnce('create-fixture').mockResolvedValueOnce('decrypt-fixture');
-      const { calls } = installFakeKms();
-
-      const envelope = await encryptByokForStorage({ apiKey: 'sk-test', context, actorUserId });
-      await expect(decryptByokEnvelope(envelope, context)).resolves.toBe('sk-test');
-
-      expect(mint.mock.calls).toEqual([
-        [
-          'production',
-          { audience: 'byok-kms', scope: 'byok-kms:envelope.create' },
-          { signal: expect.any(AbortSignal) },
-        ],
-        [
-          'production',
-          { audience: 'byok-kms', scope: 'byok-kms:envelope.decrypt' },
-          { signal: expect.any(AbortSignal) },
-        ],
-      ]);
-      expect(calls.map(({ init }) => new Headers(init.headers).get('authorization'))).toEqual([
-        'Bearer create-fixture',
-        'Bearer decrypt-fixture',
-      ]);
-      expect(readLegacy).not.toHaveBeenCalled();
-    }
-  );
-
-  test.each([undefined, 'legacy'] as const)(
-    'keeps the legacy sender outside production with BYOK_KMS_SENDER_AUTH=%s',
-    async value => {
-      process.env.VERCEL_ENV = 'preview';
-      process.env.VERCEL_TARGET_ENV = 'preview';
-      if (value === undefined) delete process.env.BYOK_KMS_SENDER_AUTH;
-      else process.env.BYOK_KMS_SENDER_AUTH = value;
-      process.env.BYOK_KMS_SERVICE_TOKEN = 'env-legacy-token';
-      const { calls } = installFakeKms();
-
-      const envelope = await encryptByokForStorage({ apiKey: 'sk-test', context, actorUserId });
-      await expect(decryptByokEnvelope(envelope, context)).resolves.toBe('sk-test');
-
-      expect(readLegacy).toHaveBeenCalledWith('BYOK_KMS_SERVICE_TOKEN', 'env-legacy-token');
-      expect(calls.map(({ init }) => new Headers(init.headers).get('authorization'))).toEqual([
-        'Bearer legacy-token',
-        'Bearer legacy-token',
-      ]);
-      expect(mint).not.toHaveBeenCalled();
-    }
-  );
 });
 
 describe('byok kms client', () => {

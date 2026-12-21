@@ -1,4 +1,6 @@
 import {
+  ACCESS_TOKEN_ALGORITHMS,
+  ACCESS_TOKEN_TYPE,
   SECRET_CRUD_PATHS,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_INCLUDE_REJECTED_BY_HEADER,
@@ -12,6 +14,7 @@ import {
 import { plainRpcResult } from '@kilocode/uts-contracts';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import type { WaitUntil } from '../broker';
+import { SECRET_CRUD_LEDGER_DEADLINE_MS } from '../constants';
 import { mintDoCapability } from '../dos/capability-auth';
 import {
   bundleObjectName,
@@ -24,6 +27,7 @@ import type { Env, StsConfig } from '../env';
 import { InfisicalClient } from '../infisical/client';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import type { PolicyIndex } from '../policy/load';
+import { callWithDeadline } from '../rpc';
 import type { TokenJwk } from '../tokens/key-ring';
 import type { BodyReadResult } from '../types';
 import { secretCrudAttemptedAction, secretCrudTargetEnvironment, serveSecretCrud } from './serve';
@@ -64,9 +68,11 @@ function crudClientFor(
 
 function bearer(request: Request, header: string): string | null {
   const value = request.headers.get(header);
-  if (value === null || !value.startsWith('Bearer ')) return null;
-  const token = value.slice('Bearer '.length).trim();
-  return token.length === 0 ? null : token;
+  if (value === null) return null;
+  // RFC 9110 §11.1: authentication schemes are case-insensitive; RFC 6750 §2.1:
+  // one or more spaces (1*SP) follow the scheme, then a non-empty token with no whitespace.
+  const match = /^Bearer +(\S+)$/i.exec(value.trim());
+  return match === null ? null : match[1];
 }
 
 async function verifyWorkloadToken(
@@ -75,12 +81,13 @@ async function verifyWorkloadToken(
   tokenJwks: readonly TokenJwk[]
 ): Promise<boolean> {
   try {
-    const jwks = createLocalJWKSet({ keys: [...tokenJwks] as never[] });
+    const jwks = createLocalJWKSet({ keys: [...tokenJwks] });
     const { payload } = await jwtVerify(token, jwks, {
       issuer: config.issuer,
       audience: STS_SECRET_CRUD.audience,
-      algorithms: ['EdDSA'],
+      algorithms: [...ACCESS_TOKEN_ALGORITHMS],
       clockTolerance: 60,
+      typ: ACCESS_TOKEN_TYPE,
     });
     const claims = ServiceTokenClaimsSchema.safeParse(payload);
     return (
@@ -95,16 +102,15 @@ async function verifyWorkloadToken(
 }
 
 function json(result: SecretCrudResult, statusOverride?: number): Response {
+  const status = statusOverride ?? secretCrudResultHttpStatus(result);
   const headers: Record<string, string> = {
     'content-type': 'application/json',
     'cache-control': 'no-store',
   };
+  if (status === 401) headers['www-authenticate'] = 'Bearer';
   if (result.status === 'unavailable') headers['retry-after'] = String(result.retryAfterSeconds);
   if (result.status === 'not_configured') headers['retry-after'] = '30';
-  return new Response(JSON.stringify(result), {
-    status: statusOverride ?? secretCrudResultHttpStatus(result),
-    headers,
-  });
+  return new Response(JSON.stringify(result), { status, headers });
 }
 
 export function isSecretCrudPath(pathname: string): pathname is SecretCrudPath {
@@ -159,29 +165,38 @@ export async function handleSecretCrudRequest(params: {
   // Both credentials verified above: only now is the body read. An oversized, stalled or
   // unparsable body is an authenticated refusal, audited with the staff subject and path
   // alone — the unparsed body itself never enters the record.
-  const auditInvalidRequest = async () =>
-    await getSecretCrudStub(env, config).recordAudit(
-      {
-        action: 'denied',
-        actorSub: staffResult.staff.sub,
-        outcome: 'denied',
-        attemptedAction: secretCrudAttemptedAction(pathname),
-        targetEnvironment: secretCrudTargetEnvironment(pathname),
-        refusalReason: 'invalid_request',
-      },
-      true,
-      await mintDoCapability(env, 'SecretCrudDO', 'recordAudit', secretCrudObjectName(config))
+  const auditInvalidRequest = async (): Promise<boolean> => {
+    const outcome = await callWithDeadline(
+      async () =>
+        await getSecretCrudStub(env, config).recordAudit(
+          {
+            action: 'denied',
+            actorSub: staffResult.staff.sub,
+            outcome: 'denied',
+            attemptedAction: secretCrudAttemptedAction(pathname),
+            targetEnvironment: secretCrudTargetEnvironment(pathname),
+            refusalReason: 'invalid_request',
+          },
+          true,
+          await mintDoCapability(env, 'SecretCrudDO', 'recordAudit', secretCrudObjectName(config))
+        ),
+      SECRET_CRUD_LEDGER_DEADLINE_MS
     );
+    if (outcome.status !== 'answered') return false;
+    const value = outcome.value;
+    return !(typeof value === 'object' && value !== null && 'reason' in value);
+  };
+  const unavailableAudit = () => json({ status: 'unavailable', retryAfterSeconds: 30 });
   const read = await params.readBody();
   if (read.status !== 'ok') {
-    await auditInvalidRequest();
+    if (!(await auditInvalidRequest())) return unavailableAudit();
     return json({ status: 'invalid_request' }, read.status === 'timed_out' ? 408 : 413);
   }
   let body: unknown;
   try {
     body = JSON.parse(read.text);
   } catch {
-    await auditInvalidRequest();
+    if (!(await auditInvalidRequest())) return unavailableAudit();
     return json({ status: 'invalid_request' });
   }
 

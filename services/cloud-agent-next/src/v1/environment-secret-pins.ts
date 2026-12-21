@@ -122,20 +122,31 @@ export async function collectEnvironmentSecretPins(
     logPinRefusal('too_many_workspaces');
     return { safe: false, parameters: [] };
   }
-  const legacy = rows.some(row => row.version !== 2);
-  const reads: Array<Promise<{ environmentId: string | null; parameters: string[] }>> = [];
+  // Validate every row before fanning out DO RPCs: one legacy or unplaceable row already proves
+  // the lookup cannot be safe, so no SandboxControl Durable Object should be woken.
+  let legacy = false;
   let unplaced = false;
+  const sandboxIds = new Set<string>();
   for (const row of rows) {
-    if (row.version !== 2) continue;
-    const sandboxIds = placedSandboxIds(row.runtimeLocations);
-    if (sandboxIds.length === 0) {
+    if (row.version !== 2) {
+      legacy = true;
+      continue;
+    }
+    const placed = placedSandboxIds(row.runtimeLocations);
+    if (placed.length === 0) {
       // A live version-2 row with no usable placement cannot be read, so nothing proves its
       // parameters are unclaimed.
       unplaced = true;
       continue;
     }
-    for (const sandboxId of sandboxIds) reads.push(readWorkspacePins(env, sandboxId, deadlineAt));
+    for (const sandboxId of placed) sandboxIds.add(sandboxId);
   }
+  if (legacy || unplaced) {
+    if (legacy) logPinRefusal('legacy_workspace');
+    if (unplaced) logPinRefusal('workspace_placement_unavailable');
+    return { safe: false, parameters: [] };
+  }
+  const reads = [...sandboxIds].map(sandboxId => readWorkspacePins(env, sandboxId, deadlineAt));
   const results = await Promise.allSettled(reads);
   const parameters = new Set<string>();
   for (const result of results) {
@@ -147,12 +158,9 @@ export async function collectEnvironmentSecretPins(
       continue;
     for (const parameter of pins.parameters) parameters.add(parameter);
   }
-  const failed = unplaced || results.some(result => result.status === 'rejected');
-  if (legacy) logPinRefusal('legacy_workspace');
-  if (unplaced) logPinRefusal('workspace_placement_unavailable');
-  if (results.some(result => result.status === 'rejected'))
-    logPinRefusal('workspace_pin_unavailable');
-  return { safe: !legacy && !failed, parameters: [...parameters] };
+  const failed = results.some(result => result.status === 'rejected');
+  if (failed) logPinRefusal('workspace_pin_unavailable');
+  return { safe: !failed, parameters: [...parameters] };
 }
 
 /** The Sandbox DO names a live version-2 workspace registered for its current placement. */

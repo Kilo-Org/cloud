@@ -451,6 +451,58 @@ describe('callCatalogEndpoint', () => {
     expect(headers['x-kilocode-organizationid']).toBe('org-uuid-1');
   });
 
+  it('sends ?input={} on GET when input is omitted for an optional-object query', async () => {
+    const optionalObjectCatalog: Catalog = {
+      'byok.list': {
+        path: 'byok.list',
+        kind: 'query',
+        summary: 'List saved BYOK keys.',
+        inputSchema: {
+          $schema: 'https://json-schema.org/draft/2020-12/schema',
+          type: 'object',
+          properties: {
+            organizationId: { type: 'string', format: 'uuid' },
+          },
+        },
+        tags: ['byok'],
+        searchBlob: 'byok.list List saved BYOK keys.',
+      },
+    };
+    const fetchImpl = vi.fn(async () => upstreamResponse({ result: { data: [] } }));
+    const outcome = await callCatalogEndpoint({
+      catalog: optionalObjectCatalog,
+      path: 'byok.list',
+      input: undefined,
+      auth,
+      webBaseUrl: WEB_BASE_URL,
+      fetchImpl,
+    });
+    expect(outcome).toEqual({ text: '[]', truncated: false });
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    const parsed = new URL(url);
+    expect(parsed.pathname).toBe('/api/trpc/byok.list');
+    expect(parsed.searchParams.get('input')).toBe('{}');
+    expect(init.method).toBe('GET');
+  });
+
+  it('omits ?input on GET for a no-input query with an empty schema', async () => {
+    const fetchImpl = vi.fn(async () => upstreamResponse({ result: { data: [] } }));
+    const outcome = await callCatalogEndpoint({
+      catalog: testCatalog,
+      path: 'organizations.list',
+      input: undefined,
+      auth,
+      webBaseUrl: WEB_BASE_URL,
+      fetchImpl,
+    });
+    expect(outcome).toEqual({ text: '[]', truncated: false });
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    const parsed = new URL(url);
+    expect(parsed.pathname).toBe('/api/trpc/organizations.list');
+    expect(parsed.searchParams.has('input')).toBe(false);
+    expect(init.method).toBe('GET');
+  });
+
   it('decodes a JSON-encoded object input against the published schema and forwards the object', async () => {
     // `call` publishes `input` with a description and no JSON Schema `type`
     // (the catalog row decides the shape), so some MCP clients send a
@@ -826,6 +878,100 @@ describe('callCatalogEndpoint', () => {
     expect((error as Error).message).toContain('Retry the call');
     expect((error as JsonRpcFailure).data?.['ambiguous']).toBeUndefined();
     expect((error as Error).message).not.toContain('tok_123');
+  });
+
+  it('logs structured diagnostics and preserves the fetch error cause for query failures', async () => {
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '));
+    });
+    try {
+      const thrown = new TypeError('fetch failed: https://tok_123@secret.invalid');
+      Object.assign(thrown, {
+        cause: Object.assign(new Error('connect tok_123'), { code: 'ECONNREFUSED' }),
+      });
+      const fetchImpl = vi.fn(async () => {
+        throw thrown;
+      });
+      const controller = new AbortController();
+      controller.abort();
+      const trace = {
+        traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+        traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+      };
+      const error = await callCatalogEndpoint({
+        catalog: testCatalog,
+        path: 'organizations.list',
+        input: undefined,
+        auth,
+        webBaseUrl: WEB_BASE_URL,
+        fetchImpl,
+        signal: controller.signal,
+        trace,
+      }).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(JsonRpcFailure);
+      expect((error as JsonRpcFailure).data).toMatchObject({
+        path: 'organizations.list',
+        retryable: true,
+      });
+      expect((error as Error).message).toContain('Retry the call');
+      expect((error as Error).cause).toBe(thrown);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(logged[0]!)).toEqual({
+        event: 'kilo_mcp.upstream_fetch.failed',
+        path: 'organizations.list',
+        kind: 'query',
+        method: 'GET',
+        aborted: true,
+        errorName: 'TypeError',
+        errorCode: 'ECONNREFUSED',
+        traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+      });
+      expect(logged[0]).not.toContain('tok_123');
+      expect(logged[0]).not.toContain('secret.invalid');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('logs bounded diagnostics and preserves non-Error causes for mutation failures', async () => {
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '));
+    });
+    try {
+      const thrown = { code: 'TOK_123 secret', message: 'https://tok_123@secret.invalid' };
+      const fetchImpl = vi.fn(async () => {
+        throw thrown;
+      });
+      const error = await callCatalogEndpoint({
+        catalog: testCatalog,
+        path: 'organizations.create',
+        input: { name: 'acme' },
+        auth,
+        webBaseUrl: WEB_BASE_URL,
+        fetchImpl,
+      }).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(JsonRpcFailure);
+      expect((error as JsonRpcFailure).data).toMatchObject({ ambiguous: true });
+      expect((error as JsonRpcFailure).data?.['retryable']).toBeUndefined();
+      expect((error as Error).cause).toBe(thrown);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(logged[0]!)).toEqual({
+        event: 'kilo_mcp.upstream_fetch.failed',
+        path: 'organizations.create',
+        kind: 'mutation',
+        method: 'POST',
+        aborted: false,
+        errorName: 'NonError',
+      });
+      expect(logged[0]).not.toContain('tok_123');
+      expect(logged[0]).not.toContain('secret.invalid');
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('rejects a 200 response without a tRPC result body', async () => {
@@ -1482,5 +1628,72 @@ describe('serializeWithCap', () => {
     const { text } = serializeWithCap({ blob: 'é'.repeat(MAX_RESULT_BYTES) });
     expect(text).not.toContain('\uFFFD');
     expect(text.endsWith(TRUNCATION_MARKER)).toBe(true);
+  });
+
+  it('truncates oversized top-level arrays to valid JSON with whole items and counts', () => {
+    const items = Array.from({ length: 400 }, (_, i) => ({
+      id: `provider/model-${i}`,
+      name: `Provider Model ${i}`,
+      supportsVision: i % 2 === 0,
+      isPreferred: i < 5,
+      variants: ['low', 'medium', 'high'],
+      inference_provider_ids: ['provider-a', 'provider-b'],
+    }));
+    const { text, truncated } = serializeWithCap(items);
+    expect(truncated).toBe(true);
+    expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(MAX_RESULT_BYTES);
+    const parsed = JSON.parse(text) as {
+      items: Array<{ id: string }>;
+      truncated: boolean;
+      totalCount: number;
+      returnedCount: number;
+      message: string;
+    };
+    expect(parsed.truncated).toBe(true);
+    expect(parsed.totalCount).toBe(400);
+    expect(parsed.returnedCount).toBe(parsed.items.length);
+    expect(parsed.returnedCount).toBeGreaterThan(0);
+    expect(parsed.returnedCount).toBeLessThan(400);
+    expect(parsed.items[0]?.id).toBe('provider/model-0');
+    expect(parsed.items.at(-1)?.id).toBe(`provider/model-${parsed.returnedCount - 1}`);
+  });
+
+  it('truncates oversized object-wrapped arrays to valid JSON, strips stale cursors, and preserves upstream fields', () => {
+    const payload = {
+      data: Array.from({ length: 300 }, (_, i) => ({
+        id: `provider/model-${i}`,
+        description: 'x'.repeat(80),
+      })),
+      cloudAgentModelAvailable: true,
+      totalCount: 9999,
+      nextCursor: 'cursor-after-300',
+      hasMore: true,
+    };
+    const { text, truncated } = serializeWithCap(payload);
+    expect(truncated).toBe(true);
+    expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(MAX_RESULT_BYTES);
+    const parsed = JSON.parse(text) as {
+      data: Array<{ id: string }>;
+      cloudAgentModelAvailable: boolean;
+      totalCount: number;
+      nextCursor?: string;
+      hasMore?: boolean;
+      _truncation: {
+        truncated: boolean;
+        field: string;
+        totalCount: number;
+        returnedCount: number;
+      };
+    };
+    expect(parsed.cloudAgentModelAvailable).toBe(true);
+    expect(parsed.totalCount).toBe(9999);
+    expect(parsed.nextCursor).toBeUndefined();
+    expect(parsed.hasMore).toBeUndefined();
+    expect(parsed._truncation.truncated).toBe(true);
+    expect(parsed._truncation.field).toBe('data');
+    expect(parsed._truncation.totalCount).toBe(300);
+    expect(parsed._truncation.returnedCount).toBe(parsed.data.length);
+    expect(parsed._truncation.returnedCount).toBeGreaterThan(0);
+    expect(parsed._truncation.returnedCount).toBeLessThan(300);
   });
 });

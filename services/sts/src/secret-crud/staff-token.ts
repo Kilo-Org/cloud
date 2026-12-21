@@ -3,6 +3,7 @@ import {
   LOCAL_STS_ISSUER,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
+  STS_UTS_FEED_REVOCATION_READ,
 } from '@kilocode/sts-contracts';
 import {
   SECRET_CRUD_APPROVAL_ACTIONS,
@@ -26,8 +27,11 @@ import {
   utsVerifierScopeRegistry,
   type FeedReaderBinding,
 } from '@kilocode/uts-contracts';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { z } from 'zod';
+import { serveWorkerMint } from '../broker';
 import type { Env, StsConfig } from '../env';
+import { defaultMintAuthority, type MintAuthority } from '../tokens/mint';
 
 /**
  * Verification of the staff member's own UTS access token (`X-Uts-Staff-Authorization`).
@@ -43,10 +47,16 @@ import type { Env, StsConfig } from '../env';
  * binding, which the verifier's caller summary does not surface.
  */
 
+export const STAFF_SCOPES = [STS_SECRET_CRUD.scope, STS_SECRET_CRUD_APPROVE.scope] as const;
+export type StaffScope = (typeof STAFF_SCOPES)[number];
+export const isStaffScope = (v: string): v is StaffScope => STAFF_SCOPES.some(s => s === v);
+export const staffScopeRequiresDecisionBinding = (scope: StaffScope): boolean =>
+  scope === STS_SECRET_CRUD_APPROVE.scope;
+
 const StaffClaimsSchema = z.looseObject({
   sub: z.string().min(1),
   aud: z.literal(STS_SECRET_CRUD.audience),
-  scope: z.enum([STS_SECRET_CRUD.scope, STS_SECRET_CRUD_APPROVE.scope]),
+  scope: z.enum(STAFF_SCOPES),
   client_id: z.literal('kilo-web'),
   sid: z.string().min(1),
   jti: z.string().min(1),
@@ -145,7 +155,7 @@ async function verifyWith(
   if (!claims.success) return { ok: false, kind: 'rejected' };
   // The approve scope exists only for a bound decision, and the base scope never carries one.
   if (
-    (claims.data.scope === STS_SECRET_CRUD_APPROVE.scope) !==
+    staffScopeRequiresDecisionBinding(claims.data.scope) !==
     (claims.data.decision_binding !== undefined)
   ) {
     return { ok: false, kind: 'rejected' };
@@ -183,8 +193,97 @@ export async function verifyStaffTokenWith(
   );
 }
 
-/** The two staff scopes of the `sts` audience, the only ones this surface admits. */
-const STAFF_SCOPES: readonly string[] = [STS_SECRET_CRUD.scope, STS_SECRET_CRUD_APPROVE.scope];
+/** The workload STS mints its own `FeedReader` token as (`policy/sts.yaml`). */
+const STS_WORKLOAD = 'sts';
+/** A cached feed token is renewed this long before its `exp`. */
+const FEED_TOKEN_RENEW_BEFORE_SECONDS = 30;
+
+type FeedToken = { token: string; expiresAt: number };
+type PendingFeedMint = { promise: Promise<FeedToken>; waiters: number };
+
+/**
+ * STS's own `FeedReader` token, minted in-process under its `sts` policy (no network hop back
+ * into itself) and held until 30 seconds before `exp`; concurrent renewals share one mint. A
+ * refused or unavailable mint throws, so the feed read fails closed as unavailable.
+ *
+ * `verifyUtsStaffToken` enters a fresh request scope, so two requests never join each other's
+ * in-flight mint; a direct caller without a request scope coalesces by its `AbortSignal`.
+ */
+const activeFeedWaitUntil = new AsyncLocalStorage<WaitUntil>();
+const activeFeedScope = new AsyncLocalStorage<object>();
+
+/**
+ * Waits for `promise`, but settles with `signal.reason` as soon as the signal aborts and removes
+ * the abort listener on every outcome.
+ */
+function awaitFeedMint(promise: Promise<FeedToken>, signal: AbortSignal): Promise<FeedToken> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  const aborted = Promise.withResolvers<never>();
+  const onAbort = () => aborted.reject(signal.reason);
+  signal.addEventListener('abort', onAbort, { once: true });
+  return Promise.race([promise, aborted.promise]).finally(() => {
+    signal.removeEventListener('abort', onAbort);
+  });
+}
+
+export function stsFeedAuth(
+  env: Env,
+  config: StsConfig,
+  authority: MintAuthority = defaultMintAuthority
+): (signal: AbortSignal) => Promise<string> {
+  let cached: FeedToken | null = null;
+  const pendingByScope = new WeakMap<object, PendingFeedMint>();
+  const mint = async (): Promise<FeedToken> => {
+    const waitUntil =
+      activeFeedWaitUntil.getStore() ?? (promise => void promise.catch(() => undefined));
+    const result = await serveWorkerMint(
+      env,
+      config,
+      STS_WORKLOAD,
+      { tokens: [STS_UTS_FEED_REVOCATION_READ] },
+      waitUntil,
+      authority
+    );
+    const issued = result.status === 'ok' ? result.tokens[0] : undefined;
+    if (issued?.status !== 'issued') {
+      const detail = issued?.status === 'denied' ? issued.reason : result.status;
+      throw new Error(`sts: feed token mint failed (${detail})`);
+    }
+    const next = { token: issued.token, expiresAt: issued.expiresAt };
+    if (cached === null || next.expiresAt > cached.expiresAt) cached = next;
+    return next;
+  };
+  const beginMint = (scope: object): PendingFeedMint => {
+    const promise = mint();
+    const entry: PendingFeedMint = { promise, waiters: 0 };
+    const forget = () => {
+      if (pendingByScope.get(scope) === entry) pendingByScope.delete(scope);
+    };
+    // Consume a settled promise's rejection even after every waiter has left, and drop the
+    // entry once it settles so nobody can join a completed mint.
+    void promise.then(forget, forget);
+    pendingByScope.set(scope, entry);
+    return entry;
+  };
+  return async signal => {
+    signal.throwIfAborted();
+    const now = Math.floor(Date.now() / 1000);
+    if (cached !== null && cached.expiresAt - FEED_TOKEN_RENEW_BEFORE_SECONDS > now) {
+      return cached.token;
+    }
+    const scope: object = activeFeedScope.getStore() ?? signal;
+    const entry = pendingByScope.get(scope) ?? beginMint(scope);
+    entry.waiters += 1;
+    try {
+      return (await awaitFeedMint(entry.promise, signal)).token;
+    } finally {
+      entry.waiters -= 1;
+      if (entry.waiters === 0 && pendingByScope.get(scope) === entry) {
+        pendingByScope.delete(scope);
+      }
+    }
+  };
+}
 
 export async function verifyUtsStaffToken(
   token: string,
@@ -199,7 +298,7 @@ export async function verifyUtsStaffToken(
   // re-checks it from the signed claims, and the route gate in `serve.ts` enforces the exact
   // scope each path accepts.
   const presented = inspectBearerScope(`Bearer ${token}`)?.scopeHint;
-  if (presented === null || presented === undefined || !STAFF_SCOPES.includes(presented)) {
+  if (presented === null || presented === undefined || !isStaffScope(presented)) {
     return { ok: false, kind: 'rejected' };
   }
   // A local STS deployment runs against the development UTS, the same pairing `uts-feed-local`
@@ -215,7 +314,12 @@ export async function verifyUtsStaffToken(
   }
   let verifier = byKey.get(key);
   if (verifier === undefined) {
-    const sources = feedReaderSources(feed);
+    // Production reads the feed with STS's own token; a non-production or local STS reads it
+    // tokenless, as every non-production worker does (`stsFeedAuthFromEnv`).
+    const sources = feedReaderSources(
+      feed,
+      !local && environment === 'production' ? stsFeedAuth(env, config) : undefined
+    );
     verifier = verifierFor({
       environment,
       issuer,
@@ -227,7 +331,11 @@ export async function verifyUtsStaffToken(
     });
     byKey.set(key, verifier);
   }
-  return verifyWith(verifier, token, presented, waitUntil);
+  return activeFeedScope.run({}, () =>
+    waitUntil
+      ? activeFeedWaitUntil.run(waitUntil, () => verifyWith(verifier, token, presented, waitUntil))
+      : verifyWith(verifier, token, presented, waitUntil)
+  );
 }
 
 /**

@@ -90,10 +90,60 @@ describe('grantIssueFailure', () => {
     });
   });
 
-  it('leaves a denied GitHub reason on the generic workspace failure', () => {
+  it('names a member integration_mismatch with its own reason and the member stage', () => {
+    const error = new EnvironmentMemberCredentialError('acme/gadgets', {
+      cause: new ScmCapabilityIssueError('github', 'integration_mismatch'),
+    });
+    expect(grantIssueFailure(error, 'credential_grant_failed')).toEqual({
+      reason: 'github_integration_mismatch',
+      stage: 'member_credential_failed:acme_gadgets',
+    });
+  });
+
+  it.each(['no_installation_found', 'repository_not_installed'] as const)(
+    'names GitHub %s as a repository-access denial',
+    reason => {
+      expect(
+        grantIssueFailure(new ScmCapabilityIssueError('github', reason), 'credential_grant_failed')
+      ).toEqual({
+        reason: 'github_repository_access_denied',
+        stage: 'credential_grant_failed',
+      });
+    }
+  );
+
+  it('names GitHub integration_mismatch with its own connection-mismatch reason', () => {
     expect(
       grantIssueFailure(
-        new ScmCapabilityIssueError('github', 'repository_not_installed'),
+        new ScmCapabilityIssueError('github', 'integration_mismatch'),
+        'credential_grant_failed'
+      )
+    ).toEqual({
+      reason: 'github_integration_mismatch',
+      stage: 'credential_grant_failed',
+    });
+  });
+
+  it('keeps another GitHub broker refusal on the generic workspace failure', () => {
+    expect(
+      grantIssueFailure(
+        new ScmCapabilityIssueError('github', 'invalid_grant'),
+        'credential_grant_failed'
+      )
+    ).toEqual({
+      reason: 'workspace_setup_failed',
+      stage: 'credential_grant_failed',
+    });
+  });
+
+  it('keeps an ambiguous installation lookup on the generic workspace failure', () => {
+    expect(
+      grantIssueFailure(
+        new ScmCapabilityIssueError(
+          'github',
+          'no_installation_found',
+          'ambiguous_eligible_installations'
+        ),
         'credential_grant_failed'
       )
     ).toEqual({

@@ -1,6 +1,8 @@
 import { testSts } from './sts-test-fixture';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RPC_TEST_PROPS, RPC_TEST_STS_ENV, withCloudAgentRpcTokens } from './rpc-test-auth';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getWorkerDb } from '@kilocode/db/client';
+import { clearGitHubEgressRouteCacheForTest } from '@kilocode/worker-utils/github-egress-route';
 import { createAppAuth } from '@octokit/auth-app';
 import { GitTokenRPCEntrypoint } from './index.js';
 import { InstallationLookupService } from './installation-lookup-service.js';
@@ -26,6 +28,7 @@ const installation = {
   permissions: { contents: 'write', pull_requests: 'write' },
 };
 
+beforeEach(() => clearGitHubEgressRouteCacheForTest());
 afterEach(() => vi.restoreAllMocks());
 
 describe('final GitHub broker provenance with real lookup and token issuance', () => {
@@ -66,16 +69,24 @@ describe('final GitHub broker provenance with real lookup and token issuance', (
     async ({ scenario, rows, provenance, repairs, tokens }) => {
       const batches = [...rows];
       const read = vi.fn(async () => batches.shift() ?? []);
-      const query = {
-        from: () => query,
-        leftJoin: () => query,
-        innerJoin: () => query,
-        where: () => query,
-        orderBy: () => query,
-        limit: () => query,
-        then: (resolve: (rows: unknown[]) => unknown) => read().then(resolve),
+      const query = (selection: unknown) => {
+        const isRouteLookup =
+          typeof selection === 'object' && selection !== null && 'readAt' in selection;
+        const builder = {
+          from: () => builder,
+          leftJoin: () => builder,
+          innerJoin: () => builder,
+          where: () => builder,
+          orderBy: () => builder,
+          limit: () => builder,
+          then: (resolve: (rows: unknown[]) => unknown) =>
+            (isRouteLookup ? Promise.resolve([]) : read()).then(resolve),
+        };
+        return builder;
       };
-      vi.mocked(getWorkerDb).mockReturnValue({ select: () => query } as never);
+      vi.mocked(getWorkerDb).mockReturnValue({
+        select: (selection: unknown) => query(selection),
+      } as never);
       const repair = vi
         .spyOn(InstallationLookupService.prototype, 'findRefreshCandidates')
         .mockResolvedValue({ success: true, candidates: [] });
@@ -93,18 +104,22 @@ describe('final GitHub broker provenance with real lookup and token issuance', (
       vi.mocked(createAppAuth).mockReturnValue(Object.assign(auth, { hook: vi.fn() }));
       vi.spyOn(console, 'warn').mockImplementation(() => {});
       vi.spyOn(console, 'error').mockImplementation(() => {});
-      const broker = new GitTokenRPCEntrypoint(
-        {} as ExecutionContext,
-        {
-          HYPERDRIVE: { connectionString: 'postgres://test' },
-          GITHUB_APP_ID: 'synthetic-app',
-          STS: testSts({
-            GITHUB_APP_PRIVATE_KEY: 'synthetic-key',
-            SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
-          }),
-          GITHUB_APP_SLUG: 'synthetic-app',
-          GITHUB_APP_BOT_USER_ID: '123',
-        } as unknown as CloudflareEnv
+      const broker = withCloudAgentRpcTokens(
+        new GitTokenRPCEntrypoint(
+          { props: RPC_TEST_PROPS } as unknown as ExecutionContext,
+          {
+            ...RPC_TEST_STS_ENV,
+            STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+            HYPERDRIVE: { connectionString: 'postgres://test' },
+            GITHUB_APP_ID: 'synthetic-app',
+            STS: testSts({
+              GITHUB_APP_PRIVATE_KEY: 'synthetic-key',
+              SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
+            }),
+            GITHUB_APP_SLUG: 'synthetic-app',
+            GITHUB_APP_BOT_USER_ID: '123',
+          } as unknown as CloudflareEnv
+        )
       );
       const result = await broker.issueGitHubSessionCapability({
         githubRepo: 'example/repository',

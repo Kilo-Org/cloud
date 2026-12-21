@@ -66,6 +66,15 @@ export function normalizeDeletionEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
+export function parseDeletionEmail(
+  value: string | undefined
+): string | null | typeof DeletionRefusalCode.MalformedEmail {
+  const trimmed = value?.trim() ?? '';
+  if (!trimmed) return null;
+  const parsed = EmailSchema.safeParse(value);
+  return parsed.success ? parsed.data : DeletionRefusalCode.MalformedEmail;
+}
+
 export function deletionEmailsEqual(a: string, b: string): boolean {
   return normalizeDeletionEmail(a) === normalizeDeletionEmail(b);
 }
@@ -145,9 +154,9 @@ export function previewDeletionTargets(entries: DeletionPreviewEntry[]): Deletio
 
   for (const entry of entries) {
     const rawEmail = entry.email?.trim() ?? '';
-    const parsedEmail = rawEmail ? EmailSchema.safeParse(entry.email) : null;
+    const parsedEmail = parseDeletionEmail(entry.email);
     const ticket = parsePylonTicket(entry.pylonTicket);
-    if (!parsedEmail?.success) {
+    if (parsedEmail === null || parsedEmail === DeletionRefusalCode.MalformedEmail) {
       if (!rawEmail && ticket && ticket !== DeletionRefusalCode.MalformedTicket) {
         const ticketKey = `ticket:${ticket.replace(/^#/, '')}`;
         if (seen.has(ticketKey)) {
@@ -178,25 +187,25 @@ export function previewDeletionTargets(entries: DeletionPreviewEntry[]): Deletio
     if (ticket === DeletionRefusalCode.MalformedTicket) {
       rejected.push({
         ok: false,
-        email: parsedEmail.data,
+        email: parsedEmail,
         pylonTicket: entry.pylonTicket?.trim() || null,
         code: DeletionRefusalCode.MalformedTicket,
       });
       continue;
     }
-    if (isBlockedDeletionTargetEmail(parsedEmail.data)) {
+    if (isBlockedDeletionTargetEmail(parsedEmail)) {
       rejected.push({
         ok: false,
-        email: parsedEmail.data,
+        email: parsedEmail,
         pylonTicket: ticket,
         code: DeletionRefusalCode.RelayOrInternalEmail,
       });
       continue;
     }
-    if (seen.has(parsedEmail.data)) {
+    if (seen.has(parsedEmail)) {
       rejected.push({
         ok: false,
-        email: parsedEmail.data,
+        email: parsedEmail,
         pylonTicket: ticket,
         code: DeletionRefusalCode.DuplicateEntry,
       });
@@ -207,7 +216,7 @@ export function previewDeletionTargets(entries: DeletionPreviewEntry[]): Deletio
       if (seen.has(ticketKey)) {
         rejected.push({
           ok: false,
-          email: parsedEmail.data,
+          email: parsedEmail,
           pylonTicket: ticket,
           code: DeletionRefusalCode.DuplicateEntry,
         });
@@ -215,10 +224,10 @@ export function previewDeletionTargets(entries: DeletionPreviewEntry[]): Deletio
       }
       seen.add(ticketKey);
     }
-    seen.add(parsedEmail.data);
+    seen.add(parsedEmail);
     accepted.push({
       ok: true,
-      email: parsedEmail.data,
+      email: parsedEmail,
       pylonTicket: ticket,
     });
   }

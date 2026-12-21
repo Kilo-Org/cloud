@@ -1,5 +1,4 @@
 import {
-  CHATGPT_ACCESS_FLAG,
   CODE_REVIEW_COUNCIL_FLAG,
   CODE_REVIEW_MD_CONVERSION_FLAG,
   type FeatureFlagKey,
@@ -53,11 +52,6 @@ export const FEATURE_FLAG_DEFINITIONS: readonly FeatureFlagDefinition[] = [
   },
   {
     key: ORGANIZATION_AUTO_MODEL_FLAG,
-    minAppVersion: '1.0.16',
-    defaultValue: false,
-  },
-  {
-    key: CHATGPT_ACCESS_FLAG,
     minAppVersion: '1.0.16',
     defaultValue: false,
   },

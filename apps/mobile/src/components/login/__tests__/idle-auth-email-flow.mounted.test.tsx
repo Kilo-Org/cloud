@@ -93,7 +93,16 @@ vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'Activ
 vi.mock('@/components/login/email-otp-form', () => ({ EmailOtpForm: 'EmailOtpForm' }));
 vi.mock('@/components/login/apple-logo', () => ({ AppleLogo: 'AppleLogo' }));
 vi.mock('@/components/login/google-logo', () => ({ GoogleLogo: 'GoogleLogo' }));
-vi.mock('@/components/ui/icons', () => ({ KeyRound: 'KeyRound', Mail: 'Mail' }));
+vi.mock('@/components/ui/icons', () => ({
+  ArrowLeft: 'ArrowLeft',
+  ArrowRight: 'ArrowRight',
+  ChevronLeft: 'ChevronLeft',
+  ChevronRight: 'ChevronRight',
+  KeyRound: 'KeyRound',
+  LogOut: 'LogOut',
+  Logs: 'Logs',
+  Mail: 'Mail',
+}));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ foreground: '#14130f', mutedForeground: '#6f6a61' }),
 }));
@@ -377,7 +386,8 @@ describe('IdleAuth email sign-in', () => {
       (codeStep(renderer.root).props.onAlternativeSignIn as () => void)();
       await Promise.resolve();
     });
-    expect(start).toHaveBeenCalledWith('signin', undefined, undefined);
+    // The browser page pre-fills the address the code step was for.
+    expect(start).toHaveBeenCalledWith('signin', 'unlinked@example.com', undefined);
     act(() => {
       renderer.unmount();
     });

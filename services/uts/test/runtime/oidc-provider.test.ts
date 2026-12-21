@@ -1,0 +1,1328 @@
+import { createExecutionContext } from 'cloudflare:test';
+import { Buffer } from 'node:buffer';
+import {
+  AuthorizationServerMetadataSchema,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  OIDC_WIRE_SCOPES,
+  OpenIdProviderMetadataSchema,
+  ProtectedResourceMetadataSchema,
+  TokenResponseSchema,
+  UTS_ACR_AAL1,
+  UTS_ACR_AAL2,
+  UTS_GRANT_TYPES,
+  UTS_OPENID_EMAIL_SCOPE,
+  UTS_OPENID_SCOPE,
+  UTS_PATS_MANAGE_SCOPE,
+  type TokenResponse,
+} from '@kilocode/uts-contracts';
+import { createLocalJWKSet, decodeJwt, decodeProtectedHeader, jwtVerify } from 'jose';
+import { describe, expect, it, vi } from 'vitest';
+import type { SignableClaims } from '../../src/keys/claims';
+import { getSignerStub } from '../../src/dos/stubs';
+import type { Env, UtsConfig } from '../../src/env';
+import type { IssueCodeInput } from '../../src/grants/store';
+import { handleRequest } from '../../src/http';
+import type {
+  AuthorizationApproval,
+  AuthorizationHandoff,
+  PendingAuthorization,
+} from '../../src/oauth/authorize';
+import { s256Challenge } from '../../src/oauth/pkce';
+import { handleOAuthRequest, type OAuthDeps } from '../../src/oauth/routes';
+import {
+  type UserinfoAccount,
+  type UserinfoDeps,
+  type UserinfoQuery,
+  type UserinfoRead,
+  handleUserinfo,
+} from '../../src/oauth/userinfo';
+import { shardAccessTokenKeys } from '../../src/signer-keys';
+import type { ThirdPartyClients } from '../../src/third-party/clients';
+import { idTokenSignerAccess } from '../../src/token/mint';
+import { errorOf, fakeGrants, formRequest, minted, oauthDeps, storeFailure } from './oauth-support';
+import { claims, fixtureRpcAuth, keySet } from './support';
+import { config, env } from './test-env';
+
+/**
+ * The OpenID Provider (OIDC Core 1.0, OIDC Discovery 1.0) against the real signer objects and
+ * key-set shards of the test pool, with recording stores in place of the identity store (test/db
+ * runs the statements): discovery, the `openid email` code flow with its ID Token, the `prompt`
+ * and `max_age` requests, and `/userinfo`.
+ */
+
+const ISSUER = config.endpoints.issuer;
+const CLIENT_ID = 'https://client.example.com/oauth/client.json';
+const REDIRECT = 'https://client.example.com/callback';
+const OTHER_ORIGIN_REDIRECT = 'https://elsewhere.example.net/callback';
+const LOOPBACK_REDIRECT = 'http://127.0.0.1/callback';
+const VERIFIER = 'verifier-of-at-least-43-unreserved-characters-for-pkce';
+const ACCOUNT = 'oauth/oidc-runtime-user';
+const EMAIL = 'ada@example.com';
+const CONSENT_ID = crypto.randomUUID();
+const FAMILY = crypto.randomUUID();
+const REAUTH_KEY = new Uint8Array(32).fill(7);
+
+const fetchMint = (request: Request, target: Env = env) =>
+  handleRequest(request, target, createExecutionContext());
+
+const call = async (request: Request, deps: OAuthDeps): Promise<Response> => {
+  const response = await handleOAuthRequest(request, new URL(request.url).pathname, deps);
+  if (response === null) throw new Error(`route not served: ${request.url}`);
+  return response;
+};
+
+const locationOf = (response: Response): URL => {
+  expect(response.status).toBe(302);
+  return new URL(response.headers.get('Location') ?? '');
+};
+
+/** A discovered (CIMD) client whose document lists an own-origin, a foreign and a loopback URI. */
+const cimdClients: ThirdPartyClients = async clientId => ({
+  kind: 'client',
+  client: {
+    clientId,
+    name: 'OIDC client',
+    redirectUris: [REDIRECT, OTHER_ORIGIN_REDIRECT, LOOPBACK_REDIRECT],
+    authorizationCode: true,
+    deviceGrant: false,
+  },
+});
+
+/**
+ * A hand-off that records each pending request and approves it for a sign-in at `authTime` with
+ * the methods `amr`.
+ */
+function approving(
+  authTime: Date,
+  seen: PendingAuthorization[] = [],
+  amr: AuthorizationApproval['amr'] = ['passkey']
+): AuthorizationHandoff {
+  return async (_request, pending) => {
+    seen.push(pending);
+    return {
+      status: 'approved',
+      approval: {
+        clientKind: 'third_party',
+        accountId: ACCOUNT,
+        browserSessionId: null,
+        authTime,
+        amr,
+        orgId: null,
+        consentId: CONSENT_ID,
+      },
+    };
+  };
+}
+
+/** A hand-off that refuses as the sign-in pages do for `prompt=none` without a usable session. */
+function refusing(
+  error: 'login_required' | 'consent_required',
+  seen: PendingAuthorization[]
+): AuthorizationHandoff {
+  return async (_request, pending) => {
+    seen.push(pending);
+    return { status: 'refused', error };
+  };
+}
+
+/** `deps` whose sign-in secrets carry the key that seals the OIDC re-auth cookie. */
+function withReauthKey(deps: OAuthDeps): OAuthDeps {
+  return {
+    ...deps,
+    secretDeps: async () => {
+      const secret = await deps.secretDeps();
+      return {
+        ...secret,
+        signIn: {
+          ...secret.signIn,
+          methods: { ...secret.signIn.methods, emailHashKey: REAUTH_KEY },
+        },
+      };
+    },
+  };
+}
+
+/** A hand-off that records each pending request and shows a sign-in page. */
+function interacting(seen: PendingAuthorization[] = []): AuthorizationHandoff {
+  return async (_request, pending) => {
+    seen.push(pending);
+    return { status: 'interaction', response: new Response('sign-in', { status: 200 }) };
+  };
+}
+
+async function authorizeUrl(fields: Record<string, string>): Promise<string> {
+  const url = new URL(`${ISSUER}/authorize`);
+  url.search = new URLSearchParams({
+    client_id: CLIENT_ID,
+    redirect_uri: REDIRECT,
+    response_type: 'code',
+    code_challenge: await s256Challenge(VERIFIER),
+    code_challenge_method: 'S256',
+    state: 'oidc-state',
+    nonce: 'n1',
+    ...fields,
+  }).toString();
+  return url.toString();
+}
+
+/**
+ * `scope=openid email kilo-gateway:inference&nonce=n1` through `/authorize` and `/token`, with a
+ * grant store that keeps the code's nonce and answers the account's verified primary email. `amr`
+ * is the UTS methods of the sign-in the code carries; the token endpoint runs under `tokenConfig`.
+ */
+async function oidcSignIn(options: { amr?: readonly string[]; tokenConfig?: UtsConfig } = {}) {
+  const { amr = ['passkey'], tokenConfig = config } = options;
+  const authTime = new Date(Date.now() - 30_000);
+  // The code row keeps the nonce `/authorize` stored; the exchange returns it, as the store does.
+  let storedNonce: string | null = null;
+  const grants = fakeGrants({
+    issueCode: async input => {
+      storedNonce = input.nonce ?? null;
+      return { outcome: 'issued', orgRole: null };
+    },
+    exchangeCode: async () => ({
+      outcome: 'issued',
+      ...minted({
+        subjectId: ACCOUNT,
+        authTime,
+        amr: [...amr],
+        scopes: [KILO_GATEWAY_INFERENCE_SCOPE, UTS_OPENID_EMAIL_SCOPE],
+        tokenIds: [crypto.randomUUID(), crypto.randomUUID()],
+        oidc: { nonce: storedNonce, email: { address: EMAIL, verified: true } },
+      }),
+      refreshExpiresAt: new Date(Date.now() + 600_000),
+    }),
+  });
+  const seen: PendingAuthorization[] = [];
+  const authorized = await call(
+    new Request(await authorizeUrl({ scope: `openid email ${KILO_GATEWAY_INFERENCE_SCOPE}` })),
+    oauthDeps(grants.access, { clients: cimdClients, handoff: approving(authTime, seen) })
+  );
+  const location = locationOf(authorized);
+  const code = location.searchParams.get('code') ?? '';
+  const tokenResponse = await call(
+    formRequest('/token', {
+      grant_type: UTS_GRANT_TYPES.authorizationCode,
+      client_id: CLIENT_ID,
+      code,
+      redirect_uri: REDIRECT,
+      code_verifier: VERIFIER,
+    }),
+    oauthDeps(grants.access, {
+      config: tokenConfig,
+      signIdToken: idTokenSignerAccess(env, config),
+    })
+  );
+  expect(tokenResponse.status).toBe(200);
+  const body: TokenResponse = TokenResponseSchema.parse(await tokenResponse.json());
+  return { authTime, grants, seen, location, body };
+}
+
+/** An access token for the `uts` audience of the third-party client, signed by signer 3. */
+async function accessToken(overrides: Partial<SignableClaims> = {}): Promise<string> {
+  const result = await getSignerStub(env, config, 3).sign(
+    claims({
+      aud: 'uts',
+      scope: UTS_OPENID_SCOPE,
+      sub: ACCOUNT,
+      client_id: CLIENT_ID,
+      sid: FAMILY,
+      ...overrides,
+    }),
+    fixtureRpcAuth('signer', 'sign', 3)
+  );
+  if (result.status !== 'signed') throw new Error(`signing failed: ${result.status}`);
+  return result.token;
+}
+
+/** A store read that answers `account` and records each query. */
+function recordingRead(account: UserinfoAccount) {
+  const queries: UserinfoQuery[] = [];
+  const read: UserinfoRead = async query => {
+    queries.push(query);
+    return account;
+  };
+  return { read, queries };
+}
+
+const unexpectedRead: UserinfoRead = async () => {
+  throw new Error('unexpected userinfo read');
+};
+
+function userinfoDeps(read: UserinfoRead, overrides: Partial<UserinfoDeps> = {}): UserinfoDeps {
+  return {
+    config,
+    keys: shardAccessTokenKeys(env, config),
+    readUserinfo: read,
+    nowSeconds: () => Math.floor(Date.now() / 1000),
+    ...overrides,
+  };
+}
+
+function userinfoRequest(token: string | null, method = 'GET'): Request {
+  return new Request(`${ISSUER}/userinfo`, {
+    method,
+    headers: {
+      Origin: 'https://app.example.com',
+      ...(token === null ? {} : { Authorization: `Bearer ${token}` }),
+    },
+  });
+}
+
+describe('OIDC Discovery: /.well-known/openid-configuration', () => {
+  const discoveryRequest = (init: RequestInit = {}) =>
+    new Request(`${ISSUER}/.well-known/openid-configuration`, init);
+
+  it('serves the RFC 8414 document plus the OpenID Provider members, with the wire scopes only', async () => {
+    const response = await fetchMint(
+      discoveryRequest({ headers: { Origin: 'https://a.example' } })
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    const document = OpenIdProviderMetadataSchema.parse(await response.json());
+    expect(document).toMatchObject({
+      issuer: ISSUER,
+      authorization_endpoint: `${ISSUER}/authorize`,
+      token_endpoint: `${ISSUER}/token`,
+      userinfo_endpoint: `${ISSUER}/userinfo`,
+      jwks_uri: config.endpoints.jwksUri,
+      response_types_supported: ['code'],
+      subject_types_supported: ['public'],
+      id_token_signing_alg_values_supported: ['ML-DSA-87', 'EdDSA'],
+      request_parameter_supported: false,
+      request_uri_parameter_supported: false,
+      claims_parameter_supported: false,
+      prompt_values_supported: ['none', 'login', 'consent', 'create'],
+      acr_values_supported: [UTS_ACR_AAL1, UTS_ACR_AAL2],
+      end_session_endpoint: `${ISSUER}/logout`,
+      backchannel_logout_supported: false,
+      backchannel_logout_session_supported: false,
+    });
+    expect(document.claims_supported).toEqual(
+      expect.arrayContaining(['sub', 'nonce', 'at_hash', 'auth_time', 'email', 'email_verified'])
+    );
+    expect(document.claims_supported).toContain('acr');
+    const scopes = document.scopes_supported ?? [];
+    expect(scopes).toContain('openid');
+    expect(scopes).toContain('email');
+    expect(scopes).toContain(KILO_GATEWAY_INFERENCE_SCOPE);
+    expect(scopes.filter(scope => scope === 'openid')).toHaveLength(1);
+    expect(scopes.filter(scope => scope.startsWith('uts:openid'))).toEqual([]);
+
+    // The RFC 8414 document is the same one, without the OpenID Provider members, and it too
+    // lists the wire words instead of the internal scopes.
+    const oauthResponse = await fetchMint(
+      new Request(`${ISSUER}/.well-known/oauth-authorization-server`)
+    );
+    expect(oauthResponse.headers.get('Cache-Control')).toBe(response.headers.get('Cache-Control'));
+    const oauthDocument = AuthorizationServerMetadataSchema.parse(await oauthResponse.json());
+    expect(document).toMatchObject(oauthDocument);
+    expect(oauthDocument).not.toHaveProperty('userinfo_endpoint');
+    expect(oauthDocument).not.toHaveProperty('end_session_endpoint');
+    expect(oauthDocument).not.toHaveProperty('prompt_values_supported');
+    expect(oauthDocument.scopes_supported).toEqual(document.scopes_supported);
+  });
+
+  it('answers HEAD without a body, OPTIONS as a CORS preflight, and refuses other methods', async () => {
+    const head = await fetchMint(discoveryRequest({ method: 'HEAD' }));
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe('');
+    expect(head.headers.get('Access-Control-Allow-Origin')).toBe('*');
+
+    const preflight = await fetchMint(
+      discoveryRequest({
+        method: 'OPTIONS',
+        headers: { Origin: 'https://a.example', 'Access-Control-Request-Method': 'GET' },
+      })
+    );
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(preflight.headers.get('Access-Control-Allow-Methods')).toBe('GET, HEAD, OPTIONS');
+
+    const post = await fetchMint(discoveryRequest({ method: 'POST' }));
+    expect(post.status).toBe(405);
+    expect(post.headers.get('Allow')).toBe('GET, HEAD, OPTIONS');
+  });
+
+  it('answers a retryable 503 while the identity store is unbound, and still answers a preflight', async () => {
+    const unprovisioned: Env = { ...env, IDENTITY_STORE: undefined };
+    const unbound = await fetchMint(discoveryRequest(), unprovisioned);
+    expect(unbound.status).toBe(503);
+    expect(unbound.headers.get('Retry-After')).toBe('2');
+    expect(await unbound.json()).toEqual({ error: 'temporarily_unavailable' });
+    expect((await fetchMint(discoveryRequest({ method: 'OPTIONS' }), unprovisioned)).status).toBe(
+      204
+    );
+  });
+});
+
+describe('OIDC authorization code flow', () => {
+  it('maps openid email to uts:openid.email, returns it as access_token, and signs a verifiable ID Token', async () => {
+    const { authTime, grants, seen, location, body } = await oidcSignIn();
+    expect(`${location.origin}${location.pathname}`).toBe(REDIRECT);
+    expect(location.searchParams.get('state')).toBe('oidc-state');
+    expect(location.searchParams.get('iss')).toBe(ISSUER);
+    expect(seen.map(pending => pending.oidc)).toEqual([{ promptNone: false, nonce: 'n1' }]);
+    const issued = grants.calls[0]?.input as IssueCodeInput;
+    expect(issued.scopes).toEqual([KILO_GATEWAY_INFERENCE_SCOPE, UTS_OPENID_EMAIL_SCOPE]);
+    expect(issued.nonce).toBe('n1');
+
+    // OIDC Core 3.1.3.3: the top-level token is the one `/userinfo` takes.
+    expect(body.scope).toBe(UTS_OPENID_EMAIL_SCOPE);
+    expect(body.issued_tokens.map(token => token.scope)).toEqual([
+      UTS_OPENID_EMAIL_SCOPE,
+      KILO_GATEWAY_INFERENCE_SCOPE,
+    ]);
+    expect(body.access_token).toBe(body.issued_tokens[0]?.access_token);
+    expect(decodeJwt(body.access_token)).toMatchObject({
+      aud: 'uts',
+      scope: UTS_OPENID_EMAIL_SCOPE,
+      sub: ACCOUNT,
+      client_id: CLIENT_ID,
+      amr: ['passkey'],
+    });
+
+    const idToken = body.id_token ?? '';
+    expect(decodeProtectedHeader(idToken)).toMatchObject({ alg: 'ML-DSA-87', typ: 'JWT' });
+    const { payload } = await jwtVerify(idToken, createLocalJWKSet(await keySet()), {
+      issuer: ISSUER,
+      audience: CLIENT_ID,
+      typ: 'JWT',
+      algorithms: ['ML-DSA-87', 'EdDSA'],
+    });
+    // EdDSA over Ed25519: the left half of the SHA-512 digest (OpenID Token Hash Algorithms).
+    const digest = new Uint8Array(
+      await crypto.subtle.digest('SHA-512', new TextEncoder().encode(body.access_token))
+    );
+    expect(payload).toEqual({
+      iss: ISSUER,
+      sub: ACCOUNT,
+      aud: CLIENT_ID,
+      iat: expect.any(Number),
+      exp: expect.any(Number),
+      auth_time: Math.floor(authTime.getTime() / 1000),
+      amr: ['mfa', 'pop', 'user'],
+      acr: UTS_ACR_AAL2,
+      nonce: 'n1',
+      at_hash: Buffer.from(digest.subarray(0, 32)).toString('base64url'),
+      email: EMAIL,
+      email_verified: true,
+    });
+    expect((payload.exp ?? 0) - (payload.iat ?? 0)).toBeGreaterThan(0);
+    expect((payload.exp ?? 0) - (payload.iat ?? 0)).toBeLessThanOrEqual(600);
+  });
+
+  it('puts RFC 8176 values in the ID Token, omits amr when none applies, and keeps the UTS methods on access tokens', async () => {
+    for (const [methods, expected] of [
+      [['email_code', 'sso'], ['otp']],
+      [
+        ['email_link', 'passkey', 'device_grant'],
+        ['mfa', 'otp', 'pop', 'user'],
+      ],
+      [['oauth'], undefined],
+      [['legacy_session', 'sso'], undefined],
+    ] as const) {
+      const { body } = await oidcSignIn({ amr: methods });
+      const label = methods.join(' ');
+      const idToken = body.id_token ?? '';
+      const { payload } = await jwtVerify(idToken, createLocalJWKSet(await keySet()), {
+        issuer: ISSUER,
+        audience: CLIENT_ID,
+        typ: 'JWT',
+        algorithms: ['ML-DSA-87', 'EdDSA'],
+      });
+      expect(payload.amr, label).toEqual(expected);
+      expect(Object.hasOwn(payload, 'amr'), label).toBe(expected !== undefined);
+      for (const token of body.issued_tokens) {
+        expect(decodeJwt(token.access_token).amr, label).toEqual(methods);
+      }
+    }
+  });
+
+  it('sends a prompt=none error back only to an HTTPS redirect on the client id origin', async () => {
+    for (const error of ['login_required', 'consent_required'] as const) {
+      const seen: PendingAuthorization[] = [];
+      const grants = fakeGrants();
+      const response = await call(
+        new Request(await authorizeUrl({ scope: 'openid', prompt: 'none' })),
+        oauthDeps(grants.access, { clients: cimdClients, handoff: refusing(error, seen) })
+      );
+      const location = locationOf(response);
+      expect(`${location.origin}${location.pathname}`, error).toBe(REDIRECT);
+      expect(location.searchParams.get('error'), error).toBe(error);
+      expect(location.searchParams.get('state'), error).toBe('oidc-state');
+      expect(location.searchParams.get('iss'), error).toBe(ISSUER);
+      expect(location.searchParams.get('code'), error).toBeNull();
+      expect(seen.map(pending => pending.oidc?.promptNone)).toEqual([true]);
+      expect(grants.calls).toEqual([]);
+    }
+
+    // RFC 9700 section 4.11.2: another origin or a loopback URI sees the error here instead.
+    for (const redirectUri of [OTHER_ORIGIN_REDIRECT, 'http://127.0.0.1:54321/callback']) {
+      const grants = fakeGrants();
+      const response = await call(
+        new Request(
+          await authorizeUrl({ scope: 'openid', prompt: 'none', redirect_uri: redirectUri })
+        ),
+        oauthDeps(grants.access, {
+          clients: cimdClients,
+          handoff: refusing('login_required', []),
+        })
+      );
+      expect(response.status, redirectUri).toBe(400);
+      expect(response.headers.get('Location'), redirectUri).toBeNull();
+      expect(await errorOf(response), redirectUri).toBe('login_required');
+      expect(grants.calls).toEqual([]);
+    }
+  });
+
+  it('stamps a sealed HttpOnly re-auth cookie for prompt=login and max_age=0 and ignores client-supplied fresh_after', async () => {
+    const url = await authorizeUrl({ scope: 'openid', prompt: 'login' });
+
+    // Without a configured server-side seal key, prompt=login fails closed with 503 instead of
+    // using an isolate-local random key that would loop across Workers isolates.
+    const unconfigured = await call(
+      new Request(url),
+      oauthDeps(fakeGrants().access, {
+        clients: cimdClients,
+        handoff: async () => ({
+          status: 'interaction',
+          response: new Response('sign-in', { status: 200 }),
+        }),
+      })
+    );
+    expect(unconfigured.status).toBe(503);
+    expect(unconfigured.headers.get('Retry-After')).toBe('2');
+
+    const seenFirst: PendingAuthorization[] = [];
+    const before = Date.now();
+    const first = await call(
+      new Request(url),
+      withReauthKey(
+        oauthDeps(fakeGrants().access, {
+          clients: cimdClients,
+          handoff: async (_request, pending) => {
+            seenFirst.push(pending);
+            return { status: 'interaction', response: new Response('sign-in', { status: 200 }) };
+          },
+        })
+      )
+    );
+    expect(first.status).toBe(200);
+    const setCookie = first.headers.get('Set-Cookie') ?? '';
+    expect(setCookie).toContain('__Host-uts_oidc_reauth=');
+    expect(setCookie).toContain('HttpOnly');
+    expect(setCookie).toContain('Secure');
+    expect(setCookie).toContain('SameSite=Lax');
+    const stamp = seenFirst[0]?.oidc?.freshAfterMs ?? 0;
+    expect(stamp).toBeGreaterThanOrEqual(before);
+    expect(stamp).toBeLessThanOrEqual(Date.now());
+    const cookiePair = setCookie.split(';')[0] ?? '';
+
+    // Client-supplied `fresh_after` query parameter is ignored for both `prompt=login` and
+    // `prompt=none&max_age=0`: an existing session from 2 minutes ago never satisfies them.
+    const forgedLoginUrl = new URL(url);
+    forgedLoginUrl.searchParams.set('fresh_after', String(Date.now() - 300_000));
+    const forgedLogin = await call(
+      new Request(forgedLoginUrl),
+      withReauthKey(
+        oauthDeps(fakeGrants().access, {
+          clients: cimdClients,
+          handoff: approving(new Date(Date.now() - 120_000)),
+        })
+      )
+    );
+    expect(locationOf(forgedLogin).searchParams.get('error')).toBe('access_denied');
+
+    const forgedNoneUrl = new URL(
+      await authorizeUrl({ scope: 'openid', prompt: 'none', max_age: '0' })
+    );
+    forgedNoneUrl.searchParams.set('fresh_after', String(Date.now() - 300_000));
+    const forgedNone = await call(
+      new Request(forgedNoneUrl),
+      oauthDeps(fakeGrants().access, {
+        clients: cimdClients,
+        handoff: approving(new Date(Date.now() - 120_000)),
+      })
+    );
+    expect(locationOf(forgedNone).searchParams.get('error')).toBe('login_required');
+
+    // Returning with the sealed cookie still rejects a session older than the stamp.
+    const seenStale: PendingAuthorization[] = [];
+    const staleGrants = fakeGrants();
+    const stale = await call(
+      new Request(url, { headers: { Cookie: cookiePair } }),
+      withReauthKey(
+        oauthDeps(staleGrants.access, {
+          clients: cimdClients,
+          handoff: approving(new Date(stamp - 1_000), seenStale),
+        })
+      )
+    );
+    expect(locationOf(stale).searchParams.get('error')).toBe('access_denied');
+    expect(seenStale.map(pending => pending.oidc)).toEqual([
+      { promptNone: false, nonce: 'n1', freshAfterMs: stamp },
+    ]);
+    expect(staleGrants.calls).toEqual([]);
+
+    // Returning with the sealed cookie and a fresh sign-in issues the code and clears the cookie.
+    const freshGrants = fakeGrants({
+      issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+    });
+    const fresh = await call(
+      new Request(url, { headers: { Cookie: cookiePair } }),
+      withReauthKey(
+        oauthDeps(freshGrants.access, {
+          clients: cimdClients,
+          handoff: approving(new Date(stamp + 1)),
+        })
+      )
+    );
+    expect(locationOf(fresh).searchParams.get('code')).not.toBeNull();
+    expect(fresh.headers.get('Set-Cookie')).toContain('__Host-uts_oidc_reauth=;');
+    expect(fresh.headers.get('Set-Cookie')).toContain('Max-Age=0');
+    expect((freshGrants.calls[0]?.input as IssueCodeInput | undefined)?.scopes).toEqual([
+      UTS_OPENID_SCOPE,
+    ]);
+
+    // `max_age=0` stamps the same sealed re-auth cookie on interaction.
+    const zero = await call(
+      new Request(await authorizeUrl({ scope: 'openid', max_age: '0' })),
+      withReauthKey(
+        oauthDeps(fakeGrants().access, {
+          clients: cimdClients,
+          handoff: async () => ({
+            status: 'interaction',
+            response: new Response('sign-in', { status: 200 }),
+          }),
+        })
+      )
+    );
+    expect(zero.headers.get('Set-Cookie')).toContain('__Host-uts_oidc_reauth=');
+  });
+
+  it('starts prompt=create at the create page with a sealed re-auth stamp that no earlier session satisfies', async () => {
+    const url = await authorizeUrl({ scope: 'openid', prompt: 'create' });
+    const seen: PendingAuthorization[] = [];
+    const before = Date.now();
+    const shown = await call(
+      new Request(url),
+      withReauthKey(
+        oauthDeps(fakeGrants().access, { clients: cimdClients, handoff: interacting(seen) })
+      )
+    );
+    expect(shown.status).toBe(200);
+    expect(await shown.text()).toBe('sign-in');
+    const setCookie = shown.headers.get('Set-Cookie') ?? '';
+    expect(setCookie).toContain('__Host-uts_oidc_reauth=');
+    expect(setCookie).toContain('HttpOnly');
+    const stamp = seen[0]?.oidc?.freshAfterMs ?? 0;
+    expect(stamp).toBeGreaterThanOrEqual(before);
+    expect(seen.map(pending => pending.oidc)).toEqual([
+      { promptNone: false, promptCreate: true, nonce: 'n1', freshAfterMs: stamp },
+    ]);
+    const cookiePair = setCookie.split(';')[0] ?? '';
+
+    // A browser that already held a session never skips the account creation it was sent to.
+    const staleGrants = fakeGrants();
+    const stale = await call(
+      new Request(url, { headers: { Cookie: cookiePair } }),
+      withReauthKey(
+        oauthDeps(staleGrants.access, {
+          clients: cimdClients,
+          handoff: approving(new Date(stamp - 1_000)),
+        })
+      )
+    );
+    expect(locationOf(stale).searchParams.get('error')).toBe('access_denied');
+    expect(staleGrants.calls).toEqual([]);
+
+    const createdGrants = fakeGrants({
+      issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+    });
+    const created = await call(
+      new Request(url, { headers: { Cookie: cookiePair } }),
+      withReauthKey(
+        oauthDeps(createdGrants.access, {
+          clients: cimdClients,
+          handoff: approving(new Date(stamp + 1)),
+        })
+      )
+    );
+    expect(locationOf(created).searchParams.get('code')).not.toBeNull();
+    expect(created.headers.get('Set-Cookie')).toContain('__Host-uts_oidc_reauth=;');
+  });
+
+  it('does not accept an unconsumed prompt=login re-auth stamp for prompt=create', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-18T12:00:00.000Z'));
+      const loginUrl = await authorizeUrl({ scope: 'openid', prompt: 'login' });
+      const createUrl = await authorizeUrl({ scope: 'openid', prompt: 'create' });
+      const loginSeen: PendingAuthorization[] = [];
+      const first = await call(
+        new Request(loginUrl),
+        withReauthKey(
+          oauthDeps(fakeGrants().access, { clients: cimdClients, handoff: interacting(loginSeen) })
+        )
+      );
+      const loginCookie = first.headers.get('Set-Cookie')?.split(';', 1)[0] ?? '';
+      expect(loginCookie).toContain('__Host-uts_oidc_reauth=');
+      const loginStamp = loginSeen[0]?.oidc?.freshAfterMs ?? 0;
+      expect(loginStamp).toBeGreaterThan(0);
+
+      // Pick an authTime strictly after loginStamp and strictly before the prompt=create request's
+      // own fresh timestamp: if prompt=create accepted loginCookie's unbound stamp, this approval
+      // would issue a code instead of refusing and minting a fresh create-purpose stamp.
+      const authTimeBetweenStamps = new Date(loginStamp + 500);
+      vi.advanceTimersByTime(1_000);
+
+      const seen: PendingAuthorization[] = [];
+      const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+      const second = await call(
+        new Request(createUrl, { headers: { Cookie: loginCookie } }),
+        withReauthKey(
+          oauthDeps(grants.access, {
+            clients: cimdClients,
+            handoff: approving(authTimeBetweenStamps, seen),
+          })
+        )
+      );
+      expect(second.status).toBe(302);
+      expect(locationOf(second).searchParams.get('error')).toBe('access_denied');
+      expect(seen[0]?.oidc?.promptCreate).toBe(true);
+      expect(seen[0]?.oidc?.freshAfterMs ?? 0).toBeGreaterThan(authTimeBetweenStamps.getTime());
+
+      // When the user lands on sign-in, prompt=create mints a fresh stamp cookie rather than
+      // reusing or clearing the prompt=login stamp.
+      const interactiveSeen: PendingAuthorization[] = [];
+      const interactive = await call(
+        new Request(createUrl, { headers: { Cookie: loginCookie } }),
+        withReauthKey(
+          oauthDeps(fakeGrants().access, {
+            clients: cimdClients,
+            handoff: interacting(interactiveSeen),
+          })
+        )
+      );
+      const createCookie = interactive.headers.get('Set-Cookie') ?? '';
+      expect(createCookie).toContain('__Host-uts_oidc_reauth=');
+      expect(createCookie).not.toContain('Max-Age=0');
+      expect(interactiveSeen[0]?.oidc?.freshAfterMs ?? 0).toBeGreaterThan(loginStamp);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('completes prompt=create combined with acr_values=aal2 in one round trip', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-18T12:00:00.000Z'));
+      const url = await authorizeUrl({
+        scope: 'openid',
+        prompt: 'create',
+        acr_values: UTS_ACR_AAL2,
+      });
+      const firstSeen: PendingAuthorization[] = [];
+      const first = await call(
+        new Request(url),
+        withReauthKey(
+          oauthDeps(fakeGrants().access, {
+            clients: cimdClients,
+            handoff: interacting(firstSeen),
+          })
+        )
+      );
+      const cookie = first.headers.get('Set-Cookie')?.split(';', 1)[0] ?? '';
+      expect(cookie).toContain('__Host-uts_oidc_reauth=');
+      const firstStamp = firstSeen[0]?.oidc?.freshAfterMs ?? 0;
+      expect(firstStamp).toBeGreaterThan(0);
+
+      // Advance time past the sign-in authTime so both prompt=create and acr_values=aal2 must
+      // read the same create-purpose stamp cookie; if stepUp looked for OIDC_REAUTH_PURPOSE,
+      // stepUp.afterMs would reset to the later nowMs instead of matching firstStamp.
+      const authTimeAfterFirstStamp = new Date(firstStamp + 500);
+      vi.advanceTimersByTime(1_000);
+
+      const secondSeen: PendingAuthorization[] = [];
+      const createdGrants = fakeGrants({
+        issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+      });
+      const second = await call(
+        new Request(url, { headers: { Cookie: cookie } }),
+        withReauthKey(
+          oauthDeps(createdGrants.access, {
+            clients: cimdClients,
+            handoff: approving(authTimeAfterFirstStamp, secondSeen),
+          })
+        )
+      );
+      expect(secondSeen[0]?.oidc?.freshAfterMs).toBe(firstStamp);
+      expect(secondSeen[0]?.stepUp?.afterMs).toBe(firstStamp);
+      expect(locationOf(second).searchParams.get('code')).not.toBeNull();
+      expect(second.headers.get('Set-Cookie')).toContain('__Host-uts_oidc_reauth=;');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refuses prompt=create beside any other prompt value with a direct invalid_request', async () => {
+    for (const prompt of [
+      'none create',
+      'create none',
+      'create login',
+      'consent create',
+      'create create',
+    ]) {
+      const seen: PendingAuthorization[] = [];
+      const grants = fakeGrants();
+      const response = await call(
+        new Request(await authorizeUrl({ scope: 'openid', prompt })),
+        withReauthKey(
+          oauthDeps(grants.access, { clients: cimdClients, handoff: interacting(seen) })
+        )
+      );
+      expect(response.status, prompt).toBe(400);
+      expect(response.headers.get('Location'), prompt).toBeNull();
+      expect(await errorOf(response), prompt).toBe('invalid_request');
+      expect(seen, prompt).toEqual([]);
+      expect(grants.calls, prompt).toEqual([]);
+    }
+  });
+
+  it('routes prompt=none dependency failures to same-origin redirects and 503/500 direct errors for cross-origin redirects', async () => {
+    const sameOriginRetry = await call(
+      new Request(await authorizeUrl({ scope: 'openid', prompt: 'none' })),
+      oauthDeps(fakeGrants().access, {
+        clients: cimdClients,
+        handoff: async () => ({ status: 'refused', error: 'temporarily_unavailable' }),
+      })
+    );
+    expect(sameOriginRetry.status).toBe(302);
+    expect(locationOf(sameOriginRetry).searchParams.get('error')).toBe('temporarily_unavailable');
+    expect(locationOf(sameOriginRetry).searchParams.get('state')).toBe('oidc-state');
+
+    const crossOriginRetry = await call(
+      new Request(
+        await authorizeUrl({
+          scope: 'openid',
+          prompt: 'none',
+          redirect_uri: OTHER_ORIGIN_REDIRECT,
+        })
+      ),
+      oauthDeps(fakeGrants().access, {
+        clients: cimdClients,
+        handoff: async () => ({ status: 'refused', error: 'temporarily_unavailable' }),
+      })
+    );
+    expect(crossOriginRetry.status).toBe(503);
+    expect(crossOriginRetry.headers.get('Retry-After')).toBe('2');
+    expect(await crossOriginRetry.json()).toMatchObject({ error: 'temporarily_unavailable' });
+
+    const crossOriginFatal = await call(
+      new Request(
+        await authorizeUrl({
+          scope: 'openid',
+          prompt: 'none',
+          redirect_uri: OTHER_ORIGIN_REDIRECT,
+        })
+      ),
+      oauthDeps(fakeGrants().access, {
+        clients: cimdClients,
+        handoff: async () => ({ status: 'refused', error: 'server_error' }),
+      })
+    );
+    expect(crossOriginFatal.status).toBe(500);
+    expect(await crossOriginFatal.json()).toMatchObject({ error: 'server_error' });
+  });
+
+  it('refuses a sign-in older than max_age and approves a recent one', async () => {
+    const seen: PendingAuthorization[] = [];
+    const before = Date.now();
+    const staleGrants = fakeGrants();
+    const stale = await call(
+      new Request(await authorizeUrl({ scope: 'openid', max_age: '60' })),
+      oauthDeps(staleGrants.access, {
+        clients: cimdClients,
+        handoff: approving(new Date(Date.now() - 120_000), seen),
+      })
+    );
+    expect(locationOf(stale).searchParams.get('error')).toBe('access_denied');
+    expect(staleGrants.calls).toEqual([]);
+    const freshAfterMs = seen[0]?.oidc?.freshAfterMs ?? 0;
+    expect(freshAfterMs).toBeGreaterThanOrEqual(before - 60_000);
+    expect(freshAfterMs).toBeLessThanOrEqual(Date.now() - 60_000);
+
+    const recentGrants = fakeGrants({
+      issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+    });
+    const recent = await call(
+      new Request(await authorizeUrl({ scope: 'openid', max_age: '60' })),
+      oauthDeps(recentGrants.access, {
+        clients: cimdClients,
+        handoff: approving(new Date(Date.now() - 10_000)),
+      })
+    );
+    expect(locationOf(recent).searchParams.get('code')).not.toBeNull();
+  });
+
+  it('rejects unsupported response_mode with HTTP 400 directly and accepts response_mode=query', async () => {
+    for (const mode of ['form_post', 'fragment']) {
+      const refused = await call(
+        new Request(await authorizeUrl({ scope: 'openid', response_mode: mode })),
+        oauthDeps(fakeGrants().access, {
+          clients: cimdClients,
+          handoff: approving(new Date()),
+        })
+      );
+      expect(refused.status, mode).toBe(400);
+      expect(await errorOf(refused), mode).toBe('invalid_request');
+    }
+
+    const okGrants = fakeGrants({
+      issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+    });
+    const ok = await call(
+      new Request(await authorizeUrl({ scope: 'openid', response_mode: 'query' })),
+      oauthDeps(okGrants.access, {
+        clients: cimdClients,
+        handoff: approving(new Date()),
+      })
+    );
+    expect(locationOf(ok).searchParams.get('code')).not.toBeNull();
+  });
+
+  it('refuses request and request_uri parameters with OIDC Core 6.1/6.2 error codes', async () => {
+    const withRequest = await call(
+      new Request(await authorizeUrl({ scope: 'openid', request: 'eyJhbGciOiJub25lIn0.e30.' })),
+      oauthDeps(fakeGrants().access, {
+        clients: cimdClients,
+        handoff: approving(new Date()),
+      })
+    );
+    expect(withRequest.status).toBe(400);
+    expect(await errorOf(withRequest)).toBe('request_not_supported');
+
+    const withRequestUri = await call(
+      new Request(
+        await authorizeUrl({ scope: 'openid', request_uri: 'https://client.example.com/req.jwt' })
+      ),
+      oauthDeps(fakeGrants().access, {
+        clients: cimdClients,
+        handoff: approving(new Date()),
+      })
+    );
+    expect(withRequestUri.status).toBe(400);
+    expect(await errorOf(withRequestUri)).toBe('request_uri_not_supported');
+  });
+});
+
+describe('RFC 9470 acr_values at /authorize', () => {
+  const reauthKey = new Uint8Array(32).fill(9);
+  const withReauthKey = (deps: OAuthDeps): OAuthDeps => ({
+    ...deps,
+    secretDeps: async () => {
+      const secret = await deps.secretDeps();
+      return {
+        ...secret,
+        signIn: {
+          ...secret.signIn,
+          methods: { ...secret.signIn.methods, emailHashKey: reauthKey },
+        },
+      };
+    },
+  });
+  const interaction: AuthorizationHandoff = async () => ({
+    status: 'interaction',
+    response: new Response('sign-in', { status: 200 }),
+  });
+
+  it('refuses a malformed or repeated acr_values, and one naming no offered level, before any hand-off', async () => {
+    const unmet = await call(
+      new Request(
+        await authorizeUrl({
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+          acr_values: 'urn:example:acr:gold urn:mace:incommon:iap:silver',
+        })
+      ),
+      oauthDeps(fakeGrants().access, { clients: cimdClients })
+    );
+    // A third-party request has not been approved yet, so the refusal is shown, never redirected.
+    expect(unmet.status).toBe(400);
+    expect(unmet.headers.get('Location')).toBeNull();
+    expect(await errorOf(unmet)).toBe('unmet_authentication_requirements');
+
+    const malformed = await call(
+      new Request(
+        await authorizeUrl({
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+          acr_values: `${UTS_ACR_AAL2}  ${UTS_ACR_AAL1}`,
+        })
+      ),
+      oauthDeps(fakeGrants().access, { clients: cimdClients })
+    );
+    expect(malformed.status).toBe(400);
+    expect(await errorOf(malformed)).toBe('invalid_request');
+
+    const repeatedUrl = new URL(
+      await authorizeUrl({ scope: KILO_GATEWAY_INFERENCE_SCOPE, acr_values: UTS_ACR_AAL2 })
+    );
+    repeatedUrl.searchParams.append('acr_values', UTS_ACR_AAL1);
+    const repeated = await call(
+      new Request(repeatedUrl),
+      oauthDeps(fakeGrants().access, { clients: cimdClients })
+    );
+    expect(repeated.status).toBe(400);
+    expect(await errorOf(repeated)).toBe('invalid_request');
+  });
+
+  it('approves any sign-in for an aal1 request, with no step-up and no re-auth cookie', async () => {
+    const seen: PendingAuthorization[] = [];
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    const response = await call(
+      new Request(
+        await authorizeUrl({
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+          acr_values: `${UTS_ACR_AAL2} ${UTS_ACR_AAL1}`,
+        })
+      ),
+      oauthDeps(grants.access, {
+        clients: cimdClients,
+        handoff: approving(new Date(Date.now() - 3_600_000), seen, ['oauth']),
+      })
+    );
+    expect(locationOf(response).searchParams.get('code')).not.toBeNull();
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+    expect(seen.map(pending => pending.stepUp)).toEqual([undefined]);
+  });
+
+  it('steps an aal2 request up once, answers unmet_authentication_requirements to a newer sign-in that misses it, and issues a code for a passkey', async () => {
+    const url = await authorizeUrl({
+      scope: KILO_GATEWAY_INFERENCE_SCOPE,
+      acr_values: UTS_ACR_AAL2,
+    });
+
+    // The step-up stamp needs the server-side seal key; without it the request fails closed.
+    const unconfigured = await call(
+      new Request(url),
+      oauthDeps(fakeGrants().access, { clients: cimdClients, handoff: interaction })
+    );
+    expect(unconfigured.status).toBe(503);
+    expect(unconfigured.headers.get('Retry-After')).toBe('2');
+
+    const seenFirst: PendingAuthorization[] = [];
+    const before = Date.now();
+    const first = await call(
+      new Request(url),
+      withReauthKey(
+        oauthDeps(fakeGrants().access, {
+          clients: cimdClients,
+          handoff: async (request, pending) => {
+            seenFirst.push(pending);
+            return interaction(request, pending);
+          },
+        })
+      )
+    );
+    expect(first.status).toBe(200);
+    const setCookie = first.headers.get('Set-Cookie') ?? '';
+    expect(setCookie).toContain('__Host-uts_oidc_reauth=');
+    expect(setCookie).toContain('HttpOnly');
+    const stamp = seenFirst[0]?.stepUp?.afterMs ?? 0;
+    expect(seenFirst[0]?.stepUp?.acr).toBe(UTS_ACR_AAL2);
+    expect(stamp).toBeGreaterThanOrEqual(before);
+    expect(stamp).toBeLessThanOrEqual(Date.now());
+    const cookiePair = setCookie.split(';')[0] ?? '';
+
+    // Back from the sign-in page with a newer sign-in that is still no passkey: no code.
+    const seenWeak: PendingAuthorization[] = [];
+    const weakGrants = fakeGrants();
+    const weak = await call(
+      new Request(url, { headers: { Cookie: cookiePair } }),
+      withReauthKey(
+        oauthDeps(weakGrants.access, {
+          clients: cimdClients,
+          handoff: approving(new Date(stamp + 1), seenWeak, ['oauth']),
+        })
+      )
+    );
+    const refused = locationOf(weak);
+    expect(`${refused.origin}${refused.pathname}`).toBe(REDIRECT);
+    expect(refused.searchParams.get('error')).toBe('unmet_authentication_requirements');
+    expect(refused.searchParams.get('state')).toBe('oidc-state');
+    expect(refused.searchParams.get('iss')).toBe(ISSUER);
+    expect(refused.searchParams.get('code')).toBeNull();
+    expect(seenWeak.map(pending => pending.stepUp)).toEqual([
+      { acr: UTS_ACR_AAL2, afterMs: stamp },
+    ]);
+    expect(weakGrants.calls).toEqual([]);
+
+    // A passkey reaches the level: the code is issued and the re-auth cookie cleared.
+    const passkeyGrants = fakeGrants({
+      issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+    });
+    const passkey = await call(
+      new Request(url, { headers: { Cookie: cookiePair } }),
+      withReauthKey(
+        oauthDeps(passkeyGrants.access, {
+          clients: cimdClients,
+          handoff: approving(new Date(stamp + 1), [], ['oauth', 'passkey']),
+        })
+      )
+    );
+    expect(locationOf(passkey).searchParams.get('code')).not.toBeNull();
+    expect(passkey.headers.get('Set-Cookie')).toContain('Max-Age=0');
+    expect((passkeyGrants.calls[0]?.input as IssueCodeInput | undefined)?.amr).toEqual([
+      'oauth',
+      'passkey',
+    ]);
+  });
+
+  it('asks a prompt=none aal2 request for a step-up at once, without the seal key or a cookie', async () => {
+    const seen: PendingAuthorization[] = [];
+    const before = Date.now();
+    const response = await call(
+      new Request(
+        await authorizeUrl({ scope: 'openid', prompt: 'none', acr_values: UTS_ACR_AAL2 })
+      ),
+      oauthDeps(fakeGrants().access, {
+        clients: cimdClients,
+        handoff: refusing('login_required', seen),
+      })
+    );
+    expect(locationOf(response).searchParams.get('error')).toBe('login_required');
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+    expect(seen[0]?.stepUp?.acr).toBe(UTS_ACR_AAL2);
+    expect(seen[0]?.stepUp?.afterMs).toBeGreaterThanOrEqual(before);
+  });
+
+  it('vets a prompt=none unmet_authentication_requirements redirect like any prompt=none error', async () => {
+    const future = new Date(Date.now() + 60_000);
+    const sameOrigin = await call(
+      new Request(
+        await authorizeUrl({ scope: 'openid', prompt: 'none', acr_values: UTS_ACR_AAL2 })
+      ),
+      oauthDeps(fakeGrants().access, {
+        clients: cimdClients,
+        handoff: approving(future, [], ['oauth']),
+      })
+    );
+    const location = locationOf(sameOrigin);
+    expect(`${location.origin}${location.pathname}`).toBe(REDIRECT);
+    expect(location.searchParams.get('error')).toBe('unmet_authentication_requirements');
+
+    // RFC 9700 section 4.11.2: another origin sees the error here, never a redirect.
+    for (const redirectUri of [OTHER_ORIGIN_REDIRECT, LOOPBACK_REDIRECT]) {
+      const grants = fakeGrants();
+      const response = await call(
+        new Request(
+          await authorizeUrl({
+            scope: 'openid',
+            prompt: 'none',
+            acr_values: UTS_ACR_AAL2,
+            redirect_uri: redirectUri,
+          })
+        ),
+        oauthDeps(grants.access, {
+          clients: cimdClients,
+          handoff: approving(future, [], ['oauth']),
+        })
+      );
+      expect(response.status, redirectUri).toBe(400);
+      expect(response.headers.get('Location'), redirectUri).toBeNull();
+      expect(await errorOf(response), redirectUri).toBe('unmet_authentication_requirements');
+      expect(grants.calls).toEqual([]);
+    }
+  });
+
+  it('states the sign-in level as acr in the access and ID tokens', async () => {
+    const { body } = await oidcSignIn();
+    expect(decodeJwt(body.access_token).acr).toBe(UTS_ACR_AAL2);
+    const { payload } = await jwtVerify(body.id_token ?? '', createLocalJWKSet(await keySet()), {
+      issuer: ISSUER,
+      audience: CLIENT_ID,
+      typ: 'JWT',
+      algorithms: ['ML-DSA-87', 'EdDSA'],
+    });
+    expect(payload.acr).toBe(UTS_ACR_AAL2);
+    expect(payload.amr).toEqual(['mfa', 'pop', 'user']);
+  });
+});
+
+describe('OIDC /userinfo', () => {
+  it('answers GET and POST with sub, email and email_verified for the code flow access token', async () => {
+    const { body } = await oidcSignIn();
+    const accessClaims = decodeJwt(body.access_token);
+    for (const method of ['GET', 'POST']) {
+      const store = recordingRead({ email: EMAIL, emailVerified: true });
+      const response = await handleUserinfo(
+        userinfoRequest(body.access_token, method),
+        userinfoDeps(store.read)
+      );
+      expect(response.status, method).toBe(200);
+      expect(response.headers.get('Cache-Control'), method).toBe('no-store');
+      expect(response.headers.get('Pragma'), method).toBe('no-cache');
+      expect(await response.json(), method).toEqual({
+        sub: ACCOUNT,
+        email: EMAIL,
+        email_verified: true,
+      });
+      expect(store.queries, method).toEqual([
+        {
+          accountId: ACCOUNT,
+          familyId: accessClaims.sid,
+          clientId: CLIENT_ID,
+          iatSeconds: accessClaims.iat,
+          kid: decodeProtectedHeader(body.access_token).kid,
+          includeEmail: true,
+        },
+      ]);
+    }
+  });
+
+  it('answers sub alone for uts:openid, and an unverified email as email_verified false', async () => {
+    const plain = recordingRead({ email: null, emailVerified: false });
+    const response = await handleUserinfo(
+      userinfoRequest(await accessToken()),
+      userinfoDeps(plain.read)
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ sub: ACCOUNT });
+    expect(plain.queries.map(query => query.includeEmail)).toEqual([false]);
+
+    const unverified = await handleUserinfo(
+      userinfoRequest(await accessToken({ scope: UTS_OPENID_EMAIL_SCOPE })),
+      userinfoDeps(recordingRead({ email: EMAIL, emailVerified: false }).read)
+    );
+    expect(await unverified.json()).toEqual({ sub: ACCOUNT, email: EMAIL, email_verified: false });
+  });
+
+  it('serves CORS through the mint Worker and refuses a missing token, a non-OIDC scope, a gateway token and an ID Token', async () => {
+    const preflight = await fetchMint(
+      new Request(`${ISSUER}/userinfo`, {
+        method: 'OPTIONS',
+        headers: { Origin: 'https://app.example.com', 'Access-Control-Request-Method': 'GET' },
+      })
+    );
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(preflight.headers.get('Access-Control-Allow-Methods')).toBe('GET, POST, OPTIONS');
+    expect(preflight.headers.get('Access-Control-Allow-Headers')).toBe(
+      'Authorization, Accept, Content-Type'
+    );
+
+    const missing = await fetchMint(userinfoRequest(null));
+    expect(missing.status).toBe(401);
+    expect(missing.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(missing.headers.get('Access-Control-Expose-Headers')).toContain('WWW-Authenticate');
+    expect(missing.headers.get('WWW-Authenticate')).toBe(
+      `Bearer resource_metadata="${ISSUER}/.well-known/oauth-protected-resource"`
+    );
+
+    // A valid `uts` token of the client whose scope is not an OIDC scope.
+    const wrongScope = await fetchMint(
+      userinfoRequest(await accessToken({ scope: UTS_PATS_MANAGE_SCOPE }))
+    );
+    expect(wrongScope.status).toBe(403);
+    expect(wrongScope.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(wrongScope.headers.get('WWW-Authenticate')).toContain(
+      'error="insufficient_scope", scope="openid"'
+    );
+    expect(await errorOf(wrongScope)).toBe('insufficient_scope');
+
+    // The gateway token of the same response is for another audience; the ID Token is no access
+    // token (`typ: JWT`, no `scope`). Neither reaches the store.
+    const { body } = await oidcSignIn();
+    for (const token of [body.issued_tokens[1]?.access_token ?? '', body.id_token ?? '']) {
+      const refused = await fetchMint(userinfoRequest(token));
+      expect(refused.status).toBe(401);
+      expect(refused.headers.get('WWW-Authenticate')).toContain('error="invalid_token"');
+      expect(refused.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    }
+    expect(
+      (await handleUserinfo(userinfoRequest(body.id_token ?? ''), userinfoDeps(unexpectedRead)))
+        .status
+    ).toBe(401);
+
+    const put = await fetchMint(userinfoRequest(body.access_token, 'PUT'));
+    expect(put.status).toBe(405);
+    expect(put.headers.get('Allow')).toBe('GET, POST, OPTIONS');
+  });
+
+  it('advertises the OIDC wire scopes in the protected-resource metadata its challenges name', async () => {
+    // The insufficient_scope challenge of /userinfo names its resource metadata and `openid`.
+    const denied = await fetchMint(
+      userinfoRequest(await accessToken({ scope: UTS_PATS_MANAGE_SCOPE }))
+    );
+    expect(denied.status).toBe(403);
+    const challenge = denied.headers.get('WWW-Authenticate') ?? '';
+    expect(challenge).toContain('scope="openid"');
+    const metadataUrl = /resource_metadata="([^"]+)"/.exec(challenge)?.[1];
+    expect(metadataUrl).toBe(`${ISSUER}/.well-known/oauth-protected-resource`);
+
+    const response = await fetchMint(new Request(metadataUrl ?? ''));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toContain('application/json');
+    expect(response.headers.get('Cache-Control')).toBe('public, max-age=300');
+    expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    const document = ProtectedResourceMetadataSchema.parse(await response.json());
+    expect(document.resource).toBe(ISSUER);
+    expect(document.authorization_servers).toEqual([ISSUER]);
+    expect(document.bearer_methods_supported).toEqual(['header']);
+    expect(document.scopes_supported).toEqual(
+      expect.arrayContaining([UTS_PATS_MANAGE_SCOPE, 'uts:bot-keys.manage', ...OIDC_WIRE_SCOPES])
+    );
+    expect(document.scopes_supported.filter(scope => scope === 'openid')).toHaveLength(1);
+    expect(document.scopes_supported.filter(scope => scope.startsWith('uts:openid'))).toEqual([]);
+  });
+
+  it('refuses a first-party token, a malformed header, and a token whose grant family ended', async () => {
+    // OIDC is third-party only: a first-party token with an OIDC scope never reaches the store.
+    for (const authorization of [
+      `Bearer ${await accessToken({ client_id: 'kilo-cli' })}`,
+      `Basic ${await accessToken()}`,
+      'Bearer not a token',
+    ]) {
+      const response = await handleUserinfo(
+        new Request(`${ISSUER}/userinfo`, { headers: { Authorization: authorization } }),
+        userinfoDeps(unexpectedRead)
+      );
+      expect(response.status, authorization).toBe(401);
+      expect(response.headers.get('WWW-Authenticate')).toContain('error="invalid_token"');
+    }
+
+    // The store finds no live account, family and key for the token: a revoked family.
+    const revoked = recordingRead(null);
+    const response = await handleUserinfo(
+      userinfoRequest(await accessToken({ scope: UTS_OPENID_EMAIL_SCOPE })),
+      userinfoDeps(revoked.read)
+    );
+    expect(response.status).toBe(401);
+    expect(response.headers.get('WWW-Authenticate')).toContain('error="invalid_token"');
+    expect(await response.json()).not.toHaveProperty('sub');
+    expect(revoked.queries.map(query => query.familyId)).toEqual([FAMILY]);
+  });
+
+  it('answers a retryable 503 when the signer keys or the store cannot answer', async () => {
+    const token = await accessToken();
+    const noKeys = await handleUserinfo(
+      userinfoRequest(token),
+      userinfoDeps(unexpectedRead, { keys: async () => ({ status: 'unavailable' }) })
+    );
+    expect(noKeys.status).toBe(503);
+    expect(noKeys.headers.get('Retry-After')).toBe('2');
+
+    const failing = await handleUserinfo(
+      userinfoRequest(token),
+      userinfoDeps(async () => {
+        throw storeFailure('retryable');
+      })
+    );
+    expect(failing.status).toBe(503);
+    expect(failing.headers.get('Retry-After')).toBe('2');
+
+    const unbound = await fetchMint(userinfoRequest(token), { ...env, IDENTITY_STORE: undefined });
+    expect(unbound.status).toBe(503);
+    expect(unbound.headers.get('Retry-After')).toBe('2');
+  });
+});

@@ -7,6 +7,7 @@ import {
   refreshWorktreeChangesOutputSchema,
   worktreeFileIdentity,
   type GetWorktreeFileOutput,
+  type RefreshWorktreeChangesOutput,
   type WorktreeChangesSnapshot,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
@@ -48,6 +49,68 @@ async function readSessionChangeStates(
   return await sessionStub(ctx, workspace, session).getWorktreeChangeStates();
 }
 
+const SIBLING_PROBE_BATCH_SIZE = 6;
+
+type SessionHit<T> =
+  | { found: true; session: WorkspaceRootSession; value: T }
+  | { found: false; session: null; value: null };
+
+/**
+ * Probes the first session alone so the common single-hit case stays at one
+ * RPC, then fills the remaining sessions in bounded concurrent batches. Within
+ * a batch the first hit in session order wins without waiting for later
+ * siblings, and later batches are not dispatched. Errors are ignored when
+ * another session yields a hit, but propagated when no session does.
+ */
+async function findSession<T>(
+  sessions: readonly WorkspaceRootSession[],
+  probe: (session: WorkspaceRootSession) => Promise<T | null>,
+  fastPathFirst = true
+): Promise<SessionHit<T>> {
+  let remaining = sessions;
+  let lastError: unknown;
+  let hasError = false;
+
+  if (fastPathFirst) {
+    const [first, ...siblings] = sessions;
+    if (first === undefined) return { found: false, session: null, value: null };
+    try {
+      const value = await probe(first);
+      if (value !== null) return { found: true, session: first, value };
+    } catch (error) {
+      lastError = error;
+      hasError = true;
+    }
+    remaining = siblings;
+  }
+
+  for (let index = 0; index < remaining.length; index += SIBLING_PROBE_BATCH_SIZE) {
+    const batch = remaining.slice(index, index + SIBLING_PROBE_BATCH_SIZE);
+    const outcomes = batch.map(session =>
+      probe(session).then(
+        value => ({ status: 'fulfilled' as const, value }),
+        (reason: unknown) => ({ status: 'rejected' as const, reason })
+      )
+    );
+    for (let offset = 0; offset < outcomes.length; offset += 1) {
+      const session = batch[offset];
+      const outcome = await outcomes[offset];
+      if (session === undefined || outcome === undefined) continue;
+      if (outcome.status === 'fulfilled') {
+        if (outcome.value !== null) {
+          return { found: true, session, value: outcome.value };
+        }
+      } else {
+        lastError = outcome.reason;
+        hasError = true;
+      }
+    }
+  }
+
+  if (hasError) throw lastError;
+  return { found: false, session: null, value: null };
+}
+
 /**
  * The workspace's shared checkout is stored once per `worktreeId`, so every
  * root session reads the same durable snapshot. Any root with a saved capture
@@ -59,16 +122,11 @@ async function resolveWorkspaceChangeStates(
   ctx: Pick<TRPCContext, 'env'>,
   workspace: CloudAgentWorkspaceSummary
 ): Promise<{ session: WorkspaceRootSession; result: WorkspaceChangeStates | null } | null> {
-  let lastError: unknown;
-  for (const session of workspace.sessions) {
-    try {
-      const result = await readSessionChangeStates(ctx, workspace, session);
-      if (result.snapshot) return { session, result };
-    } catch (error) {
-      lastError = error;
-    }
-  }
-  if (lastError !== undefined) throw lastError;
+  const found = await findSession(workspace.sessions, async session => {
+    const result = await readSessionChangeStates(ctx, workspace, session);
+    return result.snapshot ? result : null;
+  });
+  if (found.found) return { session: found.session, result: found.value };
   const [session] = workspace.sessions;
   return session === undefined ? null : { session, result: null };
 }
@@ -126,22 +184,24 @@ function buildComparisons(
   }
   const groups = snapshot.repositories.map(repository => ({
     repository,
+    identity: repositoryIdentity(repository),
+    prefix: repository.path === '' ? '' : `${repository.path}/`,
     files: [] as SnapshotFile[],
   }));
+  const matchers = groups
+    .slice()
+    .sort((a, b) => b.repository.path.length - a.repository.path.length);
   for (const file of snapshot.files) {
-    const owner = snapshot.repositories
-      .filter(repository => repository.path === '' || file.path.startsWith(`${repository.path}/`))
-      .sort((a, b) => b.path.length - a.path.length)[0];
-    const group = groups.find(candidate => candidate.repository === owner);
-    if (owner === undefined || group === undefined) return null;
+    const group = matchers.find(candidate => file.path.startsWith(candidate.prefix));
+    if (group === undefined) return null;
     group.files.push(file);
   }
-  return groups.map(({ repository, files }) => ({
-    repository: repositoryIdentity(repository),
+  return groups.map(({ repository, identity, files }) => ({
+    repository: identity,
     comparison: repository.comparison,
     truncated: snapshot.truncated || repository.truncated,
     files: files.map(file =>
-      projectFile(file, byIdentity.get(worktreeFileIdentity(file)), repositoryIdentity(repository))
+      projectFile(file, byIdentity.get(worktreeFileIdentity(file)), identity)
     ),
   }));
 }
@@ -223,44 +283,109 @@ export const getHostedWorkspaceChangeFile = protectedProcedure
   .output(getHostedWorkspaceChangeFileOutput)
   .query(async ({ input, ctx }) => {
     const workspace = await getAuthorizedHostedWorkspace(ctx, input);
-    const resolved = await resolveWorkspaceChangeStates(ctx, workspace);
-    if (resolved === null) {
-      return {
-        status: 'not_captured' as const,
-        file: null,
-        capturedAt: null,
-        comparison: null,
-        currentRevision: null,
-      };
+    const found = await findSession(workspace.sessions, async session => {
+      const result = getWorktreeFileOutputSchema.parse(
+        await sessionStub(ctx, workspace, session).getWorktreeFile({
+          path: input.path,
+          ...(input.scope === undefined ? {} : { scope: input.scope }),
+          expectedRevision: input.expectedRevision,
+        })
+      );
+      return result.status === 'not_captured' ? null : result;
+    });
+    if (!found.found) {
+      return projectFileResult({ status: 'not_captured' });
     }
-    const result = getWorktreeFileOutputSchema.parse(
-      await sessionStub(ctx, workspace, resolved.session).getWorktreeFile({
-        path: input.path,
-        ...(input.scope === undefined ? {} : { scope: input.scope }),
-        expectedRevision: input.expectedRevision,
-      })
-    );
-    return projectFileResult(result);
+    return projectFileResult(found.value);
   });
+
+async function finishRefresh(
+  ctx: Pick<TRPCContext, 'env'>,
+  workspace: CloudAgentWorkspaceSummary,
+  session: WorkspaceRootSession,
+  refresh: RefreshWorktreeChangesOutput,
+  probed?: WorkspaceChangeStates
+) {
+  if (refresh.snapshot === null) {
+    return {
+      status: refresh.status,
+      changes: buildChanges(workspace.workspaceId, null),
+    };
+  }
+  if (refresh.snapshot.files.length === 0) {
+    return {
+      status: refresh.status,
+      changes: buildChanges(workspace.workspaceId, { snapshot: refresh.snapshot, states: [] }),
+    };
+  }
+  let states: WorkspaceChangeStates;
+  if (
+    probed?.snapshot != null &&
+    refresh.status !== 'refreshed' &&
+    probed.snapshot.revision === refresh.snapshot.revision &&
+    probed.snapshot.capturedAt === refresh.snapshot.capturedAt
+  ) {
+    states = { snapshot: refresh.snapshot, states: probed.states };
+  } else {
+    states = await readSessionChangeStates(ctx, workspace, session);
+  }
+  return {
+    status: refresh.status,
+    changes: buildChanges(workspace.workspaceId, states),
+  };
+}
+
+async function refreshSibling(
+  ctx: Pick<TRPCContext, 'env'>,
+  workspace: CloudAgentWorkspaceSummary,
+  siblings: readonly WorkspaceRootSession[],
+  firstFailure: { error: unknown } | null,
+  fallbackStatus: RefreshWorktreeChangesOutput['status'] | null
+) {
+  const found = await findSession(
+    siblings,
+    async session => {
+      const result = await readSessionChangeStates(ctx, workspace, session);
+      return result.snapshot ? result : null;
+    },
+    false
+  );
+  if (!found.found) {
+    if (firstFailure !== null) throw firstFailure.error;
+    return {
+      status: fallbackStatus ?? 'failed',
+      changes: emptyChanges(workspace.workspaceId, 'not_captured'),
+    };
+  }
+  const refresh = refreshWorktreeChangesOutputSchema.parse(
+    await sessionStub(ctx, workspace, found.session).refreshWorktreeChanges()
+  );
+  return await finishRefresh(ctx, workspace, found.session, refresh, found.value);
+}
 
 export const refreshHostedWorkspaceChanges = protectedProcedure
   .input(getHostedWorkspaceChangesInput)
   .output(refreshHostedWorkspaceChangesOutput)
   .mutation(async ({ input, ctx }) => {
     const workspace = await getAuthorizedHostedWorkspace(ctx, input);
-    const resolved = await resolveWorkspaceChangeStates(ctx, workspace);
-    if (resolved === null) {
+    const [first, ...siblings] = workspace.sessions;
+    if (first === undefined) {
       return {
         status: 'failed' as const,
         changes: emptyChanges(workspace.workspaceId, 'not_captured'),
       };
     }
-    const refresh = refreshWorktreeChangesOutputSchema.parse(
-      await sessionStub(ctx, workspace, resolved.session).refreshWorktreeChanges()
-    );
-    const states = await readSessionChangeStates(ctx, workspace, resolved.session);
-    return {
-      status: refresh.status,
-      changes: buildChanges(workspace.workspaceId, states),
-    };
+    let refresh: RefreshWorktreeChangesOutput;
+    try {
+      refresh = refreshWorktreeChangesOutputSchema.parse(
+        await sessionStub(ctx, workspace, first).refreshWorktreeChanges()
+      );
+    } catch (error) {
+      if (siblings.length === 0) throw error;
+      return await refreshSibling(ctx, workspace, siblings, { error }, null);
+    }
+    if (refresh.status !== 'refreshed' && refresh.snapshot === null && siblings.length > 0) {
+      return await refreshSibling(ctx, workspace, siblings, null, refresh.status);
+    }
+    return await finishRefresh(ctx, workspace, first, refresh);
   });

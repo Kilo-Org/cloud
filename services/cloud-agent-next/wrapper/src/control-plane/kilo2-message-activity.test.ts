@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { kilo2MessageSchema } from './kilo2-api.js';
-import { kilo2MessageActivity, kilo2PartId } from './kilo2-message-activity.js';
+import { kilo2MessageActivity, kilo2MessageRole, kilo2PartId } from './kilo2-message-activity.js';
 
 const parse = (value: unknown) => kilo2MessageSchema.parse(value);
 
@@ -198,6 +198,18 @@ describe('Kilo v2 message activity', () => {
     const liveTool = activity?.parts[1]?.tool as Record<string, unknown> | undefined;
     expect(liveTool?.command).toBeUndefined();
     expect(liveTool?.exit).toBeUndefined();
+  });
+
+  it('classifies message roles before projecting activity', () => {
+    const role = (value: unknown) => kilo2MessageRole(parse(value));
+    const compact = (status: string) =>
+      parse({ id: 'msg_c', type: 'compaction', status, time: { created: 1 } });
+    expect(role({ id: 'msg_u', type: 'user', time: { created: 1 } })).toBe('user');
+    expect(role({ id: 'msg_s', type: 'synthetic', time: { created: 1 } })).toBe('user');
+    expect(role({ id: 'msg_a', type: 'assistant', time: { created: 1 } })).toBe('assistant');
+    expect(role(compact('running'))).toBeUndefined();
+    expect(role(compact('completed'))).toBe('assistant');
+    expect(role({ id: 'msg_o', type: 'note', time: { created: 1 } })).toBeUndefined();
   });
 
   it('reads prompts as user messages and only completed compactions as model work', () => {

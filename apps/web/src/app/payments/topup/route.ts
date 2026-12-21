@@ -47,7 +47,7 @@ function validateAmount(amountParam: string | null): AmountValidationResult {
 }
 
 export async function POST(request: NextRequest): Promise<NextResponse<unknown>> {
-  const { user: currentUser } = await getUserFromAuth({ adminOnly: false });
+  const { user: currentUser, signedOrganizationId } = await getUserFromAuth({ adminOnly: false });
   const kiloUserId = currentUser?.id;
   if (!kiloUserId) return NextResponse.redirect(new URL('/users/sign_in', request.url));
 
@@ -92,6 +92,12 @@ export async function POST(request: NextRequest): Promise<NextResponse<unknown>>
     accountUsedMicrodollars = orgContext.data.organization.microdollars_used;
     stripeCustomerId = await getOrCreateStripeCustomerIdForOrganization(organizationId);
   } else {
+    if (signedOrganizationId !== undefined) {
+      return NextResponse.json(
+        { error: 'org_mismatch' },
+        { status: 403, headers: { 'cache-control': 'no-store' } }
+      );
+    }
     stripeCustomerId = currentUser.stripe_customer_id;
   }
 

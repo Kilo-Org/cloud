@@ -8,6 +8,7 @@ import {
   type UserBearerEnv,
 } from '@kilocode/worker-uts-auth';
 import {
+  SANDBOX_V1_SCOPES,
   UTS_ENDPOINTS,
   UTS_PAT_LOOKUP_PATH,
   UtsPatLookupResultSchema,
@@ -23,11 +24,14 @@ import type { HonoExecutionContext } from '@kilocode/worker-utils/sts-sender';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { readCloudAgentNextSecret } from '../secrets.js';
-import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
+import { stsBrokerProof, readCloudAgentNextSecret } from '../secrets.js';
+import { diagnosticCause, logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type { Env } from '../types.js';
+import { cloudAgentFeedEnv } from '../uts/feed-auth.js';
 import { V1Failure, authenticationUnavailable, forbidden, unauthorized } from './errors.js';
+import { verifyFactoryGrant, type FactoryGrant } from './factory-workflow.js';
 import {
+  FACTORY_WORKFLOW_ROUTES,
   V1_ENTITLEMENT_EXEMPT_ROUTES,
   V1_PUBLIC_ROUTE_IDS,
   V1_ROUTES,
@@ -39,23 +43,37 @@ import type { V1Principal } from './admission.js';
 /** The verified proof one `/v1` request carries into its handler. */
 export type V1Auth = {
   principal: V1Principal;
-  credential: 'access_token' | 'pat';
-  previewCredential: PreviewCredential;
   scope: SandboxV1Scope;
   /**
    * A short-lived Worker-internal credential for this caller. It stays inside the Worker and is
    * used for the balance receiver and for chat metadata; it never reaches a sandbox or response.
    */
   token: string;
-  /** Re-proves the credential against the live revocation state; used by long-lived streams. */
+  /**
+   * Re-proves the credential against the live revocation state; used by long-lived streams.
+   * Throws a 503 `V1Failure` when the check cannot run, distinct from a revoked credential.
+   */
   revalidate: () => Promise<boolean>;
-};
+} & (
+  | { credential: 'access_token' | 'pat'; previewCredential: PreviewCredential; factory?: never }
+  | {
+      credential: 'workflow';
+      previewCredential: { kind: 'workflow'; exp: number };
+      factory: FactoryGrant;
+    }
+);
 
 const AUDIENCE = 'cloud-agent-next';
+/** Short bounded cache so repeated revalidation does not query Postgres on every check. */
+export const ACCOUNT_REVALIDATION_CACHE_TTL_MS = 2_000;
+export const ACCOUNT_REVALIDATION_CACHE_MAX_ENTRIES = 256;
+export const ORG_REVALIDATION_CACHE_TTL_MS = 2_000;
+export const ORG_REVALIDATION_CACHE_MAX_ENTRIES = 256;
 
 type GateEnv = UserBearerEnv & {
   workerEnv: Env;
   ctx?: HonoExecutionContext;
+  factory?: FactoryGrant;
 };
 
 function logRefusal(routeId: V1RouteId, reason: string, extra: Record<string, unknown> = {}): void {
@@ -73,8 +91,7 @@ function utsEnvironment(env: Env): UtsEnvironment | null {
 
 function gateEnvOf(env: Env, ctx?: HonoExecutionContext): GateEnv {
   return {
-    environment: env.ENVIRONMENT,
-    feed: env.UTS_FEED,
+    ...cloudAgentFeedEnv(env),
     workerEnv: env,
     ...(ctx === undefined ? {} : { ctx }),
   };
@@ -99,7 +116,7 @@ function clientAddress(request: Request, environment: UtsEnvironment | null): st
   return null;
 }
 
-function toSsoProof(proof: UtsAuthOrgProof) {
+function toSsoProof(proof: Exclude<UtsAuthOrgProof, { kind: 'workflow' }>) {
   if (proof.kind === 'pat') {
     return patSsoProof({
       tokenOrganizationId: proof.tokenOrganizationId,
@@ -118,6 +135,22 @@ async function authorizeOrganization(
   input: { userId: string; orgId: string; proof: UtsAuthOrgProof }
 ): Promise<UtsAuthOrgDecision> {
   try {
+    if (input.proof.kind === 'workflow') {
+      const { grantId, workload } = input.proof;
+      if (workload !== 'factory') return 'not_member';
+      const binding = await verifyFactoryGrant(
+        gateEnv.workerEnv,
+        {
+          grantId,
+          userId: input.userId,
+          orgId: input.orgId,
+        },
+        gateEnv.ctx
+      );
+      if (binding === null) return 'not_member';
+      gateEnv.factory = { ...binding, grantId };
+      return 'admitted';
+    }
     const db = getWorkerDb(gateEnv.workerEnv.HYPERDRIVE.connectionString, {
       statement_timeout: 2_000,
     });
@@ -138,7 +171,9 @@ async function lookupPatAtUts(
 ): Promise<unknown> {
   const environment = utsEnvironment(gateEnv.workerEnv);
   if (environment === null) return { status: 'unavailable', retryAfterSeconds: 2 };
-  const caller = await readStsToken(gateEnv.workerEnv.STS, STS_UTS_PAT_LOOKUP, gateEnv.ctx);
+  const caller = await readStsToken(gateEnv.workerEnv.STS, STS_UTS_PAT_LOOKUP, gateEnv.ctx, {
+    brokerProof: stsBrokerProof(gateEnv.workerEnv),
+  });
   if (caller.kind !== 'token') return { status: 'unavailable', retryAfterSeconds: 2 };
   const issuer = UTS_ENDPOINTS[environment].issuer;
   const timeout = AbortSignal.timeout(4_500);
@@ -182,15 +217,16 @@ function buildRoutes(): Readonly<Record<V1RouteId, UtsAuthRoute>> {
       scopes: [first, ...rest],
       tenant: 'personal_or_org',
       allowPat: true,
+      ...(FACTORY_WORKFLOW_ROUTES.has(definition.id)
+        ? { workflow: { workload: 'factory', scope: SANDBOX_V1_SCOPES.use } }
+        : {}),
     };
   }
   return routes;
 }
 
 /**
- * Single compile-time-enforced UTS gate for `/v1`: verifies both interactive UTS access tokens
- * and unified PATs (`POST /internal/pats/lookup`), resolves personal/org context uniformly, and
- * enforces live organization membership + `admitsSsoPolicy` before admitting any caller.
+ * Factory grants use the original SSO proof held by UTS, never an interactive session proof.
  */
 const v1AuthGate = createUtsAuthGate<Readonly<Record<V1RouteId, UtsAuthRoute>>, GateEnv>({
   audience: AUDIENCE,
@@ -263,7 +299,8 @@ async function workerTokenFor(
   orgId: string | null,
   expiresInSeconds: number,
   routeId: V1RouteId,
-  ctx?: HonoExecutionContext
+  ctx?: HonoExecutionContext,
+  factoryGrantId?: string
 ): Promise<string> {
   const account = await findKiloUserPepper(env.HYPERDRIVE.connectionString, userId);
   if (!account || account.pepper === null) throw unauthorized('Invalid or expired token');
@@ -278,7 +315,7 @@ async function workerTokenFor(
     secret,
     env: env.ENVIRONMENT,
     audience: CLOUD_AGENT_NEXT_AUDIENCE,
-    tokenPurpose: 'human-api',
+    tokenPurpose: factoryGrantId === undefined ? 'human-api' : 'internal-service',
     credentialExchange: false,
     expiresInSeconds,
     now: new Date(),
@@ -286,7 +323,8 @@ async function workerTokenFor(
       ...(orgId === null ? {} : { organizationId: orgId }),
       tokenSource: 'cloud-agent',
       runtimeAdmission: {
-        source: 'user',
+        source: factoryGrantId === undefined ? 'user' : 'automation',
+        ...(factoryGrantId === undefined ? {} : { factoryGrantId }),
         authorizationUserId: userId,
         authorizationPepper: account.pepper,
       },
@@ -302,7 +340,90 @@ async function revalidateOrg(
   proof: UtsAuthOrgProof
 ): Promise<boolean> {
   if (orgId === null) return true;
-  return (await authorizeOrganization(gateEnv, { userId, orgId, proof })) === 'admitted';
+  const decision = await authorizeOrganization(gateEnv, { userId, orgId, proof });
+  if (decision === 'unavailable') throw authenticationUnavailable();
+  return decision === 'admitted';
+}
+
+type AccountRevalidation = 'ok' | 'blocked' | 'missing';
+
+type CachedAccountRevalidation = {
+  result: AccountRevalidation;
+  expiresAt: number;
+};
+
+const accountRevalidationCache = new Map<string, CachedAccountRevalidation>();
+const accountRevalidationInflight = new Map<string, Promise<AccountRevalidation>>();
+
+export function clearAccountRevalidationCache(): void {
+  accountRevalidationCache.clear();
+  accountRevalidationInflight.clear();
+}
+
+function accountRevalidationKey(env: Env, userId: string): string {
+  return JSON.stringify([env.HYPERDRIVE.connectionString, userId]);
+}
+
+function readCachedAccountRevalidation(key: string): AccountRevalidation | undefined {
+  const entry = accountRevalidationCache.get(key);
+  if (entry === undefined) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    accountRevalidationCache.delete(key);
+    return undefined;
+  }
+  accountRevalidationCache.delete(key);
+  accountRevalidationCache.set(key, entry);
+  return entry.result;
+}
+
+function writeCachedAccountRevalidation(key: string, result: AccountRevalidation): void {
+  const now = Date.now();
+  accountRevalidationCache.delete(key);
+  while (accountRevalidationCache.size >= ACCOUNT_REVALIDATION_CACHE_MAX_ENTRIES) {
+    const oldest = accountRevalidationCache.keys().next().value;
+    if (oldest === undefined) break;
+    accountRevalidationCache.delete(oldest);
+  }
+  accountRevalidationCache.set(key, {
+    result,
+    expiresAt: now + ACCOUNT_REVALIDATION_CACHE_TTL_MS,
+  });
+}
+
+async function revalidateAccount(env: Env, userId: string): Promise<AccountRevalidation> {
+  const key = accountRevalidationKey(env, userId);
+  const cached = readCachedAccountRevalidation(key);
+  if (cached !== undefined) return cached;
+  const inflight = accountRevalidationInflight.get(key);
+  if (inflight !== undefined) return inflight;
+  const lookup = (async (): Promise<AccountRevalidation> => {
+    let account: Awaited<ReturnType<typeof findKiloUserPepper>>;
+    try {
+      account = await findKiloUserPepper(env.HYPERDRIVE.connectionString, userId);
+    } catch {
+      throw authenticationUnavailable();
+    }
+    const result: AccountRevalidation =
+      !account || account.pepper === null ? 'missing' : account.blocked ? 'blocked' : 'ok';
+    writeCachedAccountRevalidation(key, result);
+    return result;
+  })();
+  accountRevalidationInflight.set(key, lookup);
+  lookup
+    .finally(() => {
+      if (accountRevalidationInflight.get(key) === lookup) accountRevalidationInflight.delete(key);
+    })
+    .catch(() => {});
+  return lookup;
+}
+
+async function accountAllowsRevalidation(
+  env: Env,
+  userId: string,
+  routeId: V1RouteId
+): Promise<boolean> {
+  const account = await revalidateAccount(env, userId);
+  return account === 'ok' || (account === 'blocked' && V1_ENTITLEMENT_EXEMPT_ROUTES.has(routeId));
 }
 
 /**
@@ -359,32 +480,109 @@ export async function authenticateV1(
       token: workerToken,
       revalidate: async () => {
         if (Math.floor(Date.now() / 1000) >= decision.pat.expiresAt) return false;
-        const again = await v1AuthGate
-          .checkPatRecord({ sub: userId, patId }, gateEnv, waitUntil, 'refresh')
-          .catch(() => null);
-        return again?.ok === true && (await revalidateOrg(gateEnv, userId, orgId, patProof));
+        let again: Awaited<ReturnType<typeof v1AuthGate.checkPatRecord>>;
+        try {
+          again = await v1AuthGate.checkPatRecord(
+            { sub: userId, patId },
+            gateEnv,
+            waitUntil,
+            'refresh'
+          );
+        } catch {
+          throw authenticationUnavailable();
+        }
+        if (!again.ok) {
+          if (again.status === 503) throw authenticationUnavailable();
+          return false;
+        }
+        if (!(await revalidateOrg(gateEnv, userId, orgId, patProof))) return false;
+        return accountAllowsRevalidation(env, userId, routeId);
       },
     };
   }
 
   const { claims, sessionId, kid } = decision;
-  if (sessionId === null || kid === undefined) throw unauthorized('Invalid or expired token');
+  const factory = gateEnv.factory;
+  const sid = factory?.grantId ?? sessionId;
+  if (
+    sid === null ||
+    kid === undefined ||
+    (claims.workflow_grant === true) !== (factory !== undefined)
+  ) {
+    throw unauthorized('Invalid or expired token');
+  }
   const remaining = claims.exp - Math.floor(Date.now() / 1000);
   if (remaining <= 0) throw unauthorized('Invalid or expired token');
-  const workerToken = await workerTokenFor(env, userId, orgId, remaining, routeId, ctx);
-  const record = { sub: userId, sid: sessionId, issuedAt: claims.iat, kid };
-  const interactiveProof: UtsAuthOrgProof = {
-    kind: 'interactive',
-    amr: claims.amr,
-    tokenOrganizationId: orgId,
-    ssoOrganizationId: claims.sso_org ?? null,
-  };
-  return {
+  const workerToken = await workerTokenFor(
+    env,
+    userId,
+    orgId,
+    remaining,
+    routeId,
+    ctx,
+    factory?.grantId
+  );
+  const record = { sub: userId, sid, issuedAt: claims.iat, kid };
+  const common = {
     principal: { userId, orgId },
+    scope,
+    token: workerToken,
+    revalidate: async () => {
+      if (Math.floor(Date.now() / 1000) >= claims.exp) return false;
+      let again: Awaited<ReturnType<typeof v1AuthGate.checkTokenRecord>>;
+      try {
+        again = await v1AuthGate.checkTokenRecord(record, gateEnv, waitUntil, 'refresh');
+      } catch {
+        throw authenticationUnavailable();
+      }
+      if (!again.ok) {
+        if (again.status === 503) throw authenticationUnavailable();
+        return false;
+      }
+      if (factory !== undefined) {
+        if (orgId === null) return false;
+        const binding = await verifyFactoryGrant(env, { userId, orgId, grantId: sid }, ctx);
+        return (
+          binding !== null &&
+          binding.activationVersion === factory.activationVersion &&
+          binding.repository === factory.repository &&
+          binding.workspaceId === factory.workspaceId &&
+          binding.workflowId === factory.workflowId &&
+          Math.floor(Date.now() / 1000) < claims.exp &&
+          (await accountAllowsRevalidation(env, userId, routeId))
+        );
+      }
+      if (
+        !(await revalidateOrg(gateEnv, userId, orgId, {
+          kind: 'interactive',
+          amr: claims.amr,
+          tokenOrganizationId: orgId,
+          ssoOrganizationId: claims.sso_org ?? null,
+        }))
+      ) {
+        return false;
+      }
+      return accountAllowsRevalidation(env, userId, routeId);
+    },
+  };
+  if (factory !== undefined) {
+    logControlDiagnostic('cloud_agent_sandbox_v1_workflow_admitted', {
+      route: diagnosticCause(routeId),
+      actor: 'factory',
+    });
+    return {
+      ...common,
+      credential: 'workflow',
+      factory,
+      previewCredential: { kind: 'workflow', exp: claims.exp },
+    };
+  }
+  return {
+    ...common,
     credential: 'access_token',
     previewCredential: {
       kind: 'access_token',
-      sid: sessionId,
+      sid,
       kid,
       issuedAt: claims.iat,
       exp: claims.exp,
@@ -392,31 +590,112 @@ export async function authenticateV1(
       ...(claims.org === undefined ? {} : { org: claims.org }),
       ...(claims.sso_org === undefined ? {} : { sso_org: claims.sso_org }),
     },
-    scope,
-    token: workerToken,
-    revalidate: async () => {
-      if (Math.floor(Date.now() / 1000) >= claims.exp) return false;
-      const again = await v1AuthGate
-        .checkTokenRecord(record, gateEnv, waitUntil, 'refresh')
-        .catch(() => null);
-      return again?.ok === true && (await revalidateOrg(gateEnv, userId, orgId, interactiveProof));
-    },
   };
+}
+
+type CachedOrgRevalidation = { expiresAt: number };
+
+const orgRevalidationCache = new Map<string, CachedOrgRevalidation>();
+const orgRevalidationInflight = new Map<string, Promise<UtsAuthOrgDecision>>();
+/** Bumped whenever an admitted cache entry would be stale, so in-flight writes cannot repopulate it. */
+let orgRevalidationEpoch = 0;
+
+export function clearOrgRevalidationCache(): void {
+  orgRevalidationEpoch += 1;
+  orgRevalidationCache.clear();
+  orgRevalidationInflight.clear();
+}
+
+function orgRevalidationKey(
+  gateEnv: GateEnv,
+  userId: string,
+  orgId: string,
+  proof: UtsAuthOrgProof
+): string {
+  return JSON.stringify([gateEnv.workerEnv.HYPERDRIVE.connectionString, userId, orgId, proof]);
+}
+
+function readCachedOrgRevalidation(key: string, expiresAtMs: number): boolean {
+  const entry = orgRevalidationCache.get(key);
+  if (entry === undefined) return false;
+  const now = Date.now();
+  if (entry.expiresAt <= now || expiresAtMs <= now) {
+    orgRevalidationCache.delete(key);
+    return false;
+  }
+  orgRevalidationCache.delete(key);
+  orgRevalidationCache.set(key, entry);
+  return true;
+}
+
+function writeCachedOrgRevalidation(key: string, expiresAtMs: number | undefined): void {
+  const now = Date.now();
+  const expiresAt = Math.min(now + ORG_REVALIDATION_CACHE_TTL_MS, expiresAtMs ?? Infinity);
+  orgRevalidationCache.delete(key);
+  if (expiresAt <= now) return;
+  while (orgRevalidationCache.size >= ORG_REVALIDATION_CACHE_MAX_ENTRIES) {
+    const oldest = orgRevalidationCache.keys().next().value;
+    if (oldest === undefined) break;
+    orgRevalidationCache.delete(oldest);
+  }
+  orgRevalidationCache.set(key, { expiresAt });
+}
+
+async function authorizePreviewOrganization(
+  gateEnv: GateEnv,
+  input: { userId: string; orgId: string; proof: UtsAuthOrgProof },
+  options: { fresh: boolean; expiresAtMs: number | undefined }
+): Promise<UtsAuthOrgDecision> {
+  const epoch = orgRevalidationEpoch;
+  const key = orgRevalidationKey(gateEnv, input.userId, input.orgId, input.proof);
+  if (!options.fresh) {
+    if (readCachedOrgRevalidation(key, options.expiresAtMs ?? Infinity)) return 'admitted';
+    const inflight = orgRevalidationInflight.get(key);
+    if (inflight !== undefined) return inflight;
+  }
+  const lookup = (async (): Promise<UtsAuthOrgDecision> => {
+    const decision = await authorizeOrganization(gateEnv, input);
+    if (decision !== 'admitted') {
+      orgRevalidationCache.delete(key);
+      if (options.fresh) {
+        // A fresh denial invalidates any older lookup that is still in flight for this key.
+        orgRevalidationEpoch += 1;
+        orgRevalidationInflight.delete(key);
+      }
+      return decision;
+    }
+    if (orgRevalidationEpoch === epoch) writeCachedOrgRevalidation(key, options.expiresAtMs);
+    return decision;
+  })();
+  if (options.fresh) return lookup;
+  orgRevalidationInflight.set(key, lookup);
+  lookup
+    .finally(() => {
+      if (orgRevalidationInflight.get(key) === lookup) orgRevalidationInflight.delete(key);
+    })
+    .catch(() => {});
+  return lookup;
 }
 
 /** Recheck the verified credential that issued a single-use preview ticket. */
 export async function revalidatePreviewCredential(
   env: Env,
   principal: V1Principal,
-  credential: PreviewCredential,
-  ctx?: HonoExecutionContext
+  credential: V1Auth['previewCredential'],
+  ctx?: HonoExecutionContext,
+  options?: { fresh?: boolean }
 ): Promise<boolean> {
-  if (utsEnvironment(env) === null || credential.exp <= Math.floor(Date.now() / 1000)) {
+  if (
+    credential.kind === 'workflow' ||
+    utsEnvironment(env) === null ||
+    credential.exp <= Math.floor(Date.now() / 1000)
+  ) {
     return false;
   }
   if (env.UTS_FEED === undefined) {
     throw authenticationUnavailable();
   }
+  const fresh = options?.fresh !== false;
   const gateEnv = gateEnvOf(env, ctx);
   const waitUntil = waitFor(ctx);
   const checked =
@@ -425,18 +704,23 @@ export async function revalidatePreviewCredential(
           { sub: principal.userId, patId: credential.patId },
           gateEnv,
           waitUntil,
-          'refresh'
+          fresh ? 'refresh' : undefined
         )
       : await v1AuthGate.checkTokenRecord(
           { sub: principal.userId, ...credential },
           gateEnv,
           waitUntil,
-          'refresh'
+          fresh ? 'refresh' : undefined
         );
   if (!checked.ok && checked.status === 503) {
     throw authenticationUnavailable();
   }
   if (!checked.ok) return false;
+  const account = await revalidateAccount(env, principal.userId);
+  if (account === 'missing') return false;
+  if (account === 'blocked') {
+    throw forbidden('account_blocked', 'The account cannot use sandbox compute');
+  }
   if (principal.orgId !== null) {
     const proof: UtsAuthOrgProof =
       credential.kind === 'pat'
@@ -451,11 +735,15 @@ export async function revalidatePreviewCredential(
             tokenOrganizationId: credential.org ?? null,
             ssoOrganizationId: credential.sso_org ?? null,
           };
-    const orgDecision = await authorizeOrganization(gateEnv, {
-      userId: principal.userId,
-      orgId: principal.orgId,
-      proof,
-    });
+    const orgDecision = await authorizePreviewOrganization(
+      gateEnv,
+      {
+        userId: principal.userId,
+        orgId: principal.orgId,
+        proof,
+      },
+      { fresh, expiresAtMs: credential.exp * 1000 }
+    );
     if (orgDecision === 'unavailable') {
       throw new V1Failure(
         503,

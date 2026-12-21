@@ -32,9 +32,9 @@ git lfs install --skip-repo
 
 The `--skip-repo` flag avoids conflicts with the project's Husky hooks. Git LFS is used for large binary files (videos).
 
-### Node.js 24.22.1 (via nvm)
+### Node.js 24.24.0 (via nvm)
 
-The project requires Node.js 24.22.1 locally (see `.nvmrc`) and accepts any Node.js 24.x runtime in `package.json` `engines`.
+The project requires Node.js 24.24.0 locally (see `.nvmrc`) and accepts any Node.js 24.x runtime in `package.json` `engines`.
 
 ```bash
 brew install nvm
@@ -275,6 +275,8 @@ profiles bind the exact workload name and use the local feeds instead of hosted
 keys or legacy bearer credentials. Their synthetic secret values and the file-based
 local workload identities stay in the worktree's private `.wrangler/dev-auth`
 directory. Do not copy values from a hosted secret store into this directory.
+
+For the separately started Factory Worker, see the [local Factory STS handoff](docs/factory-workflow-rollout.md#local-factory-sts-handoff).
 
 For an isolated identity smoke test, bring up the local stack with offset zero
 and Event Service selected, and migrate the application database. Seed the same
@@ -919,7 +921,7 @@ If you see errors about unsupported Node.js versions, ensure you're using the pi
 
 ```bash
 nvm use
-node --version  # Should output v24.22.1
+node --version  # Should output v24.24.0
 ```
 
 ### Database connection errors

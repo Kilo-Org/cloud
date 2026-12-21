@@ -1,4 +1,7 @@
-import type { AwsStackProxyGrant } from '@kilocode/worker-utils/aws-stack-proxy';
+import type {
+  AwsStackProxyEgressCount,
+  AwsStackProxyGrant,
+} from '@kilocode/worker-utils/aws-stack-proxy';
 import { isAllowedEgressUrl } from '@kilocode/worker-utils/egress-allowlist';
 import type { EgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
 
@@ -19,6 +22,19 @@ export class ControlPlaneUnavailable extends Error {
   constructor() {
     super('AWS egress control plane unavailable');
     this.name = 'ControlPlaneUnavailable';
+  }
+}
+
+export type EgressLeaseFailure = Extract<
+  AwsStackProxyEgressCount['reason'],
+  'grant_connection_limit' | 'grant_unavailable' | 'audit_failed'
+>;
+
+/** A lease decision failed for a reason the proxy can count without user data. */
+export class EgressLeaseError extends ControlPlaneUnavailable {
+  constructor(readonly reason: EgressLeaseFailure) {
+    super();
+    this.name = 'EgressLeaseError';
   }
 }
 

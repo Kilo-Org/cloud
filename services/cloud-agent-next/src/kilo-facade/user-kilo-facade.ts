@@ -4,6 +4,7 @@ import { logger } from '../logger.js';
 import {
   cloudAgentWorktreeIdSchema,
   MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE,
+  sessionIdSchema,
   validateKiloSdkMessagesCursor,
   type CloudAgentRootSessionsPage,
 } from '@kilocode/session-ingest-contracts';
@@ -23,6 +24,7 @@ import type {
 import { getPgDb } from '../db/pg.js';
 import { listHostedRootSessions } from '../session-sync-root-sessions.js';
 import type { Env } from '../types.js';
+import { sessionIngest } from '../session-ingest-auth.js';
 import type { HostedTenant } from '../hosted-tenant.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
@@ -238,7 +240,7 @@ function parseRootSessionRoute(kiloPath: string): {
 }
 
 function isSessionIngestKiloSessionId(kiloSessionId: string): boolean {
-  return kiloSessionId.startsWith('ses_') && kiloSessionId.length === 30;
+  return sessionIdSchema.safeParse(kiloSessionId).success;
 }
 
 function missingRootKiloSessionResponse(): Response {
@@ -690,7 +692,12 @@ async function admitBasicPrompt(params: {
   try {
     return await preflightAndAdmitPromptMessage(
       { cloudAgentSessionId: params.cloudAgentSessionId, ...command },
-      { env: params.env, userId: params.userId, authToken: params.authToken },
+      {
+        env: params.env,
+        executionCtx: params.ctx,
+        userId: params.userId,
+        authToken: params.authToken,
+      },
       'kilo.prompt_async',
       () =>
         admitPrompt({
@@ -781,7 +788,7 @@ async function persistedSessionDetailResponse(params: {
   userId: string;
   kiloSessionId: string;
 }): Promise<Response> {
-  const snapshot = await params.env.SESSION_INGEST.getCloudAgentRootSessionSnapshot({
+  const snapshot = await sessionIngest(params.env).getCloudAgentRootSessionSnapshot({
     kiloUserId: params.userId,
     kiloSessionId: params.kiloSessionId,
   });
@@ -820,7 +827,7 @@ async function groupedPendingSessionDetailResponse(params: {
   kiloSessionId: string;
   cloudAgentSessionId: string;
 }): Promise<Response | null> {
-  const snapshot = await params.env.SESSION_INGEST.getCloudAgentRootSessionSnapshot({
+  const snapshot = await sessionIngest(params.env).getCloudAgentRootSessionSnapshot({
     kiloUserId: params.userId,
     kiloSessionId: params.kiloSessionId,
   });
@@ -957,7 +964,7 @@ async function persistedSessionMessagesResponse(params: {
   }
   if (params.query.before !== undefined && !validateKiloSdkMessagesCursor(params.query.before))
     return facadeError(400, 'KILO_QUERY_INVALID', 'Session messages before is not a valid cursor');
-  const result = await params.env.SESSION_INGEST.getCloudAgentRootSessionMessages({
+  const result = await sessionIngest(params.env).getCloudAgentRootSessionMessages({
     kiloUserId: params.userId,
     kiloSessionId: params.kiloSessionId,
     ...params.query,
@@ -1035,12 +1042,10 @@ export async function defaultResolveRootSessionForKiloSession(params: {
   tenant?: HostedTenant;
 }): Promise<{ cloudAgentSessionId: string } | null> {
   const lookup = { kiloUserId: params.userId, kiloSessionId: params.kiloSessionId };
+  const ingest = sessionIngest(params.env);
   return params.tenant
-    ? params.env.SESSION_INGEST.resolveTenantCloudAgentRootSession(
-        params.tenant.organizationId,
-        lookup
-      )
-    : params.env.SESSION_INGEST.resolveCloudAgentRootSessionForKiloSession(lookup);
+    ? ingest.resolveTenantCloudAgentRootSession(params.tenant.organizationId, lookup)
+    : ingest.resolveCloudAgentRootSessionForKiloSession(lookup);
 }
 
 /**
@@ -1452,7 +1457,9 @@ function nativeReadErrorResponse(outcome: NativeReadOutcome): Response {
           : 500;
     return facadeError(status, outcome.code, outcome.message);
   }
-  return Response.json(outcome.body);
+  return new Response(outcome.encodedBody, {
+    headers: { 'content-type': 'application/json' },
+  });
 }
 
 /**
@@ -1656,6 +1663,9 @@ async function answerHostedNativeInteraction(params: {
       message: outcome.message,
     });
   }
+  if (outcome.outcome === 'not_found') {
+    return missingRootKiloSessionResponse();
+  }
   if (outcome.outcome === 'unavailable') {
     return facadeError(500, 'KILO_FACADE_UNAVAILABLE', 'Durable prompt admission is unavailable');
   }
@@ -1738,7 +1748,12 @@ async function admitHostedCommand(params: {
   try {
     admission = await preflightAndAdmitPromptMessage(
       { cloudAgentSessionId: params.cloudAgentSessionId, ...command },
-      { env: params.env, userId: params.userId, authToken: params.authToken },
+      {
+        env: params.env,
+        executionCtx: params.ctx,
+        userId: params.userId,
+        authToken: params.authToken,
+      },
       'kilo.command',
       () =>
         admitPrompt({
@@ -1849,9 +1864,11 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
     event: PublicCloudAgentExtensionEvent;
   }): Promise<void> {
     if (input.organizationId) {
-      const sessionIngest = this.env.SESSION_INGEST;
-      if (!sessionIngest) return;
-      const resolved = await sessionIngest.resolveCloudAgentRootSessionForKiloSession({
+      if (!this.env.SESSION_INGEST) return;
+      const resolved = await sessionIngest(
+        this.env,
+        this.ctx
+      ).resolveCloudAgentRootSessionForKiloSession({
         kiloUserId: input.kiloUserId,
         kiloSessionId: input.kiloSessionId,
       });

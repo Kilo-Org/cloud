@@ -23,9 +23,8 @@ import {
   TOKEN_EXPIRY,
 } from '@/lib/auth/kilo-token-signing';
 
-const SENDER_AUTH = 'GIT_TOKEN_SERVICE_SENDER_AUTH';
 const SIGNING_KEY_NAME = 'GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY';
-const PRODUCTION_ORIGIN = 'https://git-token-service.kilosessions.ai';
+const GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN = 'https://git-token-service.kilosessions.ai';
 
 const readBundleSecret = createVercelStsSecretReader(new Set([SIGNING_KEY_NAME]));
 
@@ -37,12 +36,10 @@ export async function gitTokenServiceAuth(
   utsBearer?: string,
   options: { unenrolledFallback?: boolean } = {}
 ): Promise<{ headers: Record<string, string>; redirect?: 'error' }> {
-  // Confirmed Vercel production always resolves `sts`, whatever the switch says, and a production
-  // token goes to the service's own origin only.
   const sender = resolveServiceSenderAuth({
-    auth: process.env[SENDER_AUTH],
+    localSts: true,
     url: GIT_TOKEN_SERVICE_API_URL,
-    productionOrigin: PRODUCTION_ORIGIN,
+    productionOrigin: GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
     runtime: process.env,
   });
   if (utsBearer !== undefined && sender.kind !== 'sts') {
@@ -50,7 +47,7 @@ export async function gitTokenServiceAuth(
   }
   const headers = await serviceSenderHeaders({
     sender,
-    variable: SENDER_AUTH,
+    variable: 'GIT_TOKEN_SERVICE_API_URL',
     label: 'Git token service',
     request: STS_GIT_TOKEN_SERVICE_ROUTES[path],
     authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,

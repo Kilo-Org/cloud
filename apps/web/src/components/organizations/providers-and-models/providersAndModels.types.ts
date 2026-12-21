@@ -9,8 +9,6 @@ export type ModelRow = {
   unavailableReason?: string;
 };
 
-export type PolicyPillVariant = 'trains' | 'retainsPrompts';
-
 export type ProviderRow = {
   providerSlug: string;
   providerDisplayName: string;
@@ -31,6 +29,7 @@ export type OfferingPricing = {
 };
 
 export type ProviderOffering = OfferingPricing & {
+  openRouterRequired: boolean;
   providerSlug: string;
   providerDisplayName: string;
   providerIconUrl: string | null;
@@ -45,6 +44,7 @@ export type ProviderOffering = OfferingPricing & {
 };
 
 export type ProviderModelRow = OfferingPricing & {
+  openRouterRequired: boolean;
   inferenceRegions: OrganizationDataRegion[];
   modelId: string;
   modelName: string;

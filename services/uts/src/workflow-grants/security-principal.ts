@@ -1,4 +1,10 @@
-import type { BrokerProofOptions, MintRequest, MintResult } from '@kilocode/sts-contracts';
+import {
+  STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
+import { readStsToken } from '@kilocode/worker-utils/sts-sender';
+import { withTimeout } from '@kilocode/worker-utils';
 import {
   BotRuntimeLinkResultSchema,
   UTS_AUTOMATION_RUNTIME_ADMISSION_PATH,
@@ -14,7 +20,7 @@ import {
 } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
 import type { BotRuntime, ValidateBotRuntimeLink } from '../exchange/bot-runtime';
-import { postWeb } from '../web-internal';
+import { postWeb, type WebBrokerProof } from '../web-internal';
 import type {
   SecurityPrincipalResolver,
   WorkGrantLinkValidator,
@@ -23,6 +29,8 @@ import type {
 
 export type PrincipalMintBinding = { mintTokens(request: MintRequest): Promise<MintResult> };
 
+const WORK_GRANT_VALIDATION_TIMEOUT_MS = 5_000;
+
 async function requestWorkGrantWeb(
   binding: Partial<PrincipalMintBinding> | undefined,
   config: UtsConfig,
@@ -30,14 +38,14 @@ async function requestWorkGrantWeb(
   path: string,
   scope: string,
   input: unknown,
-  brokerProof?: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): Promise<Response | null> {
   const posted = await postWeb(binding, config, context, {
     scope,
     path,
     body: input,
-    timeoutMs: 5_000,
-    ...(brokerProof === undefined ? {} : { brokerProof }),
+    timeoutMs: WORK_GRANT_VALIDATION_TIMEOUT_MS,
+    brokerProof,
   });
   return posted.status === 'sent' ? posted.response : null;
 }
@@ -46,7 +54,7 @@ export function securityPrincipalResolver(
   binding: Partial<PrincipalMintBinding> | undefined,
   config: UtsConfig,
   ctx: ExecutionContext,
-  brokerProof?: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): SecurityPrincipalResolver {
   return async input => {
     try {
@@ -78,7 +86,7 @@ export function workGrantLinkValidator(
   binding: Partial<PrincipalMintBinding> | undefined,
   config: UtsConfig,
   ctx: ExecutionContext,
-  brokerProof?: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): WorkGrantLinkValidator & WebWorkGrantRevokeValidator {
   return async (input: Parameters<WorkGrantLinkValidator | WebWorkGrantRevokeValidator>[0]) => {
     try {
@@ -105,7 +113,7 @@ export function botRuntimeLinkValidator(
   binding: Partial<PrincipalMintBinding> | undefined,
   config: UtsConfig,
   ctx: ExecutionContext,
-  brokerProof?: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): ValidateBotRuntimeLink {
   return async input => {
     try {
@@ -137,17 +145,35 @@ export function automationRuntimeLinkValidator(
   config: UtsConfig,
   ctx: ExecutionContext,
   webhook: WebhookRuntimeAdmissionBinding | undefined,
-  brokerProof?: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): NonNullable<BotRuntime['validateAutomation']> {
   return async (source, cloudAgentSessionId, phase) => {
     try {
       if ('requestId' in source) {
         if (!webhook) return 'unavailable';
-        const valid = await webhook.authorizeDispatch({
-          source,
-          cloudAgentSessionId: BotRuntimeSessionIdSchema.parse(cloudAgentSessionId),
-          phase,
-        });
+        let auth: string | undefined;
+        if (binding !== undefined && typeof binding.mintTokens === 'function') {
+          const read = await readStsToken(
+            binding as PrincipalMintBinding,
+            STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION,
+            ctx,
+            { brokerProof: typeof brokerProof === 'function' ? brokerProof() : brokerProof }
+          );
+          if (read.kind !== 'token') return 'unavailable';
+          auth = read.token;
+        }
+        const valid = await withTimeout(
+          webhook.authorizeDispatch(
+            {
+              source,
+              cloudAgentSessionId: BotRuntimeSessionIdSchema.parse(cloudAgentSessionId),
+              phase,
+            },
+            auth
+          ),
+          WORK_GRANT_VALIDATION_TIMEOUT_MS,
+          'webhook runtime admission timed out'
+        );
         return valid ? 'valid' : 'invalid';
       }
       const response = await requestWorkGrantWeb(

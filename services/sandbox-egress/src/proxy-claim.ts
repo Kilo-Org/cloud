@@ -7,10 +7,9 @@ import { promisify } from 'node:util';
 import { z } from 'zod';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import {
-  awsEc2EgressAllocationIdSchema,
-  awsEc2SubnetIdSchema,
-} from '@kilocode/worker-utils/aws-ec2';
-import { awsStackProxyInstallationIdSchema } from '@kilocode/worker-utils/aws-stack-proxy';
+  awsStackProxyEnvFilePathSchema,
+  awsStackProxyEnvV2Schema,
+} from '@kilocode/worker-utils/aws-stack-proxy';
 import { isEntrypoint } from './entrypoint.js';
 import {
   createInstanceRole,
@@ -440,17 +439,20 @@ async function removeKernelAddress(address: string) {
   await execFileAsync('ip', ['addr', 'del', `${address}/32`, 'dev', dev]).catch(() => {});
 }
 
-const envSchema = z.object({
-  KILO_INSTALLATION_ID: awsStackProxyInstallationIdSchema,
-  KILO_PROXY_ADDRESS: z.ipv4(),
-  KILO_EGRESS_ALLOCATION_ID: awsEc2EgressAllocationIdSchema,
-  KILO_PUBLIC_SUBNET_ID: awsEc2SubnetIdSchema,
-  KILO_STACK_NAME: z.string().min(1).max(128),
-  KILO_PROXY_RESOURCE_ID: z.string().min(1).max(128),
-  KILO_EXPECTED_EGRESS_IP_FILE: z.string().min(1).optional(),
-  KILO_READY_FILE: z.string().min(1).optional(),
-  KILO_SIGNAL_MARKER_FILE: z.string().min(1).optional(),
-});
+const envSchema = awsStackProxyEnvV2Schema
+  .pick({
+    KILO_INSTALLATION_ID: true,
+    KILO_PROXY_ADDRESS: true,
+    KILO_EGRESS_ALLOCATION_ID: true,
+    KILO_PUBLIC_SUBNET_ID: true,
+    KILO_STACK_NAME: true,
+    KILO_PROXY_RESOURCE_ID: true,
+  })
+  .extend({
+    KILO_EXPECTED_EGRESS_IP_FILE: awsStackProxyEnvFilePathSchema.optional(),
+    KILO_READY_FILE: awsStackProxyEnvFilePathSchema.optional(),
+    KILO_SIGNAL_MARKER_FILE: awsStackProxyEnvFilePathSchema.optional(),
+  });
 
 async function runCli(mode: string | undefined) {
   if (mode !== 'boot' && mode !== 'signal' && mode !== 'reconcile') {

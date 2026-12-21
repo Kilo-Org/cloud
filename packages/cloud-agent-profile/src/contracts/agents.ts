@@ -1,20 +1,21 @@
-import { RESERVED_AGENT_SLUGS } from '@kilocode/app-shared/agent-profile';
+import {
+  AGENT_SLUG_PATTERN,
+  MAX_AGENT_NAME_LENGTH,
+  MAX_AGENT_SLUG_LENGTH,
+  RESERVED_AGENT_SLUGS,
+} from '@kilocode/app-shared/agent-profile';
 import { AgentConfigSchema } from '@kilocode/db/schema-types';
 import * as z from 'zod';
 
+export { MAX_AGENT_NAME_LENGTH, MAX_AGENT_SLUG_LENGTH };
+
 export const MAX_PROFILE_AGENTS = 20;
-export const MAX_AGENT_NAME_LENGTH = 100;
-export const MAX_AGENT_SLUG_LENGTH = 50;
 
 /**
  * Agent ids reserved by the CLI itself. A profile agent uses an id of its own,
  * so the runtime keeps each profile agent separate from the CLI's agents.
  */
 export const BUILTIN_AGENT_SLUGS: ReadonlySet<string> = new Set(RESERVED_AGENT_SLUGS);
-
-// First char must be a letter — matches the kilocode extension's import
-// validator (`/^[a-z][a-z0-9-]*$/`) so agents round-trip cleanly.
-const AGENT_SLUG_PATTERN = /^[a-z][a-z0-9-]*$/;
 
 export const agentSlugSchema = z
   .string()

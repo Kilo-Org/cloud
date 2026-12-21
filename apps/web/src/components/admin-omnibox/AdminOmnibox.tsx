@@ -2,7 +2,7 @@
 
 import { useState, useMemo, useCallback, useEffect } from 'react';
 import { usePathname } from 'next/navigation';
-import { useBrowserViewer, useUtsBrowserStatus } from '@/components/auth/UtsSessionProvider';
+import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import Link from 'next/link';
 import {
   Command,
@@ -48,11 +48,10 @@ function extractOrganizationId(pathname: string): string | null {
 export function AdminOmnibox() {
   const [open, setOpen] = useState(false);
   const viewer = useBrowserViewer();
-  const uts = useUtsBrowserStatus();
-  const { data: user } = useUser(uts === null ? undefined : null);
+  const { data: user } = useUser();
 
   const isAuthenticated = viewer.status === 'authenticated';
-  const isAdmin = viewer.isAdmin || (uts === null && user?.is_admin === true);
+  const isAdmin = viewer.isAdmin || user?.is_admin === true;
 
   // Only render for authenticated admins
   if (!isAuthenticated || !isAdmin) {
@@ -69,8 +68,7 @@ type AdminOmniboxInnerProps = {
 
 function AdminOmniboxInner({ open, setOpen }: AdminOmniboxInnerProps) {
   const pathname = usePathname();
-  const uts = useUtsBrowserStatus();
-  const { data: user } = useUser(uts === null ? undefined : uts.viewerAttempt);
+  const { data: user } = useUser();
   const { setAssumedRole, assumedRole, originalRole } = useRoleTesting();
 
   const organizationId = extractOrganizationId(pathname);

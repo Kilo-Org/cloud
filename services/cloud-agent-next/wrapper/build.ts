@@ -40,17 +40,7 @@ async function buildBundle(entry: string, outdir: string, naming: string): Promi
   const bundle = result.outputs.find(output => output.kind === 'entry-point');
   if (!bundle) throw new Error(`bun build produced no bundle for ${entry}`);
   const release = `cloud-agent-wrapper@${sha256(await bundle.text())}`;
-  const instrumented = await Bun.build({
-    entrypoints: [`./${entry}`],
-    outdir,
-    naming,
-    target: 'bun',
-    minify: true,
-    sourcemap: 'external',
-    banner: `globalThis.SENTRY_RELEASE = { id: ${JSON.stringify(release)} };`,
-  });
-  if (!instrumented.success) throw new Error(`bun build failed for ${entry}`);
-  await prepareBunSentryArtifact(outdir, naming);
+  await prepareBunSentryArtifact(outdir, naming, release);
   return release;
 }
 

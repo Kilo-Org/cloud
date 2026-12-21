@@ -494,6 +494,7 @@ it('keeps invalid_session for a blocked account, even under a hold that began bl
     [randomUUID(), accountId]
   );
   expect((await sessions.read(handleInput(handle))).outcome).toBe('invalid_session');
+  expect(await sessions.listDevices(handleInput(handle))).toEqual({ outcome: 'invalid_session' });
 });
 
 async function firstPartyGrant(accountId: string, clientClass: 'desktop' | 'mobile') {
@@ -971,7 +972,7 @@ describe('kilo-web code exchange', () => {
     await owner.query(
       `UPDATE uts.browser_sessions SET
          handle_auth_time = (SELECT completed_at FROM uts.step_ups WHERE id = $2),
-         handle_amr = '{oauth,passkey}', handle_step_up_purpose = 'staff'
+         handle_amr = '{oauth,passkey}', handle_step_up_purpose = 'staff:uts:keys.revoke-kid'
        WHERE id = $1`,
       [sessionId, stepUpId]
     );
@@ -988,7 +989,11 @@ describe('kilo-web code exchange', () => {
       [sessionId]
     );
     expect(after.rows).toEqual([
-      { auth_time: before.rows[0]?.auth_time, amr: '{oauth,passkey}', purpose: 'staff' },
+      {
+        auth_time: before.rows[0]?.auth_time,
+        amr: '{oauth,passkey}',
+        purpose: 'staff:uts:keys.revoke-kid',
+      },
     ]);
   });
 
@@ -996,7 +1001,7 @@ describe('kilo-web code exchange', () => {
     const { accountId, sessionId } = await webSession();
     await owner.query(
       `UPDATE uts.browser_sessions SET handle_auth_time = now() - interval '5 minutes',
-         handle_amr = '{oauth,passkey}', handle_step_up_purpose = 'staff'
+         handle_amr = '{oauth,passkey}', handle_step_up_purpose = 'staff:uts:keys.revoke-kid'
        WHERE id = $1`,
       [sessionId]
     );

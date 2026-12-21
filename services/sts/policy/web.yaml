@@ -55,12 +55,6 @@ scopes:
 # Bitbucket workspace token and the three Bitbucket Code Reviewer operations). The mint Worker's
 # own WORKFLOW_TOKEN_POLICIES names exactly those six scopes for the Web workload; other git-forge
 # scopes stay closed until named there.
-# Production also grants uts:workflow-grant.migrate-git-forge
-# (POST /internal/workflow-grants/migrate-git-forge): the flag-gated, checkpointed Web backfill
-# gives every pre-existing forge connection the same `git-forge` grant a fresh connect gets from
-# the browser, with no user action. UTS admits the `web` workload alone in production, mints only
-# the six `git-forge` scopes, and writes the grant's creation audit event in the same transaction.
-# The Web route stays inert until UTS_FORGE_GRANT_BACKFILL is `on`.
 # The AI attribution debug page (`apps/web/src/lib/ai-attribution-service.ts`) reads one
 # attribution and deletes one at the AI Attribution Worker, which admits only the `web` workload on
 # those two scopes (`services/ai-attribution/src/util/admin-credential.ts`). Production pins its
@@ -107,7 +101,8 @@ scopes:
 # exact production target grants it.
 #
 # The two GitHub egress audiences and scopes are production grants: installation-token GitHub
-# calls for an organization in GITHUB_EGRESS_ORG_IDS use them; a user-token flow never does.
+# calls for an organization with the GitHub egress admin setting enabled use them; a user-token
+# flow never does.
 environmentGrants:
   production:
     scopes:
@@ -143,6 +138,7 @@ environmentGrants:
       - auto-routing-benchmark:admin.write
       - auto-routing-benchmark:routing-tables.read
       - kilo-chat:messages.post-as-user
+      - kiloclaw:platform.web.call
       - cloud-agent-next:session.prepare
       - cloud-agent-next:session.cleanup
       - cloud-agent-next:balance.bypass
@@ -167,7 +163,6 @@ environmentGrants:
       - uts:work-grant.revoke
       - uts:grants.live.read
       - uts:workflow-token.mint
-      - uts:workflow-grant.migrate-git-forge
       # The emergency signing-key removal (`POST /internal/keys/revoke-kid`): a staff action, minted
       # only after the admin console's passkey step-up, and admitted by UTS for this workload in
       # production alone.
@@ -224,7 +219,6 @@ environmentGrants:
       - POSTGRES_REPLICA_US_URL
       - POSTGRES_REPLICA_EU_URL
       - POSTGRES_REPLICA_EU_URL_2
-      - CLOUD_AGENT_DISPATCH_HEALTH_SECRET
       - CLOUD_AGENT_STREAM_TICKET_SECRET
       - CODE_REVIEW_HEALTH_SECRET
       - UPTIME_PROBE_SECRET
@@ -238,12 +232,14 @@ environmentGrants:
       - BITBUCKET_CLIENT_SECRET
       - BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS
       - BYOK_ENCRYPTION_KEY
+      - BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID
       - BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY
       - CALLBACK_TOKEN_SECRET
       - CF_ANALYTICS_ENGINE_TOKEN
       - CHURNKEY_API_SECRET
       - CLAUDE_FEDERATION_PRIVATE_KEY
       - CLOUDFLARE_ANALYTICS_API_TOKEN
+      - CONTRIBUTOR_CHAMPION_TEAM_EMAILS
       - CREDIT_CATEGORIES_ENCRYPTION_KEY
       - CREDIT_CATEGORIES_ENCRYPTION_KEY_V2
       - CRON_SECRET
@@ -260,17 +256,20 @@ environmentGrants:
       - GITHUB_APP_CLIENT_SECRET
       - GITHUB_APP_PRIVATE_KEY
       - GITHUB_APP_WEBHOOK_SECRET
+      - GITHUB_APP_WEBHOOK_SECRET_PREVIOUS
       - GITHUB_CLIENT_SECRET
       - GITHUB_LITE_APP_CLIENT_SECRET
       - GITHUB_LITE_APP_PRIVATE_KEY
       - GITHUB_LITE_APP_WEBHOOK_SECRET
+      - GITHUB_LITE_APP_WEBHOOK_SECRET_PREVIOUS
       - GITLAB_CLIENT_SECRET
       - GITLAB_PROJECT_WEBHOOK_SIGNING_KEY
       - GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY
       - GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY
       - GOOGLE_CLIENT_SECRET
-      - GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET
       - GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY
+      - IMPACT_ACCOUNT_SID
+      - IMPACT_ADVOCATE_ACCOUNT_SID
       - IMPACT_ADVOCATE_AUTH_TOKEN
       - IMPACT_AUTH_TOKEN
       - ITERABLE_API_KEY
@@ -288,7 +287,6 @@ environmentGrants:
       - POSTHOG_QUERY_API_KEY
       - PYLON_API_KEY
       - PYLON_IDENTITY_SECRET
-      - QDRANT_API_KEY
       - R2_ACCESS_KEY_ID
       - R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID
       - R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY
@@ -298,9 +296,9 @@ environmentGrants:
       - R2_WEBHOOK_EVENTS_ACCESS_KEY_ID
       - R2_WEBHOOK_EVENTS_SECRET_ACCESS_KEY
       - REDIS_URL
+      # IMP-19 moved Slack OAuth credentials to Cloud KMS (slack-oauth); no RSA keyset is granted.
       - SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL
       - SLACK_CLIENT_SECRET
-      - SLACK_CREDENTIAL_KEYSET_JSON
       - SLACK_ENCRYPTION_KEY
       - SLACK_SIGNING_SECRET
       - SLACK_USER_FEEDBACK_WEBHOOK_URL

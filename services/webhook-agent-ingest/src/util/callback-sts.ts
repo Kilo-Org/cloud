@@ -9,58 +9,6 @@ import {
 import { logger } from './logger';
 
 /**
- * Which credentials `POST /api/callbacks/execution` accepts (design 6.5, decision D59): the
- * receiver-issued `X-Callback-Token`, an STS service token, or a service binding. The set is closed: a value
- * outside it refuses every callback, never a default. Unset or empty means `legacy-only`, the
- * behaviour before this switch existed. Rollback is a redeploy with it unset.
- */
-export const CALLBACK_CREDENTIAL_ACCEPT_MODES = [
-  'disabled',
-  'legacy-only',
-  'legacy-and-sts',
-  'sts-only',
-  'legacy-and-binding',
-  'binding-only',
-] as const;
-export type CallbackCredentialAcceptMode = (typeof CALLBACK_CREDENTIAL_ACCEPT_MODES)[number];
-
-export type CallbackAcceptance = { legacy: boolean; sts: boolean; binding?: true };
-
-const ACCEPTANCE: Readonly<Record<CallbackCredentialAcceptMode, CallbackAcceptance>> = {
-  disabled: { legacy: false, sts: false },
-  'legacy-only': { legacy: true, sts: false },
-  'legacy-and-sts': { legacy: true, sts: true },
-  'sts-only': { legacy: false, sts: true },
-  'legacy-and-binding': { legacy: true, sts: false, binding: true },
-  'binding-only': { legacy: false, sts: false, binding: true },
-};
-
-/** The credentials `mode` admits, or null when the value is outside the closed set. */
-export function callbackCredentialAcceptance(mode: string | undefined): CallbackAcceptance | null {
-  if (mode === undefined || mode === '') return ACCEPTANCE['legacy-only'];
-  return Object.hasOwn(ACCEPTANCE, mode) ? ACCEPTANCE[mode as CallbackCredentialAcceptMode] : null;
-}
-
-/**
- * The credentials `POST /api/callbacks/execution` accepts. Production (`ENVIRONMENT=production`)
- * always pins `sts-only`: a stale or missing switch can never re-admit the request-bound callback
- * token there. The switch governs the development environment only.
- */
-export function executionCallbackAcceptance(env: CallbackCredentialEnv): CallbackAcceptance | null {
-  const acceptance = callbackCredentialAcceptance(env.EXECUTION_CALLBACK_CREDENTIAL_ACCEPT);
-  // Production never serves a request-bound callback token or a direct binding: every enabled mode
-  // pins STS. `disabled` stays disabled, and an unknown value stays invalid.
-  if (
-    env.ENVIRONMENT === 'production' &&
-    acceptance !== null &&
-    (acceptance.legacy || acceptance.sts || acceptance.binding === true)
-  ) {
-    return ACCEPTANCE['sts-only'];
-  }
-  return acceptance;
-}
-
-/**
  * The execution callback's STS contract, as `STS_SCOPE_REGISTRY` registers it. Cloud Agent Next's
  * sender (`CALLBACK_ROUTES` in services/cloud-agent-next/src/callbacks/callback-auth.ts) asks STS
  * for exactly this audience and scope. STS mints the token only once its policy grants the scope to
@@ -91,8 +39,6 @@ const LOCAL_ORIGIN = 'http://localhost:8793';
 
 /** The Worker vars this check reads, only from its own configuration. */
 export type CallbackCredentialEnv = {
-  ENVIRONMENT?: string;
-  EXECUTION_CALLBACK_CREDENTIAL_ACCEPT?: string;
   /** The one `env` claim STS tokens must carry. */
   STS_ENVIRONMENT?: string;
   /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
@@ -118,14 +64,6 @@ const callbackReceiver = createInternalServiceReceiver({
   localOrigin: LOCAL_ORIGIN,
   routes: [EXECUTION_CALLBACK_ROUTE],
 });
-
-const NO_STORE = { 'cache-control': 'no-store' };
-
-/** A configuration error: 500, and the rule only in the log. */
-export function callbackAuthMisconfigured(reason: string): Response {
-  logger.error('Execution callback credential configuration invalid', { reason });
-  return Response.json({ error: 'server_misconfigured' }, { status: 500, headers: NO_STORE });
-}
 
 export type ExecutionCallbackStsCheck = (input: {
   env: CallbackCredentialEnv;
@@ -160,9 +98,3 @@ export function createExecutionCallbackStsCheck(): ExecutionCallbackStsCheck {
 
 /** The execution callback's STS check for this isolate, on the default scope registry. */
 export const executionCallbackStsCheck = createExecutionCallbackStsCheck();
-
-/** A request that names both credential families: refuse it, so the weaker one decides nothing. */
-export function mixedCredentials(): Response {
-  logger.warn('Execution callback mixed credentials refused');
-  return Response.json({ error: 'invalid_request' }, { status: 400, headers: NO_STORE });
-}

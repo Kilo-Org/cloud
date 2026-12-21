@@ -1,11 +1,12 @@
 /**
  * Dispatch-time binding for fixed-thread resolution.
  *
- * Runs only for an automatic follow-up review whose owner opted in and whose
- * repository selection and branch exclusions still allow the review. It reads
- * the provider through the review's own integration credential, keeps a bounded
- * shortlist of prior Kilo thread roots, and pins this attempt's head SHA so a
- * later ref movement or retargeted review row cannot widen the target.
+ * Runs for an automatic follow-up review, or for a manual review that publishes
+ * to a GitHub pull request, when the owner opted in and the repository selection
+ * and branch exclusions still allow the review. It reads the provider through
+ * the review's own integration credential, keeps a bounded shortlist of prior
+ * Kilo thread roots, and pins this attempt's head SHA so a later ref movement or
+ * retargeted review row cannot widen the target.
  */
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import type {
@@ -15,6 +16,7 @@ import type {
 import type { CloudAgentCodeReview } from '@kilocode/db/schema';
 import { supportsAutoResolveFixedThreads } from '@kilocode/app-shared/code-review';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { manualThreadResolutionRefusal } from './manual-eligibility';
 import { automatedReviewBranchExclusion } from '@/lib/code-reviews/core/branch-exclusions';
 import {
   readGitHubThreadResolutionState,
@@ -101,7 +103,13 @@ export async function buildThreadResolutionBinding(
 ): Promise<CodeReviewThreadResolutionBinding | null> {
   const { review, config, isManualReview, previousHeadSha, integration } = input;
 
-  if (isManualReview) return logSkip(review, 'manual_review');
+  // A manual run resolves threads only when it publishes to GitHub: a Kilo-only
+  // run has no provider summary to correct, and GitLab keeps resolution for
+  // automatic reviews only.
+  if (isManualReview) {
+    const refusal = manualThreadResolutionRefusal(review);
+    if (refusal !== null) return logSkip(review, refusal);
+  }
   if (config.auto_resolve_fixed_threads !== true) return logSkip(review, 'setting_off');
   if (!supportsAutoResolveFixedThreads(review.platform)) {
     return logSkip(review, 'platform_unsupported');

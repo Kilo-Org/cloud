@@ -10,11 +10,13 @@ import {
 } from '@kilocode/db/schema';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { and, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import pLimit from 'p-limit';
 import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { sendKiloPassOrgBlockedEmail } from '@kilocode/web-shared/lib/email';
 
 const DELIVERY_BATCH_SIZE = 100;
+const DELIVERY_SEND_CONCURRENCY = 10;
 const MAX_DELIVERY_ATTEMPTS = 3;
 
 export async function dispatchOrganizationPassBlockedNotifications(
@@ -95,8 +97,9 @@ export async function dispatchOrganizationPassBlockedNotifications(
       )
     );
 
-  let sent = 0;
-  let failed = 0;
+  const failedIds: string[] = [];
+  const pendingIds: string[] = [];
+  const sentIds: string[] = [];
   const authorizedDeliveryIds = new Set(deliveries.map(delivery => delivery.deliveryId));
   const unauthorizedIds = claimedIds.filter(id => !authorizedDeliveryIds.has(id));
   if (unauthorizedIds.length) {
@@ -105,17 +108,39 @@ export async function dispatchOrganizationPassBlockedNotifications(
       .where(inArray(kilo_pass_org_notification_deliveries.id, unauthorizedIds));
   }
 
-  for (const candidate of deliveries) {
+  const limit = pLimit(DELIVERY_SEND_CONCURRENCY);
+  await Promise.all(
+    deliveries.map(candidate =>
+      limit(async () => {
+        try {
+          const result = await sendKiloPassOrgBlockedEmail(candidate.email, {
+            organizationId: candidate.organizationId,
+            organizationName: candidate.organizationName,
+          });
+          if (!result.sent) {
+            failedIds.push(candidate.deliveryId);
+            return;
+          }
+          sentIds.push(candidate.deliveryId);
+        } catch (error) {
+          pendingIds.push(candidate.deliveryId);
+          captureException(error, {
+            tags: { source: 'kilo-pass-org-blocked-notification' },
+            extra: {
+              deliveryId: candidate.deliveryId,
+              organizationId: candidate.organizationId,
+              recipientUserId: candidate.recipientUserId,
+            },
+          });
+        }
+      })
+    )
+  );
+
+  let sent = 0;
+  let failed = failedIds.length + pendingIds.length;
+  if (sentIds.length) {
     try {
-      const result = await sendKiloPassOrgBlockedEmail(candidate.email, {
-        organizationId: candidate.organizationId,
-        organizationName: candidate.organizationName,
-      });
-      if (!result.sent) {
-        failed++;
-        await resetClaimedDelivery(database, candidate.deliveryId, true);
-        continue;
-      }
       await database
         .update(kilo_pass_org_notification_deliveries)
         .set({
@@ -125,43 +150,43 @@ export async function dispatchOrganizationPassBlockedNotifications(
         })
         .where(
           and(
-            eq(kilo_pass_org_notification_deliveries.id, candidate.deliveryId),
-            eq(kilo_pass_org_notification_deliveries.status, 'sending')
+            inArray(kilo_pass_org_notification_deliveries.id, sentIds),
+            eq(kilo_pass_org_notification_deliveries.status, 'sending'),
+            isNull(kilo_pass_org_notification_deliveries.sent_at)
           )
         );
-      sent++;
+      sent = sentIds.length;
     } catch (error) {
-      failed++;
-      await resetClaimedDelivery(database, candidate.deliveryId, false);
+      failed += sentIds.length;
       captureException(error, {
-        tags: { source: 'kilo-pass-org-blocked-notification' },
-        extra: {
-          deliveryId: candidate.deliveryId,
-          organizationId: candidate.organizationId,
-          recipientUserId: candidate.recipientUserId,
-        },
+        tags: { source: 'kilo-pass-org-blocked-notification', failure: 'claim-reset' },
+        extra: { deliveryIds: sentIds },
       });
     }
   }
 
+  await persistClaimedDeliveryOutcome(database, failedIds, 'failed');
+  await persistClaimedDeliveryOutcome(database, pendingIds, 'pending');
+
   return { examined: claimedIds.length, sent, failed };
 }
 
-async function resetClaimedDelivery(
+async function persistClaimedDeliveryOutcome(
   database: typeof db,
-  deliveryId: string,
-  permanentFailure: boolean
+  deliveryIds: string[],
+  status: 'failed' | 'pending'
 ) {
+  if (!deliveryIds.length) return;
   try {
     await database
       .update(kilo_pass_org_notification_deliveries)
       .set({
-        status: permanentFailure ? 'failed' : 'pending',
+        status,
         lease_expires_at: null,
       })
       .where(
         and(
-          eq(kilo_pass_org_notification_deliveries.id, deliveryId),
+          inArray(kilo_pass_org_notification_deliveries.id, deliveryIds),
           eq(kilo_pass_org_notification_deliveries.status, 'sending'),
           isNull(kilo_pass_org_notification_deliveries.sent_at)
         )
@@ -169,7 +194,7 @@ async function resetClaimedDelivery(
   } catch (error) {
     captureException(error, {
       tags: { source: 'kilo-pass-org-blocked-notification', failure: 'claim-reset' },
-      extra: { deliveryId },
+      extra: { deliveryIds },
     });
   }
 }

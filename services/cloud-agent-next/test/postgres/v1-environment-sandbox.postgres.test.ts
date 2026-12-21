@@ -113,7 +113,16 @@ const env = {
     createSessionForCloudAgent,
   },
   GIT_TOKEN_SERVICE: {
-    getTokenForRepo: async () => ({ success: true, token: 'fixture-git-value' }),
+    getCloudAgentAuthForRepo: async () => ({
+      success: true,
+      githubToken: 'fixture-git-value',
+      installationId: '1',
+      accountLogin: 'acme',
+      appType: 'standard',
+      source: 'installation',
+      ownedByOrganizationId: null,
+      gitAuthor: { name: 'Fixture', email: 'fixture@example.test' },
+    }),
     getGitLabToken,
   },
   CLOUD_AGENT_WORKSPACE: {
@@ -383,9 +392,8 @@ it('creates a one-repository environment sandbox with its values and egress', as
     setupCommands: ['pnpm install'],
     startCommands: ['pnpm dev'],
   });
-  expect(prepared.credentials).toMatchObject({
-    git: { token: 'fixture-git-value', platform: 'github' },
-  });
+  // The token read the repository metadata only: the Sandbox DO issues the clone's placeholder.
+  expect(JSON.stringify(prepared.credentials)).not.toContain('fixture-git-value');
 });
 
 it('creates a multi-repository environment sandbox with one root per repository', async () => {
@@ -423,15 +431,8 @@ it('creates a multi-repository environment sandbox with one root per repository'
       branch: 'trunk',
     },
   ]);
-  expect(prepared.credentials?.git).toEqual({
-    token: 'fixture-git-value',
-    platform: 'github',
-  });
-  // Each root keeps its own repository credential; only the launch repository
-  // is the separate `git` entry.
-  expect(prepared.credentials?.gitCredentials).toEqual([
-    { url: 'https://github.com/acme/api', token: 'fixture-git-value', platform: 'github' },
-  ]);
+  // The Sandbox DO issues a placeholder for every root; the Worker sends no token.
+  expect(JSON.stringify(prepared.credentials)).not.toContain('fixture-git-value');
 });
 
 it('labels each member platform and includes a self-hosted root host in egress', async () => {
@@ -462,20 +463,9 @@ it('labels each member platform and includes a self-hosted root host in egress',
   expect(spec.placement.egressAllowlist).toEqual(
     expect.arrayContaining(['registry.example.com', 'gitlab.example.com'])
   );
-  // The launch repository keeps its `git` credential; every other repository
-  // keeps its own entry, which the wrapper selects by URL for that root.
+  // The Sandbox DO issues a placeholder for every root; the Worker sends no token.
   const prepared = preparedSpec();
-  expect(prepared.credentials?.git).toEqual({
-    token: 'fixture-git-value',
-    platform: 'github',
-  });
-  expect(prepared.credentials?.gitCredentials).toEqual([
-    {
-      url: gitlabCloneUrl,
-      token: 'fixture-git-value',
-      platform: 'gitlab',
-    },
-  ]);
+  expect(JSON.stringify(prepared.credentials)).not.toContain('fixture-git-value');
   expect(prepared.spec.roots).toEqual([
     {
       directory: '/workspace/web',

@@ -56,6 +56,16 @@ export function resolveFieldActionReserve({
 }
 
 /**
+ * The uppercase primary BCP-47 subtag for the active language, shown inside the
+ * sign-in language pill (`en-US` → `EN`, `ja` → `JA`). Falls back to `EN` when
+ * the tag is empty so the control never renders without a label.
+ */
+export function resolveShortLocaleCode(language: string): string {
+  const primary = language.trim().split(/[-_]/)[0] ?? '';
+  return primary === '' ? 'EN' : primary.toLocaleUpperCase('en-US');
+}
+
+/**
  * The banner text for a terminal device-auth error, in the active language.
  * Denied and expired are translated here from the status so a language switch
  * re-renders them; keyed descriptors translate at render the same way.
@@ -78,13 +88,21 @@ export function errorMessage(status: string, error: DeviceAuthError | undefined)
 }
 
 /**
- * The SSO hint for a recovery address: its lower-cased domain, when the address has one. The
- * issuer only pre-fills the company form; it still verifies the domain's connection. This module
+ * The browser hint for a typed address. SSO carries the lower-cased domain and the full address;
+ * an ordinary sign-in carries the address alone so the page pre-fills it. The issuer only
+ * pre-fills its forms; it still verifies the domain's connection and the account. This module
  * stays free of the browser handoff and its native modules, so the screen's tests mount it whole.
  */
-export function ssoSignInHint(email: string | undefined): MobileBrowserSignInHint {
+export function browserSignInHint(
+  mode: 'signin' | 'sso' | undefined,
+  email: string | undefined
+): MobileBrowserSignInHint | undefined {
   const address = email?.trim().toLowerCase() ?? '';
   const at = address.lastIndexOf('@');
   const domain = at > 0 ? address.slice(at + 1) : '';
-  return domain === '' ? { kind: 'sso' } : { kind: 'sso', domain };
+  const loginHint = domain === '' ? undefined : address;
+  if (mode === 'sso') {
+    return loginHint === undefined ? { kind: 'sso' } : { kind: 'sso', domain, loginHint };
+  }
+  return loginHint === undefined ? undefined : { kind: 'email', loginHint };
 }

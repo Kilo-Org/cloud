@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { utsScopeEntry } from '@kilocode/uts-contracts';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 
 /**
@@ -26,7 +27,11 @@ export async function GET(): Promise<NextResponse> {
       resource: verifier.resource,
       authorization_servers: [verifier.issuer],
       bearer_methods_supported: ['header'],
-      scopes_supported: Object.values(KILO_API_UTS_SCOPES),
+      // RFC 9728 metadata names the scopes a client can ask for at `/authorize`. Bot-mint-only,
+      // exchange-only and runtime-lease scopes are refused there, so they are not advertised.
+      scopes_supported: Object.values(KILO_API_UTS_SCOPES).filter(
+        scope => utsScopeEntry(scope)?.issuance === 'grant'
+      ),
       resource_name: 'Kilo API',
     },
     { headers: { 'cache-control': 'public, max-age=300' } }

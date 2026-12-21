@@ -5,6 +5,7 @@ import {
   isPreviewOfStoredTool,
   readToolDetailMarker,
   readToolPartDetail,
+  toolDetailMarkerSchema,
   toolPartDetailRequest,
 } from './tool-part-detail';
 
@@ -43,6 +44,21 @@ describe('tool detail markers', () => {
     expect(readToolDetailMarker(preview)).toEqual(marker);
     expect(readToolDetailMarker(tool())).toBeUndefined();
     expect(readToolDetailMarker(tool({ cloudDetail: { version: 2 } }))).toBeUndefined();
+  });
+
+  test('skips marker schema parsing for absent, null, primitive, and array markers', () => {
+    const parse = jest.spyOn(toolDetailMarkerSchema, 'safeParse');
+    try {
+      for (const cloudDetail of [undefined, null, 'marker', 7, [], true]) {
+        const part = cloudDetail === undefined ? tool() : { ...tool(), cloudDetail };
+        expect(readToolDetailMarker(part)).toBeUndefined();
+      }
+      expect(parse).not.toHaveBeenCalled();
+      expect(readToolDetailMarker(preview)).toEqual(marker);
+      expect(parse).toHaveBeenCalledTimes(1);
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   test('builds detail requests only for previews', () => {
@@ -267,12 +283,44 @@ describe('preview merge guard', () => {
   test('accepts complete updates and previews of a different settled call', () => {
     expect(isPreviewOfStoredTool(preview, tool())).toBe(false);
     expect(isPreviewOfStoredTool(tool(), tool({ cloudDetail: marker, end: 5 }))).toBe(false);
+    expect(isPreviewOfStoredTool(tool(), { ...preview, callID: 'call_2' } as Part)).toBe(false);
     expect(isPreviewOfStoredTool(preview, preview)).toBe(false);
     const evidence = new Map<string, number>();
     const stored = upsertPartDroppingStaleSyntheticParts('msg_1', [], preview, undefined, evidence);
     expect(
       upsertPartDroppingStaleSyntheticParts('msg_1', stored, tool(), undefined, evidence, true)
     ).toEqual([tool()]);
+  });
+
+  test('previews compare settled identity without serializing and skip schema for non-tool parts', () => {
+    const parse = jest.spyOn(toolDetailMarkerSchema, 'safeParse');
+    const stringify = jest.spyOn(JSON, 'stringify');
+    try {
+      const textIncoming = {
+        id: 'p2',
+        messageID: 'm',
+        sessionID: 's',
+        type: 'text',
+        text: 'preview',
+        cloudDetail: marker,
+      } as unknown as Part;
+      const textExisting = {
+        id: 'p2',
+        messageID: 'm',
+        sessionID: 's',
+        type: 'text',
+        text: 'complete',
+      } as unknown as Part;
+      expect(isPreviewOfStoredTool(textExisting, textIncoming)).toBe(false);
+      expect(parse).not.toHaveBeenCalled();
+      expect(stringify).not.toHaveBeenCalled();
+
+      expect(isPreviewOfStoredTool(tool(), preview)).toBe(true);
+      expect(stringify).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+      stringify.mockRestore();
+    }
   });
 
   test('a preview whose state cannot be read is not a preview of the stored call', () => {

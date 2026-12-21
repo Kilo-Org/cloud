@@ -9,7 +9,9 @@ import {
   UTS_AUTHORITY_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
   UTS_ENDPOINTS,
+  UTS_KEYS_REVOKE_KID_SCOPE,
   UTS_PAT_LOOKUP_PATH,
+  UTS_RECOVERY_CLEAR_SCOPE,
   UTS_RUNTIME_DELEGATION_ACTOR,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
   UTS_SIGNUP_JA4_SCOPE,
@@ -42,6 +44,13 @@ const served: JwksSource = async () => ({ body: { keys: [jwk] }, age: null, olde
 const unreachable: JwksSource = async () => {
   throw new Error('connection refused');
 };
+const keySetOf =
+  (keys: () => readonly JWK[]): JwksSource =>
+  async () => ({
+    body: { keys: keys() },
+    age: null,
+    oldestAge: null,
+  });
 
 function configFor(environment: UtsEnvironment): UtsConfig {
   return {
@@ -62,15 +71,19 @@ async function stsToken(
     audience?: string;
     foreignKey?: boolean;
     issuer?: string;
+    kid?: string;
+    key?: typeof pair.privateKey;
   } = {}
 ): Promise<string> {
   const environment = options.environment ?? 'development';
-  const key = options.foreignKey
-    ? (await generateKeyPair('EdDSA', { crv: 'Ed25519' })).privateKey
-    : pair.privateKey;
+  const key =
+    options.key ??
+    (options.foreignKey
+      ? (await generateKeyPair('EdDSA', { crv: 'Ed25519' })).privateKey
+      : pair.privateKey);
   const now = Math.floor(Date.now() / 1000);
   return await new SignJWT({ client_id: workload, req: workload, scope, env: environment })
-    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: KID })
+    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: options.kid ?? KID })
     .setIssuer(options.issuer ?? STS_ISSUERS[environment])
     .setAudience(options.audience ?? 'uts')
     .setSubject(`service:${workload}`)
@@ -94,6 +107,15 @@ afterEach(() => {
 });
 
 describe('deployed STS callers', () => {
+  it('refuses a token naming a foreign issuer', async () => {
+    const foreign = 'http://127.0.0.1:8826';
+    const { serviceTokens } = callers('development');
+    const token = await stsToken('web', UTS_AUTHORITY_SCOPE, { issuer: foreign });
+    expect(await serviceTokens(`Bearer ${token}`, UTS_AUTHORITY_SCOPE)).not.toMatchObject({
+      status: 'verified',
+    });
+  });
+
   it('admits the web app on every internal route scope', async () => {
     for (const scope of [UTS_AUTHORITY_SCOPE, 'uts:subjects.revoke']) {
       const token = await stsToken('web', scope);
@@ -311,6 +333,218 @@ describe('deployed STS callers', () => {
       });
     }
   );
+
+  it('isolates unknown-kid refresh cooldowns between exchange, internal, and operator lanes', async () => {
+    const rotated = await generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true });
+    const rotatedKid = 'sts-test-1';
+    const rotatedJwk: JWK = {
+      ...(await exportJWK(rotated.publicKey)),
+      kid: rotatedKid,
+      alg: 'EdDSA',
+      use: 'sig',
+    };
+    let keys: JWK[] = [jwk];
+    const checks = callers(
+      'production',
+      keySetOf(() => keys)
+    );
+    const exchange = exchangeOf(checks);
+    const operatorScopes = [UTS_KEYS_REVOKE_KID_SCOPE, UTS_RECOVERY_CLEAR_SCOPE];
+    const preloadExchange = await stsToken(UTS_TOKEN_EXCHANGE_ACTOR, UTS_TOKEN_EXCHANGE_STS_SCOPE, {
+      environment: 'production',
+    });
+    expect(await exchange(preloadExchange)).toMatchObject({ status: 'verified' });
+    const preloadInternal = await stsToken('web', UTS_AUTHORITY_SCOPE, {
+      environment: 'production',
+    });
+    expect(await checks.serviceTokens(`Bearer ${preloadInternal}`, UTS_AUTHORITY_SCOPE)).toEqual({
+      status: 'verified',
+      workload: 'web',
+    });
+    for (const scope of operatorScopes) {
+      const preloadOperator = await stsToken('web', scope, { environment: 'production' });
+      expect(await checks.serviceTokens(`Bearer ${preloadOperator}`, scope)).toEqual({
+        status: 'verified',
+        workload: 'web',
+      });
+    }
+
+    const stranger = await stsToken(UTS_TOKEN_EXCHANGE_ACTOR, UTS_TOKEN_EXCHANGE_STS_SCOPE, {
+      environment: 'production',
+      kid: 'stranger',
+    });
+    expect(await exchange(stranger)).toEqual({ status: 'invalid' });
+
+    keys = [rotatedJwk];
+    const rotatedInternal = await stsToken('web', UTS_AUTHORITY_SCOPE, {
+      environment: 'production',
+      kid: rotatedKid,
+      key: rotated.privateKey,
+    });
+    expect(await checks.serviceTokens(`Bearer ${rotatedInternal}`, UTS_AUTHORITY_SCOPE)).toEqual({
+      status: 'verified',
+      workload: 'web',
+    });
+    for (const scope of operatorScopes) {
+      const rotatedOperator = await stsToken('web', scope, {
+        environment: 'production',
+        kid: rotatedKid,
+        key: rotated.privateKey,
+      });
+      expect(await checks.serviceTokens(`Bearer ${rotatedOperator}`, scope)).toEqual({
+        status: 'verified',
+        workload: 'web',
+      });
+    }
+  });
+
+  it('isolates unknown-kid refresh cooldowns between internal and break-glass operator lanes', async () => {
+    const rotated = await generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true });
+    const rotatedKid = 'sts-test-1';
+    const rotatedJwk: JWK = {
+      ...(await exportJWK(rotated.publicKey)),
+      kid: rotatedKid,
+      alg: 'EdDSA',
+      use: 'sig',
+    };
+    let keys: JWK[] = [jwk];
+    const checks = callers(
+      'production',
+      keySetOf(() => keys)
+    );
+    const preloadInternal = await stsToken('web', UTS_AUTHORITY_SCOPE, {
+      environment: 'production',
+    });
+    expect(await checks.serviceTokens(`Bearer ${preloadInternal}`, UTS_AUTHORITY_SCOPE)).toEqual({
+      status: 'verified',
+      workload: 'web',
+    });
+    const preloadOperator = await stsToken('web', UTS_KEYS_REVOKE_KID_SCOPE, {
+      environment: 'production',
+    });
+    expect(
+      await checks.serviceTokens(`Bearer ${preloadOperator}`, UTS_KEYS_REVOKE_KID_SCOPE)
+    ).toEqual({ status: 'verified', workload: 'web' });
+
+    const stranger = await stsToken('web', UTS_AUTHORITY_SCOPE, {
+      environment: 'production',
+      kid: 'stranger',
+    });
+    expect(await checks.serviceTokens(`Bearer ${stranger}`, UTS_AUTHORITY_SCOPE)).toEqual({
+      status: 'invalid',
+    });
+
+    keys = [rotatedJwk];
+    const rotatedOperator = await stsToken('web', UTS_KEYS_REVOKE_KID_SCOPE, {
+      environment: 'production',
+      kid: rotatedKid,
+      key: rotated.privateKey,
+    });
+    expect(
+      await checks.serviceTokens(`Bearer ${rotatedOperator}`, UTS_KEYS_REVOKE_KID_SCOPE)
+    ).toEqual({ status: 'verified', workload: 'web' });
+  });
+
+  it('isolates WaiterGate saturation between exchange and internal/operator lanes', async () => {
+    const heldAnswer = Promise.withResolvers<Awaited<ReturnType<JwksSource>>>();
+    let calls = 0;
+    const source: JwksSource = async () => {
+      calls += 1;
+      if (calls === 1) return await heldAnswer.promise;
+      return { body: { keys: [jwk] }, age: null, oldestAge: null };
+    };
+    const checks = callers('production', source);
+    const exchange = exchangeOf(checks);
+    const broker = await stsToken(UTS_TOKEN_EXCHANGE_ACTOR, UTS_TOKEN_EXCHANGE_STS_SCOPE, {
+      environment: 'production',
+    });
+    const owner = exchange(broker);
+    expect(calls).toBe(1);
+    const waiters = Array.from({ length: 130 }, () => exchange(broker));
+    const pending = [owner, ...waiters];
+    try {
+      for (const result of await Promise.all(waiters.slice(128))) {
+        expect(result).toEqual({ status: 'unavailable' });
+      }
+      expect(calls).toBe(1);
+      const internal = await stsToken('web', UTS_AUTHORITY_SCOPE, {
+        environment: 'production',
+      });
+      expect(await checks.serviceTokens(`Bearer ${internal}`, UTS_AUTHORITY_SCOPE)).toEqual({
+        status: 'verified',
+        workload: 'web',
+      });
+      const operator = await stsToken('web', UTS_KEYS_REVOKE_KID_SCOPE, {
+        environment: 'production',
+      });
+      expect(await checks.serviceTokens(`Bearer ${operator}`, UTS_KEYS_REVOKE_KID_SCOPE)).toEqual({
+        status: 'verified',
+        workload: 'web',
+      });
+    } finally {
+      heldAnswer.resolve({ body: { keys: [jwk] }, age: null, oldestAge: null });
+      await Promise.allSettled(pending);
+    }
+  }, 10_000);
+
+  it('isolates WaiterGate saturation between internal and break-glass operator lanes', async () => {
+    const heldAnswer = Promise.withResolvers<Awaited<ReturnType<JwksSource>>>();
+    let keys: JWK[] = [jwk];
+    let calls = 0;
+    const source: JwksSource = async () => {
+      calls += 1;
+      if (calls === 3) return await heldAnswer.promise;
+      return { body: { keys }, age: null, oldestAge: null };
+    };
+    const checks = callers('production', source);
+    const preloadInternal = await stsToken('web', UTS_AUTHORITY_SCOPE, {
+      environment: 'production',
+    });
+    expect(await checks.serviceTokens(`Bearer ${preloadInternal}`, UTS_AUTHORITY_SCOPE)).toEqual({
+      status: 'verified',
+      workload: 'web',
+    });
+    const preloadOperator = await stsToken('web', UTS_KEYS_REVOKE_KID_SCOPE, {
+      environment: 'production',
+    });
+    expect(
+      await checks.serviceTokens(`Bearer ${preloadOperator}`, UTS_KEYS_REVOKE_KID_SCOPE)
+    ).toEqual({ status: 'verified', workload: 'web' });
+    expect(calls).toBe(2);
+
+    const stranger = await stsToken('web', UTS_AUTHORITY_SCOPE, {
+      environment: 'production',
+      kid: 'stranger',
+    });
+    const owner = checks.serviceTokens(`Bearer ${stranger}`, UTS_AUTHORITY_SCOPE);
+    expect(calls).toBe(3);
+    const waiters = Array.from({ length: 130 }, () =>
+      checks.serviceTokens(`Bearer ${stranger}`, UTS_AUTHORITY_SCOPE)
+    );
+    const pending = [owner, ...waiters];
+    try {
+      for (const result of await Promise.all(waiters.slice(128))) {
+        expect(result).toMatchObject({ status: 'unavailable' });
+      }
+      expect(calls).toBe(3);
+      const rotated = await generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true });
+      const rotatedKid = 'sts-test-1';
+      keys = [
+        { ...(await exportJWK(rotated.publicKey)), kid: rotatedKid, alg: 'EdDSA', use: 'sig' },
+      ];
+      const rotatedOperator = await stsToken('web', UTS_KEYS_REVOKE_KID_SCOPE, {
+        environment: 'production',
+        kid: rotatedKid,
+        key: rotated.privateKey,
+      });
+      expect(
+        await checks.serviceTokens(`Bearer ${rotatedOperator}`, UTS_KEYS_REVOKE_KID_SCOPE)
+      ).toEqual({ status: 'verified', workload: 'web' });
+    } finally {
+      heldAnswer.resolve({ body: { keys }, age: null, oldestAge: null });
+      await Promise.allSettled(pending);
+    }
+  }, 10_000);
 
   it('fails closed with unavailable and the wait verify names while the STS key set cannot be read', async () => {
     const { serviceTokens } = callers('development', unreachable);

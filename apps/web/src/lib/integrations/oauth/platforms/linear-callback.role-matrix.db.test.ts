@@ -71,12 +71,18 @@ const mockedUpsertLinearInstallation = jest.mocked(upsertLinearInstallation);
 const bot = jest.requireMock<{ bot: PlatformBot<'linear'> }>('@/lib/bot').bot;
 const mockedBotGetAdapter = jest.mocked(bot.getAdapter);
 
+// Each test seeds five users and an organization against Postgres, which can
+// exceed the default 5s hook budget under full-suite parallelism.
+jest.setTimeout(30_000);
+
 const WORKSPACE_ID = 'f1c9d0d8-2c3f-4b7e-9f61-0f5f0c2f7a10';
 const ROLE_KEYS = ['owner', 'admin', 'billing_manager', 'member', 'non_member'] as const;
 type RoleKey = (typeof ROLE_KEYS)[number];
 
 let organization: Organization;
 let users: Record<RoleKey, User>;
+let createdOrganizationId: string | undefined;
+let createdUserIds: string[] = [];
 
 const stateHash = (state: string) => createHash('sha256').update(state).digest('hex');
 
@@ -115,21 +121,29 @@ function redirectLocation(response: Response): { pathname: string; error: string
 }
 
 afterEach(async () => {
-  const userIds = Object.values(users).map(user => user.id);
-  await db
-    .delete(organization_memberships)
-    .where(eq(organization_memberships.organization_id, organization.id));
-  await db.delete(organizations).where(eq(organizations.id, organization.id));
-  await db.delete(kilocode_users).where(inArray(kilocode_users.id, userIds));
+  if (createdOrganizationId) {
+    await db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, createdOrganizationId));
+    await db.delete(organizations).where(eq(organizations.id, createdOrganizationId));
+  }
+  if (createdUserIds.length > 0) {
+    await db.delete(kilocode_users).where(inArray(kilocode_users.id, createdUserIds));
+  }
 });
 
 beforeEach(async () => {
+  createdOrganizationId = undefined;
+  createdUserIds = [];
   jest.clearAllMocks();
-  const owner = await insertTestUser();
-  const admin = await insertTestUser();
-  const billingManager = await insertTestUser();
-  const member = await insertTestUser();
-  const nonMember = await insertTestUser();
+  const [owner, admin, billingManager, member, nonMember] = await Promise.all([
+    insertTestUser(),
+    insertTestUser(),
+    insertTestUser(),
+    insertTestUser(),
+    insertTestUser(),
+  ]);
+  createdUserIds = [owner.id, admin.id, billingManager.id, member.id, nonMember.id];
 
   organization = await createTestOrganization(
     `Linear install roles ${crypto.randomUUID()}`,
@@ -138,9 +152,12 @@ beforeEach(async () => {
     {},
     false
   );
-  await addUserToOrganization(organization.id, admin.id, 'admin');
-  await addUserToOrganization(organization.id, billingManager.id, 'billing_manager');
-  await addUserToOrganization(organization.id, member.id, 'member');
+  createdOrganizationId = organization.id;
+  await Promise.all([
+    addUserToOrganization(organization.id, admin.id, 'admin'),
+    addUserToOrganization(organization.id, billingManager.id, 'billing_manager'),
+    addUserToOrganization(organization.id, member.id, 'member'),
+  ]);
 
   users = { owner, admin, billing_manager: billingManager, member, non_member: nonMember };
   mockedExchangeLinearOAuthCode.mockResolvedValue({
@@ -168,17 +185,20 @@ beforeEach(async () => {
 });
 
 describe('Linear organization install completion roles', () => {
-  it('does not complete an organization install without the organization role', async () => {
-    const { response, attempt } = await completeOrgInstall(users.member);
+  it.each(['billing_manager', 'member'] as const)(
+    'does not complete an organization install as a %s',
+    async role => {
+      const { response, attempt } = await completeOrgInstall(users[role]);
 
-    expect(redirectLocation(response)).toEqual({
-      pathname: `/organizations/${organization.id}/integrations/linear`,
-      error: 'permission_required',
-    });
-    expect(attempt?.status).toBe('pending');
-    expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
-    expect(mockedUpsertLinearInstallation).not.toHaveBeenCalled();
-  });
+      expect(redirectLocation(response)).toEqual({
+        pathname: `/organizations/${organization.id}/integrations/linear`,
+        error: 'permission_required',
+      });
+      expect(attempt?.status).toBe('pending');
+      expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
+      expect(mockedUpsertLinearInstallation).not.toHaveBeenCalled();
+    }
+  );
 
   it('reports a missing organization membership with its own error code', async () => {
     const { response, attempt } = await completeOrgInstall(users.non_member);
@@ -191,7 +211,7 @@ describe('Linear organization install completion roles', () => {
     expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
   });
 
-  it.each(['billing_manager', 'admin', 'owner'] as const)(
+  it.each(['admin', 'owner'] as const)(
     'completes and consumes the attempt for a %s',
     async role => {
       const { response, attempt } = await completeOrgInstall(users[role]);

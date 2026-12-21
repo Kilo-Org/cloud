@@ -20,8 +20,9 @@ import type { NextRequest } from 'next/server';
 import { NextResponse, after } from 'next/server';
 import * as z from 'zod';
 import {
-  updateCodeReviewStatusIfNonTerminal,
+  updateCodeReviewStatusIfNonTerminalForCompletion,
   backfillCodeReviewUsage,
+  type CommittedCodeReviewUsage,
   getCodeReviewById,
   getCodeReviewAttemptForReview,
   getSessionUsageFromBilling,
@@ -45,10 +46,13 @@ import {
 } from '@kilocode/web-shared/lib/utils.server';
 import {
   addReactionToPR,
+  createGitHubInstallationClientScope,
   createPRComment,
   findKiloReviewComment,
+  readKiloReviewCommentIfFresh,
   updateKiloReviewComment,
   updateCheckRun,
+  type GitHubInstallationClientScope,
 } from '@/lib/integrations/platforms/github/adapter';
 import {
   GITHUB_CHECK_RUN_UPDATE_REQUEST,
@@ -63,8 +67,16 @@ import {
   updateKiloReviewNote,
   setCommitStatus,
   GitLabCommitStatusPermissionError,
+  GitLabListingTimeoutError,
+  GitLabNotesObservationError,
 } from '@/lib/integrations/platforms/gitlab/adapter';
 import type { GitLabCommitStatusState } from '@/lib/integrations/platforms/gitlab/adapter';
+import {
+  GitLabCredentialResolutionError,
+  type GitLabCredentialBrokerStatus,
+} from '@/lib/integrations/platforms/gitlab/credential-errors';
+import { GitLabInstanceUrlError } from '@/lib/integrations/platforms/gitlab/instance-url';
+import { sanitizeGitLabErrorName } from '@/lib/cloud-agent/gitlab-repositories-failure';
 import { resolveGitLabCommitStatusRef } from '@/lib/integrations/platforms/gitlab/commit-status-ref';
 import {
   resolveReviewProviderIntegration,
@@ -73,6 +85,7 @@ import {
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { verifyCallbackToken } from '@kilocode/worker-utils/callback-token';
+import { readCallbackDeliveryAttempt } from '@kilocode/worker-utils/callback-delivery-attempt';
 import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { appendPreviousReviewSummaryHistory } from '@/lib/code-reviews/summary/history';
@@ -82,7 +95,10 @@ import {
   type CodeReviewPublicationObservation,
   type GitLabReviewSummaryVerification,
 } from '@/lib/code-reviews/summary/publication-status';
-import { recordCodeReviewPublicationOutcome } from '@/lib/code-reviews/summary/record-publication-outcome';
+import {
+  recordCodeReviewPublicationOutcome,
+  type SummaryPublicationObservation,
+} from '@/lib/code-reviews/summary/record-publication-outcome';
 import { verifyBitbucketReviewSummaryForCompletion } from '@/lib/code-reviews/summary/bitbucket-publication';
 import {
   isCodeReviewPublicationProvider,
@@ -152,7 +168,13 @@ import {
   shouldPublishCodeReviewToProvider,
 } from '@/lib/code-reviews/manual-config';
 import { resolveConfirmedReviewThreads } from '@/lib/code-reviews/thread-resolution/completion';
-import { AUTOMATIC_RETRY_ATTEMPT_LIMIT } from '@/lib/code-reviews/retry-review';
+import {
+  AUTOMATIC_RETRY_ATTEMPT_LIMIT,
+  MAX_FAILED_SESSION_COST_MUSD_FOR_AUTO_RETRY,
+  MAX_FAILED_SESSION_TOKENS_FOR_AUTO_RETRY,
+  canRetryFailedSessionUsage,
+  failedSessionTokenCount,
+} from '@/lib/code-reviews/retry-review';
 import { mintRetryWorkflowToken } from '@/lib/code-reviews/workflow-token';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import type { CodeReviewAgentConfig } from '@kilocode/db/schema-types';
@@ -446,9 +468,6 @@ function getActionRequiredTerminalReason(
   return classifyCodeReviewActionRequiredFailure(errorMessage);
 }
 
-const MAX_FAILED_SESSION_TOKENS_FOR_AUTO_RETRY = 100_000;
-const MAX_FAILED_SESSION_COST_MUSD_FOR_AUTO_RETRY = 200_000;
-
 /**
  * Marks a retry that the guard allowed while the failed session's usage was
  * unmeasurable. The reason is the persisted bound read: the guard counts these
@@ -478,6 +497,9 @@ function hasKnownUnretryableTerminalReason(terminalReason?: CodeReviewTerminalRe
   return (
     terminalReason === 'billing' ||
     terminalReason === 'account_blocked' ||
+    // The customer's compute account quota is exhausted, so a fresh review hits
+    // the same account limit until they free resources or raise it.
+    terminalReason === 'compute_account_limit_reached' ||
     terminalReason === 'model_not_found' ||
     terminalReason === 'user_cancelled' ||
     terminalReason === 'superseded' ||
@@ -547,25 +569,6 @@ function shouldAutoRetryCodeReviewFailure(
 
 function isInfraRetryAttempt(attempt: CloudAgentCodeReviewAttempt): boolean {
   return attempt.retry_reason === 'infra_failure' || attempt.retry_of_attempt_id !== null;
-}
-
-type FailedSessionUsage = NonNullable<Awaited<ReturnType<typeof getSessionUsageFromBilling>>>;
-
-function failedSessionTokenCount(usage: FailedSessionUsage): number {
-  return usage.totalTokensIn + usage.totalTokensOut;
-}
-
-function canRetryFailedSessionUsage(usage: FailedSessionUsage): boolean {
-  if (usage.totalCostMusd >= MAX_FAILED_SESSION_COST_MUSD_FOR_AUTO_RETRY) {
-    return false;
-  }
-  // A session that billed nothing spent nothing the retry cap has to protect,
-  // so the token bound alone must not skip its single retry. This covers runs
-  // on a free model or a run the provider rate limited before it could bill.
-  if (usage.totalCostMusd === 0) {
-    return true;
-  }
-  return failedSessionTokenCount(usage) < MAX_FAILED_SESSION_TOKENS_FOR_AUTO_RETRY;
 }
 
 /**
@@ -840,30 +843,34 @@ const MODEL_NOT_FOUND_GITLAB_DESCRIPTION = `Selected model is no longer availabl
  * usage exists, keep the persisted review totals because older reviews only
  * stored usage on the review row.
  */
-async function getReviewUsageData(reviewId: string) {
-  const review = await getCodeReviewById(reviewId);
+async function getReviewUsageData(
+  reviewId: string,
+  review: CloudAgentCodeReview | null,
+  committedUsage?: CommittedCodeReviewUsage | null
+) {
+  const usageReview = review && committedUsage ? { ...review, ...committedUsage } : review;
   const persistedUsage = {
-    model: review?.model ?? null,
-    tokensIn: review?.total_tokens_in ?? 0,
-    tokensOut: review?.total_tokens_out ?? 0,
+    model: usageReview?.model ?? null,
+    tokensIn: usageReview?.total_tokens_in ?? 0,
+    tokensOut: usageReview?.total_tokens_out ?? 0,
     cachedTokens: 0,
   };
 
-  if (!review?.cli_session_id || !review.created_at) {
+  if (!usageReview?.cli_session_id || !usageReview.created_at) {
     return persistedUsage;
   }
 
   const billing = await getSessionUsageFromBilling(
-    review.cli_session_id,
-    review.created_at,
-    review.completed_at ?? undefined
+    usageReview.cli_session_id,
+    usageReview.created_at,
+    usageReview.completed_at ?? undefined
   );
   if (!billing) {
     return persistedUsage;
   }
 
   backfillCodeReviewUsage(reviewId, {
-    ...(review.model == null ? { model: billing.model } : {}),
+    ...(usageReview.model == null ? { model: billing.model } : {}),
     totalTokensIn: billing.totalTokensIn,
     totalTokensOut: billing.totalTokensOut,
     totalCostMusd: billing.totalCostMusd,
@@ -872,7 +879,7 @@ async function getReviewUsageData(reviewId: string) {
   });
 
   return {
-    model: review.model ?? billing.model,
+    model: usageReview.model ?? billing.model,
     tokensIn: billing.tokensIn,
     tokensOut: billing.tokensOut,
     cachedTokens: billing.cachedTokens,
@@ -1056,7 +1063,8 @@ async function upsertFailureSummaryComment(
   review: CloudAgentCodeReview,
   integration: PlatformIntegration,
   notice: string,
-  gitlabAccessToken?: string
+  gitlabAccessToken?: string,
+  clientScope?: GitHubInstallationClientScope
 ): Promise<void> {
   const platform = parseCodeReviewPlatform(review.platform);
   if (platform === PLATFORM.BITBUCKET) return;
@@ -1078,7 +1086,8 @@ async function upsertFailureSummaryComment(
       repoOwner,
       repoName,
       review.pr_number,
-      appType
+      appType,
+      clientScope
     );
 
     if (existing) {
@@ -1088,7 +1097,8 @@ async function upsertFailureSummaryComment(
         repoName,
         existing.commentId,
         body,
-        appType
+        appType,
+        clientScope
       );
     } else {
       await createPRComment(
@@ -1097,7 +1107,8 @@ async function upsertFailureSummaryComment(
         repoName,
         review.pr_number,
         body,
-        appType
+        appType,
+        clientScope
       );
     }
 
@@ -1225,6 +1236,62 @@ function resolveStaleGitLabCompletionMessage(params: {
 }
 
 /**
+ * Which step of the completion-time GitLab observation ran when it failed:
+ * the instance resolution, the credential broker, or the note observation.
+ * A thrown step is reported on its own so the failing call is provable from
+ * one bounded log line.
+ */
+type GitLabSummaryLookupStep = 'instance' | 'credential' | 'observation';
+
+/**
+ * The bounded failure of one completion-time GitLab observation. The fields
+ * are what the log line emits: the provider's HTTP status, the credential
+ * broker's typed answer, or an error category. A token, a note body and the
+ * instance URL never take part.
+ */
+type GitLabSummaryLookupFailure = {
+  gitlabCall: GitLabSummaryLookupStep | 'user' | 'notes';
+  gitlabStatus?: number;
+  credentialStatus?: GitLabCredentialBrokerStatus;
+  errorCategory?: 'timeout' | 'network' | 'other';
+  errorName?: string;
+};
+
+function describeGitLabSummaryLookupFailure(
+  step: GitLabSummaryLookupStep,
+  error: unknown
+): GitLabSummaryLookupFailure {
+  if (error instanceof GitLabNotesObservationError) {
+    return { gitlabCall: error.operation, gitlabStatus: error.status };
+  }
+  if (error instanceof GitLabCredentialResolutionError) {
+    return { gitlabCall: 'credential', credentialStatus: error.brokerStatus };
+  }
+  // A listing budget aborts with its own error class, while a single request
+  // deadline rejects with an error or DOMException named TimeoutError.
+  if (
+    error instanceof GitLabListingTimeoutError ||
+    sanitizeGitLabErrorName(error) === 'TimeoutError'
+  ) {
+    return { gitlabCall: step, errorCategory: 'timeout' };
+  }
+  if (error instanceof GitLabInstanceUrlError) {
+    // Name resolution is the one transport failure this observation names. An
+    // invalid or disallowed URL is a policy answer, not a network one.
+    return error.transient
+      ? { gitlabCall: 'instance', errorCategory: 'network' }
+      : {
+          gitlabCall: 'instance',
+          errorCategory: 'other',
+          errorName: sanitizeGitLabErrorName(error),
+        };
+  }
+  // A TypeError alone does not identify a transport failure: the same class
+  // covers a malformed value. Report it by name instead of guessing network.
+  return { gitlabCall: step, errorCategory: 'other', errorName: sanitizeGitLabErrorName(error) };
+}
+
+/**
  * Observe a GitLab MR's notes once and decide whether this completion
  * published a summary. The caller resolves the access token once and maps a
  * thrown lookup to an unknown `lookup_error`, so this never reads a failure as
@@ -1264,7 +1331,8 @@ async function updatePRGateCheck(
   errorMessage?: string,
   terminalReason?: CodeReviewTerminalReason,
   gitlabAccessToken?: string,
-  gateResult?: 'pass' | 'fail'
+  gateResult?: 'pass' | 'fail',
+  clientScope?: GitHubInstallationClientScope
 ) {
   const platform = parseCodeReviewPlatform(review.platform);
   if (platform === PLATFORM.BITBUCKET) return;
@@ -1298,7 +1366,8 @@ async function updatePRGateCheck(
           summary: checkRunMapping.summary,
         },
       },
-      integration.github_app_type ?? 'standard'
+      integration.github_app_type ?? 'standard',
+      clientScope
     );
 
     logExceptInTest(
@@ -1490,6 +1559,7 @@ export async function POST(
     const manualConfig = getManualCodeReviewConfig(review);
     const isManualReview = manualConfig !== null;
     const shouldPublishToProvider = shouldPublishCodeReviewToProvider(review);
+    const githubClientScope = createGitHubInstallationClientScope();
 
     // Every provider side effect below runs with the review owner's own integration. A review
     // row whose integration belongs to another owner resolves to null, so the completion still
@@ -1516,7 +1586,9 @@ export async function POST(
     const preUpdateReviewSessionId = review.session_id;
     let publicationWriteFailed = false;
     let publicationOutcomeRecorded = false;
+    let publicationObservation: SummaryPublicationObservation = { kind: 'not_read' };
     let analyticsCompletionApplied = false;
+    let committedUsage: CommittedCodeReviewUsage | null = null;
 
     const reviewIsTerminal =
       review.status === 'completed' || review.status === 'failed' || review.status === 'cancelled';
@@ -1530,6 +1602,9 @@ export async function POST(
     let gitlabVerifiedNote: { noteId: number; body: string } | null = null;
     let verifiedNoteStatus: CodeReviewPublicationStatus | null = null;
     let gitlabPublicationAccessToken: string | undefined;
+    // Set when the token broker already refused this request, so the provider
+    // effects below must not ask it again.
+    let gitlabTokenUnavailable = false;
     let gitlabMissingSummaryApplied = false;
 
     if (
@@ -1575,49 +1650,74 @@ export async function POST(
       // Resolve the access token once and reuse it for the observation and every
       // later provider effect. A token or lookup failure is an unknown
       // `lookup_error`, never a confirmed missing publication.
-      let verification: GitLabReviewSummaryVerification;
+      const callbackDelivery = readCallbackDeliveryAttempt(req.headers);
+      let verification: GitLabReviewSummaryVerification | null = null;
+      let lookupFailure: GitLabSummaryLookupFailure | null = null;
+      let lookupStep: GitLabSummaryLookupStep = 'instance';
       try {
         const instanceUrl = await ensureGitLabReviewInstance(integration, providerReview);
-        if (!instanceUrl)
-          throw new Error('GitLab review instance is unknown or no longer connected');
-        if (!providerReview.gitlab_instance_url)
-          providerReview = { ...providerReview, gitlab_instance_url: instanceUrl };
-        gitlabPublicationAccessToken = await resolveGitLabAccessToken(
-          integration,
-          review.platform_project_id,
-          instanceUrl
-        );
-        verification = await verifyGitLabSummaryForCompletion({
-          review,
-          integration,
-          accessToken: gitlabPublicationAccessToken,
-          attempt: latestAttempt,
-        });
-      } catch {
-        verification = { kind: 'unknown', reason: 'lookup_error' };
+        if (!instanceUrl) {
+          lookupFailure = { gitlabCall: 'instance' };
+        } else {
+          if (!providerReview.gitlab_instance_url)
+            providerReview = { ...providerReview, gitlab_instance_url: instanceUrl };
+          lookupStep = 'credential';
+          gitlabPublicationAccessToken = await resolveGitLabAccessToken(
+            integration,
+            review.platform_project_id,
+            instanceUrl
+          );
+          lookupStep = 'observation';
+          verification = await verifyGitLabSummaryForCompletion({
+            review,
+            integration,
+            accessToken: gitlabPublicationAccessToken,
+            attempt: latestAttempt,
+          });
+        }
+      } catch (error) {
+        lookupFailure = describeGitLabSummaryLookupFailure(lookupStep, error);
       }
+      if (verification === null) verification = { kind: 'unknown', reason: 'lookup_error' };
 
       if (verification.kind === 'unknown') {
         // A lookup error, changed author identity, or incomplete scan is not a
-        // missing publication. Answer retryable without claiming or writing a
-        // write-once outcome, so a later delivery can still resolve it.
+        // missing publication. It stays retryable while the sender has attempts
+        // left, so a transient failure or a note that lands late can still
+        // resolve. The sender's last attempt must not leave the review running,
+        // so it claims completion with the outcome recorded as unknown below.
         logExceptInTest('[code-review-status] code_review_gitlab_summary_unverified', {
           reviewId,
           attemptId,
           sessionId,
           cliSessionId,
           reason: verification.reason,
+          ...(lookupFailure ?? {}),
+          ...(callbackDelivery
+            ? {
+                deliveryAttempt: callbackDelivery.attempt,
+                deliveryAttemptLimit: callbackDelivery.limit,
+              }
+            : {}),
+          finalDelivery: callbackDelivery?.last ?? false,
         });
-        return NextResponse.json(
-          {
-            error: 'GitLab review summary could not be verified',
-            reason: 'code_review_gitlab_summary_unverified',
-          },
-          { status: 500 }
-        );
-      }
-
-      if (verification.kind === 'verified') {
+        if (!callbackDelivery?.last) {
+          return NextResponse.json(
+            {
+              error: 'GitLab review summary could not be verified',
+              reason: 'code_review_gitlab_summary_unverified',
+            },
+            { status: 500 }
+          );
+        }
+        verifiedNoteStatus = CodeReviewPublicationStatus.Unknown;
+        // Only an instance or credential lookup can leave the token unresolved.
+        // An observation failure kept its token, so its provider effects still
+        // run as before.
+        gitlabTokenUnavailable =
+          gitlabPublicationAccessToken === undefined &&
+          (lookupFailure?.gitlabCall === 'instance' || lookupFailure?.gitlabCall === 'credential');
+      } else if (verification.kind === 'verified') {
         gitlabVerifiedNote = { noteId: verification.noteId, body: verification.body };
         verifiedNoteStatus = verification.status;
       } else {
@@ -1761,18 +1861,21 @@ export async function POST(
           review.platform === PLATFORM.GITHUB &&
           preUpdateAttemptId
         ) {
+          const integration = await getOwnerScopedIntegration();
           const publicationResult = await recordCodeReviewPublicationOutcome({
             attemptId: preUpdateAttemptId,
             reviewId,
             platform: review.platform,
-            platformIntegrationId: (await getOwnerScopedIntegration())?.id ?? null,
+            platformIntegrationId: integration?.id ?? null,
+            integration,
+            clientScope: githubClientScope,
             repoFullName: review.repo_full_name,
             prNumber: review.pr_number,
             previousSummaryBody: review.previous_summary_body,
             previousSummaryObserved: review.previous_summary_observed,
             shouldPublish: shouldPublishToProvider,
           });
-          if (publicationResult === 'write_failed') {
+          if (publicationResult.result === 'write_failed') {
             return NextResponse.json(
               { error: 'Failed to record code review publication outcome' },
               { status: 500 }
@@ -1795,6 +1898,7 @@ export async function POST(
 
       attempt = latestAttempt;
       analyticsCompletionApplied = true;
+      committedUsage = completionResult.committedUsage ?? null;
       // The completion claim committed, so settle the ledger row. Best-effort:
       // a settle failure must not fail the callback, and a missing admit row
       // skips with a log.
@@ -1894,18 +1998,21 @@ export async function POST(
         review.platform === PLATFORM.GITHUB &&
         preUpdateAttemptId
       ) {
+        const integration = await getOwnerScopedIntegration();
         const publicationResult = await recordCodeReviewPublicationOutcome({
           attemptId: preUpdateAttemptId,
           reviewId,
           platform: review.platform,
-          platformIntegrationId: (await getOwnerScopedIntegration())?.id ?? null,
+          platformIntegrationId: integration?.id ?? null,
+          integration,
+          clientScope: githubClientScope,
           repoFullName: review.repo_full_name,
           prNumber: review.pr_number,
           previousSummaryBody: review.previous_summary_body,
           previousSummaryObserved: review.previous_summary_observed,
           shouldPublish: shouldPublishToProvider,
         });
-        if (publicationResult === 'write_failed') {
+        if (publicationResult.result === 'write_failed') {
           return NextResponse.json(
             { error: 'Failed to record code review publication outcome' },
             { status: 500 }
@@ -2297,12 +2404,12 @@ export async function POST(
         triggerSource: review.trigger_source,
       });
     } else if (isModelNotFoundCancellation) {
-      const claimedTerminalUpdate = await updateCodeReviewStatusIfNonTerminal(
+      const claimedTerminalUpdate = await updateCodeReviewStatusIfNonTerminalForCompletion(
         reviewId,
         status,
         parentStatusUpdates
       );
-      if (!claimedTerminalUpdate) {
+      if (!claimedTerminalUpdate.updated) {
         logExceptInTest(
           '[code-review-status] Model unavailable cancellation was already persisted, skipping summary upsert',
           { reviewId }
@@ -2327,12 +2434,12 @@ export async function POST(
         triggerSource: review.trigger_source,
       });
     } else {
-      const claimedTerminalUpdate = await updateCodeReviewStatusIfNonTerminal(
+      const claimedTerminalUpdate = await updateCodeReviewStatusIfNonTerminalForCompletion(
         reviewId,
         status,
         parentStatusUpdates
       );
-      if (!claimedTerminalUpdate) {
+      if (!claimedTerminalUpdate.updated) {
         // The parent was terminalized by another caller between the read
         // above and this write; its values stand. Nothing below may run for a
         // terminal review, so stop before the gate check, reaction, summary
@@ -2366,6 +2473,7 @@ export async function POST(
       // callback settles through the terminal short-circuit above, where the
       // compare-and-set and the deterministic event uuid make the repeat a
       // no-op. Non-terminal statuses (running) are a no-op.
+      committedUsage = claimedTerminalUpdate.committedUsage;
       await settleCodeReviewLedgerRow({
         reviewId,
         status,
@@ -2434,14 +2542,17 @@ export async function POST(
           attemptId: attempt.id,
           reviewId,
           platform: review.platform,
-          platformIntegrationId: (await getOwnerScopedIntegration())?.id ?? null,
+          platformIntegrationId: integration?.id ?? null,
+          integration,
+          clientScope: githubClientScope,
           repoFullName: review.repo_full_name,
           prNumber: review.pr_number,
           previousSummaryBody: review.previous_summary_body,
           previousSummaryObserved: review.previous_summary_observed,
           shouldPublish: shouldPublishToProvider,
         });
-        publicationWriteFailed = publicationResult === 'write_failed';
+        publicationObservation = publicationResult.observation;
+        publicationWriteFailed = publicationResult.result === 'write_failed';
       } else if (!shouldPublishToProvider) {
         await recordPublication(attempt.id, review.platform, { kind: 'not_applicable' });
       } else if (!integration) {
@@ -2503,7 +2614,17 @@ export async function POST(
     const reviewPlatform = parseCodeReviewPlatform(review.platform);
     const isGitLab = reviewPlatform === PLATFORM.GITLAB;
     let gitlabAccessToken = gitlabPublicationAccessToken;
-    if (integration && isGitLab && shouldPublishToProvider && !gitlabAccessToken) {
+    if (gitlabTokenUnavailable) {
+      // The instance or token broker refused this request before the completion
+      // claim. Asking it again for each provider effect would add sequential
+      // lookups on a completion that must answer within the callback delivery
+      // timeout, so this request leaves the GitLab effects out.
+      logExceptInTest('[code-review-status] code_review_gitlab_effects_skipped', {
+        reviewId,
+        attemptId: attempt.id,
+        reason: 'token_unavailable',
+      });
+    } else if (integration && isGitLab && shouldPublishToProvider && !gitlabAccessToken) {
       const instanceUrl = await ensureGitLabReviewInstance(integration, providerReview).catch(
         () => null
       );
@@ -2538,7 +2659,7 @@ export async function POST(
         ? buildCouncilReviewSection(councilResult, { gates: councilGates })
         : null;
 
-    if (integration) {
+    if (integration && !gitlabTokenUnavailable) {
       try {
         await updatePRGateCheck(
           providerReview,
@@ -2548,7 +2669,8 @@ export async function POST(
           errorMessage,
           providerTerminalReason,
           gitlabAccessToken,
-          effectiveGateResult
+          effectiveGateResult,
+          githubClientScope
         );
       } catch (gateCheckError) {
         const isTerminal = status === 'completed' || status === 'failed' || status === 'cancelled';
@@ -2647,7 +2769,8 @@ export async function POST(
           providerReview,
           integration,
           failureSummaryNotice,
-          gitlabAccessToken
+          gitlabAccessToken,
+          githubClientScope
         );
       } catch (summaryError) {
         logExceptInTest('[code-review-status] Failed to upsert failure summary:', summaryError);
@@ -2742,7 +2865,8 @@ export async function POST(
                 repoName,
                 review.pr_number,
                 reaction,
-                appType
+                appType,
+                githubClientScope
               );
               logExceptInTest(
                 `[code-review-status] Added ${reaction} reaction to ${review.repo_full_name}#${review.pr_number}`
@@ -2753,25 +2877,61 @@ export async function POST(
                 status === 'failed' &&
                 isBillingCodeReviewTerminalReason(terminalReason, errorMessage)
               ) {
-                await postCodeReviewBillingNotice(review, integration);
+                await postCodeReviewBillingNotice(review, integration, {
+                  clientScope: githubClientScope,
+                });
               }
 
               // Summary history and footer (completed only)
               if (status === 'completed') {
-                const { model, tokensIn, tokensOut, cachedTokens } =
-                  await getReviewUsageData(reviewId);
+                const { model, tokensIn, tokensOut, cachedTokens } = await getReviewUsageData(
+                  reviewId,
+                  review,
+                  committedUsage
+                );
                 const usage = model ? { model, tokensIn, tokensOut, cachedTokens } : undefined;
                 const reviewGuidance = getReviewGuidanceFooterData(review);
                 const summaryFooter = { usage, reviewGuidance };
                 const reservedFooterCharacters = buildReviewSummaryFooter(summaryFooter).length;
 
-                const existing = await findKiloReviewComment(
-                  integration.platform_installation_id,
-                  repoOwner,
-                  repoName,
-                  review.pr_number,
-                  appType
-                );
+                let existing: { commentId: number; body: string } | null = null;
+                if (publicationObservation.kind === 'found') {
+                  const observed = publicationObservation;
+                  const fresh = await readKiloReviewCommentIfFresh(
+                    integration.platform_installation_id,
+                    repoOwner,
+                    repoName,
+                    review.pr_number,
+                    observed.commentId,
+                    appType,
+                    githubClientScope
+                  );
+                  if (
+                    fresh &&
+                    fresh.commentId === observed.commentId &&
+                    fresh.body === observed.body
+                  ) {
+                    existing = fresh;
+                  } else {
+                    logExceptInTest(
+                      `[code-review-status] Skipping summary comment metadata update on ${review.repo_full_name}#${review.pr_number}: observed comment could not be confirmed fresh`,
+                      {
+                        reviewId,
+                        commentId: observed.commentId,
+                        freshnessFound: fresh !== null,
+                      }
+                    );
+                  }
+                } else {
+                  existing = await findKiloReviewComment(
+                    integration.platform_installation_id,
+                    repoOwner,
+                    repoName,
+                    review.pr_number,
+                    appType,
+                    githubClientScope
+                  );
+                }
                 if (existing) {
                   // Inject the code-owned Council Review section first (no-op for non-council),
                   // then history + footer, so the whole comment updates in a single PATCH.
@@ -2799,7 +2959,8 @@ export async function POST(
                       repoName,
                       existing.commentId,
                       updatedBody,
-                      appType
+                      appType,
+                      githubClientScope
                     );
                     logExceptInTest(
                       `[code-review-status] Updated summary comment metadata on ${review.repo_full_name}#${review.pr_number}`
@@ -2807,7 +2968,7 @@ export async function POST(
                   }
                 }
               }
-            } else if (platform === PLATFORM.GITLAB) {
+            } else if (platform === PLATFORM.GITLAB && !gitlabTokenUnavailable) {
               const instanceUrl = getGitLabInstanceUrl(integration);
               const accessToken =
                 gitlabAccessToken ??
@@ -2860,13 +3021,17 @@ export async function POST(
               ) {
                 await postCodeReviewBillingNotice(providerReview, integration, {
                   gitlabAccessToken,
+                  clientScope: githubClientScope,
                 });
               }
 
               // Summary history and footer (completed only)
               if (status === 'completed') {
-                const { model, tokensIn, tokensOut, cachedTokens } =
-                  await getReviewUsageData(reviewId);
+                const { model, tokensIn, tokensOut, cachedTokens } = await getReviewUsageData(
+                  reviewId,
+                  review,
+                  committedUsage
+                );
                 const usage = model ? { model, tokensIn, tokensOut, cachedTokens } : undefined;
                 const reviewGuidance = getReviewGuidanceFooterData(review);
 

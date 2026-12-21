@@ -7,6 +7,7 @@ import {
   credit_transactions,
   organizations,
   organization_memberships,
+  organization_sso_domains,
   organization_user_limits,
   organization_seats_purchases,
   organization_user_usage,
@@ -26,6 +27,7 @@ import {
 } from './organizations';
 import {
   getBalanceForOrganizationUser,
+  getProfileBalance,
   ingestOrganizationTokenUsage,
   mutateOrganizationUsage,
   scheduleOrganizationLowBalanceAlert,
@@ -1530,8 +1532,16 @@ describe('microdollars_used tracking', () => {
       paidSeat?: { amountUsd: number; status: 'active' | 'trialing' | 'incomplete' };
       ssoDomain?: string;
     }) {
-      const owner = await insertTestUser();
-      const member = await insertTestUser();
+      const owner = await insertTestUser(
+        facts.ssoDomain
+          ? { google_user_email: `owner-${crypto.randomUUID()}@${facts.ssoDomain}` }
+          : undefined
+      );
+      const member = await insertTestUser(
+        facts.ssoDomain
+          ? { google_user_email: `member-${crypto.randomUUID()}@${facts.ssoDomain}` }
+          : undefined
+      );
       const parent = await createTestOrganization('Parent Org', owner.id, 100_000);
       const child = await createTestOrganization('Child Org', owner.id, 5_000, undefined, false);
       await db
@@ -1539,9 +1549,14 @@ describe('microdollars_used tracking', () => {
         .set({
           free_trial_end_at: facts.freeTrialEndAt,
           ...(facts.createdAt ? { created_at: facts.createdAt } : {}),
-          ...(facts.ssoDomain ? { sso_domain: facts.ssoDomain } : {}),
         })
         .where(eq(organizations.id, parent.id));
+      if (facts.ssoDomain) {
+        await db.insert(organization_sso_domains).values({
+          organization_id: parent.id,
+          domain: facts.ssoDomain,
+        });
+      }
       await db
         .update(organizations)
         .set({ parent_organization_id: parent.id })
@@ -1648,12 +1663,29 @@ describe('microdollars_used tracking', () => {
     test('trusts a parent that proved its domain with SSO without paid purchases', async () => {
       const { member, child } = await familyChildOfParent({
         freeTrialEndAt: TRIAL_ENDED,
-        ssoDomain: 'parent.example.com',
+        ssoDomain: `parent-${crypto.randomUUID()}.example.com`,
       });
 
       const result = await getBalanceForOrganizationUser(child.id, member.id);
 
       expect(result.payer?.bouncer?.trustedOrganization).toBe(true);
+    });
+
+    test('does not trust a parent whose legacy sso_domain has no canonical row', async () => {
+      const { member, parent, child } = await familyChildOfParent({
+        freeTrialEndAt: TRIAL_ENDED,
+      });
+      await db
+        .update(organizations)
+        .set({ sso_domain: 'stale-parent.example.com' })
+        .where(eq(organizations.id, parent.id));
+
+      const result = await getBalanceForOrganizationUser(child.id, member.id);
+
+      expect(result.payer?.bouncer).toMatchObject({
+        rootOrganizationId: parent.id,
+        trustedOrganization: false,
+      });
     });
 
     test.each([
@@ -1807,6 +1839,41 @@ describe('microdollars_used tracking', () => {
       await expect(
         insertOrganizationUserLimitIfAbsent(organization.id, user.id, 2001)
       ).rejects.toThrow('Daily usage limit must be between $0 and $2000');
+    });
+  });
+
+  describe('getProfileBalance', () => {
+    test('forwards now and expiryJitterHours on the personal balance path', async () => {
+      const expiresAt = '2026-06-01T12:00:00.000Z';
+      const user = await insertTestUser({
+        total_microdollars_acquired: 5_000_000,
+        microdollars_used: 0,
+        next_credit_expiration_at: expiresAt,
+      });
+      await db.insert(credit_transactions).values({
+        kilo_user_id: user.id,
+        organization_id: null,
+        amount_microdollars: 5_000_000,
+        is_free: true,
+        expiry_date: expiresAt,
+        expiration_baseline_microdollars_used: 0,
+        original_baseline_microdollars_used: 0,
+        description: 'expiring personal promo',
+        created_at: '2026-05-01T00:00:00.000Z',
+      });
+
+      const now = new Date('2026-06-01T13:00:00.000Z');
+      const withJitter = await getProfileBalance(undefined, user, {
+        now,
+        expiryJitterHours: 2,
+      });
+      expect(withJitter).toBe(5);
+
+      const withoutJitter = await getProfileBalance(undefined, user, {
+        now,
+        expiryJitterHours: 0,
+      });
+      expect(withoutJitter).toBe(0);
     });
   });
 });

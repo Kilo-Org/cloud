@@ -6,9 +6,12 @@ import * as z from 'zod';
  * The outbox stores JSON, which is untrusted at the dispatch boundary: a row may have been written
  * by an older deploy, so the drainer validates it before sending. The schema checks the structural
  * essentials (the discriminant, the dedupe ids, and the store-side provider/reference) and forwards
- * every declared field untouched; bouncer validates the rest, so a malformed field surfaces as a
- * visible 400 that retries rather than being silently dropped here. Fields are optional and strings
- * only, matching exactly what the serializer emits: persisted JSON cannot contain a Date.
+ * every declared field untouched. Apart from those required fields, the declared fields are
+ * optional; string fields are strings and the numeric fields (`amountCents` and, for charge events,
+ * `accountUsedMicrodollars`) are numbers. Persisted timestamps are strings because JSON cannot
+ * contain a Date. A schema parse failure is a terminal `invalid_payload` with no delivery attempt;
+ * bouncer validates the rest, so a body that passes this schema but is rejected by bouncer surfaces
+ * as a visible 400 that the outbox retries.
  */
 const chargeEventType = z.enum([
   'charge.attempted',

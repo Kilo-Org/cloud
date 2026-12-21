@@ -4,7 +4,10 @@ import {
   getBrowserSessionState,
   readScopedUtsBrowserSession,
 } from '@kilocode/web-shared/lib/user/server';
-import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertOrganizationSso,
+  ensureMemberOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { createAppShellHandoff } from '@/lib/app-shell/handoff-token';
 import { appShellRedirect } from '@/lib/app-shell/redirect';
 import {
@@ -76,7 +79,22 @@ export async function GET(request: NextRequest) {
     if (browser?.status === 'active') {
       try {
         const organizationId = organizationIdOfTarget(target);
-        if (organizationId) await ensureMemberOrganizationAccess(browser.user, organizationId);
+        if (organizationId) {
+          await ensureMemberOrganizationAccess(browser.user, organizationId);
+          await assertOrganizationSso(
+            {
+              browserSso: {
+                ...(browser.ssoSourceOrganizationId === undefined
+                  ? {}
+                  : { ssoOrganizationId: browser.ssoSourceOrganizationId }),
+                ...(browser.browserSessionSsoOrganization === undefined
+                  ? {}
+                  : { workosOrganizationId: browser.browserSessionSsoOrganization }),
+              },
+            },
+            organizationId.toLowerCase()
+          );
+        }
         const token = await createAppShellHandoff({
           userId: browser.user.id,
           targetPath: buildAppShellTargetPath(target),
@@ -85,7 +103,7 @@ export async function GET(request: NextRequest) {
         destination = `${APP_SHELL_HANDOFF_PATH}?${new URLSearchParams({ token })}`;
       } catch (error) {
         const code = error instanceof TRPCError ? error.code : null;
-        if (code !== 'UNAUTHORIZED' && code !== 'NOT_FOUND') throw error;
+        if (code !== 'UNAUTHORIZED' && code !== 'FORBIDDEN' && code !== 'NOT_FOUND') throw error;
       }
     } else if (browser === null) {
       const state = await getBrowserSessionState();

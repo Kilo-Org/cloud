@@ -14,9 +14,55 @@ export const BENCHMARK_ASSIGNMENT_HEADER = 'x-kilo-benchmark-assignment';
 export const BENCHMARK_ADMISSION_HEADER = 'x-kilo-benchmark-admission';
 export const BENCHMARK_USAGE_ID_HEADER = 'x-kilo-benchmark-usage-id';
 export const BENCHMARK_MODEL_REQUEST_ID_HEADER = 'x-kilo-benchmark-model-request-id';
+/** Admission facts the gateway always returns. */
+export const BENCHMARK_ADMISSION_HEADERS = [
+  BENCHMARK_ADMISSION_HEADER,
+  BENCHMARK_USAGE_ID_HEADER,
+  BENCHMARK_MODEL_REQUEST_ID_HEADER,
+] as const;
 
-export const BenchmarkInferenceApiSchema = z.enum(['chat/completions', 'messages', 'responses']);
+export const BENCHMARK_INFERENCE_APIS = ['chat/completions', 'messages', 'responses'] as const;
+export const BenchmarkInferenceApiSchema = z.enum(BENCHMARK_INFERENCE_APIS);
 export type BenchmarkInferenceApi = z.infer<typeof BenchmarkInferenceApiSchema>;
+
+/**
+ * Marks a reply the case-inference route originated as a terminal stop for the case. The
+ * runner's proxy trusts it only when the reply is not an admitted upstream one, so a provider
+ * that echoes the header can never pause a case. The reason travels here, never in body text:
+ * the runner does not parse provider or error bodies for this.
+ */
+export const BENCHMARK_CASE_STOP_HEADER = 'x-kilo-benchmark-stop';
+
+/**
+ * The narrow stop union: every value means "end this case without a paid retry". `no_payer`
+ * is the only money verdict, so a balance refusal is always distinguishable from a pause, a
+ * cancel, a dead generation, an infrastructure outage and a permanent model failure.
+ */
+export const BENCHMARK_CASE_STOP_REASONS = [
+  'paused',
+  'no_payer',
+  'cancelled',
+  'not_live',
+  // A per-case inference limit ended this generation: no grade, no unfunded pause, no
+  // failure streak and no retry.
+  'case_limit_exceeded',
+  // The Worker could not verify its own billing or gateway infrastructure before any
+  // provider call. Transient: no grade, no pause, no charge, no ledger clear; the lane is
+  // re-admitted normally. `costUsd` stays truthful so a caller can tell whether this attempt
+  // already billed.
+  'infra_unavailable',
+  // The Gateway refused before admission because its receiver is misconfigured. Do not retry.
+  'server_misconfigured',
+  // The exact model is permanently failed. Terminal for the pair without a new attempt or
+  // another permanent-failure vote.
+  'model_permanently_failed',
+] as const;
+export const BenchmarkCaseStopReasonSchema = z.enum(BENCHMARK_CASE_STOP_REASONS);
+export type BenchmarkCaseStopReason = z.infer<typeof BenchmarkCaseStopReasonSchema>;
+
+export function isBenchmarkCaseStopReason(value: unknown): value is BenchmarkCaseStopReason {
+  return BENCHMARK_CASE_STOP_REASONS.some(reason => reason === value);
+}
 
 export const BenchmarkCaseInvocationSchema = z.object({
   engineIdentity: z.string().min(1).max(128),
@@ -65,9 +111,10 @@ export type BenchmarkPayer = z.infer<typeof BenchmarkPayerSchema>;
  * - `usageId` is minted here and becomes `microdollar_usage.id` verbatim, so a replayed HTTP
  *   call cannot double-charge and a receipt is looked up by that one value.
  *
- * The assignment is signed as an HMAC over {@link benchmarkGatewayAssignmentParts} with
- * {@link BENCHMARK_GATEWAY_ASSIGNMENT_SCOPE}; it is the only payer/identity source the
- * gateway accepts for a case request.
+ * In production the Worker's scoped STS workload/service token authenticates this assignment to
+ * the gateway; it is the only payer/identity source the gateway accepts for a case request.
+ * {@link benchmarkGatewayAssignmentParts} HMAC signing with
+ * {@link BENCHMARK_GATEWAY_ASSIGNMENT_SCOPE} is retained only for the legacy sender drain.
  */
 export const BenchmarkGatewayAssignmentSchema = BenchmarkCaseInvocationSchema.extend({
   api: BenchmarkInferenceApiSchema,
@@ -187,9 +234,13 @@ export type BenchmarkCaseInferenceMisconfigured = z.infer<
 >;
 
 /**
- * Why the gateway refused before any provider call, or why it could not admit. `payment_refused`
- * and `payer_unavailable` are decided by the gateway itself (authoritative balance/membership);
- * the rest come from the Worker's admit callback.
+ * Why the gateway refused before any provider call, or why it could not admit. The gateway itself
+ * decides `payment_refused` and `payer_unavailable` (authoritative balance/membership),
+ * `pre_upstream_refused` (its pre-upstream guard), `assignment_invalid` (assignment
+ * envelope/credential verification), and `admission_unavailable` when the admit callback is
+ * unreachable or unusable. The Worker's admit callback supplies the remaining reasons, including
+ * `payer_changed`, `platform_joined`, `case_paused`, `attempt_superseded`, `duplicate_attempt`,
+ * `outstanding_receipt`, and callback-originated `admission_unavailable`.
  */
 export const BenchmarkAdmissionRefusalReasonSchema = z.enum([
   /** The payer cannot spend and the model is not free; no provider call, no usage row. */

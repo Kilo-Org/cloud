@@ -2,7 +2,7 @@
 set +x
 set -euo pipefail
 
-readonly sts=https://sts.kiloapps.io
+readonly sts=https://sts.kilo-sts.dev
 readonly jwt='\A[A-Za-z0-9_-]+(?:[.][A-Za-z0-9_-]+){2}\z'
 
 fail() {

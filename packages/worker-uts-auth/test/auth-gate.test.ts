@@ -7,7 +7,13 @@ import {
   type UtsAuthOrgDecision,
   type UtsAuthOrgProof,
 } from '../src/index';
-import { FIXTURE_CLIENT, createUtsFixture, fixtureScopeRegistry } from '../src/testing';
+import {
+  FIXTURE_CLIENT,
+  FIXTURE_SESSION,
+  createUtsFixture,
+  fixtureScopeRegistry,
+  type FixtureClaims,
+} from '../src/testing';
 
 const AUDIENCE = 'cloud-agent-next';
 const READ = `${AUDIENCE}:sandboxes.v1.read`;
@@ -15,7 +21,26 @@ const USE = `${AUDIENCE}:sandboxes.v1.use`;
 const CONFIG = `${AUDIENCE}:sandboxes.v1.config`;
 const ORG_A = '11111111-1111-4111-8111-111111111111';
 const ORG_B = '22222222-2222-4222-8222-222222222222';
+const GRANT_ID = '33333333-3333-4333-8333-333333333333';
+const WORKFLOW = { workload: 'factory', scope: USE };
 const LEGACY_TOKEN = `${btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).replace(/=+$/, '')}.e30.c2ln`;
+
+function workflowClaims(): FixtureClaims {
+  const iat = Math.floor(Date.now() / 1000);
+  return {
+    aud: AUDIENCE,
+    scope: USE,
+    sub: 'user-1',
+    client_id: 'kilo-web',
+    workflow_grant: true,
+    sid: GRANT_ID,
+    act: { sub: 'factory' },
+    req: 'factory',
+    org: ORG_A,
+    iat,
+    exp: iat + 300,
+  };
+}
 
 async function setup(orgDecision: UtsAuthOrgDecision = 'admitted') {
   const fixture = await createUtsFixture();
@@ -32,6 +57,14 @@ async function setup(orgDecision: UtsAuthOrgDecision = 'admitted') {
       personalOnly: { scopes: [READ], tenant: 'personal', allowPat: true },
       orgOnly: { scopes: [CONFIG], tenant: 'org', allowPat: true },
       jwtOnly: { scopes: [USE], tenant: 'personal_or_org', allowPat: false },
+      workflow: {
+        scopes: [READ, USE],
+        tenant: 'personal_or_org',
+        workflow: WORKFLOW,
+        requiresSession: false,
+        allowPat: true,
+        feed: 'refresh',
+      },
     },
     pat: {
       lookup: async (_env, hash) => {
@@ -45,8 +78,8 @@ async function setup(orgDecision: UtsAuthOrgDecision = 'admitted') {
       return nextOrgDecision;
     },
     scopeRegistry: fixtureScopeRegistry({
-      [READ]: { allowedClients: [FIXTURE_CLIENT], patEligible: true },
-      [USE]: { allowedClients: [FIXTURE_CLIENT], patEligible: true },
+      [READ]: { allowedClients: [FIXTURE_CLIENT, 'kilo-web'], patEligible: true },
+      [USE]: { allowedClients: [FIXTURE_CLIENT, 'kilo-web'], patEligible: true },
       [CONFIG]: { allowedClients: [FIXTURE_CLIENT], patEligible: true },
     }),
   });
@@ -313,6 +346,245 @@ describe('createUtsAuthGate', () => {
     });
   });
 
+  describe('workflow grants', () => {
+    it('rechecks the same tenant-bound grant with a renewed token after an authority outage', async () => {
+      const { fixture, gate, env, orgChecks, setOrgDecision, waitUntil } = await setup();
+      fixture.setHeadAgeSeconds(2);
+      const claims = workflowClaims();
+      const first = await fixture.mint({ ...claims, jti: crypto.randomUUID() });
+      const renewed = await fixture.mint({ ...claims, jti: crypto.randomUUID() });
+      const decide = (token: string, organizationHeader = ORG_A) =>
+        gate.decide(
+          { authorization: `Bearer ${token}`, organizationHeader },
+          'workflow',
+          env,
+          waitUntil
+        );
+      expect(await decide(first)).toMatchObject({
+        kind: 'admitted',
+        principal: { orgId: ORG_A },
+        sessionId: null,
+      });
+      expect(await decide(renewed, ORG_B)).toMatchObject({ kind: 'refused', code: 'org_mismatch' });
+      expect(orgChecks).toHaveLength(1);
+      setOrgDecision('unavailable');
+      expect(await decide(renewed)).toMatchObject({
+        kind: 'refused',
+        status: 503,
+        code: 'organization_policy_unavailable',
+      });
+      setOrgDecision('admitted');
+      expect(await decide(renewed)).toMatchObject({
+        kind: 'admitted',
+        principal: { orgId: ORG_A },
+      });
+      expect(orgChecks).toEqual(Array(3).fill(orgChecks[0]));
+      expect(orgChecks[0]?.proof).toMatchObject({
+        kind: 'workflow',
+        grantId: GRANT_ID,
+        tokenOrganizationId: ORG_A,
+      });
+      fixture.setHeadAgeSeconds(0);
+      await fixture.setRevokedSessions([GRANT_ID]);
+      for (const token of [first, renewed]) {
+        expect(await decide(token)).toMatchObject({ kind: 'refused', reason: 'revoked_session' });
+      }
+      expect(orgChecks).toHaveLength(3);
+    });
+
+    it('admits only the opted-in route, passes grant proof only to authorizeOrg and observes revocation', async () => {
+      const { fixture, gate, env, orgChecks, waitUntil } = await setup();
+      fixture.setHeadAgeSeconds(2);
+      const claims = workflowClaims();
+      const input = {
+        authorization: `Bearer ${await fixture.mint(claims)}`,
+        organizationHeader: ORG_A,
+      };
+      expect(await gate.decide(input, 'list', env, waitUntil)).toMatchObject({
+        kind: 'refused',
+        reason: 'delegation',
+      });
+      expect(orgChecks).toEqual([]);
+
+      const admitted = await gate.decide(input, 'workflow', env, waitUntil);
+      expect(admitted).toMatchObject({
+        kind: 'admitted',
+        credential: 'access_token',
+        clientId: 'kilo-web',
+        principal: { userId: 'user-1', orgId: ORG_A, scope: USE },
+        sessionId: null,
+        claims,
+        kid: expect.any(String),
+      });
+      expect(admitted).not.toHaveProperty('proof');
+      expect(orgChecks).toEqual([
+        {
+          userId: 'user-1',
+          orgId: ORG_A,
+          proof: {
+            kind: 'workflow',
+            grantId: GRANT_ID,
+            workload: 'factory',
+            tokenOrganizationId: ORG_A,
+          },
+        },
+      ]);
+
+      fixture.setHeadAgeSeconds(0);
+      await fixture.setRevokedSessions([GRANT_ID]);
+      expect(await gate.decide(input, 'workflow', env, waitUntil)).toMatchObject({
+        kind: 'refused',
+        status: 401,
+        reason: 'revoked_session',
+      });
+      expect(orgChecks).toHaveLength(1);
+    });
+
+    it.each([
+      ['missing workflow marker', { workflow_grant: undefined }],
+      ['requester without an actor or marker', { act: undefined, workflow_grant: undefined }],
+      ['missing actor', { act: undefined }],
+      ['missing actor and requester', { act: undefined, req: undefined }],
+      ['wrong workload', { act: { sub: 'web' }, req: 'web' }],
+      ['wrong requester', { req: 'web' }],
+      ['wrong actor', { act: { sub: 'web' } }],
+      ['missing requester', { req: undefined }],
+      ['chained actor', { act: { sub: 'factory', act: { sub: 'web' } } }],
+      ['actor client', { act: { sub: 'factory', client_id: 'other' } }],
+      ['missing grant ID', { sid: undefined }],
+      ['invalid grant ID', { sid: 'not-a-uuid' }],
+      ['another allowed route scope', { scope: READ }],
+      ['multiple scopes', { scope: `${USE} ${READ}` }],
+      ['additional scope list', { scopes: [USE, CONFIG] }],
+      ['targeted work grant', { target: 'other' }],
+      ['child workflow', { workflow_root: FIXTURE_SESSION }],
+      ['sandbox grant', { sandbox_grant: true }],
+      ['bot grant', { bot_user: true }],
+      ['automation runtime', { automation_runtime: true }],
+      ['other audience', { aud: 'other' }],
+      ['other environment', { env: 'production' }],
+      ['other issuer', { iss: 'https://other.invalid' }],
+    ] as const)('refuses %s before organization authorization', async (_name, overrides) => {
+      const { fixture, gate, env, orgChecks, waitUntil } = await setup();
+      const token = await fixture.mint({ ...workflowClaims(), ...overrides });
+      const decision = await gate.decide(
+        { authorization: `Bearer ${token}`, organizationHeader: ORG_A },
+        'workflow',
+        env,
+        waitUntil
+      );
+      expect(decision).toMatchObject({ kind: 'refused' });
+      expect(orgChecks).toEqual([]);
+    });
+
+    it.each([FIXTURE_CLIENT, 'unregistered-client'])(
+      'refuses a workflow from client %s as a delegation',
+      async clientId => {
+        const { fixture, gate, env, orgChecks, waitUntil } = await setup();
+        const token = await fixture.mint({ ...workflowClaims(), client_id: clientId });
+
+        expect(
+          await gate.decide(
+            { authorization: `Bearer ${token}`, organizationHeader: ORG_A },
+            'workflow',
+            env,
+            waitUntil
+          )
+        ).toMatchObject({ kind: 'refused', status: 403, reason: 'delegation' });
+        expect(orgChecks).toEqual([]);
+      }
+    );
+
+    it('refuses a lifetime of 301 seconds even if fewer than 300 seconds remain', async () => {
+      const { fixture, gate, env, orgChecks, waitUntil } = await setup();
+      const iat = Math.floor(Date.now() / 1000) - 10;
+      const token = await fixture.mint({ ...workflowClaims(), iat, exp: iat + 301 });
+      expect(
+        await gate.decide(
+          { authorization: `Bearer ${token}`, organizationHeader: ORG_A },
+          'workflow',
+          env,
+          waitUntil
+        )
+      ).toMatchObject({ kind: 'refused', status: 401, reason: 'lifetime' });
+      expect(orgChecks).toEqual([]);
+    });
+
+    it.each([
+      [ORG_A, undefined],
+      [ORG_A, ''],
+      [ORG_A, ORG_B],
+      [undefined, ORG_A],
+      [undefined, undefined],
+    ])('requires matching token org %s and explicit header %s', async (org, organizationHeader) => {
+      const { fixture, gate, env, orgChecks, waitUntil } = await setup();
+      const token = await fixture.mint({ ...workflowClaims(), org });
+      expect(
+        await gate.decide(
+          { authorization: `Bearer ${token}`, organizationHeader },
+          'workflow',
+          env,
+          waitUntil
+        )
+      ).toMatchObject({ kind: 'refused', status: 403, code: 'org_mismatch' });
+      expect(orgChecks).toEqual([]);
+    });
+
+    it('fails closed without a live organization authorizer or when it denies or throws', async () => {
+      const { fixture, gate, env, setOrgDecision, waitUntil } = await setup('not_member');
+      const input = {
+        authorization: `Bearer ${await fixture.mint(workflowClaims())}`,
+        organizationHeader: ORG_A,
+      };
+      // @ts-expect-error exercise the runtime guard for untyped consumers
+      const missing = createUtsAuthGate({
+        routes: { create: { scopes: [USE], tenant: 'org', workflow: WORKFLOW } },
+      });
+      expect(await missing.decide(input, 'create', env, waitUntil)).toMatchObject({
+        kind: 'refused',
+        reason: 'org_authorizer_missing',
+      });
+      expect(await gate.decide(input, 'workflow', env, waitUntil)).toMatchObject({
+        kind: 'refused',
+        status: 403,
+        code: 'organization_not_admitted',
+      });
+      setOrgDecision('throw');
+      expect(await gate.decide(input, 'workflow', env, waitUntil)).toMatchObject({
+        kind: 'refused',
+        status: 503,
+        code: 'organization_policy_unavailable',
+      });
+    });
+
+    it('keeps ordinary interactive and PAT credentials distinct on opted-in routes', async () => {
+      const { fixture, gate, env, orgChecks, registerPat, waitUntil } = await setup();
+      const token = await fixture.mint({
+        aud: AUDIENCE,
+        scope: USE,
+        org: ORG_A,
+        client_id: 'kilo-web',
+      });
+      expect(
+        await gate.decide({ authorization: `Bearer ${token}` }, 'workflow', env, waitUntil)
+      ).toMatchObject({
+        kind: 'admitted',
+        credential: 'access_token',
+        sessionId: FIXTURE_SESSION,
+      });
+      const pat = await registerPat({ org: ORG_A });
+      expect(
+        await gate.decide(
+          { authorization: `Bearer ${pat}`, clientAddress: '203.0.113.10' },
+          'workflow',
+          env,
+          waitUntil
+        )
+      ).toMatchObject({ kind: 'admitted', credential: 'pat' });
+      expect(orgChecks.map(check => check.proof.kind)).toEqual(['interactive', 'pat']);
+    });
+  });
+
   it('refuses bot keys, legacy tokens, invalid org headers, and PATs on JWT-only routes', async () => {
     const { gate, env, registerPat, waitUntil } = await setup();
     const pat = await registerPat();
@@ -351,6 +623,80 @@ describe('createUtsAuthGate', () => {
         waitUntil
       )
     ).toMatchObject({ kind: 'refused', status: 401, reason: 'pat_not_accepted' });
+  });
+
+  it('sends a WWW-Authenticate header when a PAT lacks a client address', async () => {
+    const fixture = await createUtsFixture();
+    const token = createPatString();
+    const origin = 'https://cloud-agent.kilosessions.ai';
+    const metadataUrl = `${origin}/.well-known/oauth-protected-resource`;
+    const missingAddresses: Array<string | null | undefined> = [undefined, null, '', '   '];
+
+    for (const configuredOrigin of [origin, null]) {
+      const lookup = vi.fn(async () => ({ status: 'not_found' as const }));
+      const gate = createUtsAuthGate({
+        resourceOriginOf: () => configuredOrigin,
+        routes: { read: { scopes: [READ], tenant: 'personal', allowPat: true } },
+        pat: { lookup },
+        scopeRegistry: fixtureScopeRegistry({
+          [READ]: { allowedClients: [FIXTURE_CLIENT], patEligible: true },
+        }),
+      });
+      const env: UserBearerEnv = { environment: 'development', feed: fixture.feed };
+      const expectedChallenge =
+        configuredOrigin === null
+          ? 'Bearer error="invalid_token"'
+          : `Bearer error="invalid_token", resource_metadata="${metadataUrl}"`;
+
+      for (const clientAddress of missingAddresses) {
+        const result = await gate.decide(
+          { authorization: `Bearer ${token}`, clientAddress },
+          'read',
+          env,
+          () => {}
+        );
+        expect(result).toMatchObject({
+          kind: 'refused',
+          status: 401,
+          code: 'invalid_token',
+          reason: 'pat_client_address_missing',
+        });
+        if (result.kind !== 'refused') throw new Error('expected refusal');
+        expect(result.response.headers.get('www-authenticate')).toBe(expectedChallenge);
+        expect(result.response.headers.get('cache-control')).toBe('no-store');
+        expect(await result.response.json()).toEqual({ error: 'invalid_token' });
+      }
+      expect(lookup).not.toHaveBeenCalled();
+    }
+  });
+
+  it('omits resource_metadata from an insufficient_scope challenge when no origin is configured', async () => {
+    const fixture = await createUtsFixture();
+    const gate = createUtsAuthGate({
+      resourceOriginOf: () => null,
+      routes: { read: { scopes: [READ], tenant: 'personal' } },
+      scopeRegistry: fixtureScopeRegistry({ [READ]: { allowedClients: [FIXTURE_CLIENT] } }),
+    });
+    const env: UserBearerEnv = { environment: 'development', feed: fixture.feed };
+    const token = await fixture.mint({
+      aud: AUDIENCE,
+      scope: READ,
+      sub: 'user-1',
+      client_id: 'kilo-mobile',
+    });
+    const result = await gate.decide({ authorization: `Bearer ${token}` }, 'read', env, () => {});
+    expect(result).toMatchObject({
+      kind: 'refused',
+      status: 403,
+      code: 'insufficient_scope',
+      reason: 'client_not_allowed',
+    });
+    if (result.kind !== 'refused') throw new Error('expected refusal');
+    expect(result.response.headers.get('www-authenticate')).toBe(
+      `Bearer error="insufficient_scope", scope="${READ}"`
+    );
+    expect(result.response.headers.get('cache-control')).toBe('no-store');
+    expect(await result.response.json()).toEqual({ error: 'insufficient_scope' });
   });
 
   it('binds each concurrent PAT lookup to its own request env', async () => {

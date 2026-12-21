@@ -137,9 +137,6 @@ describe('POST /internal/v1/glanceable-refresh in production', () => {
       })
     );
     const { post, refreshes } = setupRoute({
-      // The production overlay still selects the dual contract; the Worker's Web profile forces
-      // STS anyway.
-      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       STS_ENVIRONMENT: 'production',
       STS_RESOURCE_ORIGIN: ORIGIN,
     });
@@ -180,7 +177,6 @@ describe('POST /internal/v1/glanceable-refresh in production', () => {
       })
     );
     const { post, refreshes } = setupRoute({
-      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       STS_ENVIRONMENT: 'production',
       STS_RESOURCE_ORIGIN: ORIGIN,
     });

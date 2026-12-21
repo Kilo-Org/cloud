@@ -1,0 +1,49 @@
+/**
+ * The passkey step-up purpose that authorizes one handle-gated privileged staff scope.
+ *
+ * The step-up proof stored on the browser session (`handle_step_up_purpose`) names the exact
+ * scope it was completed for, so a proof for one privileged surface cannot be reused for
+ * another. `sts:secret-crud.approve` is deliberately absent: it is authorized only by its own
+ * single-use, target-bound confirmation record, never by a handle step-up purpose.
+ */
+export const STAFF_STEP_UP_PURPOSES = [
+  'staff:sts:secret-crud.manage',
+  'staff:internal-read-proxy:staff.manage',
+  'staff:uts:keys.revoke-kid',
+] as const;
+
+export type StaffStepUpPurpose = (typeof STAFF_STEP_UP_PURPOSES)[number];
+
+const STAFF_STEP_UP_PURPOSE_BY_SCOPE = new Map<string, StaffStepUpPurpose>([
+  ['sts:secret-crud', 'staff:sts:secret-crud.manage'],
+  ['internal-read-proxy:staff.manage', 'staff:internal-read-proxy:staff.manage'],
+  ['uts:keys.revoke-kid', 'staff:uts:keys.revoke-kid'],
+]);
+
+const STAFF_STEP_UP_PURPOSE_BY_ADMIN_PATH = [
+  ['/admin/secrets', 'staff:sts:secret-crud.manage'],
+  ['/admin/read-proxy', 'staff:internal-read-proxy:staff.manage'],
+  ['/admin/signing-keys', 'staff:uts:keys.revoke-kid'],
+] as const;
+
+/** The exact staff step-up purpose a scope requires, or null when the scope has none. */
+export function staffStepUpPurposeForScope(scope: string): StaffStepUpPurpose | null {
+  return STAFF_STEP_UP_PURPOSE_BY_SCOPE.get(scope) ?? null;
+}
+
+/** Whether a value is one of the allowlisted staff step-up purpose strings. */
+export function isStaffStepUpPurpose(value: string): value is StaffStepUpPurpose {
+  return STAFF_STEP_UP_PURPOSES.some(purpose => purpose === value);
+}
+
+/**
+ * The step-up purpose for a validated admin return pathname. Only the three privileged surfaces
+ * and their nested paths name one; every other `/admin/*` path runs a generic step-up that
+ * unlocks no staff scope.
+ */
+export function staffStepUpPurposeForAdminPath(pathname: string): StaffStepUpPurpose | null {
+  const match = STAFF_STEP_UP_PURPOSE_BY_ADMIN_PATH.find(
+    ([prefix]) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+  );
+  return match === undefined ? null : match[1];
+}

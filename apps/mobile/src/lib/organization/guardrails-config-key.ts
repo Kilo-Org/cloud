@@ -20,7 +20,7 @@ function ruleKey(rule: OrgGuardrailsInputDetectors['policy_violation']['rules'][
 function inputDetectorsKey(detectors: OrgGuardrailsInputDetectors) {
   return {
     injection_attack: [detectors.injection_attack.enabled, detectors.injection_attack.action],
-    pii: [detectors.pii.enabled, detectors.pii.action, detectors.pii.entities],
+    pii: [detectors.pii.enabled, detectors.pii.action, [...detectors.pii.groups].sort()],
     keyword_detector: [
       detectors.keyword_detector.enabled,
       detectors.keyword_detector.action,
@@ -45,7 +45,7 @@ function inputDetectorsKey(detectors: OrgGuardrailsInputDetectors) {
  * A configuration's identity by content, for the dirty check and for noticing a
  * refetch that moved the baseline. Every field is serialized in its schema
  * order, so two readings of the same settings agree even though PostgreSQL
- * `jsonb` reorders the keys it stores.
+ * `jsonb` reorders the keys it stores. The order of PII group selections is immaterial.
  */
 export function configKey(config: OrgGuardrailsConfig): string {
   return JSON.stringify([

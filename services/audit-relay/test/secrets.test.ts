@@ -31,7 +31,12 @@ function binding(result: BundleResult | ((request: BundleRequest) => BundleResul
 }
 
 function envWith(sts: FakeBinding, overrides: Partial<SecretsEnv> = {}): SecretsEnv {
-  return { AUDIT_ENVIRONMENT: 'production', STS: sts, ...overrides };
+  return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    AUDIT_ENVIRONMENT: 'production',
+    STS: sts,
+    ...overrides,
+  };
 }
 
 async function failureFrom(read: Promise<string>): Promise<SecretUnavailableError> {
@@ -102,7 +107,7 @@ describe('secretsFor', () => {
       const env = envWith(sts);
 
       await expect(secretsFor(env).get('AUDIT_RELAY_AXIOM_TOKEN')).resolves.toBe('axiom-token');
-      expect(sts.getBundle).toHaveBeenNthCalledWith(1, {});
+      expect(sts.getBundle).toHaveBeenNthCalledWith(1, {}, expect.any(String));
 
       vi.setSystemTime(Date.parse(FETCHED_AT) + 60_000);
       await expect(secretsFor(env).get('AUDIT_RELAY_AXIOM_TOKEN')).resolves.toBe('axiom-token');
@@ -111,7 +116,7 @@ describe('secretsFor', () => {
       vi.setSystemTime(Date.parse(FETCHED_AT) + 241_000);
       await expect(secretsFor(env).get('AUDIT_RELAY_AXIOM_TOKEN')).resolves.toBe('axiom-token');
       await vi.waitFor(() => expect(sts.getBundle).toHaveBeenCalledTimes(2));
-      expect(sts.getBundle).toHaveBeenNthCalledWith(2, { ifNoneMatch: ETAG });
+      expect(sts.getBundle).toHaveBeenNthCalledWith(2, { ifNoneMatch: ETAG }, expect.any(String));
     } finally {
       vi.useRealTimers();
     }

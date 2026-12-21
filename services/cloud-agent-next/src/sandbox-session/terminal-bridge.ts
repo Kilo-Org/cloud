@@ -7,6 +7,7 @@ import {
   terminalPtyIdSchema,
   type SessionTerminalConnectPayload,
 } from '../shared/sandbox-control-protocol.js';
+import { closeWebSocketQuietly as closeSocket } from '../shared/websocket-close.js';
 import type { ControlPlaneControlResult } from '../shared/control-plane-protocol.js';
 import {
   generateSandboxCredential,
@@ -28,7 +29,6 @@ const TERMINAL_TAG = 'terminal';
 const TERMINAL_CAPABILITY_LIFETIME_MS = 45_000;
 const TERMINAL_ACTIVITY_INTERVAL_MS = 30_000;
 const MAX_TERMINAL_FRAME_BYTES = 256 * 1024;
-const MAX_CLOSE_REASON_BYTES = 123;
 const SOCKET_OPEN = 1;
 const SOCKET_CLOSING = 2;
 const TERMINAL_ENDED_REASON = 'PTY session ended';
@@ -130,28 +130,6 @@ function parseInternalPtyId(request: Request, pathname: string): string | null {
 
 function isWebSocketUpgrade(request: Request): boolean {
   return request.headers.get('Upgrade')?.toLowerCase() === 'websocket';
-}
-
-function normalizeCloseCode(code: number): number {
-  if (code >= 3000 && code <= 4999) return code;
-  if (code >= 1000 && code <= 1014 && code !== 1004 && code !== 1005 && code !== 1006) {
-    return code;
-  }
-  return 1011;
-}
-
-function normalizeCloseReason(reason: string): string {
-  const bytes = encoder.encode(reason);
-  if (bytes.byteLength <= MAX_CLOSE_REASON_BYTES) return reason;
-  return new TextDecoder().decode(bytes.subarray(0, MAX_CLOSE_REASON_BYTES), { stream: true });
-}
-
-function closeSocket(socket: WebSocket, code: number, reason: string): void {
-  try {
-    socket.close(normalizeCloseCode(code), normalizeCloseReason(reason));
-  } catch {
-    return;
-  }
 }
 
 function revokePendingCapability(socket: WebSocket, attachment: TerminalSocketAttachment): void {

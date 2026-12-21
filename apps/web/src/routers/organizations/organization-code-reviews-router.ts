@@ -38,7 +38,10 @@ import { agentVariantSchema } from '@/routers/cloud-agent-next-schemas';
 import { fetchAllGitHubRepositoriesForOrganization } from '@/lib/cloud-agent/github-integration-helpers';
 import { fetchGitLabRepositoriesForOrganization } from '@/lib/cloud-agent/gitlab-integration-helpers';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
-import { setCodeReviewEnabled } from '@/lib/code-reviews/enable-code-review';
+import {
+  setCodeReviewEnabled,
+  type SkippedGitLabRepository,
+} from '@/lib/code-reviews/enable-code-review';
 import { reviewWorkGrantConsent } from '@/lib/code-reviews/work-grant-consent';
 import { repositoryModeForPlatform } from '@/lib/code-reviews/core/repository-mode';
 import { isCouncilEntitledForOrganization } from '@/lib/code-reviews/core/council-entitlement';
@@ -69,10 +72,7 @@ import {
   repairGitLabForgeGrantEnrollment,
 } from '@/lib/integrations/gitlab-service';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import {
-  clearCodeReviewActionRequiredState,
-  getCodeReviewActionRequiredState,
-} from '@/lib/code-reviews/action-required';
+import { getCodeReviewActionRequiredState } from '@/lib/code-reviews/action-required';
 import { getReviewMemoryEnabledFromConfig } from '@/lib/code-reviews/review-memory/settings';
 import { randomBytes } from 'node:crypto';
 import {
@@ -893,6 +893,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           // half-settled selection would short-circuit consent and never recompute it.
           let settlement: DeferredWorkGrantSettlement = { outcome: 'none', retirements: [] };
           const settleAndThrow = async (error: unknown): Promise<never> => {
+            await writtenConfigRow?.discardPreEnrolledWorkGrants();
             await settleFailedCodeReviewWrite({
               owner: { type: 'org', id: input.organizationId },
               platform,
@@ -934,6 +935,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             }
           }
           if (settlement.outcome === 'superseded') {
+            await writtenConfigRow?.discardPreEnrolledWorkGrants();
             throw new TRPCError({
               code: 'CONFLICT',
               message: 'Code review settings were changed by a newer save. Reload and try again.',
@@ -1342,6 +1344,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           // short-circuit consent and never recompute it.
           let settlement: DeferredWorkGrantSettlement = { outcome: 'none', retirements: [] };
           const settleAndThrow = async (error: unknown): Promise<never> => {
+            await writtenConfigRow?.discardPreEnrolledWorkGrants();
             await settleFailedCodeReviewWrite({
               owner: { type: 'org', id: input.organizationId },
               platform,
@@ -1385,6 +1388,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             }
           }
           if (settlement.outcome === 'superseded') {
+            await writtenConfigRow?.discardPreEnrolledWorkGrants();
             throw new TRPCError({
               code: 'CONFLICT',
               message: 'Code review settings were changed by a newer save. Reload and try again.',
@@ -1582,6 +1586,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
       OrganizationIdInputSchema.extend({
         platform: PlatformSchema,
         isEnabled: z.boolean(),
+        allowPartialEnable: z.boolean().optional(),
       })
     )
     .mutation(async ({ input, ctx }) => {
@@ -1595,6 +1600,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
 
         const existingConfig = await getAgentConfig(input.organizationId, 'code_review', platform);
         let didChange = false;
+        let skippedRepositories: SkippedGitLabRepository[] = [];
 
         if (platform === PLATFORM.BITBUCKET && input.isEnabled) {
           const config = existingConfig;
@@ -1700,11 +1706,12 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             workGrantConsent: input.isEnabled
               ? reviewWorkGrantConsent(ctx, owner, platform, 'enable')
               : undefined,
+            allowPartialEnable: input.allowPartialEnable === true,
           });
           // Re-toggling to the same value is a no-op and must not be audited.
           didChange = toggle.changed;
+          skippedRepositories = toggle.skippedRepositories;
         }
-        await clearCodeReviewActionRequiredState({ owner, platform });
 
         // Only audit a real state transition. Disabling a platform that never
         // had a config row is a no-op and must not log a false "Disabled" event.
@@ -1715,12 +1722,25 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             actor_id: ctx.user.id,
             actor_email: ctx.user.google_user_email,
             actor_name: ctx.user.google_user_name,
-            details: { id: 'reviewAgent.platform', platform },
-            message: `${input.isEnabled ? 'Enabled' : 'Disabled'} AI Code Review Agent for ${platform}`,
+            details: {
+              id: 'reviewAgent.platform',
+              platform,
+              ...(skippedRepositories.length > 0
+                ? { skippedProjectIds: skippedRepositories.map(repo => repo.projectId) }
+                : {}),
+            },
+            message:
+              skippedRepositories.length > 0
+                ? `Enabled AI Code Review Agent for ${platform} (turned off ${skippedRepositories.length} failing ${skippedRepositories.length === 1 ? 'repository' : 'repositories'})`
+                : `${input.isEnabled ? 'Enabled' : 'Disabled'} AI Code Review Agent for ${platform}`,
           });
         }
 
-        return { success: true, isEnabled: input.isEnabled };
+        return {
+          success: true,
+          isEnabled: input.isEnabled,
+          ...(skippedRepositories.length > 0 ? { skippedRepositories } : {}),
+        };
       } catch (error) {
         if (error instanceof TRPCError) throw error;
         console.error('Error toggling review agent:', error);

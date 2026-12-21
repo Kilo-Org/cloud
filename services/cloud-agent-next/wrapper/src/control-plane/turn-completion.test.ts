@@ -5,6 +5,7 @@ import {
   type BackgroundJob,
 } from '../../../src/shared/background-activity.js';
 import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
+import { DEFAULT_CONDENSE_TIMEOUT_MS } from '../condense-on-complete.js';
 import { createControlDiagnostics } from '../control/diagnostics.js';
 import { DrainSessionError } from '../kilo-api.js';
 import type { Harness } from './harness.js';
@@ -34,7 +35,21 @@ function fixture(
   drain: NonNullable<Harness['drainSession']>,
   readInventory: (signal: AbortSignal) => Promise<BackgroundActivityInventory> = async () =>
     inventory(),
-  options: { reads?: boolean; diagnostic?: ControlDiagnosticReporter } = {}
+  options: {
+    reads?: boolean;
+    diagnostic?: ControlDiagnosticReporter;
+    prompts?: PendingPrompt[];
+    autoCommit?: (
+      client: Harness,
+      signal: AbortSignal,
+      beforeCommit?: (signal: AbortSignal) => Promise<boolean>,
+      branchAccepted?: Promise<boolean>
+    ) => Promise<void>;
+    condense?: (client: Harness, signal: AbortSignal) => Promise<void>;
+    observeBranch?: () => Promise<{ branch: string; repoFullName?: string } | undefined>;
+    finalizing?: () => void;
+    retiredClient?: () => boolean;
+  } = {}
 ) {
   const timers: Array<{ ms: number; handler(): void; cancelled: boolean }> = [];
   const outcomes: Array<{ status: string; reason?: string }> = [];
@@ -45,14 +60,15 @@ function fixture(
   const inventoryReads: AbortSignal[] = [];
   const processStops: string[] = [];
   const events: string[] = [];
+  const observedBranches: Array<{ branch: string; repoFullName?: string } | undefined> = [];
   let active = true;
   let finalizations = 0;
   let executions: number[] | undefined = [];
   let attemptId: string | undefined = '11111111-1111-4111-8111-111111111111';
   const tokens: string[] = [];
-  const prompts = [
-    { dispatched: true, payload: { messageId: 'm1' } },
-  ] as unknown as PendingPrompt[];
+  const prompts =
+    options.prompts ??
+    ([{ dispatched: true, payload: { messageId: 'm1' } }] as unknown as PendingPrompt[]);
   const client = {
     async drainSession(input: Parameters<NonNullable<Harness['drainSession']>>[0]) {
       tokens.push(input.token ?? '');
@@ -93,7 +109,7 @@ function fixture(
     nativeRuntimeId: 'runtime',
     isRestarting: () => false,
     isUnavailable: () => false,
-    isRetiredClient: () => false,
+    isRetiredClient: () => options.retiredClient?.() === true,
     liveTreeExecutions: () => executions,
     sessionState: () => undefined,
   } as unknown as TurnKiloRuntime;
@@ -129,10 +145,15 @@ function fixture(
       events.push('interrupt');
       interrupts.push({ client, nativeRuntimeId });
     },
-    autoCommit: async () => {},
-    condense: async () => {},
+    autoCommit: options.autoCommit ?? (async () => {}),
+    condense: options.condense ?? (async () => {}),
+    observeBranch: options.observeBranch ?? (async () => undefined),
+    observedBranch(branch) {
+      observedBranches.push(branch);
+    },
     finalizing() {
       finalizations++;
+      options.finalizing?.();
     },
     log: message => diagnostics.push(message),
     diagnostic(event, fields) {
@@ -161,6 +182,8 @@ function fixture(
     inventoryReads,
     processStops,
     events,
+    observedBranches,
+    timers,
     finalizations: () => finalizations,
     setExecutions(value: number[] | undefined) {
       executions = value;
@@ -602,6 +625,755 @@ describe('completed assistant turn drain', () => {
     expect(h.tokens).toHaveLength(3);
     expect(h.warnings).toHaveLength(1);
     expect(h.interrupts).toEqual([]);
+    h.completion.dispose();
+  });
+
+  it('overlaps branch observation with auto-commit preparation and starts condense after acceptance', async () => {
+    const branchGate = Promise.withResolvers<void>();
+    const commitGate = Promise.withResolvers<void>();
+    const condenseGate = Promise.withResolvers<void>();
+    const started: string[] = [];
+    const h = fixture(async () => true, undefined, {
+      prompts: [
+        {
+          dispatched: true,
+          payload: {
+            messageId: 'm1',
+            finalization: { autoCommit: true, condenseOnComplete: true },
+          },
+        },
+      ] as unknown as PendingPrompt[],
+      observeBranch: async () => {
+        started.push('branch');
+        await branchGate.promise;
+        return { branch: 'feature/concurrent' };
+      },
+      autoCommit: async (_client, signal, beforeCommit) => {
+        started.push('prepare');
+        if (!(await beforeCommit!(signal))) return;
+        started.push('commit');
+        await commitGate.promise;
+      },
+      condense: async () => {
+        started.push('condense');
+        await condenseGate.promise;
+      },
+    });
+    h.completion.request('runtime');
+    await settle();
+    expect(started).toEqual(['branch', 'prepare']);
+    expect(h.outcomes).toEqual([]);
+    branchGate.resolve();
+    await settle();
+    expect(started).toHaveLength(4);
+    expect(started).toContain('commit');
+    expect(started).toContain('condense');
+    commitGate.resolve();
+    await settle();
+    expect(h.observedBranches).toEqual([]);
+    expect(h.outcomes).toEqual([]);
+    condenseGate.resolve();
+    await settle();
+    expect(h.observedBranches).toEqual([{ branch: 'feature/concurrent' }]);
+    expect(h.outcomes).toEqual([{ status: 'completed' }]);
+    h.completion.dispose();
+  });
+
+  it('starts a condense-only turn only after branch observation accepts it', async () => {
+    const branchGate = Promise.withResolvers<void>();
+    const condenseGate = Promise.withResolvers<void>();
+    const started: string[] = [];
+    const h = fixture(async () => true, undefined, {
+      prompts: [
+        {
+          dispatched: true,
+          payload: { messageId: 'm1', finalization: { condenseOnComplete: true } },
+        },
+      ] as unknown as PendingPrompt[],
+      observeBranch: async () => {
+        started.push('branch');
+        await branchGate.promise;
+        return { branch: 'feature/condense-only' };
+      },
+      condense: async () => {
+        started.push('condense');
+        await condenseGate.promise;
+      },
+    });
+    h.completion.request('runtime');
+    await settle();
+    expect(started).toEqual(['branch']);
+    expect(h.timers.filter(timer => timer.ms === DEFAULT_CONDENSE_TIMEOUT_MS)).toEqual([]);
+    branchGate.resolve();
+    await settle();
+    expect(started).toEqual(['branch', 'condense']);
+    expect(h.observedBranches).toEqual([]);
+    expect(h.outcomes).toEqual([]);
+    condenseGate.resolve();
+    await settle();
+    expect(h.observedBranches).toEqual([{ branch: 'feature/condense-only' }]);
+    expect(h.outcomes).toEqual([{ status: 'completed' }]);
+    h.completion.dispose();
+  });
+
+  it('closes condense work and its timeout when condense settles', async () => {
+    const branchGate = Promise.withResolvers<void>();
+    const condenseGate = Promise.withResolvers<void>();
+    let condenseSignal: AbortSignal | undefined;
+    const h = fixture(async () => true, undefined, {
+      prompts: [
+        {
+          dispatched: true,
+          payload: { messageId: 'm1', finalization: { condenseOnComplete: true } },
+        },
+      ] as unknown as PendingPrompt[],
+      observeBranch: async () => {
+        await branchGate.promise;
+        return { branch: 'feature/condense-first' };
+      },
+      condense: async (_client, signal) => {
+        condenseSignal = signal;
+        await condenseGate.promise;
+      },
+    });
+    h.completion.request('runtime');
+    await settle();
+    expect(condenseSignal).toBeUndefined();
+    expect(h.completion.hasPendingWork()).toBe(false);
+
+    branchGate.resolve();
+    await settle();
+    expect(condenseSignal).toBeDefined();
+    expect(h.completion.hasPendingWork()).toBe(true);
+    expect(
+      h.timers.filter(timer => timer.ms === DEFAULT_CONDENSE_TIMEOUT_MS && !timer.cancelled)
+    ).toHaveLength(1);
+
+    condenseGate.resolve();
+    await settle();
+    expect(condenseSignal?.aborted).toBe(false);
+    expect(h.completion.hasPendingWork()).toBe(false);
+    expect(
+      h.timers.filter(timer => timer.ms === DEFAULT_CONDENSE_TIMEOUT_MS && !timer.cancelled)
+    ).toEqual([]);
+    expect(h.warnings).toEqual([]);
+    expect(h.observedBranches).toEqual([{ branch: 'feature/condense-first' }]);
+    expect(h.outcomes).toEqual([{ status: 'completed' }]);
+    h.completion.dispose();
+  });
+
+  it('discards prepared auto-commit and the stale branch after a follow-up invalidates it', async () => {
+    const branchGate = Promise.withResolvers<void>();
+    const started: string[] = [];
+    const prompts: PendingPrompt[] = [
+      {
+        dispatched: true,
+        payload: { messageId: 'm1', finalization: { autoCommit: true } },
+      },
+    ] as unknown as PendingPrompt[];
+    const h = fixture(async () => true, undefined, {
+      prompts,
+      observeBranch: async () => {
+        await branchGate.promise;
+        return { branch: 'feature/stale' };
+      },
+      autoCommit: async (_client, signal, beforeCommit) => {
+        started.push('prepare');
+        if (await beforeCommit!(signal)) started.push('commit');
+      },
+    });
+    h.completion.request('runtime');
+    await settle();
+    expect(started).toEqual(['prepare']);
+    h.completion.invalidate();
+    prompts.push({ dispatched: true, payload: { messageId: 'm2' } } as unknown as PendingPrompt);
+    branchGate.resolve();
+    await settle();
+    expect(started).toEqual(['prepare']);
+    expect(h.observedBranches).toEqual([]);
+    expect(h.outcomes).toEqual([]);
+    expect(h.warnings).toEqual([]);
+    h.completion.dispose();
+  });
+
+  it('joins a gated auto-commit preparation before a queued follow-up finalizes after branch rejection', async () => {
+    const branchGate = Promise.withResolvers<string>();
+    const release = Promise.withResolvers<void>();
+    const prompts: PendingPrompt[] = [
+      {
+        dispatched: true,
+        payload: { messageId: 'm1', finalization: { autoCommit: true } },
+      },
+    ] as unknown as PendingPrompt[];
+    let reads = 0;
+    let autoCommits = 0;
+    const started: string[] = [];
+    const h = fixture(async () => true, undefined, {
+      prompts,
+      observeBranch: async () => {
+        reads += 1;
+        if (reads === 1) return branchGate.promise.then(branch => ({ branch }));
+        return { branch: 'feature/follow-up' };
+      },
+      autoCommit: async (_client, signal, beforeCommit) => {
+        autoCommits += 1;
+        if (autoCommits > 1) {
+          await beforeCommit?.(signal);
+          return;
+        }
+        started.push('prepare');
+        try {
+          await beforeCommit!(signal);
+        } catch {
+          // Preparation is cancelled when the branch read rejects.
+        }
+        await release.promise;
+        started.push('settled');
+      },
+    });
+    h.completion.request('runtime');
+    await settle();
+    expect(started).toEqual(['prepare']);
+
+    prompts.push({ dispatched: true, payload: { messageId: 'm2' } } as unknown as PendingPrompt);
+    h.completion.request('runtime');
+    branchGate.reject(new Error('branch read failed'));
+    await settle();
+    expect(h.finalizations()).toBe(1);
+    expect(started).toEqual(['prepare']);
+
+    release.resolve();
+    await settle();
+    expect(h.finalizations()).toBe(2);
+    expect(started).toEqual(['prepare', 'settled']);
+    expect(h.observedBranches).toEqual([{ branch: 'feature/follow-up' }]);
+    expect(h.outcomes).toEqual([{ status: 'completed' }]);
+    h.completion.dispose();
+  });
+
+  it('isolates an auto-commit failure from condense and the completed outcome', async () => {
+    const condenseGate = Promise.withResolvers<void>();
+    const h = fixture(async () => true, undefined, {
+      prompts: [
+        {
+          dispatched: true,
+          payload: {
+            messageId: 'm1',
+            finalization: { autoCommit: true, condenseOnComplete: true },
+          },
+        },
+      ] as unknown as PendingPrompt[],
+      autoCommit: async () => {
+        throw new Error('auto-commit failed');
+      },
+      condense: async () => {
+        await condenseGate.promise;
+      },
+    });
+    h.completion.request('runtime');
+    await settle();
+    expect(h.warnings).toEqual(['auto-commit failed']);
+    expect(h.outcomes).toEqual([]);
+    condenseGate.resolve();
+    await settle();
+    expect(h.outcomes).toEqual([{ status: 'completed' }]);
+    h.completion.dispose();
+  });
+
+  it('aborts timed-out auto-commit preparation after condense started concurrently', async () => {
+    const signals: AbortSignal[] = [];
+    let condenses = 0;
+    const h = fixture(async () => true, undefined, {
+      prompts: [
+        {
+          dispatched: true,
+          payload: {
+            messageId: 'm1',
+            finalization: { autoCommit: true, condenseOnComplete: true },
+          },
+        },
+      ] as unknown as PendingPrompt[],
+      autoCommit: async (_client, signal) => {
+        signals.push(signal);
+        return new Promise(() => undefined);
+      },
+      condense: async () => {
+        condenses += 1;
+      },
+    });
+    h.completion.request('runtime');
+    await settle();
+    expect(signals).toHaveLength(1);
+    expect(condenses).toBe(1);
+    h.fire(DEFAULT_CONDENSE_TIMEOUT_MS);
+    await settle();
+    expect(signals[0]?.aborted).toBe(true);
+    expect(h.warnings).toEqual(['finalization timed out']);
+    expect(h.outcomes).toEqual([{ status: 'completed' }]);
+    h.completion.dispose();
+  });
+
+  it('observes the branch without optional steps when the client is retired', async () => {
+    let commits = 0;
+    let condenses = 0;
+    let retired = false;
+    const h = fixture(async () => true, undefined, {
+      retiredClient: () => retired,
+      finalizing: () => {
+        retired = true;
+      },
+      prompts: [
+        {
+          dispatched: true,
+          payload: {
+            messageId: 'm1',
+            finalization: { autoCommit: true, condenseOnComplete: true },
+          },
+        },
+      ] as unknown as PendingPrompt[],
+      observeBranch: async () => ({ branch: 'feature/retired' }),
+      autoCommit: async () => {
+        commits += 1;
+      },
+      condense: async () => {
+        condenses += 1;
+      },
+    });
+    h.completion.request('runtime');
+    await settle();
+    expect(h.observedBranches).toEqual([{ branch: 'feature/retired' }]);
+    expect(h.outcomes).toEqual([{ status: 'completed' }]);
+    expect(commits).toBe(0);
+    expect(condenses).toBe(0);
+    expect(h.timers.filter(timer => timer.ms === DEFAULT_CONDENSE_TIMEOUT_MS)).toEqual([]);
+    h.completion.dispose();
+  });
+
+  it('aborts auto-commit preparation without starting condense when the client retires during branch observation', async () => {
+    const branchGate = Promise.withResolvers<void>();
+    let retired = false;
+    let commits = 0;
+    let condenseSignal: AbortSignal | undefined;
+    let commitSignal: AbortSignal | undefined;
+    const h = fixture(async () => true, undefined, {
+      retiredClient: () => retired,
+      prompts: [
+        {
+          dispatched: true,
+          payload: {
+            messageId: 'm1',
+            finalization: { autoCommit: true, condenseOnComplete: true },
+          },
+        },
+      ] as unknown as PendingPrompt[],
+      observeBranch: async () => {
+        await branchGate.promise;
+        return { branch: 'feature/retired-during-read' };
+      },
+      autoCommit: async (_client, signal, beforeCommit) => {
+        commitSignal = signal;
+        if (await beforeCommit!(signal)) commits += 1;
+      },
+      condense: async (_client, signal) => {
+        condenseSignal = signal;
+      },
+    });
+    h.completion.request('runtime');
+    await settle();
+    expect(condenseSignal).toBeUndefined();
+    retired = true;
+    branchGate.resolve();
+    await settle();
+    expect(commitSignal?.aborted).toBe(true);
+    expect(condenseSignal).toBeUndefined();
+    expect(commits).toBe(0);
+    expect(h.observedBranches).toEqual([{ branch: 'feature/retired-during-read' }]);
+    expect(h.outcomes).toEqual([{ status: 'completed' }]);
+    h.completion.dispose();
+  });
+
+  it('rechecks client ownership when auto-commit preparation retires the client', async () => {
+    const branchGate = Promise.withResolvers<void>();
+    let retired = false;
+    let commits = 0;
+    let condenseSignal: AbortSignal | undefined;
+    const h = fixture(async () => true, undefined, {
+      retiredClient: () => retired,
+      prompts: [
+        {
+          dispatched: true,
+          payload: {
+            messageId: 'm1',
+            finalization: { autoCommit: true, condenseOnComplete: true },
+          },
+        },
+      ] as unknown as PendingPrompt[],
+      observeBranch: async () => {
+        await branchGate.promise;
+        return { branch: 'feature/retired-during-commit' };
+      },
+      autoCommit: async (_client, signal, beforeCommit) => {
+        retired = true;
+        if (await beforeCommit!(signal)) commits += 1;
+      },
+      condense: async (_client, signal) => {
+        condenseSignal = signal;
+      },
+    });
+    h.completion.request('runtime');
+    await settle();
+    branchGate.resolve();
+    await settle();
+    expect(commits).toBe(0);
+    expect(condenseSignal).toBeUndefined();
+    expect(h.observedBranches).toEqual([{ branch: 'feature/retired-during-commit' }]);
+    expect(h.outcomes).toEqual([{ status: 'completed' }]);
+    h.completion.dispose();
+  });
+
+  it('withdraws commit authorization when the client retires after branch acceptance', async () => {
+    const branchGate = Promise.withResolvers<void>();
+    const preparationGate = Promise.withResolvers<void>();
+    let retired = false;
+    let commits = 0;
+    const h = fixture(async () => true, undefined, {
+      retiredClient: () => retired,
+      prompts: [
+        {
+          dispatched: true,
+          payload: { messageId: 'm1', finalization: { autoCommit: true } },
+        },
+      ] as unknown as PendingPrompt[],
+      observeBranch: async () => {
+        await branchGate.promise;
+        return { branch: 'feature/accepted' };
+      },
+      autoCommit: async (_client, signal, beforeCommit) => {
+        await preparationGate.promise;
+        if (await beforeCommit!(signal)) commits += 1;
+      },
+    });
+    h.completion.request('runtime');
+    await settle();
+    branchGate.resolve();
+    await settle();
+    expect(h.observedBranches).toEqual([]);
+    retired = true;
+    preparationGate.resolve();
+    await settle();
+    expect(commits).toBe(0);
+    expect(h.observedBranches).toEqual([{ branch: 'feature/accepted' }]);
+    expect(h.outcomes).toEqual([{ status: 'completed' }]);
+    h.completion.dispose();
+  });
+
+  it('withdraws commit authorization when a follow-up invalidates after branch acceptance', async () => {
+    const branchGate = Promise.withResolvers<void>();
+    const preparationGate = Promise.withResolvers<void>();
+    let commits = 0;
+    const h = fixture(async () => true, undefined, {
+      prompts: [
+        {
+          dispatched: true,
+          payload: { messageId: 'm1', finalization: { autoCommit: true } },
+        },
+      ] as unknown as PendingPrompt[],
+      observeBranch: async () => {
+        await branchGate.promise;
+        return { branch: 'feature/accepted' };
+      },
+      autoCommit: async (_client, signal, beforeCommit) => {
+        await preparationGate.promise;
+        try {
+          if (await beforeCommit!(signal)) commits += 1;
+        } catch {
+          // The stale preparation is cancelled at authorization.
+        }
+      },
+    });
+    h.completion.request('runtime');
+    await settle();
+    branchGate.resolve();
+    await settle();
+    h.completion.invalidate();
+    preparationGate.resolve();
+    await settle();
+    expect(commits).toBe(0);
+    expect(h.observedBranches).toEqual([]);
+    expect(h.outcomes).toEqual([]);
+    expect(h.warnings).toEqual([]);
+    h.completion.dispose();
+  });
+
+  it('aborts in-flight preparation immediately when a follow-up invalidates completion', async () => {
+    const branchGate = Promise.withResolvers<void>();
+    let preparationSignal: AbortSignal | undefined;
+    const h = fixture(async () => true, undefined, {
+      prompts: [
+        {
+          dispatched: true,
+          payload: { messageId: 'm1', finalization: { autoCommit: true } },
+        },
+      ] as unknown as PendingPrompt[],
+      observeBranch: async () => {
+        await branchGate.promise;
+        return { branch: 'feature/stale' };
+      },
+      autoCommit: async (_client, signal, beforeCommit) => {
+        preparationSignal = signal;
+        try {
+          await beforeCommit!(signal);
+        } catch {
+          // The invalidation cancels preparation before the branch read settles.
+        }
+      },
+    });
+    h.completion.request('runtime');
+    await settle();
+    expect(preparationSignal?.aborted).toBe(false);
+    h.completion.invalidate();
+    await settle();
+    expect(preparationSignal?.aborted).toBe(true);
+    branchGate.resolve();
+    await settle();
+    expect(h.warnings).toEqual([]);
+    expect(h.outcomes).toEqual([]);
+    h.completion.dispose();
+  });
+
+  it('unwinds a discarded auto-commit bounded by the shared timeout', async () => {
+    const branchGate = Promise.withResolvers<void>();
+    const prompts: PendingPrompt[] = [
+      {
+        dispatched: true,
+        payload: { messageId: 'm1', finalization: { autoCommit: true } },
+      },
+    ] as unknown as PendingPrompt[];
+    let autoCommits = 0;
+    const h = fixture(async () => true, undefined, {
+      prompts,
+      observeBranch: async () => {
+        if (prompts.length === 1) {
+          await branchGate.promise;
+          return { branch: 'feature/stale' };
+        }
+        return { branch: 'feature/follow-up' };
+      },
+      autoCommit: async (_client, signal, beforeCommit) => {
+        autoCommits += 1;
+        if (autoCommits > 1) {
+          await beforeCommit?.(signal);
+          return;
+        }
+        try {
+          await beforeCommit!(signal);
+        } catch {
+          // Discarded preparation then hangs until the shared timeout bounds it.
+        }
+        return new Promise<void>(() => undefined);
+      },
+    });
+    h.completion.request('runtime');
+    await settle();
+    prompts.push({ dispatched: true, payload: { messageId: 'm2' } } as unknown as PendingPrompt);
+    h.completion.request('runtime');
+    branchGate.resolve();
+    await settle();
+    expect(h.finalizations()).toBe(1);
+    expect(h.outcomes).toEqual([]);
+    h.fire(DEFAULT_CONDENSE_TIMEOUT_MS);
+    await settle();
+    expect(h.warnings).toEqual([]);
+    expect(h.observedBranches).toEqual([{ branch: 'feature/follow-up' }]);
+    expect(h.outcomes).toEqual([{ status: 'completed' }]);
+    expect(h.timers.every(timer => timer.cancelled)).toBe(true);
+    h.completion.dispose();
+  });
+
+  it('aborts both optional steps and warns once when their shared timeout expires', async () => {
+    const autoSignal = Promise.withResolvers<AbortSignal>();
+    const condenseSignal = Promise.withResolvers<AbortSignal>();
+    const h = fixture(async () => true, undefined, {
+      prompts: [
+        {
+          dispatched: true,
+          payload: {
+            messageId: 'm1',
+            finalization: { autoCommit: true, condenseOnComplete: true },
+          },
+        },
+      ] as unknown as PendingPrompt[],
+      autoCommit: async (_client, signal, beforeCommit) => {
+        autoSignal.resolve(signal);
+        if (!(await beforeCommit!(signal))) return;
+        return new Promise<void>(() => undefined);
+      },
+      condense: async (_client, signal) => {
+        condenseSignal.resolve(signal);
+        return new Promise<void>(() => undefined);
+      },
+    });
+    h.completion.request('runtime');
+    await settle();
+    expect(h.timers.filter(timer => timer.ms === DEFAULT_CONDENSE_TIMEOUT_MS)).toHaveLength(1);
+    h.fire(DEFAULT_CONDENSE_TIMEOUT_MS);
+    await settle();
+    expect((await autoSignal.promise).aborted).toBe(true);
+    expect((await condenseSignal.promise).aborted).toBe(true);
+    expect(h.warnings).toEqual(['finalization timed out']);
+    expect(h.outcomes).toEqual([{ status: 'completed' }]);
+    h.completion.dispose();
+  });
+
+  it('does not start condense or warn when invalidated before branch observation settles', async () => {
+    const branchGate = Promise.withResolvers<void>();
+    let condenseSignal: AbortSignal | undefined;
+    const h = fixture(async () => true, undefined, {
+      prompts: [
+        {
+          dispatched: true,
+          payload: { messageId: 'm1', finalization: { condenseOnComplete: true } },
+        },
+      ] as unknown as PendingPrompt[],
+      observeBranch: async () => {
+        await branchGate.promise;
+        return { branch: 'feature/stale' };
+      },
+      condense: async (_client, signal) => {
+        condenseSignal = signal;
+        return new Promise<void>(() => undefined);
+      },
+    });
+    h.completion.request('runtime');
+    await settle();
+    expect(condenseSignal).toBeUndefined();
+
+    h.completion.invalidate();
+    await settle();
+    expect(condenseSignal).toBeUndefined();
+    expect(h.timers.filter(timer => timer.ms === DEFAULT_CONDENSE_TIMEOUT_MS)).toEqual([]);
+
+    branchGate.resolve();
+    await settle();
+    expect(h.warnings).toEqual([]);
+    expect(h.observedBranches).toEqual([]);
+    expect(h.outcomes).toEqual([]);
+    h.completion.dispose();
+  });
+
+  it('rejects the branch gate when timeout expires before branch observation settles', async () => {
+    const branchGate = Promise.withResolvers<void>();
+    let branchAcceptedOutcome: boolean | undefined;
+    let commits = 0;
+    const h = fixture(async () => true, undefined, {
+      prompts: [
+        {
+          dispatched: true,
+          payload: { messageId: 'm1', finalization: { autoCommit: true } },
+        },
+      ] as unknown as PendingPrompt[],
+      observeBranch: async () => {
+        await branchGate.promise;
+        return { branch: 'feature/slow-branch' };
+      },
+      autoCommit: async (_client, signal, beforeCommit, branchAccepted) => {
+        void branchAccepted?.then(accepted => {
+          branchAcceptedOutcome = accepted;
+        });
+        try {
+          if (await beforeCommit!(signal)) commits += 1;
+        } catch {
+          // Preparation aborted by the shared timeout.
+        }
+      },
+    });
+    h.completion.request('runtime');
+    await settle();
+    expect(branchAcceptedOutcome).toBeUndefined();
+
+    h.fire(DEFAULT_CONDENSE_TIMEOUT_MS);
+    await settle();
+    expect(branchAcceptedOutcome).toBe(false);
+    expect(h.warnings).toEqual(['finalization timed out']);
+    expect(h.outcomes).toEqual([]);
+
+    branchGate.resolve();
+    await settle();
+    expect(branchAcceptedOutcome).toBe(false);
+    expect(commits).toBe(0);
+    expect(h.observedBranches).toEqual([{ branch: 'feature/slow-branch' }]);
+    expect(h.outcomes).toEqual([{ status: 'completed' }]);
+    h.completion.dispose();
+  });
+
+  it('keeps authorized roots and condense running when a later root loses authorization after branch acceptance', async () => {
+    const branchGate = Promise.withResolvers<void>();
+    const root1Commit = Promise.withResolvers<void>();
+    const root2Prepare = Promise.withResolvers<void>();
+    const condenseGate = Promise.withResolvers<void>();
+    let sharedSignal: AbortSignal | undefined;
+    let condenseSignal: AbortSignal | undefined;
+    const rootResults: string[] = [];
+    const h = fixture(async () => true, undefined, {
+      prompts: [
+        {
+          dispatched: true,
+          payload: {
+            messageId: 'm1',
+            finalization: { autoCommit: true, condenseOnComplete: true },
+          },
+        },
+      ] as unknown as PendingPrompt[],
+      observeBranch: async () => {
+        await branchGate.promise;
+        return { branch: 'feature/multi-root' };
+      },
+      autoCommit: async (_client, signal, beforeCommit) => {
+        sharedSignal = signal;
+        await Promise.all([
+          (async () => {
+            if (!(await beforeCommit!(signal))) {
+              rootResults.push('root1-skipped');
+              return;
+            }
+            await root1Commit.promise;
+            rootResults.push(signal.aborted ? 'root1-aborted' : 'root1-committed');
+          })(),
+          (async () => {
+            await root2Prepare.promise;
+            if (!(await beforeCommit!(signal))) {
+              rootResults.push('root2-skipped');
+              return;
+            }
+            rootResults.push('root2-committed');
+          })(),
+        ]);
+      },
+      condense: async (_client, signal) => {
+        condenseSignal = signal;
+        await condenseGate.promise;
+      },
+    });
+    h.completion.request('runtime');
+    await settle();
+    branchGate.resolve();
+    await settle();
+
+    h.completion.invalidate();
+    root2Prepare.resolve();
+    await settle();
+    expect(rootResults).toEqual(['root2-skipped']);
+    expect(sharedSignal?.aborted).toBe(false);
+    expect(condenseSignal?.aborted).toBe(false);
+
+    root1Commit.resolve();
+    condenseGate.resolve();
+    await settle();
+    expect(rootResults).toEqual(['root2-skipped', 'root1-committed']);
+    expect(sharedSignal?.aborted).toBe(false);
+    expect(condenseSignal?.aborted).toBe(false);
+    expect(h.warnings).toEqual([]);
+    expect(h.outcomes).toEqual([]);
     h.completion.dispose();
   });
 

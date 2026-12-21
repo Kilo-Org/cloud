@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "Welkom",
+    "subtitle": "Meld je aan om verder te gaan naar Kilo.",
     "logo": "Kilo-logo",
-    "openSignInPageInBrowser": "Aanmeldpagina openen in de browser",
     "organizationUsesSso": "Je organisatie gebruikt eenmalige aanmelding (SSO).",
     "continueWithSso": "Doorgaan met SSO",
     "useDifferentEmail": "Ander e-mailadres gebruiken",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "Als dit e-mailadres in aanmerking komt, ontvang je de code binnen een minuut.",
     "verifyCode": "Code controleren",
     "resendCode": "Code opnieuw verzenden",
-    "termsPrefix": "Door verder te gaan ga je akkoord met onze ",
-    "termsInSentence": "Servicevoorwaarden",
-    "terms": "Voorwaarden",
-    "termsConnector": " en ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Meer aanmeldopties",
     "passkeyCancelled": "Aanmelden met passkey is geannuleerd. Probeer het opnieuw.",
     "passkeyNotFound": "Er is geen passkey opgeslagen voor dit apparaat. Meld je in plaats daarvan aan met Apple, Google of je e-mail.",
@@ -258,7 +253,8 @@
     "codeSent": "Code verzonden",
     "signInCodeField": "Aanmeldcode",
     "pleaseEnterEmail": "Voer je e-mailadres in.",
-    "or": "of"
+    "or": "of",
+    "termsLeadIn": "Door verder te gaan ga je akkoord met:"
   },
   "pendingLink": {
     "description": "Er is al een account dat {{email}} gebruikt. Meld je aan met een van de methoden van dat account om {{provider}} toe te voegen.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "Aanmeldmethoden",
-      "unlink": "Ontkoppelen",
-      "unlinkProvider": "{{provider}} ontkoppelen",
-      "unlinkTitle": "{{provider}} ontkoppelen?",
-      "unlinkMessage": "Je kunt je niet meer aanmelden met {{provider}}. Je andere methoden blijven ongewijzigd.",
-      "unlinked": "{{provider}} ontkoppeld",
-      "lastMethod": "Je kunt je enige aanmeldmethode niet ontkoppelen. Koppel eerst een andere methode.",
-      "notLinked": "{{provider}} is niet meer aan je account gekoppeld.",
       "linkAnother": "Nog een provider koppelen",
       "linkAnotherSubtitle": "Opent de pagina met gekoppelde accounts op kilo.ai",
       "emptyTitle": "Geen aanmeldmethoden",
@@ -431,7 +420,6 @@
       "testIncomplete": "De provider heeft de test beëindigd voordat deze was voltooid. Probeer het opnieuw.",
       "testUnsupportedProvider": "Deze provider wordt niet meer ondersteund. Verwijder de sleutel.",
       "testUnreadableKey": "De opgeslagen sleutel kon niet worden gelezen. Probeer het later opnieuw.",
-      "testDeprecatedProvider": "Deze provider is verouderd, dus de sleutel kan niet worden getest.",
       "keyManagedByCodingPlan": "Een codeerabonnement beheert de sleutel van deze provider en de sleutel is alleen-lezen. Zeg je codeerabonnement op om je eigen sleutel toe te voegen.",
       "providerUnavailable": "Deze provider is nog niet beschikbaar, dus je kunt er geen sleutel voor toevoegen.",
       "testFailed": "De sleuteltest is mislukt. Probeer het opnieuw.",
@@ -448,7 +436,6 @@
       "privateKeyBlockRequired": "Plak het hele sleutelblok, van de BEGIN-regel tot de END-regel.",
       "privateKeyEncrypted": "Dit sleutelblok is met een wachtwoordzin beveiligd. Plak een serviceaccountsleutel zonder wachtwoordzin.",
       "names": {
-        "codestral": "Alleen verouderde Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Aanmelden met ChatGPT)",
         "xiaomi": "Xiaomi (betalen naar gebruik)",
@@ -2775,11 +2762,9 @@
     "aiProvidersTitle": "Aanbieders van AI-modellen",
     "gatewayTitle": "Kilo Gateway (onze backend)",
     "crashReportingTitle": "Crashrapportage",
-    "crashReportingNote": "Crashrapporten bevatten geen schermopnamen, tenzij je optioneel delen hebt ingeschakeld (zie hieronder). We leggen nooit de hiërarchie van de schermelementen vast.",
+    "crashReportingNote": "Crashrapporten bevatten nooit schermopnamen of de hiërarchie van de schermelementen.",
     "productAnalyticsTitle": "Gebruiksstatistieken",
     "productAnalyticsNote": "De inhoud van je prompts en gesprekken wordt niet meegestuurd met de gebruiksstatistieken.",
-    "errorScreenshotsTitle": "Schermafbeeldingen bij fouten en sessieopnamen",
-    "errorScreenshotsNote": "Tekst en afbeeldingen worden op je apparaat onleesbaar gemaakt voordat er iets wordt verzonden.",
     "installAttributionTitle": "Installatiebron bijhouden",
     "voiceTranscriptionTitle": "Spraaktranscriptie",
     "retentionPrefix": "Alle bewaartermijnen, je rechten en contactgegevens staan in het",
@@ -2817,12 +2802,6 @@
     "productAnalyticsWhat": "App-gebeurtenissen (openen, bekeken schermen en gebruikte functies), apparaattype en appversie.",
     "productAnalyticsWhy": "App-prestaties meten en begrijpen hoe functies worden gebruikt.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Schermafbeeldingen bij fouten en opnamen van een kleine steekproef van sessies, met tekst en afbeeldingen onleesbaar gemaakt.",
-    "errorScreenshotsWhy": "Zien wat de app toonde toen er iets misging.",
-    "performanceProfilingTitle": "Prestatieprofilering",
-    "performanceProfilingWhat": "CPU-profielen van een kleine steekproef van sessies, met functienamen en callstacks.",
-    "performanceProfilingWhy": "De code vinden en oplossen die de app traag maakt.",
-    "performanceProfilingNote": "Profielen leggen functienamen en callstacks vast, nooit je prompts of gespreksinhoud.",
     "installAttributionWhat": "Installatiebron en campagne-ID's.",
     "installAttributionWhy": "Begrijpen welke kanalen nieuwe gebruikers opleveren.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3876,8 @@
     "signInTimedOut": "Het aanmelden duurde te lang. Probeer het opnieuw.",
     "tooManySignInAttempts": "Te veel aanmeldpogingen. Wacht even en probeer het opnieuw.",
     "emailLinkSent": "We hebben een aanmeldlink naar je e-mail gestuurd. Open deze om je aan te melden, of gebruik '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Aanmeldcodes zijn tijdelijk niet beschikbaar voor dit e-mailadres. Gebruik de aanmeldlink in je inbox of '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Aanmeldcodes zijn tijdelijk niet beschikbaar voor dit e-mailadres. Gebruik de aanmeldlink in je inbox of '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Te veel actieve aanmeldingen. Meld je af op een apparaat via app.kilo.ai/account/sessions en probeer het over ongeveer 20 minuten opnieuw."
   },
   "models": {
     "auto": {
@@ -4978,7 +4958,23 @@
     "historyPartialNotice": "Gebruik vóór {{date}} is nog niet beschikbaar, dus deze totalen zijn mogelijk onvolledig.",
     "historyNotBuiltNotice": "De gebruiksgeschiedenis is nog niet beschikbaar.",
     "viewDetails": "Gebruiksdetails bekijken",
-    "orgSelfEntryTitle": "Jouw gebruik"
+    "orgSelfEntryTitle": "Jouw gebruik",
+    "viewPicker": "Gebruiksweergave",
+    "compute": {
+      "title": "Rekenkrachtkosten",
+      "groupPicker": "Rekenkrachtkosten groeperen",
+      "byDay": "Per dag",
+      "bySession": "Per sessie",
+      "payerPersonal": "Persoonlijk account",
+      "payerNotice": "Betaald door: {{payer}}. Modelkosten worden apart weergegeven. Datums zijn in UTC.",
+      "emptyTitle": "Geen rekenkrachtkosten in deze periode.",
+      "truncated": "Er zijn meer kosten beschikbaar. Kies een kortere periode om ze te bekijken.",
+      "sharedSession": "Gedeelde of niet-toegewezen rekenkracht",
+      "unassignedMember": "Niet toegewezen",
+      "page": "Pagina {{page}} · Tot 100 rijen",
+      "previous": "Vorige",
+      "next": "Volgende"
+    }
   },
   "integrations": {
     "title": "Integraties",
@@ -5178,17 +5174,20 @@
         "description": "Detecteert pogingen om instructies te overschrijven of het model te omzeilen."
       },
       "pii": {
-        "label": "PII en geheimen"
+        "label": "PII en geheimen",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API-sleutels",
+      "contactInformation": "Contactgegevens",
       "personalData": {
         "label": "Persoonsgegevens",
         "description": "Namen, e-mailadressen, telefoonnummers."
       },
       "secrets": {
         "label": "Geheimen",
-        "description": "API-sleutels, toegangstokens, wachtwoorden."
+        "description": "API-sleutels, toegangstokens."
       }
     }
   },
@@ -5243,5 +5242,24 @@
       "notifications": "waarschuwingen|pushmeldingen",
       "privacy": "analyse|volgen|gegevens"
     }
+  },
+  "codingPlans": {
+    "title": "Codingplannen",
+    "profileSubtitle": "Bekijk je abonnementen op Codingplannen",
+    "intro": "Providerplannen betaald met Kilo Credits.",
+    "emptyTitle": "Geen Codingplannen",
+    "emptyDescription": "Codingplannen waarop je bent geabonneerd, verschijnen hier.",
+    "sectionLive": "Actieve plannen",
+    "sectionEnded": "Beëindigde plannen",
+    "statusCanceled": "Geannuleerd",
+    "priceMonthly": "{{amount}} per maand",
+    "priceForDays": "{{amount}} elke {{days}} dagen",
+    "billingDateEndedAt": "Beëindigd op",
+    "billingDateGraceExpires": "Respijttermijn verloopt",
+    "billingDateAccessEnds": "Toegang eindigt",
+    "billingDateRenewsAt": "Wordt verlengd op",
+    "attentionPastDue": "Betaling moet vóór {{date}} worden hersteld.",
+    "attentionPendingCancellation": "Toegang blijft actief tot en met {{date}}.",
+    "staleRefresh": "Kon je Codingplannen niet vernieuwen."
   }
 }

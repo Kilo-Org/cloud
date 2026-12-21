@@ -16,6 +16,7 @@ import { AuthProviderIdSchema, getProviderById } from '@/lib/auth/provider-metad
 import { CardLoadFailure } from '@/components/CardLoadFailure';
 import { DiscordGuildStatus } from './DiscordGuildStatus';
 import type { SignInMethodChallenge } from './SignInMethodCodeDialog';
+import { accountQueryRetryDelay, retryTransientAccountQuery } from './account-query-retry';
 
 type LoginMethodsWrapperProps = {
   primaryEmail: string;
@@ -27,6 +28,7 @@ type LoginMethodsWrapperProps = {
   shell?: boolean;
   /** The UTS browser session reference for passkey enrollment re-authentication. */
   sessionRef?: string | null;
+  claudeSignInConfigured?: boolean;
 };
 
 export function LoginMethodsWrapper({
@@ -34,6 +36,7 @@ export function LoginMethodsWrapper({
   callbackPath,
   shell = false,
   sessionRef = null,
+  claudeSignInConfigured = false,
 }: LoginMethodsWrapperProps) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -46,10 +49,17 @@ export function LoginMethodsWrapper({
 
   const {
     data: providersData,
-    isLoading: loading,
+    isPending,
+    isFetching,
     error: providersError,
     refetch: refetchProviders,
-  } = useQuery(trpc.user.getAuthProviders.queryOptions());
+  } = useQuery(
+    trpc.user.getAuthProviders.queryOptions(undefined, {
+      trpc: { context: { skipBatch: true } },
+      retry: retryTransientAccountQuery,
+      retryDelay: accountQueryRetryDelay,
+    })
+  );
 
   useEffect(() => {
     const error = searchParams.get('error');
@@ -72,10 +82,14 @@ export function LoginMethodsWrapper({
 
   const providers = providersData?.providers || [];
   const hasDiscordLinked = providers.some(p => p.provider === 'discord');
+  // During SSR and the first client render an unhydrated query is pending but
+  // not fetching, so `isLoading` would emit empty cards and then swap to the
+  // skeleton on hydration. `isPending` keeps both renders on the skeleton.
+  const loading = isPending || (isFetching && !providersData);
 
   // A failed read must not render as an account with no sign-in methods: that
   // is a different answer, and on a shell page it is the only thing on screen.
-  if (providersError && !providersData) {
+  if (providersError && !providersData && !loading) {
     return (
       <CardLoadFailure
         title="Could not load your sign-in methods"
@@ -207,6 +221,7 @@ export function LoginMethodsWrapper({
           readOnly={shell}
           codeChallenge={codeChallenge}
           onCodeChallengeChange={setCodeChallenge}
+          claudeSignInConfigured={claudeSignInConfigured}
         />
         <ConnectedAccountsCard
           providers={providers}

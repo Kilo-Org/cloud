@@ -10,17 +10,18 @@ scans accounts and never takes a user selector or mode from a request.
 
 ## When a snapshot is sent
 
-`webAccountCopyEnabled()` decides the snapshot shape on its own: `UTS_WEB_ACCOUNT_COPY=on`, or
-`UTS_BROWSER_SESSIONS=on` in a deployment UTS serves `kilo-web` for. The on-demand sign-in copy
-(`POST /api/internal/uts/sign-in/resolve`) and the drain (`account-import-drain.ts`) both branch on
-it, so mirror snapshots go out whether or not the legacy sender is on. `legacyWebAuthorityEnabled()`
-needs `UTS_WEB_AUTHORITY_SCRUB=on` and `UTS_WEB_AUTHORITY_OUTBOX=on`; with both it and the mirror on,
-imports are still mirror snapshots. The on-demand copy never checks readiness. The snapshot's
+In production, Web sends mirror snapshots even when browser sign-in rolls back to NextAuth.
+Outside production, mirroring requires UTS browser sessions. The on-demand sign-in copy
+(`POST /api/internal/uts/sign-in/resolve`) and the drain (`account-import-drain.ts`) both branch
+on `webAccountCopyEnabled()`, so mirror snapshots go out whenever account copy is enabled. The
+on-demand copy never checks readiness. Its capability and mailbox-recovery headers, and the
+provider observation needed to prove a mailbox recovery, are described in
+`services/uts/README.md` under "Lazy import resolve". The snapshot's
 `source_version` is `web_uts_authority.uts_web_authority_versions.source_version` when that row
 exists.
 
 Live account creation, sign-in, membership reconciliation and account deletion mark the account for
-a mirror snapshot (`UTS_ACCOUNT_IMPORT_LAZY`, `UTS_ACCOUNT_IMPORT_RECORD_PROOF`). A confirmed
+a mirror snapshot when account import is enabled. A confirmed
 deletion erases the raw queue ID if a row exists and leaves a keyed fence.
 
 ## Receiver behavior
@@ -45,8 +46,8 @@ address, `mailbox_proof_refresh_required` keeps the account on Web until a fresh
 observation can admit it.
 
 An unresolved mailbox correction keeps that account from being sent again, even if another method
-proves its primary address or proof recording is paused. The correction or authoritative method
-removal must commit; age alone does not clear the hold.
+proves its primary address. The correction or authoritative method removal must commit; age alone
+does not clear the hold.
 
 Numeric cursors contain no raw Web account IDs; a user whose transaction commits after a cursor has
 passed it needs a fresh signal. The queue is readable only on the Web primary, not with a replica
@@ -54,17 +55,18 @@ lease.
 
 ## Authority readiness responses
 
-`GET /api/cron/uts-web-authority` answers `200` with `{ "enabled": false }` when neither the mirror
-nor the legacy sender is configured, or no production UTS environment resolves, before
-it reads `CRON_SECRET`. A configured run answers `401` without the cron secret. A run that does not
-publish (`UTS_WEB_AUTHORITY_HEARTBEAT` not `on`) answers `200` with `ready: false` whatever the
-drain counts, and an accepted renewal answers `200` with `ready: true`. With publishing on and
-readiness not established, the run answers `503` with `ready: false`: without
-`UTS_WEB_AUTHORITY_HOLD=on` it returns before attempting a renewal, and with it on it also fails on
-a disabled drain, a dead, retry or expired row.
+`GET /api/cron/uts-web-authority` answers `200` with `{ "enabled": false }` when account copy is
+disabled, or no production UTS environment resolves, before it reads `CRON_SECRET`. A configured
+run answers `401` without the cron secret. A run that does not publish
+(`UTS_WEB_AUTHORITY_HEARTBEAT` not `on`) answers `200` with `ready: false` whatever the drain
+counts, and an accepted renewal answers `200` with `ready: true`. With publishing on and readiness
+not established, the run answers `503` with `ready: false`: it fails on a disabled drain, a dead,
+retry or expired row, an unsettled hold, or a refused renewal. Hold draining, readiness renewal,
+and writer fencing still require `UTS_WEB_AUTHORITY_HOLD=on`; without it they stay disabled even
+when account copy is enabled.
 
-With scrub enabled (`UTS_ACCOUNT_IMPORT_SCRUB=on`), confirmed deletion erases the raw queue ID if a
-row exists and leaves a keyed fence, even after producers are paused. Only a genuinely absent
-import table permits deletion to continue without cleanup. A failure to erase an existing row rolls
-back account deletion so it can be retried without retaining the queue ID of an account marked
-deleted. Keep the Web deletion digest key and scrub flag stable.
+Confirmed deletion erases the raw queue ID if a row exists and leaves a keyed fence, even after
+producers are paused. Only a genuinely absent import table permits deletion to continue without
+cleanup. A failure to erase an existing row rolls back account deletion so it can be retried
+without retaining the queue ID of an account marked deleted. Keep the Web deletion digest key
+stable.

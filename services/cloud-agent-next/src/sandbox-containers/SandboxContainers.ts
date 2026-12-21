@@ -5,8 +5,12 @@ import type {
   SnapshotLaunchDiagnosticContext,
 } from '../sandbox-control/snapshots.js';
 import { billingFailureFromAdmission } from '../billing-failure.js';
-import { getBillingContext } from '@kilocode/container-usage';
-import { withTimeout } from '@kilocode/worker-utils';
+import {
+  BILLING_HEARTBEAT_CALLBACK,
+  getBillingContext,
+  type BillingContext,
+} from '@kilocode/container-usage';
+import { shouldReplaceAlarm, withTimeout } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 import { markRetryable } from '../utils/retryable-registry.js';
 import { containerCapacityEnforced } from '../container-concurrency.js';
@@ -14,7 +18,21 @@ import type { SandboxBillingAdmissionResult } from '../container-usage-context.j
 import { billingHeartbeatSeconds } from '../container-usage.js';
 import { resolveControlPlaneTimers } from '../shared/control-plane-timers.js';
 import { logger } from '../logger.js';
-import type { BillingStopDetails } from '../metered-billing-lifecycle.js';
+import {
+  clearTerminalDeniedBillingState,
+  type BillingStopDetails,
+} from '../metered-billing-lifecycle.js';
+
+const BILLING_TERMINAL_STOP_CALLBACK = 'billingTerminalStop';
+const BILLING_TERMINAL_STOP_RETRY_SECONDS = 5;
+const BILLING_TERMINAL_STOP_MAX_RETRY_SECONDS = 60;
+const TERMINAL_STOP_INTENT_KEY = 'containers:terminal-billing-stop:v1';
+
+type TerminalStopIntent = {
+  allocationRef: string;
+  attempts: number;
+  deniedGeneration?: string;
+};
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import { CONTROL_PROCESS_MATCH } from '../sandbox-control/container-paths.js';
 import { CONTROL_WRAPPER_LOG_READ_PATHS } from '../sandbox-control/control-wrapper-log.js';
@@ -39,6 +57,7 @@ import {
   PREVIEW_MARKER_PORT_HEADER,
 } from '../shared/preview-headers.js';
 import {
+  BILLING_SCHEDULES_STORAGE_KEY,
   ContainersBilling,
   ContainersBillingScheduler,
   resolveContainersBillingIdentity,
@@ -71,10 +90,16 @@ import {
   type CaptureRecord,
 } from './native-capture.js';
 import type { Env } from '../types.js';
-import type { ProviderStartupCommand } from '../sandbox-control/provider.js';
+import { ProviderCreationError, type ProviderStartupCommand } from '../sandbox-control/provider.js';
 import { EgressAuditRequestSchema, type GetEgressAuditInput } from '../shared/egress-audit.js';
 import { EgressAuditStore } from './egress-audit.js';
-import { nativeEgressAllowlistSchema } from '../sandbox-control/egress-policy.js';
+import {
+  isolatedRepositoryWorkerOrigin,
+  nativeEgressAllowlistSchema,
+} from '../sandbox-control/egress-policy.js';
+import { decodeCloudflareProviderRef } from '../sandbox-control/provider-ref.js';
+import { isolatedReadOnlyRepositorySchema } from '../shared/isolated-repository.js';
+import type { OutboundCredentialTarget } from '../sandbox-control/resolve-outbound-credential.js';
 import { nativeEgressPolicySchema, type NativeEgressPolicy } from './egress-policy.js';
 import type { NativeRuntimeImage } from '../sandbox-control/startup-selection.js';
 import { ContainersLaunchInterruptedError } from './launch-interrupted.js';
@@ -92,6 +117,7 @@ export type ContainersLaunchInput = {
   containment?: boolean;
   egressAllowlist?: string[];
   egressAudit?: boolean;
+  isolatedReadOnlyRepository?: string;
   /** Environment snapshot selected for this allocation; absent starts from the image. */
   snapshot?: NativeStartSnapshot;
   deadlineAt?: number;
@@ -101,20 +127,21 @@ export type ContainersLaunchInput = {
 
 /**
  * An environment builder start. The container DO named for one environment runs
- * only builders, from the image. Fresh builders use outbound interception;
- * repository credentials keep the builder's existing delivery mode.
+ * only builders, from the image. Every builder uses outbound interception: its
+ * repository aliases and network secrets resolve only there.
  */
 const BUILDER_RUNNER_ENV = ENVIRONMENT_BUILD_RUNNER_ENV;
 /** Atomic, owner-only write of the runner file; the value comes from exec env. */
 
 export type ContainersBuilderLaunchInput = {
-  networkSecretHosts?: string[];
   allocationRef: string;
   /** Written to the running builder by exec; the builder starts without it. */
   runner: EnvironmentBuildRunner;
   instance: ContainerInstanceSize;
   command: ProviderStartupCommand;
   deadlineAt: number;
+  /** Present only for allowlist-mode builds; an empty list still restricts egress. */
+  egressAllowlist?: string[];
 };
 
 export type ContainersLaunchResult = {
@@ -122,7 +149,7 @@ export type ContainersLaunchResult = {
   startSource: ContainersStartSource;
   snapshotFailed?: true;
   snapshotFailureReason?: SnapshotStartFailureReason;
-  startupFailure?: 'native_startup_probe_timeout';
+  startupFailure?: 'native_startup_probe_timeout' | 'cleanup_required';
 };
 
 export type ContainersObservation = {
@@ -165,7 +192,25 @@ type ContainersRecord = {
   billingConfigured?: true;
   wrapperAttempt?: WrapperAttempt;
   egressPolicy?: NativeEgressPolicy;
+  credentialTarget?: OutboundCredentialTarget;
 };
+
+type LaunchEgressInput = Pick<
+  ContainersLaunchInput,
+  'allocationRef' | 'egressAllowlist' | 'egressAudit' | 'isolatedReadOnlyRepository'
+>;
+
+function pinnedEgressPolicy(input: LaunchEgressInput): NativeEgressPolicy | undefined {
+  if (input.egressAllowlist === undefined && input.egressAudit !== true) return undefined;
+  return {
+    allocationRef: input.allocationRef,
+    allowlist: input.egressAllowlist,
+    ...(input.egressAudit === true ? { egressAudit: true } : {}),
+    ...(input.isolatedReadOnlyRepository === undefined
+      ? {}
+      : { isolatedReadOnlyRepository: input.isolatedReadOnlyRepository }),
+  };
+}
 
 /** A start plan plus what the issued main process must be and how long it may take. */
 type ResolvedStart = NativeStartPlan & {
@@ -189,6 +234,9 @@ type DelayedSchedule<T> = {
 };
 
 const RECORD_KEY = 'containers:record:v1';
+const ALLOCATION_FENCE_PREFIX = 'fenced_allocation:';
+const LAUNCHES_FENCED_KEY = 'containers:launches-fenced:v1';
+const MAX_ALLOCATION_FENCES = 256;
 const CONTAINER_IMAGE = 'app';
 const RUNTIME_FREE_CONTAINER_IMAGE = 'runtime-free';
 
@@ -286,7 +334,12 @@ function stopPath(
 export class SandboxContainers extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
-    markRetryable(this.prototype.getEgressAudit, this.prototype.currentImage);
+    markRetryable(
+      this.prototype.getEgressAudit,
+      this.prototype.currentImage,
+      this.prototype.supportsIsolatedReadOnlyRepository,
+      this.prototype.outboundCredentialTarget
+    );
     /* oxlint-enable typescript/unbound-method */
   }
 
@@ -304,8 +357,8 @@ export class SandboxContainers extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const container = this.ctx.container;
-    if (container?.running) {
-      void this.ctx.blockConcurrencyWhile(async () => {
+    void this.ctx.blockConcurrencyWhile(async () => {
+      if (container?.running) {
         try {
           await container.setInactivityTimeout(
             resolveControlPlaneTimers(this.env as { CONTROL_PLANE_TIMER_DIVISOR?: string }).sandbox
@@ -314,8 +367,16 @@ export class SandboxContainers extends DurableObject<Env> {
         } catch {
           // A rejected blockConcurrencyWhile callback resets the object.
         }
-      });
-    }
+      }
+      try {
+        const intent = await this.readTerminalStopIntent();
+        if (intent !== undefined) {
+          await this.ensureTerminalStopRetryScheduled(intent);
+        }
+      } catch {
+        // A later alarm or request re-arms the persisted terminal stop intent.
+      }
+    });
   }
 
   async [readSentryIdentity]() {
@@ -348,6 +409,44 @@ export class SandboxContainers extends DurableObject<Env> {
     }
   }
 
+  private withValidatedEgressAllowlist<T extends { egressAllowlist?: string[] }>(input: T): T {
+    return {
+      ...input,
+      egressAllowlist: nativeEgressAllowlistSchema.optional().parse(input.egressAllowlist),
+    };
+  }
+
+  private async prepareLaunch(
+    input: LaunchEgressInput
+  ): Promise<{ ref: string; stored: ContainersRecord }> {
+    const ref = input.allocationRef;
+    if ((await this.ctx.storage.get(LAUNCHES_FENCED_KEY)) === true) {
+      throw new ProviderCreationError('cleanup_required');
+    }
+    if ((await this.ctx.storage.get(ALLOCATION_FENCE_PREFIX + ref)) === true) {
+      throw new ContainersAllocationConflictError(ref);
+    }
+    let stored = await this.readRecord();
+    if (stored.allocationRef === ref && stored.state === 'stopping') {
+      throw new ContainersAllocationConflictError(ref);
+    }
+    if (stored.allocationRef !== null && stored.allocationRef !== ref) {
+      stored = await this.releaseSupersededAllocation(stored);
+    }
+    const persistedPolicy = nativeEgressPolicySchema.optional().parse(stored.egressPolicy);
+    if (stored.allocationRef === ref || persistedPolicy?.allocationRef === ref) {
+      if (
+        (persistedPolicy !== undefined && persistedPolicy.allocationRef !== ref) ||
+        JSON.stringify(persistedPolicy?.allowlist) !== JSON.stringify(input.egressAllowlist) ||
+        persistedPolicy?.isolatedReadOnlyRepository !== input.isolatedReadOnlyRepository ||
+        (persistedPolicy?.egressAudit === true) !== (input.egressAudit === true)
+      ) {
+        throw new Error('Container egress policy cannot change within an allocation');
+      }
+    }
+    return { ref, stored };
+  }
+
   async launchWrapper(input: ContainersLaunchInput): Promise<ContainersLaunchResult> {
     if (input.egressAudit !== undefined && typeof input.egressAudit !== 'boolean') {
       throw new Error('Invalid egress audit policy');
@@ -355,33 +454,35 @@ export class SandboxContainers extends DurableObject<Env> {
     if (input.egressAudit === true) {
       EgressAuditRequestSchema.shape.allocationRef.parse(input.allocationRef);
     }
-    input = {
-      ...input,
-      egressAllowlist: nativeEgressAllowlistSchema.optional().parse(input.egressAllowlist),
-    };
+    input = this.withValidatedEgressAllowlist(input);
+    if (input.isolatedReadOnlyRepository !== undefined) {
+      const ref = decodeCloudflareProviderRef(input.allocationRef);
+      if (
+        !isolatedReadOnlyRepositorySchema.safeParse(input.isolatedReadOnlyRepository).success ||
+        ref === null ||
+        ref.sandboxId !== this.ctx.id.name ||
+        !ref.containment ||
+        input.containment !== true ||
+        input.snapshot !== undefined ||
+        (input.nativeImage !== undefined && input.nativeImage !== 'runtime-free') ||
+        input.egressAudit === true ||
+        (input.egressAllowlist?.length ?? 0) !== 0 ||
+        !isolatedRepositoryWorkerOrigin(this.env.WORKER_URL) ||
+        !(await this.supportsIsolatedReadOnlyRepository())
+      )
+        throw new ProviderCreationError('invalid_configuration');
+      // Interceptors that predate this policy still see an empty host allowlist, not unrestricted egress.
+      input = { ...input, egressAllowlist: [] };
+    }
     return this.runLaunch(input.allocationRef, async signal => {
-      const ref = input.allocationRef;
-      let stored = await this.readRecord();
-      if (stored.allocationRef === ref && stored.state === 'stopping') {
-        throw new ContainersAllocationConflictError(ref);
-      }
-      if (stored.allocationRef !== null && stored.allocationRef !== ref) {
-        stored = await this.releaseSupersededAllocation(stored);
-      }
-      const persistedPolicy = nativeEgressPolicySchema.optional().parse(stored.egressPolicy);
-      if (stored.allocationRef === ref || persistedPolicy?.allocationRef === ref) {
-        if (
-          (persistedPolicy !== undefined && persistedPolicy.allocationRef !== ref) ||
-          JSON.stringify(persistedPolicy?.allowlist) !== JSON.stringify(input.egressAllowlist) ||
-          (persistedPolicy?.egressAudit === true) !== (input.egressAudit === true)
-        ) {
-          throw new Error('Container egress policy cannot change within an allocation');
-        }
-      }
-      signal.throwIfAborted();
       try {
+        const { ref, stored } = await this.prepareLaunch(input);
+        signal.throwIfAborted();
         return await this.launchEntry(stored, ref, input, signal);
       } catch (error) {
+        if (error instanceof ProviderCreationError && error.code === 'cleanup_required') {
+          return { started: false, startSource: 'image', startupFailure: error.code };
+        }
         if (!(error instanceof NativeStartupProbeTimeout)) throw error;
         return {
           started: false,
@@ -424,9 +525,27 @@ export class SandboxContainers extends DurableObject<Env> {
   ): Promise<ContainersLaunchResult> {
     const sameRef = stored.allocationRef === ref;
     const phase = readWrapperAttempt(stored);
+    if (sameRef && input.isolatedReadOnlyRepository !== undefined) {
+      const container = this.requiredContainer();
+      if (
+        !container.running ||
+        stored.startSource !== 'image' ||
+        (stored.state !== 'running' &&
+          (stored.state !== 'launching' || phase !== 'exec_pending')) ||
+        stored.credentialTarget !== 'sandbox'
+      )
+        throw new ProviderCreationError('cleanup_required');
+      await this.installOutboundProxy(container, input, 'sandbox');
+      if (
+        (await this.settleRunningMainProcess(stored, ref, 'supervisor', input.command)) !== 'issued'
+      ) {
+        throw new ProviderCreationError('cleanup_required');
+      }
+      return { started: false, startSource: 'image' };
+    }
     if (stored.state === 'running' && sameRef) {
       if (input.egressAllowlist !== undefined || input.egressAudit === true) {
-        await this.installOutboundProxy(this.requiredContainer(), input);
+        await this.installOutboundProxy(this.requiredContainer(), input, 'sandbox');
       }
       // A pending (or unknown) phase means a bun exec may still be starting; the
       // running record must not be touched or the fence would be lost.
@@ -434,14 +553,17 @@ export class SandboxContainers extends DurableObject<Env> {
         return { started: false, startSource: recordedStartSource(stored) };
       }
       await this.installLaunchInstance(stored, input.instance);
+      await this.fillCredentialTarget(ref, 'sandbox');
       return { started: false, startSource: recordedStartSource(stored) };
     }
     if (stored.state === 'launching' && sameRef) {
       if (phase === 'not_started') {
         const record = await this.installLaunchInstance(stored, input.instance);
+        await this.fillCredentialTarget(ref, 'sandbox');
         return this.resumePreExecLaunch(record, ref, input, signal);
       }
       if (phase === 'exec_pending' || phase === 'missing') {
+        await this.fillCredentialTarget(ref, 'sandbox');
         return this.adoptUncertainWrapper(stored, ref, input, phase === 'missing');
       }
       throw new Error('Container wrapper attempt phase is unknown');
@@ -468,15 +590,9 @@ export class SandboxContainers extends DurableObject<Env> {
     // Persist the accepted physical instance before any early return or physical
     // operation, so a resumed launch whose exec fails still records its size.
     let record = await this.installLaunchInstance(stored, input.instance);
-    if (input.egressAllowlist !== undefined || input.egressAudit === true) {
-      record = {
-        ...record,
-        egressPolicy: {
-          allocationRef: ref,
-          allowlist: input.egressAllowlist,
-          ...(input.egressAudit === true ? { egressAudit: true } : {}),
-        },
-      };
+    const egressPolicy = pinnedEgressPolicy(input);
+    if (egressPolicy !== undefined) {
+      record = { ...record, egressPolicy };
       await this.writeRecord(record);
     }
     if (
@@ -484,7 +600,7 @@ export class SandboxContainers extends DurableObject<Env> {
       input.egressAllowlist !== undefined ||
       input.egressAudit === true
     ) {
-      await this.installOutboundProxy(container, input);
+      await this.installOutboundProxy(container, input, 'sandbox');
     }
     const start = await this.resolveStart(input, 'supervisor', true);
     return this.issueNativeMainProcess(record, ref, start, signal, input, input.deadlineAt);
@@ -498,19 +614,21 @@ export class SandboxContainers extends DurableObject<Env> {
    * start may still be in flight is confirmed by its main-process identity.
    */
   async launchBuilder(input: ContainersBuilderLaunchInput): Promise<ContainersLaunchResult> {
+    if ('isolatedReadOnlyRepository' in input)
+      throw new ProviderCreationError('invalid_configuration');
+    input = this.withValidatedEgressAllowlist(input);
     return this.runLaunch(input.allocationRef, async signal => {
-      const ref = input.allocationRef;
-      let stored = await this.readRecord();
-      if (stored.allocationRef === ref && stored.state === 'stopping') {
-        throw new ContainersAllocationConflictError(ref);
-      }
-      if (stored.allocationRef !== null && stored.allocationRef !== ref) {
-        stored = await this.releaseSupersededAllocation(stored);
-      }
+      const { ref, stored } = await this.prepareLaunch(input);
       const container = this.requiredContainer();
-      const networkSecrets = (input.networkSecretHosts?.length ?? 0) > 0;
+      const egress =
+        input.egressAllowlist === undefined ? {} : { egressAllowlist: input.egressAllowlist };
       if (stored.allocationRef === ref && stored.state === 'running') {
-        if (networkSecrets) await this.installOutboundProxy(container, { allocationRef: ref });
+        await this.fillCredentialTarget(ref, 'environment-build');
+        await this.installOutboundProxy(
+          container,
+          { allocationRef: ref, ...egress },
+          'environment-build'
+        );
         await this.deliverBuilderRunner(this.requiredContainer(), input.runner, input.deadlineAt);
         return { started: false, startSource: 'image' };
       }
@@ -528,7 +646,12 @@ export class SandboxContainers extends DurableObject<Env> {
         ) {
           throw new Error('Builder container main process is not the environment builder');
         }
-        if (networkSecrets) await this.installOutboundProxy(container, { allocationRef: ref });
+        await this.fillCredentialTarget(ref, 'environment-build');
+        await this.installOutboundProxy(
+          container,
+          { allocationRef: ref, ...egress },
+          'environment-build'
+        );
         await this.deliverBuilderRunner(container, input.runner, input.deadlineAt);
         return { started: true, startSource: 'image' };
       }
@@ -544,18 +667,23 @@ export class SandboxContainers extends DurableObject<Env> {
           command: input.command,
           nativeImage: 'runtime-free',
           containment: true,
+          ...egress,
         },
         'environment-builder',
         false
       );
       // Refused starts can retain interception rules: every fresh builder must trust the CA.
-      await this.installOutboundProxy(container, { allocationRef: ref });
+      await this.installOutboundProxy(
+        container,
+        { allocationRef: ref, ...egress },
+        'environment-build'
+      );
       const result = await this.issueNativeMainProcess(
         record,
         ref,
         start,
         signal,
-        undefined,
+        input,
         input.deadlineAt
       );
       if (result.started) {
@@ -598,9 +726,7 @@ export class SandboxContainers extends DurableObject<Env> {
     ref: string,
     start: ResolvedStart,
     signal: AbortSignal,
-    policy:
-      | Pick<ContainersLaunchInput, 'egressAllowlist' | 'egressAudit' | 'snapshotDiagnostic'>
-      | undefined,
+    input: (LaunchEgressInput & Pick<ContainersLaunchInput, 'snapshotDiagnostic'>) | undefined,
     deadlineAt: number | undefined
   ): Promise<ContainersLaunchResult> {
     signal.throwIfAborted();
@@ -615,15 +741,14 @@ export class SandboxContainers extends DurableObject<Env> {
       wrapperAttempt: 'exec_pending',
       startSource: start.source,
       startImage: start.image,
+      credentialTarget:
+        start.mainProcess === 'environment-builder' ? 'environment-build' : 'sandbox',
     };
-    if (policy?.egressAllowlist === undefined && policy?.egressAudit !== true) {
+    const egressPolicy = input && pinnedEgressPolicy(input);
+    if (egressPolicy === undefined) {
       delete launching.egressPolicy;
     } else {
-      launching.egressPolicy = {
-        allocationRef: ref,
-        allowlist: policy.egressAllowlist,
-        ...(policy.egressAudit === true ? { egressAudit: true } : {}),
-      };
+      launching.egressPolicy = egressPolicy;
     }
     await this.writeRecord(launching);
     signal.throwIfAborted();
@@ -651,7 +776,7 @@ export class SandboxContainers extends DurableObject<Env> {
         }
         await this.activateBillingIfRunning(container, record);
       },
-      policy?.snapshotDiagnostic
+      input?.snapshotDiagnostic
     );
     signal.throwIfAborted();
     if (failure !== null) return { started: false, startSource: start.source, ...failure };
@@ -673,6 +798,7 @@ export class SandboxContainers extends DurableObject<Env> {
       | 'containment'
       | 'egressAllowlist'
       | 'egressAudit'
+      | 'isolatedReadOnlyRepository'
       | 'snapshot'
       | 'command'
       | 'nativeImage'
@@ -691,6 +817,9 @@ export class SandboxContainers extends DurableObject<Env> {
           input.egressAllowlist !== undefined ||
           input.egressAudit === true,
         ...(input.egressAllowlist === undefined ? {} : { egressAllowlist: input.egressAllowlist }),
+        ...(input.isolatedReadOnlyRepository === undefined
+          ? {}
+          : { isolatedReadOnlyRepository: input.isolatedReadOnlyRepository }),
         command: input.command,
         ...(input.snapshot === undefined ? {} : { snapshot: input.snapshot }),
       },
@@ -758,6 +887,16 @@ export class SandboxContainers extends DurableObject<Env> {
       state: record.state,
       currentAllocationRef: record.allocationRef,
     };
+  }
+
+  /**
+   * The namespace that owns this container's outbound credential aliases,
+   * recorded by the platform at launch. Legacy records have no recorded target
+   * and return null without inspecting the container.
+   */
+  async outboundCredentialTarget(): Promise<OutboundCredentialTarget | null> {
+    const target = (await this.readRecord()).credentialTarget;
+    return target === 'sandbox' || target === 'environment-build' ? target : null;
   }
 
   async recordEgressRequest(input: unknown) {
@@ -926,7 +1065,29 @@ export class SandboxContainers extends DurableObject<Env> {
     await billing?.billingForceStop(generation);
   }
 
-  async stop(allocationRef: string): Promise<'terminal' | 'retryable'> {
+  private async fenceAllocation(ref: string): Promise<void> {
+    const storage = this.ctx.storage;
+    const key = ALLOCATION_FENCE_PREFIX + ref;
+    if ((await storage.get(LAUNCHES_FENCED_KEY)) === true || (await storage.get(key)) === true)
+      return;
+    const retained = await storage.list({
+      prefix: ALLOCATION_FENCE_PREFIX,
+      limit: MAX_ALLOCATION_FENCES,
+    });
+    if (retained.size < MAX_ALLOCATION_FENCES) {
+      await storage.put(key, true);
+      return;
+    }
+    // A delayed launch can outlive any individual fence's retention window.
+    await storage.put(LAUNCHES_FENCED_KEY, true);
+    logControlDiagnostic(
+      'container_allocation_fence_capacity_reached',
+      { sandboxId: this.sandboxNameForLog(), limit: MAX_ALLOCATION_FENCES },
+      'warn'
+    );
+  }
+
+  async stop(allocationRef: string, fence = false): Promise<'terminal' | 'retryable'> {
     for (const pending of this.pendingStarts) {
       if (pending.allocationRef === allocationRef) {
         pending.controller.abort(new ContainersLaunchInterruptedError());
@@ -934,6 +1095,7 @@ export class SandboxContainers extends DurableObject<Env> {
     }
     return this.runExclusive(async () => {
       const ref = allocationRef;
+      if (fence) await this.fenceAllocation(ref);
       const record = await this.readRecord();
       if (record.allocationRef === null) return stopPath('no_allocation', 'terminal');
       if (record.allocationRef !== ref && record.state !== 'stopping') {
@@ -961,9 +1123,16 @@ export class SandboxContainers extends DurableObject<Env> {
     return this.finishStop(stopping);
   }
 
-  async ensureLeaseAtLeast(allocationRef: string, ms: number): Promise<void> {
+  async ensureLeaseAtLeast(
+    allocationRef: string,
+    ms: number,
+    credentialTarget?: OutboundCredentialTarget
+  ): Promise<void> {
     const record = await this.readRecord();
     if (record.allocationRef !== allocationRef) return;
+    if (credentialTarget === 'sandbox' || credentialTarget === 'environment-build') {
+      await this.fillCredentialTarget(allocationRef, credentialTarget);
+    }
     const container = this.ctx.container;
     if (!container) return;
     await this.applyContainerLease(container, ms);
@@ -980,6 +1149,7 @@ export class SandboxContainers extends DurableObject<Env> {
     if (record.allocationRef !== allocationRef) return 'not_owner';
     const container = this.ctx.container;
     if (!container || container.running !== true) return 'not_running';
+    await this.fillCredentialTarget(allocationRef, 'sandbox');
     await this.applyContainerLease(container, ms);
     return 'renewed';
   }
@@ -1036,7 +1206,7 @@ export class SandboxContainers extends DurableObject<Env> {
       input.containment === true ||
       input.egressAllowlist !== undefined ||
       input.egressAudit === true;
-    if (interception) await this.installOutboundProxy(container, input);
+    if (interception) await this.installOutboundProxy(container, input, 'sandbox');
     if (!container.running) {
       const start = await this.resolveStart(
         input,
@@ -1122,7 +1292,7 @@ export class SandboxContainers extends DurableObject<Env> {
       input.egressAllowlist !== undefined ||
       input.egressAudit === true
     ) {
-      await this.installOutboundProxy(container, input);
+      await this.installOutboundProxy(container, input, 'sandbox');
     }
     if (
       (await this.settleRunningMainProcess(stored, ref, 'supervisor', input.command)) === 'issued'
@@ -1327,16 +1497,24 @@ export class SandboxContainers extends DurableObject<Env> {
 
   private async installOutboundProxy(
     container: Container,
-    input: Pick<ContainersLaunchInput, 'allocationRef' | 'egressAllowlist' | 'egressAudit'>
+    input: LaunchEgressInput,
+    credentialTarget: 'sandbox' | 'environment-build'
   ): Promise<void> {
     const outbound = this.ctx.exports.ContainersOutbound;
     const worker = outbound({
       props: {
         containerId: this.ctx.id.toString(),
+        credentialTarget,
         ...(input.egressAllowlist === undefined ? {} : { egressAllowlist: input.egressAllowlist }),
         ...(input.egressAudit === true
           ? { egressAudit: true, allocationRef: input.allocationRef }
           : {}),
+        ...(input.isolatedReadOnlyRepository === undefined
+          ? {}
+          : {
+              isolatedReadOnlyRepository: input.isolatedReadOnlyRepository,
+              allocationRef: input.allocationRef,
+            }),
       },
     });
     await container.interceptOutboundHttps('*', worker);
@@ -1359,7 +1537,7 @@ export class SandboxContainers extends DurableObject<Env> {
 
   private async observeMainProcess(
     container: Container,
-    command: ProviderStartupCommand,
+    command: ProviderStartupCommand | undefined,
     deadlineAt: number
   ): Promise<MainProcessObservation> {
     let phase: MainProcessProbePhase | undefined = Date.now() < deadlineAt ? 'exec' : undefined;
@@ -1547,6 +1725,15 @@ export class SandboxContainers extends DurableObject<Env> {
    * operation queue: a capture of unknown duration must not delay a stop.
    */
   async captureSnapshot(allocationRef: string, captureId: string): Promise<SnapshotCaptureResult> {
+    const policy = nativeEgressPolicySchema
+      .optional()
+      .parse((await this.readRecord()).egressPolicy);
+    if (
+      policy?.allocationRef === allocationRef &&
+      policy.isolatedReadOnlyRepository !== undefined
+    ) {
+      return { status: 'failed', reason: 'abandoned' };
+    }
     const key = captureKey(captureId);
     const inflight = this.inflightCaptures.get(captureId);
     if (inflight) return inflight;
@@ -1565,6 +1752,17 @@ export class SandboxContainers extends DurableObject<Env> {
   /** The image a launch uses now; environment snapshots must match it. */
   async currentImage(nativeImage: NativeRuntimeImage): Promise<string> {
     return this.containerImage(nativeImage);
+  }
+
+  async supportsIsolatedReadOnlyRepository(): Promise<boolean> {
+    const container = this.ctx.container;
+    return (
+      typeof this.ctx.exports?.ContainersOutbound === 'function' &&
+      typeof container?.start === 'function' &&
+      typeof container.interceptAllOutboundHttp === 'function' &&
+      typeof container.interceptOutboundHttps === 'function' &&
+      typeof container.images?.[RUNTIME_FREE_CONTAINER_IMAGE] === 'string'
+    );
   }
 
   async readCapture(captureId: string): Promise<SnapshotCaptureResult | null> {
@@ -1823,11 +2021,17 @@ export class SandboxContainers extends DurableObject<Env> {
       logger.warn('Native billing stop has no allocation');
       return;
     }
+    if (budget?.terminalAdmissionDenial === true) {
+      await this.stopTerminalAdmissionContainer(record.allocationRef, budget);
+      return;
+    }
     const context = await getBillingContext(this.ctx.storage);
     if (!context) {
-      logger
-        .withFields({ allocationRef: record.allocationRef })
-        .warn('Native billing stop has no billing context');
+      // A terminal admission denial clears the billing generation before it
+      // releases the physical container. Stop that container directly.
+      if ((await this.stop(record.allocationRef)) === 'retryable') {
+        throw new Error('Native billing stop remained retryable');
+      }
       return;
     }
     const request = {
@@ -1853,6 +2057,235 @@ export class SandboxContainers extends DurableObject<Env> {
             .warn('Native billing stop notification failed');
         })
     );
+  }
+
+  /**
+   * A terminal admission denial must confirm the physical stop. Persist the
+   * allocation-scoped stop intent before attempting destroy, notify the
+   * workspace control plane when the billing context still exists, then stop
+   * the exact allocation directly and keep a durable retry until the stop is
+   * terminal. The retry never opens another billing generation.
+   */
+  private async stopTerminalAdmissionContainer(
+    allocationRef: string,
+    budget: BillingStopDetails
+  ): Promise<void> {
+    const deniedGeneration = budget.deniedGeneration;
+    await this.ctx.storage.put(TERMINAL_STOP_INTENT_KEY, {
+      allocationRef,
+      attempts: 1,
+      ...(deniedGeneration === undefined ? {} : { deniedGeneration }),
+    } satisfies TerminalStopIntent);
+    let retryScheduled = false;
+    try {
+      await this.scheduleTerminalStopRetry(allocationRef, 1);
+      retryScheduled = true;
+    } catch (error) {
+      logger
+        .withFields({
+          allocationRef,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        })
+        .warn('Terminal admission stop retry schedule failed');
+    }
+    let context: BillingContext | undefined;
+    try {
+      context = await getBillingContext(this.ctx.storage);
+    } catch (error) {
+      logger
+        .withFields({
+          allocationRef,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        })
+        .warn('Terminal admission billing context read failed');
+    }
+    if (!(await this.clearDeniedBillingState(deniedGeneration))) {
+      await this.clearTerminalStopIntent();
+      this.deleteSchedules(BILLING_TERMINAL_STOP_CALLBACK);
+      return;
+    }
+    if (context !== undefined) {
+      const request = {
+        allocationRef,
+        billingFailure: billingFailureFromAdmission(context.subject, {
+          code:
+            budget.code === 'INSUFFICIENT_CREDITS' ? 'insufficient_credits' : 'meter_unavailable',
+          remainingMicrodollars: budget.remainingMicrodollars,
+          minimumRequiredMicrodollars: budget.minimumRequiredMicrodollars,
+        }),
+      };
+      this.ctx.waitUntil(
+        Promise.resolve()
+          .then(() =>
+            getSandboxControlStub(this.env, context.instanceId).requestBillingStop(request)
+          )
+          .catch(error => {
+            logger
+              .withFields({
+                allocationRef,
+                errorName: error instanceof Error ? error.name : 'UnknownError',
+              })
+              .warn('Native terminal billing stop notification failed');
+          })
+      );
+    }
+    let stopResult: 'terminal' | 'retryable';
+    try {
+      stopResult = await this.stop(allocationRef);
+    } catch (error) {
+      logger
+        .withFields({
+          allocationRef,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        })
+        .warn('Native terminal billing stop failed');
+      stopResult = 'retryable';
+    }
+    if (stopResult === 'terminal') {
+      await this.clearTerminalStopIntent();
+      this.deleteSchedules(BILLING_TERMINAL_STOP_CALLBACK);
+      return;
+    }
+    if (!retryScheduled) {
+      try {
+        await this.scheduleTerminalStopRetry(allocationRef, 2);
+      } catch {
+        // The persisted intent re-arms on the next instance start.
+      }
+    }
+    throw new Error('Native terminal billing stop remained retryable');
+  }
+
+  private async readTerminalStopIntent(): Promise<TerminalStopIntent | undefined> {
+    const stored = await this.ctx.storage.get<unknown>(TERMINAL_STOP_INTENT_KEY);
+    if (typeof stored !== 'object' || stored === null) return undefined;
+    const allocationRef =
+      'allocationRef' in stored && typeof stored.allocationRef === 'string'
+        ? stored.allocationRef
+        : null;
+    if (allocationRef === null || allocationRef.length === 0) return undefined;
+    const attempts =
+      'attempts' in stored &&
+      typeof stored.attempts === 'number' &&
+      Number.isSafeInteger(stored.attempts) &&
+      stored.attempts > 0
+        ? stored.attempts
+        : 1;
+    const deniedGeneration =
+      'deniedGeneration' in stored &&
+      typeof stored.deniedGeneration === 'string' &&
+      stored.deniedGeneration.length > 0
+        ? stored.deniedGeneration
+        : undefined;
+    return {
+      allocationRef,
+      attempts,
+      ...(deniedGeneration === undefined ? {} : { deniedGeneration }),
+    };
+  }
+
+  private async clearTerminalStopIntent(): Promise<void> {
+    await this.ctx.storage.delete(TERMINAL_STOP_INTENT_KEY);
+  }
+
+  /**
+   * Clear the denied generation before its physical stop settles, so recovery
+   * never settles a shadow-denied context through the meter. A newer admitted
+   * generation is left intact.
+   */
+  private async clearDeniedBillingState(deniedGeneration?: string): Promise<boolean> {
+    const current = await getBillingContext(this.ctx.storage);
+    if (
+      deniedGeneration !== undefined &&
+      current !== undefined &&
+      current.generation !== deniedGeneration
+    ) {
+      return false;
+    }
+    await clearTerminalDeniedBillingState(this.ctx.storage);
+    this.deleteSchedules(BILLING_HEARTBEAT_CALLBACK);
+    return true;
+  }
+
+  private async scheduleTerminalStopRetry(allocationRef: string, attempts: number): Promise<void> {
+    const delaySeconds = Math.min(
+      BILLING_TERMINAL_STOP_RETRY_SECONDS * 2 ** Math.min(attempts - 1, 4),
+      BILLING_TERMINAL_STOP_MAX_RETRY_SECONDS
+    );
+    await this.billingScheduler().schedule(delaySeconds, BILLING_TERMINAL_STOP_CALLBACK, {
+      allocationRef,
+      attempts,
+    });
+  }
+
+  /**
+   * Re-arm a persisted terminal stop only when no retry for this allocation is
+   * already scheduled. A cold start must preserve an existing due deadline so
+   * its alarm can run instead of being moved into the future.
+   */
+  private async ensureTerminalStopRetryScheduled(intent: TerminalStopIntent): Promise<void> {
+    const schedules = await this.ctx.storage.get<
+      Record<string, { dueAtMs: number; payload?: unknown }>
+    >(BILLING_SCHEDULES_STORAGE_KEY);
+    const existing = schedules?.[BILLING_TERMINAL_STOP_CALLBACK];
+    const payload = existing?.payload;
+    const existingRef =
+      typeof payload === 'object' &&
+      payload !== null &&
+      'allocationRef' in payload &&
+      typeof payload.allocationRef === 'string'
+        ? payload.allocationRef
+        : undefined;
+    if (existing !== undefined && existingRef === intent.allocationRef) {
+      let earliestDueAtMs = existing.dueAtMs;
+      for (const entry of Object.values(schedules ?? {})) {
+        if (entry.dueAtMs < earliestDueAtMs) earliestDueAtMs = entry.dueAtMs;
+      }
+      const alarm = await this.ctx.storage.getAlarm();
+      if (shouldReplaceAlarm(alarm, earliestDueAtMs)) {
+        await this.ctx.storage.setAlarm(earliestDueAtMs);
+      }
+      return;
+    }
+    await this.scheduleTerminalStopRetry(intent.allocationRef, intent.attempts);
+  }
+
+  async billingTerminalStop(_payload?: unknown): Promise<void> {
+    const intent = await this.readTerminalStopIntent();
+    if (intent === undefined) return;
+    if (!(await this.clearDeniedBillingState(intent.deniedGeneration))) {
+      await this.clearTerminalStopIntent();
+      return;
+    }
+    let stopResult: 'terminal' | 'retryable';
+    try {
+      stopResult = await this.stop(intent.allocationRef);
+    } catch (error) {
+      logger
+        .withFields({
+          allocationRef: intent.allocationRef,
+          attempts: intent.attempts,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        })
+        .warn('Terminal admission stop retry failed');
+      stopResult = 'retryable';
+    }
+    if (stopResult === 'terminal') {
+      await this.clearTerminalStopIntent();
+      return;
+    }
+    const attempts = intent.attempts + 1;
+    await this.ctx.storage.put(TERMINAL_STOP_INTENT_KEY, {
+      allocationRef: intent.allocationRef,
+      attempts,
+      ...(intent.deniedGeneration === undefined
+        ? {}
+        : { deniedGeneration: intent.deniedGeneration }),
+    } satisfies TerminalStopIntent);
+    logger
+      .withFields({ allocationRef: intent.allocationRef, attempts })
+      .warn('Terminal admission stop retry remains pending');
+    await this.scheduleTerminalStopRetry(intent.allocationRef, attempts);
   }
 
   private async destroyBillingContainer(): Promise<void> {
@@ -1884,6 +2317,20 @@ export class SandboxContainers extends DurableObject<Env> {
 
   private async writeRecord(record: ContainersRecord): Promise<void> {
     await this.ctx.storage.put(RECORD_KEY, record);
+  }
+
+  /**
+   * Fill a missing launch role only from the platform-owned path that owns the
+   * allocation. A recorded role is never overwritten, and no container state is
+   * read to decide it.
+   */
+  private async fillCredentialTarget(
+    allocationRef: string,
+    credentialTarget: OutboundCredentialTarget
+  ): Promise<void> {
+    const latest = await this.readRecord();
+    if (latest.allocationRef !== allocationRef || latest.credentialTarget !== undefined) return;
+    await this.writeRecord({ ...latest, credentialTarget });
   }
 
   private async markWrapperAttempt(wrapperAttempt: WrapperAttempt): Promise<void> {

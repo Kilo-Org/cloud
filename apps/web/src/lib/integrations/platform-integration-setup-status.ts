@@ -24,12 +24,17 @@ export type PlatformIntegrationSetupStatus = {
   } | null;
 };
 
+export type PlatformIntegrationSetupStatusSource = Pick<
+  PlatformIntegration,
+  'platform' | 'integration_status' | 'platform_account_login'
+>;
+
 function isSetupStatusPlatform(platform: string): platform is SetupStatusPlatform {
   return SETUP_STATUS_PLATFORMS.some(setupPlatform => setupPlatform === platform);
 }
 
 function buildInstallationSummary(
-  integration: PlatformIntegration
+  integration: PlatformIntegrationSetupStatusSource
 ): PlatformIntegrationSetupStatus['installation'] {
   if (integration.platform === PLATFORM.SLACK) {
     return { teamName: integration.platform_account_login };
@@ -52,7 +57,9 @@ function buildInstallationSummary(
   return null;
 }
 
-function toSetupStatus(integration: PlatformIntegration): PlatformIntegrationSetupStatus | null {
+function toSetupStatus(
+  integration: PlatformIntegrationSetupStatusSource
+): PlatformIntegrationSetupStatus | null {
   if (!isSetupStatusPlatform(integration.platform)) return null;
 
   return {
@@ -80,7 +87,7 @@ function shouldPreferStatus(
 }
 
 export function summarizePlatformIntegrationsForSetupStatus(
-  integrations: PlatformIntegration[]
+  integrations: PlatformIntegrationSetupStatusSource[]
 ): PlatformIntegrationSetupStatus[] {
   const byPlatform = new Map<SetupStatusPlatform, PlatformIntegrationSetupStatus>();
 

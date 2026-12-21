@@ -17,6 +17,18 @@ import type { NewSessionPanel as NewSessionPanelComponent } from './NewSessionPa
 
 const mockRouterPush = jest.fn();
 const mockQueryOptions = jest.fn<(options: unknown) => void>();
+type MockModelPreferences = {
+  lastSelected: { model: string; variant?: string } | null | undefined;
+  isLoading: boolean;
+  setLastSelected: jest.Mock;
+};
+let mockModelPreferences: MockModelPreferences = {
+  lastSelected: null,
+  isLoading: false,
+  setLastSelected: jest.fn(),
+};
+let mockModelComboboxValue: string | undefined;
+const mockStorage = new Map<string, string>();
 const mockQueryClient = {
   setQueryData: jest.fn(),
   invalidateQueries: jest.fn(),
@@ -109,7 +121,7 @@ function mockQueryResult(options: { __testKind?: string }) {
   if (kind.endsWith('recentRepositories')) {
     return { ...base, data: { repositories: [] } };
   }
-  if (kind === 'cloudAgentNext.getSandboxSelectionOptions') {
+  if (kind.endsWith('cloudAgentNext.getSandboxSelectionOptions')) {
     return {
       ...base,
       data: {
@@ -125,7 +137,7 @@ function mockQueryResult(options: { __testKind?: string }) {
   if (kind === 'computeBilling.rates') {
     return { ...base, data: [{ instance: 'standard-3', hourlyUsd: 0.18, available: true }] };
   }
-  if (kind === 'computeBilling.personalBillingMode') {
+  if (kind === 'computeBilling.containerPolicy') {
     return mockBillingMode
       ? { ...base, data: { billingMode: mockBillingMode } }
       : { ...base, isError: true };
@@ -257,7 +269,19 @@ jest.mock('@/lib/hooks/use-openrouter-models', () => ({
 }));
 
 jest.mock('@/lib/hooks/use-model-preferences', () => ({
-  useModelPreferences: () => ({ lastSelected: undefined, setLastSelected: jest.fn() }),
+  useModelPreferences: () => mockModelPreferences,
+}));
+
+jest.mock('@/lib/localStorage', () => ({
+  safeLocalStorage: {
+    getItem: (key: string) => mockStorage.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      mockStorage.set(key, value);
+    },
+    removeItem: (key: string) => {
+      mockStorage.delete(key);
+    },
+  },
 }));
 
 jest.mock(
@@ -293,7 +317,12 @@ jest.mock('./CloudAgentModeCombobox', () => ({
       )
     ),
 }));
-jest.mock('@/components/shared/ModelCombobox', () => ({ ModelCombobox: () => null }));
+jest.mock('@/components/shared/ModelCombobox', () => ({
+  ModelCombobox: ({ value }: { value?: string }) => {
+    mockModelComboboxValue = value;
+    return null;
+  },
+}));
 jest.mock('@/components/shared/VariantCombobox', () => ({ VariantCombobox: () => null }));
 jest.mock('@/components/shared/InsufficientBalanceBanner', () => ({
   InsufficientBalanceBanner: () => null,
@@ -347,6 +376,27 @@ type LinkedomParseHtml = (html: string) => {
     HTMLElement: typeof HTMLElement;
   };
 };
+
+function installMockWindowStorage() {
+  const storage = {
+    getItem: (key: string) => mockStorage.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      mockStorage.set(key, value);
+    },
+    removeItem: (key: string) => {
+      mockStorage.delete(key);
+    },
+    clear: () => mockStorage.clear(),
+    key: (index: number) => Array.from(mockStorage.keys())[index] ?? null,
+    get length() {
+      return mockStorage.size;
+    },
+  };
+  Object.defineProperty(globalThis.window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+}
 
 function installLinkedomDom(): { cleanup: () => void; container: HTMLElement } {
   const requireFromHere = createRequire(__filename);
@@ -800,16 +850,14 @@ describe('NewSessionPanel compute price', () => {
     }
   });
 
-  it('shows no price and runs no pricing queries for organizations', async () => {
-    mockBillingMode = 'shadow';
+  it('shows the organization price from organization selection', async () => {
+    mockBillingMode = 'paid';
     const { context, cleanup } = await renderContext('org-123');
     try {
-      expect(context?.textContent).not.toContain('Compute');
-      expect(mockQueryOptions).not.toHaveBeenCalledWith(
+      expect(context?.textContent).toContain('Compute price');
+      expect(mockQueryOptions).toHaveBeenCalledWith(
         expect.objectContaining({
-          __testKind: expect.stringMatching(
-            /getSandboxSelectionOptions$|^computeBilling\.(rates|personalBillingMode)$/
-          ),
+          __testKind: 'organizations.cloudAgentNext.getSandboxSelectionOptions',
         })
       );
     } finally {
@@ -1121,6 +1169,113 @@ describe('NewSessionPanel submitted model gating', () => {
       dom.cleanup();
       mockEligibility = { isEligible: true, accessLevel: 'full', balance: 0 };
       mockProfile = undefined;
+    }
+  });
+});
+
+describe('NewSessionPanel model preferences', () => {
+  const staleModelKey = 'cloud-agent:last-used-model:personal';
+  const staleVariantsKey = 'cloud-agent:last-used-variants:personal';
+
+  function reset() {
+    jest.clearAllMocks();
+    mockEligibility = { isEligible: true, accessLevel: 'full', balance: 0 };
+    mockProfile = undefined;
+    mockBillingMode = undefined;
+    mockRepositories = [mockRepository];
+    mockEnvironments = [];
+    mockEnvironmentListFailed = false;
+    mockModelCatalog = mockDefaultModelCatalog;
+    mockModelCatalogError = null;
+    mockModelPreferences = {
+      lastSelected: null,
+      isLoading: false,
+      setLastSelected: jest.fn(),
+    };
+    mockModelComboboxValue = undefined;
+    mockStorage.clear();
+  }
+
+  async function settle() {
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+  }
+
+  afterEach(() => {
+    mockModelCatalog = mockDefaultModelCatalog;
+    mockModelPreferences = {
+      lastSelected: null,
+      isLoading: false,
+      setLastSelected: jest.fn(),
+    };
+    mockStorage.clear();
+  });
+
+  it('ignores stale localStorage model preferences when the server has none', async () => {
+    reset();
+    mockModelCatalog = {
+      data: mockDefaultModelCatalog.data.map(model =>
+        model.id === 'model-1'
+          ? { ...model, opencode: { variants: { medium: {}, high: {} } } }
+          : model
+      ),
+    };
+    mockStorage.set(staleModelKey, 'model-2');
+    mockStorage.set(staleVariantsKey, JSON.stringify({ 'model-1': 'high' }));
+    const dom = installLinkedomDom();
+    installMockWindowStorage();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => root.render(createElement(NewSessionPanel)));
+      const startButton = await waitForStartButton(dom.container);
+      expect(mockModelComboboxValue).toBe('model-1');
+
+      act(() => startButton.click());
+      const draft = mockCreateLocalSession.mock.calls[0]?.[0] as {
+        request: { input: { model?: string; variant?: string } };
+      };
+      expect(draft.request.input.model).toBe('model-1');
+      expect(draft.request.input.variant).toBe('medium');
+      expect(mockModelPreferences.setLastSelected).toHaveBeenCalledWith({
+        model: 'model-1',
+        variant: 'medium',
+      });
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('waits for server model preferences before seeding a fallback model', async () => {
+    reset();
+    const setLastSelected = jest.fn();
+    mockModelPreferences = {
+      lastSelected: null,
+      isLoading: true,
+      setLastSelected,
+    };
+    const dom = installLinkedomDom();
+    installMockWindowStorage();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => root.render(createElement(NewSessionPanel)));
+      await settle();
+      expect(mockModelComboboxValue).toBe('');
+
+      mockModelPreferences = {
+        lastSelected: { model: 'model-3' },
+        isLoading: false,
+        setLastSelected,
+      };
+      act(() => root.render(createElement(NewSessionPanel)));
+      await settle();
+      expect(mockModelComboboxValue).toBe('model-3');
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
     }
   });
 });

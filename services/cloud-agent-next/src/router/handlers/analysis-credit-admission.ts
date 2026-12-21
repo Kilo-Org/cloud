@@ -1,14 +1,18 @@
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
+import { analysisCreditAdmissionResultSchema } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { authorizeBotSession, botGrantDenied } from '../../bot-work-grant.js';
 import { validateBalanceOnly } from '../../balance-validation.js';
 import { protectedProcedure } from '../auth.js';
+import { getPgDb } from '../../db/pg.js';
+import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
+import {
+  canonicalOrganizationUuidSchema,
+  sameOrganizationId,
+} from '../../shared/organization-id.js';
+import { assertOrganizationMembership } from './organization-membership.js';
 
-export const analysisCreditAdmissionResultSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('admitted') }),
-  z.object({ outcome: z.literal('insufficient_credits'), message: z.string() }),
-  z.object({ outcome: z.literal('unavailable'), message: z.string() }),
-]);
+export { analysisCreditAdmissionResultSchema };
 
 /**
  * Reads the credit admission that `initiateFromKilocodeSessionV2` will apply.
@@ -29,7 +33,7 @@ export const analysisCreditAdmissionResultSchema = z.discriminatedUnion('outcome
  * spending on it.
  */
 export const getAnalysisCreditAdmission = protectedProcedure
-  .input(z.object({ organizationId: z.string().uuid().optional() }).strict())
+  .input(z.object({ organizationId: canonicalOrganizationUuidSchema.optional() }).strict())
   .output(analysisCreditAdmissionResultSchema)
   .query(async ({ input, ctx }) => {
     const grant = ctx.botWorkGrant;
@@ -37,7 +41,7 @@ export const getAnalysisCreditAdmission = protectedProcedure
       if (
         grant.platform !== 'security-agent' ||
         !grant.launch ||
-        (input.organizationId ?? null) !== grant.binding.organizationId
+        !sameOrganizationId(input.organizationId, grant.binding.organizationId)
       )
         throw botGrantDenied();
       try {
@@ -59,13 +63,19 @@ export const getAnalysisCreditAdmission = protectedProcedure
         throw error;
       }
     }
+    assertHostedTenant(effectiveHostedTenant(ctx), input.organizationId);
+    if (input.organizationId !== undefined) {
+      await assertOrganizationMembership(getPgDb(ctx.env), ctx.userId, input.organizationId);
+    }
     const balance = await validateBalanceOnly(
       ctx.authToken,
       input.organizationId,
       ctx.env,
       ctx.executionCtx
     );
-    if (balance.success) return { outcome: 'admitted' as const };
+    if (balance.success) {
+      return { outcome: 'admitted' as const };
+    }
     return balance.status === 402
       ? { outcome: 'insufficient_credits' as const, message: balance.message }
       : { outcome: 'unavailable' as const, message: balance.message };

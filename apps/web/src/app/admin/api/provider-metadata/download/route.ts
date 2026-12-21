@@ -8,6 +8,7 @@ import {
   readAiProviderMetadata,
 } from '@kilocode/web-shared/lib/r2/ai-provider-metadata-bucket';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { isAppOriginRequest } from '@kilocode/web-shared/lib/admin/admin-guard';
 import { canCurrentUserExportApiRequestLogs } from '@/lib/admin/admin-permissions';
 import {
   adminActionContextFromHeaders,
@@ -16,14 +17,13 @@ import {
   setAdminAuditActor,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
+  formatExportPayload,
   formatTimestamp,
-  isJson,
   jsonError,
   logExportAuditDetails,
   logExportFilename,
   parseLogExportFilters,
   streamBatchedZipExport,
-  tryFormatJson,
   zipDownloadResponse,
   type LogExportFilters,
 } from '@/lib/admin/log-export';
@@ -85,10 +85,51 @@ function after(row: Row) {
   );
 }
 
+function inclusiveCalendarDays(startDate: string, endDate: string): number {
+  const toUtcDay = (value: string) => Date.parse(`${value}T00:00:00.000Z`);
+  return Math.floor((toUtcDay(endDate) - toUtcDay(startDate)) / 86_400_000) + 1;
+}
+
+function exportFilterError(filters: LogExportFilters, usageId: string | null): Response | null {
+  const hasDirectLookup = usageId !== null || filters.sessionId !== null;
+  const hasSelectiveFilter = Boolean(
+    usageId !== null || filters.sessionId || filters.userId || filters.organizationId
+  );
+
+  if (filters.modelPrefix && !hasSelectiveFilter) {
+    return jsonError(
+      'A model prefix filter requires id, sessionId, userId, or organizationId.',
+      400
+    );
+  }
+
+  if (hasDirectLookup) return null;
+
+  if (!filters.start || !filters.end || !filters.startDate || !filters.endDate) {
+    return jsonError(
+      'startDate and endDate are required unless filtering by id or sessionId.',
+      400
+    );
+  }
+
+  const maxWindowDays = filters.userId || filters.organizationId ? 31 : 1;
+  if (inclusiveCalendarDays(filters.startDate, filters.endDate) > maxWindowDays) {
+    return jsonError(
+      `Date range must not exceed ${maxWindowDays} days unless filtering by id or sessionId.`,
+      400
+    );
+  }
+
+  return null;
+}
+
 // A GET that writes: the export records its own row once it has matches.
 export const GET = auditedAdminRoute(
   { kind: 'handler', actions: ['provider_metadata.download'] },
   async (request: NextRequest) => {
+    if (!isAppOriginRequest(request.headers)) {
+      return jsonError('Cross-origin request refused', 403);
+    }
     const startedAt = Date.now();
     await connection();
 
@@ -111,15 +152,18 @@ export const GET = auditedAdminRoute(
       return jsonError('Invalid organization ID. Use a UUID.', 400);
     }
 
-    if (!(await getAiProviderMetadataBucket(LOG_SOURCE))) {
-      return jsonError('The AI provider metadata bucket is not configured', 503);
-    }
-
     const parsedFilters = await parseLogExportFilters(searchParams);
     if (!parsedFilters.ok) {
       return parsedFilters.response;
     }
     const { filters } = parsedFilters;
+    const validationError = exportFilterError(filters, usageId);
+    if (validationError) {
+      return validationError;
+    }
+    if (!(await getAiProviderMetadataBucket(LOG_SOURCE))) {
+      return jsonError('The AI provider metadata bucket is not configured', 503);
+    }
     const filter = buildFilter(filters, usageId);
 
     const fetchBatch = (lastRow: Row | null): Promise<Row[]> =>
@@ -180,7 +224,8 @@ export const GET = auditedAdminRoute(
           const object = objects[index];
           const prefix = `${formatTimestamp(row.created_at)}_${row.id}`;
           if (object.status === 'found') {
-            append(tryFormatJson(object.body), `${prefix}.${isJson(object.body) ? 'json' : 'txt'}`);
+            const { content, isJson } = formatExportPayload(object.body);
+            append(content, `${prefix}.${isJson ? 'json' : 'txt'}`);
           } else if (object.status === 'load-error') {
             append(
               `Failed to load ${row.id}.json from R2: ${String(object.error)}`,

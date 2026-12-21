@@ -1,6 +1,5 @@
 import { ContainerUsageAdmissionError } from '@kilocode/container-usage';
 import { describe, expect, it } from 'vitest';
-import type { VercelSandboxResources } from '@kilocode/worker-utils/sandbox-allocation';
 import type { SandboxId } from './types.js';
 import type { SessionMetadata } from './persistence/session-metadata.js';
 import {
@@ -13,10 +12,7 @@ import {
   CONTAINERS_BILLING_CAPACITIES,
   containersBillingIdentity,
   isContainersBillingClassName,
-  isVercelBillingClassName,
   SANDBOX_CAPACITIES,
-  VERCEL_BILLING_CAPACITIES,
-  vercelBillingIdentity,
   type SandboxClassName,
 } from './container-usage-context.js';
 
@@ -82,74 +78,13 @@ describe('container usage context', () => {
     }
   });
 
-  it('classifies exactly the own Vercel billing classes', () => {
-    for (const className of ['SandboxVercelSmall', 'SandboxVercelLarge'] as const) {
-      expect(isVercelBillingClassName(className)).toBe(true);
-    }
-    for (const className of [
-      'SandboxContainment',
-      'SandboxSmallContainment',
-      'SandboxContainersStandard3',
-      'SandboxContainersStandard4',
-    ] as const) {
-      expect(isVercelBillingClassName(className)).toBe(false);
-    }
-    for (const className of ['toString', 'constructor', 'valueOf', '__proto__'] as const) {
-      expect(isVercelBillingClassName(className as SandboxClassName)).toBe(false);
-    }
-  });
-
-  it('throws instead of guessing a SKU for unsupported Vercel resources', () => {
-    for (const resources of [
-      { vcpus: 1, memory: 2048 },
-      { vcpus: 2, memory: 8192 },
-      { vcpus: 4, memory: 4096 },
-      { vcpus: 8, memory: 16384 },
-    ]) {
-      expect(() => vercelBillingIdentity(resources as VercelSandboxResources)).toThrow(
-        `Vercel billing is unsupported for resources: ${resources.vcpus}:${resources.memory}`
-      );
-    }
-  });
-
-  it('routes the capacity lookup to Vercel, containers, and legacy records', () => {
-    expect(billingCapacityForSandboxClass('SandboxVercelSmall')).toEqual(
-      VERCEL_BILLING_CAPACITIES.SandboxVercelSmall
-    );
-    expect(billingCapacityForSandboxClass('SandboxVercelLarge')).toEqual(
-      VERCEL_BILLING_CAPACITIES.SandboxVercelLarge
-    );
+  it('routes the capacity lookup to containers and legacy records', () => {
     expect(billingCapacityForSandboxClass('SandboxContainersStandard3')).toEqual(
       CONTAINERS_BILLING_CAPACITIES.SandboxContainersStandard3
     );
     expect(billingCapacityForSandboxClass('SandboxSmallContainment')).toEqual(
       SANDBOX_CAPACITIES.SandboxSmallContainment
     );
-  });
-
-  it('accepts both Vercel classes against an isolated `ses` billing ID and rejects others', () => {
-    const vercelClasses = ['SandboxVercelSmall', 'SandboxVercelLarge'] as const;
-    const attribution = {
-      subject: { type: 'user', id: 'user_vercel' },
-      actor: { type: 'user', id: 'user_vercel' },
-      sessionId: 'agent_1',
-      metadata: { origin: 'cloud-agent' },
-    } as const;
-
-    for (const sandboxClassName of vercelClasses) {
-      expect(() =>
-        assertSandboxBillingAllocation(sandboxClassName, {
-          sandboxId: 'ses-abcdef',
-          ...attribution,
-        })
-      ).not.toThrow();
-
-      for (const sandboxId of ['abcdef' as SandboxId, 'istd-abcdef' as SandboxId]) {
-        expect(() =>
-          assertSandboxBillingAllocation(sandboxClassName, { sandboxId, ...attribution })
-        ).toThrow(`${sandboxClassName} billing received an incompatible sandbox ID`);
-      }
-    }
   });
 
   it('classifies exactly the own containers billing classes', () => {
@@ -556,6 +491,7 @@ it.each([
   'sku_unit_mismatch',
   'sku_not_accepting_new_usage',
   'invalid_billing_attribution',
+  'shadow_not_admitted',
 ] as const)('classifies permanent billing rejection %s without retrying', code => {
   expect(
     billingAdmissionFailureFromError(new ContainerUsageAdmissionError(code, 'Rejected'))

@@ -167,8 +167,6 @@ function createConnection(): FakeUserWebConnection {
   const release = jest.fn();
   return {
     retain: jest.fn(() => jest.fn()),
-    connect: jest.fn(),
-    disconnect: jest.fn(),
     destroy: jest.fn(),
     subscribeToCliSession: jest.fn(() => release),
     sendCommand: jest.fn(() => Promise.resolve({ ok: true })),
@@ -1067,7 +1065,7 @@ describe('CliLiveTransport unified user web connection', () => {
     transport.destroy();
     transport.destroy();
 
-    expect(userWebConnection.connect).not.toHaveBeenCalled();
+    expect(userWebConnection.retain).not.toHaveBeenCalled();
     expect(userWebConnection.subscribeToCliSession).toHaveBeenCalledWith(KILO_SESSION_ID);
     expect(userWebConnection.release).toHaveBeenCalledTimes(1);
     expect(userWebConnection.destroy).not.toHaveBeenCalled();
@@ -3605,39 +3603,6 @@ describe('CliLiveTransport exitSession', () => {
     transport.destroy();
   });
 
-  it('uses an internal command-state snapshot when consumers mutate published state', async () => {
-    const connection = createConnection();
-    jest.mocked(connection.sendCommand).mockImplementation((_sessionId, command) => {
-      if (command === 'list_models') return Promise.resolve(WIRE_CATALOG);
-      if (command === 'list_commands') return Promise.resolve(EXIT_COMMAND_CATALOG);
-      return Promise.resolve({});
-    });
-    const { transport, userWebConnection } = createTransportWithSinks({
-      connection,
-      onRemoteCommandStateChange: state => {
-        if (state.refresh === 'idle' && state.commands.length > 0) {
-          state.commands[0].name = 'mutated';
-          state.commands.length = 0;
-        }
-      },
-    });
-    transport.connect();
-    emitOwner(connection);
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-    jest.mocked(userWebConnection.sendCommand).mockClear();
-
-    await expect(transport.exitSession?.()).resolves.toBeUndefined();
-    expect(userWebConnection.sendCommand).toHaveBeenCalledWith(
-      KILO_SESSION_ID,
-      'exit_cli',
-      { protocolVersion: 1 },
-      'owner'
-    );
-    transport.destroy();
-  });
-
   it('rejects unavailable while a same-owner refresh is still in flight', async () => {
     // The new `canExitSession` gate is strict: only a successful catalog
     // parse sets the flag, so a still-loading or transient-failing refresh
@@ -3665,9 +3630,9 @@ describe('CliLiveTransport exitSession', () => {
     await Promise.resolve();
     jest.mocked(userWebConnection.sendCommand).mockClear();
 
-    await expect(transport.exitSession?.()).rejects.toThrow(
-      'Remote session exit is unavailable for the current session'
-    );
+    await expect(transport.exitSession?.()).rejects.toMatchObject({
+      message: 'Remote session exit is unavailable for the current session',
+    });
     expect(userWebConnection.sendCommand).not.toHaveBeenCalled();
     transport.destroy();
   });
@@ -3701,9 +3666,9 @@ describe('CliLiveTransport exitSession', () => {
     await Promise.resolve();
     jest.mocked(userWebConnection.sendCommand).mockClear();
 
-    await expect(transport.exitSession?.()).rejects.toThrow(
-      'Remote session exit is unavailable for the current session'
-    );
+    await expect(transport.exitSession?.()).rejects.toMatchObject({
+      message: 'Remote session exit is unavailable for the current session',
+    });
     expect(userWebConnection.sendCommand).not.toHaveBeenCalled();
     transport.destroy();
   });
@@ -3782,9 +3747,9 @@ describe('CliLiveTransport exitSession', () => {
     const { transport, userWebConnection } = await connectWithCommandCatalog(catalog);
     jest.mocked(userWebConnection.sendCommand).mockClear();
 
-    await expect(transport.exitSession?.()).rejects.toThrow(
-      'Remote session exit is unavailable for the current session'
-    );
+    await expect(transport.exitSession?.()).rejects.toMatchObject({
+      message: 'Remote session exit is unavailable for the current session',
+    });
     expect(userWebConnection.sendCommand).not.toHaveBeenCalled();
     transport.destroy();
   });
@@ -3802,9 +3767,9 @@ describe('CliLiveTransport exitSession', () => {
     await Promise.resolve();
     jest.mocked(userWebConnection.sendCommand).mockClear();
 
-    await expect(transport.exitSession?.()).rejects.toThrow(
-      'Remote session exit is unavailable for the current session'
-    );
+    await expect(transport.exitSession?.()).rejects.toMatchObject({
+      message: 'Remote session exit is unavailable for the current session',
+    });
     expect(userWebConnection.sendCommand).not.toHaveBeenCalled();
     transport.destroy();
   });
@@ -3824,9 +3789,9 @@ describe('CliLiveTransport exitSession', () => {
     await Promise.resolve();
     jest.mocked(userWebConnection.sendCommand).mockClear();
 
-    await expect(transport.exitSession?.()).rejects.toThrow(
-      'Remote session exit is unavailable for the current session'
-    );
+    await expect(transport.exitSession?.()).rejects.toMatchObject({
+      message: 'Remote session exit is unavailable for the current session',
+    });
     expect(userWebConnection.sendCommand).not.toHaveBeenCalled();
     transport.destroy();
   });
@@ -3836,9 +3801,9 @@ describe('CliLiveTransport exitSession', () => {
     connection.emitSystem({ event: 'cli.disconnected', data: { connectionId: 'owner' } });
     jest.mocked(userWebConnection.sendCommand).mockClear();
 
-    await expect(transport.exitSession?.()).rejects.toThrow(
-      'Remote session exit is unavailable for the current session'
-    );
+    await expect(transport.exitSession?.()).rejects.toMatchObject({
+      message: 'Remote session exit is unavailable for the current session',
+    });
     expect(userWebConnection.sendCommand).not.toHaveBeenCalled();
     transport.destroy();
   });
@@ -3855,9 +3820,9 @@ describe('CliLiveTransport exitSession', () => {
     });
     jest.mocked(userWebConnection.sendCommand).mockClear();
 
-    await expect(transport.exitSession?.()).rejects.toThrow(
-      'Remote session exit is unavailable for the current session'
-    );
+    await expect(transport.exitSession?.()).rejects.toMatchObject({
+      message: 'Remote session exit is unavailable for the current session',
+    });
     expect(userWebConnection.sendCommand).not.toHaveBeenCalled();
     transport.destroy();
   });
@@ -4542,6 +4507,69 @@ describe('CliLiveTransport page-seam + reconnect', () => {
       }
     }
   );
+
+  it('coalesces a child snapshot replay with its deferred deltas in one batch', async () => {
+    jest.useFakeTimers();
+    try {
+      const child = kiloId(`ses_${'2'.repeat(26)}`);
+      const childFrame = { sessionId: child, parentSessionId: KILO_SESSION_ID };
+      const info = stubUserMessage({ id: 'message', sessionID: child });
+      const part = stubTextPart({ id: 'part', messageID: info.id, sessionID: child, text: 'A' });
+      const held = deferred<SessionSnapshotPageOutcome>();
+      const userWebConnection = createConnection();
+      let batchDepth = 0;
+      let batchCalls = 0;
+      const events: Array<{ type: string; depth: number }> = [];
+      const transport = createCliLiveTransport({
+        kiloSessionId: KILO_SESSION_ID,
+        userWebConnection,
+        hasPartBaseline: () => false,
+        fetchSnapshotPage: async id => (id === child ? held.promise : makeLivePage()),
+      })({
+        batch<T>(fn: () => T): T {
+          batchCalls += 1;
+          batchDepth += 1;
+          try {
+            return fn();
+          } finally {
+            batchDepth -= 1;
+          }
+        },
+        onChatEvent: event => events.push({ type: event.type, depth: batchDepth }),
+        onServiceEvent: jest.fn(),
+      });
+      transport.connect();
+      await jest.advanceTimersByTimeAsync(0);
+      events.length = 0;
+      batchCalls = 0;
+
+      userWebConnection.emitCli({
+        ...childFrame,
+        event: 'session.transcript.invalidate',
+        data: null,
+      });
+      await jest.advanceTimersByTimeAsync(5000);
+      userWebConnection.emitCli({
+        ...childFrame,
+        event: 'message.part.delta',
+        data: { sessionID: child, messageID: info.id, partID: part.id, field: 'text', delta: 'B' },
+      });
+      held.resolve({
+        ...makeLivePage({ id: child }),
+        messages: [{ info, parts: [] }],
+      });
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(batchCalls).toBe(1);
+      expect(events).toEqual([
+        { type: 'message.updated', depth: 1 },
+        { type: 'message.part.delta', depth: 1 },
+      ]);
+      transport.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   it('waits for the latest invalidation and never supersedes a slow snapshot refresh', async () => {
     jest.useFakeTimers();

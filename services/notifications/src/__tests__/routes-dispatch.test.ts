@@ -177,7 +177,7 @@ describe('POST /internal/v1/dispatch', () => {
       validLowBalanceBody,
       expect.objectContaining({
         getRecipientDOStub: expect.any(Function),
-        readPreferences: expect.any(Function),
+        readPreferencesBatch: expect.any(Function),
       })
     );
   });

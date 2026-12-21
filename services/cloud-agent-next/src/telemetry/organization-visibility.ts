@@ -1,11 +1,14 @@
 import { classifyOrganizationEntitlement } from '@kilocode/organization-entitlement';
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import type { WorkerDb } from '@kilocode/db/client';
+import { organization_memberships, organizations } from '@kilocode/db/schema';
 import {
-  organization_memberships,
-  organization_seats_purchases,
-  organizations,
-} from '@kilocode/db/schema';
+  billingOrganization,
+  billingOrganizationEntitlementFields,
+  billingOrganizationJoin,
+  latestBillingOrganizationSeatPurchaseStatus,
+} from '@kilocode/db/organization-entitlement';
 import { withTimeout } from '@kilocode/worker-utils';
 
 /**
@@ -63,85 +66,69 @@ export async function readOrganizationVisibilityFacts(
   input: { userId: string; organizationId: string; now?: Date }
 ): Promise<OrganizationVisibilityFacts> {
   const now = input.now ?? new Date();
-  const [organization] = await db
+  const childOrganization = alias(organizations, 'child_organization');
+  const childMembership = alias(organization_memberships, 'child_membership');
+  const [row] = await db
     .select({
-      id: organizations.id,
+      organizationId: organizations.id,
       deletedAt: organizations.deleted_at,
-      createdAt: organizations.created_at,
-      freeTrialEndAt: organizations.free_trial_end_at,
-      requireSeats: organizations.require_seats,
-      settings: organizations.settings,
+      billingEntitlement: billingOrganizationEntitlementFields(),
+      latestSeatPurchaseStatus: latestBillingOrganizationSeatPurchaseStatus(),
+      directMembership: sql<boolean>`EXISTS (
+        SELECT 1
+        FROM ${organization_memberships}
+        WHERE ${organization_memberships.organization_id} = ${input.organizationId}
+          AND ${organization_memberships.kilo_user_id} = ${input.userId}
+      )`,
+      childMembership: sql<boolean>`EXISTS (
+        SELECT 1
+        FROM ${organizations} AS ${childOrganization}
+        INNER JOIN ${organization_memberships} AS ${childMembership}
+          ON ${childMembership.organization_id} = ${childOrganization.id}
+        WHERE ${childOrganization.parent_organization_id} = ${input.organizationId}
+          AND ${childOrganization.deleted_at} IS NULL
+          AND ${childMembership.kilo_user_id} = ${input.userId}
+      )`,
     })
-    .from(organizations)
-    .where(eq(organizations.id, input.organizationId))
+    .from(sql`(SELECT 1) AS anchor`)
+    .leftJoin(organizations, eq(organizations.id, input.organizationId))
+    .leftJoin(billingOrganization, billingOrganizationJoin())
     .limit(1);
 
-  const [membership] = await db
-    .select({ id: organization_memberships.id })
-    .from(organization_memberships)
-    .where(
-      and(
-        eq(organization_memberships.organization_id, input.organizationId),
-        eq(organization_memberships.kilo_user_id, input.userId)
-      )
-    )
-    .limit(1);
-
-  const [child] = await db
-    .select({ id: organizations.id })
-    .from(organizations)
-    .innerJoin(
-      organization_memberships,
-      eq(organization_memberships.organization_id, organizations.id)
-    )
-    .where(
-      and(
-        eq(organizations.parent_organization_id, input.organizationId),
-        isNull(organizations.deleted_at),
-        eq(organization_memberships.kilo_user_id, input.userId)
-      )
-    )
-    .limit(1);
+  const directMembership = row?.directMembership === true;
+  const hasChildMembership = row?.childMembership === true;
+  const organization = row?.organizationId ? row : undefined;
 
   if (organization === undefined) {
     return {
       organizationState: 'missing',
-      directMembership: membership !== undefined,
+      directMembership,
       trialExpiredForEnforcement: null,
-      childMembership: child !== undefined,
+      childMembership: hasChildMembership,
     };
   }
   if (organization.deletedAt !== null) {
     return {
       organizationState: 'deleted',
-      directMembership: membership !== undefined,
+      directMembership,
       trialExpiredForEnforcement: null,
-      childMembership: child !== undefined,
+      childMembership: hasChildMembership,
     };
   }
 
-  const [purchase] = await db
-    .select({ subscriptionStatus: organization_seats_purchases.subscription_status })
-    .from(organization_seats_purchases)
-    .where(eq(organization_seats_purchases.organization_id, input.organizationId))
-    .orderBy(desc(organization_seats_purchases.created_at))
-    .limit(1);
-  const entitlement = classifyOrganizationEntitlement({
-    organization: {
-      created_at: organization.createdAt,
-      free_trial_end_at: organization.freeTrialEndAt,
-      require_seats: organization.requireSeats,
-      settings: organization.settings,
-    },
-    latestSeatPurchaseStatus: purchase?.subscriptionStatus ?? null,
-    now,
-  });
+  const entitlement = organization.billingEntitlement
+    ? classifyOrganizationEntitlement({
+        organization: organization.billingEntitlement,
+        latestSeatPurchaseStatus: organization.latestSeatPurchaseStatus,
+        now,
+      })
+    : null;
 
   return {
     organizationState: 'live',
-    directMembership: membership !== undefined,
-    trialExpiredForEnforcement: entitlement.isTrialExpiredForEnforcement,
-    childMembership: child !== undefined,
+    directMembership,
+    trialExpiredForEnforcement: entitlement?.isTrialExpiredForEnforcement ?? true,
+    childMembership: hasChildMembership,
   };
 }
 

@@ -9,6 +9,11 @@ export type ByokOnlyProviderMatch = Pick<
   'includes' | 'excludes' | 'providers'
 >;
 
+type ByokOnlyModelMatcher = {
+  includes: readonly string[];
+  excludes?: readonly string[] | undefined;
+};
+
 /** The rules that apply to a caller: every rule, or for a non-trial enterprise organization only those that include it. */
 export function byokOnlyProviderRulesFor(
   config: ByokOnlyProvidersConfig,
@@ -23,7 +28,7 @@ export function byokOnlyProviderRulesFor(
     }));
 }
 
-function matchesModel(rule: ByokOnlyProviderMatch, modelId: string): boolean {
+export function matchesByokOnlyModel(rule: ByokOnlyModelMatcher, modelId: string): boolean {
   return (
     rule.includes.some(substring => modelId.includes(substring)) &&
     !rule.excludes?.some(substring => modelId.includes(substring))
@@ -35,9 +40,8 @@ export function byokOnlyProvidersForModel(
   rules: readonly ByokOnlyProviderMatch[],
   modelId: string
 ): string[] {
-  return [
-    ...new Set(rules.filter(rule => matchesModel(rule, modelId)).flatMap(rule => rule.providers)),
-  ];
+  const matching = rules.filter(rule => matchesByokOnlyModel(rule, modelId));
+  return [...new Set(matching.flatMap(rule => rule.providers))];
 }
 
 /** The providers Kilo does not route the model to on its own accounts for this caller. */

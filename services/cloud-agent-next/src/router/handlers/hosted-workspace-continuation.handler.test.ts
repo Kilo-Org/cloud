@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   validateBalanceOnly: vi.fn(),
   createSessionWithLedger: vi.fn(),
   createContinuedWorkspaceSibling: vi.fn(),
+  loadWorkspaceSource: vi.fn(),
   verifyWorkspaceIdentity: vi.fn(),
   getSandboxSessionStub: vi.fn(),
 }));
@@ -79,6 +80,7 @@ vi.mock('../../session/session-registration.js', async importOriginal => ({
 vi.mock('./session-worktree.js', async importOriginal => ({
   ...(await importOriginal<typeof SessionWorktreeModule>()),
   createContinuedWorkspaceSibling: mocks.createContinuedWorkspaceSibling,
+  loadWorkspaceSource: mocks.loadWorkspaceSource,
 }));
 
 vi.mock('./hosted-workspace-mutations.js', async importOriginal => ({
@@ -96,7 +98,13 @@ const SOURCE_B = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';
 const OP_KEY = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const ORG_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const WORKSPACE_A = 'workspace_11111111-1111-4111-8111-111111111111';
+const WORKTREE_A = 'worktree_11111111-1111-4111-8111-111111111111';
 const WORKSPACE_B = 'workspace_22222222-2222-4222-8222-222222222222';
+const SOURCE_C = 'ses_cccccccccccccccccccccccccc';
+const WORKSPACE_C = 'workspace_33333333-3333-4333-8333-333333333333';
+const WORKSPACE_SOURCE = {
+  worktreeId: WORKTREE_A,
+} as unknown as SessionWorktreeModule.WorktreeSource;
 
 const REPOSITORY = { type: 'github' as const, repo: 'Kilo-Org/cloud', branch: 'main' };
 const SESSIONS = [
@@ -241,6 +249,7 @@ beforeEach(() => {
     kiloSessionId: SOURCE_B,
     worktreeId: WORKSPACE_A,
   });
+  mocks.loadWorkspaceSource.mockResolvedValue(WORKSPACE_SOURCE);
   mocks.admitOperation.mockResolvedValue({ admission: 'admitted', row: LEDGER_ROW });
   mocks.getPgDb.mockReturnValue(makeDb());
 });
@@ -443,6 +452,190 @@ describe('continueHostedWorkspace fresh success', () => {
       expect.anything(),
       expect.objectContaining({ status: 'completed' })
     );
+  });
+
+  it('reuses the workspace source once and creates multiple siblings concurrently in order', async () => {
+    const sessions = [
+      SESSIONS[0]!,
+      SESSIONS[1]!,
+      { sourceKiloSessionId: SOURCE_C, agent: { mode: 'code', model: 'a/c' } },
+    ];
+    mocks.getPgDb.mockReturnValue(
+      makeDb(sessions.map(source => sourceRow(source.sourceKiloSessionId)))
+    );
+    const pending = new Map<string, () => void>();
+    let started = 0;
+    let markBothStarted!: () => void;
+    const bothStarted = new Promise<void>(resolve => {
+      markBothStarted = resolve;
+    });
+    mocks.createContinuedWorkspaceSibling.mockImplementation(
+      async (args: { sourceKiloSessionId: string }) => {
+        started += 1;
+        if (started === 2) markBothStarted();
+        await new Promise<void>(resolve => {
+          pending.set(args.sourceKiloSessionId, resolve);
+        });
+        return {
+          cloudAgentSessionId: args.sourceKiloSessionId === SOURCE_B ? WORKSPACE_B : WORKSPACE_C,
+          kiloSessionId: args.sourceKiloSessionId,
+          worktreeId: WORKSPACE_A,
+        };
+      }
+    );
+
+    const promise = caller().continueHostedWorkspace({
+      ...INPUT,
+      sessions,
+      activeSourceKiloSessionId: SOURCE_C,
+    });
+    let serialTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        bothStarted,
+        new Promise<never>((_, reject) => {
+          serialTimer = setTimeout(() => reject(new Error('siblings were created serially')), 1000);
+        }),
+      ]);
+    } finally {
+      if (serialTimer !== undefined) clearTimeout(serialTimer);
+    }
+    pending.get(SOURCE_B)?.();
+    pending.get(SOURCE_C)?.();
+    const result = await promise;
+
+    expect(mocks.loadWorkspaceSource).toHaveBeenCalledTimes(1);
+    expect(mocks.loadWorkspaceSource).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      WORKTREE_A,
+      ORG_ID
+    );
+    expect(mocks.createContinuedWorkspaceSibling).toHaveBeenCalledTimes(2);
+    for (const call of mocks.createContinuedWorkspaceSibling.mock.calls) {
+      expect(call[0].source).toBe(WORKSPACE_SOURCE);
+    }
+    expect(result.sessions.map(session => session.kiloSessionId)).toEqual([
+      SOURCE_A,
+      SOURCE_B,
+      SOURCE_C,
+    ]);
+    // Step 0 progress only; settlement persists all destinations atomically.
+    expect(mocks.recordOperationProgress).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not resolve a workspace source for a single-session continuation', async () => {
+    mocks.getPgDb.mockReturnValue(makeDb([sourceRow(SOURCE_A)]));
+    await caller().continueHostedWorkspace({
+      ...INPUT,
+      sessions: [SESSIONS[0]!],
+      activeSourceKiloSessionId: SOURCE_A,
+    });
+    expect(mocks.loadWorkspaceSource).not.toHaveBeenCalled();
+    expect(mocks.createContinuedWorkspaceSibling).not.toHaveBeenCalled();
+  });
+
+  it('skips the intermediate progress write and settles workspaceId for a single session', async () => {
+    mocks.getPgDb.mockReturnValue(makeDb([sourceRow(SOURCE_A)]));
+    const result = await caller().continueHostedWorkspace({
+      ...INPUT,
+      sessions: [SESSIONS[0]!],
+      activeSourceKiloSessionId: SOURCE_A,
+    });
+
+    expect(mocks.recordOperationProgress).not.toHaveBeenCalled();
+    expect(mocks.settleOperation).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        status: 'completed',
+        outcomeCode: 'ok',
+        canonicalResult: {
+          workspaceId: result.workspaceId,
+          destinations: [
+            {
+              sourceKiloSessionId: SOURCE_A,
+              kiloSessionId: SOURCE_A,
+              cloudAgentSessionId: WORKSPACE_A,
+              status: 'registered',
+              modeFallback: false,
+            },
+          ],
+        },
+      })
+    );
+  });
+
+  it('records partial sibling destinations once and classifies the first failure in order', async () => {
+    const sessions = [
+      SESSIONS[0]!,
+      SESSIONS[1]!,
+      { sourceKiloSessionId: SOURCE_C, agent: { mode: 'code', model: 'a/c' } },
+    ];
+    mocks.getPgDb.mockReturnValue(
+      makeDb(sessions.map(source => sourceRow(source.sourceKiloSessionId)))
+    );
+    mocks.createContinuedWorkspaceSibling.mockImplementation(
+      async (args: { sourceKiloSessionId: string }) => {
+        if (args.sourceKiloSessionId === SOURCE_B) {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: 'sibling_b_rejected' });
+        }
+        return {
+          cloudAgentSessionId: WORKSPACE_C,
+          kiloSessionId: SOURCE_C,
+          worktreeId: WORKSPACE_A,
+        };
+      }
+    );
+
+    await expect(
+      caller().continueHostedWorkspace({
+        ...INPUT,
+        sessions,
+        activeSourceKiloSessionId: SOURCE_C,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'sibling_b_rejected' });
+
+    expect(mocks.recordOperationProgress).toHaveBeenCalledTimes(2);
+    const progress = mocks.recordOperationProgress.mock.calls[1]?.[2] as {
+      destinations?: Array<{ sourceKiloSessionId: string }>;
+    };
+    expect(progress.destinations?.map(destination => destination.sourceKiloSessionId)).toEqual([
+      SOURCE_A,
+      SOURCE_C,
+    ]);
+    const firstKey = await deriveContinuationKey(OP_KEY, 1, SOURCE_B);
+    expect(mocks.getOperation).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ operationKey: firstKey })
+    );
+    expect(mocks.markReconcilePending).toHaveBeenCalledWith(expect.anything(), {
+      rowId: LEDGER_ROW.id,
+    });
+  });
+
+  it('classifies a workspace source resolution failure without creating siblings', async () => {
+    const sessions = [
+      SESSIONS[0]!,
+      SESSIONS[1]!,
+      { sourceKiloSessionId: SOURCE_C, agent: { mode: 'code', model: 'a/c' } },
+    ];
+    mocks.getPgDb.mockReturnValue(
+      makeDb(sessions.map(source => sourceRow(source.sourceKiloSessionId)))
+    );
+    mocks.loadWorkspaceSource.mockRejectedValue(
+      new TRPCError({ code: 'BAD_REQUEST', message: 'workspace_source_rejected' })
+    );
+
+    await expect(
+      caller().continueHostedWorkspace({
+        ...INPUT,
+        sessions,
+        activeSourceKiloSessionId: SOURCE_C,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'workspace_source_rejected' });
+    expect(mocks.createContinuedWorkspaceSibling).not.toHaveBeenCalled();
+    expect(mocks.recordOperationProgress).toHaveBeenCalledTimes(1);
+    expect(mocks.markReconcilePending).toHaveBeenCalled();
   });
 
   it('falls back an unavailable local mode to code and reports modeFallback', async () => {

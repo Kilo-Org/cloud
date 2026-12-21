@@ -43,6 +43,7 @@ vi.mock('../../src/services/session-sync-hosted-lifecycle', () => ({
 import { createDrizzleClient, getWorkerDb } from '@kilocode/db/client';
 import type { Env } from '../../src/env';
 import { api } from '../../src/routes/api';
+import { captureLogs, expectNoLeak } from '../../src/test-fixtures/console-capture';
 
 const owner = 'user-1';
 const rootSessionId = 'ses_11111111111111111111111111';
@@ -216,43 +217,6 @@ function boundEnv(): Env {
   return { HYPERDRIVE: { connectionString: 'postgres://unused' } } as unknown as Env;
 }
 
-function loggedText(calls: unknown[][]): string {
-  return calls
-    .flat()
-    .map(value => {
-      if (value instanceof Error) return `${value.name}: ${value.message}\n${value.stack ?? ''}`;
-      if (typeof value === 'string') return value;
-      return JSON.stringify(value);
-    })
-    .join('\n');
-}
-
-function expectNoLeak(calls: unknown[][], identifiers: readonly string[]): void {
-  const logged = loggedText(calls);
-  for (const identifier of identifiers) expect(logged).not.toContain(identifier);
-  expect(logged).not.toContain('ledger write failed');
-}
-
-/** Captures every console call so a leak check covers error, log and warn alike. */
-function captureLogs() {
-  const calls: unknown[][] = [];
-  const capture = (...args: unknown[]) => {
-    calls.push(args);
-  };
-  const error = vi.spyOn(console, 'error').mockImplementation(capture);
-  const log = vi.spyOn(console, 'log').mockImplementation(capture);
-  const warn = vi.spyOn(console, 'warn').mockImplementation(capture);
-  return {
-    error,
-    calls,
-    restore: () => {
-      error.mockRestore();
-      log.mockRestore();
-      warn.mockRestore();
-    },
-  };
-}
-
 async function sessionIds(): Promise<string[]> {
   const result = await client.db.execute<{ session_id: string }>(sql`
     SELECT session_id FROM cli_sessions_v2 WHERE kilo_user_id = ${owner} ORDER BY session_id
@@ -293,7 +257,13 @@ describe('hosted delete write failures', () => {
       expect(logs.error.mock.calls).toStrictEqual([
         ['hosted_delete_failed', { route: 'http_delete', reason: 'database_error' }],
       ]);
-      expectNoLeak(logs.calls, [owner, rootSessionId, childSessionId, cloudAgentSessionId]);
+      expectNoLeak(logs.calls, [
+        owner,
+        rootSessionId,
+        childSessionId,
+        cloudAgentSessionId,
+        'ledger write failed',
+      ]);
     } finally {
       logs.restore();
     }
@@ -348,7 +318,7 @@ describe('hosted delete write failures', () => {
       expect(logs.error.mock.calls).toStrictEqual([
         ['hosted_delete_failed', { route: 'http_delete_personal', reason: 'database_error' }],
       ]);
-      expectNoLeak(logs.calls, [owner, rootSessionId, cloudAgentSessionId]);
+      expectNoLeak(logs.calls, [owner, rootSessionId, cloudAgentSessionId, 'ledger write failed']);
     } finally {
       logs.restore();
     }
@@ -411,7 +381,7 @@ describe('hosted delete write failures', () => {
       expect(logs.error.mock.calls).toStrictEqual([
         ['hosted_delete_failed', { route: 'http_delete_personal', reason: 'database_error' }],
       ]);
-      expectNoLeak(logs.calls, [owner, rootSessionId, cloudAgentSessionId]);
+      expectNoLeak(logs.calls, [owner, rootSessionId, cloudAgentSessionId, 'ledger write failed']);
     } finally {
       logs.restore();
     }

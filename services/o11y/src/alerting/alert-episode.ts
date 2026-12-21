@@ -50,6 +50,14 @@ export type AlertEpisodeRead = {
   absent: boolean;
 };
 
+export type AlertEpisodeDimension = {
+  provider: string;
+  model: string;
+  clientName: string;
+};
+
+const KV_BULK_GET_LIMIT = 100;
+
 /** `above` means the paging condition held; `below` means it was observed clear. */
 export type EpisodeObservation = 'above' | 'below';
 
@@ -109,15 +117,8 @@ export function transitionAlertEpisode(
   };
 }
 
-export async function readAlertEpisodeState(
-  kv: KVNamespace,
-  scope: string,
-  provider: string,
-  model: string,
-  clientName: string
-): Promise<AlertEpisodeRead> {
-  const raw = await kv.get(alertEpisodeKey(scope, provider, model, clientName));
-  if (raw === null) return { state: INACTIVE, absent: true };
+function parseAlertEpisodeRaw(raw: string | null | undefined): AlertEpisodeRead {
+  if (raw === null || raw === undefined) return { state: INACTIVE, absent: true };
 
   try {
     const parsed = EpisodeStateSchema.safeParse(JSON.parse(raw));
@@ -129,6 +130,47 @@ export async function readAlertEpisodeState(
   } catch {
     return { state: INACTIVE, absent: true };
   }
+}
+
+export async function readAlertEpisodeState(
+  kv: KVNamespace,
+  scope: string,
+  provider: string,
+  model: string,
+  clientName: string
+): Promise<AlertEpisodeRead> {
+  const raw = await kv.get(alertEpisodeKey(scope, provider, model, clientName));
+  return parseAlertEpisodeRaw(raw);
+}
+
+/**
+ * Read episodes for many dimensions in bounded KV multi-get batches. The map is
+ * keyed by `alertEpisodeKey`; absent and unreadable values preserve the same
+ * absent semantics as the single-key reader.
+ */
+export async function readAlertEpisodeStates(
+  kv: KVNamespace,
+  scope: string,
+  dimensions: Iterable<AlertEpisodeDimension>
+): Promise<Map<string, AlertEpisodeRead>> {
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  for (const dimension of dimensions) {
+    const key = alertEpisodeKey(scope, dimension.provider, dimension.model, dimension.clientName);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    keys.push(key);
+  }
+
+  const reads = new Map<string, AlertEpisodeRead>();
+  for (let offset = 0; offset < keys.length; offset += KV_BULK_GET_LIMIT) {
+    const chunk = keys.slice(offset, offset + KV_BULK_GET_LIMIT);
+    const rawValues = await kv.get(chunk);
+    for (const key of chunk) {
+      reads.set(key, parseAlertEpisodeRaw(rawValues.get(key)));
+    }
+  }
+  return reads;
 }
 
 export async function writeAlertEpisodeState(

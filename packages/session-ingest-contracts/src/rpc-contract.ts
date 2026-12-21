@@ -8,11 +8,7 @@ import {
   cloudAgentWorktreeIdSchema,
   type CloudAgentWorktreeId,
 } from './cloud-agent-worktree-scope';
-import {
-  KILO_SESSION_ID_LENGTH,
-  KILO_SESSION_ID_PREFIX,
-  storedSessionIdSchema,
-} from './kilo-session-id';
+import { sessionIdSchema, storedSessionIdSchema } from './kilo-session-id';
 import { storedMessageIdSchema } from './message-id';
 import { MAX_GIT_BRANCH_LENGTH } from './git-branch';
 import { needsPartTextRepair } from './part-text';
@@ -20,15 +16,6 @@ import { sessionLiveSummarySchema } from './session-live-summary';
 import { tokenUsageSchema } from './token-usage';
 
 export { cloudAgentSessionIdSchema, cloudAgentWorktreeIdSchema, type CloudAgentWorktreeId };
-
-/**
- * A Kilo session id on the wire. Looser than `KILO_SESSION_ID_PATTERN` on the tail,
- * so ids minted before the canonical shape stay readable.
- */
-export const sessionIdSchema = z
-  .string()
-  .startsWith(KILO_SESSION_ID_PREFIX)
-  .length(KILO_SESSION_ID_LENGTH);
 
 export const sessionTitleSchema = z.string().trim().min(1).max(200);
 
@@ -52,6 +39,10 @@ const statusTransitionIdSchema = z.string().regex(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$
  * than the stored one counts as stale and its summary is dropped, so every summary change must
  * carry a new `transitionId`.
  *
+ * `gitBranch` is the branch the wrapper observed checked out. Ingest applies it as a normal
+ * metadata change, so it also updates the worktree row and notifies the user's browser even
+ * when the status itself did not change.
+ *
  * The schema is strict: a receiver that predates a field rejects the whole publication, status
  * included. Deploy a new field to the receiver before any sender sends it, and do not roll the
  * receiver back past a sender that sends it.
@@ -65,6 +56,7 @@ export const publishCloudAgentSessionStatusSchema = z
     occurredAt: z.iso.datetime(),
     transitionId: statusTransitionIdSchema,
     lastActivityAt: z.iso.datetime().optional(),
+    gitBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
     rename: z
       .object({ title: sessionTitleSchema, transitionId: statusTransitionIdSchema })
       .strict()
@@ -77,12 +69,17 @@ export type PublishCloudAgentSessionStatusParams = z.infer<
   typeof publishCloudAgentSessionStatusSchema
 >;
 
+/** The Kilo runtime that ran a turn; shared by ingest, queue reports, and telemetry. */
+export const RUNTIME_HARNESSES = ['kilo', 'kilo2'] as const;
+export type RuntimeHarness = (typeof RUNTIME_HARNESSES)[number];
+export const runtimeHarnessSchema = z.enum(RUNTIME_HARNESSES);
+
 export const recordCloudAgentSessionHarnessSchema = z
   .object({
     sessionId: sessionIdSchema,
     kiloUserId: z.string().min(1),
     cloudAgentSessionId: cloudAgentSessionIdSchema,
-    runtimeHarness: z.enum(['kilo', 'kilo2']),
+    runtimeHarness: runtimeHarnessSchema,
   })
   .strict();
 export type RecordCloudAgentSessionHarnessParams = z.infer<
@@ -97,7 +94,7 @@ export type RecordCloudAgentSessionHarnessParams = z.infer<
 export const CLI_SESSION_VERSION_BY_RUNTIME_HARNESS = {
   kilo: 1,
   kilo2: 2,
-} as const satisfies Record<RecordCloudAgentSessionHarnessParams['runtimeHarness'], number>;
+} as const satisfies Record<RuntimeHarness, number>;
 
 const cloudAgentSessionTitleTargetSchema = z.object({
   sessionId: sessionIdSchema,
@@ -470,6 +467,16 @@ export type DeleteSessionForCloudAgentParams = z.input<typeof deleteSessionForCl
 export const WORKSPACE_REQUIRES_ROOT_SESSION = 'workspace_requires_root_session';
 /** Stable conflict returned while a workspace is being destructively deleted. */
 export const WORKSPACE_DELETING = 'workspace_deleting';
+/** Stable conflict returned when a session creation with the same key is still in flight. */
+export const CREATION_IN_PROGRESS_MESSAGE = 'creation_in_progress';
+/** Stable conflict returned when an operation key is reused for different intent. */
+export const OPERATION_KEY_REUSE_MISMATCH_MESSAGE = 'operation_key_reuse_mismatch';
+/** Stable rejection returned when a worktree chat source cannot be cloned. */
+export const WORKTREE_SOURCE_NOT_ELIGIBLE_MESSAGE = 'worktree_source_not_eligible';
+/** Stable rejection returned when creating a worktree chat fails. */
+export const WORKTREE_CHAT_CREATION_FAILED_MESSAGE = 'worktree_chat_creation_failed';
+/** Stable rejection returned when registering a worktree chat session fails. */
+export const WORKTREE_CHAT_REGISTRATION_FAILED_MESSAGE = 'worktree_chat_registration_failed';
 /** Stable conflict returned when a workspace cannot serve another root session. */
 export const WORKSPACE_UNAVAILABLE = 'workspace_unavailable';
 /** Stable conflict returned when a workspace's derived identity is inconsistent. */
@@ -1688,96 +1695,136 @@ export const getSessionMessagesPageInputSchema = z
   .superRefine((params, ctx) => refineMessageCursor(params.cursor, 'cursor', ctx));
 
 export type SessionIngestRpcMethods = {
-  publishCloudAgentSessionStatus: (params: PublishCloudAgentSessionStatusParams) => Promise<void>;
+  publishCloudAgentSessionStatus: (
+    params: PublishCloudAgentSessionStatusParams,
+    auth?: string
+  ) => Promise<void>;
   publishCloudAgentSessionLiveState: (
-    params: PublishCloudAgentSessionLiveStateParams
+    params: PublishCloudAgentSessionLiveStateParams,
+    auth?: string
   ) => Promise<void>;
   recordCloudAgentSessionHarness: (
-    params: RecordCloudAgentSessionHarnessParams
+    params: RecordCloudAgentSessionHarnessParams,
+    auth?: string
   ) => Promise<boolean>;
   beginCloudAgentWorktreeDeletion: (
-    params: BeginCloudAgentWorktreeDeletionParams
+    params: BeginCloudAgentWorktreeDeletionParams,
+    auth?: string
   ) => Promise<CloudAgentWorktreeDeletionState>;
   inspectCloudAgentWorktreeDeletion: (
-    params: BeginCloudAgentWorktreeDeletionParams
+    params: BeginCloudAgentWorktreeDeletionParams,
+    auth?: string
   ) => Promise<CloudAgentWorktreeDeletionState>;
   retireCloudAgentWorktreeIfSoleMember: (
-    params: RetireCloudAgentWorktreeIfSoleMemberParams
+    params: RetireCloudAgentWorktreeIfSoleMemberParams,
+    auth?: string
   ) => Promise<RetireCloudAgentWorktreeIfSoleMemberResult>;
   recordCloudAgentWorktreeCleanup: (
-    params: RecordCloudAgentWorktreeCleanupParams
+    params: RecordCloudAgentWorktreeCleanupParams,
+    auth?: string
   ) => Promise<CloudAgentWorktreeDeletionState>;
   completeCloudAgentWorktreeDeletion: (
-    params: CloudAgentWorktreeDeletionParams
+    params: CloudAgentWorktreeDeletionParams,
+    auth?: string
   ) => Promise<CloudAgentWorktreeDeletionResult>;
   deleteCloudAgentWorktreeContent: (
-    params: CloudAgentWorktreeDeletionParams
+    params: CloudAgentWorktreeDeletionParams,
+    auth?: string
   ) => Promise<CloudAgentWorktreeDeletionResult>;
   canDestroyCloudAgentWorktreeSandbox: (
-    params: CanDestroyCloudAgentWorktreeSandboxParams
+    params: CanDestroyCloudAgentWorktreeSandboxParams,
+    auth?: string
   ) => Promise<CanDestroyCloudAgentWorktreeSandboxResult>;
   createSessionForCloudAgent: (
-    params: CreateSessionForCloudAgentParams
+    params: CreateSessionForCloudAgentParams,
+    auth?: string
   ) => Promise<CreateSessionForCloudAgentResult>;
   registerCloudAgentWorkspace: (
-    params: RegisterCloudAgentWorkspaceParams
+    params: RegisterCloudAgentWorkspaceParams,
+    auth?: string
   ) => Promise<RegisterCloudAgentWorkspaceResult>;
   setGeneratedTitleForCloudAgent: (
-    params: SetGeneratedTitleForCloudAgentParams
+    params: SetGeneratedTitleForCloudAgentParams,
+    auth?: string
   ) => Promise<{ applied: boolean }>;
-  canGenerateTitleForCloudAgent: (params: CanGenerateTitleForCloudAgentParams) => Promise<boolean>;
-  deleteSessionForCloudAgent: (params: DeleteSessionForCloudAgentParams) => Promise<void>;
+  canGenerateTitleForCloudAgent: (
+    params: CanGenerateTitleForCloudAgentParams,
+    auth?: string
+  ) => Promise<boolean>;
+  deleteSessionForCloudAgent: (
+    params: DeleteSessionForCloudAgentParams,
+    auth?: string
+  ) => Promise<void>;
   deleteHostedWorkspaceSession: (
-    params: DeleteHostedWorkspaceSessionParams
+    params: DeleteHostedWorkspaceSessionParams,
+    auth?: string
   ) => Promise<DeleteHostedWorkspaceSessionResult>;
   assertHostedWorkspaceSessionDeletable: (
-    params: AssertHostedWorkspaceSessionDeletableParams
+    params: AssertHostedWorkspaceSessionDeletableParams,
+    auth?: string
   ) => Promise<AssertHostedWorkspaceSessionDeletableResult>;
   prepareManagedPersonalSessionDelete: (
-    params: ManagedPersonalSessionDeleteParams
+    params: ManagedPersonalSessionDeleteParams,
+    auth?: string
   ) => Promise<Pick<ManagedPersonalSessionDeleteParams, 'generation'>>;
   confirmManagedPersonalSessionTeardown: (
-    params: ManagedPersonalSessionDeleteParams
+    params: ManagedPersonalSessionDeleteParams,
+    auth?: string
   ) => Promise<void>;
   eraseManagedPersonalSession: (
-    params: AssertHostedWorkspaceSessionDeletableParams
+    params: AssertHostedWorkspaceSessionDeletableParams,
+    auth?: string
   ) => Promise<void>;
   resolveCloudAgentRootSessionForKiloSession: (
-    params: ResolveCloudAgentRootSessionForKiloSessionParams
+    params: ResolveCloudAgentRootSessionForKiloSessionParams,
+    auth?: string
   ) => Promise<ResolveCloudAgentRootSessionForKiloSessionResult>;
   getCloudAgentRootSessionSnapshot: (
-    params: GetCloudAgentRootSessionSnapshotParams
+    params: GetCloudAgentRootSessionSnapshotParams,
+    auth?: string
   ) => Promise<GetCloudAgentRootSessionSnapshotResult>;
   listCloudAgentRootSessions: (
-    params: ListCloudAgentRootSessionsParams
+    params: ListCloudAgentRootSessionsParams,
+    auth?: string
   ) => Promise<CloudAgentRootSessionsPage>;
   listCloudAgentWorkspaces: (
-    params: ListCloudAgentWorkspacesParams
+    params: ListCloudAgentWorkspacesParams,
+    auth?: string
   ) => Promise<CloudAgentWorkspacesPage>;
   getCloudAgentWorkspace: (
-    params: GetCloudAgentWorkspaceParams
+    params: GetCloudAgentWorkspaceParams,
+    auth?: string
   ) => Promise<GetCloudAgentWorkspaceResult>;
   resolveTenantCloudAgentRootSession: (
     organizationId: HostedTenantOrganizationId,
-    params: ResolveCloudAgentRootSessionForKiloSessionParams
+    params: ResolveCloudAgentRootSessionForKiloSessionParams,
+    auth?: string
   ) => Promise<ResolveCloudAgentRootSessionForKiloSessionResult>;
   listTenantCloudAgentRootSessions: (
     organizationId: HostedTenantOrganizationId,
-    params: ListCloudAgentRootSessionsParams
+    params: ListCloudAgentRootSessionsParams,
+    auth?: string
   ) => Promise<CloudAgentRootSessionsPage>;
   listTenantCloudAgentWorkspaces: (
     organizationId: HostedTenantOrganizationId,
-    params: ListCloudAgentWorkspacesParams
+    params: ListCloudAgentWorkspacesParams,
+    auth?: string
   ) => Promise<CloudAgentWorkspacesPage>;
   getTenantCloudAgentWorkspace: (
     organizationId: HostedTenantOrganizationId,
-    params: GetCloudAgentWorkspaceParams
+    params: GetCloudAgentWorkspaceParams,
+    auth?: string
   ) => Promise<GetCloudAgentWorkspaceResult>;
   getCloudAgentWorkspaceStatus: (
-    params: GetCloudAgentWorkspaceStatusParams
+    params: GetCloudAgentWorkspaceStatusParams,
+    auth?: string
   ) => Promise<GetCloudAgentWorkspaceStatusResult>;
   getCloudAgentRootSessionMessages: (
-    params: GetCloudAgentRootSessionMessagesParams
+    params: GetCloudAgentRootSessionMessagesParams,
+    auth?: string
   ) => Promise<GetCloudAgentRootSessionMessagesResult>;
-  getSessionMessages: (params: GetSessionMessagesParams) => Promise<GetSessionMessagesResult>;
+  getSessionMessages: (
+    params: GetSessionMessagesParams,
+    auth?: string
+  ) => Promise<GetSessionMessagesResult>;
 };

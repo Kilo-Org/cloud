@@ -1,3 +1,4 @@
+import { McpError } from '@modelcontextprotocol/sdk/types.js';
 import { Duration, Effect } from 'effect';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -6,7 +7,7 @@ import {
   type RemoteMcpClientDeps,
   type RemoteMcpError,
 } from './index.js';
-import { uiResourceUriOf } from './server.js';
+import { explain, RemoteMcpError as RemoteMcpErrorClass, uiResourceUriOf } from './server.js';
 import { defaultCallTimeoutMs } from './http.js';
 import {
   callOf,
@@ -250,5 +251,50 @@ describe('reporting a call that did not reach the server', () => {
     );
     await run(Effect.flip(only(offered).run(callOf('mcp_work_deny', '{}'))));
     expect(failures).toEqual([]);
+  });
+});
+
+describe('outbound redirect replies', () => {
+  it('does not follow a redirect from a remote MCP server', async () => {
+    const served = await serve(readingFile);
+    const seen: (string | undefined)[] = [];
+    const redirectingFetch = async (_url: string | URL, init?: { readonly redirect?: string }) => {
+      seen.push(init?.redirect);
+      return new Response('', { status: 302, headers: { location: served.url } });
+    };
+    const error = await run(
+      Effect.flip(
+        remoteMcpTools(serverFor('work', served.url, token), {
+          ...deps(),
+          fetch: redirectingFetch,
+        })
+      )
+    );
+    expect(error.kind).toBe('unreachable');
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every(redirect => redirect === 'manual')).toBe(true);
+  });
+});
+
+describe('explaining a remote failure to the model', () => {
+  it('surfaces the server message when a remote tool fails with a JSON-RPC McpError', () => {
+    const mcpError = new McpError(-32000, 'KiloClaw access requires an active subscription');
+    const error = new RemoteMcpErrorClass({
+      serverId: 'kilo',
+      kind: 'protocol',
+      cause: mcpError,
+    });
+    expect(explain(error)).toContain('KiloClaw access requires an active subscription');
+  });
+
+  it('falls back to the generic protocol message when cause is neither string nor McpError', () => {
+    const error = new RemoteMcpErrorClass({
+      serverId: 'kilo',
+      kind: 'protocol',
+      cause: new Error('internal zod parse failure'),
+    });
+    expect(explain(error)).toBe(
+      'The remote server answered something the protocol does not allow.'
+    );
   });
 });

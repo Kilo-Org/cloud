@@ -2,11 +2,14 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import type { Owner } from '@/lib/integrations/core/types';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
+  OrganizationSsoRequiredError,
   appendIntegrationOAuthRedirectQuery,
+  assertOAuthOrganizationSso,
+  buildInteractiveOrganizationSsoContext,
   parseOAuthStateOwner,
+  signedOrganizationScopeMismatchResponse,
 } from '@/lib/integrations/oauth/common';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import { safeCallbackContext, validOAuthCode } from '@/lib/integrations/oauth/callback-safety';
@@ -24,7 +27,6 @@ import { scheduleBitbucketRepositoryCachePrime } from '@/lib/integrations/platfo
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
-import type { User } from '@kilocode/db/schema';
 
 type CallbackState = { owner: string; returnTo?: string };
 type CallbackPhase =
@@ -50,33 +52,18 @@ function redirectWithStatus(
   return NextResponse.redirect(new URL(path, APP_URL));
 }
 
-// Storing an organization credential is membership-only: OAuth state and staff
-// grants never stand in for an owner or billing membership.
-async function authorizeOwner(owner: Owner, user: User): Promise<void> {
-  if (owner.type === 'user') {
-    if (owner.id !== user.id) throw new Error('OAuth owner mismatch');
-    return;
-  }
-  await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
-}
-
 export async function handleBitbucketOAuthCallback(request: NextRequest): Promise<Response> {
   const searchParams = request.nextUrl.searchParams;
   const verifiedState = await verifyOAuthState(searchParams.get('state'));
   let callbackPhase: CallbackPhase = 'authenticate';
 
   try {
-    const {
-      user,
-      authFailedResponse,
-      scopedUtsBrowserSession,
-      utsBrowserSession,
-      webSessionId,
-      webSessionPepper,
-    } = await getUserFromAuth({ adminOnly: false });
-    if (authFailedResponse) {
+    const auth = await getUserFromAuth({ adminOnly: false });
+    if (auth.authFailedResponse) {
       return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
     }
+    const { user, scopedUtsBrowserSession, utsBrowserSession, webSessionId, webSessionPepper } =
+      auth;
     // The response runs in this request's `after()`: capture the verified UTS browser authority
     // (the handle and pepper binding, never a token) so the prime mints its own scope later.
     // `scopedUtsBrowserSession` is the verified scoped bit; a bare UTS family cookie during the
@@ -117,10 +104,22 @@ export async function handleBitbucketOAuthCallback(request: NextRequest): Promis
     if (verifiedState.userId !== user.id || !owner) {
       return redirectWithStatus(verifiedState, 'error', 'unauthorized');
     }
+    const scopeMismatch = signedOrganizationScopeMismatchResponse(
+      auth,
+      owner.type === 'org' ? owner.id : undefined
+    );
+    if (scopeMismatch) return scopeMismatch;
     callbackPhase = 'authorize_owner';
-    try {
-      await authorizeOwner(owner, user);
-    } catch {
+    if (owner.type === 'org') {
+      // Storing an organization credential is membership-only: OAuth state and
+      // staff grants never stand in for an owner or billing membership.
+      try {
+        await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
+      } catch {
+        return redirectWithStatus(verifiedState, 'error', 'unauthorized');
+      }
+      await assertOAuthOrganizationSso(buildInteractiveOrganizationSsoContext(auth), owner.id);
+    } else if (owner.id !== user.id) {
       return redirectWithStatus(verifiedState, 'error', 'unauthorized');
     }
 
@@ -169,6 +168,9 @@ export async function handleBitbucketOAuthCallback(request: NextRequest): Promis
     }
     if (error instanceof BitbucketIntegrationConnectionConflictError) {
       return redirectWithStatus(verifiedState, 'error', 'connection_exists');
+    }
+    if (error instanceof OrganizationSsoRequiredError) {
+      return redirectWithStatus(verifiedState, 'error', 'sso_required');
     }
 
     const callbackContext = safeCallbackContext(searchParams);

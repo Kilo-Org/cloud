@@ -2,10 +2,14 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import { Writable } from 'node:stream';
 import type { WorkspaceFailureSubtype } from '../../src/shared/wrapper-bootstrap.js';
 import { selectedRuntimeCli } from '../../src/shared/runtime-distribution.js';
-import { routeRestoreDiffs, type RestoreRoots } from './restore-roots.js';
+import {
+  MAX_RECORDED_SKIPPED_DIFFS,
+  type RestoreDiffSkip,
+  type RestoreSkipReason,
+} from './restore-outcome.js';
+import { isWithinWorkspaceRoot, routeRestoreDiffs, type RestoreRoots } from './restore-roots.js';
 import {
   createSafeProcessDiagnostic,
   isTimeoutTermination,
@@ -13,15 +17,7 @@ import {
   runProcess,
 } from './utils.js';
 
-export type RestoreSkipReason =
-  | 'patch_apply_failed'
-  | 'outside_workspace'
-  | 'missing_content'
-  | 'unlink_failed'
-  | 'write_failed'
-  | 'index_reset_failed';
-
-export type RestoreDiffSkip = { file: string; reason: RestoreSkipReason };
+export type { RestoreDiffSkip, RestoreSkipReason };
 
 export type RestoreResult =
   | {
@@ -42,7 +38,6 @@ export type RestoreResult =
       step: 'download' | 'import' | 'diffs';
       subtype?: WorkspaceFailureSubtype;
       detail?: string;
-      emptySnapshot?: true;
     };
 
 type SnapshotDiff = {
@@ -70,26 +65,24 @@ const KILO_IMPORT_TIMEOUT_MS = 120_000;
 const KILO_DOWNLOAD_TIMEOUT_MS = 120_000;
 const KILO_DOWNLOAD_IDLE_TIMEOUT_MS = 30_000;
 const MAX_SESSION_EXPORT_BYTES = 1024 * 1024 * 1024;
-// Bound the recorded skip list: a pathological snapshot with thousands of
-// skipped diffs must not blow the session-ready ingest frame budget. `skipped`
-// stays the true count; only the named record is capped.
-const MAX_RECORDED_SKIPPED_DIFFS = 100;
-const EMPTY_SESSION_INGEST_EXPORT = '{"info":{},"messages":[],"sessionDiff":[]}';
 const MAX_EMPTY_SNAPSHOT_BYTES = 1_024;
-const JQ_SANITIZE_TOKEN_COUNTS_FILTER =
-  'walk(if type == "object" and ((.tokens? | type) == "object") then .tokens |= walk(if type == "number" and . < 0 then 0 else . end) else . end)';
-// Drop leftover CLI UI progress parts (metadata.kilocode.lifecycle == "transient").
-// These leak into durable session history when snapshot progress cleanup fails; on
-// restore, toModelMessages copies part.metadata into providerOptions and AI SDK
-// rejects string values under providerOptions.kilocode.lifecycle.
-// The type guard keeps the filter total: non-object snapshots pass through
-// unchanged instead of producing empty output that sanitizeSnapshotWithJq would
-// mistake for success and rename (0 bytes) over a user-supplied --file snapshot.
-const JQ_SANITIZE_TRANSIENT_PARTS_FILTER =
-  'if type == "object" and (.messages | type) == "array" then .messages |= map(if type == "object" and (.parts | type) == "array" then .parts |= map(select((type != "object") or ((.metadata["kilocode.lifecycle"]? // null) != "transient"))) else . end) else . end';
-// Both sanitizations run in a single jq pass so the snapshot is read+rewritten
-// once per restore — exports can be very large.
-const JQ_SANITIZE_SNAPSHOT_FILTER = `${JQ_SANITIZE_TOKEN_COUNTS_FILTER} | ${JQ_SANITIZE_TRANSIENT_PARTS_FILTER}`;
+const SNAPSHOT_VALIDATION_CHUNK_BYTES = 64 * 1024;
+// Targeted sanitization: clamp negative token counts on the only fields that
+// carry them, without walking huge `.sessionDiff`, message-summary, or
+// tool-output payloads. The type guards keep the filter total so non-object
+// JSON passes through unchanged instead of producing empty output that
+// sanitizeSnapshotWithJq would mistake for success and rename (0 bytes) over a
+// user-supplied --file snapshot. Transient lifecycle parts are dropped in the
+// same pass: they leak into durable session history when snapshot progress
+// cleanup fails, and toModelMessages copies part.metadata into providerOptions
+// where AI SDK rejects string values under providerOptions.kilocode.lifecycle.
+const JQ_SANITIZE_SNAPSHOT_FILTER = [
+  'def sanitize_tokens: if (type == "object") and ((.tokens? | type) == "object") then .tokens |= walk(if (type == "number") and . < 0 then 0 else . end) else . end;',
+  'def sanitize_part: if (type == "object") and ((.metadata["kilocode.lifecycle"]? // null) == "transient") then empty else sanitize_tokens end;',
+  'def sanitize_message: if (type == "object") then (if (.info | type) == "object" then .info |= sanitize_tokens else . end) | (if (.parts | type) == "array" then .parts |= map(sanitize_part) else . end) else . end;',
+  'def sanitize_session: if (type == "object") then (if (.info | type) == "object" then .info |= sanitize_tokens else . end) | (if (.messages | type) == "array" then .messages |= map(sanitize_message) else . end) | (if (.subagents | type) == "array" then .subagents |= map(sanitize_session) else . end) else . end;',
+  'sanitize_session',
+].join(' ');
 
 function log(msg: string): void {
   const message = `restore-session: ${msg}`;
@@ -210,55 +203,84 @@ type SnapshotInfoValidationResult = {
   infoId?: string;
 };
 
-type JsonCharReader = {
-  next: () => Promise<string | null>;
+const NEED_CHUNK = Symbol('need-chunk');
+
+type JsonReader = {
+  tryNext: () => string | null | typeof NEED_CHUNK;
   unread: (char: string) => void;
-  close: () => void;
+  drive: <T>(body: Generator<void, T, void>) => Promise<T>;
 };
 
-type StreamChunkResult = {
-  done?: boolean;
-  value?: unknown;
-};
-
-function isStreamChunkResult(value: unknown): value is StreamChunkResult {
-  return typeof value === 'object' && value !== null;
-}
-
-function createJsonCharReader(snapshotPath: string, signal?: AbortSignal): JsonCharReader {
-  const stream = fs.createReadStream(snapshotPath, { encoding: 'utf8' });
-  const iterator = stream[Symbol.asyncIterator]();
-  let buffer = '';
+function createJsonReader(snapshotPath: string, signal?: AbortSignal): JsonReader {
+  const buffer = Buffer.allocUnsafe(SNAPSHOT_VALIDATION_CHUNK_BYTES);
+  const decoder = new TextDecoder();
+  let handle: fs.promises.FileHandle | undefined;
+  let chunk = '';
   let offset = 0;
+  let eof = false;
   let unreadChar: string | undefined;
 
-  return {
-    async next(): Promise<string | null> {
+  // Chunks are read asynchronously so validation of a large snapshot yields to
+  // the event loop between reads; each chunk is then parsed synchronously
+  // character by character until it is exhausted.
+  const refill = async (): Promise<void> => {
+    if (!handle) {
+      handle = await fs.promises.open(snapshotPath, 'r');
       signal?.throwIfAborted();
-      if (unreadChar !== undefined) {
-        const char = unreadChar;
-        unreadChar = undefined;
-        return char;
-      }
-
-      while (offset >= buffer.length) {
-        const chunk: unknown = await iterator.next();
-        if (!isStreamChunkResult(chunk) || chunk.done === true) return null;
-        if (typeof chunk.value !== 'string') return null;
-        buffer = chunk.value;
+    }
+    while (true) {
+      signal?.throwIfAborted();
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      signal?.throwIfAborted();
+      if (bytesRead === 0) {
+        eof = true;
+        chunk = decoder.decode();
         offset = 0;
+        return;
       }
+      const decoded = decoder.decode(buffer.subarray(0, bytesRead), { stream: true });
+      if (decoded.length > 0) {
+        chunk = decoded;
+        offset = 0;
+        return;
+      }
+    }
+  };
 
-      const char = buffer[offset];
-      offset += 1;
-      return char ?? null;
-    },
+  function tryNext(): string | null | typeof NEED_CHUNK {
+    if (unreadChar !== undefined) {
+      const char = unreadChar;
+      unreadChar = undefined;
+      return char;
+    }
+    if (offset >= chunk.length) {
+      return eof ? null : NEED_CHUNK;
+    }
+    const char = chunk[offset];
+    offset += 1;
+    return char ?? null;
+  }
+
+  async function drive<T>(body: Generator<void, T, void>): Promise<T> {
+    try {
+      while (true) {
+        const step = body.next();
+        if (step.done) return step.value;
+        await refill();
+      }
+    } finally {
+      const openHandle = handle;
+      handle = undefined;
+      await openHandle?.close().catch(() => {});
+    }
+  }
+
+  return {
+    tryNext,
     unread(char: string): void {
       unreadChar = char;
     },
-    close(): void {
-      stream.destroy();
-    },
+    drive,
   };
 }
 
@@ -266,21 +288,29 @@ function isJsonWhitespace(char: string): boolean {
   return char === ' ' || char === '\n' || char === '\r' || char === '\t';
 }
 
-async function nextNonWhitespace(reader: JsonCharReader): Promise<string | null> {
+function* nextNonWhitespace(reader: JsonReader): Generator<void, string | null, void> {
   while (true) {
-    const char = await reader.next();
+    let char = reader.tryNext();
+    while (char === NEED_CHUNK) {
+      yield;
+      char = reader.tryNext();
+    }
     if (char === null || !isJsonWhitespace(char)) return char;
   }
 }
 
-async function readJsonString(
-  reader: JsonCharReader,
+function* readJsonString(
+  reader: JsonReader,
   options: { collect: boolean }
-): Promise<string | null> {
+): Generator<void, string | null, void> {
   let raw = '';
 
   while (true) {
-    const char = await reader.next();
+    let char = reader.tryNext();
+    while (char === NEED_CHUNK) {
+      yield;
+      char = reader.tryNext();
+    }
     if (char === null || char.charCodeAt(0) < 0x20) return null;
     if (char === '"') {
       if (!options.collect) return '';
@@ -292,7 +322,11 @@ async function readJsonString(
       }
     }
     if (char === '\\') {
-      const escaped = await reader.next();
+      let escaped = reader.tryNext();
+      while (escaped === NEED_CHUNK) {
+        yield;
+        escaped = reader.tryNext();
+      }
       if (escaped === null) return null;
       if ('"\\/bfnrt'.includes(escaped)) {
         if (options.collect) raw += `${char}${escaped}`;
@@ -302,7 +336,11 @@ async function readJsonString(
 
       let unicodeEscape = `${char}${escaped}`;
       for (let digitIndex = 0; digitIndex < 4; digitIndex++) {
-        const digit = await reader.next();
+        let digit = reader.tryNext();
+        while (digit === NEED_CHUNK) {
+          yield;
+          digit = reader.tryNext();
+        }
         if (digit === null || !/^[0-9A-Fa-f]$/.test(digit)) return null;
         unicodeEscape += digit;
       }
@@ -313,10 +351,14 @@ async function readJsonString(
   }
 }
 
-async function skipJsonScalar(reader: JsonCharReader, firstChar: string): Promise<boolean> {
+function* skipJsonScalar(reader: JsonReader, firstChar: string): Generator<void, boolean, void> {
   let scalar = firstChar;
   while (true) {
-    const char = await reader.next();
+    let char = reader.tryNext();
+    while (char === NEED_CHUNK) {
+      yield;
+      char = reader.tryNext();
+    }
     if (char === null || isJsonWhitespace(char)) break;
     if (char === ',' || char === '}' || char === ']') {
       reader.unread(char);
@@ -333,99 +375,99 @@ async function skipJsonScalar(reader: JsonCharReader, firstChar: string): Promis
   );
 }
 
-async function skipJsonObject(reader: JsonCharReader): Promise<boolean> {
-  const firstChar = await nextNonWhitespace(reader);
+function* skipJsonObject(reader: JsonReader): Generator<void, boolean, void> {
+  const firstChar = yield* nextNonWhitespace(reader);
   if (firstChar === null) return false;
   if (firstChar === '}') return true;
   reader.unread(firstChar);
 
   while (true) {
-    if ((await nextNonWhitespace(reader)) !== '"') return false;
-    if ((await readJsonString(reader, { collect: false })) === null) return false;
-    if ((await nextNonWhitespace(reader)) !== ':') return false;
-    if (!(await skipJsonValue(reader))) return false;
+    if ((yield* nextNonWhitespace(reader)) !== '"') return false;
+    if ((yield* readJsonString(reader, { collect: false })) === null) return false;
+    if ((yield* nextNonWhitespace(reader)) !== ':') return false;
+    if (!(yield* skipJsonValue(reader))) return false;
 
-    const separator = await nextNonWhitespace(reader);
+    const separator = yield* nextNonWhitespace(reader);
     if (separator === '}') return true;
     if (separator !== ',') return false;
 
-    const nextMember = await nextNonWhitespace(reader);
+    const nextMember = yield* nextNonWhitespace(reader);
     if (nextMember === null || nextMember === '}') return false;
     reader.unread(nextMember);
   }
 }
 
-async function skipJsonArray(reader: JsonCharReader): Promise<boolean> {
-  return (await validateJsonArray(reader)).ok;
+function* skipJsonArray(reader: JsonReader): Generator<void, boolean, void> {
+  return (yield* validateJsonArray(reader)).ok;
 }
 
 type JsonArrayValidation = { ok: true; empty: boolean } | { ok: false };
 
-async function validateJsonArray(reader: JsonCharReader): Promise<JsonArrayValidation> {
-  const firstChar = await nextNonWhitespace(reader);
+function* validateJsonArray(reader: JsonReader): Generator<void, JsonArrayValidation, void> {
+  const firstChar = yield* nextNonWhitespace(reader);
   if (firstChar === null) return { ok: false };
   if (firstChar === ']') return { ok: true, empty: true };
   reader.unread(firstChar);
 
   while (true) {
-    if (!(await skipJsonValue(reader))) return { ok: false };
+    if (!(yield* skipJsonValue(reader))) return { ok: false };
 
-    const separator = await nextNonWhitespace(reader);
+    const separator = yield* nextNonWhitespace(reader);
     if (separator === ']') return { ok: true, empty: false };
     if (separator !== ',') return { ok: false };
 
-    const nextValue = await nextNonWhitespace(reader);
+    const nextValue = yield* nextNonWhitespace(reader);
     if (nextValue === null || nextValue === ']') return { ok: false };
     reader.unread(nextValue);
   }
 }
 
-async function skipJsonValue(reader: JsonCharReader): Promise<boolean> {
-  const firstChar = await nextNonWhitespace(reader);
+function* skipJsonValue(reader: JsonReader): Generator<void, boolean, void> {
+  const firstChar = yield* nextNonWhitespace(reader);
   if (firstChar === null) return false;
   if (firstChar === '"') {
-    return (await readJsonString(reader, { collect: false })) !== null;
+    return (yield* readJsonString(reader, { collect: false })) !== null;
   }
-  if (firstChar === '{') return skipJsonObject(reader);
-  if (firstChar === '[') return skipJsonArray(reader);
-  return skipJsonScalar(reader, firstChar);
+  if (firstChar === '{') return yield* skipJsonObject(reader);
+  if (firstChar === '[') return yield* skipJsonArray(reader);
+  return yield* skipJsonScalar(reader, firstChar);
 }
 
 type InfoObjectValidation = { ok: true; infoId?: string; empty: boolean } | { ok: false };
 
-async function validateInfoObject(reader: JsonCharReader): Promise<InfoObjectValidation> {
+function* validateInfoObject(reader: JsonReader): Generator<void, InfoObjectValidation, void> {
   let infoId: string | undefined;
-  const firstChar = await nextNonWhitespace(reader);
+  const firstChar = yield* nextNonWhitespace(reader);
   if (firstChar === null) return { ok: false };
   if (firstChar === '}') return { ok: true, empty: true };
   reader.unread(firstChar);
 
   while (true) {
-    if ((await nextNonWhitespace(reader)) !== '"') return { ok: false };
-    const key = await readJsonString(reader, { collect: true });
-    if (key === null || (await nextNonWhitespace(reader)) !== ':') return { ok: false };
+    if ((yield* nextNonWhitespace(reader)) !== '"') return { ok: false };
+    const key = yield* readJsonString(reader, { collect: true });
+    if (key === null || (yield* nextNonWhitespace(reader)) !== ':') return { ok: false };
 
     if (key === 'id') {
-      const idValueStart = await nextNonWhitespace(reader);
+      const idValueStart = yield* nextNonWhitespace(reader);
       if (idValueStart === null) return { ok: false };
       if (idValueStart === '"') {
-        const nextInfoId = await readJsonString(reader, { collect: true });
+        const nextInfoId = yield* readJsonString(reader, { collect: true });
         if (nextInfoId === null) return { ok: false };
         infoId = nextInfoId;
       } else {
         reader.unread(idValueStart);
-        if (!(await skipJsonValue(reader))) return { ok: false };
+        if (!(yield* skipJsonValue(reader))) return { ok: false };
         infoId = undefined;
       }
-    } else if (!(await skipJsonValue(reader))) {
+    } else if (!(yield* skipJsonValue(reader))) {
       return { ok: false };
     }
 
-    const separator = await nextNonWhitespace(reader);
+    const separator = yield* nextNonWhitespace(reader);
     if (separator === '}') return { ok: true, infoId, empty: false };
     if (separator !== ',') return { ok: false };
 
-    const nextMember = await nextNonWhitespace(reader);
+    const nextMember = yield* nextNonWhitespace(reader);
     if (nextMember === null || nextMember === '}') return { ok: false };
     reader.unread(nextMember);
   }
@@ -436,107 +478,110 @@ async function validateSnapshotInfoId(
   bytesWritten: number,
   signal?: AbortSignal
 ): Promise<SnapshotInfoValidationResult> {
-  const reader = createJsonCharReader(snapshotPath, signal);
-  try {
-    if ((await nextNonWhitespace(reader)) !== '{') return { validation: 'invalid' };
+  const reader = createJsonReader(snapshotPath, signal);
+  return reader.drive(validateSnapshotInfoIdBody(reader, bytesWritten));
+}
 
-    let infoId: string | undefined;
-    let infoIsEmpty = false;
-    let messagesIsEmpty = false;
-    let sessionDiffIsEmpty = false;
-    let subagentsAreEmpty = true;
-    let sawInfo = false;
-    let sawMessages = false;
-    let sawSessionDiff = false;
-    let hasUnexpectedTopLevelField = false;
-    const seenTopLevelFields = new Set<string>();
-    const firstChar = await nextNonWhitespace(reader);
-    if (firstChar === null) return { validation: 'invalid' };
-    if (firstChar !== '}') {
-      reader.unread(firstChar);
+function* validateSnapshotInfoIdBody(
+  reader: JsonReader,
+  bytesWritten: number
+): Generator<void, SnapshotInfoValidationResult, void> {
+  if ((yield* nextNonWhitespace(reader)) !== '{') return { validation: 'invalid' };
 
-      while (true) {
-        if ((await nextNonWhitespace(reader)) !== '"') return { validation: 'invalid' };
-        const key = await readJsonString(reader, { collect: true });
-        if (key === null || (await nextNonWhitespace(reader)) !== ':') {
-          return { validation: 'invalid' };
-        }
+  let infoId: string | undefined;
+  let infoIsEmpty = false;
+  let messagesIsEmpty = false;
+  let sessionDiffIsEmpty = false;
+  let subagentsAreEmpty = true;
+  let sawInfo = false;
+  let sawMessages = false;
+  let sawSessionDiff = false;
+  let hasUnexpectedTopLevelField = false;
+  const seenTopLevelFields = new Set<string>();
+  const firstChar = yield* nextNonWhitespace(reader);
+  if (firstChar === null) return { validation: 'invalid' };
+  if (firstChar !== '}') {
+    reader.unread(firstChar);
 
-        if (seenTopLevelFields.has(key)) hasUnexpectedTopLevelField = true;
-        seenTopLevelFields.add(key);
-
-        if (key === 'info') {
-          sawInfo = true;
-          const infoStart = await nextNonWhitespace(reader);
-          if (infoStart === null) return { validation: 'invalid' };
-          if (infoStart === '{') {
-            const infoValidation = await validateInfoObject(reader);
-            if (!infoValidation.ok) return { validation: 'invalid' };
-            infoId = infoValidation.infoId;
-            infoIsEmpty = infoValidation.empty;
-          } else {
-            reader.unread(infoStart);
-            if (!(await skipJsonValue(reader))) return { validation: 'invalid' };
-            infoId = undefined;
-            infoIsEmpty = false;
-          }
-        } else if (key === 'messages' || key === 'sessionDiff' || key === 'subagents') {
-          const valueStart = await nextNonWhitespace(reader);
-          if (valueStart === null) return { validation: 'invalid' };
-          let valueIsEmpty = false;
-          if (valueStart === '[') {
-            const arrayValidation = await validateJsonArray(reader);
-            if (!arrayValidation.ok) return { validation: 'invalid' };
-            valueIsEmpty = arrayValidation.empty;
-          } else {
-            reader.unread(valueStart);
-            if (!(await skipJsonValue(reader))) return { validation: 'invalid' };
-          }
-
-          if (key === 'messages') {
-            sawMessages = true;
-            messagesIsEmpty = valueIsEmpty;
-          } else if (key === 'sessionDiff') {
-            sawSessionDiff = true;
-            sessionDiffIsEmpty = valueIsEmpty;
-          } else {
-            subagentsAreEmpty = valueIsEmpty;
-          }
-        } else if (!(await skipJsonValue(reader))) {
-          return { validation: 'invalid' };
-        } else {
-          hasUnexpectedTopLevelField = true;
-        }
-
-        const separator = await nextNonWhitespace(reader);
-        if (separator === '}') break;
-        if (separator !== ',') return { validation: 'invalid' };
-
-        const nextMember = await nextNonWhitespace(reader);
-        if (nextMember === null || nextMember === '}') return { validation: 'invalid' };
-        reader.unread(nextMember);
+    while (true) {
+      if ((yield* nextNonWhitespace(reader)) !== '"') return { validation: 'invalid' };
+      const key = yield* readJsonString(reader, { collect: true });
+      if (key === null || (yield* nextNonWhitespace(reader)) !== ':') {
+        return { validation: 'invalid' };
       }
-    }
 
-    if ((await nextNonWhitespace(reader)) !== null) return { validation: 'invalid' };
-    if (
-      bytesWritten <= MAX_EMPTY_SNAPSHOT_BYTES &&
-      infoId === undefined &&
-      sawInfo &&
-      sawMessages &&
-      sawSessionDiff &&
-      infoIsEmpty &&
-      messagesIsEmpty &&
-      sessionDiffIsEmpty &&
-      subagentsAreEmpty &&
-      !hasUnexpectedTopLevelField
-    ) {
-      return { validation: 'empty' };
+      if (seenTopLevelFields.has(key)) hasUnexpectedTopLevelField = true;
+      seenTopLevelFields.add(key);
+
+      if (key === 'info') {
+        sawInfo = true;
+        const infoStart = yield* nextNonWhitespace(reader);
+        if (infoStart === null) return { validation: 'invalid' };
+        if (infoStart === '{') {
+          const infoValidation = yield* validateInfoObject(reader);
+          if (!infoValidation.ok) return { validation: 'invalid' };
+          infoId = infoValidation.infoId;
+          infoIsEmpty = infoValidation.empty;
+        } else {
+          reader.unread(infoStart);
+          if (!(yield* skipJsonValue(reader))) return { validation: 'invalid' };
+          infoId = undefined;
+          infoIsEmpty = false;
+        }
+      } else if (key === 'messages' || key === 'sessionDiff' || key === 'subagents') {
+        const valueStart = yield* nextNonWhitespace(reader);
+        if (valueStart === null) return { validation: 'invalid' };
+        let valueIsEmpty = false;
+        if (valueStart === '[') {
+          const arrayValidation = yield* validateJsonArray(reader);
+          if (!arrayValidation.ok) return { validation: 'invalid' };
+          valueIsEmpty = arrayValidation.empty;
+        } else {
+          reader.unread(valueStart);
+          if (!(yield* skipJsonValue(reader))) return { validation: 'invalid' };
+        }
+
+        if (key === 'messages') {
+          sawMessages = true;
+          messagesIsEmpty = valueIsEmpty;
+        } else if (key === 'sessionDiff') {
+          sawSessionDiff = true;
+          sessionDiffIsEmpty = valueIsEmpty;
+        } else {
+          subagentsAreEmpty = valueIsEmpty;
+        }
+      } else if (!(yield* skipJsonValue(reader))) {
+        return { validation: 'invalid' };
+      } else {
+        hasUnexpectedTopLevelField = true;
+      }
+
+      const separator = yield* nextNonWhitespace(reader);
+      if (separator === '}') break;
+      if (separator !== ',') return { validation: 'invalid' };
+
+      const nextMember = yield* nextNonWhitespace(reader);
+      if (nextMember === null || nextMember === '}') return { validation: 'invalid' };
+      reader.unread(nextMember);
     }
-    return infoId === undefined ? { validation: 'missing' } : { validation: 'valid', infoId };
-  } finally {
-    reader.close();
   }
+
+  if ((yield* nextNonWhitespace(reader)) !== null) return { validation: 'invalid' };
+  if (
+    bytesWritten <= MAX_EMPTY_SNAPSHOT_BYTES &&
+    infoId === undefined &&
+    sawInfo &&
+    sawMessages &&
+    sawSessionDiff &&
+    infoIsEmpty &&
+    messagesIsEmpty &&
+    sessionDiffIsEmpty &&
+    subagentsAreEmpty &&
+    !hasUnexpectedTopLevelField
+  ) {
+    return { validation: 'empty' };
+  }
+  return infoId === undefined ? { validation: 'missing' } : { validation: 'valid', infoId };
 }
 
 function tokenSanitizationTempPath(snapshotPath: string): string {
@@ -554,7 +599,18 @@ async function sanitizeSnapshotWithJq(
   env?: NodeJS.ProcessEnv
 ): Promise<boolean> {
   const tempPath = tokenSanitizationTempPath(snapshotPath);
+  let killProc: (() => void) | undefined;
+  let procExited: Promise<number> | undefined;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let handle: fs.promises.FileHandle | undefined;
+  let handleClosed = false;
+  let tempCreated = false;
   try {
+    signal?.throwIfAborted();
+    // Open the destination before spawning jq so a filesystem failure cannot
+    // leave an orphaned jq process blocked on unread stdout.
+    handle = await fs.promises.open(tempPath, 'wx', 0o600);
+    tempCreated = true;
     signal?.throwIfAborted();
     const proc = Bun.spawn(['jq', '-c', filter, snapshotPath], {
       stdout: 'pipe',
@@ -562,22 +618,52 @@ async function sanitizeSnapshotWithJq(
       signal,
       env,
     });
-    const writeOutput = proc.stdout.pipeTo(Writable.toWeb(fs.createWriteStream(tempPath)));
-    const exitCode = await proc.exited;
-    await writeOutput;
+    killProc = () => proc.kill();
+    procExited = proc.exited.then(
+      result => {
+        killProc = undefined;
+        return result;
+      },
+      error => {
+        killProc = undefined;
+        throw error;
+      }
+    );
+    void procExited.catch(() => {});
+    reader = proc.stdout.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) await writeAll(handle, value);
+    }
+    reader = undefined;
+    const exitCode = await procExited;
     signal?.throwIfAborted();
+    await handle.close();
+    handleClosed = true;
     if (exitCode !== 0) {
       log(`snapshot_${logLabel}_jq_unavailable exitCode=${exitCode}`);
       return false;
     }
     fs.renameSync(tempPath, snapshotPath);
+    tempCreated = false;
     return true;
   } catch {
     signal?.throwIfAborted();
     log(`snapshot_${logLabel}_jq_unavailable`);
     return false;
   } finally {
-    fs.rmSync(tempPath, { force: true });
+    if (reader) void reader.cancel().catch(() => {});
+    if (killProc) {
+      try {
+        killProc();
+      } catch {
+        // already exited
+      }
+    }
+    if (procExited) await procExited.catch(() => {});
+    if (handle && !handleClosed) await handle.close().catch(() => {});
+    if (tempCreated) fs.rmSync(tempPath, { force: true });
   }
 }
 
@@ -607,7 +693,7 @@ async function sanitizeSnapshot(
 // ~half the memory of a V8 heap.
 // `objects` filters out non-object .summary values (e.g. compaction messages set summary=true)
 const JQ_EXTRACT_DIFFS_FILTER =
-  'reduce (if ((.sessionDiff? // []) | length) > 0 then .sessionDiff[] else (.messages[]?.info.summary | objects | .diffs[]? // empty) end) as $d ({}; if (($d.file? | type) == "string") then .[$d.file] = $d else . end) | [.[]]';
+  'if type == "object" then reduce (if ((.sessionDiff? // []) | length) > 0 then .sessionDiff[] else (.messages[]?.info.summary | objects | .diffs[]? // empty) end) as $d ({}; if (($d.file? | type) == "string") then .[$d.file] = $d else . end) | [.[]] else [] end';
 
 /**
  * Extract last-write-wins diffs from a snapshot file. Prefers a jq subprocess
@@ -629,13 +715,30 @@ export async function extractDiffs(
       signal,
       env,
     });
+    // Drain stdout concurrently with waiting for exit: a large diff array can
+    // exceed the OS pipe buffer, deadlocking jq if nobody reads stdout until
+    // the process exits. Attach the catch immediately so a non-zero exit or
+    // abort cannot leave an unhandled rejection.
+    const stdoutPromise = new Response(proc.stdout).text().catch(() => null);
     const exitCode = await proc.exited;
     signal?.throwIfAborted();
     if (exitCode === 0) {
-      const stdout = await new Response(proc.stdout).text();
+      const stdout = await stdoutPromise;
+      signal?.throwIfAborted();
+      if (stdout === null) {
+        log('jq_output_invalid');
+        return null;
+      }
       try {
-        return JSON.parse(stdout) as SnapshotDiff[];
+        const parsed: unknown = JSON.parse(stdout);
+        signal?.throwIfAborted();
+        if (!Array.isArray(parsed)) {
+          log('jq_output_invalid');
+          return null;
+        }
+        return parsed as SnapshotDiff[];
       } catch {
+        signal?.throwIfAborted();
         log('jq_output_invalid');
         return null;
       }
@@ -649,6 +752,123 @@ export async function extractDiffs(
   return extractDiffsWithBun(snapshotPath, signal);
 }
 
+async function writeAll(handle: fs.promises.FileHandle, bytes: Uint8Array): Promise<void> {
+  let offset = 0;
+  while (offset < bytes.byteLength) {
+    const { bytesWritten } = await handle.write(bytes, offset, bytes.byteLength - offset);
+    if (bytesWritten === 0) throw new Error('snapshot write made no progress');
+    offset += bytesWritten;
+  }
+}
+
+// Single jq pass that sanitizes the snapshot and extracts deduplicated diffs:
+// line 1 is the diff array, line 2 is the sanitized snapshot.
+const JQ_SANITIZE_AND_EXTRACT_DIFFS_FILTER = `${JQ_SANITIZE_SNAPSHOT_FILTER} as $s | ($s | ${JQ_EXTRACT_DIFFS_FILTER}), $s`;
+
+type SanitizeAndExtractOutcome = { ok: true; diffs: SnapshotDiff[] } | { ok: false };
+
+async function sanitizeAndExtractDiffsWithJq(
+  snapshotPath: string,
+  signal?: AbortSignal,
+  env?: NodeJS.ProcessEnv
+): Promise<SanitizeAndExtractOutcome> {
+  const sanitizedTempPath = tokenSanitizationTempPath(snapshotPath);
+  const diffsTempPath = path.join(
+    path.dirname(snapshotPath),
+    `.kilo-diffs-${path.basename(snapshotPath)}-${process.pid}-${Date.now()}`
+  );
+  let killProc: (() => void) | undefined;
+  let procExited: Promise<number> | undefined;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let sanitizedHandle: fs.promises.FileHandle | undefined;
+  let diffsHandle: fs.promises.FileHandle | undefined;
+  let sanitizedTempCreated = false;
+  let diffsTempCreated = false;
+  try {
+    signal?.throwIfAborted();
+    const sanitizedFile = await fs.promises.open(sanitizedTempPath, 'w', 0o600);
+    sanitizedHandle = sanitizedFile;
+    sanitizedTempCreated = true;
+    const diffsFile = await fs.promises.open(diffsTempPath, 'w', 0o600);
+    diffsHandle = diffsFile;
+    diffsTempCreated = true;
+    const proc = Bun.spawn(['jq', '-c', JQ_SANITIZE_AND_EXTRACT_DIFFS_FILTER, snapshotPath], {
+      stdout: 'pipe',
+      stderr: 'ignore',
+      signal,
+      env,
+    });
+    killProc = () => proc.kill();
+    procExited = proc.exited.then(
+      result => {
+        killProc = undefined;
+        return result;
+      },
+      error => {
+        killProc = undefined;
+        throw error;
+      }
+    );
+    void procExited.catch(() => {});
+    reader = proc.stdout.getReader();
+    let seenNewline = false;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      if (seenNewline) {
+        await writeAll(sanitizedFile, value);
+        continue;
+      }
+      const newlineIndex = value.indexOf(0x0a);
+      if (newlineIndex === -1) {
+        await writeAll(diffsFile, value);
+      } else {
+        if (newlineIndex > 0) await writeAll(diffsFile, value.subarray(0, newlineIndex));
+        await diffsFile.close();
+        diffsHandle = undefined;
+        seenNewline = true;
+        const rest = value.subarray(newlineIndex + 1);
+        if (rest.byteLength > 0) await writeAll(sanitizedFile, rest);
+      }
+    }
+    const exitCode = await procExited;
+    signal?.throwIfAborted();
+    if (exitCode !== 0 || !seenNewline) {
+      log(`snapshot_sanitization_jq_unavailable exitCode=${exitCode}`);
+      return { ok: false };
+    }
+    await sanitizedFile.close();
+    sanitizedHandle = undefined;
+    const parsed: unknown = JSON.parse(fs.readFileSync(diffsTempPath, 'utf8'));
+    if (!Array.isArray(parsed)) {
+      log('jq_output_invalid');
+      return { ok: false };
+    }
+    fs.renameSync(sanitizedTempPath, snapshotPath);
+    sanitizedTempCreated = false;
+    return { ok: true, diffs: parsed as SnapshotDiff[] };
+  } catch {
+    signal?.throwIfAborted();
+    log('snapshot_sanitization_jq_unavailable');
+    return { ok: false };
+  } finally {
+    if (reader) void reader.cancel().catch(() => {});
+    if (killProc) {
+      try {
+        killProc();
+      } catch {
+        // already exited
+      }
+    }
+    if (procExited) await procExited.catch(() => {});
+    if (diffsHandle) await diffsHandle.close().catch(() => {});
+    if (sanitizedHandle) await sanitizedHandle.close().catch(() => {});
+    if (sanitizedTempCreated) fs.rmSync(sanitizedTempPath, { force: true });
+    if (diffsTempCreated) fs.rmSync(diffsTempPath, { force: true });
+  }
+}
+
 /**
  * In-process fallback for environments without `jq`. Loads the whole snapshot
  * into the V8 heap and applies the same last-write-wins dedup the jq filter
@@ -658,58 +878,319 @@ async function extractDiffsWithBun(
   snapshotPath: string,
   signal?: AbortSignal
 ): Promise<SnapshotDiff[] | null> {
-  type SnapshotShape = {
-    sessionDiff?: SnapshotDiff[];
-    messages?: Array<{
-      info?: {
-        summary?: { diffs?: SnapshotDiff[] };
-      };
-    }>;
-  };
-  let parsed: SnapshotShape;
+  let raw: unknown;
   try {
     signal?.throwIfAborted();
-    parsed = (await Bun.file(snapshotPath).json()) as SnapshotShape;
+    raw = await Bun.file(snapshotPath).json();
     signal?.throwIfAborted();
   } catch {
     signal?.throwIfAborted();
     log('snapshot_parse_failed');
     return null;
   }
+  if (!isRecord(raw)) return [];
   const dedup = new Map<string, SnapshotDiff>();
-  if (Array.isArray(parsed.sessionDiff) && parsed.sessionDiff.length > 0) {
-    for (const diff of parsed.sessionDiff) {
-      if (diff && typeof diff.file === 'string') dedup.set(diff.file, diff);
+  if (Array.isArray(raw.sessionDiff) && raw.sessionDiff.length > 0) {
+    for (const diff of raw.sessionDiff) {
+      if (isSnapshotDiff(diff)) dedup.set(diff.file, diff);
     }
     return Array.from(dedup.values());
   }
-  for (const message of parsed.messages ?? []) {
-    const summary = message?.info?.summary;
-    if (!summary || typeof summary !== 'object') continue;
-    for (const diff of summary.diffs ?? []) {
-      if (diff && typeof diff.file === 'string') dedup.set(diff.file, diff);
+  if (!Array.isArray(raw.messages)) return [];
+  for (const message of raw.messages) {
+    if (!isRecord(message)) continue;
+    const info = message.info;
+    if (!isRecord(info)) continue;
+    const summary = info.summary;
+    if (!isRecord(summary) || !Array.isArray(summary.diffs)) continue;
+    for (const diff of summary.diffs) {
+      if (isSnapshotDiff(diff)) dedup.set(diff.file, diff);
     }
   }
   return Array.from(dedup.values());
 }
 
-async function runGitApply(
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isSnapshotDiff(value: unknown): value is SnapshotDiff {
+  return isRecord(value) && typeof value.file === 'string';
+}
+
+async function runGitApplyStreaming(
   workspacePath: string,
-  patchFile: string,
+  chunks: Iterable<string>,
   extraArgs: string[],
   signal?: AbortSignal,
   env?: NodeJS.ProcessEnv
 ): Promise<{ exitCode: number; stderr: string }> {
-  const proc = Bun.spawn(['git', 'apply', ...extraArgs, '--whitespace=nowarn', patchFile], {
+  signal?.throwIfAborted();
+  const proc = Bun.spawn(['git', 'apply', ...extraArgs, '--whitespace=nowarn'], {
     cwd: workspacePath,
+    stdin: 'pipe',
+    stdout: 'ignore',
+    stderr: 'pipe',
+    signal,
+    env,
+  });
+  const stderrPromise = new Response(proc.stderr).text().catch(() => '');
+  let writeError: unknown;
+  try {
+    for (const chunk of chunks) {
+      signal?.throwIfAborted();
+      await proc.stdin.write(chunk);
+      await proc.stdin.flush();
+    }
+    await proc.stdin.end();
+    signal?.throwIfAborted();
+  } catch (err) {
+    writeError = err;
+    // Kill before closing stdin: ending stdin flushes buffered chunks and sends
+    // EOF, which would let git apply commit the partial prefix already streamed.
+    try {
+      proc.kill();
+    } catch {
+      // already exited
+    }
+    try {
+      await proc.stdin.end();
+    } catch {
+      // stdin is already closed or the child was killed
+    }
+  }
+  const exitCode = await proc.exited;
+  const stderr = await stderrPromise;
+  if (writeError !== undefined) {
+    if (signal?.aborted) throw writeError;
+    return { exitCode: exitCode === 0 ? 1 : exitCode, stderr: stderr.trim() };
+  }
+  signal?.throwIfAborted();
+  return { exitCode, stderr: stderr.trim() };
+}
+
+async function runGitApply(
+  workspacePath: string,
+  patch: string,
+  extraArgs: string[],
+  signal?: AbortSignal,
+  env?: NodeJS.ProcessEnv
+): Promise<{ exitCode: number; stderr: string }> {
+  return runGitApplyStreaming(workspacePath, [patch], extraArgs, signal, env);
+}
+
+type PatchPathCheck = { ok: true } | { ok: false; reason: 'outside_workspace' | 'unparseable' };
+
+type PatchVerificationEntry = { patch: string; relativeFile: string };
+
+function parseNumstatPaths(stdout: string): string[][] | null {
+  const tokens = stdout.split('\0');
+  if (tokens.length > 0 && tokens[tokens.length - 1] === '') tokens.pop();
+  const records: string[][] = [];
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    const match = /^(\d+|-)\t(\d+|-)\t(.*)$/.exec(token);
+    if (!match) return null;
+    const tokenPath = match[3];
+    if (tokenPath.length > 0) {
+      records.push([tokenPath]);
+    } else {
+      const oldPath = tokens[++index];
+      const newPath = tokens[++index];
+      if (oldPath === undefined || newPath === undefined) return null;
+      records.push([oldPath, newPath]);
+    }
+  }
+  return records;
+}
+
+function stripTrailingCr(line: string): string {
+  return line.endsWith('\r') ? line.slice(0, -1) : line;
+}
+
+function parseHunkHeader(line: string): { oldLines: number; newLines: number } | null {
+  const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+  if (!match) return null;
+  return {
+    oldLines: match[2] === undefined ? 1 : Number(match[2]),
+    newLines: match[4] === undefined ? 1 : Number(match[4]),
+  };
+}
+
+function isPathHeaderLine(line: string): boolean {
+  // Git parses traditional `---`/`+++` headers after applying its path
+  // stripping rules, so any non-empty path before a tab or newline can name a
+  // file section, including paths whose prefix starts with a space.
+  return /^(?:---|\+\+\+) [^\t\r\n]+/.test(line);
+}
+
+function isPathHeaderPairAt(lines: string[], index: number): boolean {
+  if (index + 1 >= lines.length) return false;
+  const first = stripTrailingCr(lines[index]);
+  const second = stripTrailingCr(lines[index + 1]);
+  return (
+    first.startsWith('--- ') &&
+    second.startsWith('+++ ') &&
+    isPathHeaderLine(first) &&
+    isPathHeaderLine(second)
+  );
+}
+
+function pathHeaderSectionAt(lines: string[], index: number): boolean {
+  if (!isPathHeaderPairAt(lines, index)) return false;
+  for (let next = index + 2; next < lines.length; next++) {
+    const line = stripTrailingCr(lines[next]);
+    if (parseHunkHeader(line)) return true;
+    if (line.length === 0) continue;
+    if (
+      line.startsWith('index ') ||
+      /^(?:new file mode|deleted file mode|old mode|new mode) /.test(line)
+    ) {
+      continue;
+    }
+    return false;
+  }
+  return false;
+}
+
+// A corrupt patch has no numstat output, so the parser cannot tell whether a
+// later line is hunk content or another file header. Track declared hunk line
+// counts so removed/added body lines that resemble path headers stay content,
+// and reject embedded path header sections instead of treating them as safe.
+function patchBodyReferencesPathHeader(patch: string): boolean {
+  const lines = patch.split('\n');
+  let index = 0;
+  let hunk = parseHunkHeader(stripTrailingCr(lines[0] ?? ''));
+  while (index < lines.length && !hunk) {
+    index++;
+    hunk = parseHunkHeader(stripTrailingCr(lines[index] ?? ''));
+  }
+  if (!hunk) return false;
+  index++;
+  while (index < lines.length) {
+    const line = stripTrailingCr(lines[index]);
+    if (hunk) {
+      if (hunk.oldLines === 0 && hunk.newLines === 0) {
+        hunk = null;
+        continue;
+      }
+      if (line.startsWith('-') && hunk.oldLines > 0) {
+        hunk.oldLines--;
+        index++;
+        continue;
+      }
+      if (line.startsWith('+') && hunk.newLines > 0) {
+        hunk.newLines--;
+        index++;
+        continue;
+      }
+      if (line.startsWith(' ') && hunk.oldLines > 0 && hunk.newLines > 0) {
+        hunk.oldLines--;
+        hunk.newLines--;
+        index++;
+        continue;
+      }
+      if (line.startsWith('\\')) {
+        index++;
+        continue;
+      }
+      const nextHunk = parseHunkHeader(line);
+      if (!nextHunk) {
+        // The declared hunk ended early or is malformed. Stop treating the
+        // remaining lines as hunk content and keep scanning so embedded path
+        // headers after an incomplete hunk cannot hide from this check.
+        hunk = null;
+        continue;
+      }
+      // Path-shaped lines consumed by the active hunk counts are hunk content.
+      // An embedded file section only starts after the declared counts end.
+      hunk = nextHunk;
+      index++;
+      continue;
+    }
+    if (isPathHeaderLine(line)) {
+      if (pathHeaderSectionAt(lines, index)) return true;
+      index++;
+      continue;
+    }
+    const nextHunk = parseHunkHeader(line);
+    if (nextHunk) hunk = nextHunk;
+    index++;
+  }
+  return false;
+}
+
+async function verifyPatchesTouchOnlyPaths(
+  workspacePath: string,
+  entries: ReadonlyArray<PatchVerificationEntry>,
+  signal?: AbortSignal,
+  env?: NodeJS.ProcessEnv
+): Promise<PatchPathCheck> {
+  if (entries.length === 0) return { ok: true };
+  signal?.throwIfAborted();
+  const allowedPaths = new Set(entries.map(entry => entry.relativeFile));
+  const proc = Bun.spawn(['git', 'apply', '--numstat', '-z', '--allow-empty'], {
+    cwd: workspacePath,
+    stdin: 'pipe',
     stdout: 'pipe',
     stderr: 'pipe',
     signal,
     env,
   });
-  const stderr = await new Response(proc.stderr).text();
+  const stdoutPromise = new Response(proc.stdout).text().catch(() => null);
+  const stderrPromise = new Response(proc.stderr).text().catch(() => '');
+  let writeError: unknown;
+  try {
+    for (const entry of entries) {
+      signal?.throwIfAborted();
+      const chunk = entry.patch.endsWith('\n') ? entry.patch : `${entry.patch}\n`;
+      await proc.stdin.write(chunk);
+      await proc.stdin.flush();
+    }
+    await proc.stdin.end();
+    signal?.throwIfAborted();
+  } catch (err) {
+    writeError = err;
+    try {
+      proc.kill();
+    } catch {
+      // already exited
+    }
+    try {
+      await proc.stdin.end();
+    } catch {
+      // stdin is already closed or the child was killed
+    }
+  }
   const exitCode = await proc.exited;
-  return { exitCode, stderr: stderr.trim() };
+  const stdout = await stdoutPromise;
+  await stderrPromise;
+  signal?.throwIfAborted();
+  if (stdout === null) return { ok: false, reason: 'outside_workspace' };
+  if (writeError !== undefined) return { ok: false, reason: 'outside_workspace' };
+
+  const records = parseNumstatPaths(stdout);
+  if (records === null) return { ok: false, reason: 'outside_workspace' };
+  if (records.some(record => record.some(filePath => !allowedPaths.has(filePath)))) {
+    return { ok: false, reason: 'outside_workspace' };
+  }
+  // Each entry must contribute exactly one numstat record so records cannot
+  // shift across entry boundaries. Reject any patch that embeds another file
+  // header section before binding records by position.
+  if (entries.some(entry => patchBodyReferencesPathHeader(entry.patch))) {
+    return { ok: false, reason: 'outside_workspace' };
+  }
+  if (exitCode !== 0 || records.length === 0) {
+    return { ok: false, reason: 'unparseable' };
+  }
+  if (records.length !== entries.length) return { ok: false, reason: 'outside_workspace' };
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index];
+    if (record.length !== 1 || record[0] !== entries[index].relativeFile) {
+      return { ok: false, reason: 'outside_workspace' };
+    }
+  }
+  return { ok: true };
 }
 
 function describePatch(patch: string): string {
@@ -733,26 +1214,128 @@ function logPatchMetadata(file: string, phase: 'raw' | 'normalized', patch: stri
 }
 
 function resolveWorkspaceRelativePath(workspacePath: string, file: string): string | null {
+  if (file.includes('\0') || file.includes('\r') || file.includes('\n')) return null;
   const resolvedWorkspace = path.resolve(workspacePath);
   const resolvedFile = path.resolve(resolvedWorkspace, file);
   const relativeFile = path.relative(resolvedWorkspace, resolvedFile);
   const normalizedFile = relativeFile.split(path.sep).join('/');
 
-  if (
-    normalizedFile.length === 0 ||
-    normalizedFile === '..' ||
-    normalizedFile.startsWith('../') ||
-    path.isAbsolute(relativeFile)
-  ) {
+  if (normalizedFile.length === 0 || !isWithinWorkspaceRoot(resolvedWorkspace, resolvedFile)) {
+    return null;
+  }
+  if (normalizedFile.split('/').some(segment => segment.toLowerCase() === '.git')) {
     return null;
   }
 
   return normalizedFile;
 }
 
+type WorkspaceTargetCheck =
+  | { ok: true; root: string; filePath: string; missingDirectories: string[] }
+  | { ok: false };
+
+function inspectWorkspaceTarget(workspacePath: string, relativeFile: string): WorkspaceTargetCheck {
+  let root: string;
+  try {
+    root = fs.realpathSync(path.resolve(workspacePath));
+  } catch {
+    return { ok: false };
+  }
+  const segments = relativeFile.split('/').filter(segment => segment.length > 0);
+  if (segments.length === 0) return { ok: false };
+
+  let current = root;
+  for (let index = 0; index < segments.length; index++) {
+    const segment = segments[index];
+    const isLeaf = index === segments.length - 1;
+    const next = path.join(current, segment);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(next);
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return { ok: false };
+      let realAncestor: string;
+      try {
+        realAncestor = fs.realpathSync(current);
+      } catch {
+        return { ok: false };
+      }
+      if (!isWithinWorkspaceRoot(root, realAncestor)) return { ok: false };
+      const missingDirectories: string[] = [];
+      let dir = current;
+      for (let rest = index; rest < segments.length; rest++) {
+        dir = path.join(dir, segments[rest]);
+        if (rest < segments.length - 1) missingDirectories.push(dir);
+      }
+      return { ok: true, root, filePath: dir, missingDirectories };
+    }
+    if (stat.isSymbolicLink()) return { ok: false };
+    if (!isLeaf && !stat.isDirectory()) return { ok: false };
+    current = next;
+  }
+
+  let realTarget: string;
+  try {
+    realTarget = fs.realpathSync(current);
+  } catch {
+    return { ok: false };
+  }
+  if (!isWithinWorkspaceRoot(root, realTarget)) return { ok: false };
+  return { ok: true, root, filePath: current, missingDirectories: [] };
+}
+
+function createWorkspaceDirectories(root: string, directories: string[]): boolean {
+  for (const directory of directories) {
+    try {
+      fs.mkdirSync(directory);
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return false;
+      try {
+        const stat = fs.lstatSync(directory);
+        if (stat.isSymbolicLink() || !stat.isDirectory()) return false;
+      } catch {
+        return false;
+      }
+    }
+  }
+  if (directories.length > 0) {
+    const deepest = directories[directories.length - 1];
+    try {
+      if (!isWithinWorkspaceRoot(root, fs.realpathSync(deepest))) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function patchModesAreRegularFiles(patch: string): boolean {
+  for (const rawLine of patch.split('\n')) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    // `git apply` matches mode headers by prefix and parses the mode with
+    // strtoul(), which tolerates extra whitespace and trailing junk. Fail
+    // closed: any line that looks like a mode or index header must match the
+    // strict regular-file grammar, otherwise git could accept a symlink or
+    // gitlink mode that our permissive parser missed.
+    if (/^(?:new file mode|deleted file mode|old mode|new mode)(?:\s|$)/.test(line)) {
+      if (!/^(?:new file mode|deleted file mode|old mode|new mode) (?:100644|100755)$/.test(line)) {
+        return false;
+      }
+    }
+    if (line.startsWith('index ')) {
+      if (!/^index [0-9a-fA-F]+\.\.[0-9a-fA-F]+(?: (?:100644|100755))?$/.test(line)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 type NormalizedPatch =
-  | { ok: true; patch: string }
+  | { ok: true; patch: string; relativeFile: string }
   | { ok: false; reason: Extract<RestoreSkipReason, 'missing_content' | 'outside_workspace'> };
+
+type PatchPreflight = { patch: string; relativeFile: string; check: PatchPathCheck };
 
 function normalizePatchForWorkspace(workspacePath: string, diff: SnapshotDiff): NormalizedPatch {
   if (!diff.patch) return { ok: false, reason: 'missing_content' };
@@ -763,28 +1346,66 @@ function normalizePatchForWorkspace(workspacePath: string, diff: SnapshotDiff): 
     return { ok: false, reason: 'outside_workspace' };
   }
 
-  logPatchMetadata(relativeFile, 'raw', diff.patch);
-
-  // Kilo's session.diff patches use absolute sandbox paths. Git treats those
-  // as patch pathnames, not filesystem paths, so rewrite every patch header to
-  // the workspace-relative file before applying it.
-  const normalizedPatch = diff.patch
-    .replace(/^diff --git [^\r\n]*$/m, `diff --git a/${relativeFile} b/${relativeFile}`)
-    .replace(/^Index: [^\r\n]*$/m, `Index: ${relativeFile}`)
-    .replace(/^--- [^\r\n]*$/m, `--- a/${relativeFile}`)
-    .replace(/^\+\+\+ [^\r\n]*$/m, `+++ b/${relativeFile}`);
-
-  if (normalizedPatch !== diff.patch) {
-    log(`normalized patch paths file=${relativeFile}`);
-    logPatchMetadata(relativeFile, 'normalized', normalizedPatch);
+  const rawPatch = diff.patch;
+  const hunkMatch = /^@@ /m.exec(rawPatch);
+  if (
+    /^(?:rename|copy) (?:from|to|old|new) /m.test(rawPatch) ||
+    !patchModesAreRegularFiles(rawPatch) ||
+    (rawPatch.match(/^diff --git /gm)?.length ?? 0) > 1 ||
+    (hunkMatch !== null && /^diff --git /m.test(rawPatch.slice(hunkMatch.index)))
+  ) {
+    log(`skipping invalid patch file=${diff.file}`);
+    return { ok: false, reason: 'outside_workspace' };
   }
 
-  return { ok: true, patch: normalizedPatch };
+  const headerEnd = hunkMatch?.index ?? rawPatch.length;
+  const headers = rawPatch.slice(0, headerEnd);
+  const body = rawPatch.slice(headerEnd);
+  const headerLines = headers.split('\n');
+  if (
+    headerLines.filter(line => /^--- /.test(line)).length > 1 ||
+    headerLines.filter(line => /^\+\+\+ /.test(line)).length > 1
+  ) {
+    log(`skipping multi-file patch file=${diff.file}`);
+    return { ok: false, reason: 'outside_workspace' };
+  }
+
+  // Kilo's session.diff patches use absolute sandbox paths. Git treats those
+  // as patch pathnames, not filesystem paths, so rewrite only the leading file
+  // headers before the first hunk to the workspace-relative file.
+  const normalizedHeaders = headerLines
+    .map(line => {
+      const hasCr = line.endsWith('\r');
+      const content = hasCr ? line.slice(0, -1) : line;
+      let rewritten = content;
+      if (content.startsWith('diff --git ')) {
+        rewritten = `diff --git a/${relativeFile} b/${relativeFile}`;
+      } else if (content.startsWith('Index: ')) {
+        rewritten = `Index: ${relativeFile}`;
+      } else if (content.startsWith('--- ')) {
+        if (!/^--- \/dev\/null(?:\s|$)/.test(content)) rewritten = `--- a/${relativeFile}`;
+      } else if (content.startsWith('+++ ')) {
+        if (!/^\+\+\+ \/dev\/null(?:\s|$)/.test(content)) rewritten = `+++ b/${relativeFile}`;
+      }
+      return hasCr ? `${rewritten}\r` : rewritten;
+    })
+    .join('\n');
+  const normalizedPatch = `${normalizedHeaders}${body}`;
+
+  return { ok: true, patch: normalizedPatch, relativeFile };
+}
+
+function logPatchFailureMetadata(relativeFile: string, rawPatch: string, patch: string): void {
+  logPatchMetadata(relativeFile, 'raw', rawPatch);
+  if (patch !== rawPatch) {
+    log(`normalized patch paths file=${relativeFile}`);
+    logPatchMetadata(relativeFile, 'normalized', patch);
+  }
 }
 
 async function logGitPatchDiagnostics(
   workspacePath: string,
-  patchFile: string,
+  patch: string,
   file: string,
   signal?: AbortSignal,
   env?: NodeJS.ProcessEnv
@@ -797,7 +1418,7 @@ async function logGitPatchDiagnostics(
   ];
 
   for (const check of checks) {
-    const result = await runGitApply(workspacePath, patchFile, check.args, signal, env);
+    const result = await runGitApply(workspacePath, patch, check.args, signal, env);
     const stderr = result.stderr.replace(/\s+/g, ' ').slice(0, 512);
     log(
       `git patch diagnostic file=${file} mode=${check.mode} exitCode=${result.exitCode}${stderr ? ` stderr=${stderr}` : ''}`
@@ -805,99 +1426,230 @@ async function logGitPatchDiagnostics(
   }
 }
 
+async function applyPatchBatch(
+  workspacePath: string,
+  diffs: SnapshotDiff[],
+  signal?: AbortSignal,
+  env?: NodeJS.ProcessEnv,
+  preflightCache?: Map<SnapshotDiff, PatchPreflight>
+): Promise<boolean> {
+  if (diffs.length === 0) return false;
+  try {
+    const entries: Array<{
+      diff: SnapshotDiff;
+      patch: string;
+      normalized: Extract<NormalizedPatch, { ok: true }>;
+    }> = [];
+    for (const diff of diffs) {
+      if (!diff.patch) return false;
+      const normalized = normalizePatchForWorkspace(workspacePath, diff);
+      if (!normalized.ok) {
+        log(`skipping patch outside workspace file=${diff.file}`);
+        return false;
+      }
+      if (!inspectWorkspaceTarget(workspacePath, normalized.relativeFile).ok) {
+        log(`skipping patch outside workspace file=${diff.file}`);
+        return false;
+      }
+      const patch = normalized.patch.endsWith('\n') ? normalized.patch : `${normalized.patch}\n`;
+      entries.push({ diff, patch, normalized });
+    }
+    const check = await verifyPatchesTouchOnlyPaths(
+      workspacePath,
+      entries.map(entry => ({ patch: entry.patch, relativeFile: entry.normalized.relativeFile })),
+      signal,
+      env
+    );
+    if (!check.ok) {
+      log(`skipping patch touching unexpected paths files=${diffs.length}`);
+      return false;
+    }
+    if (preflightCache) {
+      for (const entry of entries) {
+        preflightCache.set(entry.diff, {
+          patch: entry.normalized.patch,
+          relativeFile: entry.normalized.relativeFile,
+          check: { ok: true },
+        });
+      }
+    }
+    function* patches(): Generator<string, void, void> {
+      for (const entry of entries) {
+        signal?.throwIfAborted();
+        yield entry.patch;
+      }
+    }
+    try {
+      const result = await runGitApplyStreaming(workspacePath, patches(), [], signal, env);
+      if (result.exitCode === 0) return true;
+      log(
+        `git apply batch failed files=${diffs.length} exitCode=${result.exitCode}${result.stderr ? ` stderr=${result.stderr}` : ''}`
+      );
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      log(`git apply batch failed files=${diffs.length}`);
+    }
+    return false;
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    log(`git apply batch failed files=${diffs.length}`);
+    return false;
+  }
+}
+
 type PatchApplyOutcome = { applied: true } | { applied: false; reason: RestoreSkipReason };
+
+function applyDiffFallback(workspacePath: string, diff: SnapshotDiff): PatchApplyOutcome {
+  const relativeFile = resolveWorkspaceRelativePath(workspacePath, diff.file);
+  if (!relativeFile) return { applied: false, reason: 'outside_workspace' };
+  const target = inspectWorkspaceTarget(workspacePath, relativeFile);
+  if (!target.ok) return { applied: false, reason: 'outside_workspace' };
+  const filePath = target.filePath;
+  if (diff.status === 'deleted') {
+    try {
+      fs.unlinkSync(filePath);
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        return { applied: false, reason: 'unlink_failed' };
+      }
+    }
+    return { applied: true };
+  }
+  if (diff.after === undefined) return { applied: false, reason: 'missing_content' };
+  if (!createWorkspaceDirectories(target.root, target.missingDirectories)) {
+    return { applied: false, reason: 'write_failed' };
+  }
+  const flags =
+    fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW;
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(filePath, flags, 0o666);
+    fs.writeFileSync(fd, diff.after);
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code === 'ELOOP') {
+      return { applied: false, reason: 'outside_workspace' };
+    }
+    return { applied: false, reason: 'write_failed' };
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // best-effort close
+      }
+    }
+  }
+  return { applied: true };
+}
+
+function applyFallbackAfterPatchFailure(
+  workspacePath: string,
+  diff: SnapshotDiff
+): PatchApplyOutcome {
+  if (diff.status !== 'deleted' && diff.after === undefined) {
+    return { applied: false, reason: 'patch_apply_failed' };
+  }
+  const fallback = applyDiffFallback(workspacePath, diff);
+  if (fallback.applied) {
+    log(
+      diff.status === 'deleted'
+        ? `unlinked deleted file after failed patch file=${diff.file}`
+        : `wrote snapshot after-content file=${diff.file}`
+    );
+    return fallback;
+  }
+  if (fallback.reason === 'outside_workspace') {
+    const action = diff.status === 'deleted' ? 'deleted-file unlink' : 'after-content write';
+    log(`skipping ${action} outside workspace file=${path.resolve(workspacePath, diff.file)}`);
+  } else if (fallback.reason === 'unlink_failed') {
+    log(`failed to unlink deleted file=${diff.file}`);
+  } else if (fallback.reason === 'write_failed') {
+    log(`failed to write snapshot after-content file=${diff.file}`);
+  }
+  return fallback;
+}
 
 async function applyPatch(
   workspacePath: string,
   diff: SnapshotDiff,
   signal?: AbortSignal,
-  env?: NodeJS.ProcessEnv
+  env?: NodeJS.ProcessEnv,
+  preflight?: PatchPreflight
 ): Promise<PatchApplyOutcome> {
-  const normalized = normalizePatchForWorkspace(workspacePath, diff);
-  if (!normalized.ok) return { applied: false, reason: normalized.reason };
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kilo-session-diff-'));
-  const file = path.join(dir, 'change.patch');
-  try {
-    signal?.throwIfAborted();
-    fs.writeFileSync(file, normalized.patch);
-    const threeWay = await runGitApply(workspacePath, file, ['--3way'], signal, env);
-    signal?.throwIfAborted();
-    if (threeWay.exitCode === 0) return { applied: true };
-    log(
-      `git apply --3way failed file=${diff.file} exitCode=${threeWay.exitCode}${threeWay.stderr ? ` stderr=${threeWay.stderr}` : ''}`
-    );
-
-    // A failed three-way apply can leave unmerged index entries. Reset the
-    // index before trying fallbacks, while preserving restored working-tree files.
-    const reset = Bun.spawn(['git', 'reset', '--quiet'], {
-      cwd: workspacePath,
-      stdout: 'pipe',
-      stderr: 'pipe',
+  let normalized: Extract<NormalizedPatch, { ok: true }>;
+  let check: PatchPathCheck;
+  if (preflight) {
+    normalized = { ok: true, patch: preflight.patch, relativeFile: preflight.relativeFile };
+    check = preflight.check;
+  } else {
+    const pending = normalizePatchForWorkspace(workspacePath, diff);
+    if (!pending.ok) return { applied: false, reason: pending.reason };
+    if (!inspectWorkspaceTarget(workspacePath, pending.relativeFile).ok) {
+      log(`skipping patch outside workspace file=${diff.file}`);
+      return { applied: false, reason: 'outside_workspace' };
+    }
+    normalized = pending;
+    check = await verifyPatchesTouchOnlyPaths(
+      workspacePath,
+      [{ patch: pending.patch, relativeFile: pending.relativeFile }],
       signal,
-      env,
-    });
-    const resetStderr = await new Response(reset.stderr).text();
-    const resetExitCode = await reset.exited;
-    signal?.throwIfAborted();
-    if (resetExitCode !== 0) {
-      log(
-        `failed to clear three-way apply state file=${diff.file} exitCode=${resetExitCode}${resetStderr.trim() ? ` stderr=${resetStderr.trim()}` : ''}`
-      );
-      return { applied: false, reason: 'index_reset_failed' };
-    }
-
-    await logGitPatchDiagnostics(workspacePath, file, diff.file, signal, env);
-
-    const plain = await runGitApply(workspacePath, file, [], signal, env);
-    signal?.throwIfAborted();
-    if (plain.exitCode === 0) {
-      log(`git apply fallback succeeded file=${diff.file}`);
-      return { applied: true };
-    }
-    log(
-      `git apply fallback failed file=${diff.file} exitCode=${plain.exitCode}${plain.stderr ? ` stderr=${plain.stderr}` : ''}`
+      env
     );
-
-    if (diff.status === 'deleted') {
-      const resolvedWorkspace = path.resolve(workspacePath);
-      const fp = path.resolve(resolvedWorkspace, diff.file);
-      if (!fp.startsWith(resolvedWorkspace + '/')) {
-        log(`skipping deleted-file unlink outside workspace file=${fp}`);
-        return { applied: false, reason: 'outside_workspace' };
-      }
-      try {
-        fs.unlinkSync(fp);
-      } catch (err: unknown) {
-        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-          log(`failed to unlink deleted file=${diff.file}`);
-          return { applied: false, reason: 'unlink_failed' };
-        }
-      }
-      log(`unlinked deleted file after failed patch file=${diff.file}`);
-      return { applied: true };
-    }
-
-    if (diff.after !== undefined) {
-      const resolvedWorkspace = path.resolve(workspacePath);
-      const fp = path.resolve(resolvedWorkspace, diff.file);
-      if (!fp.startsWith(resolvedWorkspace + '/')) {
-        log(`skipping after-content write outside workspace file=${fp}`);
-        return { applied: false, reason: 'outside_workspace' };
-      }
-      try {
-        fs.mkdirSync(path.dirname(fp), { recursive: true });
-        fs.writeFileSync(fp, diff.after);
-      } catch {
-        log(`failed to write snapshot after-content file=${diff.file}`);
-        return { applied: false, reason: 'write_failed' };
-      }
-      log(`wrote snapshot after-content file=${diff.file}`);
-      return { applied: true };
-    }
-    return { applied: false, reason: 'patch_apply_failed' };
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
   }
+  if (!check.ok) {
+    if (check.reason === 'outside_workspace') {
+      log(`skipping patch touching unexpected paths file=${diff.file}`);
+      return { applied: false, reason: 'outside_workspace' };
+    }
+    log(`git apply could not parse patch file=${diff.file}`);
+    logPatchFailureMetadata(normalized.relativeFile, diff.patch ?? '', normalized.patch);
+    await logGitPatchDiagnostics(workspacePath, normalized.patch, diff.file, signal, env);
+    signal?.throwIfAborted();
+    return applyFallbackAfterPatchFailure(workspacePath, diff);
+  }
+  const patch = normalized.patch;
+  signal?.throwIfAborted();
+  const threeWay = await runGitApply(workspacePath, patch, ['--3way'], signal, env);
+  signal?.throwIfAborted();
+  if (threeWay.exitCode === 0) return { applied: true };
+  log(
+    `git apply --3way failed file=${diff.file} exitCode=${threeWay.exitCode}${threeWay.stderr ? ` stderr=${threeWay.stderr}` : ''}`
+  );
+
+  // A failed three-way apply can leave unmerged index entries. Reset the
+  // index before trying fallbacks, while preserving restored working-tree files.
+  const reset = Bun.spawn(['git', 'reset', '--quiet'], {
+    cwd: workspacePath,
+    stdout: 'ignore',
+    stderr: 'pipe',
+    signal,
+    env,
+  });
+  const resetStderrPromise = new Response(reset.stderr).text();
+  const resetExitCode = await reset.exited;
+  const resetStderr = await resetStderrPromise;
+  signal?.throwIfAborted();
+  if (resetExitCode !== 0) {
+    log(
+      `failed to clear three-way apply state file=${diff.file} exitCode=${resetExitCode}${resetStderr.trim() ? ` stderr=${resetStderr.trim()}` : ''}`
+    );
+    return { applied: false, reason: 'index_reset_failed' };
+  }
+
+  logPatchFailureMetadata(normalized.relativeFile, diff.patch ?? '', patch);
+  await logGitPatchDiagnostics(workspacePath, patch, diff.file, signal, env);
+
+  const plain = await runGitApply(workspacePath, patch, [], signal, env);
+  signal?.throwIfAborted();
+  if (plain.exitCode === 0) {
+    log(`git apply fallback succeeded file=${diff.file}`);
+    return { applied: true };
+  }
+  log(
+    `git apply fallback failed file=${diff.file} exitCode=${plain.exitCode}${plain.stderr ? ` stderr=${plain.stderr}` : ''}`
+  );
+
+  return applyFallbackAfterPatchFailure(workspacePath, diff);
 }
 
 type SnapshotDownloadOutcome =
@@ -905,38 +1657,11 @@ type SnapshotDownloadOutcome =
   | { outcome: 'aborted' }
   | { outcome: 'over-cap' };
 
-type SnapshotChunk = { done: false; value: Uint8Array } | { done: true; value?: undefined };
-
-async function readSnapshotChunk(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  signal: AbortSignal,
-  aborted: Promise<'aborted'>
-): Promise<SnapshotChunk | 'aborted'> {
-  const read = reader.read();
-  if (signal.aborted) {
-    read.catch(() => {});
-    void reader.cancel().catch(() => {});
-    return 'aborted';
-  }
-
-  const result = await Promise.race([read, aborted]);
-  // Abort is authoritative: a cancel can fulfil the pending read with
-  // `{ done: true }` before the abort sentinel wins the race, and accepting
-  // that EOF would resume validation on a truncated body.
-  if (signal.aborted) {
-    read.catch(() => {});
-    void reader.cancel().catch(() => {});
-    return 'aborted';
-  }
-  return result;
-}
-
 async function downloadSnapshotToFile(
   tmpPath: string,
   body: ReadableStream<Uint8Array> | null,
   declaredContentLength: number | null,
   signal: AbortSignal,
-  aborted: Promise<'aborted'>,
   maxSnapshotBytes: number,
   restartIdle: () => void
 ): Promise<SnapshotDownloadOutcome> {
@@ -960,10 +1685,57 @@ async function downloadSnapshotToFile(
   const handle = await fs.promises.open(tmpPath, flags, 0o600);
   const reader = body.getReader();
   let bytesWritten = 0;
+  let activeAbort: (() => void) | undefined;
+  const onAbort = (): void => {
+    const cancel = activeAbort;
+    activeAbort = undefined;
+    cancel?.();
+  };
+  if (signal.aborted) {
+    onAbort();
+  } else {
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
+  const awaitWithAbort = <T>(operation: Promise<T>): Promise<T | 'aborted'> => {
+    if (signal.aborted) {
+      operation.catch(() => {});
+      return Promise.resolve('aborted');
+    }
+    return new Promise<T | 'aborted'>((resolve, reject) => {
+      let settled = false;
+      const cancel = (): void => {
+        if (settled) return;
+        settled = true;
+        if (activeAbort === cancel) activeAbort = undefined;
+        resolve('aborted');
+      };
+      activeAbort = cancel;
+      operation.then(
+        value => {
+          if (settled) return;
+          settled = true;
+          if (activeAbort === cancel) activeAbort = undefined;
+          resolve(value);
+        },
+        error => {
+          if (settled) return;
+          settled = true;
+          if (activeAbort === cancel) activeAbort = undefined;
+          reject(error);
+        }
+      );
+    });
+  };
   try {
     while (true) {
-      const chunk = await readSnapshotChunk(reader, signal, aborted);
-      if (chunk === 'aborted') return { outcome: 'aborted' };
+      const chunk = await awaitWithAbort(reader.read());
+      // Abort is authoritative: a cancel can fulfil the pending read with
+      // `{ done: true }` before the abort sentinel resolves, and accepting
+      // that EOF would resume validation on a truncated body.
+      if (chunk === 'aborted' || signal.aborted) {
+        void reader.cancel().catch(() => {});
+        return { outcome: 'aborted' };
+      }
       if (chunk.done) break;
       if (!chunk.value || chunk.value.byteLength === 0) {
         await new Promise<void>(resolve => {
@@ -985,12 +1757,9 @@ async function downloadSnapshotToFile(
       restartIdle();
       let pending = chunk.value;
       while (pending.byteLength > 0) {
-        const write = handle.write(pending);
-        write.catch(() => {});
-        const written = await Promise.race([
-          write.then(result => result.bytesWritten),
-          aborted.then(() => 'aborted' as const),
-        ]);
+        const written = await awaitWithAbort(
+          handle.write(pending).then(result => result.bytesWritten)
+        );
         if (written === 'aborted' || signal.aborted) return { outcome: 'aborted' };
         if (written === 0) throw new Error('snapshot write made no progress');
         pending = pending.subarray(written);
@@ -999,6 +1768,8 @@ async function downloadSnapshotToFile(
     }
     return { outcome: 'ok', bytesWritten };
   } finally {
+    signal.removeEventListener('abort', onAbort);
+    activeAbort = undefined;
     void reader.cancel().catch(() => {});
     await handle.close();
   }
@@ -1100,6 +1871,7 @@ export async function restoreSession(
             downloadTimeoutMs
           );
         }
+        downloadSignal.removeEventListener('abort', onDownloadAbort);
         restartIdle();
 
         if (!res.ok) {
@@ -1121,7 +1893,6 @@ export async function restoreSession(
             ? declaredContentLength
             : null,
           downloadSignal,
-          downloadAbort.promise,
           maxSnapshotBytes,
           restartIdle
         );
@@ -1163,20 +1934,12 @@ export async function restoreSession(
           return fail('snapshot not found (404)', 404, 'download');
         }
         if (snapshotInfoValidation.validation === 'missing') {
-          const result = fail(
+          log('snapshot missing info.id — likely an error response');
+          return fail(
             `snapshot missing info.id (${bytesWritten} bytes); session-ingest may have returned an error body`,
             null,
             'download'
           );
-          if (
-            bytesWritten === EMPTY_SESSION_INGEST_EXPORT.length &&
-            (await Bun.file(tmpPath).text()) === EMPTY_SESSION_INGEST_EXPORT
-          ) {
-            log('snapshot contains no session metadata or history');
-            return { ...result, emptySnapshot: true };
-          }
-          log('snapshot missing info.id — likely an error response');
-          return result;
         }
         // Every outcome above returned already, so this is a well-formed export
         // of one session. Its identity must be the session that asked for it:
@@ -1230,7 +1993,18 @@ export async function restoreSession(
     }
 
     beginPhase('importMs');
-    await sanitizeSnapshot(tmpPath, options.signal, env);
+    let combinedDiffs: SnapshotDiff[] | undefined;
+    if (options.restoreFiles === false) {
+      await sanitizeSnapshot(tmpPath, options.signal, env);
+    } else {
+      const combined = await sanitizeAndExtractDiffsWithJq(tmpPath, options.signal, env);
+      if (combined.ok) {
+        combinedDiffs = combined.diffs;
+        log('snapshot sanitized');
+      } else {
+        log('snapshot sanitization skipped');
+      }
+    }
 
     const importStartedAt = Date.now();
     log(
@@ -1304,7 +2078,10 @@ export async function restoreSession(
     // Extract diffs in a subprocess so the full snapshot JSON is never loaded
     // into this process's heap — only the small diff array crosses the boundary.
     beginPhase('diffsMs');
-    const uniqueDiffs = await extractDiffs(tmpPath, options.signal, env);
+    const uniqueDiffs =
+      combinedDiffs !== undefined
+        ? combinedDiffs
+        : await extractDiffs(tmpPath, options.signal, env);
     if (uniqueDiffs === null) {
       return fail('failed to parse snapshot JSON', null, 'diffs');
     }
@@ -1347,12 +2124,54 @@ export async function restoreSession(
       log(`left ${routing.recoveredCount} diffs to the saved worktree recovery of their root`);
     }
 
+    // Batch multiple unique-file patches per workspace root into one atomic
+    // `git apply` before falling back to per-file recovery on failure.
+    const batchGroups = new Map<string, Array<{ diff: SnapshotDiff; workspace: string }>>();
+    for (const item of routing.routed) {
+      if (!item.diff.patch) continue;
+      const key = path.resolve(item.workspace);
+      const group = batchGroups.get(key);
+      if (group) {
+        group.push(item);
+      } else {
+        batchGroups.set(key, [item]);
+      }
+    }
+    const batchAppliedDiffs = new Set<SnapshotDiff>();
+    const batchPreflight = new Map<SnapshotDiff, PatchPreflight>();
+    for (const group of batchGroups.values()) {
+      if (group.length <= 1) continue;
+      const first = group[0];
+      if (!first) continue;
+      options.signal?.throwIfAborted();
+      if (
+        await applyPatchBatch(
+          first.workspace,
+          group.map(item => item.diff),
+          options.signal,
+          env,
+          batchPreflight
+        )
+      ) {
+        for (const item of group) batchAppliedDiffs.add(item.diff);
+      }
+    }
+
     for (const { diff, workspace } of routing.routed) {
       options.signal?.throwIfAborted();
-      const resolvedWorkspace = path.resolve(workspace);
       if (diff.patch) {
+        if (batchAppliedDiffs.has(diff)) {
+          applied++;
+          continue;
+        }
         try {
-          const outcome = await applyPatch(workspace, diff, options.signal, env);
+          const outcome = await applyPatch(
+            workspace,
+            diff,
+            options.signal,
+            env,
+            batchPreflight.get(diff)
+          );
           if (outcome.applied) {
             applied++;
           } else {
@@ -1368,42 +2187,21 @@ export async function restoreSession(
         continue;
       }
 
-      const fp = path.resolve(resolvedWorkspace, diff.file);
-
-      if (!fp.startsWith(resolvedWorkspace + '/')) {
-        log(`skipping diff outside workspace file=${fp}`);
-        recordSkip(diff.file, 'outside_workspace');
-        skipped++;
+      const outcome = applyDiffFallback(workspace, diff);
+      if (outcome.applied) {
+        applied++;
         continue;
       }
-
-      if (diff.status === 'deleted') {
-        try {
-          fs.unlinkSync(fp);
-          applied++;
-        } catch (err: unknown) {
-          if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-            applied++;
-          } else {
-            log(`failed to unlink diff file=${fp}`);
-            recordSkip(diff.file, 'unlink_failed');
-            skipped++;
-          }
-        }
-      } else if (diff.after !== undefined) {
-        try {
-          fs.mkdirSync(path.dirname(fp), { recursive: true });
-          fs.writeFileSync(fp, diff.after);
-          applied++;
-        } catch {
-          log(`failed to apply diff file=${fp}`);
-          recordSkip(diff.file, 'write_failed');
-          skipped++;
-        }
-      } else {
-        recordSkip(diff.file, 'missing_content');
-        skipped++;
+      const fp = path.resolve(workspace, diff.file);
+      if (outcome.reason === 'outside_workspace') {
+        log(`skipping diff outside workspace file=${fp}`);
+      } else if (outcome.reason === 'unlink_failed') {
+        log(`failed to unlink diff file=${fp}`);
+      } else if (outcome.reason === 'write_failed') {
+        log(`failed to apply diff file=${fp}`);
       }
+      recordSkip(diff.file, outcome.reason);
+      skipped++;
     }
 
     const restoredTotal = total - routing.recoveredCount;

@@ -15,6 +15,19 @@ vi.mock('../logger.js', () => ({
 const sessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
 const internal = new Error('internal error; reference = example');
 const reset = new Error('Durable Object reset because its code was updated.');
+const storageStartupReset = new Error(
+  'Internal error while starting up Durable Object storage caused object to be reset; reference = example'
+);
+const storageInternalReset = new Error(
+  'Internal error in Durable Object storage caused object to be reset'
+);
+const storageWriteReset = new Error(
+  'Internal error in Durable Object storage write caused object to be reset; reference = example'
+);
+const storageDeleteAllReset = new Error(
+  'Internal error in Durable Object storage deleteAll() caused object to be reset; reference = example'
+);
+const networkLost = new Error('Network connection lost.');
 
 function setup(...reads: Array<() => Promise<null>>) {
   const id = {};
@@ -47,7 +60,15 @@ afterEach(() => {
 });
 
 describe('scoped session read', () => {
-  it.each([internal, reset])('recovers with a fresh stub for the same object', async error => {
+  it.each([
+    [internal, 'internal_error'],
+    [reset, 'code_updated_reset'],
+    [storageStartupReset, 'storage_internal_reset'],
+    [storageInternalReset, 'storage_internal_reset'],
+    [storageWriteReset, 'storage_internal_reset'],
+    [storageDeleteAllReset, 'storage_internal_reset'],
+    [networkLost, 'network_lost'],
+  ] as const)('recovers with a fresh stub for the same object: %s', async (error, cfKind) => {
     const { read, get, id, idFromName, stubs } = setup(
       async () => {
         throw error;
@@ -66,7 +87,7 @@ describe('scoped session read', () => {
     expect(logFields).toHaveBeenCalledWith({
       event: 'session_read_rpc_replay',
       rpcMethod: 'getMetadata',
-      cfKind: error === internal ? 'internal_error' : 'code_updated_reset',
+      cfKind,
       outcome: 'recovered',
       addedWaitMs: 25,
     });
@@ -79,6 +100,10 @@ describe('scoped session read', () => {
     Object.assign(new Error('unclassified reset'), { durableObjectReset: true, retryable: true }),
     Object.assign(new Error(internal.message), { remote: true, retryable: true }),
     Object.assign(new Error(internal.message), { overloaded: true, retryable: true }),
+    Object.assign(new Error(networkLost.message), { remote: true, retryable: true }),
+    Object.assign(new Error(networkLost.message), { overloaded: true, retryable: true }),
+    new Error('Network connection lost'),
+    new Error('Network connection lost. Retry later.'),
     Object.assign(new Error('Durable Object exceeded its CPU time limit and was reset.'), {
       retryable: true,
     }),
@@ -88,6 +113,22 @@ describe('scoped session read', () => {
         'Durable Object storage operation exceeded timeout which caused object to be reset.'
       ),
       { retryable: true }
+    ),
+    new Error(
+      'Internal error in Durable Object storage read caused object to be reset; reference = example'
+    ),
+    new Error('Internal error while starting up Durable Object storage'),
+    new Error(
+      'Internal error while starting up Durable Object storage caused object to be reset. Application note'
+    ),
+    new Error(
+      'Internal error in Durable Object storage caused object to be reset. Application note'
+    ),
+    new Error(
+      'Internal error in Durable Object storage write caused object to be reset; reference = '
+    ),
+    new Error(
+      'Internal error in Durable Object storage deleteAll() caused object to be reset; reference = '
     ),
     new TypeError('The RPC receiver does not implement the method getMetadata'),
   ])('does not replay an excluded error: %s', async error => {
@@ -99,24 +140,33 @@ describe('scoped session read', () => {
     expect(logFields).not.toHaveBeenCalled();
   });
 
-  it('returns a safe unavailable result after a second eligible error', async () => {
-    vi.mocked(Math.random).mockReturnValue(0.999);
-    const fail = async () => {
-      throw internal;
-    };
-    const { read, get } = setup(fail, fail);
-    const response = expect(read()).rejects.toMatchObject({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Session metadata is temporarily unavailable',
-    });
-    await vi.advanceTimersByTimeAsync(98);
-    expect(get).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(2);
-    await response;
-    expect(get).toHaveBeenCalledTimes(2);
-    expect(logFields).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed' }));
-    expect(warn).toHaveBeenCalledTimes(1);
-  });
+  it.each([
+    [internal, 'internal_error'],
+    [storageStartupReset, 'storage_internal_reset'],
+    [networkLost, 'network_lost'],
+  ] as const)(
+    'returns a safe unavailable result after a second eligible error: %s',
+    async (error, cfKind) => {
+      vi.mocked(Math.random).mockReturnValue(0.999);
+      const fail = async () => {
+        throw error;
+      };
+      const { read, get } = setup(fail, fail);
+      const response = expect(read()).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Session metadata is temporarily unavailable',
+      });
+      await vi.advanceTimersByTimeAsync(98);
+      expect(get).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2);
+      await response;
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(logFields).toHaveBeenCalledWith(
+        expect.objectContaining({ cfKind, outcome: 'failed' })
+      );
+      expect(warn).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('charges jitter and the RPC against the same added-wait budget across dependent reads', async () => {
     const fail = async () => {

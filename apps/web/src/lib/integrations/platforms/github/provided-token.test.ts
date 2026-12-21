@@ -23,6 +23,7 @@ const mockKeys = generateKeyPairSync('rsa', {
 });
 let mockEncryptionConfigured = true;
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  isConfirmedProductionRuntime: () => false,
   USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID: 'identity-test',
   get USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY() {
     return mockEncryptionConfigured ? Buffer.from(mockKeys.publicKey).toString('base64') : '';

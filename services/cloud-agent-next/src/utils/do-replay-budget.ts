@@ -16,17 +16,28 @@ export function createDOReplayBudget(
   callerDeadlineAt = Infinity
 ): DOReplayBudget {
   let remainingMs = ADDED_WAIT_BUDGET_MS - TIMER_DISPATCH_RESERVE_MS;
+  // A shared budget can serve concurrent replays. Their jitter and RPC waits
+  // overlap in wall-clock time, so charge the union of active replay intervals
+  // once rather than subtracting each replay's elapsed time separately.
+  let activeReplays = 0;
+  let activeSince: number | undefined;
+
   return {
     async replay<T>(operation: () => Promise<T>, rejectedAt: number): Promise<ReplayResult<T>> {
-      const deadlineAt = Math.min(rejectedAt + remainingMs, callerDeadlineAt);
+      const now = Date.now();
+      const activeElapsedMs = activeSince === undefined ? 0 : now - activeSince;
+      const availableMs = Math.max(0, remainingMs - activeElapsedMs);
+      const deadlineAt = Math.min(rejectedAt + availableMs, callerDeadlineAt);
       const jitterMs = 25 + Math.random() * 75;
-      if (signal?.aborted || Date.now() + jitterMs >= deadlineAt) {
+      if (signal?.aborted || now + jitterMs >= deadlineAt) {
         return {
           outcome: signal?.aborted ? 'cancelled' : 'timed_out',
           addedWaitMs: 0,
         };
       }
 
+      if (activeReplays === 0) activeSince = now;
+      activeReplays += 1;
       try {
         const value = await withCallScope(
           { deadlineAt, ...(signal === undefined ? {} : { signal }) },
@@ -51,7 +62,11 @@ export function createDOReplayBudget(
             : 'failed';
         return { outcome, addedWaitMs: Date.now() - rejectedAt, cause };
       } finally {
-        remainingMs -= Date.now() - rejectedAt;
+        activeReplays -= 1;
+        if (activeReplays === 0 && activeSince !== undefined) {
+          remainingMs = Math.max(0, remainingMs - (Date.now() - activeSince));
+          activeSince = undefined;
+        }
       }
     },
   };

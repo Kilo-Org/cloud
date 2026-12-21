@@ -1,5 +1,5 @@
 /* eslint-disable max-lines, no-promise-executor-return, promise/avoid-new, promise/always-return, promise/prefer-await-to-then, jest/no-conditional-in-test, unicorn/consistent-function-scoping -- Stream fixtures need raw promises and conditional fakes. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   fetchKiloGatewayChatCompletionStream,
@@ -25,6 +25,7 @@ const gatewayTool = (name: KiloGatewayToolName): KiloGatewayToolDefinition => ({
 const searchPageTools = buildWebMcpToolDefinitions({
   documentId: 'doc-1',
   tabId: 1,
+  tabOrigin: 'https://example.com',
   tools: [
     {
       description: 'Search the page',
@@ -996,5 +997,269 @@ describe('completion total cap', () => {
         tools: [],
       })
     ).rejects.toThrow('exceeded 150 ms');
+  });
+});
+
+describe('stream consumption invariants', () => {
+  it('streams thousands of chunks iteratively', async () => {
+    const encoder = new TextEncoder();
+    const chunkCount = 3000;
+    const fetch: FetchLike = () =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              for (let index = 0; index < chunkCount; index += 1) {
+                controller.enqueue(
+                  encoder.encode('data: {"choices":[{"delta":{"content":"x"}}]}\n\n')
+                );
+              }
+              controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+              controller.close();
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
+        )
+      );
+
+    const completion = await fetchKiloGatewayChatCompletionStream({
+      apiBaseUrl: 'https://gateway.test',
+      fetch,
+      messages: [],
+      model: 'test-model',
+      onContentDelta: () => {},
+      token: 'token',
+      tools: [],
+    });
+
+    expect(completion.content).toBe('x'.repeat(chunkCount));
+  });
+
+  it('flushes a trailing SSE record at EOF when [DONE] is absent', async () => {
+    const encoder = new TextEncoder();
+    const fetch: FetchLike = () =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode('data: {"choices":[{"delta":{"content":"tail"}}]}')
+              );
+              controller.close();
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
+        )
+      );
+
+    const completion = await fetchKiloGatewayChatCompletionStream({
+      apiBaseUrl: 'https://gateway.test',
+      fetch,
+      messages: [],
+      model: 'test-model',
+      onContentDelta: () => {},
+      token: 'token',
+      tools: [],
+    });
+
+    expect(completion.content).toBe('tail');
+  });
+
+  it('ignores complete and unterminated SSE records that trail [DONE]', async () => {
+    const encoder = new TextEncoder();
+    const contentDeltas: string[] = [];
+    const streamText =
+      'data: [DONE]\n\ndata: {"choices":[{"delta":{"content":"late-complete"}}]}\n\n' +
+      'data: {"choices":[{"delta":{"content":"late-partial"}}]}';
+    const fetch: FetchLike = () =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(encoder.encode(streamText));
+              controller.close();
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
+        )
+      );
+
+    const completion = await fetchKiloGatewayChatCompletionStream({
+      apiBaseUrl: 'https://gateway.test',
+      fetch,
+      messages: [],
+      model: 'test-model',
+      onContentDelta: delta => {
+        contentDeltas.push(delta);
+      },
+      token: 'token',
+      tools: [],
+    });
+
+    expect(contentDeltas).toStrictEqual([]);
+    expect(completion.content).toBeUndefined();
+  });
+
+  it('throws a stall error mid-stream when the stream ignores abort', async () => {
+    const encoder = new TextEncoder();
+    const fetch: FetchLike = () =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode('data: {"choices":[{"delta":{"content":"first"}}]}\n\n')
+              );
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
+        )
+      );
+
+    await expect(
+      fetchKiloGatewayChatCompletionStream({
+        apiBaseUrl: 'https://gateway.test',
+        fetch,
+        messages: [],
+        model: 'test-model',
+        onContentDelta: () => {},
+        stallTimeoutMs: 50,
+        token: 'token',
+        tools: [],
+      })
+    ).rejects.toBeInstanceOf(KiloGatewayStreamStalledError);
+  });
+
+  it('reports a mid-stream caller abort when the stream ignores abort', async () => {
+    const encoder = new TextEncoder();
+    const controller = new AbortController();
+    let resolveFirstDelta: (() => void) | null = null;
+    const firstDelta = new Promise<void>(resolve => {
+      resolveFirstDelta = resolve;
+    });
+    const fetch: FetchLike = () =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(streamController) {
+              streamController.enqueue(
+                encoder.encode('data: {"choices":[{"delta":{"content":"first"}}]}\n\n')
+              );
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
+        )
+      );
+
+    const pending = fetchKiloGatewayChatCompletionStream({
+      apiBaseUrl: 'https://gateway.test',
+      fetch,
+      messages: [],
+      model: 'test-model',
+      onContentDelta: () => {
+        resolveFirstDelta?.();
+      },
+      signal: controller.signal,
+      stallTimeoutMs: 10_000,
+      token: 'token',
+      tools: [],
+    });
+    await firstDelta;
+    controller.abort();
+
+    const failure = await pending.then(
+      () => {},
+      (error: unknown) => error
+    );
+
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure instanceof Error ? failure.name : '').toBe('AbortError');
+    expect(failure instanceof KiloGatewayStreamStalledError).toBe(false);
+  });
+
+  it('reports a caller abort raised while handling a content delta', async () => {
+    const encoder = new TextEncoder();
+    const controller = new AbortController();
+    const fetch: FetchLike = () =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(streamController) {
+              streamController.enqueue(
+                encoder.encode('data: {"choices":[{"delta":{"content":"first"}}]}\n\n')
+              );
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
+        )
+      );
+
+    const pending = fetchKiloGatewayChatCompletionStream({
+      apiBaseUrl: 'https://gateway.test',
+      fetch,
+      messages: [],
+      model: 'test-model',
+      onContentDelta: () => {
+        controller.abort();
+      },
+      signal: controller.signal,
+      stallTimeoutMs: 10_000,
+      token: 'token',
+      tools: [],
+    });
+
+    const failure = await pending.then(
+      () => {},
+      (error: unknown) => error
+    );
+
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure instanceof Error ? failure.name : '').toBe('AbortError');
+    expect(failure instanceof KiloGatewayStreamStalledError).toBe(false);
+  });
+
+  it('reports a completion timeout that fires while handling a content delta', async () => {
+    vi.useFakeTimers();
+
+    try {
+      const encoder = new TextEncoder();
+      const fetch: FetchLike = () =>
+        Promise.resolve(
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(streamController) {
+                streamController.enqueue(
+                  encoder.encode('data: {"choices":[{"delta":{"content":"first"}}]}\n\n')
+                );
+              },
+            }),
+            { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
+          )
+        );
+
+      const pending = fetchKiloGatewayChatCompletionStream({
+        apiBaseUrl: 'https://gateway.test',
+        completionTimeoutMs: 100,
+        fetch,
+        messages: [],
+        model: 'test-model',
+        onContentDelta: () => {
+          vi.advanceTimersByTime(100);
+        },
+        stallTimeoutMs: 10_000,
+        token: 'token',
+        tools: [],
+      });
+
+      const failure = await pending.then(
+        () => {},
+        (error: unknown) => error
+      );
+
+      expect(failure).toBeInstanceOf(KiloGatewayStreamStalledError);
+      expect(failure instanceof Error ? failure.message : '').toContain('exceeded 100 ms');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -695,3 +695,37 @@ describe('auth retry (401 code 10000)', () => {
     expect(clock.sleeps).toEqual([]);
   });
 });
+
+describe('malformed Cloudflare responses', () => {
+  const indexPath = `/accounts/${ENV.CLOUDFLARE_ACCOUNT_ID}/vectorize/v2/indexes/${ENV.VECTORIZE_INDEX_NAME}`;
+
+  it('rejects a successful response whose body is not valid JSON', async () => {
+    const fetchImpl: FakeFetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new SyntaxError('Unexpected token');
+      },
+    });
+    const error = await ensureIndex({ ...ENV, catalog: {}, fetchImpl }).then(
+      () => undefined,
+      (thrown: unknown) => thrown
+    );
+    if (!(error instanceof CfApiError)) throw new Error('expected a CfApiError');
+    expect(error.status).toBe(200);
+    expect(error.message).toContain(`GET ${indexPath}`);
+    expect(error.message).toContain('HTTP 200');
+  });
+
+  it('rejects a successful response whose body is JSON null', async () => {
+    const { fetchImpl } = httpFake(() => ({ status: 200, body: null }));
+    const error = await ensureIndex({ ...ENV, catalog: {}, fetchImpl }).then(
+      () => undefined,
+      (thrown: unknown) => thrown
+    );
+    if (!(error instanceof CfApiError)) throw new Error('expected a CfApiError');
+    expect(error.status).toBe(200);
+    expect(error.message).toContain(`GET ${indexPath}`);
+    expect(error.message).toContain('HTTP 200');
+  });
+});

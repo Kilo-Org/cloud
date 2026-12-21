@@ -1,8 +1,8 @@
 /**
  * The schema-only entry, `@kilocode/notifications/schemas`: every schema,
  * constant and pure helper, with no locale catalogs. A consumer that only
- * validates, routes or renders a payload imports this; the root entry also
- * loads the push catalogs for `translatePush`.
+ * validates, routes or renders a payload imports this; the root entry re-exports
+ * it, and locale-backed push copy lives on `@kilocode/notifications/i18n`.
  */
 export * from './badge-buckets';
 export * from './needs-input-actions';

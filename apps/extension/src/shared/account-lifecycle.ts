@@ -1,21 +1,21 @@
 import { z } from 'zod';
 
-/** One confirmed UTS grant: the unit of account identity for the panel and its stores. */
-export interface AccountGrant {
-  readonly grantId: string;
-  readonly subject: string;
-}
+const grantSchema = z.object({ grantId: z.uuid(), subject: z.string().min(1) });
+const markerTextSchema = z.string().min(1);
+const cleanupReasonSchema = z.enum(['absent', 'expired', 'signout', 'switch']);
+const cleanupIntentSchema = z.object({
+  grant: markerTextSchema.nullable(),
+  reason: cleanupReasonSchema,
+  subject: markerTextSchema.nullable().optional(),
+});
 
-export type CleanupReason = 'absent' | 'expired' | 'signout' | 'switch';
+/** One confirmed UTS grant: the unit of account identity for the panel and its stores. */
+export type AccountGrant = Readonly<z.infer<typeof grantSchema>>;
+
+export type CleanupReason = z.infer<typeof cleanupReasonSchema>;
 
 /** What a barrier must delete: the stores of the one account it ends. */
-export interface CleanupIntent {
-  /** The grant that started the transition; `null` when no grant was established for it. */
-  readonly grant: string | null;
-  readonly reason: CleanupReason;
-  /** The account whose data this transition removes; `null` when it cannot be named. */
-  readonly subject?: string | null | undefined;
-}
+export type CleanupIntent = Readonly<z.infer<typeof cleanupIntentSchema>>;
 
 /**
  * The whole account lifecycle as one union. A panel is mounted only in `signedIn`, keyed by its
@@ -51,14 +51,6 @@ export interface MarkerStorageArea {
   setItem(key: string, value: Exclude<StoredMarker, undefined>): Promise<void> | void;
 }
 
-const grantSchema = z.object({ grantId: z.uuid(), subject: z.string().min(1) });
-const markerTextSchema = z.string().min(1);
-const cleanupIntentSchema = z.object({
-  grant: markerTextSchema.nullable(),
-  reason: z.enum(['absent', 'expired', 'signout', 'switch']),
-  subject: markerTextSchema.nullable().optional(),
-});
-
 /**
  * The grant this browser last claimed. A marker that cannot be read is an error, not an absence:
  * mounting on it would show one account's stores under another account's grant.
@@ -85,12 +77,28 @@ export const readOwner = async (storage: MarkerStorageArea): Promise<AccountGran
   return parsed.data;
 };
 
-export const claimGrant = (storage: MarkerStorageArea, grant: AccountGrant): Promise<void> =>
-  Promise.resolve(storage.setItem(ACCOUNT_OWNER_KEY, JSON.stringify(grant)));
+export const claimGrant = async (
+  storage: MarkerStorageArea,
+  grant: AccountGrant
+): Promise<void> => {
+  const parsed = grantSchema.safeParse(grant);
+  if (!parsed.success) {
+    throw new Error('The account grant is not valid.');
+  }
+  await storage.setItem(ACCOUNT_OWNER_KEY, JSON.stringify(parsed.data));
+};
 
 /** Written before a barrier starts and cleared only after it finished, so a restart resumes it. */
-export const markCleanup = (storage: MarkerStorageArea, intent: CleanupIntent): Promise<void> =>
-  Promise.resolve(storage.setItem(ACCOUNT_CLEANUP_KEY, JSON.stringify(intent)));
+export const markCleanup = async (
+  storage: MarkerStorageArea,
+  intent: CleanupIntent
+): Promise<void> => {
+  const parsed = cleanupIntentSchema.safeParse(intent);
+  if (!parsed.success) {
+    throw new Error('The cleanup intent is not valid.');
+  }
+  await storage.setItem(ACCOUNT_CLEANUP_KEY, JSON.stringify(parsed.data));
+};
 
 export const clearCleanupMarker = (storage: MarkerStorageArea): Promise<void> =>
   Promise.resolve(storage.removeItem(ACCOUNT_CLEANUP_KEY));

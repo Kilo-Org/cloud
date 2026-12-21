@@ -19,7 +19,8 @@ import { SessionStore } from '../src/core/storage.js';
 import type { Turn } from '../src/core/turn.js';
 import type { SessionHandle } from '../src/core/handle.js';
 import { layerNodeStore } from '../src/plugins/store/node.js';
-import { everyShape, kilo, models, room } from './setup.js';
+import { apiKinds } from '../src/core/catalog.js';
+import { kilo, models, room } from './setup.js';
 import { fail, passed, under } from './report.js';
 
 const system = 'You answer briefly and remember what you are told.';
@@ -43,9 +44,7 @@ const windowed = <A, E>(
   use: Effect.Effect<A, E, ResumeContext>
 ): Promise<A> =>
   Effect.runPromise(
-    Effect.scoped(
-      Effect.provide(use, Layer.mergeAll(kilo({ apiKinds: everyShape, contextWindow }), store))
-    )
+    Effect.scoped(Effect.provide(use, Layer.mergeAll(kilo({ apiKinds, contextWindow }), store)))
   );
 
 /** One question, keeping what it said and what the provider counted for it. */

@@ -1,5 +1,7 @@
-import { z } from 'zod';
+import { BotKeyRecordSchema, type BotKeyRecord } from '@kilocode/sts-contracts';
 import type { CredentialLookupResult } from './pat';
+
+export { BotKeyRecordSchema, type BotKeyRecord };
 
 /**
  * The org bot key lookup (design 5.3, 7): a `kilo_bot_` credential belongs to an organization
@@ -8,20 +10,10 @@ import type { CredentialLookupResult } from './pat';
  * and the same audience/scope/organization rules as a PAT.
  *
  * Lookups run through the PAT resolver's bounds: the per-address limit, one pending lookup per
- * hash, the pending bound, the retry wait after a failure, and a "no such bot key" answer kept as
- * long as a PAT's. A found key is never cached, in the instance or in a shared cache: each request
- * asks UTS under the verifier's deadline, so a revoked key cannot serve out a cached lifetime.
+ * hash, the pending bound, the retry wait after a failure, a 60 s per-instance positive cache (no
+ * shared cache), and a "no such bot key" answer kept as long as a PAT's. The UTS revocation feed
+ * overrides the positive cache on every request and calls `forget()` to evict revoked keys.
  */
-export const BotKeyRecordSchema = z.strictObject({
-  botKeyId: z.string().min(1),
-  org: z.string().min(1),
-  audience: z.string().min(1),
-  scope: z.string().min(1),
-  /** Unix seconds: the earlier of the key's expiry and a flagged key's cutoff. */
-  validUntil: z.number().int().nonnegative(),
-});
-export type BotKeyRecord = z.infer<typeof BotKeyRecordSchema>;
-
 export type BotKeyLookupResult = CredentialLookupResult<BotKeyRecord>;
 
 /** The UTS lookup by the full SHA-256 hash, lowercase hex. The port parses the wire answer. */

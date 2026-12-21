@@ -4,9 +4,19 @@ import {
   classifyGitLabPublicationToolPart,
   classifyPublicationToolPart,
   decidePublicationRecovery,
+  isCodeReviewPublicationErrorCode,
+  observeBitbucketSummaryWrite,
   observesPublicationToolCall,
   publicationSignalClass,
+  summaryWriteErrorClass,
+  summaryWriteStopSignal,
+  type PublicationRecoveryDecision,
 } from './publication-recovery.js';
+import {
+  CODE_REVIEW_PUBLICATION_ERROR_CODES,
+  type CodeReviewPublicationErrorCode,
+  type ReviewPublicationSummaryWriteErrorClass,
+} from '../../src/shared/control-plane-protocol.js';
 import type { ActivityTool } from './control-plane/harness-activity.js';
 
 const TARGET = {
@@ -307,6 +317,181 @@ describe('Bitbucket publication classification', () => {
   });
 });
 
+describe('Bitbucket summary write stop signal', () => {
+  const SCRATCH = '/tmp/bb-00000000-0000-4000-8000-000000000001/input.json';
+  const TARGET = {
+    pullRequestId: 42,
+    expectedHeadSha: 'a'.repeat(40),
+  };
+  const SUMMARY_RESPONSE = JSON.stringify({
+    id: 501,
+    content: { raw: '## Code Review Summary\n\n**Status:** No Issues Found' },
+  });
+  const CREATE = `bb comments create 42 --input - < ${SCRATCH}`;
+
+  it('records an attempted write that exited non-zero with its error class only', () => {
+    const rawOutput = `${SUMMARY_RESPONSE}\nbb: diffstat_file_limit_exceeded\nbb: expected hint text\n`;
+    const attempt = observeBitbucketSummaryWrite(shellTool(CREATE, 1, rawOutput), TARGET);
+    expect(attempt).toEqual({ kind: 'create', exit: 'non-zero', errorClass: 'diffstat_limit' });
+    expect(summaryWriteStopSignal(attempt)).toBe('attempted_exit_nonzero');
+    expect(summaryWriteErrorClass(attempt)).toBe('diffstat_limit');
+    expect(JSON.stringify(attempt)).not.toContain('Code Review Summary');
+    expect(JSON.stringify(attempt)).not.toContain('bb:');
+  });
+
+  it.each([
+    ['diffstat_file_limit_exceeded', 'diffstat_limit'],
+    ['diffstat_page_entry_limit_exceeded', 'diffstat_limit'],
+    ['diffstat_page_limit_exceeded', 'diffstat_limit'],
+    ['diffstat_total_byte_limit_exceeded', 'diffstat_limit'],
+    ['diffstat_pagination_cycle', 'diffstat_limit'],
+    ['pagination_limit_exceeded', 'comment_list_limit'],
+    ['invalid_input', 'invalid_input'],
+    ['input_too_large', 'invalid_input'],
+    ['summary_body_required', 'invalid_input'],
+    ['invalid_command', 'invalid_input'],
+    ['summary_already_exists', 'summary_exists'],
+    ['comment_not_owned', 'comment_not_owned'],
+    ['pull_request_not_writable', 'head_or_state_refusal'],
+    ['review_head_changed', 'head_or_state_refusal'],
+    ['repository_identity_mismatch', 'head_or_state_refusal'],
+    ['invalid_environment', 'environment_error'],
+    ['review_target_required', 'environment_error'],
+    ['invalid_review_target', 'environment_error'],
+    ['review_target_mismatch', 'environment_error'],
+    ['token_expired', 'provider_status'],
+    ['access_denied', 'provider_status'],
+    ['resource_not_found', 'provider_status'],
+    ['rate_limited', 'provider_status'],
+    ['redirect_rejected', 'provider_status'],
+    ['provider_request_failed', 'provider_status'],
+    ['provider_response_too_large', 'provider_status'],
+    ['invalid_provider_response', 'provider_status'],
+    ['incomplete_diff_response', 'provider_status'],
+    ['invalid_pagination', 'provider_status'],
+    ['provider_unavailable', 'provider_unavailable'],
+  ])('classifies the CLI code %s', (code, expected) => {
+    expect(
+      observeBitbucketSummaryWrite(shellTool(CREATE, 1, `bb: ${code}\nbb: hint`), TARGET)
+    ).toEqual({
+      kind: 'create',
+      exit: 'non-zero',
+      errorClass: expected as ReviewPublicationSummaryWriteErrorClass,
+    });
+  });
+
+  it('classifies shell and file markers', () => {
+    const cases: Array<[string, number, ReviewPublicationSummaryWriteErrorClass]> = [
+      [`bash: ${SCRATCH}: No such file or directory`, 1, 'invalid_input'],
+      [`/bin/bash: line 1: ${SCRATCH}: No such file or directory`, 1, 'invalid_input'],
+      [`zsh: no such file or directory: ${SCRATCH}`, 1, 'invalid_input'],
+      [`sh: 1: cannot open ${SCRATCH}: No such file`, 1, 'invalid_input'],
+      [`sh: 1: cannot open ${SCRATCH}: Permission denied`, 1, 'environment_error'],
+      [`bash: ${SCRATCH}: Permission denied`, 1, 'environment_error'],
+      ['bash: bb: command not found', 127, 'environment_error'],
+      ['/bin/sh: 1: bb: not found', 127, 'environment_error'],
+      ['bash: /usr/local/bin/bb: No such file or directory', 127, 'environment_error'],
+      [
+        'bash: /usr/local/bin/bb: /usr/bin/env: bad interpreter: No such file or directory',
+        127,
+        'environment_error',
+      ],
+      ['', 127, 'environment_error'],
+      ['', 126, 'environment_error'],
+    ];
+    for (const [output, exit, expected] of cases) {
+      expect(observeBitbucketSummaryWrite(shellTool(CREATE, exit, output), TARGET)).toEqual({
+        kind: 'create',
+        exit: 'non-zero',
+        errorClass: expected,
+      });
+    }
+    const UPDATE = `bb comments update 42 99 --input - < ${SCRATCH}`;
+    expect(
+      observeBitbucketSummaryWrite(
+        shellTool(UPDATE, 1, `bash: ${SCRATCH}: No such file or directory`),
+        TARGET
+      )
+    ).toEqual({ kind: 'update', exit: 'non-zero', errorClass: 'invalid_input' });
+  });
+
+  it('requires a shell diagnostic naming the scratch path for the missing-file class', () => {
+    const cases: Array<[string, number]> = [
+      ['provider: No such file or directory', 1],
+      [`No such file or directory: ${SCRATCH}`, 1],
+      ['bash: /tmp/other/input.json: No such file or directory', 1],
+      ['provider: command not found', 1],
+      ['provider: permission denied', 1],
+    ];
+    for (const [output, exit] of cases) {
+      expect(observeBitbucketSummaryWrite(shellTool(CREATE, exit, output), TARGET)).toEqual({
+        kind: 'create',
+        exit: 'non-zero',
+        errorClass: 'unknown',
+      });
+    }
+  });
+
+  it('falls back to unknown for an unrecognized or inherited CLI code or raw output', () => {
+    for (const code of ['new_code', 'constructor', '__proto__', 'toString']) {
+      expect(
+        observeBitbucketSummaryWrite(shellTool(CREATE, 1, `bb: ${code}\nbb: hint`), TARGET)
+      ).toEqual({
+        kind: 'create',
+        exit: 'non-zero',
+        errorClass: 'unknown',
+      });
+    }
+    const raw = `provider says unexpected token secret-value\n${SUMMARY_RESPONSE}`;
+    expect(observeBitbucketSummaryWrite(shellTool(CREATE, 1, raw), TARGET)).toEqual({
+      kind: 'create',
+      exit: 'non-zero',
+      errorClass: 'unknown',
+    });
+    expect(observeBitbucketSummaryWrite(shellTool(CREATE, 1, undefined), TARGET)).toEqual({
+      kind: 'create',
+      exit: 'non-zero',
+      errorClass: 'unknown',
+    });
+  });
+
+  it('records an uncredited write that exited zero', () => {
+    const attempt = observeBitbucketSummaryWrite(shellTool(CREATE, 0, 'not json'), TARGET);
+    expect(attempt).toEqual({ kind: 'create', exit: 'zero' });
+    expect(summaryWriteStopSignal(attempt)).toBe('attempted_exit_zero');
+    expect(summaryWriteErrorClass(attempt)).toBeUndefined();
+  });
+
+  it('records a matching write whose completed tool reported no exit status', () => {
+    const attempt = observeBitbucketSummaryWrite(shellTool(CREATE, undefined), TARGET);
+    expect(attempt).toEqual({ kind: 'create', exit: 'absent' });
+    expect(summaryWriteStopSignal(attempt)).toBe('attempted_no_exit');
+    expect(summaryWriteErrorClass(attempt)).toBeUndefined();
+  });
+
+  it('records no attempt when no write to the trusted pull request was seen', () => {
+    expect(
+      observeBitbucketSummaryWrite(
+        shellTool(`bb comments create 43 --input - < ${SCRATCH}`, 1, SUMMARY_RESPONSE),
+        TARGET
+      )
+    ).toBeNull();
+    expect(
+      observeBitbucketSummaryWrite(
+        shellTool(`bb comments list 42 --input - < ${SCRATCH}`, 0, SUMMARY_RESPONSE),
+        TARGET
+      )
+    ).toBeNull();
+    expect(summaryWriteStopSignal(null)).toBe('not_attempted');
+  });
+
+  it('credits a completed zero-exit write, so the turn records no stop signal', () => {
+    expect(
+      classifyBitbucketPublicationToolPart(shellTool(CREATE, 0, SUMMARY_RESPONSE), TARGET)
+    ).toEqual({ kind: 'verified-bitbucket' });
+  });
+});
+
 describe('provider-neutral recovery decision', () => {
   it('seals on a verified GitLab result and on an exhausted budget', () => {
     expect(
@@ -337,6 +522,44 @@ describe('provider-neutral recovery decision', () => {
       })
     ).toBe('prompt');
   });
+
+  it('keeps every canonical publication error code aligned with its recovery policy', () => {
+    const expected: Record<CodeReviewPublicationErrorCode, PublicationRecoveryDecision> = {
+      locked: 'seal',
+      rate_limited: 'seal',
+      scan_limit: 'seal',
+      forbidden: 'seal',
+      misconfigured: 'seal',
+      rejected_body: 'prompt',
+      unverified: 'prompt',
+    };
+    for (const code of CODE_REVIEW_PUBLICATION_ERROR_CODES) {
+      expect(
+        decidePublicationRecovery({
+          configured: true,
+          turnFailed: false,
+          signal: { kind: 'error', code },
+          budgetUsed: false,
+        })
+      ).toBe(expected[code]);
+      expect(
+        decidePublicationRecovery({
+          configured: true,
+          turnFailed: false,
+          signal: { kind: 'error', code },
+          budgetUsed: true,
+        })
+      ).toBe('seal');
+    }
+    expect(
+      decidePublicationRecovery({
+        configured: true,
+        turnFailed: false,
+        signal: { kind: 'error', code: 'MCP process exited before responding' },
+        budgetUsed: false,
+      })
+    ).toBe('prompt');
+  });
 });
 
 describe('publication signal telemetry class', () => {
@@ -352,7 +575,21 @@ describe('publication signal telemetry class', () => {
     });
   });
 
+  it('recognizes every canonical publication error code and no raw error text', () => {
+    for (const code of CODE_REVIEW_PUBLICATION_ERROR_CODES) {
+      expect(isCodeReviewPublicationErrorCode(code)).toBe(true);
+    }
+    expect(isCodeReviewPublicationErrorCode('MCP process exited before responding')).toBe(false);
+    expect(isCodeReviewPublicationErrorCode('')).toBe(false);
+  });
+
   it('keeps a terminal publish code and never raw error text', () => {
+    for (const code of CODE_REVIEW_PUBLICATION_ERROR_CODES) {
+      expect(publicationSignalClass({ kind: 'error', code }, true, false)).toEqual({
+        signal: 'error',
+        code,
+      });
+    }
     expect(publicationSignalClass({ kind: 'error', code: 'rate_limited' }, true, false)).toEqual({
       signal: 'error',
       code: 'rate_limited',

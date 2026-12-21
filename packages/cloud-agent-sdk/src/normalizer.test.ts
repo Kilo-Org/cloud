@@ -2563,6 +2563,35 @@ describe('normalize', () => {
       ).toBeNull();
     });
 
+    it('accepts an over-limit catalog and preserves every command and status', () => {
+      const commands = Array.from({ length: REMOTE_COMMAND_MAX_COMMANDS + 4 }, (_, index) => ({
+        name: `skill-${index}`,
+        source: 'skill',
+        hints: Array.from({ length: REMOTE_COMMAND_MAX_HINTS + 1 }, (_, hint) => `hint-${hint}`),
+      }));
+      const catalogStatus = { dropped: 2, overLimit: true };
+
+      const result = normalize(createRaw('commands.available', { commands, catalogStatus }));
+
+      expect(result).toEqual({ type: 'commands.available', commands, catalogStatus });
+    });
+
+    it('still rejects an over-limit catalog whose catalogStatus is malformed', () => {
+      const commands = Array.from({ length: REMOTE_COMMAND_MAX_COMMANDS + 1 }, (_, index) => ({
+        name: `skill-${index}`,
+        source: 'skill',
+        hints: [],
+      }));
+      expect(
+        normalize(
+          createRaw('commands.available', {
+            commands,
+            catalogStatus: { dropped: 2, overLimit: 'yes' },
+          })
+        )
+      ).toBeNull();
+    });
+
     it('is not a chat event', () => {
       const result = normalize(createRaw('commands.available', { commands: [] }));
       expect(result).not.toBeNull();

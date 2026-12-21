@@ -6,14 +6,21 @@
 # The base image digest and KILO_CLI_VERSION are pinned so that a deploy which changes
 # nothing here measures the same CLI. Bumping KILO_CLI_VERSION changes what the benchmark
 # measures: read "CLI under test" in the README first.
-FROM node:22-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee
+FROM node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
 ARG KILO_CLI_VERSION=7.8.27
 ENV KILO_DISABLE_AUTOUPDATE=1
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git python3 g++ make \
   && update-ca-certificates \
   && rm -rf /var/lib/apt/lists/* \
-  && npm install -g "@kilocode/cli@${KILO_CLI_VERSION}"
+  && npm install -g "@kilocode/cli@${KILO_CLI_VERSION}" \
+  && groupadd --gid 10001 bench \
+  && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin bench
 WORKDIR /app
 COPY server.mjs ./
+# The untrusted CLI runs as uid/gid 10001: it must not be able to read or modify the root
+# server that holds PID 1's credentials and proxy state.
+RUN chown root:root /app /app/server.mjs \
+  && chmod 0755 /app \
+  && chmod 0600 /app/server.mjs
 EXPOSE 3000
 CMD ["node", "server.mjs"]

@@ -9,12 +9,23 @@ import type { KiloOrganizationOption } from '@/src/shared/kilo-api-client';
 import { getSelectableOrganizationId } from '@/src/shared/organization-selection';
 import { getOrganizationsQueryKey } from '@/src/shared/side-panel-query-options';
 import type { AccountCredential } from '@/src/shared/account-credential';
+import { EXTENSION_UTS_SCOPES } from '@/src/shared/uts-scopes';
 
 const selectedOrganizationStorageKey = 'local:kiloSelectedOrganizationId';
 const fetchFromWindow: FetchLike = (input, init) => fetch(input, init);
 const selectedOrganizationIdSchema = z.string();
+const emptyOrganizationOptions: KiloOrganizationOption[] = [];
+
+const ignoreStorageFailure = (write: Promise<void>): void => {
+  // Persisting the selection is best-effort; a rejected write must not surface as an unhandled rejection.
+  // eslint-disable-next-line promise/prefer-await-to-then -- fire-and-forget storage persistence
+  void write.catch(() => {});
+};
+
+type StorageReadResult = { ok: true; storedOrganizationId: unknown } | { ok: false };
 
 interface UseOrganizationCreditAccountResult {
+  isHydrated: boolean;
   organizationOptions: KiloOrganizationOption[];
   selectOrganization: (organizationId: string) => void;
   selectedOrganizationId: string;
@@ -24,74 +35,132 @@ export const useOrganizationCreditAccount = (
   credential: AccountCredential,
   token: string
 ): UseOrganizationCreditAccountResult => {
-  const [organizationOptions, setOrganizationOptions] = useState<KiloOrganizationOption[]>([]);
+  const [isHydrated, setIsHydrated] = useState(false);
   const [selectedOrganizationId, setSelectedOrganizationId] = useState('');
   const selectedOrganizationIdRef = useRef('');
-  const { data: organizations, isError } = useQuery({
+  const hasExplicitSelection = useRef(false);
+  const storageReadFailedRef = useRef(false);
+  const hasStoredOrganizationRef = useRef(false);
+  const pendingStorageReadRef = useRef<Promise<StorageReadResult> | null>(null);
+  const { data: organizations, isError: isOrganizationsError } = useQuery({
     queryFn: async ({ signal }) =>
       fetchKiloOrganizations({
         apiBaseUrl: credential.apiBaseUrl,
         fetch: fetchFromWindow,
         signal,
-        token: await credential.tokenFor('kilo-api:organizations.read'),
+        token: await credential.tokenFor(EXTENSION_UTS_SCOPES.organizationsRead),
       }),
     queryKey: getOrganizationsQueryKey(token),
   });
+  const organizationOptions = organizations ?? emptyOrganizationOptions;
+  const isOrganizationsUnavailable = isOrganizationsError && organizations === undefined;
+  const effectiveSelectedOrganizationId =
+    isOrganizationsUnavailable && !hasExplicitSelection.current ? '' : selectedOrganizationId;
 
   useEffect(() => {
-    if (organizations === undefined) {
-      if (isError && organizationOptions.length > 0) {
-        setOrganizationOptions([]);
-      }
-      return;
-    }
-
     let isCurrent = true;
+    storageReadFailedRef.current = false;
+    hasStoredOrganizationRef.current = false;
 
-    void (async (): Promise<void> => {
-      const storedOrganizationId = await storage.getItem<string>(selectedOrganizationStorageKey);
+    pendingStorageReadRef.current ??= (async (): Promise<StorageReadResult> => {
+      try {
+        const storedOrganizationId = await storage.getItem<string>(selectedOrganizationStorageKey);
+        return { ok: true, storedOrganizationId };
+      } catch {
+        return { ok: false };
+      }
+    })();
 
+    const pendingStorageRead = pendingStorageReadRef.current;
+    void (async () => {
+      const result = await pendingStorageRead;
+      if (pendingStorageReadRef.current === pendingStorageRead) {
+        pendingStorageReadRef.current = null;
+      }
       if (!isCurrent) {
         return;
       }
 
-      setOrganizationOptions(organizations);
-      const parsedStoredOrganizationId =
-        selectedOrganizationIdSchema.safeParse(storedOrganizationId);
-      const nextOrganizationId = getSelectableOrganizationId({
-        organizations,
-        selectedOrganizationId: selectedOrganizationIdRef.current,
-        storedOrganizationId: parsedStoredOrganizationId.success
-          ? parsedStoredOrganizationId.data
-          : null,
-      });
-
-      selectedOrganizationIdRef.current = nextOrganizationId;
-      setSelectedOrganizationId(nextOrganizationId);
-
-      if (nextOrganizationId === '') {
-        await storage.removeItem(selectedOrganizationStorageKey);
+      if (!result.ok) {
+        if (!hasExplicitSelection.current) {
+          storageReadFailedRef.current = true;
+          selectedOrganizationIdRef.current = '';
+          setSelectedOrganizationId('');
+        }
+        setIsHydrated(true);
+        return;
       }
+
+      if (!hasExplicitSelection.current) {
+        const { storedOrganizationId } = result;
+        hasStoredOrganizationRef.current =
+          storedOrganizationId !== null && storedOrganizationId !== undefined;
+        const parsedStoredOrganizationId =
+          selectedOrganizationIdSchema.safeParse(storedOrganizationId);
+        const nextOrganizationId = parsedStoredOrganizationId.success
+          ? parsedStoredOrganizationId.data
+          : '';
+        selectedOrganizationIdRef.current = nextOrganizationId;
+        setSelectedOrganizationId(nextOrganizationId);
+      }
+      setIsHydrated(true);
     })();
 
     return () => {
       isCurrent = false;
     };
-  }, [isError, organizationOptions.length, organizations]);
+  }, []);
 
-  const selectOrganization = (organizationId: string): void => {
-    selectedOrganizationIdRef.current = organizationId;
-    setSelectedOrganizationId(organizationId);
+  const reconciliationOrganizations = isHydrated ? organizations : undefined;
 
-    if (organizationId === '') {
-      void storage.removeItem(selectedOrganizationStorageKey);
+  useEffect(() => {
+    if (reconciliationOrganizations === undefined) {
       return;
     }
 
-    void storage.setItem(selectedOrganizationStorageKey, organizationId);
+    const nextOrganizationId = getSelectableOrganizationId({
+      organizations: reconciliationOrganizations,
+      selectedOrganizationId: selectedOrganizationIdRef.current,
+      storedOrganizationId: null,
+    });
+
+    if (nextOrganizationId !== selectedOrganizationIdRef.current) {
+      selectedOrganizationIdRef.current = nextOrganizationId;
+      setSelectedOrganizationId(nextOrganizationId);
+    }
+
+    if (
+      nextOrganizationId === '' &&
+      !storageReadFailedRef.current &&
+      hasStoredOrganizationRef.current
+    ) {
+      hasStoredOrganizationRef.current = false;
+      ignoreStorageFailure(storage.removeItem(selectedOrganizationStorageKey));
+    }
+  }, [reconciliationOrganizations]);
+
+  const selectOrganization = (organizationId: string): void => {
+    hasExplicitSelection.current = true;
+    selectedOrganizationIdRef.current = organizationId;
+    setSelectedOrganizationId(organizationId);
+    setIsHydrated(true);
+
+    if (organizationId === '') {
+      hasStoredOrganizationRef.current = false;
+      ignoreStorageFailure(storage.removeItem(selectedOrganizationStorageKey));
+      return;
+    }
+
+    hasStoredOrganizationRef.current = true;
+    ignoreStorageFailure(storage.setItem(selectedOrganizationStorageKey, organizationId));
   };
 
-  return { organizationOptions, selectOrganization, selectedOrganizationId };
+  return {
+    isHydrated,
+    organizationOptions,
+    selectOrganization,
+    selectedOrganizationId: effectiveSelectedOrganizationId,
+  };
 };
 
 export const OrganizationCreditAccountSelect = ({

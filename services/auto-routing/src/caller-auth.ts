@@ -7,11 +7,16 @@ import {
 import {
   getWorkerDb,
   kilocode_users,
+  organization_memberships,
+  organization_service_accounts,
+  organization_user_limits,
+  organization_user_usage,
   organizations,
   type OrganizationRole,
   type WorkerDb,
 } from '@kilocode/db';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import {
   extractBearerToken,
   formatError,
@@ -20,20 +25,28 @@ import {
 } from '@kilocode/worker-utils';
 import {
   accountBalanceMicrodollars,
-  findOrganizationMemberBalanceRow,
   createEmailDomainBlacklistCache,
   organizationMemberBalance,
   requestOrganizationId,
 } from '@kilocode/worker-utils/account-access';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { isKiloUserCredentialPepperCurrent } from '@kilocode/worker-utils/kilo-token-pepper';
-import { findEffectiveOrganizationMemberRole } from '@kilocode/worker-utils/organization-membership';
-import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import {
+  organizationMembershipJoinCondition,
+  parentOrganizationMembershipJoinCondition,
+  parentOrganizationsTable,
+  parentOrganizationMembershipsTable,
+  resolveEffectiveOrganizationRole,
+} from '@kilocode/worker-utils/organization-membership';
+import {
+  admitsInteractiveOrganizationCredentialFromRow,
+  organizationSsoDomainsSql,
+} from '@kilocode/worker-utils/organization-sso';
 import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import type { UtsUserGate } from '@kilocode/worker-uts-auth';
 import * as z from 'zod';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { readAutoRoutingSecret } from './secrets';
+import { readAutoRoutingSecret, type StsBrokerEnv } from './secrets';
 import {
   autoRoutingUserGate,
   userBearerEnv,
@@ -90,14 +103,23 @@ export type Caller = {
   organizationId: string | null;
   organizationRole: OrganizationRole | null;
   userBalanceMicrodollars: number;
+  // The organization's balance, read with the caller's account when an organization context is
+  // present; null for a personal request or a missing organization row.
+  organizationBalanceMicrodollars: number | null;
+  // The caller's spendable allowance in the organization, read with the account; only an explicit
+  // organization context has one.
+  organizationMemberBalanceMicrodollars: number | null;
   db: WorkerDb;
 };
 
-type CallerEnv = Pick<Env, 'HYPERDRIVE' | 'STS'> & AutoRoutingUtsEnv;
+type CallerEnv = Pick<Env, 'HYPERDRIVE' | 'STS'> & StsBrokerEnv & AutoRoutingUtsEnv;
 
 const OrganizationIdSchema = z.uuid();
 
 const emailDomainBlacklist = createEmailDomainBlacklistCache();
+
+const monthlyUserLimits = alias(organization_user_limits, 'monthly_organization_user_limits');
+const monthlyUserUsage = alias(organization_user_usage, 'monthly_organization_user_usage');
 
 export function clearEmailDomainBlacklistCache(): void {
   emailDomainBlacklist.clear();
@@ -125,6 +147,191 @@ async function verifyCallerToken(
     throw new CustomRouterError('unauthorized', 'Invalid token');
   }
   return payload;
+}
+
+const callerUserSelection = {
+  api_token_pepper: kilocode_users.api_token_pepper,
+  blocked_at: kilocode_users.blocked_at,
+  blocked_reason: kilocode_users.blocked_reason,
+  google_user_email: kilocode_users.google_user_email,
+  total_microdollars_acquired: kilocode_users.total_microdollars_acquired,
+  microdollars_used: kilocode_users.microdollars_used,
+  is_bot: kilocode_users.is_bot,
+};
+
+type CallerUserRow = {
+  api_token_pepper: string | null;
+  blocked_at: string | null;
+  blocked_reason: string | null;
+  google_user_email: string;
+  total_microdollars_acquired: number;
+  microdollars_used: number;
+  is_bot: boolean;
+};
+
+type CallerOrganizationRow = CallerUserRow & {
+  organization_id: string | null;
+  organization_deleted_at: string | null;
+  organization_parent_organization_id: string | null;
+  organization_external_org_id: string | null;
+  organization_total_microdollars_acquired: number | null;
+  organization_microdollars_used: number | null;
+  organization_require_seats: boolean | null;
+  organization_domains: string[];
+  parent_id: string | null;
+  parent_deleted_at: string | null;
+  parent_parent_organization_id: string | null;
+  parent_external_org_id: string | null;
+  parent_domains: string[];
+  direct_role: OrganizationRole | null;
+  inherited_role: OrganizationRole | null;
+  service_account_id: string | null;
+  service_account_status: string | null;
+  service_account_deleted_at: string | null;
+  microdollar_limit: number | null;
+  microdollar_usage: number | null;
+  monthly_microdollar_limit: number | null;
+  monthly_microdollar_usage: number | null;
+};
+
+async function loadCallerUserRow(db: WorkerDb, userId: string): Promise<CallerUserRow | undefined> {
+  const [row] = await db
+    .select(callerUserSelection)
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, userId))
+    .limit(1);
+  return row;
+}
+
+// Every organization-context lookup authenticates the same user and reads the user's direct and
+// inherited membership, organization balance, member allowance, service-account status, and the
+// organization and parent SSO rows. All of those are primary-key or unique-index lookups, so one
+// statement answers the whole request.
+async function loadCallerOrganizationRow(
+  db: WorkerDb,
+  userId: string,
+  organizationId: string
+): Promise<CallerOrganizationRow | undefined> {
+  const [row] = await db
+    .select({
+      ...callerUserSelection,
+      organization_id: organizations.id,
+      organization_deleted_at: organizations.deleted_at,
+      organization_parent_organization_id: organizations.parent_organization_id,
+      organization_external_org_id: organizations.external_org_id,
+      organization_total_microdollars_acquired: organizations.total_microdollars_acquired,
+      organization_microdollars_used: organizations.microdollars_used,
+      organization_require_seats: organizations.require_seats,
+      organization_domains: organizationSsoDomainsSql(organizations.id),
+      parent_id: parentOrganizationsTable.id,
+      parent_deleted_at: parentOrganizationsTable.deleted_at,
+      parent_parent_organization_id: parentOrganizationsTable.parent_organization_id,
+      parent_external_org_id: parentOrganizationsTable.external_org_id,
+      parent_domains: organizationSsoDomainsSql(parentOrganizationsTable.id),
+      direct_role: organization_memberships.role,
+      inherited_role: parentOrganizationMembershipsTable.role,
+      service_account_id: organization_service_accounts.id,
+      service_account_status: organization_service_accounts.status,
+      service_account_deleted_at: organization_service_accounts.deleted_at,
+      microdollar_limit: organization_user_limits.microdollar_limit,
+      microdollar_usage: organization_user_usage.microdollar_usage,
+      monthly_microdollar_limit: monthlyUserLimits.microdollar_limit,
+      monthly_microdollar_usage: monthlyUserUsage.microdollar_usage,
+    })
+    .from(kilocode_users)
+    .leftJoin(organizations, eq(organizations.id, organizationId))
+    .leftJoin(
+      organization_memberships,
+      organizationMembershipJoinCondition({
+        kiloUserId: userId,
+        organizationIdColumn: organizations.id,
+      })
+    )
+    .leftJoin(
+      parentOrganizationsTable,
+      eq(parentOrganizationsTable.id, organizations.parent_organization_id)
+    )
+    .leftJoin(
+      parentOrganizationMembershipsTable,
+      and(
+        parentOrganizationMembershipJoinCondition(userId),
+        isNull(parentOrganizationsTable.deleted_at)
+      )
+    )
+    .leftJoin(
+      organization_service_accounts,
+      and(
+        eq(organization_service_accounts.kilo_user_id, userId),
+        eq(organization_service_accounts.organization_id, organizations.id)
+      )
+    )
+    .leftJoin(
+      organization_user_limits,
+      and(
+        eq(organization_user_limits.organization_id, organizations.id),
+        eq(organization_user_limits.kilo_user_id, userId),
+        eq(organization_user_limits.limit_type, 'daily')
+      )
+    )
+    .leftJoin(
+      organization_user_usage,
+      and(
+        eq(organization_user_usage.organization_id, organizations.id),
+        eq(organization_user_usage.kilo_user_id, userId),
+        eq(organization_user_usage.limit_type, 'daily'),
+        eq(organization_user_usage.usage_date, sql`(now() AT TIME ZONE 'UTC')::date`)
+      )
+    )
+    .leftJoin(
+      monthlyUserLimits,
+      and(
+        eq(monthlyUserLimits.organization_id, organizations.id),
+        eq(monthlyUserLimits.kilo_user_id, userId),
+        eq(monthlyUserLimits.limit_type, 'monthly')
+      )
+    )
+    .leftJoin(
+      monthlyUserUsage,
+      and(
+        eq(monthlyUserUsage.organization_id, organizations.id),
+        eq(monthlyUserUsage.kilo_user_id, userId),
+        eq(monthlyUserUsage.limit_type, 'monthly'),
+        eq(monthlyUserUsage.usage_date, sql`date_trunc('month', now() AT TIME ZONE 'UTC')::date`)
+      )
+    )
+    .where(eq(kilocode_users.id, userId))
+    .limit(1);
+  return row;
+}
+
+function organizationMemberBalanceMicrodollars(row: CallerOrganizationRow): number {
+  // Billing managers manage credits but cannot spend them; a spend allowance requires a direct
+  // membership in the live organization.
+  if (
+    row.organization_id === null ||
+    row.organization_deleted_at !== null ||
+    row.direct_role === null ||
+    row.direct_role === 'billing_manager'
+  ) {
+    return 0;
+  }
+  // A service account may spend only while active and not deleted.
+  if (
+    row.service_account_id !== null &&
+    (row.service_account_status !== 'active' || row.service_account_deleted_at !== null)
+  ) {
+    return 0;
+  }
+  return organizationMemberBalance({
+    microdollar_limit: row.microdollar_limit,
+    microdollar_usage: row.microdollar_usage,
+    monthly_microdollar_limit: row.monthly_microdollar_limit,
+    monthly_microdollar_usage: row.monthly_microdollar_usage,
+    is_bot: row.is_bot,
+    require_seats: row.organization_require_seats ?? false,
+    total_microdollars_acquired: row.organization_total_microdollars_acquired ?? 0,
+    microdollars_used: row.organization_microdollars_used ?? 0,
+  }).balanceMicrodollars;
 }
 
 // Both credentials still need a live account, an allowed email domain and effective membership
@@ -165,18 +372,18 @@ export async function authenticateCaller(
   }
 
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 });
-  const [user] = await db
-    .select({
-      api_token_pepper: kilocode_users.api_token_pepper,
-      blocked_at: kilocode_users.blocked_at,
-      blocked_reason: kilocode_users.blocked_reason,
-      google_user_email: kilocode_users.google_user_email,
-      total_microdollars_acquired: kilocode_users.total_microdollars_acquired,
-      microdollars_used: kilocode_users.microdollars_used,
-    })
-    .from(kilocode_users)
-    .where(eq(kilocode_users.id, userId))
-    .limit(1);
+  // A non-UUID organization id never reaches the uuid column: the account read uses the user row
+  // alone and the id is rejected after the account and blocked-domain checks.
+  const organizationIdValid =
+    organizationId !== null && OrganizationIdSchema.safeParse(organizationId).success;
+  let organizationRow: CallerOrganizationRow | undefined;
+  let user: CallerUserRow | undefined;
+  if (organizationIdValid && organizationId !== null) {
+    organizationRow = await loadCallerOrganizationRow(db, userId, organizationId);
+    user = organizationRow;
+  } else {
+    user = await loadCallerUserRow(db, userId);
+  }
   if (
     !user ||
     (legacyPayload && !isKiloUserCredentialPepperCurrent(legacyPayload, user.api_token_pepper))
@@ -207,26 +414,50 @@ export async function authenticateCaller(
   if (blacklisted) throw new CustomRouterError('forbidden', 'Access denied');
 
   let organizationRole: OrganizationRole | null = null;
+  let organizationBalanceMicrodollars: number | null = null;
+  let organizationMemberBalanceMicrodollarsValue: number | null = null;
   if (organizationId !== null) {
-    if (!OrganizationIdSchema.safeParse(organizationId).success) {
+    if (!organizationIdValid) {
       throw new CustomRouterError('invalid_request', 'Invalid organization ID');
     }
-    // The organization context resolves through the effective-membership rule: a direct
-    // membership, or a permitted parent-organization role on a live parent.
-    organizationRole = await findEffectiveOrganizationMemberRole(db, {
-      kiloUserId: userId,
-      organizationId,
-    });
-    if (organizationRole === null) {
+    const row = organizationRow;
+    if (row === undefined || row.organization_id === null || row.organization_deleted_at !== null) {
       throw new CustomRouterError('forbidden', 'Not a member of the organization');
     }
+    const rowOrganizationId = row.organization_id;
+    // The organization context resolves through the effective-membership rule: a direct
+    // membership in a live organization, or a permitted parent-organization role on a live
+    // parent.
+    const inheritedRole = row.parent_deleted_at === null ? row.inherited_role : null;
+    const role = resolveEffectiveOrganizationRole(row.direct_role, inheritedRole);
+    if (role === null) {
+      throw new CustomRouterError('forbidden', 'Not a member of the organization');
+    }
+    organizationRole = role;
+    organizationBalanceMicrodollars = accountBalanceMicrodollars({
+      total_microdollars_acquired: row.organization_total_microdollars_acquired ?? 0,
+      microdollars_used: row.organization_microdollars_used ?? 0,
+    });
+    organizationMemberBalanceMicrodollarsValue = organizationMemberBalanceMicrodollars(row);
     // An interactive user token answers to the organization's live SSO policy. A workload or
     // delegated token keeps its grant-based admission.
     if (credential.kind === 'uts' && isInteractiveUserUtsGrant(credential.claims)) {
       let admitted: boolean;
       try {
-        admitted = await admitsInteractiveOrganizationCredential(db, {
+        admitted = await admitsInteractiveOrganizationCredentialFromRow(db, {
           organizationId,
+          organization: {
+            id: rowOrganizationId,
+            deletedAt: row.organization_deleted_at,
+            domains: row.organization_domains,
+            parentOrganizationId: row.organization_parent_organization_id,
+            parentId: row.parent_id,
+            parentDeletedAt: row.parent_deleted_at,
+            parentDomains: row.parent_domains,
+            parentParentOrganizationId: row.parent_parent_organization_id,
+            workosOrganizationId: row.organization_external_org_id,
+            parentWorkosOrganizationId: row.parent_external_org_id,
+          },
           amr: credential.claims.amr,
           ...(credential.claims.org !== undefined && {
             tokenOrganizationId: credential.claims.org,
@@ -262,6 +493,8 @@ export async function authenticateCaller(
     organizationId,
     organizationRole,
     userBalanceMicrodollars: accountBalanceMicrodollars(user),
+    organizationBalanceMicrodollars,
+    organizationMemberBalanceMicrodollars: organizationMemberBalanceMicrodollarsValue,
     db,
   };
 }
@@ -270,25 +503,5 @@ export async function authenticateCaller(
 // the user pays.
 export async function loadPayerBalanceUsd(caller: Caller): Promise<number> {
   if (caller.organizationId === null) return caller.userBalanceMicrodollars / 1_000_000;
-  const row = await findOrganizationMemberBalanceRow(
-    caller.db,
-    caller.organizationId,
-    caller.userId
-  );
-  return row ? organizationMemberBalance(row).balanceMicrodollars / 1_000_000 : 0;
-}
-
-export async function loadOrganizationBalanceUsd(
-  db: WorkerDb,
-  organizationId: string
-): Promise<number> {
-  const [organization] = await db
-    .select({
-      total_microdollars_acquired: organizations.total_microdollars_acquired,
-      microdollars_used: organizations.microdollars_used,
-    })
-    .from(organizations)
-    .where(eq(organizations.id, organizationId))
-    .limit(1);
-  return organization ? accountBalanceMicrodollars(organization) / 1_000_000 : 0;
+  return (caller.organizationMemberBalanceMicrodollars ?? 0) / 1_000_000;
 }

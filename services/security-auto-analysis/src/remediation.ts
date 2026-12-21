@@ -41,15 +41,21 @@ import {
   type SecurityFindingAuditWriterDb,
 } from '@kilocode/worker-utils/security-finding-audit';
 import {
+  RETRYABLE_REMEDIATION_TERMINAL_STATUSES,
   computeSecurityRemediationAnalysisFingerprint,
   decideSecurityRemediationEligibility,
+  isActiveRemediationStatus,
+  isAutomaticRemediationDedupeStatus,
+  isPrOpenedRemediationStatus,
+  isRetryableRemediationTerminalStatus,
   type SecurityRemediationAdmissionRejectionReason,
   type SecurityRemediationOrigin,
 } from '@kilocode/worker-utils/security-remediation-policy';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { resolveSecurityAgentModels } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
   STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
-  productionWebInternalAuth,
+  webInternalSender,
   webInternalCredential,
 } from '@kilocode/worker-utils/web-internal-credential';
 import { and, asc, desc, eq, inArray, isNull, isNotNull, lte, sql } from 'drizzle-orm';
@@ -74,11 +80,14 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { logger, sanitizedExceptionName } from './logger.js';
 import {
+  stsBrokerProof,
   readSecurityAutoAnalysisInternalApiSecret,
   readSecurityAutoAnalysisSecret,
+  type Env,
 } from './secrets';
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { gitHubEgressFetchForOrganization } from './github-egress';
+import { gitTokenReadAuth } from './git-token-rpc-auth';
 import { resolveFindingRepository } from './repository-identity.js';
 import { generateControlToken } from './token.js';
 import {
@@ -96,22 +105,6 @@ const REMEDIATION_PRELAUNCH_FAILURE_CODE = 'PRELAUNCH_TIMEOUT';
 const REMEDIATION_REGISTRATION_UNCONFIRMED_CODE = 'LAUNCH_REGISTRATION_UNCONFIRMED';
 const REMEDIATION_PRELAUNCH_READ_FAILURE_CODE = 'PRELAUNCH_READ_FAILED';
 const APPLY_AUTO_REMEDIATION_SCAN_LIMIT = 200;
-const ACTIVE_ATTEMPT_STATUSES = ['queued', 'launching', 'running'] as const;
-const AUTOMATIC_DEDUPE_STATUSES = [
-  'queued',
-  'launching',
-  'running',
-  'pr_opened',
-  'blocked',
-  'no_changes_needed',
-] as const;
-const RETRYABLE_TERMINAL_STATUSES = [
-  'failed',
-  'blocked',
-  'no_changes_needed',
-  'cancelled',
-] as const;
-
 const PrepareSessionResponseSchema = z.object({
   result: z.object({
     data: z.object({
@@ -477,18 +470,16 @@ async function getBlockState(
 
   const relevant = excludeAttemptId ? rows.filter(row => row.id !== excludeAttemptId) : rows;
   return {
-    hasActiveAttempt: relevant.some(row =>
-      (ACTIVE_ATTEMPT_STATUSES as readonly string[]).includes(row.status)
-    ),
-    hasPrOpened: relevant.some(row => row.status === 'pr_opened'),
+    hasActiveAttempt: relevant.some(row => isActiveRemediationStatus(row.status)),
+    hasPrOpened: relevant.some(row => isPrOpenedRemediationStatus(row.status)),
     hasAutomaticTerminalForFingerprint: relevant.some(
       row =>
         analysisFingerprint !== null &&
         row.analysisFingerprint === analysisFingerprint &&
-        (AUTOMATIC_DEDUPE_STATUSES as readonly string[]).includes(row.status)
+        isAutomaticRemediationDedupeStatus(row.status)
     ),
     hasRetryableTerminalForFinding: relevant.some(row =>
-      (RETRYABLE_TERMINAL_STATUSES as readonly string[]).includes(row.status)
+      isRetryableRemediationTerminalStatus(row.status)
     ),
   };
 }
@@ -526,7 +517,7 @@ export function buildRemediationBranchName(params: {
   );
 }
 
-function buildFindingUrl(env: CloudflareEnv, findingId: string): string {
+function buildFindingUrl(env: Env, findingId: string): string {
   const baseUrl =
     env.SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL?.replace(/\/$/, '') ?? 'https://app.kilo.ai';
   return `${baseUrl}/security-agent/findings?findingId=${findingId}`;
@@ -609,7 +600,7 @@ export function buildRemediationPrepareSessionBody(params: {
 }
 
 async function enqueueRemediationAttempt(
-  env: CloudflareEnv,
+  env: Env,
   attemptId: string,
   dispatchId: string = randomUUID()
 ): Promise<void> {
@@ -851,7 +842,9 @@ export async function admitRemediationAttempt(params: {
           .where(
             and(
               eq(security_remediation_attempts.remediation_id, remediation.id),
-              inArray(security_remediation_attempts.status, [...RETRYABLE_TERMINAL_STATUSES])
+              inArray(security_remediation_attempts.status, [
+                ...RETRYABLE_REMEDIATION_TERMINAL_STATUSES,
+              ])
             )
           )
           .orderBy(desc(security_remediation_attempts.attempt_number))
@@ -870,11 +863,7 @@ export async function admitRemediationAttempt(params: {
       requested_by_user_id: params.requestedByUserId ?? null,
       analysis_fingerprint: acceptedAnalysisFingerprint,
       analysis_completed_at: acceptedAnalysisCompletedAt,
-      remediation_model_slug:
-        runtime.config.remediation_model_slug ??
-        runtime.config.analysis_model_slug ??
-        runtime.config.model_slug ??
-        'anthropic/claude-opus-4.6',
+      remediation_model_slug: resolveSecurityAgentModels(runtime.config).remediationModel,
       branch_name: branchName,
       priority: priorityForOrigin(params.origin),
     } satisfies NewSecurityRemediationAttempt;
@@ -1135,7 +1124,7 @@ async function blockAttempt(params: {
 
 export async function recoverStaleRemediationLaunchAttempts(
   db: WorkerDb,
-  params: { env: CloudflareEnv; claimedBefore: Date; ctx?: ExecutionContext }
+  params: { env: Env; claimedBefore: Date; ctx?: ExecutionContext }
 ): Promise<{ requeuedCount: number; failedCount: number; cancelledCount: number }> {
   const rows = await db
     .select()
@@ -1285,7 +1274,7 @@ async function getAttemptCancellationRequestedAt(
 }
 
 async function interruptCloudAgentSession(params: {
-  env: CloudflareEnv;
+  env: Env;
   authToken: string;
   cloudAgentSessionId: string;
 }): Promise<void> {
@@ -1342,7 +1331,7 @@ async function finalizeAttemptCancellation(params: {
 }
 
 function buildRemediationCallbackTarget(
-  env: CloudflareEnv,
+  env: Env,
   attemptId: string,
   callbackToken: string,
   attemptToken: string
@@ -1350,16 +1339,9 @@ function buildRemediationCallbackTarget(
   url: string;
   headers: { 'X-Callback-Token': string };
 } {
-  const baseUrl =
-    env.SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE === 'web'
-      ? env.SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL.replace(/\/$/, '')
-      : env.SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL.replace(/\/$/, '');
-  const path =
-    env.SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE === 'web'
-      ? `/api/internal/security-remediation-callback/${attemptId}`
-      : `/internal/security-remediation-callback/${attemptId}`;
+  const baseUrl = env.SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL.replace(/\/$/, '');
   return {
-    url: `${baseUrl}${path}?attempt=${encodeURIComponent(attemptToken)}`,
+    url: `${baseUrl}/internal/security-remediation-callback/${attemptId}?attempt=${encodeURIComponent(attemptToken)}`,
     headers: { 'X-Callback-Token': callbackToken },
   };
 }
@@ -1371,7 +1353,7 @@ type LaunchAttemptResult =
 
 async function launchAttempt(params: {
   db: WorkerDb;
-  env: CloudflareEnv;
+  env: Env;
   attempt: SecurityRemediationAttempt;
   finding: SecurityFindingRecord;
   owner: QueueOwner;
@@ -1388,25 +1370,27 @@ async function launchAttempt(params: {
   if (params.finding.provider_repository_id) {
     const resolved = await resolveFindingRepository({
       env: params.env,
+      db: params.db,
       providerRepositoryId: params.finding.provider_repository_id,
       userId: params.actor.id,
       orgId: params.owner.type === 'org' ? params.owner.id : undefined,
       expectedIntegrationId: githubIntegrationId,
+      ctx: params.ctx,
     });
     if (resolved.status !== 'ok') {
       throw new Error('Security remediation repository is unavailable for its repository ID');
     }
     repoFullName = resolved.fullName;
   }
-  const [nextAuthSecret, callbackTokenSecret] = await Promise.all([
-    readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
-    readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx),
-  ]);
+  const nextAuthSecret = await readSecurityAutoAnalysisSecret(
+    params.env,
+    'NEXTAUTH_SECRET',
+    params.ctx
+  );
   const authToken = await generateControlToken(
     params.actor,
     nextAuthSecret,
     resolveRuntimeEnvironment(params.env.ENVIRONMENT),
-    params.env.SHARED_RESOURCE_TOKENS_ENABLED,
     params.owner.type === 'org' ? params.owner.id : undefined
   );
   const attemptToken = randomUUID();
@@ -1416,7 +1400,11 @@ async function launchAttempt(params: {
       params.env,
       params.attempt.id,
       await deriveCallbackToken({
-        secret: callbackTokenSecret,
+        secret: await readSecurityAutoAnalysisSecret(
+          params.env,
+          'CALLBACK_TOKEN_SECRET',
+          params.ctx
+        ),
         scope: 'security-remediation-callback',
         resourceParts: [params.attempt.id, attemptToken],
       }),
@@ -1428,7 +1416,7 @@ async function launchAttempt(params: {
     findingUrl: buildFindingUrl(params.env, params.finding.id),
   });
 
-  const prepareHeaders = await cloudAgentPrepareHeaders(params.env.STS, authToken, params.ctx);
+  const prepareHeaders = await cloudAgentPrepareHeaders(params.env, authToken, params.ctx);
 
   const fenced = await params.db
     .update(security_remediation_attempts)
@@ -1566,7 +1554,7 @@ async function launchAttempt(params: {
 }
 
 export async function processRemediationAttempt(params: {
-  env: CloudflareEnv;
+  env: Env;
   attemptId: string;
   dispatchId: string;
   ctx?: ExecutionContext;
@@ -1805,10 +1793,11 @@ type AttemptRepository = {
 };
 
 async function getGitHubRepositoryForAttempt(params: {
-  env: CloudflareEnv;
+  env: Env;
   db: WorkerDb;
   attempt: SecurityRemediationAttempt;
   owner: QueueOwner;
+  ctx?: ExecutionContext;
 }): Promise<AttemptRepository | null> {
   const actor = await actorForAttempt(params);
   if (!actor) return null;
@@ -1825,10 +1814,12 @@ async function getGitHubRepositoryForAttempt(params: {
   if (finding.providerRepositoryId) {
     const resolved = await resolveFindingRepository({
       env: params.env,
+      db: params.db,
       providerRepositoryId: finding.providerRepositoryId,
       userId: actor.id,
       orgId,
       expectedIntegrationId: finding.platformIntegrationId,
+      ctx: params.ctx,
     });
     return resolved.status === 'ok'
       ? {
@@ -1836,30 +1827,34 @@ async function getGitHubRepositoryForAttempt(params: {
           repoFullName: resolved.fullName,
           apiPath: `repositories/${finding.providerRepositoryId}`,
           repositoryId: Number(finding.providerRepositoryId),
-          githubFetch: gitHubEgressFetchForOrganization(params.env, orgId),
+          githubFetch: resolved.githubFetch,
         }
       : null;
   }
   // Older findings without an ID keep the name-based lookup.
-  const result = await params.env.GIT_TOKEN_SERVICE.getTokenForRepo({
+  const request = {
     githubRepo: params.attempt.repo_full_name,
     userId: actor.id,
     orgId,
     expectedIntegrationId: finding.platformIntegrationId,
-  });
+  };
+  const auth = await gitTokenReadAuth(params.env, params.ctx);
+  const result = await (auth === undefined
+    ? params.env.GIT_TOKEN_SERVICE.getTokenForRepo(request)
+    : params.env.GIT_TOKEN_SERVICE.getTokenForRepo(request, auth));
   return result.success
     ? {
         token: result.token,
         repoFullName: params.attempt.repo_full_name,
         apiPath: `repos/${params.attempt.repo_full_name}`,
         repositoryId: null,
-        githubFetch: gitHubEgressFetchForOrganization(params.env, orgId),
+        githubFetch: await gitHubEgressFetchForOrganization(params.env, params.db, orgId),
       }
     : null;
 }
 
 async function verifyPr(params: {
-  env: CloudflareEnv;
+  env: Env;
   db: WorkerDb;
   attempt: SecurityRemediationAttempt;
   owner: QueueOwner;
@@ -1916,7 +1911,7 @@ async function verifyPr(params: {
 }
 
 async function recoverPrByExpectedBranch(params: {
-  env: CloudflareEnv;
+  env: Env;
   db: WorkerDb;
   attempt: SecurityRemediationAttempt;
   owner: QueueOwner;
@@ -2437,7 +2432,7 @@ async function resolveSecurityLifecycleRecipientUserIds(
  * throws: a push failure must not roll back or fail the terminal persist.
  */
 export async function dispatchSecurityLifecycleEventForFinding(params: {
-  env: CloudflareEnv;
+  env: Env;
   db: WorkerDb;
   findingId: string;
   event: SecurityLifecycleEvent;
@@ -2454,16 +2449,17 @@ export async function dispatchSecurityLifecycleEventForFinding(params: {
     if (!backendUrl) return;
     const url = `${backendUrl}/api/internal/security-agent/notifications`;
     // A push is best effort; without a credential it is dropped like any other failed push.
-    // Production pins `sts`; elsewhere `WEB_INTERNAL_AUTH` selects the lifecycle token or the
-    // internal secret.
+    // Production and the local stack send the lifecycle token; any other development deployment
+    // sends the internal secret.
     const credential = await webInternalCredential(
-      productionWebInternalAuth(params.env, params.env.ENVIRONMENT === 'production'),
+      webInternalSender(params.env, params.env.ENVIRONMENT === 'production'),
       STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
       {
         header: 'X-Internal-Secret',
         secret: () => readSecurityAutoAnalysisInternalApiSecret(params.env),
       },
-      url
+      url,
+      { brokerProof: () => stsBrokerProof(params.env) }
     );
     if (credential.kind === 'unavailable') return;
     const response = await fetch(url, {
@@ -2500,7 +2496,7 @@ export async function dispatchSecurityLifecycleEventForFinding(params: {
 }
 
 async function emitRemediationTerminalLifecycleEvent(params: {
-  env: CloudflareEnv;
+  env: Env;
   db: WorkerDb;
   attempt: SecurityRemediationAttempt;
   status: string;
@@ -2521,7 +2517,7 @@ async function emitRemediationTerminalLifecycleEvent(params: {
 }
 
 export async function finalizeRemediationCallbackFromEnv(params: {
-  env: CloudflareEnv;
+  env: Env;
   attemptId: string;
   attemptToken: string;
   payload: SecurityRemediationCallbackPayload;
@@ -2685,7 +2681,7 @@ export async function finalizeRemediationCallbackFromEnv(params: {
 }
 
 export async function startManualRemediation(params: {
-  env: CloudflareEnv;
+  env: Env;
   request: ManualRemediationStartRequest;
   ctx?: ExecutionContext;
 }): Promise<AdmissionResult> {
@@ -2773,7 +2769,7 @@ export async function startManualRemediation(params: {
 }
 
 export async function applyAutoRemediationCommand(params: {
-  env: CloudflareEnv;
+  env: Env;
   command: ApplyAutoRemediationCommand;
   ctx?: ExecutionContext;
 }): Promise<ApplyAutoRemediationCommandResult> {
@@ -2870,7 +2866,7 @@ export async function applyAutoRemediationCommand(params: {
 
 export async function maybeAdmitAutoRemediationForCompletedAnalysis(params: {
   db: WorkerDb;
-  env: CloudflareEnv;
+  env: Env;
   findingId: string;
   ctx?: ExecutionContext;
 }): Promise<AdmissionResult> {
@@ -2916,7 +2912,7 @@ export async function maybeAdmitAutoRemediationForCompletedAnalysis(params: {
 }
 
 export async function cancelRemediation(params: {
-  env: CloudflareEnv;
+  env: Env;
   request: CancelRemediationRequest;
   ctx?: ExecutionContext;
 }): Promise<{ success: true; status: 'cancelled' | 'cancellation_requested' }> {
@@ -3008,7 +3004,6 @@ export async function cancelRemediation(params: {
       actor,
       nextAuthSecret,
       resolveRuntimeEnvironment(params.env.ENVIRONMENT),
-      params.env.SHARED_RESOURCE_TOKENS_ENABLED,
       owner.type === 'org' ? owner.id : undefined
     );
     await interruptCloudAgentSession({
@@ -3070,7 +3065,7 @@ export async function discoverQueuedRemediationAttempts(
 
 export async function consumeRemediationAttemptBatch(
   batch: MessageBatch<unknown>,
-  env: CloudflareEnv,
+  env: Env,
   ctx?: ExecutionContext
 ): Promise<void> {
   for (const message of batch.messages) {
@@ -3099,7 +3094,7 @@ export async function consumeRemediationAttemptBatch(
 
 export async function consumeApplyAutoRemediationBatch(
   batch: MessageBatch<unknown>,
-  env: CloudflareEnv,
+  env: Env,
   ctx?: ExecutionContext
 ): Promise<void> {
   for (const message of batch.messages) {
@@ -3123,7 +3118,7 @@ export async function consumeApplyAutoRemediationBatch(
 
 export async function consumeRemediationCallbackBatch(
   batch: MessageBatch<unknown>,
-  env: CloudflareEnv,
+  env: Env,
   ctx?: ExecutionContext
 ): Promise<void> {
   for (const message of batch.messages) {

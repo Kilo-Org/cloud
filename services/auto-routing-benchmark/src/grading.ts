@@ -1,4 +1,5 @@
 import type { ClassifierOutput } from '@kilocode/auto-routing-contracts';
+import { parseRegexPattern } from './multiline-regex';
 
 // Golden labels grade every classifier field except confidence. subtaskType
 // is worth less than taskType: a wrong subtype under the right type is a near
@@ -174,6 +175,31 @@ function extractJson(text: string): unknown {
   throw new Error('unbalanced JSON');
 }
 
+function isLineTerminatorCode(code: number): boolean {
+  return code === 0x0a || code === 0x0d || code === 0x2028 || code === 0x2029;
+}
+
+function testMultilineRegexPerLine(pattern: string, flags: string, output: string): boolean {
+  const regex = new RegExp(pattern, flags.replace(/[mg]/g, ''));
+  const length = output.length;
+  let lineStart = 0;
+  let emptyLineResult: boolean | undefined;
+  const testSegment = (start: number, end: number): boolean => {
+    if (start === end) {
+      if (emptyLineResult === undefined) emptyLineResult = regex.test('');
+      return emptyLineResult;
+    }
+    return regex.test(output.slice(start, end));
+  };
+
+  for (let i = 0; i < length; i++) {
+    if (!isLineTerminatorCode(output.charCodeAt(i))) continue;
+    if (testSegment(lineStart, i)) return true;
+    lineStart = i + 1;
+  }
+  return testSegment(lineStart, length);
+}
+
 export function runDeciderCheck(check: MechanicalDeciderCheck, output: string): boolean {
   switch (check.kind) {
     case 'exact': {
@@ -192,8 +218,26 @@ export function runDeciderCheck(check: MechanicalDeciderCheck, output: string): 
     }
     case 'contains_all':
       return check.values.every(v => normalizeAnswer(output).includes(normalizeAnswer(v)));
-    case 'regex':
-      return new RegExp(check.pattern, check.flags).test(output);
+    case 'regex': {
+      const flags = check.flags ?? '';
+      const native = new RegExp(check.pattern, check.flags);
+      // Multiline checks anchored with ^/$ combined with \s* can scan across
+      // line terminators and backtrack quadratically. Patterns that cannot
+      // consume a line terminator are evaluated per line; the rest use the
+      // bounded-state matcher so matches across line terminators keep the
+      // same semantics.
+      if (flags.includes('m')) {
+        const parsed = parseRegexPattern(check.pattern, flags);
+        if (parsed) {
+          if (!flags.includes('y') && !parsed.mayConsumeLineTerminator) {
+            return testMultilineRegexPerLine(check.pattern, flags, output);
+          }
+          const result = parsed.test(output);
+          if (result !== null) return result;
+        }
+      }
+      return native.test(output);
+    }
     case 'json_equal': {
       try {
         return JSON.stringify(extractJson(output)) === JSON.stringify(check.value);

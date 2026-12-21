@@ -47,7 +47,7 @@ export const APP_URL = resolveAppUrl({
   port: process.env.PORT,
 });
 
-export const TRIAL_DURATION_DAYS = 14;
+export { ORGANIZATION_TRIAL_DURATION_DAYS as TRIAL_DURATION_DAYS } from '@kilocode/organization-entitlement';
 
 export const AUTOCOMPLETE_MODEL = 'codestral-2508';
 

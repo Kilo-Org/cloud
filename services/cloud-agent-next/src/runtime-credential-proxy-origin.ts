@@ -16,9 +16,8 @@ import { runtimeCredentialProxyFacadeBaseUrl } from './runtime-credential-proxy.
 /**
  * Proof that a runtime credential proxy request left through the egress of the
  * sandbox that owns its handle. The platform adds it outside the sandbox: the
- * Cloudflare Containers outbound handler sets it, and on Vercel the network
- * policy injects it. Sandbox processes never see the value, so a handle copied
- * out of a sandbox cannot be used from elsewhere.
+ * Cloudflare Containers outbound handler sets it. Sandbox processes never see
+ * the value, so a handle copied out of a sandbox cannot be used from elsewhere.
  */
 export { RUNTIME_PROXY_ORIGIN_HEADER };
 
@@ -26,6 +25,119 @@ const PROOF_CONTEXT = 'kilo-runtime-proxy-origin:v1:';
 const encoder = new TextEncoder();
 /** A proof is an unpadded base64url HMAC-SHA256 (32 bytes). */
 const PROOF_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+
+const FACADE_DESCRIPTOR_CACHE_MAX_ENTRIES = 16;
+const FACADE_DESCRIPTOR_CACHE_TTL_MS = 5 * 60 * 1000;
+const ORIGIN_HMAC_KEY_CACHE_MAX_ENTRIES = 16;
+const ORIGIN_HMAC_KEY_CACHE_TTL_MS = 5 * 60 * 1000;
+const ORIGIN_PROOF_CACHE_MAX_ENTRIES = 1024;
+const ORIGIN_PROOF_CACHE_TTL_MS = 5 * 60 * 1000;
+
+interface CacheEntry<T> {
+  value: T;
+  expiresAt: number;
+}
+
+interface FacadeDescriptor {
+  origin: string;
+  apiPathnamePrefix: string;
+}
+
+const facadeDescriptorCache = new Map<string, CacheEntry<FacadeDescriptor | null>>();
+const hmacKeyCache = new Map<string, CacheEntry<CryptoKey>>();
+const originProofCache = new Map<string, CacheEntry<string>>();
+
+function cacheGet<T>(
+  cache: Map<string, CacheEntry<T>>,
+  key: string,
+  now: number
+): { hit: true; value: T } | { hit: false } {
+  const entry = cache.get(key);
+  if (entry === undefined) return { hit: false };
+  if (entry.expiresAt <= now) {
+    cache.delete(key);
+    return { hit: false };
+  }
+  // Refresh insertion order so eviction removes the least recently used entry.
+  cache.delete(key);
+  cache.set(key, entry);
+  return { hit: true, value: entry.value };
+}
+
+function cacheSet<T>(
+  cache: Map<string, CacheEntry<T>>,
+  key: string,
+  value: T,
+  maxEntries: number,
+  ttlMs: number,
+  now: number
+): void {
+  cache.delete(key);
+  cache.set(key, { value, expiresAt: now + ttlMs });
+  while (cache.size > maxEntries) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
+/** Drops all cached facade descriptors, HMAC keys, and origin proofs. */
+export function clearRuntimeProxyOriginCaches(): void {
+  facadeDescriptorCache.clear();
+  hmacKeyCache.clear();
+  originProofCache.clear();
+}
+
+function facadeDescriptor(workerUrl: string): FacadeDescriptor | null {
+  const now = Date.now();
+  const cached = cacheGet(facadeDescriptorCache, workerUrl, now);
+  if (cached.hit) return cached.value;
+  const facade = runtimeCredentialProxyFacadeBaseUrl(workerUrl);
+  let descriptor: FacadeDescriptor | null = null;
+  if (facade !== null) {
+    const base = new URL(facade);
+    descriptor = {
+      origin: base.origin,
+      apiPathnamePrefix: `${base.pathname.replace(/\/+$/, '')}/api/`,
+    };
+  }
+  cacheSet(
+    facadeDescriptorCache,
+    workerUrl,
+    descriptor,
+    FACADE_DESCRIPTOR_CACHE_MAX_ENTRIES,
+    FACADE_DESCRIPTOR_CACHE_TTL_MS,
+    now
+  );
+  return descriptor;
+}
+
+async function secretFingerprint(secret: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(secret));
+  return Buffer.from(digest).toString('hex');
+}
+
+async function hmacKeyForSecret(secret: string, fingerprint: string): Promise<CryptoKey> {
+  const now = Date.now();
+  const cached = cacheGet(hmacKeyCache, fingerprint, now);
+  if (cached.hit) return cached.value;
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  cacheSet(
+    hmacKeyCache,
+    fingerprint,
+    key,
+    ORIGIN_HMAC_KEY_CACHE_MAX_ENTRIES,
+    ORIGIN_HMAC_KEY_CACHE_TTL_MS,
+    now
+  );
+  return key;
+}
 
 /**
  * Reads a received proof. A value that is not exactly one well-formed proof,
@@ -39,7 +151,7 @@ type OriginEnv = CloudAgentNextSecretsEnv;
 
 /**
  * The proof for one sandbox egress: a keyed MAC over its outbound id (the
- * Containers outbound container id, or the logical sandbox id on Vercel). The
+ * Containers outbound container id). The
  * id alone is derivable from the sandbox id, so it is never the proof itself.
  */
 export async function runtimeProxyOriginProof(
@@ -73,25 +185,29 @@ export async function runtimeProxyOriginProof(
     return null;
   }
   const secret = read.value;
-  const key = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
+  const fingerprint = await secretFingerprint(secret);
+  const proofKey = `${fingerprint}:${outboundId}`;
+  const now = Date.now();
+  const cachedProof = cacheGet(originProofCache, proofKey, now);
+  if (cachedProof.hit) return cachedProof.value;
+  const key = await hmacKeyForSecret(secret, fingerprint);
   const mac = await crypto.subtle.sign('HMAC', key, encoder.encode(PROOF_CONTEXT + outboundId));
-  return Buffer.from(mac).toString('base64url');
+  const proof = Buffer.from(mac).toString('base64url');
+  cacheSet(
+    originProofCache,
+    proofKey,
+    proof,
+    ORIGIN_PROOF_CACHE_MAX_ENTRIES,
+    ORIGIN_PROOF_CACHE_TTL_MS,
+    now
+  );
+  return proof;
 }
 
 /** Facade routes are the `/api/` paths under the facade base; other Worker routes are not. */
-function isFacadeRequest(url: URL, facade: string | null): boolean {
+function isFacadeRequest(url: URL, facade: FacadeDescriptor | null): boolean {
   if (facade === null) return false;
-  const base = new URL(facade);
-  return (
-    url.origin === base.origin &&
-    url.pathname.startsWith(`${base.pathname.replace(/\/+$/, '')}/api/`)
-  );
+  return url.origin === facade.origin && url.pathname.startsWith(facade.apiPathnamePrefix);
 }
 
 /**
@@ -104,7 +220,7 @@ export async function withRuntimeProxyOrigin(
   outboundId: string,
   ctx?: SecretsExecutionContext
 ): Promise<Request> {
-  const facade = env.WORKER_URL ? runtimeCredentialProxyFacadeBaseUrl(env.WORKER_URL) : null;
+  const facade = env.WORKER_URL ? facadeDescriptor(env.WORKER_URL) : null;
   const url = new URL(request.url);
   const needsProof =
     isFacadeRequest(url, facade) ||

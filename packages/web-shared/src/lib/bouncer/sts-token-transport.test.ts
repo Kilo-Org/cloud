@@ -463,6 +463,7 @@ describe('connectBouncerSts', () => {
     status?: number;
     deny?: boolean;
     random?: () => number;
+    lifetime?: number;
   }) {
     const mint = jest.fn<void, [boolean]>();
     const exchangeHeld = jest.fn(async () => options.held.value);
@@ -483,7 +484,7 @@ describe('connectBouncerSts', () => {
                 scope,
                 token: 'sts-token',
                 jti: 'jti',
-                expiresAt: Math.floor(Date.now() / 1000) + 300,
+                expiresAt: Math.floor(Date.now() / 1000) + (options.lifetime ?? 300),
               }
         ),
       });
@@ -572,6 +573,16 @@ describe('connectBouncerSts', () => {
     await expect(token).resolves.toBe('sts-token');
     expect(mint).toHaveBeenCalledWith(true);
     expect(mint).not.toHaveBeenCalledWith(false);
+  });
+
+  it('serves a short token while renewing before the serving margin', async () => {
+    jest.useFakeTimers();
+    const { connected, stsFetch } = connection({ held: { value: true }, lifetime: 90 });
+    expect(connected.tokens.getHeld(DECIDE, ctx).status).toBe('not_held');
+    await jest.advanceTimersByTimeAsync(56_000);
+    expect(connected.tokens.getHeld(DECIDE, ctx).status).toBe('token');
+    await jest.advanceTimersByTimeAsync(20);
+    expect(stsFetch).toHaveBeenCalledTimes(2);
   });
 
   it('answers getHeld synchronously and renews a due token in the background', async () => {

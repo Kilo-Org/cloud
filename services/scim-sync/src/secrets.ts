@@ -1,9 +1,16 @@
 import {
   SecretUnavailableError,
+  workerBrokerProofFromEnv,
   workerSecretsFor,
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+
+export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: string };
+
+export function stsBrokerProof(env: StsBrokerEnv) {
+  return workerBrokerProofFromEnv(env, 'cloudflare-scim-sync', env.ENVIRONMENT);
+}
 
 /**
  * Every secret this Worker reads over STS, by its STS bundle name (design 4.7, canonical names, no
@@ -19,7 +26,7 @@ const BINDINGS = {
 
 /**
  * The legacy shared secret a non-production deployment sends, read from its binding.
- * It is not an STS name: production pins `web:scim.sync` tokens (`productionWebInternalAuth`), so
+ * It is not an STS name: production pins `web:scim.sync` tokens (`webInternalSender`), so
  * no policy grants it.
  */
 const LEGACY_INTERNAL_API_SECRET = 'INTERNAL_API_SECRET';
@@ -28,10 +35,11 @@ export type ScimSyncSecretName = keyof typeof BINDINGS | typeof LEGACY_INTERNAL_
 
 type SecretBinding = string | { get(): Promise<string> };
 
-export type ScimSyncSecretsEnv = Partial<Record<ScimSyncSecretName, SecretBinding>> & {
-  ENVIRONMENT?: string;
-  STS?: BundleBinding;
-};
+export type ScimSyncSecretsEnv = StsBrokerEnv &
+  Partial<Record<ScimSyncSecretName, SecretBinding>> & {
+    ENVIRONMENT?: string;
+    STS?: BundleBinding;
+  };
 
 /**
  * Production reads only STS. Local `development` reads a direct `env` binding (`.dev.vars`)
@@ -51,7 +59,7 @@ export async function readScimSyncSecret(
     if (name === LEGACY_INTERNAL_API_SECRET) {
       throw new Error(`${LEGACY_INTERNAL_API_SECRET} is not configured`);
     }
-    return workerSecretsFor(env.STS).get(name, ctx);
+    return workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) }).get(name, ctx);
   }
   if (name === LEGACY_INTERNAL_API_SECRET) {
     // Production pins the scoped token and no policy grants the shared secret; any other
@@ -65,5 +73,5 @@ export async function readScimSyncSecret(
   }
 
   const binding = env.STS;
-  return workerSecretsFor(binding).get(name, ctx);
+  return workerSecretsFor(binding, { brokerProof: stsBrokerProof(env) }).get(name, ctx);
 }

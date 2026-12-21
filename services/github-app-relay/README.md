@@ -1,21 +1,26 @@
 # GitHub App relay
 
 A small Node service on one GCP VM with a fixed public IP on the Kilo-Org GitHub IP allow list.
-Its single purpose is forwarding production Kilo STS's pinned Kilo Maintainer GitHub App token
-calls (installation lookup, token creation, and token revocation) for Cloudflare Workers whose own
+Its single purpose is forwarding production Kilo STS's pinned GitHub App token calls
+(installation lookup, token creation, and token revocation) for Cloudflare Workers whose own
 egress the allow list refuses.
+
+The allowed GitHub Apps — `kilo-maintainer`, the read-only and cap-limited workflow Apps,
+`kilo-release-committer`, and `kilo-env-sync` — and each App's pinned installation id, owner,
+and slug are defined in `STS_GITHUB_APP_RELAY_INSTALLATIONS` in
+`packages/sts-contracts/src/github-app-token.ts`.
 
 STS (`services/sts`) is the only caller. It holds no GitHub private key and stores no token.
 
 ## Routes
 
-Three exact paths under `/sts-github-app`, zero query parameters, no dot segments, no encoded
-slashes, and no redirects. Every upstream call goes to the fixed origin `https://api.github.com`:
+Exact paths under `/sts-github-app`, zero query parameters, no dot segments, no encoded slashes,
+and no redirects. Every upstream call goes to the fixed origin `https://api.github.com`:
 
 | Method & Path | Upstream GitHub endpoint | Purpose |
 |---|---|---|
-| `GET /sts-github-app/orgs/Kilo-Org/installation` | `GET /orgs/Kilo-Org/installation` | Look up installation `109297838` for `kilo-maintainer` |
-| `POST /sts-github-app/app/installations/109297838/access_tokens` | `POST /app/installations/109297838/access_tokens` | Mint a scoped installation token (`<= 4 KiB` JSON `{ repositories, permissions }`) |
+| `GET /sts-github-app/orgs/Kilo-Org/installation` | `GET /orgs/Kilo-Org/installation` | Look up the installation for the App named by the JWT `iss` |
+| `POST /sts-github-app/app/installations/<installation id>/access_tokens` | `POST /app/installations/<installation id>/access_tokens` | Mint a scoped installation token (`<= 4 KiB` JSON `{ repositories, permissions }`) for one configured App |
 | `DELETE /sts-github-app/installation/token` | `DELETE /installation/token` | Revoke an unverified installation token |
 
 `GET /healthz` answers `ok\n` without credentials and without a log line. Any other path returns
@@ -26,24 +31,23 @@ slashes, and no redirects. Every upstream call goes to the fixed origin `https:/
 - `Kilo-Relay-Authorization: Bearer <STS token>`: a short-lived production STS service token signed
   by STS's own `TokenSignerDO` (`workload: sts`, `audience: github-app-relay`,
   `scope: github-app-relay:sts.github-app-mint`). No external STS policy grants this scope. The
-  relay accepts only `RELAY_STS_ENVIRONMENTS=production` (any other value fails startup) and pins
-  `/sts-github-app/*` exclusively to the **production** STS verifier; non-production tokens are
+  relay pins `/sts-github-app/*` exclusively to the **production** STS verifier; non-production tokens are
   refused with `401`, and if no production verifier is configured every route fails closed with
   `403 not_allowed`.
 - `Authorization`:
-  - On `GET` and `POST`: a short-lived `RS256` GitHub App JWT (`iss: Iv23liaoCOSZgYYc58tR`,
-    lifetime `<= 600 s`).
+  - On `GET` and `POST`: a short-lived `RS256` GitHub App JWT (`iss` matching a configured App's
+    pinned `clientId`, lifetime `<= 600 s`).
   - On `DELETE`: a GitHub installation token (`token <credential>` or `Bearer <credential>`).
 - **Provenance headers:**
   - Every GitHub-forwarded response (200/201/204 and passthrough 401/403/404/422/429 errors) is
     stamped with `x-kilo-relay-upstream: github` and never carries `x-kilo-relay-error`.
   - Every relay-originated refusal (400/401/403/405/413/502/503) carries `x-kilo-relay-error` and
     never carries `x-kilo-relay-upstream`.
-- Upstream `200` responses are verified against `id: 109297838`, `app_slug: kilo-maintainer`, and
-  `account.login: Kilo-Org`. Upstream `201` responses are verified for
-  `repository_selection: "selected"`, exact case-insensitive repository match under `Kilo-Org/`,
-  exact permission match (plus implicit `metadata: read`), and `<= 1 h` expiry; an unverified token
-  is revoked best-effort and rejected with `502`.
+- Upstream `200` responses are verified against the configured installation matching the App JWT's
+  `iss`: its pinned `id`, `app_slug`, and `account.login: Kilo-Org`. Upstream `201` responses are
+  verified for `repository_selection: "selected"`, exact case-insensitive repository match under
+  the pinned owner, exact permission match (plus implicit `metadata: read`), and `<= 1 h` expiry;
+  an unverified token is revoked best-effort and rejected with `502`.
 
 ## Logs
 
@@ -62,7 +66,6 @@ Non-secret environment variables (`deploy/github-app-relay.service`):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `RELAY_STS_ENVIRONMENTS` | `production` | STS environments configured (only `production` authorizes `/sts-github-app/*`) |
 | `RELAY_PUBLIC_URL` | `https://github-app-relay.kiloapps.io` | Public origin for RFC 9728 challenges |
 | `RELAY_PORT` | `8080` | Loopback port Caddy proxies to |
 
@@ -73,6 +76,7 @@ pnpm --filter github-app-relay typecheck
 pnpm --filter github-app-relay lint
 pnpm --filter github-app-relay test
 pnpm --filter github-app-relay build   # dist/server.mjs, the one file the host runs
+bash services/github-app-relay/test/caddy.sh  # Linux amd64, requires network and jq
 ```
 
 ## Deploy
@@ -80,9 +84,16 @@ pnpm --filter github-app-relay build   # dist/server.mjs, the one file the host 
 The host is the e2-micro VM `github-relay` in project `kilocode`, zone `us-central1-a`, with
 reserved regional static IP `136.119.16.41` (`migration-proxy-github-relay`, `us-central1`,
 Premium tier) on the Kilo-Org GitHub IP allow list. Debian 12, no service account, Shielded VM,
-OS Login. Caddy terminates TLS on 443 via Let's Encrypt TLS-ALPN-01; the relay listens on
+OS Login. Caddy serves TLS 1.3 on 443 with X25519MLKEM768 or P-384 key exchange and two-year
+HSTS including subdomains. It obtains a P-384 certificate via Let's Encrypt TLS-ALPN-01 in a
+separate store, preserving the previous certificate for rollback. The relay listens on
 `127.0.0.1:8080` under systemd `github-app-relay.service` with `DynamicUser`. The host holds no
 secret.
+
+Set instance metadata `startup-script` to `deploy/startup.sh` on provisioning and whenever the
+pins change. Deploy also installs the SHA-512-verified upstream Caddy binary on existing hosts
+before validation. It restarts Caddy when the binary or configuration changes. Allow time for
+certificate issuance on the first deploy.
 
 1. **DNS.** `github-app-relay.kiloapps.io A 136.119.16.41` (DNS-only / grey cloud) in the
    `kiloapps.io` Cloudflare zone so Caddy terminates TLS directly. The legacy
@@ -118,6 +129,25 @@ secret.
 - **A bad relay build:** `deploy.sh` rolls back automatically when loopback or external HTTPS
   checks fail. To roll back by hand:
   `sudo cp /opt/github-app-relay/server.mjs.previous /opt/github-app-relay/server.mjs && sudo systemctl restart github-app-relay`.
+- **First Caddy migration:** deploy keeps Debian Caddy installed until the next provisioning
+  run. Automatic rollback restores the Caddyfile and removes the local unit to expose Debian's
+  unit. To do this manually while the package is still installed, restore the previous instance
+  `startup-script` metadata, then run:
+  ```sh
+  sudo install -m 0644 /opt/github-app-relay/Caddyfile.previous /etc/caddy/Caddyfile
+  sudo rm -f /etc/systemd/system/caddy.service && sudo systemctl daemon-reload
+  sudo systemctl reenable caddy && sudo systemctl restart caddy
+  ```
+- **Caddy upgrade:** automatic rollback restores the previous Caddyfile and local unit, not
+  the pinned binary. To revert the binary, restore the last working `deploy/startup.sh`
+  (including `CADDY_VERSION`, `CADDY_SHA512` and the unit) in the repository and as instance
+  metadata `startup-script`.
+  Use a Caddyfile compatible with that version. On the host, run
+  `sudo google_metadata_script_runner startup` and `sudo systemctl restart caddy`, then repeat
+  the HTTPS checks above. Deploy saves an existing local unit as
+  `/opt/github-app-relay/caddy.service.previous` before provisioning. After a successful
+  migration, running `sudo google_metadata_script_runner startup` with the new metadata
+  removes the Debian package without purging its configuration or certificate data.
 - **Node upgrade:** update `NODE_VERSION` and `NODE_SHA256` in `deploy/startup.sh` together with
   `.nvmrc`, update instance metadata `startup-script`, run `sudo google_metadata_script_runner startup`,
   and `sudo systemctl restart github-app-relay`.

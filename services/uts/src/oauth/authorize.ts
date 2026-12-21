@@ -4,18 +4,26 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_EXTENSION_ORG_AGENT_SCOPES,
+  OIDC_PROMPT_VALUES,
   UtsOAuthProviderSchema,
   type OAuthErrorCode,
+  type UtsAcr,
   type UtsOAuthProvider,
+  UTS_ACR_AAL1,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
   UTS_MAX_TOKENS_PER_CALL,
+  type UtsAuthorizationDetails,
   WorkosConnectionIdSchema,
+  acrOfAmr,
+  acrSatisfies,
   audienceOfScope,
   firstPartyClient,
+  isOidcScope,
   isPreregisteredThirdPartyClientId,
+  parseAuthorizationDetails,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { AttestationService } from '../attest/gate';
@@ -25,7 +33,6 @@ import {
   type ClientKeys,
 } from '../bff/client-auth';
 import type { WebClientDeps } from '../bff/deps';
-import { webClientUnavailable } from '../bff/responses';
 import type { authMethod } from '../db/tables';
 import type { UtsConfig } from '../env';
 import type { GrantsAccess, IssueCodeInput } from '../grants/store';
@@ -37,7 +44,7 @@ import {
   orgScopeRefusal,
 } from '../scopes/policy';
 import { requestNetwork } from '../signin/network';
-import { isMailDomain } from '../signin/email/address';
+import { isMailDomain, mailAddress } from '../signin/email/address';
 import { isCliOrgPermissionPolicy } from '../subjects/selected-sso';
 import {
   type ThirdPartyClients,
@@ -47,6 +54,7 @@ import {
 import {
   type ThirdPartyRedirectKind,
   isAllowedThirdPartyRedirect,
+  matchesRegisteredThirdPartyRedirect,
   thirdPartyRedirectKind,
 } from '../third-party/metadata';
 import { randomCredential, sha256 } from '../token/credentials';
@@ -62,15 +70,26 @@ import {
 import { jktOfParameter } from './dpop';
 import { classifyFailure, oauthError, temporarilyUnavailable } from './errors';
 import {
+  acrRequestOf,
   audiencesOfResources,
   paramsOf,
-  parseScopes,
+  parseRequestedScopes,
+  readForm,
   resourceTargetMismatch,
   targetMismatch,
 } from './params';
 import { CodeChallengeSchema } from './pkce';
+import { type SealKey, isPushedRequestUri, resolvePushedRequest } from './pushed-request';
 import { prefersHtml } from '../http-negotiation';
-import { appOriginOf, escapeHtml, page } from '../signin/pages';
+import { openContinuation, sealContinuation } from '../signin/continuation-seal';
+import { uniqueCookie } from '../signin/cookies';
+import {
+  appOriginOf,
+  escapeHtml,
+  grantLimitDescription,
+  ipv6LoopbackRedirectPage,
+  page,
+} from '../signin/pages';
 
 /**
  * GET /authorize: OAuth 2.1 authorization code with PKCE S256 (design 5.4). The client id and the
@@ -80,12 +99,139 @@ import { appOriginOf, escapeHtml, page } from '../signin/pages';
  * until the user approves or denies the request. Otherwise a third party could make `/authorize`
  * an open redirector (RFC 9700 section 4.11.2).
  * The user's sign-in and consent come from the authorization hand-off, which the sign-in and
- * consent screens implement. A POST carries the same query; only the hand-off's confirm page sends
- * one, and its parameters stay those of the URL.
+ * consent screens implement. A POST may carry the request in a form body beside its query
+ * (OAuth 2.1 section 3.1); the hand-off's confirm page POSTs only its own fields to the URL.
+ * A `request_uri` from `POST /par` (RFC 9126) stands for the request its client pushed there.
  */
 
 /** `state` round-trips unchanged; a longer value is refused rather than cut. */
 const MAX_STATE_LENGTH = 1024;
+
+/**
+ * The authorization request's parameters: a POST body naming one starts an authorization, while
+ * a body without any is a hand-off page's own submission.
+ */
+const AUTHORIZATION_REQUEST_PARAMS: ReadonlySet<string> = new Set([
+  'client_id',
+  'redirect_uri',
+  'response_type',
+  'response_mode',
+  'request',
+  'request_uri',
+  'state',
+  'scope',
+  'code_challenge',
+  'code_challenge_method',
+  'resource',
+  'dpop_jkt',
+  'org',
+  'prompt',
+  'sso',
+  'domain',
+  'login_hint',
+  'provider',
+  'connection_id',
+  'max_age',
+  'nonce',
+  'acr_values',
+  'authorization_details',
+  UTS_BROWSER_RECOVERY_REQUEST_PARAM,
+]);
+
+/** OIDC Core 3.1.2.1 `nonce`: the bound the code's stored value keeps. */
+const MAX_NONCE_LENGTH = 512;
+
+/**
+ * How long a sealed re-authentication cookie for `prompt=login`, `prompt=create`, `max_age=0` or an
+ * `acr_values` step-up stays usable.
+ */
+const FRESH_AFTER_WINDOW_SECONDS = 10 * 60;
+const FRESH_AFTER_WINDOW_MS = FRESH_AFTER_WINDOW_SECONDS * 1000;
+const OIDC_REAUTH_COOKIE = '__Host-uts_oidc_reauth';
+const OIDC_REAUTH_PURPOSE = 'uts.oidc.reauth.v1';
+const OIDC_CREATE_REAUTH_PURPOSE = 'uts.oidc.create.v1';
+const OIDC_RETRY_AFTER_SECONDS = 2;
+
+const OidcReauthStampSchema = z.strictObject({
+  clientId: z.string().min(1),
+  codeChallenge: z.string().min(1),
+  freshAfterMs: z.number().int().positive(),
+});
+
+async function readOidcReauthStamp(
+  request: Request,
+  key: Uint8Array,
+  clientId: string,
+  codeChallenge: string,
+  nowMs: number,
+  purpose: string = OIDC_REAUTH_PURPOSE
+): Promise<number | null> {
+  const raw = uniqueCookie(request.headers.get('Cookie'), OIDC_REAUTH_COOKIE);
+  if (raw === null) return null;
+  const plain = await openContinuation(key, purpose, raw);
+  if (plain === null) return null;
+  try {
+    const parsed = OidcReauthStampSchema.safeParse(JSON.parse(plain));
+    if (!parsed.success) return null;
+    const { freshAfterMs } = parsed.data;
+    if (
+      parsed.data.clientId !== clientId ||
+      parsed.data.codeChallenge !== codeChallenge ||
+      freshAfterMs > nowMs ||
+      freshAfterMs < nowMs - FRESH_AFTER_WINDOW_MS
+    ) {
+      return null;
+    }
+    return freshAfterMs;
+  } catch {
+    return null;
+  }
+}
+
+async function oidcReauthSetCookie(
+  key: Uint8Array,
+  clientId: string,
+  codeChallenge: string,
+  freshAfterMs: number,
+  purpose: string = OIDC_REAUTH_PURPOSE
+): Promise<string> {
+  const sealed = await sealContinuation(
+    key,
+    purpose,
+    JSON.stringify({ clientId, codeChallenge, freshAfterMs })
+  );
+  return `${OIDC_REAUTH_COOKIE}=${sealed}; Path=/; Max-Age=${FRESH_AFTER_WINDOW_SECONDS}; Secure; HttpOnly; SameSite=Lax`;
+}
+
+function clearOidcReauthCookie(): string {
+  return `${OIDC_REAUTH_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`;
+}
+
+function withSetCookie(response: Response, cookie: string): Response {
+  const headers = new Headers(response.headers);
+  headers.append('Set-Cookie', cookie);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+const OIDC_PROMPTS: ReadonlySet<string> = new Set(OIDC_PROMPT_VALUES);
+
+/** The OIDC Core 3.1.2.6 errors a `prompt=none` request answers instead of showing a page. */
+type PromptNoneError = 'login_required' | 'consent_required' | 'interaction_required';
+
+function isPromptNoneError(error: string): error is PromptNoneError {
+  return (
+    error === 'login_required' || error === 'consent_required' || error === 'interaction_required'
+  );
+}
+
+/** A non-negative decimal integer of at most 13 digits (a Unix millisecond), or null. */
+function decimalOf(value: string): number | null {
+  return /^[0-9]{1,13}$/.test(value) ? Number(value) : null;
+}
 
 export type AuthorizingClient =
   | {
@@ -130,6 +276,11 @@ export type PendingAuthorization = {
   /** Canonical: unique and in ascending byte order. */
   scopes: readonly string[];
   audiences: string[];
+  /**
+   * The RFC 8707 resources the request named, canonical: unique and in ascending byte order.
+   * Absent when it named none. A third-party consent is given per resource set (CIMD 10.12).
+   */
+  resources?: readonly string[];
   /** The organization the client asked for (`org`), which the user may change. */
   orgHint: string | null;
   /** A confidential Web recovery must establish a sign-in after this Unix millisecond. */
@@ -137,11 +288,36 @@ export type PendingAuthorization = {
   /** The `kilo-web` sign-in's SSO routing hint, shown first on the sign-in page. */
   signInHint?: AuthorizationSignInHint;
   /**
+   * OIDC Core 3.1.2.1 `login_hint`: a plain address the sign-in page's email fields start with.
+   * Pre-fill only; it never selects, authenticates or restricts an account.
+   */
+  loginHint?: string;
+  /**
    * The WorkOS connection an IdP-initiated sign-in names (`connection_id` on the Web sign-in
    * endpoint). The hand-off may start that connection's SSO flow at once; the callback still
    * checks the profile's connection, organization and verified domain.
    */
   ssoConnectionId?: string;
+  /**
+   * An OpenID Connect request (an OIDC scope): `promptNone` answers with an error instead of any
+   * page (OIDC Core 3.1.2.6), and `freshAfterMs` (from `prompt=login`, `prompt=create` or
+   * `max_age`) needs a sign-in after that Unix millisecond. `promptCreate` (Initiating User
+   * Registration via OpenID Connect 1.0) shows the account-creation page instead of the sign-in
+   * page, even over a live session. `nonce` goes into the ID Token unchanged.
+   */
+  oidc?: { promptNone: boolean; promptCreate?: true; freshAfterMs?: number; nonce: string | null };
+  /**
+   * RFC 9470 step-up (`acr_values` naming only levels above `aal1`): a session below `acr` that
+   * signed in at or before the Unix millisecond `afterMs` signs in again, where a passkey reaches
+   * the level. A newer session below it is approved, and `/authorize` answers
+   * `unmet_authentication_requirements` instead of a code.
+   */
+  stepUp?: { acr: UtsAcr; afterMs: number };
+  /**
+   * The RFC 9396 `authorization_details` of a third-party request: the consent page shows them and
+   * never approves them from an earlier consent, and the code carries them to the grant.
+   */
+  authorizationDetails?: UtsAuthorizationDetails;
 };
 
 type ApprovalSubject = {
@@ -155,12 +331,18 @@ type ApprovalSubject = {
 
 /** A third-party approval names the consent it was given under (design 5.9). */
 export type AuthorizationApproval = ApprovalSubject &
-  ({ clientKind: 'first_party' } | { clientKind: 'third_party'; consentId: string });
+  (
+    | { clientKind: 'first_party' }
+    | { clientKind: 'third_party'; consentId: string; serviceAccountId?: string | null }
+  );
 
 export type HandoffResult =
   | { status: 'approved'; approval: AuthorizationApproval }
   | { status: 'denied' }
-  | { status: 'refused'; error: 'access_denied' | 'temporarily_unavailable' | 'server_error' }
+  | {
+      status: 'refused';
+      error: 'access_denied' | 'temporarily_unavailable' | 'server_error' | PromptNoneError;
+    }
   /** The hand-off needs the user: its response (a sign-in or consent page) goes back as is. */
   | { status: 'interaction'; response: Response };
 
@@ -184,6 +366,12 @@ export type AuthorizeDeps = {
   web: Pick<WebClientDeps, 'keys'>;
   /** Whether a client that needs device attestation is served here (src/attest/gate.ts). */
   attestation: AttestationService;
+  /**
+   * Server-side key that AES-GCM seals the `prompt=login`/`create`/`max_age=0`/step-up re-auth
+   * cookie and the pushed authorization requests (src/oauth/pushed-request.ts), each under its own
+   * purpose. Absent where it is not configured.
+   */
+  sealKey?: SealKey;
 };
 
 /** Marks a content-negotiated `/authorize` error so caches never serve one caller's shape to another. */
@@ -205,6 +393,8 @@ const DIRECT_ERROR_COPY: Partial<Record<OAuthErrorCode, string>> = {
     'This app asked for a sign-in response Kilo does not grant. Return to Kilo and start sign-in again from the app.',
   invalid_target:
     'This app asked to sign in to a service Kilo cannot grant. Return to Kilo and start sign-in again from the app.',
+  invalid_authorization_details:
+    'This app asked for detailed permissions Kilo cannot grant. Return to Kilo and start sign-in again, or contact the app developer.',
 };
 
 /** An error before the redirect URI is trusted: shown, never redirected. */
@@ -270,70 +460,217 @@ function retryPage(
   return withVary(response);
 }
 
-/** A fixed deployment fault (the web client's keys are unconfigured): terminal, never a retry promise. */
-function configFaultPage(appOrigin: string | null): Response {
-  const home =
-    appOrigin === null
-      ? ''
-      : `\n<p><a class="button" href="${escapeHtml(appOrigin)}">Return to Kilo</a></p>`;
-  const response = page(
-    'Sign-in unavailable',
-    'message',
-    `<p>Sign-in is not configured on this environment. Contact support or return to Kilo.</p>${home}`,
-    503
-  );
-  response.headers.set('Referrer-Policy', 'no-referrer');
-  return withVary(response);
+/**
+ * RFC 9126 section 2.3: a refused pushed request answers as the token endpoint does (RFC 6749
+ * section 5.2), never at the redirect URI.
+ */
+function pushedRefusal(error: OAuthErrorCode, description: string): Response {
+  if (error === 'temporarily_unavailable') {
+    return oauthError(error, 503, description, { 'Retry-After': String(OIDC_RETRY_AFTER_SECONDS) });
+  }
+  return oauthError(error, error === 'server_error' ? 500 : 400, description);
 }
 
 function redirect(location: URL): Response {
   return new Response(null, {
     status: 302,
-    headers: { Location: location.toString(), 'Cache-Control': 'no-store' },
+    // RFC 9700 sections 4.2.2 and 4.2.4: the code and state never leak in a Referer.
+    headers: {
+      Location: location.toString(),
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+    },
   });
 }
 
 export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Promise<Response> {
+  return await authorize(request, deps, null);
+}
+
+/**
+ * RFC 9126 section 2.1: checks the pushed `params` of `request` (a `POST /par`) by every rule
+ * `/authorize` applies before its hand-off, and answers with `accept` (given the `client_id` the
+ * request names) once they pass. A refusal is JSON, never a page or a redirect: the check runs as
+ * a GET `/authorize` without the caller's `Accept`, `Sec-Fetch-Mode` or cookies.
+ */
+export async function validatePushedAuthorization(
+  request: Request,
+  params: URLSearchParams,
+  deps: AuthorizeDeps,
+  accept: (clientId: string) => Promise<Response>
+): Promise<Response> {
+  const headers = new Headers(request.headers);
+  for (const name of ['Accept', 'Sec-Fetch-Mode', 'Cookie']) headers.delete(name);
+  const url = new URL(`${deps.config.endpoints.issuer}${UTS_AUTHORIZE_PATH}`);
+  url.search = params.toString();
+  return await authorize(new Request(url, { method: 'GET', headers }), deps, accept);
+}
+
+/** `pushed`: null for `/authorize`; for `/par`, what answers a request that passes every check. */
+async function authorize(
+  request: Request,
+  deps: AuthorizeDeps,
+  pushed: ((clientId: string) => Promise<Response>) | null
+): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'POST') {
     return directError(
       request,
       appOriginOf(deps.config.environment),
       'invalid_request',
-      'use GET',
+      'use GET or POST',
       405,
       { Allow: 'GET, POST' }
     );
   }
-  const searchParams = new URL(request.url).searchParams;
-  const params = paramsOf(searchParams);
+  const originalUrl = new URL(request.url);
+  // OAuth 2.1 section 3.1: `POST /authorize` carries `application/x-www-form-urlencoded` body
+  // parameters beside any query, and a parameter sent in both counts as repeated. Same-origin
+  // confirm/consent forms POST their own fields to `/authorize?<query>`; the hand-off reads those
+  // from the body itself, so a POST with a query reads a copy.
+  let effectiveRequest = request;
+  let searchParams = originalUrl.searchParams;
+  if (request.method === 'POST' && (originalUrl.search === '' || request.body !== null)) {
+    const form = await readForm(originalUrl.search === '' ? request : request.clone());
+    if (form.status === 'invalid') {
+      return directError(
+        request,
+        appOriginOf(deps.config.environment),
+        'invalid_request',
+        form.description
+      );
+    }
+    const merged = new URLSearchParams(originalUrl.searchParams);
+    for (const [name, value] of form.searchParams) merged.append(name, value);
+    searchParams = merged;
+    if (
+      originalUrl.search === '' ||
+      [...form.searchParams.keys()].some(name => AUTHORIZATION_REQUEST_PARAMS.has(name))
+    ) {
+      const effectiveUrl = new URL(request.url);
+      effectiveUrl.search = merged.toString();
+      // Present the initiation as GET to the hand-off so an external POST never masquerades as a
+      // same-origin confirm/consent submission; confirm/consent forms set `action` to this URL.
+      effectiveRequest = new Request(effectiveUrl.toString(), {
+        method: 'GET',
+        headers: request.headers,
+      });
+    }
+  }
+  let params = paramsOf(searchParams);
+  // RFC 9126 section 4: a pushed `request_uri` stands for its client's pushed request, whose
+  // parameters replace every other one. It is spent here, so the hand-off sees (and its pages
+  // return to) the pushed parameters as an ordinary request. Another `request_uri` stays refused
+  // below as a request object reference.
+  if (pushed === null && params.all('request_uri').some(isPushedRequestUri)) {
+    const requestUri = params.one('request_uri');
+    const pushedClientId = params.one('client_id');
+    if (requestUri.status !== 'present' || pushedClientId.status !== 'present') {
+      return directError(
+        effectiveRequest,
+        appOriginOf(deps.config.environment),
+        'invalid_request',
+        'client_id and request_uri are required once'
+      );
+    }
+    const resolution = await resolvePushedRequest(
+      deps.sealKey,
+      deps.grants,
+      pushedClientId.value,
+      requestUri.value,
+      requestNetwork(request).clientIp,
+      Date.now()
+    );
+    if (resolution.status === 'rate_limited') {
+      return prefersHtml(effectiveRequest)
+        ? retryPage(effectiveRequest, 429, resolution.retryAfterSeconds, 'Too many requests.')
+        : withVary(
+            oauthError(
+              'temporarily_unavailable',
+              429,
+              'too many pushed requests from this network',
+              { 'Retry-After': String(resolution.retryAfterSeconds) }
+            )
+          );
+    }
+    if (resolution.status === 'unavailable') {
+      return prefersHtml(effectiveRequest)
+        ? retryPage(
+            effectiveRequest,
+            503,
+            OIDC_RETRY_AFTER_SECONDS,
+            'Sign-in is not available right now.'
+          )
+        : withVary(temporarilyUnavailable(OIDC_RETRY_AFTER_SECONDS));
+    }
+    if (resolution.status === 'failed') {
+      return directError(
+        effectiveRequest,
+        appOriginOf(deps.config.environment),
+        'server_error',
+        'the authorization could not be completed',
+        500
+      );
+    }
+    if (resolution.status === 'refused') {
+      return directError(
+        effectiveRequest,
+        appOriginOf(deps.config.environment),
+        'invalid_request',
+        'request_uri is unknown, expired or already used'
+      );
+    }
+    searchParams = resolution.params;
+    const effectiveUrl = new URL(request.url);
+    effectiveUrl.search = searchParams.toString();
+    effectiveRequest = new Request(effectiveUrl.toString(), {
+      method: 'GET',
+      headers: request.headers,
+    });
+    params = paramsOf(searchParams);
+  }
 
   const clientIdParam = params.one('client_id');
   const redirectParam = params.one('redirect_uri');
   if (clientIdParam.status !== 'present') {
     return directError(
-      request,
+      effectiveRequest,
       appOriginOf(deps.config.environment),
       'invalid_request',
       'client_id is required once'
     );
   }
-  if (redirectParam.status !== 'present') {
+  if (redirectParam.status === 'repeated') {
     return directError(
-      request,
+      effectiveRequest,
       appOriginOf(deps.config.environment),
       'invalid_request',
       'redirect_uri is required once'
     );
   }
-  const redirectUri = redirectParam.value;
   const identity = identifyClient(clientIdParam.value);
   const webClient = firstPartyClient(clientIdParam.value);
+  let redirectUri: string;
   let client: AuthorizingClient;
   let webKeys: ClientKeys | undefined;
+  /** A refusal once the redirect URI is trusted: it goes back there (OAuth 2.1 section 4.1.2.1). */
+  let unserved: { error: OAuthErrorCode; description: string } | null = null;
   if (identity.kind === 'first_party') {
+    if (redirectParam.status === 'present') {
+      redirectUri = redirectParam.value;
+    } else if (identity.client.redirect.kind === 'private_use_scheme') {
+      // OAuth 2.1 section 4.1.1: a client with exactly one registered redirect URI may omit it.
+      redirectUri = identity.client.redirect.uri;
+    } else {
+      return directError(
+        effectiveRequest,
+        appOriginOf(deps.config.environment),
+        'invalid_request',
+        'redirect_uri is required once'
+      );
+    }
     if (!isRegisteredRedirect(identity.client, redirectUri, deps.config)) {
       return directError(
-        request,
+        effectiveRequest,
         appOriginOf(deps.config.environment),
         'invalid_request',
         'redirect_uri is not registered for this client'
@@ -348,12 +685,11 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
           })
         );
       }
-      return directError(
-        request,
-        appOriginOf(deps.config.environment),
-        'unauthorized_client',
-        'this client needs device attestation, which this environment is not configured to verify'
-      );
+      unserved = {
+        error: 'unauthorized_client',
+        description:
+          'this client needs device attestation, which this environment is not configured to verify',
+      };
     }
     client = {
       kind: 'first_party',
@@ -365,13 +701,18 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   } else if (identity.kind === 'third_party') {
     const resolved = await deps.clients(identity.clientId, requestNetwork(request).clientIp);
     if (resolved.kind === 'unavailable') {
-      return prefersHtml(request)
-        ? retryPage(request, 503, resolved.retryAfterSeconds, 'Sign-in is not available right now.')
+      return prefersHtml(effectiveRequest)
+        ? retryPage(
+            effectiveRequest,
+            503,
+            resolved.retryAfterSeconds,
+            'Sign-in is not available right now.'
+          )
         : withVary(temporarilyUnavailable(resolved.retryAfterSeconds));
     }
     if (resolved.kind === 'rate_limited') {
-      return prefersHtml(request)
-        ? retryPage(request, 429, resolved.retryAfterSeconds, 'Too many requests.')
+      return prefersHtml(effectiveRequest)
+        ? retryPage(effectiveRequest, 429, resolved.retryAfterSeconds, 'Too many requests.')
         : withVary(
             oauthError('temporarily_unavailable', 429, 'too many new clients from this network', {
               'Retry-After': String(resolved.retryAfterSeconds),
@@ -380,32 +721,51 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     }
     if (resolved.kind === 'refused')
       return directError(
-        request,
+        effectiveRequest,
         appOriginOf(deps.config.environment),
         'invalid_client',
         publicClientRefusalDescription(resolved.reason),
-        401
+        400
       );
     const record = resolved.client;
     if (!record.authorizationCode) {
       return directError(
-        request,
+        effectiveRequest,
         appOriginOf(deps.config.environment),
         'unauthorized_client',
         'this client does not use authorization_code'
       );
     }
     const preregistered = isPreregisteredThirdPartyClientId(identity.clientId);
-    const validRedirect = preregistered
-      ? isPreregisteredThirdPartyRedirect(redirectUri)
-      : record.redirectUris.includes(redirectUri) && isAllowedThirdPartyRedirect(redirectUri);
-    if (!validRedirect) {
-      return directError(
-        request,
-        appOriginOf(deps.config.environment),
-        'invalid_request',
-        'redirect_uri is not registered for this client'
-      );
+    if (redirectParam.status === 'absent') {
+      // OAuth 2.1 section 4.1.1: a CIMD client with exactly one registered redirect URI may omit
+      // `redirect_uri` at the authorization endpoint.
+      if (
+        preregistered ||
+        record.redirectUris.length !== 1 ||
+        !isAllowedThirdPartyRedirect(record.redirectUris[0])
+      ) {
+        return directError(
+          effectiveRequest,
+          appOriginOf(deps.config.environment),
+          'invalid_request',
+          'redirect_uri is required once'
+        );
+      }
+      redirectUri = record.redirectUris[0];
+    } else {
+      redirectUri = redirectParam.value;
+      const validRedirect = preregistered
+        ? isPreregisteredThirdPartyRedirect(redirectUri)
+        : matchesRegisteredThirdPartyRedirect(record.redirectUris, redirectUri);
+      if (!validRedirect) {
+        return directError(
+          effectiveRequest,
+          appOriginOf(deps.config.environment),
+          'invalid_request',
+          'redirect_uri is not registered for this client'
+        );
+      }
     }
     client = {
       kind: 'third_party',
@@ -414,28 +774,39 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       redirectKind: preregistered ? 'loopback' : thirdPartyRedirectKind(redirectUri),
     };
   } else if (webClient?.kind === 'confidential_web') {
+    const registered = webClient.redirectUris[deps.config.environment];
+    if (redirectParam.status === 'present') {
+      redirectUri = redirectParam.value;
+    } else if (registered.length === 1) {
+      // OAuth 2.1 section 4.1.1: a client with exactly one registered redirect URI may omit it.
+      redirectUri = registered[0];
+    } else {
+      return directError(
+        effectiveRequest,
+        appOriginOf(deps.config.environment),
+        'invalid_request',
+        'redirect_uri is required once'
+      );
+    }
     if (!isRegisteredWebRedirect(webClient, deps.config.environment, redirectUri)) {
       return directError(
-        request,
+        effectiveRequest,
         appOriginOf(deps.config.environment),
         'invalid_request',
         'redirect_uri is not registered for this client'
       );
     }
     const keySet = await deps.web.keys();
-    if (keySet.status !== 'ready')
-      return prefersHtml(request)
-        ? configFaultPage(appOriginOf(deps.config.environment))
-        : withVary(webClientUnavailable());
-    webKeys = keySet.keys;
+    if (keySet.status === 'ready') webKeys = keySet.keys;
+    else unserved = { error: 'temporarily_unavailable', description: 'sign-in is not available' };
     client = { kind: 'confidential_web', clientId: webClient.clientId, name: webClient.name };
   } else {
     return directError(
-      request,
+      effectiveRequest,
       appOriginOf(deps.config.environment),
       'invalid_client',
       publicUnknownClientDescription(clientIdParam.value),
-      401
+      400
     );
   }
 
@@ -448,21 +819,71 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     for (const [name, value] of Object.entries(outcome)) location.searchParams.set(name, value);
     if (state !== null) location.searchParams.set('state', state);
     location.searchParams.set('iss', deps.config.endpoints.issuer);
+    // CSP3 `form-action` has no IPv6 literal syntax, so a POST response returning to `http://[::1]`
+    // uses a minimal no-referrer bounce page instead of a 302 redirect.
+    if (
+      request.method === 'POST' &&
+      location.protocol === 'http:' &&
+      location.hostname === '[::1]'
+    ) {
+      return ipv6LoopbackRedirectPage(location);
+    }
     return redirect(location);
   };
   const fail = (error: OAuthErrorCode, description: string): Response =>
-    back({ error, error_description: description });
+    pushed === null
+      ? back({ error, error_description: description })
+      : pushedRefusal(error, description);
   /** An error before the hand-off. */
-  const refuse = (error: OAuthErrorCode, description: string): Response =>
-    client.kind === 'third_party'
-      ? directError(request, appOriginOf(deps.config.environment), error, description)
-      : fail(error, description);
+  const refuse = (error: OAuthErrorCode, description: string): Response => {
+    if (client.kind !== 'third_party') return fail(error, description);
+    const status = error === 'temporarily_unavailable' ? 503 : error === 'server_error' ? 500 : 400;
+    const headers: Record<string, string> =
+      error === 'temporarily_unavailable'
+        ? { 'Retry-After': String(OIDC_RETRY_AFTER_SECONDS) }
+        : {};
+    return directError(
+      effectiveRequest,
+      appOriginOf(deps.config.environment),
+      error,
+      description,
+      status,
+      headers
+    );
+  };
 
   if (stateParam.status === 'repeated' || (state !== null && state.length > MAX_STATE_LENGTH)) {
     return refuse('invalid_request', 'state must appear once and hold at most 1024 characters');
   }
+  if (unserved !== null) return fail(unserved.error, unserved.description);
+  // OAuth 2.0 Multiple Response Type Encoding Practices section 2.1 defines `response_mode`;
+  // RFC 6749 section 4.1.2 and OIDC Core 1.0 section 3.1.2, whose error-response subsections
+  // report an invalid request at the validated redirect URI in the default response mode for
+  // `code`, which is `query`. Third-party clients still receive a direct pre-consent error via
+  // `refuse`.
+  const responseMode = params.one('response_mode');
+  if (
+    responseMode.status === 'repeated' ||
+    (responseMode.status === 'present' && responseMode.value !== 'query')
+  ) {
+    return refuse('invalid_request', 'response_mode must be query');
+  }
+  // OIDC Core 1.0 sections 6.1 and 6.2: discovery publishes `request_parameter_supported: false`
+  // and `request_uri_parameter_supported: false`, so requests carrying either parameter MUST be
+  // refused with the corresponding error code rather than silently processing outer parameters.
+  if (params.all('request').length > 0) {
+    return refuse('request_not_supported', 'request objects are not supported');
+  }
+  if (params.all('request_uri').length > 0) {
+    return refuse('request_uri_not_supported', 'request_uri is not supported');
+  }
+  // RFC 6749 section 4.1.2.1: a missing or repeated parameter is a malformed request; only a
+  // single value other than `code` is an unsupported response type.
   const responseType = params.one('response_type');
-  if (responseType.status !== 'present' || responseType.value !== 'code') {
+  if (responseType.status !== 'present') {
+    return refuse('invalid_request', 'response_type is required once');
+  }
+  if (responseType.value !== 'code') {
     return refuse('unsupported_response_type', 'response_type must be code');
   }
   const challenge = params.one('code_challenge');
@@ -477,14 +898,16 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   }
 
   const scopeParam = params.one('scope');
+  if (scopeParam.status === 'repeated') return refuse('invalid_request', 'scope must appear once');
   const maxScopes =
     client.kind === 'first_party' ? UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES : UTS_MAX_TOKENS_PER_CALL;
-  const requested =
-    scopeParam.status === 'present' ? parseScopes(scopeParam.value, maxScopes) : null;
-  if (requested === null) {
+  const scopes =
+    scopeParam.status === 'present' ? parseRequestedScopes(scopeParam.value, maxScopes) : null;
+  if (scopes === null) {
     return refuse('invalid_scope', `scope must name at most ${maxScopes} UTS scopes once each`);
   }
-  const scopes = requested.sort();
+  scopes.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const oidcRequested = scopes.some(isOidcScope);
   if (clientScopeRefusal(scopes, client, deps.scopes) !== null) {
     return refuse('invalid_scope', 'a requested scope is not registered for this client');
   }
@@ -493,24 +916,27 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   }
 
   const resources = params.all('resource');
+  // One spelling per resource set, so a consent given for it matches the same set named again in
+  // another order or with repeats.
+  const canonicalResources = [...new Set(resources)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   // The web BFF's resource, when it names one, is the UTS issuer, whose account API its
   // bootstrap scope belongs to.
   if (
     client.kind === 'confidential_web' &&
-    resources.some(resource => resource !== deps.config.endpoints.issuer)
+    canonicalResources.some(resource => resource !== deps.config.endpoints.issuer)
   ) {
     return refuse('invalid_target', 'resource must be the UTS issuer');
   }
-  let audiences = [...new Set(scopes.map(audienceOfScope))];
-  if (audiences.length > UTS_MAX_TOKENS_PER_CALL) {
-    return refuse('invalid_target', 'the authorization names too many audiences');
+  if (canonicalResources.length > 16) {
+    return refuse('invalid_target', 'the authorization names too many resources');
   }
-  if (resources.length > 0) {
-    const named = audiencesOfResources(resources, deps.config.environment);
+  let audiences: string[];
+  if (canonicalResources.length > 0) {
+    const named = audiencesOfResources(canonicalResources, deps.config.environment);
     if (
       named === null ||
       targetMismatch(scopes, named) ||
-      resourceTargetMismatch(scopes, resources, deps.config.environment)
+      resourceTargetMismatch(scopes, canonicalResources, deps.config.environment)
     ) {
       return refuse(
         'invalid_target',
@@ -518,6 +944,11 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       );
     }
     audiences = named;
+  } else {
+    audiences = [...new Set(scopes.map(audienceOfScope))];
+    if (audiences.length > UTS_MAX_TOKENS_PER_CALL) {
+      return refuse('invalid_target', 'the authorization names too many audiences');
+    }
   }
 
   // RFC 9449 section 10: a first-party code is bound to the DPoP key of its later token request.
@@ -528,6 +959,30 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     if (dpopJkt === null) return refuse('invalid_request', 'dpop_jkt is required for this client');
   } else if (jktParam.status !== 'absent') {
     return refuse('invalid_request', 'DPoP binding is available to first-party clients only');
+  }
+
+  // RFC 9396 section 5: a malformed `authorization_details`, or one naming a type UTS does not
+  // support, answers `invalid_authorization_details`. Only a third-party grant carries details.
+  const detailsParam = params.one('authorization_details');
+  let authorizationDetails: UtsAuthorizationDetails | undefined;
+  if (detailsParam.status === 'repeated') {
+    return refuse('invalid_request', 'authorization_details must appear once');
+  }
+  if (detailsParam.status === 'present') {
+    if (client.kind !== 'third_party') {
+      return refuse(
+        'invalid_authorization_details',
+        'authorization_details is available to third-party clients only'
+      );
+    }
+    const parsed = parseAuthorizationDetails(detailsParam.value);
+    if (parsed === null) {
+      return refuse(
+        'invalid_authorization_details',
+        'authorization_details must be a JSON array of supported authorization details'
+      );
+    }
+    authorizationDetails = parsed;
   }
 
   const orgParam = params.one('org');
@@ -618,6 +1073,206 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     }
   }
 
+  // OpenID Connect (OIDC Core 3.1.2.1): `nonce`, `prompt` and `max_age` count only beside an OIDC
+  // scope; an OAuth request keeps ignoring them, and `prompt=consent` keeps its review retry.
+  let oidc: PendingAuthorization['oidc'];
+  let oidcReauthCookieToSet: string | null = null;
+  let clearOidcReauth = false;
+  let resolvedReauthFreshAfterMs: number | null = null;
+  /**
+   * The fresh-after stamp shared by `prompt=login`, `prompt=create`, `max_age=0` and `acr_values`
+   * step-up: a sealed cookie bound to this client, challenge and purpose, or a fresh stamp sealed
+   * into a cookie attached to an interaction response. A combined request reads and seals once.
+   */
+  const reauthFreshAfterMs = async (nowMs: number, purpose: string): Promise<number | Response> => {
+    if (resolvedReauthFreshAfterMs !== null) return resolvedReauthFreshAfterMs;
+    const sealKey = deps.sealKey;
+    if (sealKey?.status !== 'on') {
+      return refuse(
+        'temporarily_unavailable',
+        'the authorization service is temporarily unavailable'
+      );
+    }
+    const stamped = await readOidcReauthStamp(
+      effectiveRequest,
+      sealKey.key,
+      client.clientId,
+      challenge.value,
+      nowMs,
+      purpose
+    );
+    if (stamped !== null) {
+      clearOidcReauth = true;
+      resolvedReauthFreshAfterMs = stamped;
+    } else {
+      resolvedReauthFreshAfterMs = nowMs;
+      oidcReauthCookieToSet ??= await oidcReauthSetCookie(
+        sealKey.key,
+        client.clientId,
+        challenge.value,
+        nowMs,
+        purpose
+      );
+    }
+    return resolvedReauthFreshAfterMs;
+  };
+  if (oidcRequested) {
+    const nonceParam = params.one('nonce');
+    if (
+      nonceParam.status === 'repeated' ||
+      (nonceParam.status === 'present' &&
+        (nonceParam.value.length > MAX_NONCE_LENGTH || /\p{Cc}/u.test(nonceParam.value)))
+    ) {
+      return refuse(
+        'invalid_request',
+        `nonce must appear once and hold at most ${MAX_NONCE_LENGTH} characters without control characters`
+      );
+    }
+    const promptParam = params.one('prompt');
+    const prompts = promptParam.status === 'present' ? promptParam.value.split(' ') : [];
+    // Initiating User Registration via OpenID Connect 1.0 section 4: `create` beside another value
+    // can ask for mutually exclusive things, so like `none` it stands alone.
+    if (
+      promptParam.status === 'repeated' ||
+      new Set(prompts).size !== prompts.length ||
+      prompts.some(prompt => !OIDC_PROMPTS.has(prompt)) ||
+      (prompts.length > 1 && (prompts.includes('none') || prompts.includes('create')))
+    ) {
+      return refuse(
+        'invalid_request',
+        'prompt must be none or create alone, or any of login and consent once'
+      );
+    }
+    const maxAgeParam = params.one('max_age');
+    const maxAge = maxAgeParam.status === 'present' ? decimalOf(maxAgeParam.value) : null;
+    if (
+      maxAgeParam.status === 'repeated' ||
+      (maxAgeParam.status === 'present' && maxAge === null)
+    ) {
+      return refuse('invalid_request', 'max_age must be one non-negative number of seconds');
+    }
+    const nowMs = Date.now();
+    const promptNone = prompts.includes('none');
+    const promptCreate = prompts.includes('create');
+    const wantsLogin = prompts.includes('login') || promptCreate || maxAge === 0;
+    let oidcFreshAfterMs: number | undefined;
+    // A pushed request stamps nothing: `/authorize` runs this once it resolves the request.
+    if (wantsLogin && pushed === null) {
+      if (promptNone) {
+        // `prompt=none` with `max_age=0`: no existing session can satisfy a fresh login without
+        // interaction, and any re-auth cookie is ignored.
+        oidcFreshAfterMs = nowMs;
+      } else {
+        // OIDC Core 3.1.2.1 `prompt=login` / `max_age=0`, and `prompt=create`, whose account
+        // creation a live session must not skip: stamp an AES-GCM sealed HttpOnly cookie
+        // bound to `(clientId, codeChallenge)` when showing the sign-in page, so only a browser
+        // that returned from THIS endpoint's own sign-in prompt with a newer `auth_time` passes.
+        const freshAfter = await reauthFreshAfterMs(
+          nowMs,
+          promptCreate ? OIDC_CREATE_REAUTH_PURPOSE : OIDC_REAUTH_PURPOSE
+        );
+        if (freshAfter instanceof Response) return freshAfter;
+        oidcFreshAfterMs = freshAfter;
+      }
+    }
+    if (maxAge !== null && maxAge > 0) {
+      oidcFreshAfterMs = Math.max(oidcFreshAfterMs ?? 0, nowMs - maxAge * 1000);
+    }
+    oidc = {
+      promptNone,
+      ...(promptCreate ? { promptCreate: true as const } : {}),
+      nonce: nonceParam.status === 'present' ? nonceParam.value : null,
+      ...(oidcFreshAfterMs === undefined ? {} : { freshAfterMs: oidcFreshAfterMs }),
+    };
+  }
+  // RFC 9470 section 4: `acr_values` names the levels the client accepts, weakest satisfying. A
+  // request naming none UTS offers is refused at once; one that accepts only a higher level than
+  // `aal1` sends a session below it to sign in again once, stamped like `prompt=login`, so a
+  // sign-in that still misses the level ends in `unmet_authentication_requirements`, not a loop.
+  const acrParam = params.one('acr_values');
+  let requiredAcr: UtsAcr | null = null;
+  if (acrParam.status === 'repeated') {
+    return refuse('invalid_request', 'acr_values must appear once');
+  }
+  if (acrParam.status === 'present') {
+    const acrRequest = acrRequestOf(acrParam.value);
+    if (acrRequest.status === 'invalid') {
+      return refuse(
+        'invalid_request',
+        'acr_values must be space-separated references, each once, of at most 1024 characters'
+      );
+    }
+    if (acrRequest.status === 'unmet') {
+      return refuse(
+        'unmet_authentication_requirements',
+        'none of the requested acr_values is offered'
+      );
+    }
+    requiredAcr = acrRequest.acr;
+  }
+  let stepUp: PendingAuthorization['stepUp'];
+  // A pushed request stamps nothing: `/authorize` runs this once it resolves the request.
+  if (requiredAcr !== null && requiredAcr !== UTS_ACR_AAL1 && pushed === null) {
+    const nowMs = Date.now();
+    if (oidc?.promptNone === true) {
+      stepUp = { acr: requiredAcr, afterMs: nowMs };
+    } else {
+      const freshAfter = await reauthFreshAfterMs(
+        nowMs,
+        oidc?.promptCreate === true ? OIDC_CREATE_REAUTH_PURPOSE : OIDC_REAUTH_PURPOSE
+      );
+      if (freshAfter instanceof Response) return freshAfter;
+      stepUp = { acr: requiredAcr, afterMs: freshAfter };
+    }
+  }
+  /**
+   * OIDC Core 3.1.2.6: a `prompt=none` error goes back to the client, except that a discovered
+   * third-party client's redirect gets it only on HTTPS at the origin of its own `client_id`;
+   * any other redirect sees the error here, so `/authorize` never redirects for an unvetted page
+   * (RFC 9700 section 4.11.2). Dependency failures keep their 503/500 status when answered directly.
+   */
+  const promptNoneFail = (
+    error:
+      | PromptNoneError
+      | 'temporarily_unavailable'
+      | 'server_error'
+      | 'unmet_authentication_requirements'
+  ): Response => {
+    const description =
+      error === 'temporarily_unavailable'
+        ? 'the authorization service is temporarily unavailable'
+        : error === 'server_error'
+          ? 'the authorization could not be completed'
+          : error === 'unmet_authentication_requirements'
+            ? 'the sign-in does not reach the requested authentication level'
+            : 'the authorization needs the user';
+    if (client.kind !== 'third_party' || isPreregisteredThirdPartyClientId(client.clientId)) {
+      return fail(error, description);
+    }
+    let sameOrigin = false;
+    try {
+      const target = new URL(redirectUri);
+      sameOrigin =
+        target.protocol === 'https:' && target.origin === new URL(client.clientId).origin;
+    } catch {
+      sameOrigin = false;
+    }
+    if (sameOrigin) return fail(error, description);
+    const status = error === 'temporarily_unavailable' ? 503 : error === 'server_error' ? 500 : 400;
+    const headers: Record<string, string> =
+      error === 'temporarily_unavailable'
+        ? { 'Retry-After': String(OIDC_RETRY_AFTER_SECONDS) }
+        : {};
+    return directError(
+      effectiveRequest,
+      appOriginOf(deps.config.environment),
+      error,
+      description,
+      status,
+      headers
+    );
+  };
+
   // Routing context only (design §4.3): the sign-in page may ask to show the company form
   // first, and a mobile app may name the provider it starts at once. A malformed or repeated
   // hint is dropped; it never changes the issuer, audience, organization, callback or return
@@ -626,11 +1281,19 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   let ssoConnectionId: string | undefined;
   const sso = params.one('sso');
   const domain = params.one('domain');
+  const loginHintParam = params.one('login_hint');
+  const loginHint =
+    loginHintParam.status === 'present'
+      ? (mailAddress(loginHintParam.value) ?? undefined)
+      : undefined;
   const ssoHint: AuthorizationSignInHint | undefined =
     (sso.status === 'present' && sso.value === 'true') || domain.status === 'present'
       ? {
           kind: 'sso',
-          domain: domain.status === 'present' && isMailDomain(domain.value) ? domain.value : null,
+          domain:
+            domain.status === 'present' && isMailDomain(domain.value)
+              ? domain.value
+              : (loginHint?.slice(loginHint.lastIndexOf('@') + 1) ?? null),
         }
       : undefined;
   const mobileClient = client.kind === 'first_party' && client.clientId === KILO_MOBILE_CLIENT_ID;
@@ -662,19 +1325,36 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     }
   }
 
-  const decision = await deps.handoff(request, {
+  if (pushed !== null) return await pushed(clientIdParam.value);
+  const decision = await deps.handoff(effectiveRequest, {
     client,
     redirectUri,
     scopes,
     audiences,
     orgHint,
+    ...(canonicalResources.length === 0 ? {} : { resources: canonicalResources }),
     ...(freshAfterMs === undefined ? {} : { freshAfterMs }),
     ...(signInHint === undefined ? {} : { signInHint }),
+    ...(loginHint === undefined ? {} : { loginHint }),
     ...(ssoConnectionId === undefined ? {} : { ssoConnectionId }),
+    ...(oidc === undefined ? {} : { oidc }),
+    ...(stepUp === undefined ? {} : { stepUp }),
+    ...(authorizationDetails === undefined ? {} : { authorizationDetails }),
   });
-  if (decision.status === 'interaction') return decision.response;
+  if (decision.status === 'interaction') {
+    return oidcReauthCookieToSet === null
+      ? decision.response
+      : withSetCookie(decision.response, oidcReauthCookieToSet);
+  }
   if (decision.status === 'denied') return fail('access_denied', 'the user denied the request');
   if (decision.status === 'refused') {
+    if (isPromptNoneError(decision.error)) return promptNoneFail(decision.error);
+    if (
+      oidc?.promptNone &&
+      (decision.error === 'temporarily_unavailable' || decision.error === 'server_error')
+    ) {
+      return promptNoneFail(decision.error);
+    }
     return cliOrgPermissionPolicy && decision.error === 'access_denied'
       ? cannotAuthorize()
       : refuse(decision.error, 'the authorization could not be completed');
@@ -682,6 +1362,19 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   const { approval } = decision;
   if (freshAfterMs !== undefined && approval.authTime.getTime() <= freshAfterMs) {
     return fail('access_denied', 'a fresh browser sign-in is required');
+  }
+  if (oidc?.freshAfterMs !== undefined && approval.authTime.getTime() <= oidc.freshAfterMs) {
+    return oidc.promptNone
+      ? promptNoneFail('login_required')
+      : fail('access_denied', 'a fresh browser sign-in is required');
+  }
+  if (requiredAcr !== null && !acrSatisfies(acrOfAmr(approval.amr), requiredAcr)) {
+    return oidc?.promptNone
+      ? promptNoneFail('unmet_authentication_requirements')
+      : fail(
+          'unmet_authentication_requirements',
+          'the sign-in does not reach the requested authentication level'
+        );
   }
   // A recovery request restores one personal session; an approval that selected an organization
   // is a different action and would mint a code the signed request never asked for.
@@ -750,6 +1443,10 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
             : await browserRecoveryCodeChallenge(recoveryRequest),
         authTime: approval.authTime,
         amr: approval.amr,
+        serviceAccountId:
+          approval.clientKind === 'third_party' ? (approval.serviceAccountId ?? null) : null,
+        nonce: oidc?.nonce ?? null,
+        authorizationDetails: authorizationDetails ?? null,
       })
     );
   } catch (error) {
@@ -771,12 +1468,19 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     return fail('invalid_scope', 'a requested scope needs another role in the organization');
   }
   if (outcome.outcome === 'grant_limit') {
-    return fail('access_denied', 'too many grants; disconnect an existing sign-in and retry');
+    return fail(
+      'access_denied',
+      grantLimitDescription(
+        deps.config.environment,
+        client.kind === 'third_party' ? 'third_party' : 'first_party'
+      )
+    );
   }
   if (outcome.outcome !== 'issued') {
     return outcome.outcome === 'consent_required'
       ? fail('access_denied', 'consent is required')
       : cannotAuthorize();
   }
-  return back({ code });
+  const issued = back({ code });
+  return clearOidcReauth ? withSetCookie(issued, clearOidcReauthCookie()) : issued;
 }

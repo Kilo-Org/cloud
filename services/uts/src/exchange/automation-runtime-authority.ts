@@ -9,25 +9,27 @@ import { and, eq, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { UtsDb } from '../db/client';
 import { accounts as accountRows, revocations, workflowGrants, workSources } from '../db/schema';
-import type { OrgAuthorityAnswer } from '../sso-authority/ports';
-import { lockAccount } from '../subjects/authority-locks';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
+import { lockAccounts } from '../subjects/authority-locks';
 import {
-  authorityAnswerFenced,
   orgAuthorityIsMember,
   orgAuthorityRole,
+  originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
-  subjectAuthorityHeld,
+  subjectsAuthorityFenced,
 } from '../subjects/selected-sso';
 import { lockLiveWorkSourceRoot } from '../workflow-grants/work-source-store';
 
 /**
- * The memberships an automation runtime source rests on, read live before its transaction: the
- * grant owner's, the principal's, and, where the source names a root grant, the root owner's.
+ * The authorities an automation runtime source rests on, read live before its transaction: the
+ * grant owner's membership, the principal's membership, the root owner's membership where the
+ * source names a root grant, and the live authority of the source's original WorkOS connection.
  */
 export type AutomationAuthorities = {
   org: OrgAuthorityAnswer | null;
   principal: OrgAuthorityAnswer | null;
   root: OrgAuthorityAnswer | null;
+  sessionSso: OrgAuthority | null;
 };
 
 const actors = {
@@ -86,24 +88,35 @@ export async function automationRuntimePurpose(
     .where(identity)
     .for('share');
   if (candidate === undefined) return null;
-  await lockAccount(tx, candidate.owner, 'share');
-  if (candidate.owner !== source.subject) await lockAccount(tx, source.subject, 'share');
+  await lockAccounts(tx, [candidate.owner, source.subject], 'share');
   // Fence every prefetched membership this mint rests on — the grant owner's and the automation
   // principal's (the subject the token acts as) — not only the authorizer: a prepared hold, or a
   // subject operation newer than either answer, refuses the source. The root answer is fenced
   // inside `lockLiveWorkSourceRoot` above.
-  if (await subjectAuthorityHeld(tx, candidate.owner)) return null;
-  if (candidate.owner !== source.subject && (await subjectAuthorityHeld(tx, source.subject)))
-    return null;
-  if (org !== null && (await authorityAnswerFenced(tx, candidate.owner, authorities.org)))
-    return null;
-  if (org !== null && (await authorityAnswerFenced(tx, source.subject, authorities.principal)))
+  const authorityVersions = new Map<string, number>();
+  if (org !== null) {
+    for (const [subject, answer] of [
+      [candidate.owner, authorities.org],
+      [source.subject, authorities.principal],
+    ] as const) {
+      if (answer === null || answer.kind === 'unavailable') continue;
+      const version = answer.authorityVersion;
+      if (version === undefined) continue;
+      const current = authorityVersions.get(subject);
+      authorityVersions.set(subject, current === undefined ? version : Math.min(current, version));
+    }
+  }
+  if (await subjectsAuthorityFenced(tx, [candidate.owner, source.subject], authorityVersions))
     return null;
   const [authority] = await tx
     .select({
       owner: grant.accountId,
-      ssoConnectionId: workSources.ssoConnectionId,
-      ssoOrganizationId: workSources.ssoOrganizationId,
+      ssoConnectionId: sql<
+        string | null
+      >`coalesce(${workSources.ssoConnectionId}, ${grant.ssoConnectionId})`,
+      ssoOrganizationId: sql<
+        string | null
+      >`coalesce(${workSources.ssoOrganizationId}, ${grant.ssoOrganizationId})`,
     })
     .from(grant)
     .innerJoin(workSources, eq(workSources.grantId, grant.id))
@@ -131,6 +144,13 @@ export async function automationRuntimePurpose(
       )
     );
   if (authority === undefined) return null;
+  if (
+    !originalConnectionLive(authorities.sessionSso, {
+      connection: authority.ssoConnectionId,
+      organization: authority.ssoOrganizationId,
+    })
+  )
+    return null;
   const role = orgAuthorityRole(authorities.org);
   const requirement = utsScopeEntry(source.scope)?.subjects;
   if (

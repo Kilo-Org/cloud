@@ -66,6 +66,7 @@ function recordingNamespace(realNs?: { idFromName(name: string): DurableObjectId
         name,
         resumeLegacyDrain: async () => undefined,
         legacyFloor: async () => 0,
+        legacyHead: async () => undefined,
         noteCustodyStream: async () => undefined,
         custodyCounts: async () => ({ hotCopyParked: 0, axiomOwed: 0 }),
         publicKeys: async () => [],

@@ -287,6 +287,57 @@ describe('relay routing and auth handling', () => {
     ]);
   });
 
+  it('accepts only installation-token expiries within one hour plus two minutes', async () => {
+    const now = 1_700_000_000_000;
+    const headers = { [GITHUB_RELAY_UPSTREAM_HEADER]: GITHUB_RELAY_UPSTREAM_VALUE };
+    const mint = async (expiresAt: number) => {
+      const { tokens } = client(
+        (url, init) => {
+          if (init?.method === 'DELETE') return new Response(null, { status: 204, headers });
+          if (url.endsWith('/orgs/Kilo-Org/installation')) {
+            return Response.json(
+              {
+                id: 109297838,
+                app_slug: 'kilo-maintainer',
+                account: { login: 'Kilo-Org' },
+              },
+              { headers }
+            );
+          }
+          return Response.json(
+            {
+              token: 'ghs_boundary',
+              expires_at: new Date(expiresAt).toISOString(),
+              permissions: { contents: 'read', metadata: 'read' },
+              repositories: [{ full_name: 'Kilo-Org/kilocode' }],
+              repository_selection: 'selected',
+            },
+            { status: 201, headers }
+          );
+        },
+        {
+          baseUrl: 'https://github-app-relay.kiloapps.io/sts-github-app',
+          relayAuth: { token: async () => 'sts-relay-jwt', invalidate: () => undefined },
+        }
+      );
+      await tokens.installation('app-jwt', 'Kilo-Org', 'kilo-maintainer');
+      return await tokens.createInstallationToken(
+        'app-jwt',
+        109297838,
+        ['Kilo-Org/kilocode'],
+        { contents: 'read' },
+        now
+      );
+    };
+
+    expect(await mint(now + 3_720_000)).toMatchObject({ status: 'created' });
+    expect(await mint(now + 3_720_001)).toEqual({
+      status: 'invalid_response',
+      problem: 'the expiry is outside one hour from now',
+      revoked: true,
+    });
+  });
+
   it('evicts the cached relay token and reports unavailable relay_refused on a relay 401', async () => {
     const invalidated: string[] = [];
     const { tokens } = client(
@@ -407,5 +458,100 @@ describe('installation token revocation', () => {
   it('answers false when GitHub cannot be reached', async () => {
     const { tokens } = client('throw');
     expect(await tokens.revokeInstallationToken('ghs_synthetic')).toBe(false);
+  });
+});
+
+describe('organization-only installation token replies', () => {
+  it('accepts an org-only reply without repositories when zero repository permissions are granted', async () => {
+    const now = Date.now();
+    const { tokens, seen } = client(() =>
+      Response.json(
+        {
+          token: 'ghs_org_only',
+          expires_at: new Date(now + 3600_000).toISOString(),
+          permissions: { members: 'read' },
+          repository_selection: 'selected',
+        },
+        { status: 201 }
+      )
+    );
+    expect(
+      await tokens.createInstallationToken(
+        'app-jwt',
+        109297838,
+        ['Kilo-Org/kilocode'],
+        { members: 'read' },
+        now
+      )
+    ).toEqual({
+      status: 'created',
+      token: {
+        token: 'ghs_org_only',
+        expiresAt: now + 3600_000,
+        repositories: [],
+        permissions: { members: 'read' },
+      },
+    });
+    expect(seen).toHaveLength(1);
+  });
+
+  it('rejects and revokes an org-only reply without repositories if metadata:read is attached', async () => {
+    const now = Date.now();
+    const { tokens, seen } = client((_url, init) => {
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      return Response.json(
+        {
+          token: 'ghs_org_only_widened',
+          expires_at: new Date(now + 3600_000).toISOString(),
+          permissions: { members: 'read', metadata: 'read' },
+          repository_selection: 'selected',
+        },
+        { status: 201 }
+      );
+    });
+    expect(
+      await tokens.createInstallationToken(
+        'app-jwt',
+        109297838,
+        ['Kilo-Org/kilocode'],
+        { members: 'read' },
+        now
+      )
+    ).toEqual({
+      status: 'invalid_response',
+      problem: 'the token carries a permission that was not asked for',
+      revoked: true,
+    });
+    expect(seen.map(call => call.method)).toEqual(['POST', 'DELETE']);
+  });
+
+  it('still rejects and revokes a repository-scoped reply when repositories is omitted', async () => {
+    const now = Date.now();
+    const { tokens, seen } = client((_url, init) => {
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      return Response.json(
+        {
+          token: 'ghs_repo_missing',
+          expires_at: new Date(now + 3600_000).toISOString(),
+          permissions: { contents: 'read', metadata: 'read' },
+          repository_selection: 'selected',
+        },
+        { status: 201 }
+      );
+    });
+    expect(
+      await tokens.createInstallationToken(
+        'app-jwt',
+        109297838,
+        ['Kilo-Org/kilocode'],
+        { contents: 'read' },
+        now
+      )
+    ).toEqual({
+      status: 'invalid_response',
+      problem: 'the token answer omitted repositories',
+      revoked: true,
+    });
+    expect(seen.map(call => call.method)).toEqual(['POST', 'DELETE']);
   });
 });

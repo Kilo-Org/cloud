@@ -20,10 +20,6 @@ type TestAgentOptions = {
   };
 };
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
-  isResourceTokenIssuanceEnabled: () => true,
-}));
 jest.mock('@/lib/auth/cloud-agent-workflow-user', () => ({
   prepareCloudAgentWorkflowUser: jest.fn(),
 }));
@@ -76,7 +72,6 @@ jest.mock('@/lib/bot/organization-model', () => ({
 }));
 jest.mock('@/lib/bot/request-logging', () => ({
   updateBotRequest: jest.fn(),
-  linkBotRequestToSession: jest.fn(),
   recordBotRequestCloudAgentSession: jest.fn(),
 }));
 jest.mock('@/lib/slack-bot/github-repository-context', () => ({

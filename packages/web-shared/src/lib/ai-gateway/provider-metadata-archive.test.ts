@@ -97,7 +97,7 @@ function createRequest(
     fraudHeaders: getFraudDetectionHeaders(new Headers()),
     requested_model: MODEL,
     is_free: false,
-    custom_llm_pricing: null,
+    pricing: null,
     promptInfo: { system_prompt_kind: null },
     isStreaming,
     prior_microdollar_usage: 0,

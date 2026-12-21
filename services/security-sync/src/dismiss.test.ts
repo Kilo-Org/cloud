@@ -686,7 +686,14 @@ describe('processSecurityFindingDismissal', () => {
         message: createMessage(),
         githubEgress: () =>
           gitHubEgressFetchForOrganization(
-            { GITHUB_EGRESS_ORG_IDS: organizationId },
+            {},
+            {
+              select: () => ({
+                from: () => ({
+                  where: () => ({ limit: async () => [{ enabled: true }] }),
+                }),
+              }),
+            } as unknown as Parameters<typeof gitHubEgressFetchForOrganization>[1],
             organizationId
           ),
       })

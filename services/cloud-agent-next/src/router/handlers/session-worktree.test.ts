@@ -2,6 +2,11 @@ import { TRPCError } from '@trpc/server';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import type { WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2, type OperationLedgerRow } from '@kilocode/db/schema';
+import {
+  WORKTREE_CHAT_CREATION_FAILED_MESSAGE,
+  WORKTREE_CHAT_REGISTRATION_FAILED_MESSAGE,
+  WORKTREE_SOURCE_NOT_ELIGIBLE_MESSAGE,
+} from '@kilocode/session-ingest-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   SELECTABLE_SANDBOX_ALLOCATIONS,
@@ -20,11 +25,20 @@ import { getWorktreeWorkspacePath } from '../../workspace.js';
 import {
   CreateWorktreeChatInput,
   continuedSiblingIntentFingerprint,
+  createContinuedWorkspaceSibling,
   createSessionWorktreeHandlers,
   runSiblingCreate,
   type SiblingCreateRun,
   type WorktreeSource,
 } from './session-worktree.js';
+
+describe('worktree chat refusal contract', () => {
+  it('pins the stable wire marker values', () => {
+    expect(WORKTREE_SOURCE_NOT_ELIGIBLE_MESSAGE).toBe('worktree_source_not_eligible');
+    expect(WORKTREE_CHAT_CREATION_FAILED_MESSAGE).toBe('worktree_chat_creation_failed');
+    expect(WORKTREE_CHAT_REGISTRATION_FAILED_MESSAGE).toBe('worktree_chat_registration_failed');
+  });
+});
 
 const {
   admitOperationMock,
@@ -113,7 +127,7 @@ const SOURCE_SANDBOX_ID = 'ses-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 const INTERNAL_SECRET = 'test-internal-secret';
 const CURRENT_AUTH_TOKEN = 'current-customer-token';
 const BYOC_PROVIDER_BINDING = {
-  kind: 'vercel',
+  kind: 'aws-ec2',
   source: {
     kind: 'byoc',
     organizationId: ORGANIZATION_ID,
@@ -194,18 +208,11 @@ function sourceMetadataWithPreset(sandboxAllocation: SandboxAllocation): Session
       ...metadata.workspace,
       sandboxId,
       sandboxProvider,
-      ...(sandboxProvider === 'vercel' ? { sandboxProviderBinding: BYOC_PROVIDER_BINDING } : {}),
-      ...(sandboxProvider === 'aws-ec2'
-        ? { sandboxProviderBinding: { ...BYOC_PROVIDER_BINDING, kind: sandboxProvider } }
-        : {}),
+      ...(sandboxProvider === 'aws-ec2' ? { sandboxProviderBinding: BYOC_PROVIDER_BINDING } : {}),
       sandboxAllocation,
       sandboxRoute:
         sandboxAllocation === 'cloudflare-shared'
           ? { kind: 'shared', routeKey: sandboxId }
-          : undefined,
-      providerRuntime:
-        sandboxProvider === 'vercel'
-          ? { provider: 'vercel', sessionId: 'vercel-runtime' }
           : undefined,
       credentialContainment: { github: false, gitlab: false, bitbucket: false, kilocode: false },
     },
@@ -295,6 +302,7 @@ function fixture(options?: {
   omitAuthToken?: boolean;
   omitNextAuthSecret?: boolean;
   worktreeChatAdmission?: WorktreeChatAdmission;
+  legacyTokenOrganizationId?: string;
 }) {
   const userId = options?.userId ?? USER_ID;
   const metadata =
@@ -339,9 +347,15 @@ function fixture(options?: {
       ? { worktreeChatAdmission: options.worktreeChatAdmission }
       : {}),
     ...(options?.botId ? { botId: options.botId } : {}),
+    ...(options?.legacyTokenOrganizationId
+      ? { legacyTokenOrganizationId: options.legacyTokenOrganizationId }
+      : {}),
     request: { headers } as Request,
     env: {
-      CONTAINER_USAGE_METER: { getBillingMode: vi.fn().mockResolvedValue('shadow') },
+      CONTAINER_USAGE_METER: {
+        getBillingMode: vi.fn().mockResolvedValue('shadow'),
+        getBillingPolicy: vi.fn().mockResolvedValue({ policy: 'shadow', admitted: false }),
+      },
       INTERNAL_API_SECRET: INTERNAL_SECRET,
       ...(options?.omitNextAuthSecret
         ? {}
@@ -484,6 +498,37 @@ describe('createWorktreeChat request validation and authorization', () => {
     expect(generateKiloSessionIdMock).not.toHaveBeenCalled();
     expect(createSessionForCloudAgentMock).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: proposed })
+    );
+  });
+
+  it('rejects an organization-bound legacy token creating a personal worktree chat', async () => {
+    const { caller, input } = fixture({ legacyTokenOrganizationId: ORGANIZATION_ID });
+
+    await expect(caller.createWorktreeChat(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(admitOperationMock).not.toHaveBeenCalled();
+    expect(createSessionForCloudAgentMock).not.toHaveBeenCalled();
+  });
+
+  it('accepts a bound organization in another case', async () => {
+    const { caller, input } = fixture({
+      organizationId: ORGANIZATION_ID,
+      legacyTokenOrganizationId: ORGANIZATION_ID,
+    });
+
+    await expect(
+      caller.createWorktreeChat({
+        ...input,
+        kilocodeOrganizationId: ORGANIZATION_ID.toUpperCase(),
+      })
+    ).resolves.toEqual({
+      cloudAgentSessionId: DESTINATION_WORKSPACE_ID,
+      kiloSessionId: DESTINATION_KILO_SESSION_ID,
+      worktreeId: WORKTREE_ID,
+    });
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledWith(
+      expect.anything(),
+      USER_ID,
+      ORGANIZATION_ID
     );
   });
 
@@ -1018,10 +1063,10 @@ describe('createWorktreeChat sandbox preset inheritance', () => {
   );
 
   it.each([
-    { sandboxAllocation: 'vercel-large' },
-    { runtime: { sandboxAllocation: 'vercel-large' } },
-    { workspace: { sandboxAllocation: 'vercel-large' } },
-    { sandboxProvider: 'vercel' },
+    { sandboxAllocation: 'cloudflare-containers-standard-4' },
+    { runtime: { sandboxAllocation: 'cloudflare-containers-standard-4' } },
+    { workspace: { sandboxAllocation: 'cloudflare-containers-standard-4' } },
+    { sandboxProvider: 'cloudflare-containers' },
     { resources: { vcpus: 4, memory: 8192 } },
   ])('rejects direct sibling allocation overrides before side effects: %j', async override => {
     const { caller, input, destinationStub } = fixture({
@@ -1037,10 +1082,10 @@ describe('createWorktreeChat sandbox preset inheritance', () => {
     expect(destinationStub.registerSessionFromMetadata).not.toHaveBeenCalled();
   });
 
-  it.each(['vercel-large', undefined] as const)(
+  it.each(['cloudflare-containers-standard-4', undefined] as const)(
     'rejects same-key replay if the source preset changes to %s',
     async sandboxAllocation => {
-      const metadata = sourceMetadataWithPreset('vercel-small');
+      const metadata = sourceMetadataWithPreset('cloudflare-containers-standard-3');
       const source = ownershipRow({ organizationId: ORGANIZATION_ID });
       const { caller, input, destinationStub } = fixture({
         metadata,
@@ -1069,7 +1114,7 @@ describe('createWorktreeChat sandbox preset inheritance', () => {
   );
 
   it('rejects recovered sibling metadata with a different size on the same provider', async () => {
-    const metadata = sourceMetadataWithPreset('vercel-small');
+    const metadata = sourceMetadataWithPreset('cloudflare-containers-standard-3');
     const source = ownershipRow({ organizationId: ORGANIZATION_ID });
     const { caller, input, destinationStub } = fixture({
       metadata,
@@ -1082,7 +1127,10 @@ describe('createWorktreeChat sandbox preset inheritance', () => {
     await expect(caller.createWorktreeChat(input)).rejects.toThrow('registration response lost');
     const progress = recordOperationProgressMock.mock.calls[0]?.[2] as Record<string, unknown>;
     const registered = destinationMetadata(metadata);
-    registered.workspace = { ...registered.workspace, sandboxAllocation: 'vercel-large' };
+    registered.workspace = {
+      ...registered.workspace,
+      sandboxAllocation: 'cloudflare-containers-standard-4',
+    };
     destinationStub.getMetadata.mockResolvedValueOnce(registered);
     admitOperationMock.mockResolvedValueOnce({
       admission: 'duplicate_reconcile_pending',
@@ -1102,7 +1150,7 @@ describe('createWorktreeChat sandbox preset inheritance', () => {
   });
 
   it('inherits the hosted repository set and rejects a replaced member on reconciliation', async () => {
-    const metadata = sourceMetadataWithPreset('vercel-small');
+    const metadata = sourceMetadataWithPreset('cloudflare-containers-standard-3');
     const integrationId = '123e4567-e89b-42d3-a456-426614174022';
     const hostedGitHubRepositories = {
       integrationId,
@@ -1159,7 +1207,7 @@ describe('createWorktreeChat sandbox preset inheritance', () => {
   });
 
   it('refuses a ledger admission stored in another organization scope', async () => {
-    const metadata = sourceMetadataWithPreset('vercel-small');
+    const metadata = sourceMetadataWithPreset('cloudflare-containers-standard-3');
     const { caller, input, destinationStub } = fixture({
       metadata,
       organizationId: ORGANIZATION_ID,
@@ -1179,7 +1227,7 @@ describe('createWorktreeChat sandbox preset inheritance', () => {
   it.each(['purpose', 'association'] as const)(
     'retains trusted GitHub purpose in siblings and rejects recovered %s substitution',
     async mismatch => {
-      const metadata = sourceMetadataWithPreset('vercel-small');
+      const metadata = sourceMetadataWithPreset('cloudflare-containers-standard-3');
       if (metadata.repository?.type !== 'github') throw new Error('Expected GitHub fixture');
       metadata.repository.githubAccessPurpose = 'agent';
       metadata.repository.githubIntegrationId = '123e4567-e89b-12d3-a456-426614174022';
@@ -1223,7 +1271,7 @@ describe('createWorktreeChat sandbox preset inheritance', () => {
   );
 
   it('replays the inherited preset after rollouts are disabled without re-registering', async () => {
-    const metadata = sourceMetadataWithPreset('vercel-large');
+    const metadata = sourceMetadataWithPreset('cloudflare-containers-standard-4');
     const source = ownershipRow({ organizationId: ORGANIZATION_ID });
     const { caller, context, input, destinationStub } = fixture({
       metadata,
@@ -1233,7 +1281,6 @@ describe('createWorktreeChat sandbox preset inheritance', () => {
     await caller.createWorktreeChat(input);
     const progress = recordOperationProgressMock.mock.calls[0]?.[2] as Record<string, unknown>;
     context.env.SANDBOX_SELECTION_IDS = '';
-    Object.assign(context.env, { VERCEL_TOKEN: '' });
     admitOperationMock.mockResolvedValueOnce({
       admission: 'duplicate_settled',
       row: ledgerRow({
@@ -1492,8 +1539,12 @@ describe('createWorktreeChat ownership, metadata, and control-plane routing', ()
     }
   );
 
-  it.each([undefined, { kind: 'vercel', source: { kind: 'platform' } }] as const)(
-    'rejects a retired Vercel sibling binding %j without creating customer compute',
+  it.each([
+    undefined,
+    { kind: 'vercel', source: { kind: 'platform' } },
+    { ...BYOC_PROVIDER_BINDING, kind: 'vercel' },
+  ] as const)(
+    'rejects a retired Vercel sibling binding %j without creating compute',
     async sandboxProviderBinding => {
       const metadata = sourceMetadata({ organizationId: ORGANIZATION_ID });
       metadata.workspace = {
@@ -1507,9 +1558,10 @@ describe('createWorktreeChat ownership, metadata, and control-plane routing', ()
         organizationId: ORGANIZATION_ID,
         metadata,
       });
-      await expect(caller.createWorktreeChat(input)).rejects.toThrow(
-        'Kilo-paid Vercel compute is retired'
-      );
+      await expect(caller.createWorktreeChat(input)).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'worktree_source_not_eligible',
+      });
       expect(destinationStub.registerSessionFromMetadata).not.toHaveBeenCalled();
       expect(createSessionForCloudAgentMock).not.toHaveBeenCalled();
       expect(admitOperationMock).not.toHaveBeenCalled();
@@ -1517,16 +1569,15 @@ describe('createWorktreeChat ownership, metadata, and control-plane routing', ()
   );
 
   it.each([BYOC_PROVIDER_BINDING] as const)(
-    'inherits the isolated Vercel provider binding %j without copying provider runtime',
+    'inherits the customer provider binding %j',
     async sandboxProviderBinding => {
       const metadata = sourceMetadata({ organizationId: ORGANIZATION_ID });
       metadata.workspace = {
         ...metadata.workspace,
         sandboxId: 'ses-0123456789abcdef',
-        sandboxProvider: 'vercel',
+        sandboxProvider: 'aws-ec2',
         sandboxProviderBinding,
         sandboxRoute: undefined,
-        providerRuntime: { provider: 'vercel', sessionId: 'vercel-instance' },
       };
       const { caller, input, destinationStub } = fixture({
         organizationId: ORGANIZATION_ID,
@@ -1546,7 +1597,7 @@ describe('createWorktreeChat ownership, metadata, and control-plane routing', ()
             identity: expect.objectContaining({ orgId: ORGANIZATION_ID }),
             workspace: expect.objectContaining({
               sandboxId: 'ses-0123456789abcdef',
-              sandboxProvider: 'vercel',
+              sandboxProvider: 'aws-ec2',
               sandboxProviderBinding,
               worktreeId: WORKTREE_ID,
               workspacePath: getWorktreeWorkspacePath(ORGANIZATION_ID, USER_ID, WORKTREE_ID),
@@ -1555,7 +1606,6 @@ describe('createWorktreeChat ownership, metadata, and control-plane routing', ()
         })
       );
       const registration = destinationStub.registerSessionFromMetadata.mock.calls[0]?.[0];
-      expect(registration?.metadata.workspace).not.toHaveProperty('providerRuntime');
       expect(registration?.metadata.repository).not.toHaveProperty('token');
       expect(registration?.metadata.auth.kilocodeToken).toBe(CURRENT_AUTH_TOKEN);
     }
@@ -2123,8 +2173,6 @@ describe('createWorktreeChat registration rollback and unknown-outcome reconcili
 
   describe.each(['transport retry', 'reconciliation'] as const)('%s BYOC inheritance', path => {
     it.each([
-      undefined,
-      { kind: 'vercel', source: { kind: 'platform' } },
       {
         ...BYOC_PROVIDER_BINDING,
         source: { ...BYOC_PROVIDER_BINDING.source, organizationId: OTHER_ORGANIZATION_ID },
@@ -2138,7 +2186,7 @@ describe('createWorktreeChat registration rollback and unknown-outcome reconcili
       metadata.workspace = {
         ...metadata.workspace,
         sandboxId: 'ses-0123456789abcdef',
-        sandboxProvider: 'vercel',
+        sandboxProvider: 'aws-ec2',
         sandboxProviderBinding: BYOC_PROVIDER_BINDING,
         sandboxRoute: undefined,
       };
@@ -2322,6 +2370,37 @@ describe('runSiblingCreate clone registration rollback', () => {
       },
       runtimeAuthorizationSeal: 'callback-runtime-seal',
     });
+  });
+
+  it('reuses a provided workspace source without resolving it again', async () => {
+    const { context, db, sourceStub, destinationStub } = fixture();
+    const source = cloneSource();
+    const selectSpy = db.select as unknown as ReturnType<typeof vi.fn>;
+
+    const result = await createContinuedWorkspaceSibling({
+      db,
+      ctx: context,
+      workspaceId: WORKTREE_ID as WorktreeSource['worktreeId'],
+      organizationId: undefined,
+      operationKey: OPERATION_KEY,
+      sourceKiloSessionId: SOURCE_KILO_SESSION_ID,
+      title: 'continued sibling',
+      agent: { mode: 'code', model: 'test-model' },
+      source,
+    });
+
+    expect(selectSpy).not.toHaveBeenCalled();
+    expect(sourceStub.getMetadata).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      cloudAgentSessionId: DESTINATION_WORKSPACE_ID,
+      kiloSessionId: DESTINATION_KILO_SESSION_ID,
+      worktreeId: WORKTREE_ID,
+    });
+    expect(admitOperationMock).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({ intent: 'continue_workspace_session' })
+    );
+    expect(destinationStub.registerSessionFromMetadata).toHaveBeenCalledTimes(1);
   });
 
   it('keeps onlyIfEmpty cleanup for a non-clone sibling rejection', async () => {

@@ -133,6 +133,17 @@ describe('getOpenRouterReasoningOptions', () => {
 });
 
 describe('getGatewayOpenCodeSettings', () => {
+  test.each(['amazon/ergo-1.0', 'amazon/ergo-1.0:tee', 'ergo-1.0'])(
+    'defaults %s to the Responses API',
+    async model => {
+      const { getGatewayOpenCodeSettings } = await loadModelSettings();
+
+      expect(await getGatewayOpenCodeSettings(model, false)).toMatchObject({
+        ai_sdk_provider: 'openai',
+      });
+    }
+  );
+
   test('derives legacy variants from the reasoning options', async () => {
     const { getGatewayOpenCodeSettings } = await loadModelSettings();
 

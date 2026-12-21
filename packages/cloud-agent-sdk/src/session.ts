@@ -29,6 +29,7 @@ import type {
 } from './transport';
 import { createMemoryStorage } from './storage/memory';
 import type { SessionStorage } from './storage/types';
+import { REMOTE_SESSION_EXIT_NOT_SUPPORTED } from './remote-session-exit-messages';
 import type {
   CloudAgentSessionId,
   KiloSessionId,
@@ -40,8 +41,6 @@ import type {
 
 const REMOTE_SESSION_CREATION_NOT_SUPPORTED =
   'Remote session creation is not supported for the current session';
-const REMOTE_SESSION_EXIT_NOT_SUPPORTED =
-  'Remote session exit is not supported for the current session';
 /**
  * A create needs the active session's own scope. The manager reports this while
  * that scope is not available yet. The message reaches a client's toast
@@ -452,6 +451,9 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
   }
 
   const sink: TransportSink = {
+    batch<T>(fn: () => T): T {
+      return storage.batch ? storage.batch(fn) : fn();
+    },
     onChatEvent(event) {
       // Keep one event's failure from taking the events after it: report and
       // carry on rather than surfacing a session error for a single chat
@@ -537,7 +539,10 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
         return createCliLiveTransport({
           kiloSessionId: resolved.kiloSessionId,
           userWebConnection: config.transport.userWebConnection,
-          hasPartBaseline: (messageId, partId) => storage.getPart(messageId, partId) !== undefined,
+          hasPartBaseline: (messageId, partId) =>
+            storage.hasPart
+              ? storage.hasPart(messageId, partId)
+              : storage.getPart(messageId, partId) !== undefined,
           fetchSnapshot: config.transport.fetchSnapshot,
           ...(config.transport.fetchSnapshotPage
             ? { fetchSnapshotPage: config.transport.fetchSnapshotPage }
@@ -558,10 +563,11 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
         }
         if (
           !config.transport.fetchSnapshot &&
+          !config.transport.fetchSnapshotPage &&
           !resolved.cloudAgentSessionId.startsWith('workspace_')
         ) {
           throw new Error(
-            'CloudAgentSession transport.fetchSnapshot is required for Cloud Agent sessions'
+            'CloudAgentSession transport.fetchSnapshot or transport.fetchSnapshotPage is required for Cloud Agent sessions'
           );
         }
         if (!config.transport.api) {
@@ -592,9 +598,9 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
         });
       }
       case 'read-only': {
-        if (!config.transport.fetchSnapshot) {
+        if (!config.transport.fetchSnapshot && !config.transport.fetchSnapshotPage) {
           throw new Error(
-            'CloudAgentSession transport.fetchSnapshot is required for read-only sessions'
+            'CloudAgentSession transport.fetchSnapshot or transport.fetchSnapshotPage is required for read-only sessions'
           );
         }
         return createCliHistoricalTransport({

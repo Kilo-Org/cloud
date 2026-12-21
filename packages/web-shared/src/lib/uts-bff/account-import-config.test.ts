@@ -7,10 +7,9 @@ const production = {
   VERCEL_TARGET_ENV: 'production',
 };
 
-it('cannot serve the production browser cutover without enabling copy, but can copy before cutover', () => {
-  expect(webAccountCopyEnabled(production)).toBe(false);
-  expect(webAccountCopyEnabled({ ...production, UTS_WEB_ACCOUNT_COPY: 'on' })).toBe(true);
-  expect(webAccountCopyEnabled({ ...production, UTS_BROWSER_SESSIONS: 'on' })).toBe(true);
+it('keeps copying during a Web browser rollback, but not in previews', () => {
+  expect(webAccountCopyEnabled(production)).toBe(true);
+  expect(webAccountCopyEnabled({ ...production, UTS_BROWSER_SESSIONS: 'off' })).toBe(true);
   expect(
     webAccountCopyEnabled({
       ...production,
@@ -21,8 +20,15 @@ it('cannot serve the production browser cutover without enabling copy, but can c
   ).toBe(false);
 });
 
+it.each(['development', 'test'])('requires UTS browser opt-in in %s', nodeEnv => {
+  const local = { NODE_ENV: nodeEnv };
+  expect(webAccountCopyEnabled(local)).toBe(false);
+  expect(webAccountCopyEnabled({ ...local, UTS_BROWSER_SESSIONS: 'off' })).toBe(false);
+  expect(webAccountCopyEnabled({ ...local, UTS_BROWSER_SESSIONS: 'on' })).toBe(true);
+});
+
 it('selects only the configured live drain scope and fails closed otherwise', () => {
-  const enabled = { ...production, UTS_ACCOUNT_IMPORT_SCRUB: 'on' };
+  const enabled = production;
   expect(utsAccountImportDrain(enabled)).toBeNull();
   expect(utsAccountImportDrain({ ...enabled, UTS_ACCOUNT_IMPORT_DRAIN: 'all' })).toEqual({
     mode: 'all',
@@ -46,5 +52,7 @@ it('selects only the configured live drain scope and fails closed otherwise', ()
   expect(
     utsAccountImportDrain({ ...enabled, VERCEL_ENV: 'preview', UTS_ACCOUNT_IMPORT_DRAIN: 'all' })
   ).toBeNull();
-  expect(utsAccountImportDrain({ ...production, UTS_ACCOUNT_IMPORT_DRAIN: 'all' })).toBeNull();
+  expect(utsAccountImportDrain({ ...production, UTS_ACCOUNT_IMPORT_DRAIN: 'all' })).toEqual({
+    mode: 'all',
+  });
 });

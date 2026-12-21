@@ -14,7 +14,7 @@ did nothing is worse than no kill switch.
 |---|---|---|
 | 1. Signing-key emergency revocation | An STS or UTS token-signing key may be compromised | Yes (new keys mint automatically) |
 | 2. Developer/admin laptop purge | A laptop with a privileged session is lost, stolen or suspected compromised | No (sessions are gone) |
-| 3. Tier-0 secret compromise | `NEXTAUTH_SECRET`, `CLOUDFLARE_MINTING_TOKEN`, `KILOCODE_MAINTAINER_APP_PRIVATE_KEY` or a Postgres DSN leaked | No (old values stay dead) |
+| 3. Tier-0 secret compromise | `NEXTAUTH_SECRET`, `CLOUDFLARE_MINTING_TOKEN`, `KILOCODE_MAINTAINER_APP_PRIVATE_KEY`, `KWF_PUBLISHER_APP_PRIVATE_KEY` or a Postgres DSN leaked | No (old values stay dead) |
 | 4. Workload containment | A deployed Worker or Vercel deployment is serving attacker-controlled behaviour | Yes (previous version is restored) |
 
 ---
@@ -22,7 +22,7 @@ did nothing is worse than no kill switch.
 ## 1. Signing-key emergency revocation
 
 Tokens are expiry-bound: verifiers do no per-token revocation lookup. Removing the `kid` is the
-only recall. STS service tokens (issuer `sts.kiloapps.io`) and UTS access tokens
+only recall. STS service tokens (issuer `sts.kilo-sts.dev`) and UTS access tokens
 (issuer `uts.kiloapps.io`) have separate key rings and separate switches.
 
 ### 1a. STS service-token `kid`
@@ -30,7 +30,7 @@ only recall. STS service tokens (issuer `sts.kiloapps.io`) and UTS access tokens
 1. Read the exposed `kid` from the token header, or list the served keys:
 
    ```sh
-   curl -fsS https://sts.kiloapps.io/.well-known/jwks.json | jq -r '.keys[].kid'
+   curl -fsS https://sts.kilo-sts.dev/.well-known/jwks.json | jq -r '.keys[].kid'
    ```
 
 2. Add the `kid` to the production `TOKEN_SIGNING_KIDS_REVOKED` comma list in
@@ -40,7 +40,7 @@ only recall. STS service tokens (issuer `sts.kiloapps.io`) and UTS access tokens
 3. Verify the key is gone and a new one is signing:
 
    ```sh
-   curl -fsS https://sts.kiloapps.io/.well-known/jwks.json | jq -r '.keys[].kid'
+   curl -fsS https://sts.kilo-sts.dev/.well-known/jwks.json | jq -r '.keys[].kid'
    # The revoked kid is absent, and a fresh token's header names another kid.
    ```
 
@@ -64,9 +64,10 @@ live, the route removes the key from its signer object at once, writes the revoc
 must hold the staff scope `uts:keys.revoke-kid` (audience `uts`), which is minted after a passkey
 step-up and held only by a browser session of the admin console. No static secret can call it.
 
-1. Use the guarded Web `@admin` mutation shipped in PR #14255: `admin.signingKeys.revoke` on the
-   signing-keys router. The operator signs into `/admin` and completes the passkey step-up; the
-   mutation performs the dual-credential UTS call for you. The two credentials it presents are:
+1. Open `/admin/signing-keys` in the admin console and submit the exposed `kid` with a short
+   reason. The operator signs into `/admin` and completes the passkey step-up; the page calls the
+   guarded Web `@admin` mutation `admin.signingKeys.revoke` on the signing-keys router, which
+   performs the dual-credential UTS call for you. The two credentials it presents are:
 
    - `Authorization: Bearer <STS web token>` — the short-lived service token Web mints for the
      `uts:keys.revoke-kid` scope after the admin step-up;
@@ -329,25 +330,37 @@ tokens. It is stored only in `/ci/minting`, readable only by the `minting` ident
 5. Revoke the old Cloudflare token in the dashboard (`Manage Account > Account API Tokens`) and
    confirm a second deploy still mints.
 
-### 3c. `KILOCODE_MAINTAINER_APP_PRIVATE_KEY` (GitHub App)
+### 3c. GitHub App minting keys (`KILOCODE_MAINTAINER_APP_PRIVATE_KEY`, `KWF_PUBLISHER_APP_PRIVATE_KEY`, `KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`)
 
-Blast radius: minting installation tokens for the Kilo Maintainer App against
-`Kilo-Org/kilocode`, `Kilo-Org/cloud`, `Kilo-Org/kilo-marketplace`, `Kilo-Org/kilocode-legacy`.
+Blast radius:
 
-1. GitHub App settings (`Kilo Maintainer`) → `Private keys` → `Generate a private key`. Download
-   the PEM once.
-2. Write it to Infisical EU `/ci/minting/KILOCODE_MAINTAINER_APP_PRIVATE_KEY` (and
+- `KILOCODE_MAINTAINER_APP_PRIVATE_KEY` (`Kilo Maintainer` App): minting installation tokens against
+  `Kilo-Org/kilocode`, `Kilo-Org/cloud`, `Kilo-Org/kilo-marketplace`, `Kilo-Org/kilocode-legacy`.
+- `KWF_PUBLISHER_APP_PRIVATE_KEY` (`kilo-kwf-publisher` App): minting write-scoped publisher
+  installation tokens against `Kilo-Org/cloud`, `Kilo-Org/bouncer`, `Kilo-Org/kilocode`.
+- `KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY` (`kilo-release-committer` App): minting `contents: write`
+  tokens against `Kilo-Org/kilocode` only (with `main` and `v*` tag ruleset bypass for `publish.yml` `release-push`).
+- `KILO_ENV_SYNC_APP_PRIVATE_KEY` (`kilo-env-sync` App): minting `actions_variables: write` tokens
+  for centralized non-secret GitHub Actions repository variable sync (zero code/PR/secret/workflow access).
+
+1. Open the affected GitHub App's settings (`Kilo Maintainer`, `kilo-kwf-publisher`,
+   `kilo-release-committer`, or `kilo-env-sync`) → `Key pairs` → `New key`. Download the PEM once.
+2. Write it to Infisical EU under `/ci/minting/<APP_PRIVATE_KEY_SECRET>`
+   (`KILOCODE_MAINTAINER_APP_PRIVATE_KEY`, `KWF_PUBLISHER_APP_PRIVATE_KEY`,
+   `KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`, or `KILO_ENV_SYNC_APP_PRIVATE_KEY`; keep
    `/shared/KILOCODE_MAINTAINER_APP_KEY` only while a legacy caller still reads it).
-3. Wait for the STS bundle (≤10 minutes) and for `GithubAppTokenDO` to re-read on its next mint.
-4. Verify: `POST https://sts.kiloapps.io/v1/ci/github-app-token` with a granted workflow returns
-   an installation token, and `ai.kilo.sts.github_app_token.minted` appears in `kilo-audit`.
-5. Delete the old private key in GitHub App settings. Delete the old `/shared` copy if it is no
-   longer granted by any policy.
-6. Suspend every installation that minted a token during the exposure window (App settings →
-   Installations → Suspend). Suspending refuses new tokens immediately; a token minted before the
-   suspension stays valid until its one-hour expiry, so record that residual expiry and treat the
-   installation as untrusted until it passes. Review the installation repositories and permissions,
-   and check the GitHub audit log for installation-token minting in the exposure window.
+3. Wait for the STS bundle (≤10 minutes) and for `GithubAppTokenDO` / `github-app-relay` to pick
+   up the rotated key on its next mint.
+4. Verify: `POST https://sts.kilo-sts.dev/v1/ci/github-app-token` with a granted caller returns an
+   installation token, and `ai.kilo.sts.github_app_token.minted` appears in `kilo-audit`.
+5. Delete the old private key in that GitHub App's settings. Delete any legacy `/shared` copy if it
+   is no longer granted by any policy.
+6. Suspend every installation of that App that minted a token during the exposure window (App
+   settings → Installations → Suspend). Suspending refuses new tokens immediately; a token minted
+   before the suspension stays valid until its one-hour expiry, so record that residual expiry and
+   treat the installation as untrusted until it passes. Review the installation repositories and
+   permissions, and check the GitHub audit log for installation-token minting in the exposure
+   window.
 
 ### 3d. Postgres DSNs (`POSTGRES_URL`, read replicas)
 

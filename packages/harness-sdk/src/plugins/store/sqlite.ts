@@ -38,38 +38,44 @@ const attempt = <A>(
 
 type Db = ReturnType<typeof drizzle>;
 
-/** What only one kind of part carries. Everything else leaves the column empty. */
-const columnsOf = (part: TurnPart) => {
-  switch (part.kind) {
-    case 'image': {
-      return { media: part.media };
-    }
-    case 'reasoning': {
-      return part.signature === undefined ? {} : { signature: part.signature };
-    }
-    case 'toolCall': {
-      return { callId: part.callId, name: part.name };
-    }
-    case 'toolResult': {
-      return { callId: part.callId, failed: part.failed };
-    }
-    case 'text':
-    case 'summary':
-    case 'redacted': {
-      return {};
-    }
-  }
-};
-
-/** One part, as its row. Only the kind that has a column fills it. */
+/** One part, as its row. Every optional column is bound, empty ones as SQL NULL. */
 const partRow = (turn: Turn, part: TurnPart) => ({
   id: part.id,
   turnId: turn.id,
   sessionId: turn.sessionId,
   kind: part.kind,
   body: part.body,
-  ...columnsOf(part),
+  media: part.kind === 'image' ? part.media : null,
+  signature: part.kind === 'reasoning' ? (part.signature ?? null) : null,
+  callId: part.kind === 'toolCall' || part.kind === 'toolResult' ? part.callId : null,
+  name: part.kind === 'toolCall' ? part.name : null,
+  failed: part.kind === 'toolResult' ? part.failed : null,
 });
+
+/**
+ * Writes rows in power-of-two batches of at most 32 rows so the number of
+ * distinct SQL shapes a table sees stays bounded, however many rows an exchange
+ * carries. Order is kept, each batch finishes before the next one starts, and
+ * every row is copied once.
+ */
+const writeChunks = async <A>(
+  rows: readonly A[],
+  write: (batch: A[]) => Promise<unknown>
+): Promise<void> => {
+  const writeFrom = async (offset: number, size: number): Promise<void> => {
+    if (offset >= rows.length) {
+      return;
+    }
+    let batch = size;
+    while (batch > rows.length - offset) {
+      batch /= 2;
+    }
+    const next = offset + batch;
+    await write(rows.slice(offset, next));
+    await writeFrom(next, batch);
+  };
+  await writeFrom(0, 32);
+};
 
 /**
  * Writes the turns, their parts, and the session's new count as one unit. A
@@ -82,13 +88,18 @@ const insertExchange = (connection: Connection, db: Db, exchange: StoredExchange
   transact(connection, async () => {
     const written = exchange.turns;
     if (written.length > 0) {
-      await db
-        .insert(turns)
-        .values(written.map(turn => ({ id: turn.id, sessionId: turn.sessionId, role: turn.role })));
+      const turnRows = written.map(turn => ({
+        id: turn.id,
+        sessionId: turn.sessionId,
+        role: turn.role,
+      }));
+      await writeChunks(turnRows, async batch => {
+        await db.insert(turns).values(batch);
+      });
       const rows = written.flatMap(turn => turn.parts.map(part => partRow(turn, part)));
-      if (rows.length > 0) {
-        await db.insert(parts).values(rows);
-      }
+      await writeChunks(rows, async batch => {
+        await db.insert(parts).values(batch);
+      });
     }
     await db
       .update(sessions)
@@ -166,7 +177,7 @@ const layerSqliteStore = (driver: SqlDriver): Layer.Layer<SessionStore, StoreErr
           close === undefined ? Effect.void : Effect.ignore(Effect.tryPromise(() => close()))
         );
         return yield* attempt('create', async () => {
-          await driver('PRAGMA foreign_keys = ON', [], 'run');
+          await connection.write(() => driver('PRAGMA foreign_keys = ON', [], 'run'));
           await migrate(connection);
           return storeOn(connection);
         });

@@ -6,7 +6,7 @@
     "deploy": "wrangler deploy",
     "dev": "wrangler dev --env local --name o11y",
     "start": "wrangler dev --env local --name o11y",
-    "test": "vitest run",
+    "test": "vitest run && vitest run --config vitest.node.config.ts",
     "test:watch": "vitest",
     "cf-typegen": "wrangler types",
     "typecheck": "tsgo --noEmit",

@@ -8,6 +8,7 @@ import {
   stytch_fingerprints,
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
+import type * as Stytch from 'stytch';
 import type { FraudFingerprintLookupResponse } from 'stytch';
 import { Client } from 'stytch';
 import { OPENCLAW_SECURITY_ADVISOR_BONUS_EXPIRY_HRS } from '@kilocode/web-shared/lib/constants';
@@ -679,5 +680,20 @@ describe('Stytch Fingerprint Functions', () => {
       expect(await isKnownFingerprintOfOtherUser(user.id, 'fp1-for-user')).toBe(false);
       expect(await isKnownFingerprintOfOtherUser(user.id, 'fp2-for-user')).toBe(false);
     });
+  });
+});
+
+describe('stytch SDK boundary', () => {
+  test('rejects unsafe project paths when constructing the real client', () => {
+    const actualStytch = jest.requireActual<typeof Stytch>('stytch');
+
+    expect(
+      () =>
+        new actualStytch.Client({
+          project_id: 'project-test-#unsafe',
+          secret: 'test-secret',
+          env: actualStytch.envs.test,
+        })
+    ).toThrow(TypeError);
   });
 });

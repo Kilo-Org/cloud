@@ -143,6 +143,23 @@ describe('publication probe', () => {
     );
   });
 
+  it('stops paginating once an active publication attempt is found', async () => {
+    const other = {
+      ...run('completed', 'success', 2),
+      display_title: publicationRunTitle('b'.repeat(40)),
+    };
+    const request = github({
+      publication: Array(99)
+        .fill(other)
+        .concat([run('in_progress', null, 9)]),
+      ci: [],
+    });
+    await expect(
+      probePublication(sha, 'Kilo-Org/cloud', 'token', 0, request as unknown as typeof fetch)
+    ).resolves.toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it('does not read CI once a publication attempt exists', async () => {
     const request = github({ publication: [run('completed', 'failure', 3)], ci: [] });
     await expect(

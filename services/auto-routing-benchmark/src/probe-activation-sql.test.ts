@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { URL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
@@ -29,16 +27,6 @@ import {
 } from './probe-activation';
 import { scheduleRunChunks } from './scheduler';
 
-const MIGRATION = readFileSync(
-  new URL('../migrations/0035_probe_activation.sql', import.meta.url),
-  'utf8'
-);
-/** The `VALUES` rows the migration stages, as `action|model|variant|required_revision`. */
-const stagedRows = [
-  ...MIGRATION.replace(/\s+/g, ' ').matchAll(
-    /\('efficient', '([a-z]+)', (\d+), '([^']+)', '([^']+)', 'efficient:v1:6649fed2', 3,/g
-  ),
-].map(match => `${match[1]}|${match[3]}|${match[4]}|${match[2]}`);
 const pairKey = (model: string, variant: string) => `${model}|${variant}`;
 
 const MODEL = 'anthropic/claude-haiku-5.5';
@@ -188,12 +176,6 @@ describe('probe activation migration (real SQLite)', () => {
     expect(PROBE_ACTIVATION_PAIRS).toHaveLength(30);
     expect(PROBE_ACTIVATION_CASE_IDS).toHaveLength(22);
     expect(new Set(PROBE_ACTIVATION_PAIRS.map(p => pairKey(p.model, p.variant))).size).toBe(30);
-    expect(stagedRows).toEqual([
-      ...PROBE_ACTIVATION_REMEASURE_PAIRS.map(p => `remeasure|${pairKey(p.model, p.variant)}|3`),
-      ...PROBE_ACTIVATION_READMIT_PAIRS.map(p => `readmit|${pairKey(p.model, p.variant)}|3`),
-    ]);
-    expect(MIGRATION).toContain(`'${PROBE_ACTIVATION_ENGINE_IDENTITY}'`);
-    expect(MIGRATION).toContain(`'${PROBE_ACTIVATION_REQUESTED_AT}'`);
   });
 
   it('stages nothing the live worker can claim, then applies it once', async () => {

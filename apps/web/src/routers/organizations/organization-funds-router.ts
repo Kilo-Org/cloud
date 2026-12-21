@@ -7,9 +7,15 @@ import {
   organizationBillingMutationProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
-import { processOrganizationExpirations } from '@kilocode/web-shared/lib/creditExpiration';
-import { lockCreditOwners, transferCreditLots } from '@kilocode/web-shared/lib/creditAdjustments';
-import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import {
+  processOrganizationExpirationsBatch,
+  type OrganizationExpirationState,
+} from '@kilocode/web-shared/lib/creditExpiration';
+import {
+  lockCreditOwners,
+  transferCreditLotsBatch,
+} from '@kilocode/web-shared/lib/creditAdjustments';
+import { createAuditLogs } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { formatMicrodollars } from '@/lib/admin-utils';
 import { TRPCError } from '@trpc/server';
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
@@ -27,6 +33,8 @@ const ChildBalancesOutputSchema = z.object({
   ),
 });
 
+export const MAX_DISTRIBUTE_ALLOCATIONS = 200;
+
 const DistributeFundsInputSchema = OrganizationIdInputSchema.extend({
   allocations: z
     .array(
@@ -36,6 +44,7 @@ const DistributeFundsInputSchema = OrganizationIdInputSchema.extend({
       })
     )
     .min(1)
+    .max(MAX_DISTRIBUTE_ALLOCATIONS)
     .refine(
       allocations =>
         new Set(allocations.map(allocation => allocation.childOrganizationId)).size ===
@@ -48,26 +57,6 @@ const DistributeFundsOutputSchema = z.object({
   totalMovedMicrodollars: z.number(),
   childCount: z.number(),
 });
-
-/**
- * Fetches the organization, processing any due credit expirations first so the
- * returned balance and `next_credit_expiration_at` flag are current. Mirrors the
- * lazy-expiry pattern used by `organizations.withMembers`.
- */
-async function getOrganizationWithExpiryProcessed(organizationId: string) {
-  let organization = await getOrganizationById(organizationId);
-  if (!organization) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-  }
-  if (
-    organization.next_credit_expiration_at &&
-    new Date() >= new Date(organization.next_credit_expiration_at)
-  ) {
-    const expiryResult = await processOrganizationExpirations(organizationId, new Date());
-    organization = { ...organization, ...expiryResult };
-  }
-  return organization;
-}
 
 async function requireDirectChildren(
   tx: DrizzleTransaction,
@@ -103,47 +92,68 @@ export const organizationFundsRouter = createTRPCRouter({
   childBalances: organizationBillingProcedure
     .output(ChildBalancesOutputSchema)
     .query(async ({ input }) => {
-      const parent = await getOrganizationWithExpiryProcessed(input.organizationId);
-
-      const childRows = await db
-        .select({
-          id: organizations.id,
-          name: organizations.name,
-          total_microdollars_acquired: organizations.total_microdollars_acquired,
-          microdollars_used: organizations.microdollars_used,
-          next_credit_expiration_at: organizations.next_credit_expiration_at,
-        })
-        .from(organizations)
-        .where(
-          and(
-            eq(organizations.parent_organization_id, input.organizationId),
-            isNull(organizations.deleted_at)
-          )
-        )
-        .orderBy(asc(organizations.name));
-
-      // Process any due expirations per child so displayed balances aren't
-      // overstated, mirroring the parent path. The hierarchy is single-level,
-      // so this is a small, bounded set of direct children.
       const now = new Date();
-      const children: { id: string; name: string; balanceMicrodollars: number }[] = [];
-      for (const child of childRows) {
-        let currentChild = child;
-        if (child.next_credit_expiration_at && now >= new Date(child.next_credit_expiration_at)) {
-          const expiryResult = await processOrganizationExpirations(child.id, now);
-          currentChild = { ...child, ...expiryResult };
-        }
-        children.push({
+      const [parent, childRows] = await Promise.all([
+        getOrganizationById(input.organizationId),
+        db
+          .select({
+            id: organizations.id,
+            name: organizations.name,
+            total_microdollars_acquired: organizations.total_microdollars_acquired,
+            microdollars_used: organizations.microdollars_used,
+            next_credit_expiration_at: organizations.next_credit_expiration_at,
+          })
+          .from(organizations)
+          .where(
+            and(
+              eq(organizations.parent_organization_id, input.organizationId),
+              isNull(organizations.deleted_at)
+            )
+          )
+          .orderBy(asc(organizations.name)),
+      ]);
+      if (!parent) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+      }
+
+      const dueSnapshots = [
+        {
+          id: parent.id,
+          microdollars_used: parent.microdollars_used,
+          total_microdollars_acquired: parent.total_microdollars_acquired,
+          next_credit_expiration_at: parent.next_credit_expiration_at,
+        },
+        ...childRows.map(child => ({
+          id: child.id,
+          microdollars_used: child.microdollars_used,
+          total_microdollars_acquired: child.total_microdollars_acquired,
+          next_credit_expiration_at: child.next_credit_expiration_at,
+        })),
+      ].filter(
+        snapshot =>
+          snapshot.next_credit_expiration_at != null &&
+          now >= new Date(snapshot.next_credit_expiration_at)
+      );
+      const expirationStates: Map<string, OrganizationExpirationState> =
+        dueSnapshots.length === 0
+          ? new Map()
+          : await processOrganizationExpirationsBatch(dueSnapshots, now);
+
+      const currentParent = expirationStates.get(parent.id) ?? parent;
+      const children = childRows.map(child => {
+        const currentChild = expirationStates.get(child.id) ?? child;
+        return {
           id: child.id,
           name: child.name,
           balanceMicrodollars:
             currentChild.total_microdollars_acquired - currentChild.microdollars_used,
-        });
-      }
+        };
+      });
 
       return {
-        parentBalanceMicrodollars: parent.total_microdollars_acquired - parent.microdollars_used,
-        hasExpiringCredits: parent.next_credit_expiration_at != null,
+        parentBalanceMicrodollars:
+          currentParent.total_microdollars_acquired - currentParent.microdollars_used,
+        hasExpiringCredits: currentParent.next_credit_expiration_at != null,
         children,
       };
     }),
@@ -185,52 +195,61 @@ export const organizationFundsRouter = createTRPCRouter({
           });
         }
 
-        for (const allocation of allocations) {
+        const transfers = allocations.map(allocation => {
           const child = childById.get(allocation.childOrganizationId);
           if (!child) {
             throw new TRPCError({ code: 'BAD_REQUEST', message: 'Recipient not found' });
           }
-          await transferCreditLots(tx, {
-            from: { type: 'organization', id: organizationId },
-            to: { type: 'organization', id: child.id },
-            actorId: user.id,
-            amountMicrodollars: allocation.amountMicrodollars,
-            incomingCategory: 'parent_to_child_transfer_in',
-            outgoingCategory: 'parent_to_child_transfer_out',
-            incomingDescription: `Transfer from parent organization ${parent.name}`,
-            outgoingDescription: `Transfer to child organization ${child.name}`,
-          });
-
-          await createAuditLog({
-            tx,
-            action: 'organization.funds.distribute_to_children',
-            actor_email: user.google_user_email,
-            actor_id: user.id,
-            actor_name: user.google_user_name,
-            details: {
-              id: 'funds.received',
-              amount: allocation.amountMicrodollars / 1_000_000,
-              parent: parent.name,
+          return {
+            transfer: {
+              to: { type: 'organization' as const, id: child.id },
+              amountMicrodollars: allocation.amountMicrodollars,
+              incomingCategory: 'parent_to_child_transfer_in',
+              outgoingCategory: 'parent_to_child_transfer_out',
+              incomingDescription: `Transfer from parent organization ${parent.name}`,
+              outgoingDescription: `Transfer to child organization ${child.name}`,
             },
-            message: `Received ${formatMicrodollars(allocation.amountMicrodollars)} from parent organization ${parent.name}`,
-            organization_id: child.id,
-          });
-        }
-
-        await createAuditLog({
-          tx,
-          action: 'organization.funds.distribute_to_children',
-          actor_email: user.google_user_email,
-          actor_id: user.id,
-          actor_name: user.google_user_name,
-          details: {
-            id: 'funds.distributed',
-            amount: totalToMoveMicrodollars / 1_000_000,
-            count: allocations.length,
-          },
-          message: `Distributed ${formatMicrodollars(totalToMoveMicrodollars)} to ${allocations.length} child organization${allocations.length === 1 ? '' : 's'}`,
-          organization_id: organizationId,
+            auditLog: {
+              action: 'organization.funds.distribute_to_children' as const,
+              actor_email: user.google_user_email,
+              actor_id: user.id,
+              actor_name: user.google_user_name,
+              details: {
+                id: 'funds.received' as const,
+                amount: allocation.amountMicrodollars / 1_000_000,
+                parent: parent.name,
+              },
+              message: `Received ${formatMicrodollars(allocation.amountMicrodollars)} from parent organization ${parent.name}`,
+              organization_id: child.id,
+            },
+          };
         });
+
+        await transferCreditLotsBatch(tx, {
+          from: { type: 'organization', id: organizationId },
+          actorId: user.id,
+          transfers: transfers.map(entry => entry.transfer),
+        });
+
+        await createAuditLogs(
+          [
+            ...transfers.map(entry => entry.auditLog),
+            {
+              action: 'organization.funds.distribute_to_children',
+              actor_email: user.google_user_email,
+              actor_id: user.id,
+              actor_name: user.google_user_name,
+              details: {
+                id: 'funds.distributed',
+                amount: totalToMoveMicrodollars / 1_000_000,
+                count: allocations.length,
+              },
+              message: `Distributed ${formatMicrodollars(totalToMoveMicrodollars)} to ${allocations.length} child organization${allocations.length === 1 ? '' : 's'}`,
+              organization_id: organizationId,
+            },
+          ],
+          tx
+        );
 
         return allocations.length;
       });

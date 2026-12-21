@@ -6,13 +6,17 @@ import {
   type CloudAgentWorkspaceSummary,
 } from '@kilocode/session-ingest-contracts';
 import { TRPCError } from '@trpc/server';
-import type { ResolvedPreviewTarget } from '../control-plane/sandbox/preview-target.js';
+import type {
+  PreviewSandboxScope,
+  ResolvedPreviewTarget,
+} from '../control-plane/sandbox/preview-target.js';
 import type {} from '../persistence/session-metadata.js';
 import { isTerminalSessionEligible } from '../terminal/access.js';
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import { readSessionMetadata } from '../sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { Env } from '../types.js';
+import { sessionIngest } from '../session-ingest-auth.js';
 
 type WorkspacePreviewRequest = {
   env: Env;
@@ -28,7 +32,7 @@ export async function requireCurrentWorkspaceAccess(
   const worktreeId = cloudAgentWorktreeIdSchema.parse(request.worktreeId);
   let workspace: CloudAgentWorkspaceSummary | null;
   try {
-    workspace = await request.env.SESSION_INGEST.getCloudAgentWorkspace({
+    workspace = await sessionIngest(request.env).getCloudAgentWorkspace({
       kiloUserId: request.kiloUserId,
       workspaceId: worktreeId,
       sessionLimit: 1,
@@ -51,10 +55,19 @@ export async function requireCurrentWorkspaceAccess(
   return workspace;
 }
 
-export async function resolveWorkspacePreviewTarget(
+export type ResolvedWorkspacePreviewSandbox =
+  | { status: 'ok'; sandboxId: string; scope: PreviewSandboxScope }
+  | { status: 'not_running' | 'not_ready' | 'ineligible' };
+
+export async function resolveWorkspacePreviewSandbox(
   request: WorkspacePreviewRequest
-): Promise<ResolvedPreviewTarget> {
+): Promise<ResolvedWorkspacePreviewSandbox> {
   const workspace = request.workspace ?? (await requireCurrentWorkspaceAccess(request));
+  const scope: PreviewSandboxScope = {
+    ownerId: request.kiloUserId,
+    organizationId: request.expectedOrganizationId,
+    scopeId: workspace.workspaceId,
+  };
   const principal = { userId: request.kiloUserId, orgId: request.expectedOrganizationId };
   if (workspace.sandboxV1 === true) {
     if (!sandboxV1Enabled(request.env, principal)) return { status: 'not_running' };
@@ -62,11 +75,7 @@ export async function resolveWorkspacePreviewTarget(
       const handle = await requireSandbox(request.env, { principal }, workspace.workspaceId);
       if (handle.status !== 'running') return { status: 'not_running' };
       await assertWorkspaceEntitled(request.env, principal, handle.runtime?.workspace ?? null);
-      return getSandboxControlStub(request.env, handle.sandboxId).previewTarget({
-        ownerId: request.kiloUserId,
-        organizationId: request.expectedOrganizationId,
-        scopeId: workspace.workspaceId,
-      });
+      return { status: 'ok', sandboxId: handle.sandboxId, scope };
     } catch (error) {
       if (error instanceof V1Failure && error.status === 403)
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace access denied' });
@@ -96,9 +105,13 @@ export async function resolveWorkspacePreviewTarget(
   if (!isTerminalSessionEligible(metadata)) return { status: 'ineligible' };
   const sandboxId = metadata.workspace.sandboxId;
   if (!sandboxId) return { status: 'not_running' };
-  return getSandboxControlStub(request.env, sandboxId).previewTarget({
-    ownerId: request.kiloUserId,
-    organizationId: request.expectedOrganizationId,
-    scopeId: workspace.workspaceId,
-  });
+  return { status: 'ok', sandboxId, scope };
+}
+
+export async function resolveWorkspacePreviewTarget(
+  request: WorkspacePreviewRequest
+): Promise<ResolvedPreviewTarget> {
+  const resolved = await resolveWorkspacePreviewSandbox(request);
+  if (resolved.status !== 'ok') return resolved;
+  return getSandboxControlStub(request.env, resolved.sandboxId).previewTarget(resolved.scope);
 }

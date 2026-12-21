@@ -4,9 +4,11 @@ import {
   INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY,
   INTERNAL_READ_PROXY_RATE_LIMIT_PER_MINUTE,
   INTERNAL_READ_PROXY_TOKEN_PREFIX,
+  internalReadProxyAuditSource,
   OCSF_API_ACTIVITY,
   OCSF_CLASS,
   type AuditEvent,
+  type InternalReadProxyAuditEventType,
   InternalReadProxyKnownServiceSchema,
   InternalReadProxyR2AllowedBucketsSchema,
   InternalReadProxyR2AllowedGrantsSchema,
@@ -147,6 +149,12 @@ export type AdmitExecutionOutcome =
   | { status: 'acquired'; leaseId: string; expiresAtMs: number; admittedRecorded?: true }
   | { status: 'unauthorized' }
   | { status: 'revoked_coverage_gap' }
+  | { status: 'rate_limited'; retryAfterSeconds: number };
+
+/** Workload (STS JWT) admission on the service ledger: expiry check, per-workload rate window, lease, and optional audit. */
+export type AdmitWorkloadExecutionOutcome =
+  | { status: 'acquired'; leaseId: string; expiresAtMs: number; admittedRecorded?: true }
+  | { status: 'expired' }
   | { status: 'rate_limited'; retryAfterSeconds: number };
 
 /** Combined warm-path auth + rate consume + watermark advance + lease + admitted audit in one transaction. */
@@ -1253,6 +1261,91 @@ export class TokenLedgerDO extends DurableObject<Env> {
   }
 
   /**
+   * Admits an STS workload execution on this service's ledger: expiry check, per-workload rate
+   * window (`workload:<name>:<service>`), concurrency lease (`workload-inflight:<name>`; one
+   * active lease for `perf-profile`, up to `MAX_IN_FLIGHT_PER_SUBJECT` for other services), and
+   * optional `admittedEvent` outbox append in ONE synchronous transaction.
+   */
+  async admitWorkloadExecution(
+    input: {
+      workload: string;
+      service: 'axiom' | 'billing' | 'db' | 'perf-profile' | 'posthog' | 'pylon' | 'sentry';
+      notAfterMs?: number;
+      admittedEvent?: AuditEvent;
+      nowMs?: number;
+    },
+    auth?: string
+  ): Promise<AdmitWorkloadExecutionOutcome> {
+    const authz = await this.#authorizeRpc('admitWorkloadExecution', auth);
+    if (authz.mode === 'refused') throw new Error('do_rpc_auth_refused');
+    if (authz.mode === 'unavailable') throw new Error('do_rpc_auth_unavailable');
+    const now = input.nowMs ?? Date.now();
+    let needsAlarm = false;
+    const outcome = this.#transactionSync((): AdmitWorkloadExecutionOutcome => {
+      if (input.notAfterMs !== undefined && now >= input.notAfterMs) {
+        return { status: 'expired' };
+      }
+      this.#bindStream(input.service);
+      const rateLimit = this.#consumeRateWindowSync(
+        `workload:${input.workload}:${input.service}`,
+        now
+      );
+      if (rateLimit !== null) return rateLimit;
+      const lease = this.#acquireLeaseSync(
+        `workload-inflight:${input.workload}`,
+        now,
+        input.service === 'perf-profile' ? 1 : MAX_IN_FLIGHT_PER_SUBJECT
+      );
+      if (lease === null) return { status: 'rate_limited', retryAfterSeconds: 2 };
+      if (input.admittedEvent !== undefined) {
+        this.#outbox.appendSync(input.admittedEvent);
+        needsAlarm = true;
+        return { status: 'acquired', ...lease, admittedRecorded: true };
+      }
+      return { status: 'acquired', ...lease };
+    });
+    if (needsAlarm) this.#scheduleRelay(now);
+    return outcome;
+  }
+
+  async releaseWorkloadLease(
+    input: {
+      workload: string;
+      leaseId: string;
+      service?: 'axiom' | 'billing' | 'db' | 'perf-profile' | 'posthog' | 'pylon' | 'sentry';
+
+      outcomeEvent?: AuditEvent;
+      notAfterMs?: number;
+      nowMs?: number;
+    },
+    auth?: string
+  ): Promise<{ outcomeRecorded: boolean; live?: boolean }> {
+    const authz = await this.#authorizeRpc('releaseWorkloadLease', auth);
+    if (authz.mode === 'refused' || authz.mode === 'unavailable') {
+      return { outcomeRecorded: false, live: false };
+    }
+    const { service, outcomeEvent, leaseId } = input;
+    const kvKey = `workload-inflight:${input.workload}`;
+    const now = input.nowMs ?? Date.now();
+    const live = input.notAfterMs === undefined ? undefined : now < input.notAfterMs;
+    if (outcomeEvent === undefined || service === undefined) {
+      this.#deleteLeaseSync(kvKey, leaseId);
+      return live === undefined ? { outcomeRecorded: false } : { outcomeRecorded: false, live };
+    }
+    try {
+      this.#transactionSync(() => {
+        this.#deleteLeaseSync(kvKey, leaseId);
+        this.#bindStream(service);
+        this.#outbox.appendSync(outcomeEvent);
+      });
+    } catch {
+      return { outcomeRecorded: false };
+    }
+    this.#scheduleRelay(now);
+    return live === undefined ? { outcomeRecorded: true } : { outcomeRecorded: true, live };
+  }
+
+  /**
    * Records a pre-admission denied query audit event directly on this service ledger (avoiding a
    * cold AuditDO shard wake-up on authority denials).
    */
@@ -1421,14 +1514,15 @@ export class TokenLedgerDO extends DurableObject<Env> {
 
   #acquireLeaseSync(
     leaseKey: string,
-    now: number
+    now: number,
+    maxActive = MAX_IN_FLIGHT_PER_SUBJECT
   ): { leaseId: string; expiresAtMs: number } | null {
     const stored = this.ctx.storage.kv.get<Record<string, number>>(leaseKey) ?? {};
     const active: Record<string, number> = {};
     for (const [id, expiresAt] of Object.entries(stored)) {
       if (expiresAt > now) active[id] = expiresAt;
     }
-    if (Object.keys(active).length >= MAX_IN_FLIGHT_PER_SUBJECT) {
+    if (Object.keys(active).length >= maxActive) {
       this.ctx.storage.kv.put(leaseKey, active);
       return null;
     }
@@ -1563,7 +1657,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
     }
   }
   #buildEvent(
-    type: AuditEvent['type'],
+    type: InternalReadProxyAuditEventType,
     classUid: number,
     activityId: number,
     outcome: AuditEvent['data']['outcome'],
@@ -1574,7 +1668,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
     return {
       specversion: '1.0',
       id: crypto.randomUUID(),
-      source: `kilo:internal-read-proxy:${this.#config.environment}`,
+      source: internalReadProxyAuditSource(this.#config.environment),
       type,
       time: new Date(nowMs).toISOString(),
       datacontenttype: 'application/json',

@@ -451,6 +451,60 @@ describe('createSecrets', () => {
     expect(transport).toHaveBeenCalledTimes(2);
   });
 
+  it('recovers a cold isolate at 11 seconds from a late 5 second hint instead of waiting out 30', async () => {
+    // The broker answers a connection-loss failure at 6 s with `retryAfterSeconds: 5`. The
+    // attempt already timed out at 5 s (retryAt 10 s from the first backoff), and the late
+    // hint extends that to 6 + 5 = 11 s, inside the 25 s first-load window. A 30 s hint
+    // would extend it to 36 s and fail this read at once instead.
+    const first = Promise.withResolvers<BundleResult>();
+    const transport = vi.fn<Transport>();
+    transport.mockReturnValueOnce(first.promise).mockResolvedValueOnce(ok());
+    const secrets = createSecrets(transport);
+
+    const read = track(secrets.get(SECRET));
+    await advance(6);
+    first.resolve(unavailable(5, 'internal'));
+    await advance(0);
+    expect(read.state.settled).toBe(false);
+    expect(transport).toHaveBeenCalledTimes(1);
+
+    await advance(4.9);
+    expect(read.state.settled).toBe(false);
+    expect(transport).toHaveBeenCalledTimes(1);
+
+    await advance(0.1);
+    expect(await read.promise).toBe('ae-token');
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(transport.mock.calls[1][0]).toEqual({});
+  });
+
+  it('keeps doubling its backoff past a repeated 5 second hint during a cold outage', async () => {
+    const first = Promise.withResolvers<BundleResult>();
+    const transport = vi.fn<Transport>();
+    transport
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(unavailable(5, 'internal'))
+      .mockResolvedValueOnce(ok());
+    const secrets = createSecrets(transport);
+
+    const read = track(secrets.get(SECRET));
+    await advance(6);
+    first.resolve(unavailable(5, 'internal'));
+    await advance(5);
+    // Second attempt at 11 s fails at once: the doubled 10 s backoff, not the 5 s hint,
+    // sets the next attempt, so a repeated outage cannot make the isolate hammer STS.
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(read.state.settled).toBe(false);
+
+    await advance(9.9);
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(read.state.settled).toBe(false);
+
+    await advance(0.1);
+    expect(await read.promise).toBe('ae-token');
+    expect(transport).toHaveBeenCalledTimes(3);
+  });
+
   it('honours retryAfterSeconds before calling STS again', async () => {
     const transport = vi.fn<Transport>();
     transport.mockResolvedValueOnce(ok()).mockResolvedValue(unavailable(30));

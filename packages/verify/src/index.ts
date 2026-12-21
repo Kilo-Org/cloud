@@ -1,6 +1,8 @@
 export {
   MAX_AUTHORIZATION_LENGTH,
   RECORD_FUTURE_SKEW_SECONDS,
+  clearStsCache,
+  clearUtsCache,
   createVerifier,
   inspectBearerScope,
   type AcceptsPats,
@@ -90,6 +92,13 @@ export {
   type PatRecord,
   type SharedPatCache,
 } from './pat';
+export {
+  MAX_ENCODED_HEADER_LENGTH,
+  classifyBearerFamily,
+  decodeBase64UrlJsonSegment,
+  isUtsProtectedHeader,
+  type BearerFamily,
+} from './bearer-family';
 export {
   BOT_KEY_LENGTH,
   BOT_KEY_PREFIX,

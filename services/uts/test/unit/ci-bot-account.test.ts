@@ -45,6 +45,25 @@ describe('internal bot provisioning', () => {
     }
   });
 
+  it('answers a missing token with a bare Bearer challenge and an invalid one with invalid_token', async () => {
+    for (const [status, challenge] of [
+      ['missing', 'Bearer realm="uts"'],
+      ['invalid', 'Bearer realm="uts", error="invalid_token"'],
+    ] as const) {
+      const verify = vi.fn<ServiceTokenVerifier>(async () => ({ status }));
+      const ensure = vi.fn(async () => ensured);
+      const response = await handleInternalBotAccount(
+        request({ bot: 'benchmark' }),
+        verify,
+        ensure
+      );
+      expect(response.status).toBe(401);
+      expect(response.headers.get('WWW-Authenticate')).toBe(challenge);
+      await expect(response.json()).resolves.toEqual({ error: 'invalid_token' });
+      expect(ensure).not.toHaveBeenCalled();
+    }
+  });
+
   it('does not permit a CI workload to provision any bot', async () => {
     const { verify, ensure } = fixture('ci-kilocode-docs-sync');
     const response = await handleInternalBotAccount(

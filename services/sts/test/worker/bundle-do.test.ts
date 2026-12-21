@@ -2,11 +2,18 @@ import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { base64url } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bundleDeliveredEvent } from '../../src/audit/events';
-import { AuditLog } from '../../src/audit/log';
+import {
+  AuditLog,
+  STALE_ALARM_GRACE_MS,
+  bundleDeliveredKeyValuesJson,
+  projectBundleDeliveredKeys,
+  scheduleAlarmAt,
+} from '../../src/audit/log';
 import { computeBundleEtag } from '../../src/bundle/etag';
 import {
   ServedEntrySchema,
   acceptFolderRead,
+  isSecretEligible,
   resolveWorkloadSecrets,
   type FolderCopy,
 } from '../../src/bundle/resolve';
@@ -17,6 +24,12 @@ import {
 } from '../../src/constants';
 import { createEncryptionKey, sealJson } from '../../src/crypto/aes';
 import { sha256Base64Url } from '../../src/crypto/hash';
+import {
+  AuditEventSchema,
+  BUNDLE_MAX_MISSING,
+  BUNDLE_MAX_SECRETS,
+  BUNDLE_MAX_SECRET_VALUE_BYTES,
+} from '@kilocode/sts-contracts';
 import { BundleDO } from '../fixtures/worker';
 import { BundleDO as StsBundleDO } from '../../src/dos/BundleDO';
 import type { RefresherDO } from '../../src/dos/RefresherDO';
@@ -25,6 +38,7 @@ import { servedPolicies } from '../fixtures/served-policies';
 import { loadPolicies } from '../../src/policy/load';
 import {
   BundleSecretsSchema,
+  WorkloadBundleSchema,
   type BuildBundleRequest,
   type PutBundleResult,
   type RetainedSinceMap,
@@ -1125,6 +1139,272 @@ ${sharedFolder ? 'sharedFolder: /workloads/kwf\n' : ''}`;
   });
 });
 
+describe('secret eligibility consolidation', () => {
+  it('applies one predicate across local-only, alias, group, target, interpolation, and legacy rules', () => {
+    const own = { value: 'plain', source: 'own' as const };
+    expect(isSecretEligible({ ...own, value: 'prefix-${CANONICAL}' }, {})).toBe(false);
+    expect(isSecretEligible(own, { localOnly: true })).toBe(true);
+    expect(isSecretEligible({ ...own, source: 'shared' }, { localOnly: true })).toBe(false);
+    expect(
+      isSecretEligible(
+        { ...own, sharedTarget: 'CANONICAL' },
+        { localOnly: true, approvedAlias: 'CANONICAL' }
+      )
+    ).toBe(true);
+    expect(
+      isSecretEligible(
+        { ...own, sharedTarget: 'OTHER' },
+        { localOnly: true, approvedAlias: 'CANONICAL' }
+      )
+    ).toBe(false);
+    expect(isSecretEligible(own, { localOnly: true, approvedAlias: 'CANONICAL' })).toBe(false);
+    expect(isSecretEligible({ ...own, source: 'shared' }, { approvedAlias: 'CANONICAL' })).toBe(
+      false
+    );
+    expect(
+      isSecretEligible({ ...own, sharedTarget: 'CANONICAL' }, { approvedAlias: 'CANONICAL' })
+    ).toBe(true);
+    expect(
+      isSecretEligible(
+        { ...own, sharedTarget: 'CANONICAL', aliasTarget: 'OTHER' },
+        { approvedAlias: 'CANONICAL' }
+      )
+    ).toBe(false);
+    expect(
+      isSecretEligible(
+        { ...own, sharedTarget: 'OTHER', aliasTarget: 'CANONICAL' },
+        { approvedAlias: 'CANONICAL' }
+      )
+    ).toBe(false);
+    expect(
+      isSecretEligible(
+        { ...own, sharedTarget: 'CANONICAL', aliasTarget: 'CANONICAL' },
+        { approvedAlias: 'CANONICAL' }
+      )
+    ).toBe(true);
+    expect(isSecretEligible({ ...own, source: 'group' }, {})).toBe(false);
+    expect(isSecretEligible({ ...own, source: 'group' }, { groupAllowed: true })).toBe(true);
+    expect(
+      isSecretEligible(
+        { ...own, source: 'group', sharedTarget: 'CANONICAL' },
+        { groupAllowed: true }
+      )
+    ).toBe(false);
+    expect(
+      isSecretEligible(
+        { ...own, source: 'group', aliasTarget: 'CANONICAL' },
+        { groupAllowed: true }
+      )
+    ).toBe(false);
+    expect(isSecretEligible({ value: 'legacy' }, {})).toBe(true);
+    expect(isSecretEligible({ value: 'legacy' }, { localOnly: true })).toBe(false);
+    expect(isSecretEligible({ value: 'legacy' }, { approvedAlias: 'CANONICAL' })).toBe(false);
+  });
+
+  it('resolver applies the same eligibility rules as stored-bundle narrowing', () => {
+    const ownPath = '/workloads/o11y';
+    const own: FolderCopy = {
+      entries: [
+        { path: ownPath, name: 'LOCAL_PLAIN', id: '1', version: 1, value: 'local-plain' },
+        {
+          path: ownPath,
+          name: 'LOCAL_ALIAS_EXACT',
+          id: '2',
+          version: 1,
+          value: 'local-exact',
+          sharedTarget: 'CANONICAL',
+        },
+        { path: ownPath, name: 'LOCAL_ALIAS_PLAIN', id: '3', version: 1, value: 'local-plain' },
+        {
+          path: ownPath,
+          name: 'ALIAS_EXACT',
+          id: '4',
+          version: 1,
+          value: 'alias-exact',
+          sharedTarget: 'CANONICAL',
+        },
+        {
+          path: ownPath,
+          name: 'ALIAS_WRONG',
+          id: '5',
+          version: 1,
+          value: 'alias-wrong',
+          sharedTarget: 'OTHER',
+        },
+        { path: ownPath, name: 'INTERPOLATED', id: '6', version: 1, value: 'prefix-${OTHER}' },
+      ],
+      refused: [],
+    };
+    const shared: FolderCopy = {
+      entries: [
+        { path: '/shared', name: 'ALIAS_SHARED', id: '7', version: 1, value: 'alias-shared' },
+        { path: '/shared', name: 'PLAIN_SHARED', id: '8', version: 1, value: 'plain-shared' },
+        {
+          path: '/shared',
+          name: 'LOCAL_SHARED_ONLY',
+          id: '9',
+          version: 1,
+          value: 'local-shared',
+        },
+      ],
+      refused: [],
+    };
+    const aliases = {
+      LOCAL_ALIAS_EXACT: 'CANONICAL',
+      LOCAL_ALIAS_PLAIN: 'CANONICAL',
+      ALIAS_EXACT: 'CANONICAL',
+      ALIAS_WRONG: 'CANONICAL',
+      ALIAS_SHARED: 'CANONICAL',
+    };
+    const localOnly = [
+      'LOCAL_PLAIN',
+      'LOCAL_ALIAS_EXACT',
+      'LOCAL_ALIAS_PLAIN',
+      'LOCAL_SHARED_ONLY',
+    ];
+    const names = [
+      'LOCAL_PLAIN',
+      'LOCAL_ALIAS_EXACT',
+      'LOCAL_ALIAS_PLAIN',
+      'ALIAS_EXACT',
+      'ALIAS_WRONG',
+      'INTERPOLATED',
+      'ALIAS_SHARED',
+      'PLAIN_SHARED',
+      'LOCAL_SHARED_ONLY',
+    ];
+    const resolved = resolveWorkloadSecrets(ownPath, names, own, shared, aliases, localOnly);
+    expect(Object.keys(resolved.secrets).sort()).toEqual([
+      'ALIAS_EXACT',
+      'LOCAL_ALIAS_EXACT',
+      'LOCAL_PLAIN',
+      'PLAIN_SHARED',
+    ]);
+    expect(resolved.secrets.ALIAS_EXACT).toMatchObject({
+      source: 'own',
+      sharedTarget: 'CANONICAL',
+    });
+    expect(resolved.secrets.PLAIN_SHARED?.source).toBe('shared');
+    expect(resolved.missing).toEqual([
+      'LOCAL_ALIAS_PLAIN',
+      'ALIAS_WRONG',
+      'INTERPOLATED',
+      'ALIAS_SHARED',
+      'LOCAL_SHARED_ONLY',
+    ]);
+  });
+
+  it('stored-bundle narrowing rejects every ineligible candidate and keeps legacy entries', async () => {
+    const index = loadPolicies({
+      'o11y.yaml': `
+workload: o11y
+environments: [development]
+identity: { kind: worker-binding }
+secrets:
+  - LOCAL_PLAIN
+  - LOCAL_SHARED
+  - LOCAL_ALIAS_EXACT
+  - LOCAL_ALIAS_WRONG
+  - LOCAL_ALIAS_PLAIN
+  - ALIAS_OWN
+  - ALIAS_SHARED
+  - DUAL_BAD_SHARED
+  - DUAL_BAD_ALIAS
+  - DUAL_GOOD
+  - INTERPOLATED
+  - LEGACY
+localOnlySecrets:
+  - LOCAL_PLAIN
+  - LOCAL_SHARED
+  - LOCAL_ALIAS_EXACT
+  - LOCAL_ALIAS_WRONG
+  - LOCAL_ALIAS_PLAIN
+environmentGrants:
+  development:
+    aliases:
+      LOCAL_ALIAS_EXACT: CANONICAL
+      LOCAL_ALIAS_WRONG: CANONICAL
+      LOCAL_ALIAS_PLAIN: CANONICAL
+      ALIAS_OWN: CANONICAL
+      ALIAS_SHARED: CANONICAL
+      DUAL_BAD_SHARED: CANONICAL
+      DUAL_BAD_ALIAS: CANONICAL
+      DUAL_GOOD: CANONICAL
+`,
+    });
+    class EligibilityBundleDO extends BundleDO {
+      static override readonly policies = index;
+    }
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new EligibilityBundleDO(state, env);
+      const bundle = await workloadBundle({}, { policyHash: '/workloads/o11y:older-digest' });
+      const fixture = { value: 'fixture', version: 1, id: 'fixture' };
+      bundle.secrets = {
+        LOCAL_PLAIN: { ...fixture, value: 'local-plain', source: 'own' },
+        LOCAL_SHARED: { ...fixture, value: 'local-shared', source: 'shared' },
+        LOCAL_ALIAS_EXACT: {
+          ...fixture,
+          value: 'local-alias-exact',
+          source: 'own',
+          sharedTarget: 'CANONICAL',
+        },
+        LOCAL_ALIAS_WRONG: {
+          ...fixture,
+          value: 'local-alias-wrong',
+          source: 'own',
+          sharedTarget: 'OTHER',
+        },
+        LOCAL_ALIAS_PLAIN: { ...fixture, value: 'local-alias-plain', source: 'own' },
+        ALIAS_OWN: { ...fixture, value: 'alias-own', source: 'own' },
+        ALIAS_SHARED: { ...fixture, value: 'alias-shared', source: 'shared' },
+        DUAL_BAD_SHARED: {
+          ...fixture,
+          value: 'dual-bad-shared',
+          source: 'own',
+          sharedTarget: 'OTHER',
+          aliasTarget: 'CANONICAL',
+        },
+        DUAL_BAD_ALIAS: {
+          ...fixture,
+          value: 'dual-bad-alias',
+          source: 'own',
+          sharedTarget: 'CANONICAL',
+          aliasTarget: 'OTHER',
+        },
+        DUAL_GOOD: {
+          ...fixture,
+          value: 'dual-good',
+          source: 'own',
+          sharedTarget: 'CANONICAL',
+          aliasTarget: 'CANONICAL',
+        },
+        INTERPOLATED: { ...fixture, value: 'prefix-${OTHER}', source: 'own' },
+        LEGACY: { ...fixture, value: 'legacy' },
+      };
+      expect(await putBundle(object, bundle)).toMatchObject({ status: 'stored' });
+      const served = await object.getBundle('o11y', 'development', {}, null, workerBindingDigest);
+      if (served.status !== 'ok') throw new Error(`expected ok, got ${served.status}`);
+      expect(Object.keys(served.secrets).sort()).toEqual([
+        'ALIAS_OWN',
+        'DUAL_GOOD',
+        'LEGACY',
+        'LOCAL_ALIAS_EXACT',
+        'LOCAL_PLAIN',
+      ]);
+      expect(served.missing).toEqual([
+        'LOCAL_SHARED',
+        'LOCAL_ALIAS_WRONG',
+        'LOCAL_ALIAS_PLAIN',
+        'ALIAS_SHARED',
+        'DUAL_BAD_SHARED',
+        'DUAL_BAD_ALIAS',
+        'INTERPOLATED',
+      ]);
+    });
+  });
+});
+
 describe('retained last-good stamping and stale marking', () => {
   const PATH = '/workloads/o11y';
   const READ = [
@@ -1279,6 +1559,76 @@ describe('retained last-good stamping and stale marking', () => {
         O11Y_SLACK_WEBHOOK_PAGE: { value: 'v', version: 1, id: 'id-1', retainedSince: 1 },
       })
     ).toThrow();
+  });
+
+  it('enforces the shared sts-contracts bounds on bundle secrets and missing names', () => {
+    const base = { value: 'v', version: 1, id: 'id-1' };
+    expect(() =>
+      BundleSecretsSchema.parse({
+        A: { ...base, value: 'x'.repeat(BUNDLE_MAX_SECRET_VALUE_BYTES + 1) },
+      })
+    ).toThrow();
+    expect(() => BundleSecretsSchema.parse({ A: base })).not.toThrow();
+    const tooMany = Object.fromEntries(
+      Array.from({ length: BUNDLE_MAX_SECRETS + 1 }, (_, i) => [`SECRET_${i}`, base])
+    );
+    expect(() => BundleSecretsSchema.parse(tooMany)).toThrow();
+    const missing = Array.from({ length: BUNDLE_MAX_MISSING + 1 }, (_, i) => `SECRET_${i}`);
+    const baseBundle = {
+      workload: 'o11y',
+      secrets: {},
+      fetchedAt: new Date().toISOString(),
+      policyHash: 'policy-hash',
+      stale: false,
+    };
+    expect(() => WorkloadBundleSchema.parse({ ...baseBundle, missing })).toThrow();
+    expect(
+      WorkloadBundleSchema.parse({
+        ...baseBundle,
+        missing: missing.slice(0, BUNDLE_MAX_MISSING),
+      }).missing
+    ).toHaveLength(BUNDLE_MAX_MISSING);
+  });
+
+  it('serializes bundle secret ETag fields byte-compatibly and covers every field', async () => {
+    const etagKey = createEncryptionKey();
+    const key = await crypto.subtle.importKey(
+      'raw',
+      base64url.decode(etagKey),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const base = {
+      value: 'v',
+      version: 1,
+      id: 'id-1',
+      source: 'own' as const,
+      sharedTarget: 'CANONICAL',
+      aliasTarget: 'ALIAS',
+    };
+    const secrets = { O11Y_SLACK_WEBHOOK_PAGE: base };
+    const material = JSON.stringify([
+      'policy',
+      [['O11Y_SLACK_WEBHOOK_PAGE', 'id-1', 1, 'v', 'own', 'CANONICAL', 'ALIAS']],
+      [],
+    ]);
+    const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(material));
+    const expected = `"${base64url.encode(new Uint8Array(mac))}"`;
+    const actual = await computeBundleEtag(etagKey, 'policy', secrets, []);
+    expect(actual).toBe(expected);
+    const mutations = [
+      { id: 'id-2' },
+      { version: 2 },
+      { value: 'w' },
+      { source: 'shared' as const },
+      { sharedTarget: 'OTHER' },
+      { aliasTarget: 'OTHER_ALIAS' },
+    ];
+    for (const mutation of mutations) {
+      const mutated = { O11Y_SLACK_WEBHOOK_PAGE: { ...base, ...mutation } };
+      expect(await computeBundleEtag(etagKey, 'policy', mutated, [])).not.toBe(actual);
+    }
   });
 
   it('serves a freshly retained value unstale', async () => {
@@ -2201,6 +2551,115 @@ describe('bundle delivered key index (B2-M01)', () => {
     );
   }
 
+  it('binds a 95-name delivery as a scalar json_each object and indexes it identically live and on backfill', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    const names = (prefix: string, count: number) =>
+      Array.from({ length: count }, (_, i) => `${prefix}_${String(i).padStart(2, '0')}`);
+    const secrets: Array<{
+      name: string;
+      version: number;
+      source?: 'own' | 'shared' | 'group';
+      sharedTarget?: string;
+    }> = [
+      ...names('OWN', 60).map(name => ({ name, version: 1, source: 'own' as const })),
+      ...names('SHARED', 15).map(name => ({ name, version: 1, source: 'shared' as const })),
+      ...names('GROUP', 10).map(name => ({ name, version: 1, source: 'group' as const })),
+      ...names('ALIAS', 5).map((name, i) => ({
+        name,
+        version: 1,
+        source: 'own' as const,
+        sharedTarget: `REF_TARGET_0${i}`,
+      })),
+      // Collisions: duplicate names merge with own-folder winning, and a name that is
+      // also a ref target stays shared-only when every contribution is shared.
+      { name: 'SHARED_00', version: 2, source: 'own' as const },
+      { name: 'OWN_00', version: 2, source: 'shared' as const },
+      { name: 'REF_TARGET_00', version: 1, source: 'shared' as const },
+      { name: '__proto__', version: 1, source: 'own' as const },
+      { name: 'constructor', version: 1, source: 'shared' as const },
+    ];
+    expect(secrets).toHaveLength(95);
+    const missing = ['MISSING_00', 'MISSING_01', 'MISSING_02'];
+
+    const live = await runInDurableObject(stub, async (_instance, state) => {
+      const event = bundleDeliveredEvent({
+        environment: config.environment,
+        workload: 'o11y',
+        etag: 'wide-etag',
+        stale: false,
+        secrets,
+        missing,
+        run: null,
+      });
+      const projected = projectBundleDeliveredKeys(event);
+      const valuesJson = bundleDeliveredKeyValuesJson(projected);
+      // Native scalar expansion: for an object binding `json_each` exposes each member
+      // name as `key` and its 0 | 1 flag as `atom` (no array indexes, no nested arrays).
+      const expanded = state.storage.sql
+        .exec<{ key: string; atom: number }>('SELECT key, atom FROM json_each(?)', valuesJson)
+        .toArray();
+      const emptyJson = bundleDeliveredKeyValuesJson([]);
+      const emptyExpanded = state.storage.sql
+        .exec<{ key: string; atom: number }>('SELECT key, atom FROM json_each(?)', emptyJson)
+        .toArray();
+      const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
+      await log.appendBundleDelivery('sts:staging:bundle:o11y', event, state.storage.kv, {
+        precomputedKeyValuesJson: valuesJson,
+      });
+      await log.appendBundleDelivery('sts:staging:bundle:o11y', event, state.storage.kv, {
+        precomputedKeyValuesJson: valuesJson,
+      });
+      return { projected, expanded, emptyJson, emptyExpanded, attributes: event.data.attributes };
+    });
+
+    const byKey = new Map(live.projected.map(row => [row.key, row.ownFolder]));
+    expect(byKey.size).toBe(97);
+    expect(byKey.get('OWN_00')).toBe(1);
+    expect(byKey.get('OWN_59')).toBe(1);
+    expect(byKey.get('SHARED_00')).toBe(1);
+    expect(byKey.get('SHARED_01')).toBe(0);
+    expect(byKey.get('GROUP_00')).toBe(0);
+    expect(byKey.get('ALIAS_00')).toBe(1);
+    expect(byKey.get('REF_TARGET_00')).toBe(0);
+    expect(byKey.get('REF_TARGET_04')).toBe(0);
+    expect(byKey.get('__proto__')).toBe(1);
+    expect(byKey.get('constructor')).toBe(0);
+    for (const name of missing) expect(byKey.has(name)).toBe(false);
+
+    const sortRows = <T extends { key: string }>(rows: T[]): T[] =>
+      [...rows].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    expect(sortRows(live.expanded)).toEqual(
+      sortRows(live.projected.map(row => ({ key: row.key, atom: row.ownFolder })))
+    );
+    expect(live.emptyJson).toBe('{}');
+    expect(live.emptyExpanded).toEqual([]);
+
+    const expectedRows = (seqs: number[]) =>
+      seqs.flatMap(seq =>
+        live.projected.map(row => ({ seq, key: row.key, own_folder: row.ownFolder }))
+      );
+    const sortIndexRows = (rows: Array<{ seq: number; key: string; own_folder: number }>) =>
+      [...rows].sort((a, b) => a.seq - b.seq || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    expect(sortIndexRows(await indexRows(stub))).toEqual(sortIndexRows(expectedRows([1, 2])));
+    expect((await stub.secretCrudDeliveryTail('SHARED_01', 0)).deliveriesNamingKey).toBe(2);
+    expect((await stub.secretCrudDeliveryTail('SHARED_01', 0, true)).deliveriesNamingKey).toBe(0);
+    expect((await stub.secretCrudDeliveryTail('GROUP_09', 0, true)).deliveriesNamingKey).toBe(0);
+    expect((await stub.secretCrudDeliveryTail('OWN_59', 0, true)).deliveriesNamingKey).toBe(2);
+    expect((await stub.secretCrudDeliveryTail('__proto__', 0, true)).deliveriesNamingKey).toBe(2);
+    expect((await stub.secretCrudDeliveryTail('REF_TARGET_04', 0)).deliveriesNamingKey).toBe(2);
+    expect((await stub.secretCrudDeliveryTail('MISSING_00', 0)).deliveriesNamingKey).toBe(0);
+
+    // A third copy lands as an unindexed legacy row; restart + bounded backfill must
+    // reproduce the identical projection from the stored event alone.
+    await seedDeliveries(stub, [{ attributes: live.attributes, createdAt: Date.now() }]);
+    stub = await restart(stub);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(sortIndexRows(await indexRows(stub))).toEqual(sortIndexRows(expectedRows([1, 2, 3])));
+    expect((await stub.secretCrudDeliveryTail('SHARED_01', 0)).deliveriesNamingKey).toBe(3);
+    expect((await stub.secretCrudDeliveryTail('SHARED_01', 0, true)).deliveriesNamingKey).toBe(0);
+    expect((await stub.secretCrudDeliveryTail('constructor', 0)).deliveriesNamingKey).toBe(3);
+  });
+
   it('counts a same-event name+ref duplicate once with own-folder merged', async () => {
     let stub = getBundleStub(env, config, 'o11y');
     const indexedBefore = await seedDeliveries(stub, [
@@ -2726,5 +3185,215 @@ describe('bundle delivered key index (B2-M01)', () => {
         backfill.mockRestore();
       }
     });
+  });
+
+  it('overwrites a stale past alarm in scheduleAlarmAt while preserving a recently due alarm', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const target = Date.now() + 30_000;
+      const recentPast = Date.now() - 1_000;
+      const getAlarmSpy = vi.spyOn(state.storage, 'getAlarm').mockResolvedValueOnce(recentPast);
+      const setAlarmSpy = vi.spyOn(state.storage, 'setAlarm').mockResolvedValue(undefined);
+      try {
+        expect(await scheduleAlarmAt(state.storage, target)).toBe(recentPast);
+        expect(setAlarmSpy).not.toHaveBeenCalled();
+
+        const stalePast = Date.now() - STALE_ALARM_GRACE_MS - 1_000;
+        getAlarmSpy.mockResolvedValueOnce(stalePast);
+        expect(await scheduleAlarmAt(state.storage, target)).toBe(target);
+        expect(setAlarmSpy).toHaveBeenCalledTimes(1);
+        expect(setAlarmSpy).toHaveBeenCalledWith(target);
+      } finally {
+        getAlarmSpy.mockRestore();
+        setAlarmSpy.mockRestore();
+      }
+    });
+  });
+
+  it('re-arms the relay alarm at the audit backlog ceiling when a stale past alarm sits in storage and clears on alarm', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    StsBundleDO.maxUnrelayedRows = 2;
+    try {
+      const stub = getBundleStub(env, config, 'o11y');
+      await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+      expect((await read(stub)).status).toBe('ok');
+      expect((await read(stub)).status).toBe('ok');
+      // Simulate an abandoned past alarm left in storage after retry exhaustion.
+      await runInDurableObject(stub, async (instance, state) => {
+        const stalePast = Date.now() - STALE_ALARM_GRACE_MS - 60_000;
+        const getAlarmSpy = vi.spyOn(state.storage, 'getAlarm').mockResolvedValueOnce(stalePast);
+        const setAlarmSpy = vi.spyOn(state.storage, 'setAlarm');
+        try {
+          const refused = await instance.getBundle(
+            'o11y',
+            'development',
+            {},
+            null,
+            workerBindingDigest
+          );
+          expect(refused).toEqual({
+            status: 'unavailable',
+            reason: 'audit_write_failed',
+            retryAfterSeconds: expect.any(Number),
+          });
+          // `waitUntil(#scheduleRelay(true))` runs asynchronously; wait for it to overwrite the stale alarm.
+          await vi.waitFor(() => {
+            expect(setAlarmSpy).toHaveBeenCalledTimes(1);
+          });
+          expect(Number(setAlarmSpy.mock.calls[0]?.[0])).toBeGreaterThan(Date.now() - 1_000);
+        } finally {
+          getAlarmSpy.mockRestore();
+          setAlarmSpy.mockRestore();
+        }
+      });
+      // Once the alarm runs, the backlog relays and deliveries succeed again.
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect((await read(stub)).status).toBe('ok');
+    } finally {
+      StsBundleDO.maxUnrelayedRows = 250_000;
+    }
+  });
+
+  it('revalidates cold-isolate rows once across oversized batch splits and honors maxBatches', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      // Seed 60 rows (~21 KB each, >1 MiB combined) so `relayAudit` must binary-split the batch.
+      const wideSecrets = Array.from({ length: 100 }, (_, k) => `KEY_${k}_${'x'.repeat(200)}:1`);
+      const now = Date.now();
+      for (let i = 0; i < 60; i += 1) {
+        const event = JSON.stringify({
+          specversion: '1.0',
+          id: crypto.randomUUID(),
+          source: 'kilo:sts:development',
+          type: 'ai.kilo.sts.bundle.delivered',
+          time: new Date(now + i).toISOString(),
+          datacontenttype: 'application/json',
+          data: {
+            classUid: 6003,
+            activityId: 2,
+            outcome: 'success',
+            actor: { kind: 'workload', id: 'o11y' },
+            attributes: { secrets: wideSecrets },
+          },
+        });
+        state.storage.sql.exec(
+          'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+          event,
+          now + i
+        );
+      }
+      const parseSpy = vi.spyOn(AuditEventSchema, 'parse');
+      const sent: Uint8Array[] = [];
+      const queue = {
+        send: async (body: unknown) => {
+          sent.push(body as Uint8Array);
+        },
+      } as unknown as Queue;
+      try {
+        const log = new AuditLog(state.storage, queue);
+        const count = await log.relay('sts:development:bundle:o11y', { maxBatches: 1 });
+        expect(count).toBe(60);
+        // Binary splitting sent multiple queue messages, yet every row was schema-parsed exactly once.
+        expect(sent.length).toBeGreaterThan(1);
+        expect(parseSpy).toHaveBeenCalledTimes(60);
+
+        // Seed 505 small rows and verify `maxBatches: 1` caps the run to one 500-row batch.
+        for (let i = 0; i < 505; i += 1) {
+          const small = JSON.stringify({
+            specversion: '1.0',
+            id: crypto.randomUUID(),
+            source: 'kilo:sts:development',
+            type: 'ai.kilo.sts.bundle.delivered',
+            time: new Date(now + 100 + i).toISOString(),
+            datacontenttype: 'application/json',
+            data: {
+              classUid: 6003,
+              activityId: 2,
+              outcome: 'success',
+              actor: { kind: 'workload', id: 'o11y' },
+              attributes: {},
+            },
+          });
+          state.storage.sql.exec(
+            'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+            small,
+            now + 100 + i
+          );
+        }
+        expect(await log.relay('sts:development:bundle:o11y', { maxBatches: 1 })).toBe(500);
+        expect(log.unrelayedCount()).toBe(5);
+      } finally {
+        parseSpy.mockRestore();
+      }
+    });
+  });
+
+  it('keeps 30s relay pacing for non-capped leftovers and uses 5s drain pacing only on capped runs', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+    await read(stub);
+    await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.deleteAlarm();
+      const relaySpy = vi.spyOn(AuditLog.prototype, 'relay').mockResolvedValueOnce(1);
+      try {
+        // Non-capped run with an unrelayed row still present keeps the 30s RELAY_DELAY_MS cadence.
+        const beforeUncapped = Date.now();
+        await instance.alarm();
+        const uncappedAlarm = await state.storage.getAlarm();
+        expect(uncappedAlarm).not.toBeNull();
+        expect(uncappedAlarm! - beforeUncapped).toBeGreaterThanOrEqual(25_000);
+
+        // A capped run (2,000 rows relayed) with unrelayed rows remaining paces at 5s.
+        await state.storage.deleteAlarm();
+        relaySpy.mockResolvedValueOnce(2_000);
+        const beforeCapped = Date.now();
+        await instance.alarm();
+        const cappedAlarm = await state.storage.getAlarm();
+        expect(cappedAlarm).not.toBeNull();
+        expect(cappedAlarm! - beforeCapped).toBeLessThan(10_000);
+      } finally {
+        relaySpy.mockRestore();
+      }
+    });
+  });
+
+  it('respects an active relay backoff fence when refusing at the audit backlog ceiling', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    StsBundleDO.maxUnrelayedRows = 1;
+    try {
+      const stub = getBundleStub(env, config, 'o11y');
+      await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+      expect((await read(stub)).status).toBe('ok');
+      await runInDurableObject(stub, async (instance, state) => {
+        const fence = Date.now() + 45_000;
+        await state.storage.setAlarm(fence);
+        state.storage.kv.put('audit-relay-next-at', fence);
+        const pending: Promise<unknown>[] = [];
+        const origWaitUntil = state.waitUntil.bind(state);
+        const waitUntilSpy = vi.spyOn(state, 'waitUntil').mockImplementation(promise => {
+          pending.push(promise);
+          origWaitUntil(promise);
+        });
+        const setAlarmSpy = vi.spyOn(state.storage, 'setAlarm');
+        try {
+          expect(
+            await instance.getBundle('o11y', 'development', {}, null, workerBindingDigest)
+          ).toEqual({
+            status: 'unavailable',
+            reason: 'audit_write_failed',
+            retryAfterSeconds: expect.any(Number),
+          });
+          expect(pending.length).toBeGreaterThan(0);
+          await Promise.all(pending);
+          expect(setAlarmSpy).not.toHaveBeenCalled();
+          expect(await state.storage.getAlarm()).toBe(fence);
+        } finally {
+          setAlarmSpy.mockRestore();
+          waitUntilSpy.mockRestore();
+        }
+      });
+    } finally {
+      StsBundleDO.maxUnrelayedRows = 250_000;
+    }
   });
 });

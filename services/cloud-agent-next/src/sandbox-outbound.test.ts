@@ -20,6 +20,8 @@ const logging = vi.hoisted(() => {
 vi.mock('./logger.js', () => ({ logger: logging.logger }));
 
 import { handleManagedScmOutbound } from './sandbox-outbound.js';
+import { builderCredentialScope } from './network-secrets/builder-scope.js';
+import { builderSandboxId } from './environment-build/builder-identity.js';
 import {
   createControlPlaneCredential,
   type ControlCredentialPurpose,
@@ -1283,7 +1285,8 @@ describe('handleManagedScmOutbound control-plane aliases', () => {
     bitbucket: 'kbb1.opaque',
   } satisfies Record<Exclude<ControlCredentialPurpose, 'kilo' | 'secret'>, string>;
 
-  function fixture() {
+  function fixture(logicalIds: readonly string[] = ['sbx_1']) {
+    const mappedIds = new Set(logicalIds);
     const resolveCredential = vi.fn().mockResolvedValue(null);
     const getByName = vi.fn(() => ({ resolveCredential }));
     const redemptions = {
@@ -1308,6 +1311,14 @@ describe('handleManagedScmOutbound control-plane aliases', () => {
         redeemBitbucketSessionCapability: redemptions.bitbucket,
       } as never,
       SANDBOX_CONTROL: { getByName } as never,
+      SANDBOX_CONTAINERS: {
+        idFromName: (logicalId: string) => ({
+          toString: () =>
+            mappedIds.has(logicalId) ? OUTBOUND_CONTEXT.containerId : `container:${logicalId}`,
+        }),
+        idFromString: (id: string) => id,
+        get: () => ({ outboundCredentialTarget: async () => 'sandbox' }),
+      } as never,
     };
     const forward = vi.fn(async (_request: Request) => new Response('forwarded'));
     vi.stubGlobal('fetch', forward);
@@ -1318,6 +1329,71 @@ describe('handleManagedScmOutbound control-plane aliases', () => {
     vi.clearAllMocks();
     vi.unstubAllGlobals();
   });
+
+  it.each([
+    [
+      {
+        success: true,
+        authorization: REDEEMED_GIT_AUTHORIZATION,
+        readOnly: true,
+        source: 'installation',
+      },
+      200,
+    ],
+    [{ success: true, authorization: REDEEMED_GIT_AUTHORIZATION, source: 'installation' }, 502],
+    [
+      { success: true, authorization: REDEEMED_GIT_AUTHORIZATION, readOnly: true, source: 'user' },
+      502,
+    ],
+    [{ success: true, authorization: null, readOnly: true, source: 'installation' }, 502],
+  ] as const)(
+    'requires attested installation-only GitHub auth in isolated mode: case %#',
+    async (redemption, status) => {
+      const { env, resolveCredential, redemptions, forward } = fixture();
+      resolveCredential.mockResolvedValue({ credential: CAPABILITY });
+      redemptions.github.mockResolvedValue(redemption);
+      const request = new Request(
+        'https://github.com/owner/repo.git/info/refs?service=git-upload-pack',
+        {
+          headers: {
+            Authorization: basicCredential(createControlPlaneCredential('sbx_1', 'github')),
+          },
+        }
+      );
+      const response = await handleManagedScmOutbound(request, env, {
+        ...OUTBOUND_CONTEXT,
+        credentialTarget: 'sandbox',
+        requireReadOnlyGitHub: true,
+      });
+      expect(response.status).toBe(status);
+      expect(forward).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+      if (status === 200)
+        expect(forward.mock.calls[0]?.[0].headers.get('Authorization')).toBe(
+          REDEEMED_GIT_AUTHORIZATION
+        );
+    }
+  );
+
+  it.each([CAPABILITY, 'caller-owned-token'])(
+    'rejects unbound credentials in isolated mode',
+    async credential => {
+      const { env, redemptions, forward } = fixture();
+      const request = new Request(
+        'https://github.com/owner/repo.git/info/refs?service=git-upload-pack',
+        {
+          headers: { Authorization: basicCredential(credential) },
+        }
+      );
+      const response = await handleManagedScmOutbound(request, env, {
+        ...OUTBOUND_CONTEXT,
+        credentialTarget: 'sandbox',
+        requireReadOnlyGitHub: true,
+      });
+      expect(response.status).toBe(403);
+      expect(redemptions.github).not.toHaveBeenCalled();
+      expect(forward).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([
     { purpose: 'github', scheme: 'bEaReR', username: undefined },
@@ -1343,7 +1419,10 @@ describe('handleManagedScmOutbound control-plane aliases', () => {
         body: 'request-body',
       });
 
-      const response = await handleOutbound(request, env);
+      const response = await handleManagedScmOutbound(request, env, {
+        ...OUTBOUND_CONTEXT,
+        credentialTarget: 'sandbox',
+      });
 
       expect(response.status).toBe(200);
       expect(getByName).toHaveBeenCalledExactlyOnceWith('sbx_1');
@@ -1377,6 +1456,101 @@ describe('handleManagedScmOutbound control-plane aliases', () => {
       expect(logs).not.toContain('upstream-token');
     }
   );
+
+  it('resolves an environment builder alias in its build object, not a sandbox', async () => {
+    const environmentId = '11111111-1111-4111-8111-111111111111';
+    const { env, getByName, redemptions, forward } = fixture([
+      await builderSandboxId(environmentId),
+    ]);
+    const resolveBuildCredential = vi.fn().mockResolvedValue({ credential: CAPABILITY });
+    const getBuild = vi.fn(() => ({ resolveCredential: resolveBuildCredential }));
+    const credential = createControlPlaneCredential(
+      builderCredentialScope(environmentId),
+      'github'
+    );
+    const request = new Request('https://github.com/o/r.git/info/refs?service=git-upload-pack', {
+      headers: { Authorization: basicCredential(credential) },
+    });
+
+    const response = await handleManagedScmOutbound(
+      request,
+      {
+        ...env,
+        SANDBOX_CONTROL: undefined,
+        ENVIRONMENT_BUILD: { getByName: getBuild },
+      } as never,
+      { ...OUTBOUND_CONTEXT, credentialTarget: 'environment-build' }
+    );
+
+    expect(response.status).toBe(200);
+    expect(getBuild).toHaveBeenCalledExactlyOnceWith(environmentId);
+    expect(resolveBuildCredential).toHaveBeenCalledExactlyOnceWith({
+      credential,
+      outboundContainerId: OUTBOUND_CONTEXT.containerId,
+      url: request.url,
+      method: 'GET',
+    });
+    expect(getByName).not.toHaveBeenCalled();
+    expect(redemptions.github).toHaveBeenCalledOnce();
+    expect(forward.mock.calls[0]?.[0].headers.get('Authorization')).not.toContain(credential);
+  });
+
+  it('rejects a sandbox alias outside the outbound container scope', async () => {
+    const { env, resolveCredential, getByName, forward } = fixture();
+    const credential = createControlPlaneCredential('sbx_2', 'github');
+    resolveCredential.mockResolvedValue({ credential: CAPABILITY });
+
+    const response = await handleManagedScmOutbound(
+      new Request('https://example.test/resource', {
+        headers: { Authorization: `Bearer ${credential}` },
+      }),
+      env,
+      { ...OUTBOUND_CONTEXT, credentialTarget: 'sandbox' }
+    );
+
+    expect(response.status).toBe(502);
+    expect(getByName).not.toHaveBeenCalled();
+    expect(resolveCredential).not.toHaveBeenCalled();
+    expect(forward).not.toHaveBeenCalled();
+  });
+
+  it('rejects a sandbox alias when the outbound target is a builder', async () => {
+    const { env, resolveCredential, getByName, forward } = fixture();
+    const credential = createControlPlaneCredential('sbx_1', 'github');
+    resolveCredential.mockResolvedValue({ credential: CAPABILITY });
+
+    const response = await handleManagedScmOutbound(
+      new Request('https://example.test/resource', {
+        headers: { Authorization: `Bearer ${credential}` },
+      }),
+      env,
+      { ...OUTBOUND_CONTEXT, credentialTarget: 'environment-build' }
+    );
+
+    expect(response.status).toBe(502);
+    expect(getByName).not.toHaveBeenCalled();
+    expect(resolveCredential).not.toHaveBeenCalled();
+    expect(forward).not.toHaveBeenCalled();
+  });
+
+  it('resolves a sandbox alias for legacy props using the container record', async () => {
+    const { env, resolveCredential, getByName, forward } = fixture();
+    const credential = createControlPlaneCredential('sbx_1', 'github');
+    resolveCredential.mockResolvedValue({ credential: CAPABILITY });
+
+    const response = await handleManagedScmOutbound(
+      new Request('https://example.test/resource', {
+        headers: { Authorization: `Bearer ${credential}` },
+      }),
+      env,
+      OUTBOUND_CONTEXT
+    );
+
+    expect(response.status).toBe(200);
+    expect(getByName).toHaveBeenCalledExactlyOnceWith('sbx_1');
+    expect(resolveCredential).toHaveBeenCalledOnce();
+    expect(forward).toHaveBeenCalledOnce();
+  });
 
   it.each([false, true])(
     'preserves GitHub attachment uploads through managed authorization (alias=%s)',

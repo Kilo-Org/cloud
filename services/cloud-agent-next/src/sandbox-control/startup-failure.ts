@@ -149,6 +149,7 @@ export function registerStartupFailureRoute(app: Hono<HonoContext>): void {
     let text = '';
     const decoder = new TextDecoder();
     let bytes = 0;
+    let report: z.infer<typeof startupFailureReportSchema>;
     try {
       while (true) {
         const part = await reader.read();
@@ -157,18 +158,19 @@ export function registerStartupFailureRoute(app: Hono<HonoContext>): void {
         if (bytes > 1024) return c.text('Body too large', 413);
         text += decoder.decode(part.value, { stream: true });
       }
-      const report = startupFailureReportSchema.safeParse(JSON.parse(text + decoder.decode()));
-      if (!report.success || report.data.allocationId !== launch.allocationId)
+      const parsed = startupFailureReportSchema.safeParse(JSON.parse(text + decoder.decode()));
+      if (!parsed.success || parsed.data.allocationId !== launch.allocationId)
         return c.text('Invalid startup report', 400);
-      const accepted = await getSandboxControlStub(c.env, sandboxId).reportStartupFailure({
-        ...report.data,
-        credential: launch.credential,
-      });
-      return c.body(null, accepted ? 204 : 409);
+      report = parsed.data;
     } catch {
       return c.text('Invalid startup report', 400);
     } finally {
       void reader.cancel().catch(() => undefined);
     }
+    const accepted = await getSandboxControlStub(c.env, sandboxId).reportStartupFailure({
+      ...report,
+      credential: launch.credential,
+    });
+    return c.body(null, accepted ? 204 : 409);
   });
 }

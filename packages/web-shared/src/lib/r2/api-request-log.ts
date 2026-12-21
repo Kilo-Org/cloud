@@ -7,6 +7,10 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createR2ClientReader } from '@kilocode/web-shared/lib/r2/create-client-reader';
+import {
+  sanitizedErrorDiagnostics,
+  type SanitizedErrorDiagnostics,
+} from '@kilocode/web-shared/lib/r2/error-diagnostics';
 import { readServerSecrets } from '@kilocode/web-shared/lib/server-secret';
 
 const enkryptRequestLogSchema = z.object({
@@ -82,11 +86,11 @@ function getStorageBucket(): string {
   return storageBucket;
 }
 
-/** Returns the upload error, or null when the blob was stored. */
+/** Returns sanitized upload failure diagnostics, or null when the blob was stored. */
 export async function uploadApiRequestLogBlob(
   key: string,
   { request, response, error, enkrypt }: Omit<ApiRequestLogBlob, 'version'>
-): Promise<string | null> {
+): Promise<SanitizedErrorDiagnostics | null> {
   try {
     const bucket = getStorageBucket();
     const client = await getRequestLogClient();
@@ -107,7 +111,7 @@ export async function uploadApiRequestLogBlob(
     );
     return null;
   } catch (uploadError) {
-    return String(uploadError);
+    return sanitizedErrorDiagnostics(uploadError);
   }
 }
 

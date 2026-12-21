@@ -1,22 +1,32 @@
 import {
+  UTS_MAILBOX_RECOVERY_HEADER,
+  UTS_SIGN_IN_RESOLVE_CAPABILITY_BOUND_MAILBOX_RECOVERY,
   UTS_PROVIDER_CLIENT_HEADER,
   UTS_PROVIDER_OBSERVED_AT_HEADER,
   UTS_SIGN_IN_CREATE_PATH,
   UTS_SIGN_IN_CREATE_SCOPE,
+  UTS_SIGN_IN_LINK_PATH,
+  UTS_SIGN_IN_LINK_SCOPE,
   UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER,
   UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED,
+  UTS_SIGN_IN_RESOLVE_CAPABILITY_OAUTH_STEP_UP,
   UTS_SIGN_IN_RESOLVE_PATH,
   UTS_SIGN_IN_RESOLVE_SCOPE,
   UtsSignInCreateResponseSchema,
+  UtsSignInLinkResponseSchema,
   UtsSignInResolveResponseSchema,
   type UtsSignInCreateRequest,
   type UtsSignInCreateResponse,
+  type UtsSignInLinkRequest,
+  type UtsSignInLinkResponse,
   type UtsSignInResolveRequest,
   type UtsSignInResolveResponse,
 } from '@kilocode/uts-contracts';
-import type { BrokerProofOptions } from '@kilocode/sts-contracts';
+
+import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import { Buffer } from 'node:buffer';
 import type { Env, UtsConfig } from '../env';
-import { postWeb } from '../web-internal';
+import { postWeb, type WebBrokerProof } from '../web-internal';
 
 /** Web's resolve and create answers are small documents, never held whole beyond this. */
 const WEB_RESPONSE_MAX_BYTES = 64 * 1024;
@@ -31,30 +41,9 @@ async function readBoundedStreamText(
   maxBytes: number
 ): Promise<string | null> {
   if (body === null) return '';
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => undefined);
-        return null;
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const combined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return LAZY_IMPORT_TEXT_DECODER.decode(combined);
+  const result = await readBoundedStream(body, maxBytes);
+  if (!result.ok) return null;
+  return LAZY_IMPORT_TEXT_DECODER.decode(result.bytes);
 }
 
 /**
@@ -66,6 +55,9 @@ export type SignInResolveContext = {
   providerClientId?: string;
   /** When UTS's provider exchange completed, so Web records the real observation instant. */
   observedAt?: string;
+  mailboxRecovery?: 'offer' | { accountId: string; email: string };
+  /** The browser can render the account's own OAuth providers as the next step. */
+  oauthStepUp?: true;
 };
 
 export type SignInResolver = (
@@ -75,6 +67,12 @@ export type SignInResolver = (
 
 /** The Web create's caller: UTS asks Web to make the account a proven identity signs in to. */
 export type SignInCreator = (input: UtsSignInCreateRequest) => Promise<UtsSignInCreateResponse>;
+
+/**
+ * The Web link's caller: UTS asks Web to attach an OAuth identity it just authenticated to the
+ * Web-managed account whose live session holds the consumed Tier A `method_add` pass.
+ */
+export type SignInLinker = (input: UtsSignInLinkRequest) => Promise<UtsSignInLinkResponse>;
 
 /** The step of the resolve call that refused it; ids and outcomes only, never a token or input. */
 type LazyImportStage = 'unavailable' | 'token' | 'request' | 'http' | 'response' | 'outcome';
@@ -118,7 +116,7 @@ export function signInResolver(
   binding: Env['STS'],
   config: UtsConfig,
   context: ExecutionContext,
-  brokerProof?: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): SignInResolver {
   return async (input, signIn) => {
     const startedAt = Date.now();
@@ -127,12 +125,24 @@ export function signInResolver(
       scope: UTS_SIGN_IN_RESOLVE_SCOPE,
       path: UTS_SIGN_IN_RESOLVE_PATH,
       body: input,
-      ...(brokerProof === undefined ? {} : { brokerProof }),
+      brokerProof,
       headers: {
         // Web answers `mailbox_unverified` only to a caller that names it: a Worker deployed
         // before that answer would parse it as invalid and retry.
-        [UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER]:
+        [UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER]: [
           UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED,
+          ...(signIn?.mailboxRecovery === undefined
+            ? []
+            : [UTS_SIGN_IN_RESOLVE_CAPABILITY_BOUND_MAILBOX_RECOVERY]),
+          ...(signIn?.oauthStepUp ? [UTS_SIGN_IN_RESOLVE_CAPABILITY_OAUTH_STEP_UP] : []),
+        ].join(','),
+        ...(typeof signIn?.mailboxRecovery !== 'object'
+          ? {}
+          : {
+              [UTS_MAILBOX_RECOVERY_HEADER]: Buffer.from(
+                JSON.stringify(signIn.mailboxRecovery)
+              ).toString('base64url'),
+            }),
         ...(signIn?.providerClientId === undefined
           ? {}
           : { [UTS_PROVIDER_CLIENT_HEADER]: signIn.providerClientId }),
@@ -225,6 +235,70 @@ export function signInResolver(
   };
 }
 
+type SignInCallEvent = 'uts.signin.create_failed' | 'uts.signin.link_failed';
+
+type SignInResponseSchema<TResponse> = {
+  safeParse(value: unknown): { success: true; data: TResponse } | { success: false };
+};
+
+/**
+ * The one Web call create and link share: the 10-second POST, bounded answer read, schema
+ * validation, `retry` mapping, and elapsed-time failure line. One of those lines names the
+ * endpoint's event, never the input or token.
+ */
+async function callSignInEndpoint<TResponse extends { outcome: string }>(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: ExecutionContext,
+  brokerProof: WebBrokerProof,
+  call: {
+    event: SignInCallEvent;
+    scope: string;
+    path: string;
+    body: unknown;
+    schema: SignInResponseSchema<TResponse>;
+  }
+): Promise<TResponse | { outcome: 'retry' }> {
+  const startedAt = Date.now();
+  const failed = (stage: LazyImportStage, reason: string): { outcome: 'retry' } => {
+    console.error(
+      JSON.stringify({
+        event: call.event,
+        stage,
+        reason,
+        elapsedMs: Date.now() - startedAt,
+      })
+    );
+    return { outcome: 'retry' };
+  };
+  const posted = await postWeb(binding, config, context, {
+    scope: call.scope,
+    path: call.path,
+    body: call.body,
+    timeoutMs: 10_000,
+    brokerProof,
+  });
+  if (posted.status === 'unavailable') return failed('unavailable', posted.reason);
+  if (posted.status === 'token_failed') return failed('token', posted.reason);
+  if (posted.status === 'request_failed') return failed('request', posted.reason);
+  const response = posted.response;
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return failed('http', `status_${response.status}`);
+  }
+  const text = await readBoundedStreamText(response.body, WEB_RESPONSE_MAX_BYTES).catch(() => null);
+  let body: unknown;
+  try {
+    body = text === null ? undefined : JSON.parse(text);
+  } catch {
+    body = undefined;
+  }
+  const parsed = call.schema.safeParse(body);
+  if (!parsed.success) return failed('response', 'invalid');
+  if (parsed.data.outcome === 'retry') return failed('outcome', 'retry');
+  return parsed.data;
+}
+
 /**
  * The Web create a sign-up calls once its card is confirmed. A failed step answers `retry`, so
  * the card stays and the same admission id makes the next attempt idempotent; a Web refusal is
@@ -235,48 +309,36 @@ export function signUpCreator(
   binding: Env['STS'],
   config: UtsConfig,
   context: ExecutionContext,
-  brokerProof?: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): SignInCreator {
-  return async input => {
-    const startedAt = Date.now();
-    const failed = (stage: LazyImportStage, reason: string) => {
-      console.error(
-        JSON.stringify({
-          event: 'uts.signin.create_failed',
-          stage,
-          reason,
-          elapsedMs: Date.now() - startedAt,
-        })
-      );
-      return { outcome: 'retry' as const };
-    };
-    const posted = await postWeb(binding, config, context, {
+  return async input =>
+    await callSignInEndpoint<UtsSignInCreateResponse>(binding, config, context, brokerProof, {
+      event: 'uts.signin.create_failed',
       scope: UTS_SIGN_IN_CREATE_SCOPE,
       path: UTS_SIGN_IN_CREATE_PATH,
       body: input,
-      timeoutMs: 10_000,
-      ...(brokerProof === undefined ? {} : { brokerProof }),
+      schema: UtsSignInCreateResponseSchema,
     });
-    if (posted.status === 'unavailable') return failed('unavailable', posted.reason);
-    if (posted.status === 'token_failed') return failed('token', posted.reason);
-    if (posted.status === 'request_failed') return failed('request', posted.reason);
-    const response = posted.response;
-    if (!response.ok) {
-      await response.body?.cancel();
-      return failed('http', `status_${response.status}`);
-    }
-    const text = await readBoundedStreamText(response.body, WEB_RESPONSE_MAX_BYTES).catch(
-      () => null
-    );
-    let body: unknown;
-    try {
-      body = text === null ? undefined : JSON.parse(text);
-    } catch {
-      body = undefined;
-    }
-    const parsed = UtsSignInCreateResponseSchema.safeParse(body);
-    if (!parsed.success) return failed('response', 'invalid');
-    if (parsed.data.outcome === 'retry') return failed('outcome', 'retry');
-    return parsed.data;
-  };
+}
+
+/**
+ * The Web link a callback calls once it verified the link flow, its live session and the open
+ * Tier A `method_add` pass. A failed step answers `retry`; a Web refusal is parsed and handed back,
+ * so the callback can send the user to the matching `/connected-accounts` error. The call writes
+ * the account and settles the mirror, so it waits as long as the create.
+ */
+export function signInLinker(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: ExecutionContext,
+  brokerProof: WebBrokerProof
+): SignInLinker {
+  return async input =>
+    await callSignInEndpoint<UtsSignInLinkResponse>(binding, config, context, brokerProof, {
+      event: 'uts.signin.link_failed',
+      scope: UTS_SIGN_IN_LINK_SCOPE,
+      path: UTS_SIGN_IN_LINK_PATH,
+      body: input,
+      schema: UtsSignInLinkResponseSchema,
+    });
 }

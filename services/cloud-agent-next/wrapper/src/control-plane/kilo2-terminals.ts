@@ -8,8 +8,10 @@ import {
 } from '../../../src/shared/control-diagnostics.js';
 import type { HarnessTerminal, HarnessTerminals } from './harness.js';
 import { Kilo2HttpError, type Kilo2Api } from './kilo2-api.js';
+import { mapWithConcurrency } from '../utils.js';
 
 const MAX_SESSION_TERMINALS = 64;
+export const TERMINAL_CLEANUP_CONCURRENCY = 4;
 type TrackedTerminal = Pick<HarnessTerminal, 'cwd' | 'status'>;
 
 /** The size-prefixed input frames of OpenCode's persistent PTY protocol. */
@@ -82,6 +84,18 @@ export function createKilo2Terminals(options: {
   // reads the terminals this runtime created.
   const created = new Map<string, TrackedTerminal>();
 
+  function updatePtyStatus(
+    id: string,
+    tracked: TrackedTerminal,
+    directory: string | undefined,
+    status: HarnessTerminal['status']
+  ): HarnessTerminal['status'] | undefined {
+    const current = created.get(id);
+    if (!current || (directory !== undefined && current.cwd !== directory)) return undefined;
+    if (current === tracked && current.status !== 'exited') current.status = status;
+    return current.status;
+  }
+
   function reportFailure(code: TerminalFailureCode, error?: unknown): void {
     const status = error instanceof Kilo2HttpError ? error.status : undefined;
     const fields = terminalFailureFieldsSchema.safeParse({
@@ -107,11 +121,34 @@ export function createKilo2Terminals(options: {
     }
   }
 
+  let activeDeletes = 0;
+  const pendingDeletes: (() => void)[] = [];
+
+  async function acquireDeleteSlot(): Promise<void> {
+    if (activeDeletes < TERMINAL_CLEANUP_CONCURRENCY) {
+      activeDeletes += 1;
+      return;
+    }
+    await new Promise<void>(resolve => pendingDeletes.push(resolve));
+  }
+
+  function releaseDeleteSlot(): void {
+    const next = pendingDeletes.shift();
+    if (next) next();
+    else activeDeletes -= 1;
+  }
+
   async function remove(path: string, signal?: AbortSignal) {
+    await acquireDeleteSlot();
     try {
-      await api.request(path, { method: 'DELETE', signal });
-    } catch (error) {
-      if (!(error instanceof Kilo2HttpError && error.status === 404)) throw error;
+      signal?.throwIfAborted();
+      try {
+        await api.request(path, { method: 'DELETE', signal });
+      } catch (error) {
+        if (!(error instanceof Kilo2HttpError && error.status === 404)) throw error;
+      }
+    } finally {
+      releaseDeleteSlot();
     }
   }
 
@@ -125,17 +162,25 @@ export function createKilo2Terminals(options: {
       reportFailure('cleanup_limit_exceeded');
       throw new Error('Kilo v2 terminal cleanup exceeded its bounded window');
     }
-    for (const terminal of terminals) {
-      if (terminal.sessionID !== sessionId) {
-        reportFailure('cleanup_owner_mismatch');
-        throw new Error('Kilo v2 terminal belongs to another session');
-      }
-      await diagnose('cleanup_delete_failed', () => remove(persistentPtyPath(terminal.id), signal));
-      created.delete(terminal.id);
+    if (terminals.some(terminal => terminal.sessionID !== sessionId)) {
+      reportFailure('cleanup_owner_mismatch');
+      throw new Error('Kilo v2 terminal belongs to another session');
     }
+    await mapWithConcurrency(
+      terminals,
+      TERMINAL_CLEANUP_CONCURRENCY,
+      async terminal => {
+        await diagnose('cleanup_delete_failed', () =>
+          remove(persistentPtyPath(terminal.id), signal)
+        );
+        created.delete(terminal.id);
+      },
+      signal
+    );
   }
 
-  const terminals: HarnessTerminals = {
+  const terminals: HarnessTerminals &
+    Required<Pick<HarnessTerminals, 'peekPtyStatus' | 'getPtyStatus' | 'markPtyExited'>> = {
     async createPty(input) {
       const pty = await diagnose('create_failed', async () =>
         persistentPtySchema.parse(
@@ -148,24 +193,81 @@ export function createKilo2Terminals(options: {
       created.set(pty.id, { cwd: pty.cwd, status: pty.status });
       return toHarnessTerminal(pty);
     },
-    async resizePty(id, size) {
-      return diagnose('resize_failed', async () =>
-        toHarnessTerminal(
-          persistentPtySchema.parse(
+    peekPtyStatus(id, directory) {
+      const tracked = created.get(id);
+      if (!tracked || (directory !== undefined && tracked.cwd !== directory)) return undefined;
+      return tracked.status;
+    },
+    async getPtyStatus(id, directory, signal) {
+      const tracked = created.get(id);
+      if (!tracked || (directory !== undefined && tracked.cwd !== directory)) return undefined;
+      if (tracked.status === 'exited') return 'exited';
+      try {
+        const pty = persistentPtySchema.parse(await api.data(persistentPtyPath(id), { signal }));
+        return updatePtyStatus(id, tracked, directory, pty.status);
+      } catch (error) {
+        if (error instanceof Kilo2HttpError && error.status === 404) {
+          if (created.get(id) === tracked) created.delete(id);
+          return undefined;
+        }
+        reportFailure('idle_probe_failed', error);
+        throw error;
+      }
+    },
+    markPtyExited(id, directory) {
+      const tracked = created.get(id);
+      if (!tracked || (directory !== undefined && tracked.cwd !== directory)) return;
+      tracked.status = 'exited';
+    },
+    async resizePty(id, size, directory) {
+      const tracked = created.get(id);
+      return diagnose('resize_failed', async () => {
+        try {
+          const pty = persistentPtySchema.parse(
             await api.data(persistentPtyPath(id), { method: 'PUT', body: { size } })
-          )
-        )
-      );
+          );
+          if (tracked) {
+            const status = updatePtyStatus(id, tracked, directory, pty.status);
+            if (status !== undefined) pty.status = status;
+          }
+          return toHarnessTerminal(pty);
+        } catch (error) {
+          if (
+            error instanceof Kilo2HttpError &&
+            error.status === 404 &&
+            created.get(id) === tracked
+          ) {
+            created.delete(id);
+          }
+          throw error;
+        }
+      });
     },
     async deletePty(id) {
       await diagnose('delete_failed', () => remove(persistentPtyPath(id)));
       created.delete(id);
       return true;
     },
-    async connectPty(id, _directory, attachmentId) {
-      const snapshot = await diagnose('snapshot_failed', async () =>
-        snapshotSchema.parse(await api.data(`${persistentPtyPath(id)}/snapshot`))
-      );
+    async connectPty(id, directory, attachmentId) {
+      const tracked = created.get(id);
+      const snapshot = await diagnose('snapshot_failed', async () => {
+        try {
+          return snapshotSchema.parse(await api.data(`${persistentPtyPath(id)}/snapshot`));
+        } catch (error) {
+          if (
+            error instanceof Kilo2HttpError &&
+            error.status === 404 &&
+            created.get(id) === tracked
+          ) {
+            created.delete(id);
+          }
+          throw error;
+        }
+      });
+      const currentStatus = tracked
+        ? updatePtyStatus(id, tracked, directory, snapshot.info.status)
+        : undefined;
+      const status = currentStatus ?? snapshot.info.status;
       const url = new URL(`${persistentPtyPath(id)}/connect`, options.server.url);
       url.searchParams.set('cursor', String(snapshot.info.output.tail));
       url.searchParams.set('attachment_id', attachmentId);
@@ -188,7 +290,7 @@ export function createKilo2Terminals(options: {
         throw error;
       }
       socket.addEventListener('error', () => reportFailure('connect_failed'), { once: true });
-      return { socket, greeting: JSON.stringify(greeting) };
+      return { socket, greeting: JSON.stringify(greeting), status };
     },
     async isIdle(directory, signal) {
       const isLive = (pty: TrackedTerminal) => pty.cwd === directory && pty.status === 'running';
@@ -200,13 +302,13 @@ export function createKilo2Terminals(options: {
               const pty = persistentPtySchema.parse(
                 await api.data(persistentPtyPath(id), { signal })
               );
-              if (pty.status === 'exited') tracked.status = 'exited';
+              updatePtyStatus(id, tracked, directory, pty.status);
             } catch (error) {
               if (!(error instanceof Kilo2HttpError && error.status === 404)) {
                 reportFailure('idle_probe_failed', error);
                 throw error;
               }
-              created.delete(id);
+              if (created.get(id) === tracked) created.delete(id);
             }
           })
       );
@@ -221,18 +323,18 @@ export function createKilo2Terminals(options: {
       const sessionIds = await diagnose('cleanup_list_failed', () =>
         options.listSessionIds(directory)
       );
-      for (const sessionId of sessionIds) {
+      await mapWithConcurrency(sessionIds, TERMINAL_CLEANUP_CONCURRENCY, async sessionId => {
         try {
           await removeSessionTerminals(sessionId);
         } catch {
-          continue;
+          // Keep one failed session from skipping cleanup of the others.
         }
-      }
-      for (const [id, pty] of created) {
-        if (pty.cwd !== directory) continue;
+      });
+      const tracked = [...created].filter(([, pty]) => pty.cwd === directory);
+      await mapWithConcurrency(tracked, TERMINAL_CLEANUP_CONCURRENCY, async ([id]) => {
         await diagnose('cleanup_delete_failed', () => remove(persistentPtyPath(id)));
         created.delete(id);
-      }
+      });
     },
   };
 }

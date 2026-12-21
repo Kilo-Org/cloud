@@ -3,10 +3,12 @@ import {
   getOrganizationByokProviderIds,
   hasInferenceProviderUserByokForModel,
   type DirectByokCatalogServing,
+  type EnabledByokProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import {
   getDirectByokCatalogModelIds,
   getDirectByokCatalogServing,
+  getDirectByokCatalogServingForKeys,
   type DirectByokCatalogServingCheck,
   type DirectByokPolicyTarget,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
@@ -17,6 +19,8 @@ import {
   isModelAllowedForProviderKey,
   type EffectiveOrganizationModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import { createBatchedProviderLookup } from '@kilocode/web-shared/lib/ai-gateway/model-provider-access';
+import type { ProviderLookup } from '@kilocode/web-shared/lib/model-allow.server';
 
 /**
  * Whether `policy` admits `modelId` served by the organization's catalog-mode direct BYOK key with
@@ -27,20 +31,42 @@ import {
 export async function isModelAllowedForDirectByokKey(
   policy: EffectiveOrganizationModelPolicy,
   modelId: string,
-  target: DirectByokPolicyTarget
+  target: DirectByokPolicyTarget,
+  providerLookup?: ProviderLookup
 ): Promise<boolean> {
   return target.kind === 'provider'
-    ? isModelAllowedForProviderKey(policy, modelId, target.providerSlug)
-    : allowsInferenceProviderUserByok(await getEffectiveModelDecision(policy, modelId));
+    ? isModelAllowedForProviderKey(policy, modelId, target.providerSlug, providerLookup)
+    : allowsInferenceProviderUserByok(
+        await getEffectiveModelDecision(policy, modelId, providerLookup)
+      );
+}
+
+function catalogServingCheckForModels(
+  policy: EffectiveOrganizationModelPolicy,
+  catalogModelIds: readonly string[]
+): DirectByokCatalogServingCheck {
+  const providerLookup = createBatchedProviderLookup(catalogModelIds);
+  const customLlmChecks = new Map<string, Promise<boolean>>();
+  const isCustom = (modelId: string) => {
+    let check = customLlmChecks.get(modelId);
+    if (!check) {
+      check = isCustomLlm(modelId);
+      customLlmChecks.set(modelId, check);
+    }
+    return check;
+  };
+  return async (catalogModelId, target) =>
+    !(await isCustom(catalogModelId)) &&
+    (await isModelAllowedForDirectByokKey(policy, catalogModelId, target, providerLookup));
 }
 
 /** Admits a catalog-mode key as `getProvider` routes it; see `getAllowedDirectByokCatalogModelIds`. */
 function allowedCatalogServing(
   policy: EffectiveOrganizationModelPolicy
 ): DirectByokCatalogServingCheck {
-  return async (catalogModelId, target) =>
-    !(await isCustomLlm(catalogModelId)) &&
-    (await isModelAllowedForDirectByokKey(policy, catalogModelId, target));
+  const check = catalogServingCheckForModels(policy, []);
+  check.forCatalogModels = catalogModelIds => catalogServingCheckForModels(policy, catalogModelIds);
+  return check;
 }
 
 /**
@@ -62,12 +88,13 @@ export async function getAllowedDirectByokCatalogModelIds(
 /** `getAllowedDirectByokCatalogModelIds` with the keys that serve each id. */
 export async function getAllowedDirectByokCatalogServing(
   organizationId: string,
-  policy: EffectiveOrganizationModelPolicy
+  policy: EffectiveOrganizationModelPolicy,
+  enabledKeys?: readonly EnabledByokProvider[]
 ): Promise<DirectByokCatalogServing> {
-  return getDirectByokCatalogServing(
-    { type: 'organization', id: organizationId },
-    allowedCatalogServing(policy)
-  );
+  const isServingAllowed = allowedCatalogServing(policy);
+  return enabledKeys
+    ? getDirectByokCatalogServingForKeys(enabledKeys, isServingAllowed)
+    : getDirectByokCatalogServing({ type: 'organization', id: organizationId }, isServingAllowed);
 }
 
 /**

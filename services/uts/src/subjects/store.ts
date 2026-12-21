@@ -8,33 +8,39 @@ import {
   type AuthorityHoldPrepare,
   type AuthorityHoldReference,
   type CredentialRemovalRequest,
+  type CredentialResetRequest,
   type MembershipRemovedRequest,
   type SubjectOperation,
   type UtsEnvironment,
   type WebMirrorImportRequest,
+  type WorkosRelinkRequest,
 } from '@kilocode/uts-contracts';
-import type { IdentityStore } from '../db/client';
+import { IdentityStoreError, type IdentityStore } from '../db/client';
 import type { FeedEntry } from '../revocation/entries';
 import type { ImportContinuity } from './import-continuity';
-import { accountEmail } from '../sso-authority/prefetch';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
 import { ssoAuthorityForConnection, ssoAuthorityForOrganization } from '../sso-authority/ports';
 import { abortedImport, importAccountRows } from './account-import';
 import {
+  accountEmailAndUnmirroredWorkosOf,
+  remainingAuthorityUnavailable,
   requiredSsoOrganization,
   resolveUnmirroredWorkos,
   unmirroredWorkosOf,
   workosAnswerOf,
   type RequiredSso,
   type SsoRequirement,
+  type WorkosAnswer,
 } from './credential-authority';
 import { syncCredentialRemoval } from './credential-removal';
+import { syncCredentialReset } from './credential-reset';
 import { authorityHold, cancelHold } from './hold-store';
 import { syncPrimaryEmail } from './mailbox-sync';
 import { syncMembershipRemoval } from './membership-removal';
 import { freshReadiness } from './readiness-store';
 import { applySubjectOperation } from './revoke-store';
 import { advanceWebInvalidationFloor } from './web-invalidation-floor';
+import { syncWorkosRelink } from './workos-relink';
 import {
   reconcileWebAccount,
   type MirrorAuthority,
@@ -118,6 +124,10 @@ export type CredentialRemovalInput = Caller & {
   mirrorReconciliation?: boolean;
 };
 
+export type CredentialResetInput = Caller & { request: CredentialResetRequest };
+
+export type WorkosRelinkInput = Caller & { request: WorkosRelinkRequest };
+
 export type MembershipRemovalInput = Caller & { request: MembershipRemovedRequest };
 
 export type SyncRow =
@@ -155,6 +165,8 @@ export type SubjectStore = {
   ): Promise<MirrorImportRow>;
   syncPrimaryEmail(input: EmailSyncInput): Promise<SyncRow>;
   syncCredentialRemoval(input: CredentialRemovalInput): Promise<SyncRow>;
+  syncCredentialReset(input: CredentialResetInput): Promise<SyncRow>;
+  syncWorkosRelink(input: WorkosRelinkInput): Promise<SyncRow>;
   syncMembershipRemoval(input: MembershipRemovalInput): Promise<SyncRow>;
   authorityHold(input: AuthorityHoldInput): Promise<AuthorityHoldAnswer>;
   cancelHold(
@@ -351,12 +363,21 @@ export function identityStoreSubjects(
     },
 
     syncPrimaryEmail: async input => {
-      // The live answers are read before the transaction, so no lock spans a Web call.
-      const required = policyOf(
-        await requiredSsoOrganization(ports.sso ?? null, input.primaryEmail)
-      );
-      const connections = await store.drizzle(db => unmirroredWorkosOf(db, input.subject));
-      const unmirrored = await resolveUnmirroredWorkos(ports.sso ?? null, connections);
+      // The live answers are read before the transaction, so no lock spans a Web call. The
+      // independent reads run in parallel; settlement order preserves the original precedence:
+      // the required policy (including its unavailable refusal) before the unmirrored-workos read.
+      const sso = ports.sso ?? null;
+      const [requiredSettled, unmirroredSettled] = await Promise.allSettled([
+        requiredSsoOrganization(sso, input.primaryEmail),
+        (async () => {
+          const connections = await store.drizzle(db => unmirroredWorkosOf(db, input.subject));
+          return resolveUnmirroredWorkos(sso, connections);
+        })(),
+      ]);
+      if (requiredSettled.status === 'rejected') throw requiredSettled.reason;
+      const required = policyOf(requiredSettled.value);
+      if (unmirroredSettled.status === 'rejected') throw unmirroredSettled.reason;
+      const unmirrored = unmirroredSettled.value;
       return await store.transaction(async tx => {
         const result = await syncPrimaryEmail(tx, input, required, unmirrored);
         if (input.workload === 'web' && input.move === 'unconfirmed' && 'feedEntries' in result)
@@ -372,11 +393,21 @@ export function identityStoreSubjects(
 
     syncCredentialRemoval: async input => {
       const subject = input.request.subject;
-      const connections = await store.drizzle(db => unmirroredWorkosOf(db, subject));
-      const unmirrored = await resolveUnmirroredWorkos(ports.sso ?? null, connections);
-      const email = await store.drizzle(db => accountEmail(db, subject));
-      const required =
-        email === null ? null : await requiredSsoOrganization(ports.sso ?? null, email);
+      const { email, connections } = await store.drizzle(db =>
+        accountEmailAndUnmirroredWorkosOf(db, subject)
+      );
+      const sso = ports.sso ?? null;
+      // The live connection answers and domain policy read are independent and stay
+      // pre-transaction, so they run in parallel. Settlement order preserves the original
+      // precedence: unmirrored rejections before the domain policy read.
+      const [unmirroredSettled, requiredSettled] = await Promise.allSettled([
+        resolveUnmirroredWorkos(sso, connections),
+        email === null ? Promise.resolve(null) : requiredSsoOrganization(sso, email),
+      ]);
+      if (unmirroredSettled.status === 'rejected') throw unmirroredSettled.reason;
+      if (requiredSettled.status === 'rejected') throw requiredSettled.reason;
+      const unmirrored = unmirroredSettled.value;
+      const required = requiredSettled.value;
       return await store.transaction(async tx => {
         const result = await syncCredentialRemoval(
           tx,
@@ -400,6 +431,65 @@ export function identityStoreSubjects(
           );
         return result;
       });
+    },
+
+    syncCredentialReset: async input => {
+      const required = await requiredSsoOrganization(
+        ports.sso ?? null,
+        input.request.primary_email
+      );
+      return await store.transaction(async tx => {
+        const result = await syncCredentialReset(
+          tx,
+          input,
+          required.kind === 'unavailable' ? null : required
+        );
+        if ('feedEntries' in result)
+          await advanceWebInvalidationFloor(
+            tx,
+            input.request.subject,
+            input.request.source_version,
+            input.request.operation_id
+          );
+        return result;
+      });
+    },
+
+    syncWorkosRelink: async input => {
+      const connectionId = input.request.workos_connection_id;
+      // A relink that names no proven connection can never keep its method: nothing to ask.
+      const connection: WorkosAnswer =
+        connectionId === null
+          ? { kind: 'unusable' }
+          : workosAnswerOf(
+              ports.sso
+                ? await ssoAuthorityForConnection(ports.sso, connectionId)
+                : { kind: 'unavailable' },
+              connectionId
+            );
+      try {
+        return await store.transaction(async tx => {
+          const result = await syncWorkosRelink(tx, input, connection);
+          if ('feedEntries' in result)
+            await advanceWebInvalidationFloor(
+              tx,
+              input.request.subject,
+              input.request.source_version,
+              input.request.operation_id
+            );
+          return result;
+        });
+      } catch (error) {
+        // Another account took the identity after the relink read its holders. The retry reads
+        // that holder and quarantines this account instead of failing for good.
+        if (
+          error instanceof IdentityStoreError &&
+          error.sqlState === '23505' &&
+          error.constraint === 'sign_in_methods_provider_subject_key'
+        )
+          throw remainingAuthorityUnavailable();
+        throw error;
+      }
     },
 
     // A membership change moves no account authority Web copies, so it advances no floor.

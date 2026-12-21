@@ -160,6 +160,31 @@ export function missingAgentSlug(source: unknown): string | undefined {
   );
 }
 
+// Both the native error and the wrapper's safe message can pass through classification.
+// Rebuild from a closed set of causes. Never forward a runtime or stored error verbatim.
+export function catalogLoadMessage(source: string | null): string | undefined {
+  if (!source) return undefined;
+  const text = source.toLowerCase().replace(/^\[byok\] /, '');
+  const prefix = ASSISTANT_FAILURE_MESSAGES.model_catalog_unavailable;
+  const native =
+    /^(?:sessionrunnermodel\.(?:modelunavailableerror|modelnotselectederror): )?failed to load the kilo model catalog \((network|schema|http(?: \d{3})?)\)\. check your connection and credentials\.\s*$/.exec(
+      text
+    );
+  const safe = text.startsWith(prefix.toLowerCase())
+    ? /^ \((network error|unreadable response|http error|http \d{3})\)$/.exec(
+        text.slice(prefix.length)
+      )
+    : undefined;
+  const detail = native?.[1] ?? safe?.[1];
+  if (!detail) return undefined;
+  if (detail === 'network' || detail === 'network error') return `${prefix} (network error)`;
+  if (detail === 'schema' || detail === 'unreadable response')
+    return `${prefix} (unreadable response)`;
+  if (detail === 'http' || detail === 'http error') return `${prefix} (HTTP error)`;
+  if (detail.startsWith('http ')) return `${prefix} (${detail.toUpperCase()})`;
+  return undefined;
+}
+
 export function classifyAssistantFailure(
   source: unknown,
   defaultProviderOwnership: CloudAgentProviderOwnership = 'unknown'
@@ -184,7 +209,8 @@ export function classifyAssistantFailure(
     source !== null &&
     'type' in source &&
     source.type === NATIVE_CHATGPT_USAGE_LIMIT_TYPE;
-  const messageReason = classifyAssistantFailureText(message);
+  const catalogMessage = catalogLoadMessage(message);
+  const messageReason = classifyAssistantFailureText(message, catalogMessage);
   const specificMessageReason =
     messageReason !== 'unknown' &&
     messageReason !== 'invalid_request' &&
@@ -208,7 +234,10 @@ export function classifyAssistantFailure(
 
   return {
     reason,
-    safeMessage: assistantFailureMessage(reason, providerOwnership),
+    safeMessage:
+      reason === 'model_catalog_unavailable' && catalogMessage
+        ? catalogMessage
+        : assistantFailureMessage(reason, providerOwnership),
     providerOwnership,
     ...(terminalCode === undefined ? {} : { terminalCode }),
   };
@@ -478,6 +507,16 @@ export function hasAccountQuotaBodyEvidence(body: string | undefined, status?: n
   return evidence !== undefined && (evidence.accountQuota || evidence.providerQuota);
 }
 
+/**
+ * True when a bounded error body carries the gateway's fixed BYOK refusal tag.
+ * The native error adapter translates `response.body` into the v1 `responseBody`
+ * for this one tag only, so a translated error keeps BYOK ownership without
+ * carrying a body that could name another gateway origin.
+ */
+export function hasGatewayByokTag(body: string | undefined): boolean {
+  return body !== undefined && parseBoundedErrorBody(body)?.errorType === 'byok_error';
+}
+
 function classifyGatewayOrigin(
   errorType: string | undefined
 ): CloudAgentAssistantFailureReason | undefined {
@@ -526,7 +565,10 @@ function hasExplicitAccountQuota(
   return body?.accountQuota === true || body?.providerQuota === true;
 }
 
-function classifyAssistantFailureText(message: string): CloudAgentAssistantFailureReason {
+function classifyAssistantFailureText(
+  message: string,
+  catalogMessage: string | undefined
+): CloudAgentAssistantFailureReason {
   const canonicalMessage = message.replace(/^\[byok\] /, '');
   if (canonicalMessage === BYOK_INVALID_REQUEST_MESSAGE.toLocaleLowerCase()) {
     return 'invalid_request';
@@ -626,21 +668,22 @@ function classifyAssistantFailureText(message: string): CloudAgentAssistantFailu
   if (/\b(service unavailable|temporarily unavailable|overloaded|502|503|504)\b/.test(message)) {
     return 'provider_unavailable';
   }
-  // Kilo v2 replaces a missing selected model with the catalog load failure that
-  // caused it: one fixed sentence, a bounded detail (`network`, `schema`,
-  // `unauthorized`, `http` or `HTTP <status>`) and one fixed tail. It may carry
-  // the runtime's error-class prefix. Every earlier rule keeps a more specific
-  // cause it already owns, so a 401/403 authentication failure, a 429 rate
-  // limit, a 400 invalid request and a 502/503/504 provider failure keep their
-  // attribution. The whole sentence is matched, not a fragment, so a model
-  // construction error that merely quotes it keeps its own unknown cause.
+  // The v2 runtime reports a model stream frame it could not decode with one
+  // sentence: `Invalid <route> stream event`. It is the v2 equivalent of the
+  // v1 `AI_InvalidResponseDataError` name rule above: the runtime failed to
+  // decode the model response, so the cause is the model-serving path, not the
+  // request. The runtime's error-class name may prefix the sentence. The whole
+  // sentence is matched, not a fragment, so a message that merely quotes it
+  // keeps its own cause.
   if (
-    /^(?:sessionrunnermodel\.(?:modelunavailableerror|modelnotselectederror): )?failed to load the kilo model catalog \((?:network|schema|unauthorized|http(?: \d{3})?)\)\. check your connection and credentials\.\s*$/.test(
+    /^(?:(?:ai|llm)\.error\.invalidprovideroutput: )?invalid [a-z0-9][a-z0-9._/-]{0,99} stream event\s*$/.test(
       canonicalMessage
     )
   ) {
-    return 'model_catalog_unavailable';
+    return 'provider_unavailable';
   }
+  // Preserve the more specific authentication, rate limit and provider rules above.
+  if (catalogMessage) return 'model_catalog_unavailable';
   return 'unknown';
 }
 

@@ -5,7 +5,7 @@ import type {
   PrivilegedActionClass,
   PrivilegedTargetKind,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
-import { SUPPORT_WRITE_MAX_DURATION_SECONDS } from '@kilocode/web-shared/lib/admin/support-access';
+import { supportEmergencyIssueTargetId } from '@kilocode/web-shared/lib/admin/support-access';
 
 export type PrivilegedSurface = 'rest' | 'trpc' | 'server-component' | 'worker';
 
@@ -88,6 +88,7 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   blacklistDomains: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   botRequests: platform,
   bulkBlock: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
+  chatGptReservations: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   bulkUserCredits: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   cloudAgentNext: support,
   cloudBillingSkus: platform,
@@ -109,6 +110,7 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   impactReferrals: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   maintenance: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   internalBotUsers: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
+  serviceAccounts: { read: 'platform_read', write: 'sensitive_write', target: 'organization' },
   kiloclawCreditRenewals: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   kiloclawInstances: platform,
   kiloclawProviders: platform,
@@ -143,6 +145,11 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
 
 const adminRootPolicies: Record<string, AdminAreaPolicy> = {
   getPermissions: { read: 'platform_read', write: 'platform_write', target: 'none' },
+  lookupSafetyIdentifier: {
+    read: 'platform_read',
+    write: 'platform_read',
+    target: 'none',
+  },
 };
 
 function adminEntry(id: string, route: string, policy: AdminAreaPolicy): PrivilegedInventoryEntry {
@@ -182,6 +189,13 @@ const trpcEntries: PrivilegedInventoryEntry[] = [
   ...Object.entries(adminAreaPolicies).map(([area, policy]) =>
     adminEntry(`trpc.admin.${area}`, `admin.${area}.*`, policy)
   ),
+  {
+    id: 'trpc.admin.chatGptReservations.lookup',
+    surface: 'trpc',
+    route: 'admin.chatGptReservations.lookup',
+    write: 'platform_read',
+    target: 'none',
+  },
   {
     id: 'trpc.admin.utsAccount.checkAccount',
     surface: 'trpc',
@@ -439,6 +453,14 @@ const trpcEntries: PrivilegedInventoryEntry[] = [
     target: 'organization',
   }),
   {
+    // Not admin-only: the staff admission only adds the baseline model name.
+    id: 'trpc.autoRoutingAnalytics.getDailySavings',
+    surface: 'trpc',
+    route: 'autoRoutingAnalytics.getDailySavings',
+    read: 'platform_read',
+    target: 'none',
+  },
+  {
     id: 'trpc.organizations.securityAgent.getAuditReport',
     surface: 'trpc',
     route: 'organizations.securityAgent.getAuditReport',
@@ -613,6 +635,13 @@ const restEntries: PrivilegedInventoryEntry[] = [
     target: 'user',
   },
   {
+    id: 'rest.cliSessionBlobUpload',
+    surface: 'rest',
+    route: '/api/upload-cli-session-blob-v2',
+    write: 'support_write',
+    target: 'organization',
+  },
+  {
     id: 'rest.integrations',
     surface: 'rest',
     route: '/api/integrations*',
@@ -640,6 +669,14 @@ const restEntries: PrivilegedInventoryEntry[] = [
     id: 'rest.claw',
     surface: 'rest',
     route: '/api/claw*',
+    read: 'support_read',
+    write: 'support_write',
+    target: 'organization',
+  },
+  {
+    id: 'rest.kiloclaw',
+    surface: 'rest',
+    route: '/api/kiloclaw*',
     read: 'support_read',
     write: 'support_write',
     target: 'organization',
@@ -832,7 +869,8 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     reads: [
       {
         snippet:
-          'if(denial!==undefined&&denial.isPlatformAdmin&&isSupportAccessEnabled()&&(denial.status===403||denial.status===503))',
+          'if(denial!==undefined&&denial.isPlatformAdmin&&(denial.status===403||denial.status===503))',
+
         use: 'ui_hint',
       },
       { snippet: 'isGlobalAdmin:user.is_admin&&!isSupport', use: 'ui_hint' },
@@ -1086,34 +1124,20 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     ],
   },
   {
-    id: 'internal.routers.codeIndexing',
-    file: 'apps/web/src/routers/code-indexing/code-indexing-router.ts',
-    actionClass: 'support_read',
+    // Daily savings show the baseline model name only to admitted staff;
+    // everyone else gets the same figures without it.
+    id: 'internal.routers.autoRoutingAnalytics',
+    file: 'apps/web/src/routers/auto-routing-analytics-router.ts',
+    actionClass: 'platform_read',
     surface: 'trpc',
     reads: [{ snippet: 'if(!ctx.user.is_admin)', use: 'grant', guard: 'requireStaffAuthority' }],
   },
   {
-    id: 'internal.routers.githubApps',
-    file: 'apps/web/src/routers/github-apps-router.ts',
-    actionClass: 'support_write',
+    id: 'internal.routers.codeIndexing',
+    file: 'apps/web/src/routers/code-indexing/code-indexing-router.ts',
+    actionClass: 'support_read',
     surface: 'trpc',
-    reads: [
-      {
-        snippet:
-          "canCancel=status==='pending'&&((ctx.user.is_admin&&!isSupportAccessEnabled())||role==='owner'||role==='admin'||integration.kilo_requester_user_id===ctx.user.id)",
-        use: 'ui_hint',
-      },
-      {
-        snippet:
-          "canUninstall:((ctx.user.is_admin&&!isSupportAccessEnabled())||role==='owner'||role==='admin')&&(await canUninstallGitHubInstallation(integration))",
-        use: 'ui_hint',
-      },
-      {
-        snippet: 'if(!input.organizationId||!ctx.user.is_admin||isSupportAccessEnabled())',
-        use: 'grant',
-        guard: 'requireOrganizationStaffAuthority',
-      },
-    ],
+    reads: [{ snippet: 'if(!ctx.user.is_admin)', use: 'prefilter' }],
   },
   {
     id: 'internal.routers.organizationCodeReviews',
@@ -1121,43 +1145,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     actionClass: 'support_read',
     surface: 'trpc',
     reads: [{ snippet: 'canTriggerManualReview:ctx.user.is_admin', use: 'ui_hint' }],
-  },
-  {
-    id: 'internal.routers.organizationMembers',
-    file: 'apps/web/src/routers/organizations/organization-members-router.ts',
-    actionClass: 'support_write',
-    surface: 'trpc',
-    reads: [
-      {
-        snippet: 'legacyStaff=user.is_admin&&!isSupportAccessEnabled()',
-        use: 'grant',
-        guard: 'requireOrganizationStaffAuthority',
-      },
-      {
-        snippet: 'if(isSelfRemoval&&(!user.is_admin||isSupportAccessEnabled()))',
-        use: 'grant',
-        guard: 'requireOrganizationStaffAuthority',
-      },
-      {
-        // Owner authority for staff below owner: the owner-role admission keeps
-        // its own kind, so only a real membership is an ordinary owner.
-        snippet: 'if(!ctx.user.is_admin||isSupportAccessEnabled())',
-        use: 'prefilter',
-      },
-    ],
-  },
-  {
-    id: 'internal.routers.organizationSubOrganizations',
-    file: 'apps/web/src/routers/organizations/organization-sub-organizations-router.ts',
-    actionClass: 'support_write',
-    surface: 'trpc',
-    reads: [
-      {
-        snippet:
-          'canCreateSubOrganizations=(ctx.user.is_admin&&!isSupportAccessEnabled())||Boolean((await db.select({id:organization_memberships.id}).from(organization_memberships).where(and(eq(organization_memberships.organization_id,input.organizationId),eq(organization_memberships.kilo_user_id,ctx.user.id),inArray(organization_memberships.role,ORGANIZATION_MANAGE_ROLES))).limit(1))[0])',
-        use: 'ui_hint',
-      },
-    ],
   },
   {
     id: 'internal.routers.user',
@@ -1215,7 +1202,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     reads: [
       { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
       { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
-      { snippet: 'is_admin:primaryAdmission.is_admin', use: 'claim' },
       { snippet: 'if(opts.adminOnly&&!user.is_admin)', use: 'prefilter' },
     ],
   },
@@ -1230,11 +1216,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
         snippet: 'if(!ctx.user.is_admin)',
         use: 'grant',
         guard: 'requireOrganizationStaffAuthority',
-      },
-      {
-        snippet: 'if(isSupportAccessEnabled()||!ctx.user.is_admin||membershipAllowsAll)',
-        use: 'grant',
-        guard: 'requireStaffAuthority',
       },
     ],
   },
@@ -1342,6 +1323,15 @@ export const organizationElevationWriteSites: readonly OrganizationElevationWrit
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY_ORG_CONTEXT },
   },
   {
+    route: '/api/upload-cli-session-blob-v2',
+    method: 'POST',
+    audit: {
+      kind: 'skipped',
+      reason:
+        'session ownership requires cli_sessions.kilo_user_id to equal the caller; the organization guard validates live membership and SSO only',
+    },
+  },
+  {
     route: '/payments/topup',
     method: 'POST',
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY_ORG_CONTEXT },
@@ -1403,6 +1393,16 @@ export const organizationElevationWriteSites: readonly OrganizationElevationWrit
   },
   {
     route: '/api/claw/openclaw-export',
+    method: 'POST',
+    audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
+  },
+  {
+    route: '/api/kiloclaw/google-credentials',
+    method: 'GET',
+    audit: { kind: 'skipped', reason: READ_ONLY_GET },
+  },
+  {
+    route: '/api/kiloclaw/google-credentials',
     method: 'POST',
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
   },
@@ -1541,10 +1541,15 @@ export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> =
   'admin.utsAccount.retireUtsOnlyAccount': 'userId',
   'admin.utsRecovery.clear': 'userId',
   'admin.signingKeys.revoke': 'kid',
+  'admin.chatGptReservations.release': 'reservationId',
   'admin.internalBotUsers.create': 'organizationId',
   'admin.internalBotUsers.provisionCiBots': null,
   'admin.internalBotUsers.ensureInternalBot': 'bot',
   'admin.internalBotUsers.remove': 'userId',
+  'admin.serviceAccounts.create': 'organizationId',
+  'admin.serviceAccounts.update': 'organizationId',
+  'admin.serviceAccounts.setStatus': 'organizationId',
+  'admin.serviceAccounts.delete': 'organizationId',
   'admin.salesDemo.reset': 'organizationId',
   'admin.readProxy.revokeToken': 'tokenId',
   'admin.readProxy.revokeAllForUser': 'targetUserId',
@@ -1735,10 +1740,9 @@ function provisionCiBotsDigest(input: unknown): string | null {
 
 /**
  * The target an emergency-issue proof names: the organization and the exact
- * window the grant writes (`${organizationId}/duration/${seconds}s`), where
- * the effective duration is the input clamped to the write maximum, defaulting
- * to that maximum — the same derivation the resolver's step-up port applies,
- * so a proof minted for one duration never issues another.
+ * effective window the grant writes, formatted by the same shared helper the
+ * resolver's step-up port uses, so middleware-bound and resolver-bound proofs
+ * agree.
  */
 function emergencyIssueScope(input: unknown): string | null {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return null;
@@ -1752,11 +1756,7 @@ function emergencyIssueScope(input: unknown): string | null {
   ) {
     return null;
   }
-  const effective =
-    requested === undefined
-      ? SUPPORT_WRITE_MAX_DURATION_SECONDS
-      : Math.min(requested, SUPPORT_WRITE_MAX_DURATION_SECONDS);
-  return `${organizationId}/duration/${effective}s`;
+  return supportEmergencyIssueTargetId(organizationId, requested);
 }
 
 /**
@@ -1847,6 +1847,7 @@ const TARGET_KIND_BY_INPUT_FIELD: Record<string, PrivilegedTargetKind> = {
   tokenId: 'none',
   bot: 'none',
   kid: 'none',
+  reservationId: 'none',
 };
 
 /**

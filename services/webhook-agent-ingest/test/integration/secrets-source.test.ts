@@ -56,6 +56,7 @@ function fixture(environment: string | undefined, sts = true) {
   const callback = storeSecret(STORE_CALLBACK);
   const nextAuth = storeSecret(STORE_NEXTAUTH);
   const serviceEnv = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...env,
     ENVIRONMENT: environment,
     ...(environment === 'production'

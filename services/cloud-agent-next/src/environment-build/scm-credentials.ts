@@ -1,60 +1,50 @@
 import { z } from 'zod';
-import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
+import { withTimeout } from '@kilocode/worker-utils';
 import {
   bitbucketCloneUrl,
   type EnvironmentReferenceRepository,
 } from '@kilocode/cloud-agent-profile';
 import { isValidSandboxId } from '../sandbox-id.js';
-import { parseControlPlaneCredential } from '../sandbox-control/managed-credential.js';
 import {
-  grantScmEntries,
-  resolveAdditionalMembers,
-  selectScmEntry,
+  EnvironmentMemberCredentialError,
+  shareMemberAliases,
 } from '../sandbox-control/session-credential-members.js';
 import {
-  repositorySchema,
-  scmSchema,
+  canonicalRepositoryUrl,
   refreshScmCapability,
   type AdditionalScmRepository,
+  type ScmGrant,
 } from '../sandbox-control/session-credentials.js';
+import {
+  addContainedScmEntryIssues,
+  containedScmAdditionalRepositorySchema,
+  containedScmGrantFields,
+  resolveContainedScmCredential,
+} from '../sandbox-control/contained-scm-grant.js';
 import { assertAwsScmRepositories } from '../scm-broker/aws-policy.js';
 import { hasManagedScmCapability, managedScmHosts } from '../scm-broker/targets.js';
+import { builderCredentialEnvironmentId } from '../network-secrets/builder-scope.js';
 import type { Env } from '../types.js';
+import { BuildRepositoryUnsupportedError } from './builder-errors.js';
 
 const buildScmShape = z
   .object({
     environmentId: z.uuid(),
     buildId: z.uuid(),
     allocationId: z.uuid(),
-    sandboxId: z
-      .string()
-      .refine(isValidSandboxId)
-      .refine(id => !id.startsWith('dind-')),
+    /** The alias scope. Each provider has its own; see {@link hasProviderScope}. */
+    sandboxId: z.string().min(1),
     userId: z.string().min(1),
     orgId: z.string().min(1).optional(),
-    provider: z.literal('aws-ec2'),
-    containmentEnabled: z.literal(true),
-    outboundContainerId: z.string().min(1),
-    preparedAt: z.number().int().nonnegative(),
-    expiresAt: z.number().int().positive(),
-    repository: repositorySchema,
-    scm: scmSchema,
-    additionalRepositories: z
-      .array(
-        z
-          .object({
-            repository: repositorySchema.refine(repository => repository.type !== 'git'),
-            scm: scmSchema,
-          })
-          .strict()
-      )
-      .optional(),
+    provider: z.enum(['aws-ec2', 'cloudflare-containers']),
+    ...containedScmGrantFields,
+    additionalRepositories: z.array(containedScmAdditionalRepositorySchema).optional(),
   })
   .strict();
 
 /** The engine and immutable build allocation jointly identify broker authority. */
 export function awsBuildOutboundContainerId(input: {
-  provider: BuildScmGrant['provider'];
+  provider: 'aws-ec2';
   environmentId: string;
   buildId: string;
   allocationId: string;
@@ -62,34 +52,40 @@ export function awsBuildOutboundContainerId(input: {
   return `${input.provider}-environment-build:${input.environmentId}:${input.buildId}:${input.allocationId}`;
 }
 
+/**
+ * An AWS builder presents its per-build sandbox id, and the stack proxy derives its outbound
+ * identity from the allocation. A Cloudflare builder presents the environment scope; its container
+ * id is checked against the trusted allocation when the grant is read.
+ */
+function hasProviderScope(grant: z.infer<typeof buildScmShape>): boolean {
+  return grant.provider === 'aws-ec2'
+    ? isValidSandboxId(grant.sandboxId) &&
+        !grant.sandboxId.startsWith('dind-') &&
+        grant.outboundContainerId === awsBuildOutboundContainerId({ ...grant, provider: 'aws-ec2' })
+    : builderCredentialEnvironmentId(grant.sandboxId) === grant.environmentId;
+}
+
 /** Builder authority has no model credential or Session DO member. */
 export const buildScmGrantSchema = buildScmShape.superRefine((grant, ctx) => {
   if (
     grant.expiresAt <= grant.preparedAt ||
     !hasManagedScmCapability(grant) ||
-    grant.outboundContainerId !== awsBuildOutboundContainerId(grant)
+    !hasProviderScope(grant)
   ) {
     ctx.addIssue({ code: 'custom', message: 'Invalid build SCM authority' });
   }
-  for (const entry of grantScmEntries(grant)) {
-    const alias = entry.scm.alias ? parseControlPlaneCredential(entry.scm.alias) : null;
-    if (
-      entry.repository.type !== entry.scm.purpose ||
-      entry.scm.nativeToken !== undefined ||
-      !entry.scm.capability ||
-      !entry.scm.capability.credential.startsWith(CURRENT_CAPABILITY_PREFIX[entry.scm.purpose]) ||
-      entry.scm.capability.outboundContainerId !== grant.outboundContainerId ||
-      alias?.sandboxId !== grant.sandboxId ||
-      alias.purpose !== entry.scm.purpose ||
-      (entry.repository.type === 'github' &&
-        (entry.repository.authentication !== 'managed' ||
-          entry.repository.accessPurpose !== 'workflow' ||
-          entry.repository.allowUserAuthorization))
-    )
-      ctx.addIssue({ code: 'custom', message: 'Invalid build repository authority' });
-  }
+  addContainedScmEntryIssues(grant, ctx, 'Invalid build repository authority');
 });
 export type BuildScmGrant = z.infer<typeof buildScmGrantSchema>;
+
+/** The broker returns the canonical clone URL; an unusable one can never be issued. */
+function managedGitLabUrl(cloneUrl: string): string {
+  try {
+    return canonicalRepositoryUrl(cloneUrl, true);
+  } catch {
+    throw new BuildRepositoryUnsupportedError();
+  }
+}
 
 /** A builder repository always has a contained SCM capability, so it is never plain git. */
 type BuildRepository = AdditionalScmRepository['repository'];
@@ -106,7 +102,7 @@ function repositoryFor(member: EnvironmentReferenceRepository): BuildRepository 
         allowUserAuthorization: false,
       };
     case 'gitlab':
-      return { type: 'gitlab', url: identity.cloneUrl };
+      return { type: 'gitlab', url: managedGitLabUrl(identity.cloneUrl) };
     case 'bitbucket':
       return {
         type: 'bitbucket',
@@ -118,42 +114,101 @@ function repositoryFor(member: EnvironmentReferenceRepository): BuildRepository 
 }
 
 type ScmEnv = Partial<Pick<Env, 'GIT_TOKEN_SERVICE'>>;
+
+/** The most repositories an environment holds; the environment API enforces the same limit. */
+const MAX_BUILD_REPOSITORIES = 100;
+/** Broker issuance calls one build makes at the same time. */
+const BROKER_ISSUE_CONCURRENCY = 8;
+/**
+ * The bound on one broker call, as for a workspace grant. A call that stalls fails the issuance,
+ * so a later input request starts a new one; its late answer is ignored.
+ */
+const BROKER_CALL_MS = 30_000;
+
+/** Runs at most `limit` calls at a time; a finished call hands its slot to the next waiting one. */
+function limitConcurrency<A extends unknown[], R>(
+  limit: number,
+  run: (...args: A) => Promise<R>
+): (...args: A) => Promise<R> {
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  return async (...args) => {
+    if (active < limit) active++;
+    else await new Promise<void>(resolve => waiting.push(resolve));
+    try {
+      return await run(...args);
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else active--;
+    }
+  };
+}
 type BuildOwner = Pick<
   BuildScmGrant,
   'environmentId' | 'buildId' | 'allocationId' | 'sandboxId' | 'userId' | 'orgId'
 >;
+
+/**
+ * Issues every repository together. Every failure is reported, in environment order,
+ * so the build's refusal can prefer a final failure over a retryable one.
+ */
+async function issueMembers(
+  repositories: readonly BuildRepository[],
+  members: readonly EnvironmentReferenceRepository[],
+  issue: (repository: BuildRepository) => Promise<ScmGrant>
+): Promise<AdditionalScmRepository[]> {
+  const settled = await Promise.allSettled(repositories.map(repository => issue(repository)));
+  const issued: AdditionalScmRepository[] = [];
+  const failures: EnvironmentMemberCredentialError[] = [];
+  settled.forEach((result, index) => {
+    if (result.status === 'fulfilled')
+      issued.push({ repository: repositories[index], scm: result.value });
+    else
+      failures.push(
+        new EnvironmentMemberCredentialError(members[index].repoFullName, { cause: result.reason })
+      );
+  });
+  if (failures.length)
+    throw new AggregateError(failures, 'Environment repository credential is unavailable');
+  return issued;
+}
 
 /** The caller persists the complete grant before delivering any aliases to the builder. */
 export async function issueBuildScmGrant(input: {
   env: ScmEnv;
   provider: BuildScmGrant['provider'];
   owner: BuildOwner;
+  /** The builder's outbound identity; the broker binds every capability to it. */
+  outboundContainerId: string;
   members: readonly EnvironmentReferenceRepository[];
   now: number;
   deadlineAt: number;
+  /** Checked as each broker call starts, so a build that stops starts no waiting call. */
+  assertActive?: () => void;
 }): Promise<BuildScmGrant> {
-  if (!input.members.length || input.members.length > 50)
-    throw new Error('Invalid build repositories');
+  if (!input.members.length) throw new Error('Invalid build repositories');
+  if (input.members.length > MAX_BUILD_REPOSITORIES)
+    throw new BuildRepositoryUnsupportedError(
+      `The environment has more than ${MAX_BUILD_REPOSITORIES} repositories`
+    );
   const repositories = input.members.map(repositoryFor);
-  assertAwsScmRepositories(repositories);
-  const outboundContainerId = awsBuildOutboundContainerId({
-    ...input.owner,
-    provider: input.provider,
+  // The AWS stack proxy certificate covers the standard SCM hosts only.
+  if (input.provider === 'aws-ec2') assertAwsScmRepositories(repositories);
+  const { outboundContainerId } = input;
+  const issue = limitConcurrency(BROKER_ISSUE_CONCURRENCY, async (repository: BuildRepository) => {
+    input.assertActive?.();
+    return withTimeout(
+      refreshScmCapability(input.env, input.owner, repository, outboundContainerId, input.now),
+      BROKER_CALL_MS,
+      'The repository credential service did not answer in time'
+    );
   });
-  const issue = (repository: BuildRepository) =>
-    refreshScmCapability(input.env, input.owner, repository, outboundContainerId, input.now);
-  const [repository, ...additional] = repositories;
-  if (!repository) throw new Error('Missing build repository');
-  const scm = await issue(repository);
-  const additionalRepositories = await resolveAdditionalMembers({
-    members: additional.map((value, index) => ({
-      repoFullName: input.members[index + 1].repoFullName,
-      repository: value,
-    })),
-    launchScm: scm,
-    existing: undefined,
-    refresh: issue,
-  });
+  // Every repository is tried, the launch repository too, so the caller sees any final failure.
+  const [launch, ...additional] = await issueMembers(repositories, input.members, issue);
+  if (!launch) throw new Error('Missing build repository');
+  const { repository, scm } = launch;
+  const additionalRepositories = shareMemberAliases(scm, additional);
   const grant = buildScmGrantSchema.parse({
     ...input.owner,
     provider: input.provider,
@@ -178,43 +233,5 @@ export async function resolveBuildScmCredential(input: {
   outboundContainerId: string;
   now?: number;
 }): Promise<{ grant: BuildScmGrant; credential: string } | null> {
-  const now = input.now ?? Date.now();
-  const parsed = buildScmGrantSchema.safeParse(input.grant);
-  const alias = parseControlPlaneCredential(input.credential);
-  if (
-    !parsed.success ||
-    alias?.sandboxId !== parsed.data.sandboxId ||
-    input.outboundContainerId !== parsed.data.outboundContainerId ||
-    now < parsed.data.preparedAt ||
-    now >= parsed.data.expiresAt
-  )
-    return null;
-  try {
-    const url = new URL(input.url);
-    if (url.protocol !== 'https:' || url.username || url.password || url.hash) return null;
-    const entry = selectScmEntry(parsed.data, input.credential, url);
-    if (!entry || entry.scm.purpose !== alias.purpose || entry.repository.type === 'git')
-      return null;
-    const scm = await refreshScmCapability(
-      input.env,
-      parsed.data,
-      entry.repository,
-      input.outboundContainerId,
-      now,
-      entry.scm
-    );
-    const grant = buildScmGrantSchema.parse({
-      ...parsed.data,
-      ...(entry.additionalIndex === undefined
-        ? { scm }
-        : {
-            additionalRepositories: parsed.data.additionalRepositories?.map((value, index) =>
-              index === entry.additionalIndex ? { ...value, scm } : value
-            ),
-          }),
-    });
-    return scm.capability ? { grant, credential: scm.capability.credential } : null;
-  } catch {
-    return null;
-  }
+  return resolveContainedScmCredential({ ...input, schema: buildScmGrantSchema });
 }

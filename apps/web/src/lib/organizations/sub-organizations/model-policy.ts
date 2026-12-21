@@ -1,3 +1,4 @@
+import { hasExplicitDenyAll } from '@kilocode/app-shared/organizations/model-access';
 import type { Organization } from '@kilocode/db/schema';
 import {
   NormalizedOpenRouterResponse,
@@ -6,8 +7,12 @@ import {
 } from '@kilocode/db/schema-types';
 import * as z from 'zod';
 
+import { computeModelAllowList, getCatalogModelIds } from '@/lib/organizations/model-allow-list';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
-import { getEnforcedModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
+import {
+  getEnforcedModelAllowList,
+  readModelAllowList,
+} from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import {
   normalizeInferenceProviderId,
   normalizeInferenceProviderIds,
@@ -17,6 +22,7 @@ import {
   type OrganizationGroupPolicies,
 } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies';
 import {
+  DEFAULT_ORGANIZATION_GROUP_POLICIES as DEFAULT_GROUP_POLICIES,
   parseGroupPolicies,
   parseOrganizationGroupPolicies,
 } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
@@ -52,6 +58,19 @@ const OrganizationAutoSummarySchema = z
   })
   .nullable();
 
+const MODEL_PREVIEW_LIMIT = 5;
+
+const ModelRestrictionsSchema = z.object({
+  providerAllowList: z.array(z.string()).nullable(),
+  modelAllowList: z
+    .object({
+      count: z.number().int().nonnegative(),
+      preview: z.array(z.string()).max(MODEL_PREVIEW_LIMIT),
+    })
+    .nullable(),
+  modelDenyList: z.array(z.string()),
+});
+
 const OrganizationModelPolicySummarySchema = z.object({
   id: z.uuid(),
   name: z.string(),
@@ -60,14 +79,10 @@ const OrganizationModelPolicySummarySchema = z.object({
   dataCollection: z.enum(['allow', 'deny']).nullable(),
   organizationRestrictions: z.object({
     enforcement: z.enum(['enforced', 'inactive_plan']),
-    configured: z.object({
-      providerAllowList: z.array(z.string()).nullable(),
-      modelDenyList: z.array(z.string()),
-    }),
-    effective: z.object({
-      providerAllowList: z.array(z.string()).nullable(),
-      modelDenyList: z.array(z.string()),
-    }),
+    modelDenyListSource: z.enum(['legacy', 'catalog', 'unavailable']),
+    pendingAutoEnableCount: z.number().int().nonnegative().nullable(),
+    configured: ModelRestrictionsSchema,
+    effective: ModelRestrictionsSchema,
   }),
   orgAutoModel: OrganizationAutoSummarySchema,
   defaultPolicy: z.object({
@@ -106,6 +121,7 @@ export const SubOrganizationModelPolicyOutputSchema = z.object({
       snapshotId: z.number().int().nonnegative(),
       generatedAt: z.string(),
       distinctModelCount: z.number().int().nonnegative(),
+      kiloRouteModelCount: z.number().int().nonnegative(),
       providerCount: z.number().int().nonnegative(),
     }),
   ]),
@@ -158,10 +174,6 @@ type CatalogIndex = {
   providerSlugs: Set<string>;
   providersByModelId: Map<string, Set<string>>;
 };
-
-const LEGACY_DEFAULT_POLICIES = [
-  { type: 'model_access', data: { mode: 'all' } },
-] satisfies OrganizationGroupPolicies;
 
 function summarizePolicy(policies: OrganizationGroupPolicies) {
   const policy = findOrganizationGroupPolicy(policies, 'model_access');
@@ -216,7 +228,9 @@ function organizationAccessCacheKey(
       settings.provider_allow_list === undefined
         ? null
         : normalizeInferenceProviderIds(settings.provider_allow_list).toSorted(),
-    modelDenyList: (settings.model_deny_list ?? []).map(normalizeModelId).toSorted(),
+    modelDenyList: modelAllowList
+      ? []
+      : (settings.model_deny_list ?? []).map(normalizeModelId).toSorted(),
     modelAllowList: modelAllowList ? [...modelAllowList].toSorted() : null,
     defaultPolicies: defaultPolicies ?? null,
   });
@@ -264,7 +278,7 @@ async function calculateOrganizationCeilingAccess(
   organization: Organization,
   catalog: CatalogIndex
 ): Promise<CatalogAccess> {
-  const access = await calculateCatalogAccess(organization, LEGACY_DEFAULT_POLICIES, catalog);
+  const access = await calculateCatalogAccess(organization, DEFAULT_GROUP_POLICIES, catalog);
   const settings = OrganizationSettingsSchema.parse(organization.settings);
   if (organization.plan !== 'enterprise' || settings.provider_allow_list === undefined) {
     return { models: access.models, providers: new Set(catalog.providerSlugs) };
@@ -278,8 +292,13 @@ async function calculateOrganizationCeilingAccess(
   };
 }
 
+function summarizeAllowedModels(ids: string[]) {
+  return { count: ids.length, preview: ids.slice(0, MODEL_PREVIEW_LIMIT) };
+}
+
 function summarizeOrganization(params: {
   organization: Organization;
+  catalogModelIds: ReadonlySet<string> | null;
   defaultPolicies: OrganizationGroupPolicies;
   configuredDefaultPolicies: OrganizationGroupPolicies | null;
   policyRevision: number;
@@ -291,6 +310,36 @@ function summarizeOrganization(params: {
 }): OrganizationModelPolicySummary {
   const settings = OrganizationSettingsSchema.parse(params.organization.settings);
   const enforced = params.organization.plan === 'enterprise';
+  const stored = readModelAllowList(settings);
+  const allowed = stored ? new Set(stored.map(normalizeModelId)) : null;
+  const configuredIds = allowed ? [...allowed].sort() : null;
+  const { catalogModelIds } = params;
+  // Count the model list against Kilo routes before provider and group restrictions.
+  // Configured IDs can outlive a catalog entry until the next sync.
+  const effectiveModels =
+    enforced && catalogModelIds
+      ? summarizeAllowedModels(
+          configuredIds
+            ? configuredIds.filter(id => catalogModelIds.has(id))
+            : computeModelAllowList(catalogModelIds, settings.model_deny_list)
+        )
+      : null;
+  // Older clients read these arrays. Never report stale denials over an initialized list.
+  const modelDenyList = allowed
+    ? catalogModelIds
+      ? setDifference(catalogModelIds, allowed)
+      : []
+    : (settings.model_deny_list ?? []);
+  // The compatibility projection includes every currently excluded ID. Only unseen IDs
+  // are due to be enabled automatically; an explicit opt-out survives the next sync.
+  let pendingAutoEnableCount: number | null = null;
+  if (enforced && catalogModelIds) {
+    const seenDisabled = new Set(settings.model_deny_list?.map(normalizeModelId));
+    pendingAutoEnableCount =
+      allowed && !settings.disable_new_models && !hasExplicitDenyAll(settings)
+        ? modelDenyList.filter(id => !seenDisabled.has(id)).length
+        : 0;
+  }
   const configuredDefaultPolicy = params.configuredDefaultPolicies
     ? summarizePolicy(params.configuredDefaultPolicies)
     : null;
@@ -306,15 +355,17 @@ function summarizeOrganization(params: {
     dataCollection: settings.data_collection ?? null,
     organizationRestrictions: {
       enforcement: enforced ? 'enforced' : 'inactive_plan',
+      modelDenyListSource: !allowed ? 'legacy' : catalogModelIds ? 'catalog' : 'unavailable',
+      pendingAutoEnableCount,
       configured: {
         providerAllowList: settings.provider_allow_list ?? null,
-        modelDenyList: settings.model_deny_list ?? [],
+        modelAllowList: configuredIds ? summarizeAllowedModels(configuredIds) : null,
+        modelDenyList,
       },
       effective: {
         providerAllowList: enforced ? (settings.provider_allow_list ?? null) : null,
-        modelDenyList: enforced
-          ? [...new Set((settings.model_deny_list ?? []).map(normalizeModelId))]
-          : [],
+        modelAllowList: effectiveModels,
+        modelDenyList: enforced ? [...new Set(modelDenyList.map(normalizeModelId))] : [],
       },
     },
     orgAutoModel: orgAuto
@@ -389,11 +440,15 @@ export async function summarizeSubOrganizationModelPolicies(
     groupsByOrganization.set(row.organizationId, groups);
   }
 
+  const parsedCatalog = input.catalogSnapshot
+    ? NormalizedOpenRouterResponse.safeParse(input.catalogSnapshot.data)
+    : null;
+  const catalogModelIds = parsedCatalog?.success ? getCatalogModelIds(parsedCatalog.data) : null;
   const organizations = [input.parent, ...input.children];
   const organizationData = new Map(
     organizations.map(organization => {
       const defaultRow = defaultRows.get(organization.id);
-      const defaultPolicies = defaultRow?.policies ?? LEGACY_DEFAULT_POLICIES;
+      const defaultPolicies = defaultRow?.policies ?? DEFAULT_GROUP_POLICIES;
       return [
         organization.id,
         {
@@ -401,6 +456,7 @@ export async function summarizeSubOrganizationModelPolicies(
           defaultPolicies,
           summary: summarizeOrganization({
             organization,
+            catalogModelIds,
             defaultPolicies,
             configuredDefaultPolicies: defaultRow?.policies ?? null,
             policyRevision: defaultRow?.policyRevision ?? 0,
@@ -413,10 +469,7 @@ export async function summarizeSubOrganizationModelPolicies(
   const parentData = organizationData.get(input.parent.id);
   if (!parentData) throw new Error('Parent organization summary is missing');
 
-  const parsedCatalog = input.catalogSnapshot
-    ? NormalizedOpenRouterResponse.safeParse(input.catalogSnapshot.data)
-    : null;
-  if (!input.catalogSnapshot || !parsedCatalog?.success) {
+  if (!input.catalogSnapshot || !parsedCatalog?.success || !catalogModelIds) {
     return SubOrganizationModelPolicyOutputSchema.parse({
       catalog: { status: 'unavailable' },
       parent: parentData.summary,
@@ -475,6 +528,7 @@ export async function summarizeSubOrganizationModelPolicies(
       snapshotId: input.catalogSnapshot.id,
       generatedAt: parsedCatalog.data.generated_at,
       distinctModelCount: catalog.modelIds.size,
+      kiloRouteModelCount: catalogModelIds.size,
       providerCount: catalog.providerSlugs.size,
     },
     parent: parentData.summary,

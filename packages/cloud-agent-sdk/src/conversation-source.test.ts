@@ -248,11 +248,11 @@ describe('versioned native conversation sources', () => {
     expect(running[1]).toMatchObject({
       part: { id: kilo2PartId(message.id, 0), type: 'compaction', auto: true },
     });
-    expect(completed[1]).toEqual(running[1]);
     const restored = readKilo2Messages(session, [completedMessage])[0];
-    expect(completed.slice(1)).toEqual(
-      restored.parts.map(part => ({ type: 'message.part.updated', part }))
-    );
+    expect(completed[0]).toMatchObject({ type: 'message.updated', info: restored.info });
+    // The compaction marker and reasoning are unchanged, so completion emits
+    // only the newly added summary part.
+    expect(completed.slice(1)).toEqual([{ type: 'message.part.updated', part: restored.parts[1] }]);
     expect(restored.parts[2]).toMatchObject({
       id: kilo2PartId(message.id, 1),
       type: 'reasoning',
@@ -483,6 +483,57 @@ describe('versioned native conversation sources', () => {
     expect(reader.read(raw)).toEqual([]);
   });
 
+  it('ignores late deltas after a completed projected snapshot', () => {
+    const sourceReader = createConversationSourceReader();
+    sourceReader.observeProjected([
+      {
+        info: {
+          id: assistant.id,
+          sessionID: session.id,
+          role: 'assistant',
+          time: { created: 2, completed: 3 },
+        } as MessageInfo,
+        parts: [
+          {
+            id: `${assistant.id}_000000`,
+            sessionID: session.id,
+            messageID: assistant.id,
+            type: 'text',
+            text: 'done',
+          },
+          {
+            id: `${assistant.id}_000001`,
+            sessionID: session.id,
+            messageID: assistant.id,
+            type: 'reasoning',
+            text: 'thinking',
+            time: { start: 2 },
+          },
+        ],
+      },
+    ]);
+    const emit = (type: string, ordinal: number, data: object = {}) =>
+      sourceReader.read(
+        wire('conversation.event', {
+          sessionID: session.id,
+          source: { version: 'v2' },
+          event: {
+            id: `evt_${type}`,
+            type,
+            data: { sessionID: session.id, assistantMessageID: assistant.id, ordinal, ...data },
+          },
+        })
+      ).events;
+    expect(emit('session.text.delta', 0, { delta: 'late' })).toEqual([]);
+    expect(emit('session.reasoning.delta', 0, { delta: 'late' })).toEqual([]);
+    expect(emit('session.reasoning.ended', 0, { text: 'thinking' })).toEqual([
+      expect.objectContaining({
+        type: 'message.part.updated',
+        part: expect.objectContaining({ id: `${assistant.id}_000001` }),
+      }),
+    ]);
+  });
+
   it.each([false, true])(
     'preserves reasoning duration after a live start or a projected page (%p)',
     projected => {
@@ -578,9 +629,126 @@ describe('versioned native conversation sources', () => {
     // A snapshot that already holds the item keeps its identity, so no part is duplicated.
     expect(
       partIds(snapshot([{ type: 'text', text: 'before' }, tool, { type: 'text', text: 'after' }]))
-    ).toEqual(['msg_live_000000', 'msg_live_000001', 'msg_live_000002']);
+    ).toEqual(['msg_live_000002']);
     expect(partIds(text('session.text.ended', 1, { text: 'after' }))).toEqual(['msg_live_000002']);
     expect(partIds(text('session.reasoning.started', 0))).toEqual(['msg_live_000003']);
+  });
+
+  it('emits only changed message info and parts on live v2 updates', () => {
+    const reader = createConversationSourceReader();
+    const send = (message: unknown) =>
+      reader.read(wire('conversation.message.updated', { sessionID: session.id, source, message }))
+        .events;
+    const base = {
+      id: 'msg_incremental',
+      type: 'assistant',
+      time: { created: 2 },
+      content: [
+        { type: 'text', text: 'first' },
+        { type: 'text', text: 'second' },
+      ],
+    };
+    expect(send(base).filter(event => event.type === 'message.part.updated')).toHaveLength(2);
+    expect(send(base)).toEqual([]);
+
+    const changed = {
+      ...base,
+      content: [
+        { type: 'text', text: 'first' },
+        { type: 'text', text: 'second edited' },
+      ],
+    };
+    const delta = send(changed);
+    expect(delta).toHaveLength(1);
+    expect(delta[0]).toEqual({
+      type: 'message.part.updated',
+      part: expect.objectContaining({ text: 'second edited' }),
+    });
+
+    const grown = {
+      ...changed,
+      time: { created: 2, completed: 3 },
+      content: [...changed.content, { type: 'text', text: 'third' }],
+    };
+    const final = send(grown);
+    expect(final).toHaveLength(2);
+    expect(final[0]).toMatchObject({ type: 'message.updated', info: { id: 'msg_incremental' } });
+    expect(final[1]).toEqual({
+      type: 'message.part.updated',
+      part: expect.objectContaining({ text: 'third' }),
+    });
+  });
+
+  it('invalidates a live-event part so the next snapshot reconciles only that part', () => {
+    const reader = createConversationSourceReader();
+    const message = {
+      id: 'msg_invalidate',
+      type: 'assistant',
+      time: { created: 2 },
+      content: [
+        { type: 'text', text: 'a' },
+        { type: 'text', text: 'b' },
+      ],
+    };
+    const send = () =>
+      reader.read(wire('conversation.message.updated', { sessionID: session.id, source, message }))
+        .events;
+    expect(send().filter(event => event.type === 'message.part.updated')).toHaveLength(2);
+    const live = reader.read(
+      wire('conversation.event', {
+        sessionID: session.id,
+        source: { version: 'v2' },
+        event: {
+          id: 'evt_text',
+          type: 'session.text.ended',
+          data: {
+            sessionID: session.id,
+            assistantMessageID: message.id,
+            ordinal: 0,
+            text: 'a',
+          },
+        },
+      })
+    ).events;
+    expect(live[0]).toMatchObject({
+      type: 'message.part.updated',
+      part: { id: 'msg_invalidate_000000' },
+    });
+    expect(send()).toEqual([
+      {
+        type: 'message.part.updated',
+        part: expect.objectContaining({ id: 'msg_invalidate_000000', text: 'a' }),
+      },
+    ]);
+  });
+
+  it('falls back to full emission when the per-message emission cache expires', () => {
+    let now = 1_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const reader = createConversationSourceReader();
+      const message = {
+        id: 'msg_expiry',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [
+          { type: 'text', text: 'a' },
+          { type: 'text', text: 'b' },
+        ],
+      };
+      const send = () =>
+        reader.read(
+          wire('conversation.message.updated', { sessionID: session.id, source, message })
+        ).events;
+      expect(send().filter(event => event.type === 'message.part.updated')).toHaveLength(2);
+      expect(send()).toEqual([]);
+      now += 60_001;
+      const expired = send();
+      expect(expired[0]).toMatchObject({ type: 'message.updated', info: { id: 'msg_expiry' } });
+      expect(expired.filter(event => event.type === 'message.part.updated')).toHaveLength(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   it('keeps live text positions after a projected page the reader did not snapshot', () => {
@@ -788,6 +956,60 @@ describe('native file result projection', () => {
       expect(hasUnresolvedKilo2Assets(message)).toBe(false);
     }
   );
+
+  it('checks inline data URIs before building asset keys or probing asset URLs', () => {
+    const userMessage = kilo2MessageSchema.parse({
+      id: 'msg_inline_user_file',
+      type: 'user',
+      time: { created: 1 },
+      text: 'inline attachment',
+      files: [{ mime: 'image/png', data: 'AQID', source: { type: 'inline' } }],
+    });
+    const toolMessage = kilo2MessageSchema.parse({
+      id: 'msg_inline_tool_file',
+      type: 'assistant',
+      time: { created: 2, completed: 3 },
+      content: [
+        {
+          type: 'tool',
+          id: 'call_inline',
+          name: 'read',
+          state: {
+            status: 'completed',
+            input: {},
+            content: [{ type: 'file', uri: 'data:image/png;base64,BAUG', mime: 'image/png' }],
+          },
+        },
+      ],
+    });
+    let assetLookups = 0;
+    const assetURLs = new Proxy<Record<string, string>>(
+      {},
+      {
+        get: () => {
+          assetLookups++;
+          return undefined;
+        },
+      }
+    );
+    const stringify = jest.spyOn(JSON, 'stringify');
+    try {
+      expect(hasUnresolvedKilo2Assets(toolMessage, assetURLs)).toBe(false);
+      expect(hasIncompleteKilo2Assets(toolMessage, assetURLs)).toBe(false);
+      expect(
+        readKilo2Messages(session, [userMessage, toolMessage], { assetURLs }).flatMap(message =>
+          message.parts.filter(part => part.type === 'file')
+        )
+      ).toMatchObject([
+        { type: 'file', url: 'data:image/png;base64,AQID' },
+        { type: 'file', url: 'data:image/png;base64,BAUG' },
+      ]);
+      expect(stringify).not.toHaveBeenCalled();
+      expect(assetLookups).toBe(0);
+    } finally {
+      stringify.mockRestore();
+    }
+  });
 
   it('keeps failure status while preserving files returned with an error', () => {
     const message = kilo2MessageSchema.parse({

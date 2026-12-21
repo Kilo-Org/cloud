@@ -552,7 +552,7 @@ it('orders block/unblock and does not restore an erased subject', async () => {
   expect((await owner.query('select id from uts.accounts where id=$1', [id])).rowCount).toBe(0);
 });
 
-it('unblocks and removes the last passkey in one snapshot, landing in credential recovery without a same-millisecond retry loop', async () => {
+it('unblocks and removes the last passkey in one snapshot while other methods remain, without credential recovery', async () => {
   const passkeys: Snapshot['passkeys'] = [
     {
       credential_id: randomBytes(32).toString('base64url'),
@@ -577,8 +577,7 @@ it('unblocks and removes the last passkey in one snapshot, landing in credential
     id,
   ]);
   // One snapshot both unblocks (status back to active) and omits the only passkey: the
-  // unblock and the recovery containment land in one transaction, which must settle as
-  // blocked-for-recovery in a single attempt, publishing no unblocked_account entry.
+  // remaining identities keep the account usable, so the unblock applies.
   const added = {
     provider: 'github' as const,
     provider_subject: randomUUID(),
@@ -592,10 +591,7 @@ it('unblocks and removes the last passkey in one snapshot, landing in credential
     passkeys: [],
     verified_identities: [...first.verified_identities, added],
   });
-  expect(result).toMatchObject({ outcome: 'refused', error: 'credential_recovery_required' });
-  if (!('feedEntries' in result)) throw new Error('expected feed entries on the refusal');
-  expect(result.feedEntries?.map(entry => entry.kind)).toContain('blocked_account');
-  expect(result.feedEntries?.map(entry => entry.kind)).not.toContain('unblocked_account');
+  expect(result).toMatchObject({ outcome: 'imported' });
   expect(
     (
       await owner.query(
@@ -603,7 +599,11 @@ it('unblocks and removes the last passkey in one snapshot, landing in credential
         [id]
       )
     ).rows
-  ).toEqual([{ status: 'blocked', credential_recovery_required: true }]);
+  ).toEqual([{ status: 'active', credential_recovery_required: false }]);
+  expect(
+    (await owner.query('SELECT 1 FROM uts.passkey_credentials WHERE account_id = $1', [id]))
+      .rowCount
+  ).toBe(0);
   expect(
     (
       await owner.query(
@@ -624,22 +624,13 @@ it('unblocks and removes the last passkey in one snapshot, landing in credential
   ).toEqual([
     {
       attributes: {
-        status: 'blocked',
+        status: 'active',
         sourceVersion: 102,
         identities: 3,
         passkeys: 0,
-        recoveryRequired: true,
       },
     },
   ]);
-  expect(
-    (
-      await owner.query(
-        `select kind from uts.revocations where subject_id=$1 and kind='unblocked_account'`,
-        [id]
-      )
-    ).rowCount
-  ).toBe(0);
 });
 
 it('settles a mailbox move through the subject operation before mirroring the new snapshot', async () => {
@@ -1463,6 +1454,123 @@ it('adopts an exact overlapping method and republishes subject revocation for ea
   ).toEqual([{ provider: 'discord' }, { provider: 'email' }]);
 });
 
+function webPasskey(): Snapshot['passkeys'][number] {
+  return {
+    credential_id: randomBytes(32).toString('base64url'),
+    public_key: 'AQID',
+    sign_count: 7,
+    transports: ['internal'],
+    backup_eligible: false,
+    backed_up: false,
+    aaguid: null,
+    name: 'Test passkey',
+    user_handle: Buffer.alloc(32, 1).toString('base64url'),
+    created_at: linkedAt,
+  };
+}
+
+async function revokedCredentialState(subject: string, session: string) {
+  const { rows } = await owner.query(
+    `select a.status, a.credential_recovery_required as recovery,
+       (select array_agg(m.provider::text order by m.provider::text)
+         from uts.sign_in_methods m where m.account_id = a.id) as methods,
+       (select count(*)::int from uts.passkey_credentials k where k.account_id = a.id) as passkeys,
+       s.status as session,
+       a.revoked_before = r.revoked_before as fenced,
+       a.revoked_before >= s.auth_time as cut
+     from uts.accounts a
+     join uts.revocations r on r.kind = 'subject' and r.subject_id = a.id
+     join uts.browser_sessions s on s.id = $2
+     where a.id = $1`,
+    [subject, session]
+  );
+  return rows;
+}
+
+it.each([
+  { label: 'google and github', providers: ['google', 'github'], passkeys: 0 },
+  { label: 'google and a passkey', providers: ['google'], passkeys: 1 },
+  { label: 'google, email and a passkey', providers: ['google', 'email'], passkeys: 1 },
+] as const)(
+  'removes every credential but email from $label under one subject revocation cutoff',
+  async ({ providers, passkeys }) => {
+    const first = account();
+    const subject = first.app_user_id;
+    const [google, email] = first.verified_identities;
+    const identities = {
+      google,
+      email,
+      github: {
+        ...google,
+        provider: 'github' as const,
+        provider_subject: randomUUID(),
+        verified_email: null,
+      },
+    };
+    expect(
+      await write({
+        ...first,
+        verified_identities: providers.map(provider => identities[provider]),
+        passkeys: Array.from({ length: passkeys }, webPasskey),
+      })
+    ).toMatchObject({ outcome: 'imported' });
+    const session = await insertBrowserSession(owner, subject);
+    expect(
+      await write({ ...first, source_version: 101, verified_identities: [email], passkeys: [] })
+    ).toMatchObject({ outcome: 'imported' });
+    expect(await revokedCredentialState(subject, session)).toEqual([
+      {
+        status: 'active',
+        recovery: false,
+        methods: ['email'],
+        passkeys: 0,
+        session: 'revoked',
+        fenced: true,
+        cut: true,
+      },
+    ]);
+  }
+);
+
+it.each([
+  { label: 'a block', status: 'blocked', narrowed: false },
+  { label: 'a narrowed verified email', status: 'active', narrowed: true },
+] as const)(
+  'removes a credential beside $label in one snapshot under one subject revocation cutoff',
+  async ({ status, narrowed }) => {
+    const first = account();
+    const subject = first.app_user_id;
+    const [google, email] = first.verified_identities;
+    const github = { ...google, provider: 'github' as const, provider_subject: randomUUID() };
+    expect(await write({ ...first, verified_identities: [google, github, email] })).toMatchObject({
+      outcome: 'imported',
+    });
+    const session = await insertBrowserSession(owner, subject);
+    expect(
+      await write({
+        ...first,
+        status,
+        source_version: 101,
+        verified_identities: [
+          { ...github, verified_email: narrowed ? null : email.verified_email },
+          email,
+        ],
+      })
+    ).toMatchObject({ outcome: 'imported' });
+    expect(await revokedCredentialState(subject, session)).toEqual([
+      {
+        status,
+        recovery: false,
+        methods: ['email', 'github'],
+        passkeys: 0,
+        session: 'revoked',
+        fenced: true,
+        cut: true,
+      },
+    ]);
+  }
+);
+
 it('keeps a native passkey through an exact lazy replay', async () => {
   const snapshot = account();
   expect(await write(snapshot)).toMatchObject({ outcome: 'imported' });
@@ -1534,25 +1642,49 @@ it('keeps a native passkey through an exact lazy replay', async () => {
 });
 
 it('republishes the same recovery feed when its first publication fails', async () => {
-  const snapshot = {
-    ...account(),
-    passkeys: [
-      {
-        credential_id: randomBytes(32).toString('base64url'),
-        public_key: 'AQID',
-        sign_count: 7,
-        transports: ['internal'],
-        backup_eligible: false,
-        backed_up: false,
-        aaguid: null,
-        name: 'Only passkey',
-        user_handle: Buffer.alloc(32, 1).toString('base64url'),
-        created_at: linkedAt,
-      },
-    ],
+  const org = randomUUID();
+  const externalOrg = `org_${randomUUID()}`;
+  const connection = `conn_${randomUUID()}`;
+  const domain = `${randomUUID().slice(0, 8)}.company.test`;
+  authorityFixture.connection(org, {
+    workosConnectionId: connection,
+    workosOrganizationId: externalOrg,
+  });
+  authorityFixture.policy(org, 'required');
+  authorityFixture.domain(org, domain);
+  const base = account();
+  const email = `member-${randomUUID().slice(0, 8)}@${domain}`;
+  const workos = (verifiedEmail: string | null) => ({
+    provider: 'workos' as const,
+    provider_subject: randomUUID(),
+    linked_at: linkedAt,
+    verified_email: verifiedEmail,
+    workos_connection_id: connection,
+  });
+  const kept = base.verified_identities.map(identity =>
+    identity.provider === 'email'
+      ? { ...identity, provider_subject: email, verified_email: email }
+      : { ...identity, verified_email: email }
+  );
+  const snapshot: Snapshot = {
+    ...base,
+    primary_email: email,
+    sso_authority: {
+      app_organization_id: org,
+      workos_connection_id: connection,
+      workos_organization_id: externalOrg,
+      role: 'member',
+    },
+    verified_identities: [...kept, workos(null)],
   };
   expect(await write(snapshot)).toMatchObject({ outcome: 'imported' });
-  const next = { ...snapshot, passkeys: [], source_version: snapshot.source_version + 1 };
+  // The domain requires SSO: replacing the only qualifying WorkOS method with one whose address
+  // names an unverified domain loses that strength although Google and email remain.
+  const next = {
+    ...snapshot,
+    verified_identities: [...kept, workos('member@unverified.example')],
+    source_version: snapshot.source_version + 1,
+  };
   const published: unknown[] = [];
   const call = () =>
     runWebMirrorImport(
@@ -1576,7 +1708,57 @@ it('republishes the same recovery feed when its first publication fails', async 
   expect(published[1]).toEqual(published[0]);
 });
 
-it('refuses a first enrollment that drops the passkey a removal fence recorded', async () => {
+it('keeps the latest revoking tombstone as the cutoff, even when it carries the lower version', async () => {
+  const subject = randomUUID();
+  expect(
+    await authority.applyOperation({
+      ...caller,
+      operationId: randomUUID(),
+      subject,
+      operation: 'revoke',
+      reason: 'account_recovery',
+      actor: 'system:web',
+      sourceVersion: 95,
+    })
+  ).toMatchObject({ outcome: 'no_subject' });
+  const {
+    rows: [{ issued }],
+  } = await owner.query<{ issued: string }>('SELECT clock_timestamp()::text AS issued');
+  const snapshot = { ...account(), app_user_id: subject, source_version: 96 };
+  expect(
+    await authority.syncCredentialReset({
+      ...caller,
+      request: {
+        operation_id: randomUUID(),
+        subject,
+        actor: 'system:account-recovery',
+        source_version: 90,
+        primary_email: snapshot.primary_email,
+      },
+    })
+  ).toMatchObject({ outcome: 'no_subject' });
+  const {
+    rows: [reset],
+  } = await owner.query<{ created_at: string }>(
+    `SELECT created_at::text AS created_at FROM uts.subject_tombstones
+     WHERE subject = $1 AND operation = 'credential_reset_sync'`,
+    [subject]
+  );
+
+  expect(await write(snapshot)).toMatchObject({ outcome: 'imported' });
+  expect(
+    (
+      await owner.query(
+        `SELECT revoked_before > $2::timestamptz AS issued_credential_revoked,
+           revoked_before = $3::timestamptz AS latest_cutoff
+         FROM uts.accounts WHERE id = $1`,
+        [subject, issued, reset.created_at]
+      )
+    ).rows
+  ).toEqual([{ issued_credential_revoked: true, latest_cutoff: true }]);
+});
+
+it('admits a first enrollment that drops the passkey a removal fence recorded but keeps other methods', async () => {
   const subject = randomUUID();
   expect(
     await authority.syncCredentialRemoval({
@@ -1594,79 +1776,78 @@ it('refuses a first enrollment that drops the passkey a removal fence recorded',
   ).toMatchObject({ outcome: 'no_subject' });
   const first = account();
   const emailOnly: Snapshot = { ...first, app_user_id: subject, source_version: 100 };
-  expect(await write(emailOnly)).toEqual({
-    outcome: 'refused',
-    error: 'credential_recovery_required',
-  });
-  expect((await owner.query('select 1 from uts.accounts where id = $1', [subject])).rows).toEqual(
-    []
-  );
-  // A passkey carries the strength the fence recorded, so the same enrollment admits.
+  expect(await write(emailOnly)).toMatchObject({ outcome: 'imported' });
   expect(
-    await write({
-      ...emailOnly,
-      passkeys: [
-        {
-          credential_id: randomBytes(32).toString('base64url'),
-          public_key: 'AQID',
-          sign_count: 0,
-          transports: ['internal'],
-          backup_eligible: false,
-          backed_up: false,
-          aaguid: null,
-          name: 'Restored passkey',
-          user_handle: Buffer.alloc(32, 1).toString('base64url'),
-          created_at: linkedAt,
-        },
-      ],
-    })
-  ).toMatchObject({ outcome: 'imported' });
-  expect(
-    (await owner.query('select status::text from uts.accounts where id = $1', [subject])).rows
-  ).toEqual([{ status: 'active' }]);
+    (
+      await owner.query(
+        'select status::text, credential_recovery_required from uts.accounts where id = $1',
+        [subject]
+      )
+    ).rows
+  ).toEqual([{ status: 'active', credential_recovery_required: false }]);
 });
 
-it('refuses a first enrollment that drops the SSO strength a removal fence recorded', async () => {
-  const subject = randomUUID();
-  expect(
-    await authority.syncCredentialRemoval({
-      workload: 'web',
-      environment: 'development',
-      request: {
-        operation_id: randomUUID(),
-        subject,
-        actor: 'system:web',
-        source_version: 90,
-        credential: { kind: 'identity', provider: 'workos', provider_subject: randomUUID() },
-        assurance: { kind: 'not_attested' },
+it('demands a qualified SSO replacement for an SSO removal fence only where the domain requires SSO', async () => {
+  const fence = async (subject: string) =>
+    expect(
+      await authority.syncCredentialRemoval({
+        workload: 'web',
+        environment: 'development',
+        request: {
+          operation_id: randomUUID(),
+          subject,
+          actor: 'system:web',
+          source_version: 90,
+          credential: { kind: 'identity', provider: 'workos', provider_subject: randomUUID() },
+          assurance: { kind: 'not_attested' },
+        },
+      })
+    ).toMatchObject({ outcome: 'no_subject' });
+  const optional = randomUUID();
+  await fence(optional);
+  expect(await write({ ...account(), app_user_id: optional, source_version: 100 })).toMatchObject({
+    outcome: 'imported',
+  });
+
+  const org = randomUUID();
+  const externalOrg = `org_${randomUUID()}`;
+  const connection = `conn_${randomUUID()}`;
+  const domain = `${randomUUID().slice(0, 8)}.company.test`;
+  authorityFixture.connection(org, {
+    workosConnectionId: connection,
+    workosOrganizationId: externalOrg,
+  });
+  authorityFixture.policy(org, 'required');
+  authorityFixture.domain(org, domain);
+  const required = randomUUID();
+  await fence(required);
+  const email = `member-${randomUUID().slice(0, 8)}@${domain}`;
+  const snapshot = (verifiedEmail: string | null): Snapshot => ({
+    ...account(),
+    app_user_id: required,
+    primary_email: email,
+    source_version: 100,
+    sso_authority: {
+      app_organization_id: org,
+      workos_connection_id: connection,
+      workos_organization_id: externalOrg,
+      role: 'member',
+    },
+    verified_identities: [
+      {
+        provider: 'workos',
+        provider_subject: `workos_${required}`,
+        linked_at: linkedAt,
+        verified_email: verifiedEmail,
+        workos_connection_id: connection,
       },
-    })
-  ).toMatchObject({ outcome: 'no_subject' });
-  const first = account();
-  const emailOnly: Snapshot = { ...first, app_user_id: subject, source_version: 100 };
-  expect(await write(emailOnly)).toEqual({
+    ],
+  });
+  expect(await write(snapshot('member@unverified.example'))).toEqual({
     outcome: 'refused',
     error: 'credential_recovery_required',
   });
-  expect(
-    await write({
-      ...emailOnly,
-      passkeys: [
-        {
-          credential_id: randomBytes(32).toString('base64url'),
-          public_key: 'AQID',
-          sign_count: 0,
-          transports: ['internal'],
-          backup_eligible: false,
-          backed_up: false,
-          aaguid: null,
-          name: 'Restored passkey',
-          user_handle: Buffer.alloc(32, 1).toString('base64url'),
-          created_at: linkedAt,
-        },
-      ],
-    })
-  ).toMatchObject({ outcome: 'imported' });
+  expect(await write(snapshot(email))).toMatchObject({ outcome: 'imported' });
 });
 
 it('reuses validated authority.connection for an absent-account SSO fence without a second lookup', async () => {
@@ -1692,7 +1873,7 @@ it('reuses validated authority.connection for an absent-account SSO fence withou
   const connId = `conn_${subject.slice(0, 8)}`;
   authorityFixture
     .organization(orgId)
-    .policy(orgId, 'optional')
+    .policy(orgId, 'required')
     .domain(orgId, domain, 'verified')
     .connection(orgId, { workosConnectionId: connId, workosOrganizationId: workosOrgId });
   let connectionCalls = 0;

@@ -1,7 +1,10 @@
 /* eslint-disable max-lines -- the audit log's event vocabulary: one catalog sentence per event id, which the union's own tags key, so the table cannot hide an event behind a runtime lookup */
 import {
+  type AuditBrowserPolicyTag,
   type AuditDetail,
   type AuditModeField,
+  type AuditPlatformTag,
+  type AuditRoleTag,
   parseAuditDetail,
 } from '@kilocode/app-shared/organizations';
 import { type TFunction } from 'i18next';
@@ -80,11 +83,10 @@ type AuditTemplates = {
   ) => Render | undefined;
 };
 
-type AuditRole = 'owner' | 'admin' | 'billing_manager' | 'member';
-type AuditPlatform = 'github' | 'gitlab' | 'bitbucket';
+type AuditPlatform = AuditPlatformTag;
 type AuditRegion = 'us' | 'eu' | 'au' | 'jp';
 type AuditDataCollection = 'allowed' | 'denied' | 'followSetting';
-type AuditBrowserPolicy = 'allow' | 'playwright_only' | 'off';
+type AuditBrowserPolicy = AuditBrowserPolicyTag;
 type AuditIntegration = 'byok' | 'discord' | 'linear' | 'slack' | 'github';
 type AuditDefaultBehavior = 'global' | 'specific' | 'auto';
 type AuditGuardrailTarget = 'mcp' | 'skill';
@@ -96,7 +98,7 @@ const ROLE_KEYS = {
   admin: 'organization.auditLog.detail.role.admin',
   billing_manager: 'organization.auditLog.detail.role.billing_manager',
   member: 'organization.auditLog.detail.role.member',
-} as const satisfies Record<AuditRole, string>;
+} as const satisfies Record<AuditRoleTag, string>;
 
 const FIELD_KEYS = {
   name: 'organization.auditLog.detail.field.name',
@@ -576,6 +578,10 @@ function renderAuditDetail(detail: AuditDetail, tools: Tools): Render | undefine
       key: 'organization.auditLog.detail.organizationRenamed',
       values: { previous: isolated(d.previous), next: isolated(d.next) },
     }),
+
+    // The row shows its event name alone; this build carries no catalog
+    // sentence for an index delete.
+    'codeIndex.deleteRequested': () => undefined,
   };
 
   // One lookup per event. The cast is the join the union cannot express on its

@@ -557,6 +557,7 @@ describe('Option B proxy claim, signal, and rollback reclaim', () => {
       connect: () => {
         const listeners = new Map<string, Array<(event: unknown) => void>>();
         const socket: LinkSocket = {
+          readyState: 1,
           addEventListener(type, listener) {
             const list = listeners.get(type) ?? [];
             list.push(listener as (event: unknown) => void);

@@ -1,14 +1,16 @@
 import {
-  accountSecurityPushCopy,
-  genericPushContentForPushData,
   SECURITY_FINDING_PUSH_TITLE_KEYS,
   SECURITY_LIFECYCLE_I18N_KEY,
-  securityFindingSeverityLabel,
   type DispatchPushInput,
   type DispatchPushOutcome,
   type InternalDispatchRequest,
   type PerRecipientResult,
 } from '@kilocode/notifications';
+import {
+  accountSecurityPushCopy,
+  genericPushContentForPushData,
+  securityFindingSeverityLabel,
+} from '@kilocode/notifications/i18n';
 
 import {
   DEFAULT_USER_NOTIFICATION_PREFERENCES,
@@ -22,11 +24,12 @@ type RecipientDOStub = {
 export type InternalDispatchDeps = {
   getRecipientDOStub: (userId: string) => RecipientDOStub;
   /**
-   * Read the per-recipient notification preferences. Throw = fail-closed
-   * (suppress the recipient without calling dispatchPush). `null` = successful
-   * read with no row → default-on for every category.
+   * Read the notification preferences for a batch of recipients in one query.
+   * Throw = fail-closed (suppress every recipient without calling dispatchPush).
+   * Recipients missing from the returned Map have no row yet → default-on for
+   * every category.
    */
-  readPreferences: (userId: string) => Promise<UserNotificationPreferences | null>;
+  readPreferencesBatch: (userIds: string[]) => Promise<Map<string, UserNotificationPreferences>>;
 };
 
 /**
@@ -291,19 +294,31 @@ export async function dispatchInternalPushCore(
     recipients.push(input.recipientUserId);
   }
 
+  if (recipients.length === 0) {
+    return { perRecipient: [] };
+  }
+
   const kind = input.kind;
+
+  let preferences: Map<string, UserNotificationPreferences> | undefined;
+  if (kind !== 'account_security') {
+    try {
+      preferences = await deps.readPreferencesBatch(recipients);
+    } catch {
+      return {
+        perRecipient: recipients.map(userId => ({
+          userId,
+          outcome: 'failed',
+          reason: 'preference_read_failed',
+        })),
+      };
+    }
+  }
 
   const results = await Promise.allSettled(
     recipients.map(async (userId): Promise<Omit<PerRecipientResult, 'userId'>> => {
       if (kind !== 'account_security') {
-        let prefs: UserNotificationPreferences;
-        try {
-          const row = await deps.readPreferences(userId);
-          prefs = row ?? DEFAULT_USER_NOTIFICATION_PREFERENCES;
-        } catch {
-          return { outcome: 'failed', reason: 'preference_read_failed' };
-        }
-
+        const prefs = preferences?.get(userId) ?? DEFAULT_USER_NOTIFICATION_PREFERENCES;
         if (!categoryEnabled(prefs, kind)) {
           return { outcome: 'suppressed_preference' };
         }

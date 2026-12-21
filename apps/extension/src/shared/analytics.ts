@@ -1,3 +1,12 @@
+/* eslint-disable max-lines -- single extension analytics client; splitting would scatter the consent gate, identity lifecycle, and typed event contract */
+import type { AnalyticsEventMap } from '@kilocode/app-shared/analytics';
+import {
+  CONVERSATION_CREATED_EVENT,
+  EXTENSION_ACTIVE_EVENT,
+  EXTENSION_SIGNED_IN_EVENT,
+  EXTENSION_SIGNED_OUT_EVENT,
+  MESSAGE_SENT_EVENT,
+} from '@kilocode/app-shared/analytics';
 import type { PostHog } from 'posthog-js/dist/module.no-external';
 import { z } from 'zod';
 
@@ -10,12 +19,16 @@ import {
   readExtensionVersion,
 } from './analytics-environment';
 
-export const EXTENSION_SIGNED_IN_EVENT = 'extension_signed_in';
-export const EXTENSION_SIGNED_OUT_EVENT = 'extension_signed_out';
-export const CONVERSATION_CREATED_EVENT = 'conversation_created';
-export const MESSAGE_SENT_EVENT = 'message_sent';
-/** Daily heartbeat: at most one per signed-in user per local day, on panel open. */
-export const EXTENSION_ACTIVE_EVENT = 'extension_active';
+export {
+  CONVERSATION_CREATED_EVENT,
+  EXTENSION_ACTIVE_EVENT,
+  EXTENSION_SIGNED_IN_EVENT,
+  EXTENSION_SIGNED_OUT_EVENT,
+  MESSAGE_SENT_EVENT,
+};
+
+export type ExtensionSignInSource = AnalyticsEventMap[typeof EXTENSION_SIGNED_IN_EVENT]['source'];
+export type ExtensionSignOutReason = AnalyticsEventMap[typeof EXTENSION_SIGNED_OUT_EVENT]['reason'];
 
 export const ANALYTICS_OPT_OUT_STORAGE_KEY = 'sync:analyticsOptOut';
 export const ANALYTICS_LAST_ACTIVE_DAY_STORAGE_KEY = 'local:analyticsLastActiveDay';
@@ -46,7 +59,7 @@ interface CaptureEventOptions {
 }
 
 interface ResetAnalyticsUserOptions {
-  readonly reason: 'explicit' | 'expired';
+  readonly reason: ExtensionSignOutReason;
 }
 
 interface ActiveAnalyticsIdentity {
@@ -115,15 +128,22 @@ export const initAnalytics = async (
   }
 
   const apiKey = readApiKey();
-  const hasApiKey = apiKey !== undefined;
-  const hasEmail = email.trim().length > 0;
-
-  if (!hasApiKey) {
+  if (apiKey === undefined) {
     console.info('PostHog analytics disabled: VITE_POSTHOG_API_KEY is not set.');
+    return false;
   }
 
-  const optedOut = await loadAnalyticsOptOut(storageArea);
-  const firefoxUsageDataGranted = await getFirefoxUsageDataGranted();
+  const hasEmail = email.trim().length > 0;
+  const isDev = isDevBuild();
+  if (!hasEmail || isDev) {
+    return false;
+  }
+
+  const [optedOut, firefoxUsageDataGranted, extensionVersion] = await Promise.all([
+    loadAnalyticsOptOut(storageArea),
+    getFirefoxUsageDataGranted(),
+    readExtensionVersion(),
+  ]);
 
   if (lifecycleEpoch !== epochAtStart) {
     return false;
@@ -131,25 +151,17 @@ export const initAnalytics = async (
 
   const canStart = shouldStartAnalytics({
     firefoxUsageDataGranted,
-    hasApiKey,
+    hasApiKey: true,
     hasEmail,
-    isDev: isDevBuild(),
+    isDev,
     optedOut,
   });
 
-  if (!canStart || apiKey === undefined) {
+  if (!canStart) {
     return false;
   }
 
   const client = createPostHogClient(apiKey);
-  const extensionVersion = await readExtensionVersion();
-
-  if (lifecycleEpoch !== epochAtStart) {
-    // Discard without identify — inert with flags/capture disabled.
-    client.reset();
-    return false;
-  }
-
   publishIdentity(client, email, {
     browser: isFirefoxBuild() ? 'firefox' : 'chrome',
     extensionVersion,
@@ -157,9 +169,9 @@ export const initAnalytics = async (
   return true;
 };
 
-export const captureEvent = (
-  name: string,
-  properties?: Record<string, string | number | boolean>,
+export const captureEvent = <EventName extends keyof AnalyticsEventMap>(
+  name: EventName,
+  properties?: AnalyticsEventMap[EventName],
   options?: CaptureEventOptions
 ): void => {
   if (activeIdentity === undefined) {

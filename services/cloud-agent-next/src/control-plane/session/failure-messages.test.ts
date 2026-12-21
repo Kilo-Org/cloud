@@ -4,6 +4,7 @@ import {
   isControlPlaneFailureReason,
   messageFailureText,
   specificWorkspaceSubtypeMessage,
+  storedDiagnosticText,
 } from './failure-messages.js';
 
 describe('immediateFailureText', () => {
@@ -22,6 +23,30 @@ describe('immediateFailureText', () => {
   it('shows the IP allow-list copy before a message settles', () => {
     expect(immediateFailureText('github_ip_allow_list')).toBe(
       'The GitHub organization IP allow list blocks Kilo from getting a repository credential. Ask a GitHub organization administrator to review the allow list, then try again.'
+    );
+  });
+
+  it('shows the disk release retry copy before a message settles', () => {
+    expect(immediateFailureText('disk_recovery_pending')).toBe(
+      'The workspace disk is being released. Send a new message in a few minutes.'
+    );
+  });
+
+  it('names the EC2 account quota and the account owner action before a message settles', () => {
+    expect(immediateFailureText('byoc_aws_quota_exceeded')).toBe(
+      'The AWS account reached an EC2 quota limit (volumes, vCPU, instances, IP addresses or Spot capacity). Free unused resources or request a quota increase in the AWS account, then try again.'
+    );
+  });
+
+  it('shows the repository-access copy before a message settles', () => {
+    expect(immediateFailureText('github_repository_access_denied')).toBe(
+      'The Kilo GitHub App cannot access this repository. Check the GitHub connection in Kilo, and check that the app can access this repository on GitHub. Then try again.'
+    );
+  });
+
+  it('shows the connection-mismatch copy before a message settles', () => {
+    expect(immediateFailureText('github_integration_mismatch')).toBe(
+      'This session can no longer use its original GitHub connection. Check that the Kilo GitHub App can access this repository on GitHub, or start a new session if you reconnected GitHub.'
     );
   });
 
@@ -89,5 +114,29 @@ describe('messageFailureText', () => {
     expect(messageFailureText('github_ip_allow_list')).toBe(
       'The GitHub organization IP allow list blocks Kilo from getting a repository credential. Ask a GitHub organization administrator to review the allow list, then try again.'
     );
+  });
+
+  it('names the repository-access denial and the account action', () => {
+    expect(messageFailureText('github_repository_access_denied')).toBe(
+      'The Kilo GitHub App cannot access this repository. Check the GitHub connection in Kilo, and check that the app can access this repository on GitHub. Then try again.'
+    );
+    expect(storedDiagnosticText('github_repository_access_denied')).toBe(
+      'The Kilo GitHub App cannot access this repository. Check the GitHub connection in Kilo, and check that the app can access this repository on GitHub. Then try again.'
+    );
+  });
+
+  it('names the GitHub connection mismatch and both recovery actions', () => {
+    expect(messageFailureText('github_integration_mismatch')).toBe(
+      'This session can no longer use its original GitHub connection. Check that the Kilo GitHub App can access this repository on GitHub, or start a new session if you reconnected GitHub.'
+    );
+    expect(storedDiagnosticText('github_integration_mismatch')).toBe(
+      'This session can no longer use its original GitHub connection. Check that the Kilo GitHub App can access this repository on GitHub, or start a new session if you reconnected GitHub.'
+    );
+  });
+
+  it('keeps the generic stored diagnostic for every other reason', () => {
+    expect(storedDiagnosticText('workspace_setup_failed')).toBeUndefined();
+    expect(storedDiagnosticText('github_ip_allow_list')).toBeUndefined();
+    expect(storedDiagnosticText(null)).toBeUndefined();
   });
 });

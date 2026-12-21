@@ -14,6 +14,7 @@ identity:
   repositoryOwnerId: '201822503'
   environment: production
   refs: [refs/heads/main]
+  requireRefProtected: true
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main]
   # deploy-production.yml and worker-version-deploy.yml call it; a manual dispatch runs it itself.
   callerWorkflowRefs:

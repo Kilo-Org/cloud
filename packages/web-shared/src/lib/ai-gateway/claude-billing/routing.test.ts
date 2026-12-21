@@ -18,6 +18,7 @@ import { beforeEach, describe, expect, it } from '@jest/globals';
 import type { ClaudeBillingConnectionRow } from '@kilocode/db/schema';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { getGrantedClaudeBillingConnection, type ClaudeBillingGrantedConnection } from './store';
+import type { ConnectionConnector } from '../connector';
 import { getClaudeOperatorToken, isClaudeOperatorConfigured } from './operator';
 import {
   buildClaudeBillingProvider,
@@ -57,7 +58,8 @@ const ORGANIZATION_ROW: ClaudeBillingConnectionRow = {
 
 /** A stored row whose grant gives it to the same scope, so both views agree. */
 function granted(
-  connectionRow: ClaudeBillingConnectionRow | null
+  connectionRow: ClaudeBillingConnectionRow | null,
+  connector?: ConnectionConnector
 ): ClaudeBillingGrantedConnection | null {
   return connectionRow
     ? {
@@ -67,6 +69,7 @@ function granted(
           organization_id: connectionRow.organization_id,
           created_by: connectionRow.created_by,
         },
+        ...(connector ? { connector } : {}),
       }
     : null;
 }
@@ -106,11 +109,11 @@ function organizationOwner() {
   return { kind: 'organization', organizationId: ORGANIZATION_ID } as const;
 }
 
-function organizationOnly() {
+function organizationOnly(connector?: ConnectionConnector) {
   jest
     .mocked(getGrantedClaudeBillingConnection)
     .mockImplementation(async owner =>
-      owner.kind === 'organization' ? granted(ORGANIZATION_ROW) : null
+      owner.kind === 'organization' ? granted(ORGANIZATION_ROW, connector) : null
     );
 }
 
@@ -184,7 +187,9 @@ describe('Claude customer-billed routing', () => {
           ? [{ type: 'text', text: 'Previous answer.' }]
           : [{ type: 'thinking' }, { type: 'redacted_thinking' }, { type: 'text' }],
     });
+    expect(headers['anthropic-version']).toBe('2023-06-01');
     for (const header of ['anthropic-beta', 'x-anthropic-beta']) {
+      expect(headers[header]).toContain('oauth-2025-04-20');
       expect(headers[header].split(',')).toEqual(
         expect.arrayContaining([
           'fine-grained-tool-streaming-2025-05-14',
@@ -194,6 +199,44 @@ describe('Claude customer-billed routing', () => {
         ])
       );
     }
+  });
+
+  it('reads the Anthropic version and OAuth beta header from the shared request-headers module', async () => {
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock(
+        '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/request-headers',
+        () => ({
+          ANTHROPIC_VERSION: '2099-01-01',
+          ANTHROPIC_OAUTH_BETA: 'oauth-2099-01-01',
+        })
+      );
+      try {
+        const { buildClaudeBillingProvider: build } = await import('./routing');
+        const provider = build(
+          'operator-token',
+          'claude-fable-5-2',
+          { kind: 'personal', kiloUserId: 'user' },
+          'uprof_test'
+        );
+        const headers: Record<string, string> = {};
+        await provider.transformRequest({
+          provider,
+          model: '~anthropic/latest',
+          request: request(),
+          extraHeaders: headers,
+          originalHeaders: {} as never,
+          userByok: null,
+          kilo_user_id: 'user',
+          organization_id: null,
+          session_id: null,
+        });
+        expect(headers['anthropic-version']).toBe('2099-01-01');
+        expect(headers['anthropic-beta']).toContain('oauth-2099-01-01');
+        expect(headers['x-anthropic-beta']).toContain('oauth-2099-01-01');
+      } finally {
+        jest.dontMock('@kilocode/web-shared/lib/ai-gateway/providers/anthropic/request-headers');
+      }
+    });
   });
 
   it('bills the profile over the Messages API without a Kilo charge', async () => {
@@ -225,6 +268,18 @@ describe('Claude customer-billed routing', () => {
     expect(headers['anthropic-user-profile-id']).toBe('uprof_test');
     expect(headers['anthropic-beta']).toContain('user-profiles-billing-2026-10-01');
     expect(result.skipBalanceCheck).toBe(true);
+    expect(result.provider.claudeBillingHasRefusal).toBe(false);
+  });
+
+  it('propagates a recorded refusal to the provider', async () => {
+    jest
+      .mocked(getGrantedClaudeBillingConnection)
+      .mockResolvedValue(
+        granted({ ...row, last_refusal_code: 'linked_organization_spend_limit_reached' })
+      );
+    const result = await checkClaudeBilling(input());
+    if (result?.kind !== 'provider') throw new Error('Expected customer-billed provider');
+    expect(result.provider.claudeBillingHasRefusal).toBe(true);
   });
 
   it('does not serve an organization request from a personal connection', async () => {
@@ -264,6 +319,29 @@ describe('Claude customer-billed routing', () => {
     });
     expect(result?.kind).toBe('provider');
     expect(findUserById).toHaveBeenCalledWith('connector', expect.anything());
+  });
+
+  it('serves an organization connection whose connector status was projected', async () => {
+    organizationOnly({ kind: 'present' });
+    const result = await checkClaudeBilling({
+      ...input(),
+      organizationId: ORGANIZATION_ID,
+    });
+    expect(result?.kind).toBe('provider');
+    expect(findUserById).not.toHaveBeenCalled();
+  });
+
+  it('requires a reconnect for a projected gone connector without a user lookup', async () => {
+    organizationOnly({ kind: 'gone' });
+    const result = await checkClaudeBilling({
+      ...input(),
+      organizationId: ORGANIZATION_ID,
+    });
+    expect(result).toEqual({
+      kind: 'reconnect',
+      message: expect.stringContaining('is no longer available'),
+    });
+    expect(findUserById).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -310,7 +388,7 @@ describe('Claude customer-billed routing', () => {
       .mocked(getGrantedClaudeBillingConnection)
       .mockImplementation(async owner =>
         owner.kind === 'organization'
-          ? granted({ ...ORGANIZATION_ROW, created_by: null as never })
+          ? granted({ ...ORGANIZATION_ROW, created_by: null as never }, { kind: 'unrecorded' })
           : null
       );
 

@@ -84,20 +84,6 @@ export function ConsentDetails({ mode = 'onboarding' }: ConsentDetailsProps) {
             footer={<Text variant="caption">{t('consent.productAnalyticsNote')}</Text>}
           />
           <Section
-            title={t('consent.errorScreenshotsTitle')}
-            what={t('consent.errorScreenshotsWhat')}
-            why={t('consent.errorScreenshotsWhy')}
-            who={t('consent.crashReportingWho')}
-            footer={<Text variant="caption">{t('consent.errorScreenshotsNote')}</Text>}
-          />
-          <Section
-            title={t('consent.performanceProfilingTitle')}
-            what={t('consent.performanceProfilingWhat')}
-            why={t('consent.performanceProfilingWhy')}
-            who={t('consent.crashReportingWho')}
-            footer={<Text variant="caption">{t('consent.performanceProfilingNote')}</Text>}
-          />
-          <Section
             title={t('consent.installAttributionTitle')}
             what={t('consent.installAttributionWhat')}
             why={t('consent.installAttributionWhy')}

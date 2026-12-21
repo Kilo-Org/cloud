@@ -6,7 +6,12 @@ import type {
   linkUploadedAttachments as LinkUploadedAttachments,
 } from './attachments';
 
-const mockSend = jest.fn<(command: { input: { Key: string }; name: string }) => Promise<unknown>>();
+type MockR2Command = {
+  input: { Delete?: { Objects: { Key: string }[] } };
+  name: string;
+};
+
+const mockSend = jest.fn<(command: MockR2Command) => Promise<unknown>>();
 
 jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
   getR2Client: async () => ({ send: mockSend }),
@@ -15,10 +20,10 @@ jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
 
 jest.mock('@aws-sdk/client-s3', () => ({
   PutObjectCommand: jest.fn((input: unknown) => ({ input, name: 'PutObjectCommand' })),
-  DeleteObjectCommand: jest.fn((input: unknown) => ({ input, name: 'DeleteObjectCommand' })),
+  DeleteObjectsCommand: jest.fn((input: unknown) => ({ input, name: 'DeleteObjectsCommand' })),
 }));
 
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, like, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cloud_agent_pending_uploads } from '@kilocode/db/schema';
 import { CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT } from '@/lib/cloud-agent/constants';
@@ -82,7 +87,9 @@ describe('bot attachment uploads against the pending-upload ledger', () => {
   });
 
   afterEach(async () => {
-    await db.delete(cloud_agent_pending_uploads).where(sql`true`);
+    await db
+      .delete(cloud_agent_pending_uploads)
+      .where(like(cloud_agent_pending_uploads.kilo_user_id, 'bot-user-%'));
     jest.clearAllMocks();
     mockSend.mockResolvedValue({});
   });
@@ -149,8 +156,8 @@ describe('bot attachment uploads against the pending-upload ledger', () => {
     // late object stays attributable and the reaper deletes it afterwards.
     expect((await rowsFor(kiloUserId)).map(row => row.status)).toEqual(['released', 'released']);
     const deletedKeys = mockSend.mock.calls
-      .filter(([command]) => command.name === 'DeleteObjectCommand')
-      .map(([command]) => command.input.Key)
+      .filter(([command]) => command.name === 'DeleteObjectsCommand')
+      .flatMap(([command]) => (command.input.Delete?.Objects ?? []).map(object => object.Key))
       .sort();
     expect(deletedKeys).toEqual([...uploaded!.objectKeys].sort());
   });
@@ -170,7 +177,7 @@ describe('bot attachment uploads against the pending-upload ledger', () => {
     await discardUploadedAttachments(kiloUserId, uploaded);
 
     expect((await rowsFor(kiloUserId)).map(row => row.status)).toEqual(['linked']);
-    expect(mockSend.mock.calls.some(([command]) => command.name === 'DeleteObjectCommand')).toBe(
+    expect(mockSend.mock.calls.some(([command]) => command.name === 'DeleteObjectsCommand')).toBe(
       false
     );
   });
@@ -202,5 +209,100 @@ describe('bot attachment uploads against the pending-upload ledger', () => {
           )
         )
     ).toEqual([{ count: CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT }]);
+  });
+
+  it('records the measured body size instead of the reserved size', async () => {
+    const kiloUserId = `bot-user-${crypto.randomUUID()}`;
+
+    const uploaded = await extractAndUploadAttachments(
+      createMessage([
+        {
+          type: 'file',
+          name: 'notes.md',
+          mimeType: 'text/plain',
+          size: 100,
+          fetchData: jest.fn(async () => Buffer.from('abcde')),
+        },
+      ]),
+      kiloUserId
+    );
+
+    expect(uploaded?.attachments?.files).toHaveLength(1);
+    const rows = await rowsFor(kiloUserId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.byte_size).toBe(5);
+  });
+
+  it('keeps the message attachment order when bodies finish out of order', async () => {
+    const kiloUserId = `bot-user-${crypto.randomUUID()}`;
+    const pending = new Map<string, () => void>();
+    let started = 0;
+    let resolveAllStarted: (() => void) | undefined;
+    const allStarted = new Promise<void>(resolve => {
+      resolveAllStarted = resolve;
+    });
+    const attachments = [
+      { name: 'one.txt', size: 1, body: 'a' },
+      { name: 'two.txt', size: 2, body: 'bb' },
+      { name: 'three.txt', size: 3, body: 'ccc' },
+    ].map(item => ({
+      type: 'file' as const,
+      name: item.name,
+      mimeType: 'text/plain' as const,
+      size: item.size,
+      fetchData: () =>
+        new Promise<Buffer>(resolve => {
+          pending.set(item.name, () => resolve(Buffer.from(item.body)));
+          started += 1;
+          if (started === 3) resolveAllStarted?.();
+        }),
+    }));
+
+    const resultPromise = extractAndUploadAttachments(createMessage(attachments), kiloUserId);
+    await allStarted;
+    for (const [name, resolve] of [...pending.entries()].reverse()) {
+      pending.delete(name);
+      resolve();
+    }
+    const uploaded = await resultPromise;
+
+    expect(uploaded?.attachments?.files).toHaveLength(3);
+    const rows = await rowsFor(kiloUserId);
+    const sizeByKey = new Map(rows.map(row => [row.object_key, row.byte_size]));
+    expect(uploaded?.objectKeys.map(key => sizeByKey.get(key))).toEqual([1, 2, 3]);
+  });
+
+  it('reuses freed per-account capacity for a quota-refused attachment after an early failure', async () => {
+    const kiloUserId = `bot-user-${crypto.randomUUID()}`;
+    await seedPendingRows(kiloUserId, CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT - 1);
+
+    const uploaded = await extractAndUploadAttachments(
+      createMessage([
+        {
+          type: 'file',
+          name: 'broken.txt',
+          mimeType: 'text/plain',
+          size: 5,
+          fetchData: jest.fn(async () => {
+            throw new Error('download failed');
+          }),
+        },
+        createAttachment('kept.txt', 'hello'),
+      ]),
+      kiloUserId
+    );
+
+    expect(uploaded?.attachments?.files).toHaveLength(1);
+    expect(uploaded?.declinedFilenames).toEqual(['broken.txt']);
+    const rows = await rowsFor(kiloUserId);
+    expect(rows.filter(row => row.status === 'pending')).toHaveLength(
+      CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT
+    );
+    expect(rows.filter(row => row.status === 'released')).toHaveLength(1);
+    expect(rows.find(row => row.object_key === uploaded?.objectKeys[0])).toEqual({
+      object_key: uploaded?.objectKeys[0],
+      status: 'pending',
+      byte_size: 5,
+    });
   });
 });

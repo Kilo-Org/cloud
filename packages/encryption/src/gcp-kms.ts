@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { EncryptedEnvelope } from './encryption';
 import type { GcpAccessTokenSource, GcpFetch } from './gcp-kms-auth';
 import {
   GcpKmsAuthError,
@@ -142,10 +143,25 @@ function crc32cText(bytes: Uint8Array): string {
   return String(crc32c(bytes));
 }
 
+/**
+ * A DEK already wrapped by Cloud KMS under one AAD. `seal` runs AES-256-GCM locally
+ * with no network call, so a caller can wrap before a provider exchange or a database
+ * lock and seal inside it. The handle is one-shot: `seal` zeroes the DEK when it
+ * finishes, and `wipe` zeroes it when the caller abandons the write. A second `seal`,
+ * or a `seal` after `wipe`, throws `GcpKmsConfigurationError`.
+ */
+export type PreparedGcpKmsSeal = {
+  /** Returns the serialized `GcpKmsEnvelope` JSON. */
+  seal(plaintext: string): Promise<string>;
+  wipe(): void;
+};
+
 export type GcpKmsEncrypter = {
   readonly scheme: typeof GCP_KMS_ENVELOPE_SCHEME;
   /** Returns the serialized `GcpKmsEnvelope` JSON. */
   encrypt(plaintext: string, aad: string): Promise<string>;
+  /** Wraps a fresh DEK under `aad` now; the returned handle seals one value offline. */
+  prepareSeal(aad: string): Promise<PreparedGcpKmsSeal>;
 };
 
 export type GcpKmsDecrypter = {
@@ -153,17 +169,37 @@ export type GcpKmsDecrypter = {
   decrypt(envelope: string | GcpKmsEnvelope, aad: string): Promise<string>;
 };
 
+/**
+ * A Cloudflare `federated_credentials` binding (`provider: "gcp"`). Its `fetch`
+ * attaches the exchanged GCP credential itself, so the caller holds no token.
+ */
+export type GcpFederatedBinding = { fetch: GcpFetch };
+
+/** The caller mints a bearer token; `fetch` defaults to the global `fetch`. */
+export type GcpKmsTokenSourceAuth = {
+  getAccessToken: GcpAccessTokenSource;
+  fetch?: GcpFetch;
+  federatedBinding?: never;
+};
+
+/** The binding authenticates every request; no `Authorization` header is sent. */
+export type GcpKmsFederatedAuth = {
+  federatedBinding: GcpFederatedBinding;
+  getAccessToken?: never;
+  fetch?: never;
+};
+
+export type GcpKmsAuthOptions = GcpKmsTokenSourceAuth | GcpKmsFederatedAuth;
+
 export type GcpKmsCommonOptions = {
   /** CryptoKey resource name, not a CryptoKeyVersion. */
   keyName: string;
-  getAccessToken: GcpAccessTokenSource;
-  fetch?: GcpFetch;
   /** 1-5; the default is 3. */
   maxAttempts?: number;
   /** 0-10_000; the default is 100. Tests pass 0. */
   baseRetryDelayMs?: number;
   timeoutMs?: number;
-};
+} & GcpKmsAuthOptions;
 
 export type GcpKmsDekCacheOptions = {
   ttlMs: number;
@@ -247,6 +283,35 @@ function assertTokenSource(source: GcpAccessTokenSource): GcpAccessTokenSource {
   return source;
 }
 
+type KmsAuth =
+  | { kind: 'token'; getAccessToken: GcpAccessTokenSource; fetch: GcpFetch }
+  | { kind: 'federated'; binding: GcpFederatedBinding };
+
+function parseAuth(options: GcpKmsAuthOptions): KmsAuth {
+  if ((options.getAccessToken === undefined) === (options.federatedBinding === undefined)) {
+    throw new GcpKmsConfigurationError('Pass exactly one of getAccessToken or federatedBinding');
+  }
+  if (options.federatedBinding === undefined) {
+    return {
+      kind: 'token',
+      getAccessToken: assertTokenSource(options.getAccessToken),
+      fetch: assertFetch(options.fetch),
+    };
+  }
+  if (options.fetch !== undefined) {
+    throw new GcpKmsConfigurationError('fetch cannot be combined with federatedBinding');
+  }
+  const binding: unknown = options.federatedBinding;
+  if (
+    binding === null ||
+    typeof binding !== 'object' ||
+    typeof Reflect.get(binding, 'fetch') !== 'function'
+  ) {
+    throw new GcpKmsConfigurationError('federatedBinding must expose a fetch function');
+  }
+  return { kind: 'federated', binding: options.federatedBinding };
+}
+
 function parseCommonOptions(options: GcpKmsCommonOptions) {
   const parsed = commonOptionsSchema.safeParse({
     keyName: options.keyName,
@@ -261,8 +326,7 @@ function parseCommonOptions(options: GcpKmsCommonOptions) {
   }
   return {
     ...parsed.data,
-    fetch: assertFetch(options.fetch),
-    getAccessToken: assertTokenSource(options.getAccessToken),
+    auth: parseAuth(options),
     maxAttempts: parsed.data.maxAttempts ?? KMS_MAX_ATTEMPTS,
     baseRetryDelayMs: parsed.data.baseRetryDelayMs ?? KMS_BASE_RETRY_DELAY_MS,
     timeoutMs: parsed.data.timeoutMs ?? KMS_FETCH_TIMEOUT_MS,
@@ -319,16 +383,49 @@ type KmsTransport = {
   ): Promise<unknown>;
 };
 
+async function acquireAccessToken(getAccessToken: GcpAccessTokenSource): Promise<string> {
+  try {
+    const token = await getAccessToken();
+    if (typeof token.accessToken !== 'string' || !/^[\x21-\x7e]+$/u.test(token.accessToken)) {
+      throw new GcpKmsAuthError('Cloud KMS access token is not usable');
+    }
+    if (!Number.isFinite(token.expiresAt) || token.expiresAt <= Date.now()) {
+      throw new GcpKmsAuthError('Cloud KMS access token is expired');
+    }
+    return token.accessToken;
+  } catch (error) {
+    if (error instanceof GcpKmsError) throw error;
+    throw new GcpKmsAuthError('Cloud KMS access token is unavailable');
+  }
+}
+
+/**
+ * Cloudflare `federated_credentials` throws an `Error` whose message starts with
+ * a stable code. Only `gcp_unavailable` is retryable; every other `gcp_*` code
+ * and `authorization_error` stays refused on every attempt. A message without a
+ * code (`Internal error`, timeouts) returns `undefined` so the caller retries it
+ * like any transport failure.
+ */
+function federatedRefusal(
+  error: unknown,
+  operation: 'encrypt' | 'decrypt'
+): GcpKmsError | undefined {
+  if (!(error instanceof Error)) return undefined;
+  const code = /^(gcp_[a-z0-9_]+|authorization_error)(?![a-z0-9_])/u.exec(error.message)?.[1];
+  if (code === undefined || code === 'gcp_unavailable') return undefined;
+  if (code === 'gcp_host_not_allowed' || code === 'authorization_error') {
+    return new GcpKmsConfigurationError(
+      `Cloud KMS ${operation} federated binding is misconfigured (${code})`
+    );
+  }
+  return new GcpKmsAuthError(`Cloud KMS ${operation} federated credential was refused (${code})`);
+}
+
+const JSON_HEADERS = { 'Content-Type': 'application/json', Accept: 'application/json' };
+
 function createKmsTransport(options: GcpKmsCommonOptions): KmsTransport {
   const parsed = parseCommonOptions(options);
-  const {
-    keyName,
-    fetch: fetchImpl,
-    getAccessToken,
-    maxAttempts,
-    baseRetryDelayMs,
-    timeoutMs,
-  } = parsed;
+  const { keyName, auth, maxAttempts, baseRetryDelayMs, timeoutMs } = parsed;
 
   async function call(
     operation: 'encrypt' | 'decrypt',
@@ -338,42 +435,43 @@ function createKmsTransport(options: GcpKmsCommonOptions): KmsTransport {
     const url = `${KMS_BASE_URL}/${name}:${operation}`;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-      let accessToken: string;
-      try {
-        const token = await getAccessToken();
-        if (typeof token.accessToken !== 'string' || !/^[\x21-\x7e]+$/u.test(token.accessToken)) {
-          throw new GcpKmsAuthError('Cloud KMS access token is not usable');
-        }
-        if (!Number.isFinite(token.expiresAt) || token.expiresAt <= Date.now()) {
-          throw new GcpKmsAuthError('Cloud KMS access token is expired');
-        }
-        accessToken = token.accessToken;
-      } catch (error) {
-        if (error instanceof GcpKmsTransientError) {
-          if (attempt < maxAttempts) {
+      let headers: Record<string, string> = JSON_HEADERS;
+      if (auth.kind === 'token') {
+        let accessToken: string;
+        try {
+          accessToken = await acquireAccessToken(auth.getAccessToken);
+        } catch (error) {
+          if (error instanceof GcpKmsTransientError && attempt < maxAttempts) {
             await sleep(retryDelayMs(undefined, attempt, baseRetryDelayMs));
             continue;
           }
           throw error;
         }
-        if (error instanceof GcpKmsError) throw error;
-        throw new GcpKmsAuthError('Cloud KMS access token is unavailable');
+        headers = { Authorization: `Bearer ${accessToken}`, ...JSON_HEADERS };
       }
 
+      const init: RequestInit = {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(timeoutMs),
+      };
       let response: Response;
       try {
-        response = await fetchImpl(url, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-          },
-          body: JSON.stringify(body),
-          redirect: 'manual',
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-      } catch {
+        if (auth.kind === 'federated') {
+          // A Workers `Fetcher` must be invoked as a method on its binding.
+          response = await auth.binding.fetch(url, init);
+        } else {
+          // Called unbound so a caller-supplied global `fetch` keeps its receiver.
+          const fetchImpl = auth.fetch;
+          response = await fetchImpl(url, init);
+        }
+      } catch (error) {
+        if (auth.kind === 'federated') {
+          const refusal = federatedRefusal(error, operation);
+          if (refusal) throw refusal;
+        }
         if (attempt < maxAttempts) {
           await sleep(retryDelayMs(undefined, attempt, baseRetryDelayMs));
           continue;
@@ -470,7 +568,7 @@ async function openPayload(
       )
     );
   } catch {
-    throw new GcpKmsIntegrityError();
+    throw new GcpKmsIntegrityError('Envelope authentication failed', 'envelope_auth');
   }
   try {
     return UTF8_DECODER.decode(plaintext);
@@ -607,6 +705,73 @@ export function createGcpKmsEncrypter(options: GcpKmsCommonOptions): GcpKmsEncry
   const transport = createKmsTransport(options);
   const { keyName } = transport;
 
+  async function prepareSeal(aad: string): Promise<PreparedGcpKmsSeal> {
+    const boundAad = aadBytes(aad);
+    const dek = crypto.getRandomValues(new Uint8Array(DEK_BYTES));
+    let wrapped: { kmsKeyVersionName: string; wrappedDek: string };
+    try {
+      const response = await transport.call('encrypt', keyName, {
+        plaintext: encodeBase64(dek),
+        plaintextCrc32c: crc32cText(dek),
+        additionalAuthenticatedData: encodeBase64(boundAad),
+        additionalAuthenticatedDataCrc32c: crc32cText(boundAad),
+      });
+      const parsed = encryptResponseSchema.safeParse(response);
+      if (!parsed.success) {
+        throw new GcpKmsFormatError(
+          `Cloud KMS encrypt returned an unusable response: ${describeIssues(parsed.error)}`
+        );
+      }
+      if (!parsed.data.name.startsWith(`${keyName}/cryptoKeyVersions/`)) {
+        throw new GcpKmsFormatError('Cloud KMS wrapped the DEK with a different key');
+      }
+      if (parsed.data.ciphertextCrc32c !== crc32cText(base64Bytes(parsed.data.ciphertext))) {
+        throw new GcpKmsIntegrityError(
+          'Cloud KMS wrapped DEK failed CRC32C verification',
+          'kms_crc32c'
+        );
+      }
+      wrapped = { kmsKeyVersionName: parsed.data.name, wrappedDek: parsed.data.ciphertext };
+    } catch (error) {
+      dek.fill(0);
+      throw error;
+    }
+
+    let spent = false;
+    const spend = () => {
+      if (spent) throw new GcpKmsConfigurationError('A prepared seal is one-shot');
+      spent = true;
+    };
+    return Object.freeze({
+      async seal(plaintext: string): Promise<string> {
+        spend();
+        try {
+          if (typeof plaintext !== 'string') {
+            throw new GcpKmsConfigurationError('Plaintext must be a string');
+          }
+          assertWellFormed(plaintext, 'Plaintext');
+          const iv = crypto.getRandomValues(new Uint8Array(GCP_KMS_IV_BYTES));
+          const sealed = await sealPayload(dek, iv, boundAad, plaintext);
+          return JSON.stringify({
+            scheme: GCP_KMS_ENVELOPE_SCHEME,
+            version: GCP_KMS_ENVELOPE_VERSION,
+            kmsKeyVersionName: wrapped.kmsKeyVersionName,
+            wrappedDek: wrapped.wrappedDek,
+            iv: encodeBase64(iv),
+            tag: sealed.tag,
+            ciphertext: sealed.ciphertext,
+          } satisfies GcpKmsEnvelope);
+        } finally {
+          dek.fill(0);
+        }
+      },
+      wipe(): void {
+        spent = true;
+        dek.fill(0);
+      },
+    });
+  }
+
   return Object.freeze({
     scheme: GCP_KMS_ENVELOPE_SCHEME,
     async encrypt(plaintext: string, aad: string): Promise<string> {
@@ -614,46 +779,14 @@ export function createGcpKmsEncrypter(options: GcpKmsCommonOptions): GcpKmsEncry
         throw new GcpKmsConfigurationError('Plaintext must be a string');
       }
       assertWellFormed(plaintext, 'Plaintext');
-      const boundAad = aadBytes(aad);
-      const dek = crypto.getRandomValues(new Uint8Array(DEK_BYTES));
-      const iv = crypto.getRandomValues(new Uint8Array(GCP_KMS_IV_BYTES));
-
+      const prepared = await prepareSeal(aad);
       try {
-        const sealed = await sealPayload(dek, iv, boundAad, plaintext);
-        const response = await transport.call('encrypt', keyName, {
-          plaintext: encodeBase64(dek),
-          plaintextCrc32c: crc32cText(dek),
-          additionalAuthenticatedData: encodeBase64(boundAad),
-          additionalAuthenticatedDataCrc32c: crc32cText(boundAad),
-        });
-
-        const parsed = encryptResponseSchema.safeParse(response);
-        if (!parsed.success) {
-          throw new GcpKmsFormatError(
-            `Cloud KMS encrypt returned an unusable response: ${describeIssues(parsed.error)}`
-          );
-        }
-        if (!parsed.data.name.startsWith(`${keyName}/cryptoKeyVersions/`)) {
-          throw new GcpKmsFormatError('Cloud KMS wrapped the DEK with a different key');
-        }
-        const wrappedDek = base64Bytes(parsed.data.ciphertext);
-        if (parsed.data.ciphertextCrc32c !== crc32cText(wrappedDek)) {
-          throw new GcpKmsIntegrityError('Cloud KMS wrapped DEK failed CRC32C verification');
-        }
-
-        return JSON.stringify({
-          scheme: GCP_KMS_ENVELOPE_SCHEME,
-          version: GCP_KMS_ENVELOPE_VERSION,
-          kmsKeyVersionName: parsed.data.name,
-          wrappedDek: parsed.data.ciphertext,
-          iv: encodeBase64(iv),
-          tag: sealed.tag,
-          ciphertext: sealed.ciphertext,
-        } satisfies GcpKmsEnvelope);
+        return await prepared.seal(plaintext);
       } finally {
-        dek.fill(0);
+        prepared.wipe();
       }
     },
+    prepareSeal,
   });
 }
 
@@ -707,7 +840,10 @@ export function createGcpKmsDecrypter(options: GcpKmsDecrypterOptions): GcpKmsDe
             throw new GcpKmsFormatError('Cloud KMS returned a DEK of the wrong length');
           }
           if (parsed.data.plaintextCrc32c !== crc32cText(unwrapped)) {
-            throw new GcpKmsIntegrityError('Cloud KMS unwrapped DEK failed CRC32C verification');
+            throw new GcpKmsIntegrityError(
+              'Cloud KMS unwrapped DEK failed CRC32C verification',
+              'kms_crc32c'
+            );
           }
         } catch (error) {
           unwrapped.fill(0);
@@ -778,6 +914,146 @@ export function classifyEnvelope(value: unknown): EnvelopeClassification {
   if (envelope?.scheme === GCP_KMS_ENVELOPE_SCHEME) return 'gcp-kms';
   if (isLegacyRsaEnvelope(envelope)) return 'legacy-rsa';
   return 'unknown';
+}
+
+/**
+ * The raw legacy RSA envelope `encryptWithPublicKey` writes. Field emptiness is left to
+ * `assertEncryptedEnvelope` at decryption, as the readers that parse stored rows always did.
+ */
+export const encryptedEnvelopeSchema = z.object({
+  encryptedData: z.string(),
+  encryptedDEK: z.string(),
+  algorithm: z.literal('rsa-aes-256-gcm'),
+  version: z.literal(1),
+});
+
+/** Either stored format of a migrating column: a legacy RSA envelope or a GCP KMS envelope. */
+export const anyEncryptedEnvelopeSchema = z.union([encryptedEnvelopeSchema, gcpKmsEnvelopeSchema]);
+
+export type AnyEncryptedEnvelope = EncryptedEnvelope | GcpKmsEnvelope;
+
+const BOUND_AAD_MAX_CHARS = 2_048;
+
+/**
+ * A KMS envelope carried with the row-identity AAD it was sealed under. A reader that loads the
+ * row derives the AAD from the row's immutable identity and attaches it here, so a later reader
+ * that no longer holds the row (a session snapshot, a grant) still opens it with the exact AAD.
+ */
+export const aadBoundGcpKmsEnvelopeSchema = gcpKmsEnvelopeSchema.extend({
+  aad: z.string().min(1).max(BOUND_AAD_MAX_CHARS),
+});
+
+export type AadBoundGcpKmsEnvelope = z.infer<typeof aadBoundGcpKmsEnvelopeSchema>;
+
+/**
+ * A secret as it travels after its row was read: a legacy RSA envelope, which legacy writers
+ * sealed with no AAD, or a KMS envelope bound to its row AAD.
+ */
+export const aadBoundEnvelopeSchema = z.union([
+  encryptedEnvelopeSchema,
+  aadBoundGcpKmsEnvelopeSchema,
+]);
+
+export type AadBoundEnvelope = EncryptedEnvelope | AadBoundGcpKmsEnvelope;
+
+/**
+ * Attaches the row AAD to a KMS envelope. A legacy RSA envelope is returned unchanged and its
+ * AAD is never derived, so an unusual legacy row cannot fail on an AAD it never had.
+ */
+export function bindEnvelopeAad(
+  envelope: AnyEncryptedEnvelope,
+  aad: () => string
+): AadBoundEnvelope {
+  return 'scheme' in envelope ? { ...envelope, aad: aad() } : envelope;
+}
+
+/**
+ * One AAD segment. Every segment must be non-empty. A segment that is not the one free segment
+ * of its AAD must not contain `:`, so the colon-joined string has exactly one parse.
+ */
+function aadSegment(name: string, value: string, mayContainColon = false): string {
+  if (value.length === 0) throw new GcpKmsFormatError(`AAD ${name} must not be empty`);
+  if (!mayContainColon && value.includes(':')) {
+    throw new GcpKmsFormatError(`AAD ${name} must not contain ':'`);
+  }
+  return value;
+}
+
+/**
+ * A segment that names a PostgreSQL `uuid` column. Postgres reads a UUID back in lowercase while a
+ * writer may hold the caller's spelling, so both sides bind the lowercase form.
+ */
+function uuidAadSegment(name: string, value: string): string {
+  return aadSegment(name, value.toLowerCase());
+}
+
+/** The immutable owner of a repository environment. */
+export type AgentEnvironmentAadOwner = { type: 'user' | 'organization'; id: string };
+
+/**
+ * Environment secrets bind the owner and key, not the environment id: a setup run copies
+ * ciphertext between a target and its draft (fork, publish, revert), and the encrypt-only web
+ * app cannot re-wrap it. The owner never changes across those copies, so a row still cannot
+ * move to another tenant.
+ *
+ * A personal user id can contain `:` (`oauth/google:123`), so the owner id is the free segment
+ * and the key, an environment-variable name, must not contain `:`. The type is a fixed literal,
+ * so the string has exactly one parse. An organization id is a `uuid` and binds in lowercase; a
+ * user id is case-sensitive text and binds as is.
+ */
+function environmentSecretAad(
+  purpose: 'agent-env-var' | 'agent-network-secret',
+  owner: AgentEnvironmentAadOwner,
+  key: string
+): string {
+  if (owner.type !== 'user' && owner.type !== 'organization') {
+    throw new GcpKmsFormatError('AAD owner type must be user or organization');
+  }
+  const ownerId =
+    owner.type === 'organization'
+      ? uuidAadSegment('ownerId', owner.id)
+      : aadSegment('ownerId', owner.id, true);
+  return `${purpose}:v1:${owner.type}:${ownerId}:${aadSegment('key', key)}`;
+}
+
+/** `cloud_agent_environment_vars.value` of an env secret. */
+export function buildAgentEnvVarAad(owner: AgentEnvironmentAadOwner, key: string): string {
+  return environmentSecretAad('agent-env-var', owner, key);
+}
+
+/** `cloud_agent_environment_vars.value` of a `{ network: <envelope> }` row. */
+export function buildAgentNetworkSecretAad(owner: AgentEnvironmentAadOwner, key: string): string {
+  return environmentSecretAad('agent-network-secret', owner, key);
+}
+
+/** `agent_environment_profile_vars.value` of an env secret. */
+export function buildAgentProfileVarAad(profileId: string, key: string): string {
+  return `agent-profile-var:v1:${uuidAadSegment('profileId', profileId)}:${aadSegment('key', key, true)}`;
+}
+
+/** `agent_environment_profile_vars.value` of a `{ network: <envelope> }` row. */
+export function buildAgentProfileNetworkSecretAad(profileId: string, key: string): string {
+  return `agent-profile-network-secret:v1:${uuidAadSegment('profileId', profileId)}:${aadSegment('key', key, true)}`;
+}
+
+export type AgentProfileMcpSection = 'environment' | 'headers';
+
+/** One `environment` or `headers` leaf of `agent_environment_profile_mcp_servers.config`. */
+export function buildAgentProfileMcpSecretAad(
+  profileId: string,
+  serverId: string,
+  section: AgentProfileMcpSection,
+  leaf: string
+): string {
+  return `agent-profile-mcp:v1:${uuidAadSegment('profileId', profileId)}:${uuidAadSegment('serverId', serverId)}:${aadSegment('section', section)}:${aadSegment('leaf', leaf, true)}`;
+}
+
+/**
+ * The `put_secret` value Web seals for the Worker. The owner key of a personal account is
+ * `user:<id>` and may contain `:`, so the parameter name is the segment that must not.
+ */
+export function buildAwsEc2PutSecretAad(ownerKey: string, parameterName: string): string {
+  return `aws-ec2-put-secret:v1:${aadSegment('ownerKey', ownerKey, true)}:${aadSegment('parameterName', parameterName)}`;
 }
 
 export type DualEnvelopeDecryptOptions = {

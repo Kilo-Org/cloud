@@ -34,6 +34,7 @@ const PROFILE_STACK_QUERY_PREFIXES: readonly (readonly unknown[])[] = [
   [['user']],
   [['organizations']],
   [['kiloPass']],
+  [['codingPlans']],
   [['agentProfiles']],
   [['personalReviewAgent']],
   [['securityAgent']],

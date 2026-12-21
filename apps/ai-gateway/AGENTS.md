@@ -17,8 +17,8 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
   legacy `apps/web` prefixes have no `v1beta` rewrite. Other APIs stay `/api/v1` only. There are no `/api/gateway` or `/api/openrouter`
   aliases. Each `apps/web` route maps to the path without that prefix, and the
   `v1` variants in `apps/web` collapse into the same route: `/api/gateway/v1/models`
-  and `/api/openrouter/models` both become `/api/v1/models`. `/api/fim`,
-  `/api/organizations` and the typesafe `/api/gateway/typesafe/v1/systemone`
+  and `/api/openrouter/models` both become `/api/v1/models`. `/api/organizations`
+  and the typesafe `/api/gateway/typesafe/v1/systemone`
   move under `/api/v1` too; the latter becomes `/api/v1/systemone`.
 - Tests live next to the routes and run in the `apps/web` Jest suite, which
   includes this app as a root. Import from this app and `@kilocode/web-shared`
@@ -30,6 +30,10 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
   `apps/web` `maxDuration` and `withRestTiming` usage, with route patterns that
   match this app's paths. Import them as `@kilocode/web-shared/…`; see
   `packages/web-shared/AGENTS.md`.
+- AI gateway requests generally accept unknown fields by design. This keeps
+  newer SDKs and provider APIs working without a gateway update. Follow the
+  [request compatibility guidance](../../packages/web-shared/AGENTS.md#ai-gateway-request-compatibility)
+  when changing validation or forwarding.
 - Callers authenticate by bearer token only. `next.config.mjs` inlines
   `KILO_BROWSER_SESSIONS=disabled` at build time, so the shared auth code never
   reads the NextAuth session cookie here: a request without a bearer is
@@ -49,7 +53,7 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
   forward is refused before any token read unless the proxy URL's origin is
   exactly `SECURE_PROXY_EXPECTED_ORIGIN` (the same value as the proxy's
   `KILO_AI_GATEWAY_SECURE_PROXY_ORIGIN`). The US-region usage handoffs use STS
-  under `WEB_INTERNAL_SENDER_AUTH=sts`; STS refuses `kilocode-app` a token for
+  in confirmed production; STS refuses `kilocode-app` a token for
   its own `web` audience. These handoffs are deferred work, off the request
   path.
 - Requests only arrive here under `/api/v1`, or `/api/v1beta` for Gemini. The LLM proxy's

@@ -175,22 +175,26 @@ export const UNIVERSAL_LINK_ROUTES: readonly UniversalLinkRoute[] = [
 
 const KILO_WEB_HOST = 'app.kilo.ai';
 
+type ParsedKiloWebUrl = {
+  /** Normalised web pathname; same result as `parseKiloWebPath`. */
+  readonly webPath: string;
+  /** Raw query substring (after `?`, before `#`), or `null` when absent. */
+  readonly query: string | null;
+};
+
 /**
- * Full URL → normalised web pathname. Host/scheme guard lives here only.
- * Returns `null` for anything that is not ours. Never throws.
+ * Full URL → normalised web pathname plus the raw query in one split.
+ * Host/scheme guard lives here only. Returns `null` for anything that is not
+ * ours. Never throws.
  *
  * Prefer plain string parsing — Hermes does not guarantee full WHATWG URL.
  */
-export function parseKiloWebPath(raw: string): string | null {
+export function parseKiloWebUrl(raw: string): ParsedKiloWebUrl | null {
   if (typeof raw !== 'string' || raw.length === 0) {
     return null;
   }
 
   const trimmed = raw.trim();
-  if (trimmed.length === 0) {
-    return null;
-  }
-
   const schemeEnd = trimmed.indexOf('://');
   if (schemeEnd <= 0) {
     return null;
@@ -199,26 +203,41 @@ export function parseKiloWebPath(raw: string): string | null {
   const scheme = trimmed.slice(0, schemeEnd).toLowerCase();
   const afterScheme = trimmed.slice(schemeEnd + 3);
 
-  const withoutQuery = stripQueryAndFragment(afterScheme);
+  const queryStart = afterScheme.indexOf('?');
+  const hashStart = afterScheme.indexOf('#');
+  const pathEnd = Math.min(
+    queryStart >= 0 ? queryStart : afterScheme.length,
+    hashStart >= 0 ? hashStart : afterScheme.length
+  );
+  const pathPart = afterScheme.slice(0, pathEnd);
 
+  let webPath: string | null;
   if (scheme === 'https' || scheme === 'http') {
-    return parseHttpsPath(withoutQuery);
+    webPath = parseHttpsPath(pathPart);
+  } else if (scheme === 'kiloapp') {
+    webPath = parseKiloappPath(pathPart);
+  } else {
+    return null;
   }
 
-  if (scheme === 'kiloapp') {
-    return parseKiloappPath(withoutQuery);
+  if (webPath === null) {
+    return null;
   }
 
-  return null;
+  // A fragment before the query owns everything after it: a `?` inside the
+  // fragment is fragment text, not a query parameter.
+  const queryEnd = hashStart >= 0 ? hashStart : afterScheme.length;
+  const query =
+    queryStart >= 0 && queryStart < queryEnd ? afterScheme.slice(queryStart + 1, queryEnd) : null;
+  return { webPath, query };
 }
 
-function stripQueryAndFragment(value: string): string {
-  let end = value.length;
-  const q = value.indexOf('?');
-  const h = value.indexOf('#');
-  if (q >= 0 && q < end) end = q;
-  if (h >= 0 && h < end) end = h;
-  return value.slice(0, end);
+/**
+ * Full URL → normalised web pathname. Host/scheme guard lives here only.
+ * Returns `null` for anything that is not ours. Never throws.
+ */
+export function parseKiloWebPath(raw: string): string | null {
+  return parseKiloWebUrl(raw)?.webPath ?? null;
 }
 
 function parseHttpsPath(authorityAndPath: string): string | null {
@@ -412,13 +431,19 @@ function substituteCaptures(appPath: string, captures: string[]): string {
   return parts.join('');
 }
 
+/**
+ * Parsed URL → Expo Router group href (or null). Shared with resume-link so
+ * routing and resume links cannot drift.
+ */
+export function resolveIncomingUrlFromParsed(
+  parsed: { readonly webPath: string } | null
+): string | null {
+  return parsed === null ? null : webPathToAppPath(parsed.webPath);
+}
+
 /** Single entry point: raw URL → Expo Router group href (or null). */
 export function resolveIncomingUrl(raw: string): string | null {
-  const webPath = parseKiloWebPath(raw);
-  if (webPath === null) {
-    return null;
-  }
-  return webPathToAppPath(webPath);
+  return resolveIncomingUrlFromParsed(parseKiloWebUrl(raw));
 }
 
 export type AasaComponent = {

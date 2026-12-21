@@ -1,4 +1,3 @@
-import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import { env, evictDurableObject, reset, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -9,23 +8,14 @@ import { events } from '../../src/control-plane/session/sqlite-schema.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import { sessionDoName } from '../../src/session-identity.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
-import {
-  CONTROL_PLANE_PROTOCOL_VERSION,
-  type ControlPlanePromptPayload,
-  type ControlPlaneWrapperFrame,
-} from '../../src/shared/control-plane-protocol.js';
 import type {
-  ProviderAdapter,
-  ProviderCreateIntent,
-  StopResult,
-} from '../../src/sandbox-control/provider.js';
-import {
-  FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
-  createFakeCredentialBroker,
-  FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-  installFakeSandboxEnv,
-} from './helpers/fake-credentials.js';
-import { FakeWrapper } from './helpers/fake-wrapper.js';
+  ControlPlanePromptPayload,
+  ControlPlaneWrapperFrame,
+} from '../../src/shared/control-plane-protocol.js';
+import { FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } from './helpers/fake-credentials.js';
+import { createFakeProvider, type FakeProvider } from './helpers/fake-provider.js';
+import type { FakeWrapper } from './helpers/fake-wrapper.js';
+import { awaitFrame, connectAndHello, installSandbox } from './helpers/sandbox-fixture.js';
 import {
   WORKTREE_CHANGES_KEY,
   WORKTREE_FILE_PREFIX,
@@ -34,7 +24,7 @@ import {
 } from '../../src/sandbox-session/worktree-changes.js';
 import { MAX_WORKTREE_CHANGES_BYTES } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { waitFor } from './wait-for.js';
-import { installFakeProvider, setTimers } from './helpers/sandbox-seams.js';
+import { setTimers } from './helpers/sandbox-seams.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -106,90 +96,6 @@ function promptPayload(id: string): ControlPlanePromptPayload {
   };
 }
 
-type FakeProvider = { adapter: ProviderAdapter; launchEnvs: Record<string, string>[] };
-
-function createFakeProvider(): FakeProvider {
-  const provider: FakeProvider = { adapter: null as unknown as ProviderAdapter, launchEnvs: [] };
-  provider.adapter = {
-    async ensureBillingAdmission() {},
-    async create(intent: ProviderCreateIntent) {
-      return { providerRef: `mem_${intent.intentId}` };
-    },
-    async launch(_ref, { env: launchEnv }) {
-      provider.launchEnvs.push({ ...launchEnv });
-      return { startSource: 'image' as const };
-    },
-    async observe(ref) {
-      return { status: 'active', ...(ref === null ? {} : { providerRef: ref }) };
-    },
-    async stop() {
-      return 'terminal' as StopResult;
-    },
-    async ensureLeaseAtLeast() {},
-    async logs() {
-      return '';
-    },
-  };
-  return provider;
-}
-
-/** Injects the fake adapter without triggering the allocation yet. */
-async function injectProvider(
-  sandboxId: string,
-  provider: FakeProvider
-): Promise<DurableObjectStub<SandboxControlV2>> {
-  const stub = sandboxes.getByName(sandboxId);
-  const broker = createFakeCredentialBroker();
-  await runInDurableObject(stub, async instance => {
-    await instance.getAllocationState();
-    installFakeSandboxEnv(instance, broker, {
-      SANDBOX_CONTAINERS: FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-      WORKER_URL: 'https://control.test',
-      KILOCODE_BACKEND_BASE_URL: 'https://control.test',
-      KILO_OPENROUTER_BASE: 'https://control.test',
-      KILO_SESSION_INGEST_URL: 'https://control.test',
-    });
-    installFakeRuntimeProxyPeer(instance);
-    installFakeProvider(instance, provider.adapter);
-  });
-  return stub;
-}
-
-function launchIdentity(provider: FakeProvider): { credential: string; allocationId: string } {
-  const launchEnv = provider.launchEnvs[0];
-  if (!launchEnv) throw new Error('provider.launch was not called');
-  const credential = launchEnv.SANDBOX_CONTROL_CREDENTIAL;
-  const allocationId = launchEnv.CONTROL_PLANE_ALLOCATION_ID;
-  if (!credential || !allocationId) throw new Error('launch environment is missing identity');
-  return { credential, allocationId };
-}
-
-async function connectAndHello(
-  provider: FakeProvider,
-  sandboxId: string,
-  wrapperId: string,
-  worktreeGit = false
-): Promise<FakeWrapper> {
-  const { credential, allocationId } = launchIdentity(provider);
-  const wrapper = await FakeWrapper.connect({ sandboxId, credential });
-  const reply = await wrapper.hello({ wrapperId, allocationId, worktreeGit });
-  expect(reply).toEqual({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
-  return wrapper;
-}
-
-/** Reads frames until `type` arrives, so interleaved route frames are skipped. */
-async function awaitFrame<T extends ControlPlaneWrapperFrame['type']>(
-  wrapper: FakeWrapper,
-  type: T
-): Promise<Extract<ControlPlaneWrapperFrame, { type: T }>> {
-  for (let attempt = 0; attempt < 10; attempt += 1) {
-    const frame = await wrapper.next();
-    if (frame === null) throw new Error('wrapper socket closed');
-    if (frame.type === type) return frame as Extract<ControlPlaneWrapperFrame, { type: T }>;
-  }
-  throw new Error(`did not receive a ${type} frame`);
-}
-
 /** Drains interleaved route/prompt frames so later counts are stable. */
 async function drain(wrapper: FakeWrapper): Promise<void> {
   while ((await wrapper.next(150)) !== null) {
@@ -207,7 +113,7 @@ async function startSessionWithSandbox(input: {
   worktreeId?: string;
   seed?: (storage: DurableObjectStorage) => void;
 }): Promise<DurableObjectStub<SandboxSessionV2>> {
-  await injectProvider(input.sandboxId, input.provider);
+  await installSandbox(input.sandboxId, input.provider);
   const sessionStub = sessions.getByName(sessionDoName(USER_ID, input.sessionId));
   if (input.savedPatch) {
     await sessionStub.getSession();
@@ -323,10 +229,12 @@ describe('control-plane worktree changes (B10)', () => {
   it.each([false, true])('gates git operations on wrapper support: %s', async supportsGit => {
     const sandboxId = await generateSandboxId(newSessionId());
     const provider = createFakeProvider();
-    const stub = await injectProvider(sandboxId, provider);
+    const stub = await installSandbox(sandboxId, provider);
     await stub.ensureAllocation({ provider: 'cloudflare-containers', allocationName: sandboxId });
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
-    const wrapper = await connectAndHello(provider, sandboxId, 'wr_git_support', supportsGit);
+    const wrapper = await connectAndHello(provider, sandboxId, 'wr_git_support', {
+      worktreeGit: supportsGit,
+    });
     const operation = stub.worktreeGit({
       session: {
         sessionId: newSessionId(),
@@ -362,7 +270,7 @@ describe('control-plane worktree changes (B10)', () => {
       const sessionId = newSessionId();
       const worktreeId = `worktree_${crypto.randomUUID()}`;
       const sandboxId = await generateSandboxId(sessionId);
-      const sandbox = await injectProvider(sandboxId, createFakeProvider());
+      const sandbox = await installSandbox(sandboxId, createFakeProvider());
       const context = worktreeChangesContext(
         metadata({ sessionId, sandboxId, worktreeId, kiloSessionId: kiloSessionId() }),
         '/workspace/shared'
@@ -432,7 +340,7 @@ describe('control-plane worktree changes (B10)', () => {
     const saved = await first.getWorktreeChanges();
     expect(saved.snapshot).not.toBeNull();
     await evictDurableObject(sandbox);
-    await injectProvider(sandboxId, provider);
+    await installSandbox(sandboxId, provider);
     const wrapper = await connectAndHello(provider, sandboxId, 'wr_after_eviction');
     await settleCaptures(wrapper);
     const response = await first.fetch(
@@ -689,7 +597,7 @@ describe('control-plane worktree changes (B10)', () => {
 
     const sandbox = sandboxes.getByName(sandboxId);
     await evictDurableObject(sandbox);
-    await injectProvider(sandboxId, provider);
+    await installSandbox(sandboxId, provider);
     const wrapper = await connectAndHello(provider, sandboxId, 'wr_revision_floor');
     await markRouteReady(historical, wrapper, siblingId);
     const frame = await awaitFrame(wrapper, 'worktree.snapshot');
@@ -713,7 +621,7 @@ describe('control-plane worktree changes (B10)', () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
     const provider = createFakeProvider();
-    const sandbox = await injectProvider(sandboxId, provider);
+    const sandbox = await installSandbox(sandboxId, provider);
     await sandbox.ensureAllocation({
       provider: 'cloudflare-containers',
       allocationName: sandboxId,
@@ -1047,7 +955,7 @@ describe('control-plane worktree changes (B10)', () => {
   it('forwards a snapshot request to the wrapper and returns its result', async () => {
     const sandboxId = await generateSandboxId(newSessionId());
     const provider = createFakeProvider();
-    const stub = await injectProvider(sandboxId, provider);
+    const stub = await installSandbox(sandboxId, provider);
     await stub.ensureAllocation({ provider: 'cloudflare-containers', allocationName: sandboxId });
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
     const wrapper = await connectAndHello(provider, sandboxId, 'wr_b10');
@@ -1071,7 +979,7 @@ describe('control-plane worktree changes (B10)', () => {
   it('returns not_ready when no wrapper is connected', async () => {
     const sandboxId = await generateSandboxId(newSessionId());
     const provider = createFakeProvider();
-    const stub = await injectProvider(sandboxId, provider);
+    const stub = await installSandbox(sandboxId, provider);
     await stub.ensureAllocation({ provider: 'cloudflare-containers', allocationName: sandboxId });
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
 
@@ -1091,7 +999,7 @@ describe('control-plane worktree changes (B10)', () => {
   it('does not hold the queue while awaiting the wrapper reply', async () => {
     const sandboxId = await generateSandboxId(newSessionId());
     const provider = createFakeProvider();
-    const stub = await injectProvider(sandboxId, provider);
+    const stub = await installSandbox(sandboxId, provider);
     await stub.ensureAllocation({ provider: 'cloudflare-containers', allocationName: sandboxId });
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
     const wrapper = await connectAndHello(provider, sandboxId, 'wr_queue');
@@ -1118,7 +1026,7 @@ describe('control-plane worktree changes (B10)', () => {
   it('fails a pending request fast when its socket closes', async () => {
     const sandboxId = await generateSandboxId(newSessionId());
     const provider = createFakeProvider();
-    const stub = await injectProvider(sandboxId, provider);
+    const stub = await installSandbox(sandboxId, provider);
     await stub.ensureAllocation({ provider: 'cloudflare-containers', allocationName: sandboxId });
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
     const wrapper = await connectAndHello(provider, sandboxId, 'wr_close');
@@ -1144,7 +1052,7 @@ describe('control-plane worktree changes (B10)', () => {
   it('times out a wrapper that never replies', async () => {
     const sandboxId = await generateSandboxId(newSessionId());
     const provider = createFakeProvider();
-    const stub = await injectProvider(sandboxId, provider);
+    const stub = await installSandbox(sandboxId, provider);
     await runInDurableObject(stub, instance => {
       setTimers(instance, { controlRequestMs: 25 });
     });
@@ -1360,7 +1268,7 @@ describe('control-plane worktree changes (B10)', () => {
     const kiloId = kiloSessionId();
     const sandboxId = await generateSandboxId(sessionId);
     const provider = createFakeProvider();
-    await injectProvider(sandboxId, provider);
+    await installSandbox(sandboxId, provider);
     const sessionStub = sessions.getByName(sessionDoName(USER_ID, sessionId));
     await sessionStub.createSessionWithInitialAdmission({
       metadata: metadata({ sessionId, kiloSessionId: kiloId, sandboxId }),
@@ -1392,7 +1300,7 @@ describe('control-plane worktree changes (B10)', () => {
     const kiloId = kiloSessionId();
     const sandboxId = await generateSandboxId(sessionId);
     const provider = createFakeProvider();
-    await injectProvider(sandboxId, provider);
+    await installSandbox(sandboxId, provider);
     const sessionStub = sessions.getByName(sessionDoName(USER_ID, sessionId));
     await sessionStub.createSessionWithInitialAdmission({
       metadata: metadata({ sessionId, kiloSessionId: kiloId, sandboxId }),

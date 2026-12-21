@@ -1,9 +1,11 @@
 import {
+  brokerProofFromEnv,
   BundleResultSchema,
   StsTransportError,
   mintBrokerProof,
   parseRpcResult,
   validateBrokerProofOptions,
+  type BrokerProofEnv,
   type BrokerProofOptions,
   type BundleRequest,
   type BundleResult,
@@ -11,33 +13,43 @@ import {
 import { createSecrets } from './client';
 import type { Secrets } from './types';
 
-export { brokerProofFromEnv } from '@kilocode/sts-contracts';
-export type { BrokerProofEnv, BrokerProofOptions } from '@kilocode/sts-contracts';
+export { brokerProofFromEnv };
+export type { BrokerProofEnv, BrokerProofOptions };
 
 /**
- * The optional per-workload broker caller proof a deployment carries toward STS. Absent, calls
- * run the pre-rollout path with no proof; present-but-malformed settings throw at construction.
+ * The proof settings a Worker service reads from its deployment's environment selector. Only an
+ * explicit `development` selector names the development STS environment; every other value,
+ * absent included, names production.
  */
-export type WorkerSecretsOptions = { brokerProof?: BrokerProofOptions };
+export function workerBrokerProofFromEnv(
+  env: BrokerProofEnv,
+  caller: string,
+  selector: string | undefined
+): BrokerProofOptions {
+  return brokerProofFromEnv(env, caller, selector === 'development' ? 'development' : 'production');
+}
+
+/**
+ * The per-workload broker caller proof every call carries toward STS. Malformed settings throw at
+ * construction.
+ */
+export type WorkerSecretsOptions = { brokerProof: BrokerProofOptions };
 
 /**
  * The STS entrypoint as a consumer's service binding exposes it. A Worker binds the class as
  * `{ binding: "STS", service: "sts", entrypoint: "SecretsBroker", props: { caller } }`.
  */
 export type BundleBinding = {
-  getBundle(request: BundleRequest, proof?: string): Promise<BundleResult>;
+  getBundle(request: BundleRequest, proof: string): Promise<BundleResult>;
 };
 
 /** One bundle client per binding, so one bundle per isolate across every request that reads it. */
 const clients = new WeakMap<BundleBinding, Secrets>();
 /** The proof settings each pooled client was built with, to refuse a mismatched second call. */
-const proofByBinding = new WeakMap<BundleBinding, BrokerProofOptions | undefined>();
+const proofByBinding = new WeakMap<BundleBinding, BrokerProofOptions>();
 
-function sameBrokerProof(
-  held: BrokerProofOptions | undefined,
-  next: BrokerProofOptions | undefined
-): boolean {
-  if (held === undefined || next === undefined) return held === next;
+function sameBrokerProof(held: BrokerProofOptions | undefined, next: BrokerProofOptions): boolean {
+  if (held === undefined) return false;
   return (
     held.key === next.key && held.caller === next.caller && held.environment === next.environment
   );
@@ -46,18 +58,12 @@ function sameBrokerProof(
 /** Reads the workload's whole bundle over the account-internal service binding. */
 export function createWorkerSecrets(
   binding: BundleBinding,
-  options: WorkerSecretsOptions = {}
+  options: WorkerSecretsOptions
 ): Secrets {
-  const brokerProof =
-    options.brokerProof === undefined ? undefined : validateBrokerProofOptions(options.brokerProof);
+  const brokerProof = validateBrokerProofOptions(options.brokerProof);
   return createSecrets(async request => {
     // A fresh proof per RPC call: it binds a 30-second bucket, so it is minted here, never cached.
-    // Unprovisioned, the call keeps its exact pre-rollout shape (one argument).
-    const proof = await mintBrokerProof(brokerProof, 'getBundle');
-    const raw =
-      proof === undefined
-        ? await binding.getBundle(request)
-        : await binding.getBundle(request, proof);
+    const raw = await binding.getBundle(request, await mintBrokerProof(brokerProof, 'getBundle'));
     // The binding answers raw data, so this boundary validates it once and disposes the RPC
     // result in the same step; the client then consumes the validated result without parsing
     // it a second time. A malformed answer (null included) is a contract breach here, never a
@@ -138,7 +144,7 @@ export async function readLegacyBinding<N extends string>(
  */
 export function workerSecretsFor(
   binding: BundleBinding | undefined,
-  options: WorkerSecretsOptions = {}
+  options: WorkerSecretsOptions
 ): Secrets {
   if (binding === undefined) {
     throw new Error('Cannot read secrets: the STS service binding is missing');

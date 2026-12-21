@@ -1,0 +1,1 @@
+CREATE INDEX `idx_events_prunable_mutation_cursor` ON `events` (`mutation_cursor`,`entity_id`) WHERE "events"."entity_id" IS NULL OR ("events"."entity_id" >= 'worktree-changes/' AND "events"."entity_id" < 'worktree-changes0') OR ("events"."entity_id" >= 'workspace-artifacts/' AND "events"."entity_id" < 'workspace-artifacts0');

@@ -35,7 +35,7 @@ export class SessionBlobCopyTooLargeError extends Error {
   }
 }
 
-function getBlobKey(sessionId: string, folderName: FolderName, filename: FileName): string {
+export function getBlobKey(sessionId: string, folderName: FolderName, filename: FileName): string {
   return `${folderName}/${sessionId}/${filename}.json`;
 }
 
@@ -163,6 +163,40 @@ export async function deleteBlobs(
     }),
     options?.signal ? { abortSignal: options.signal } : undefined
   );
+}
+
+const DELETE_OBJECTS_MAX_KEYS = 1000;
+
+function isMissingDeleteError(code: string | undefined): boolean {
+  return code === 'NoSuchKey' || code === 'NotFound';
+}
+
+export async function deleteBlobsBatch(keys: string[], options?: { signal?: AbortSignal }) {
+  if (keys.length === 0) return;
+  const r2Client = await getR2Client();
+
+  for (let start = 0; start < keys.length; start += DELETE_OBJECTS_MAX_KEYS) {
+    const chunk = keys.slice(start, start + DELETE_OBJECTS_MAX_KEYS);
+    const response = await r2Client.send(
+      new DeleteObjectsCommand({
+        Bucket: r2CliSessionsBucketName,
+        Delete: {
+          Objects: chunk.map(Key => ({ Key })),
+          Quiet: true,
+        },
+      }),
+      options?.signal ? { abortSignal: options.signal } : undefined
+    );
+
+    const failure = response.Errors?.find(error => !isMissingDeleteError(error.Code));
+    if (failure) {
+      const error = new Error(
+        `Failed to delete object ${failure.Key ?? '(unknown)'}: ${failure.Code ?? 'UnknownError'}`
+      );
+      error.name = failure.Code ?? 'DeleteObjectsError';
+      throw error;
+    }
+  }
 }
 
 export async function getBlobContent(blobKey: string): Promise<unknown> {

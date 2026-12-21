@@ -27,10 +27,9 @@ import {
   isCouncilActive,
   type AutomatedReviewPrFacts,
 } from '@kilocode/worker-utils/code-review-council';
-import { isCouncilEntitledForOwner } from '@/lib/code-reviews/core/council-entitlement';
 import {
   logAutomatedReviewAdmissionSkipped,
-  readAutomatedReviewAdmission,
+  readAutomatedReviewEntitlement,
 } from '@/lib/code-reviews/core/organization-admission';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import type { PlatformIntegration } from '@kilocode/db/schema';
@@ -41,6 +40,7 @@ import type { GitHubAppType } from '@/lib/integrations/platforms/github/adapter'
 import {
   addReactionToPR,
   createCheckRun,
+  createGitHubInstallationClientScope,
   findLatestCheckRunId,
   getCheckRunConclusion,
   getPRHeadCommit,
@@ -349,15 +349,15 @@ export async function handlePullRequestCodeReview(
       ) {
         // A restart starts a session, so it passes the same admission and
         // review-type gates as a new delivery.
-        const admission = await readAutomatedReviewAdmission(owner, 'github');
-        if (admission === 'access_blocked') {
+        const entitlement = await readAutomatedReviewEntitlement(owner, 'github');
+        if (entitlement.admission === 'access_blocked') {
           logAutomatedReviewAdmissionSkipped('github');
           return NextResponse.json(
             { message: `${ORGANIZATION_TRIAL_EXPIRED_MESSAGE} Code review skipped.` },
             { status: 200 }
           );
         }
-        if (admission === 'check_failed') {
+        if (entitlement.admission === 'check_failed') {
           return NextResponse.json(
             { message: 'Could not check code review admission' },
             { status: 503 }
@@ -376,9 +376,7 @@ export async function handlePullRequestCodeReview(
               Array.isArray(config.council_enabled_repository_ids) &&
               config.council_enabled_repository_ids.includes(repository.id);
             const councilEntitled =
-              councilConfigActive && councilEnabledForRepo
-                ? await isCouncilEntitledForOwner(owner)
-                : false;
+              councilConfigActive && councilEnabledForRepo ? entitlement.councilEntitled : false;
             const currentReviewType = determineAutomatedReviewType(
               {
                 isDraft: pull_request.draft ?? false,
@@ -452,15 +450,15 @@ export async function handlePullRequestCodeReview(
     // duplicate-head check above, so an existing review or a bot push is not
     // counted as an entitlement skip. The next delivery, or the recovery sweep,
     // re-evaluates the plan.
-    const admission = await readAutomatedReviewAdmission(owner, 'github');
-    if (admission === 'access_blocked') {
+    const entitlement = await readAutomatedReviewEntitlement(owner, 'github');
+    if (entitlement.admission === 'access_blocked') {
       logAutomatedReviewAdmissionSkipped('github');
       return NextResponse.json(
         { message: `${ORGANIZATION_TRIAL_EXPIRED_MESSAGE} Code review skipped.` },
         { status: 200 }
       );
     }
-    if (admission === 'check_failed') {
+    if (entitlement.admission === 'check_failed') {
       // The lookup error can carry the organization id, so the response is generic.
       return NextResponse.json(
         { message: 'Could not check code review admission' },
@@ -469,15 +467,15 @@ export async function handlePullRequestCodeReview(
     }
 
     // Decide standard vs council for this automated review. Council is a per-repo opt-in and
-    // requires an active council config + entitlement. The entitlement lookup is a DB call, so it
-    // is gated behind the two cheap local checks (most webhooks are standard and skip it). Falls
-    // back to 'standard' if any condition is missing, so a bad/absent council config never blocks.
+    // requires an active council config + entitlement, resolved by the same snapshot as admission.
+    // Falls back to 'standard' if any condition is missing, so a bad/absent council config never
+    // blocks.
     const councilConfigActive = isCouncilActive(config.council);
     const councilEnabledForRepo =
       Array.isArray(config.council_enabled_repository_ids) &&
       config.council_enabled_repository_ids.includes(repository.id);
     const councilEntitled =
-      councilConfigActive && councilEnabledForRepo ? await isCouncilEntitledForOwner(owner) : false;
+      councilConfigActive && councilEnabledForRepo ? entitlement.councilEntitled : false;
     // Hard, code-owned facts that can veto council even when it is otherwise available. Bot type and
     // fork origin are GitHub-authoritative (not author-controlled), so they cannot be spoofed to
     // reach the expensive council path.
@@ -666,8 +664,10 @@ export async function handlePullRequestCodeReview(
     );
 
     const [repoOwner, repoName] = repository.full_name.split('/');
+    const clientScope = createGitHubInstallationClientScope();
 
-    if (appType !== 'lite') {
+    const createCheck = (async () => {
+      if (appType === 'lite') return;
       let checkRunId: number | undefined;
       try {
         const detailsUrl = `${APP_URL}/code-reviews/${reviewId}`;
@@ -683,7 +683,8 @@ export async function handlePullRequestCodeReview(
               summary: 'Waiting for a review slot...',
             },
           },
-          appType
+          appType,
+          clientScope
         );
         await updateCheckRunId(reviewId, checkRunId);
         logExceptInTest(
@@ -713,21 +714,27 @@ export async function handlePullRequestCodeReview(
           }
         }
       }
-    }
+    })();
 
-    try {
-      await addReactionToPR(
-        integration.platform_installation_id as string,
-        repoOwner,
-        repoName,
-        pull_request.number,
-        'eyes'
-      );
-      logExceptInTest(`Added eyes reaction to ${repository.full_name}#${pull_request.number}`);
-    } catch (reactionError) {
-      // Non-blocking - log but don't fail the review
-      logExceptInTest('Failed to add eyes reaction:', reactionError);
-    }
+    const addEyesReaction = (async () => {
+      try {
+        await addReactionToPR(
+          integration.platform_installation_id as string,
+          repoOwner,
+          repoName,
+          pull_request.number,
+          'eyes',
+          appType,
+          clientScope
+        );
+        logExceptInTest(`Added eyes reaction to ${repository.full_name}#${pull_request.number}`);
+      } catch (reactionError) {
+        // Non-blocking - log but don't fail the review
+        logExceptInTest('Failed to add eyes reaction:', reactionError);
+      }
+    })();
+
+    await Promise.all([createCheck, addEyesReaction]);
 
     // Review is created with status='pending' and dispatch will pick it up if slots available
     try {

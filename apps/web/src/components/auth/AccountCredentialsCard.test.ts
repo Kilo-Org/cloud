@@ -265,6 +265,57 @@ async function flush() {
   });
 }
 
+describe('AccountCredentialsCard guidance and anchor', () => {
+  it('anchors the personal card and recommends Personal Access Tokens with individual revocation', () => {
+    mockQueryResult.data = { status: 'ready', keys: [ROW] };
+    const document = documentOf(renderToStaticMarkup(createElement(AccountCredentialsCard, BASE)));
+    const card = document.querySelector('#personal-access-tokens');
+
+    expect(card).not.toBeNull();
+    expect(card?.textContent).toContain('Personal access tokens');
+    expect(card?.textContent).toContain('recommended API keys');
+    expect(card?.textContent).toContain('own expiration');
+    expect(card?.textContent).toContain('revoked individually without signing out');
+    expect(card?.textContent).not.toContain('Use bot keys for inference');
+  });
+
+  it('omits the personal anchor on organization bot-key cards', () => {
+    mockQueryResult.data = { status: 'ready', keys: [] };
+    const markup = renderToStaticMarkup(
+      createElement(AccountCredentialsCard, {
+        ...BASE,
+        orgId: '33333333-3333-4333-8333-333333333333',
+      })
+    );
+    const document = documentOf(markup);
+
+    expect(document.querySelector('#personal-access-tokens')).toBeNull();
+    expect(markup).toContain('Organization bot keys');
+    expect(markup).toContain('Use bot keys for inference billed to this organization.');
+  });
+
+  it('preserves loading, sign-in and retryable failure states', () => {
+    mockQueryResult.data = undefined;
+    mockQueryResult.isError = false;
+    mockQueryResult.error = null;
+    const loading = renderToStaticMarkup(createElement(AccountCredentialsCard, BASE));
+    expect(loading).toContain('Loading keys…');
+    expect(loading).toContain('id="personal-access-tokens"');
+
+    const signIn = renderToStaticMarkup(
+      createElement(AccountCredentialsCard, { ...BASE, sessionRef: null })
+    );
+    expect(signIn).toContain('Sign in with Kilo to manage these keys.');
+    expect(signIn).toContain('Sign in with Kilo');
+
+    mockQueryResult.isError = true;
+    mockQueryResult.error = new Error('Couldn’t load keys. Try again.');
+    const failed = renderToStaticMarkup(createElement(AccountCredentialsCard, BASE));
+    expect(failed).toContain('Couldn’t load keys. Try again.');
+    expect(failed).toContain('Refresh list');
+  });
+});
+
 describe('credentialSignInPath', () => {
   test('a fresh setup starts a plain UTS sign-in, and only a reauth names the session', () => {
     expect(credentialSignInPath(false, null, '/profile')).toBe(

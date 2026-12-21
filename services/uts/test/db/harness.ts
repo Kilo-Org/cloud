@@ -218,6 +218,7 @@ export async function insertGatePass(
     | 'device_approve'
     | 'third_party_approve'
     | 'ci_policy_create'
+    | 'oidc_policy_create'
     | 'passkey_add'
     | 'method_add',
   sessionId?: string

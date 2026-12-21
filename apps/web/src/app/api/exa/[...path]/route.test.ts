@@ -124,7 +124,6 @@ describe('POST /api/exa/[...path]', () => {
       ...process.env,
       EXA_API_KEY: 'test-exa-key',
       USAGE_INGEST_PUBLISH_SECRET: undefined,
-      USAGE_PUBLISHER_AUTH: 'legacy',
     });
     // Default: user is within free tier, no existing row
     mockedGetExaMonthlyUsage.mockResolvedValue({ usage: 0, freeAllowance: null });

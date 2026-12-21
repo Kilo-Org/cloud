@@ -1,5 +1,6 @@
+import { rejects } from 'node:assert/strict';
 import { expect, it } from 'bun:test';
-import { createKilo2EventFeed, nativeTurnError } from './kilo2-event-feed.js';
+import { createKilo2EventFeed, nativeTurnError, readKilo2Sse } from './kilo2-event-feed.js';
 import { classifyAssistantFailure } from '../../../src/shared/assistant-failure.js';
 import { kilo2ConversationMessageSchema } from '../../../src/shared/kilo2-conversation.js';
 import { classifyCloudAgentFailure } from '@kilocode/worker-utils/cloud-agent-failure';
@@ -853,6 +854,25 @@ it.each(['Rate limit reached', 'Request timed out', 'insufficient credits'])(
 // Kilo v2 0.0.0-v2-77 reports every model catalog load failure with this text.
 const catalogFailure = (detail: string) =>
   `Failed to load the Kilo model catalog (${detail}). Check your connection and credentials.`;
+const catalogSafeMessages = new Map([
+  [catalogFailure('HTTP 404'), 'The Kilo model catalog could not be loaded (HTTP 404)'],
+  [
+    `SessionRunnerModel.ModelUnavailableError: ${catalogFailure('HTTP 404')}`,
+    'The Kilo model catalog could not be loaded (HTTP 404)',
+  ],
+  [catalogFailure('HTTP 500'), 'The Kilo model catalog could not be loaded (HTTP 500)'],
+  [catalogFailure('HTTP 408'), 'The Kilo model catalog could not be loaded (HTTP 408)'],
+  [catalogFailure('schema'), 'The Kilo model catalog could not be loaded (unreadable response)'],
+  [
+    `SessionRunnerModel.ModelUnavailableError: ${catalogFailure('schema')}`,
+    'The Kilo model catalog could not be loaded (unreadable response)',
+  ],
+  [
+    `SessionRunnerModel.ModelNotSelectedError: ${catalogFailure('schema')}`,
+    'The Kilo model catalog could not be loaded (unreadable response)',
+  ],
+  [catalogFailure('network'), 'The Kilo model catalog could not be loaded (network error)'],
+]);
 
 it.each([
   [catalogFailure('HTTP 404'), 'model_catalog_unavailable'],
@@ -900,7 +920,8 @@ it.each([
   expect(failure.reason).toBe(reason);
   if (reason === 'model_unavailable') expect(failure.terminalCode).toBe('model_missing');
   if (reason === 'model_catalog_unavailable') {
-    expect(failure.safeMessage).toBe('The Kilo model catalog could not be loaded');
+    expect(failure.safeMessage).toBe(catalogSafeMessages.get(message)!);
+    expect(classifyAssistantFailure(failure.safeMessage)).toEqual(failure);
     expect(failure.terminalCode).toBeUndefined();
   }
   if (reason === 'variant_unsupported') {
@@ -963,6 +984,134 @@ it.each([
       providerOwnership: failure.providerOwnership,
     })
   ).toEqual({ responsibility: owner, reason });
+});
+
+it('skips re-hashing and activity projection for unchanged settled assistant messages', async () => {
+  const directory = '/workspace';
+  const sessionID = 'ses_local';
+  const events: KiloFeedEvent[] = [];
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let messageReads = 0;
+  const messages: Record<string, unknown>[] = [
+    { id: 'msg_user', type: 'user', time: { created: 1 }, text: 'hello' },
+    {
+      id: 'msg_done',
+      type: 'assistant',
+      time: { created: 2, completed: 3 },
+      content: [
+        { type: 'text', text: 'answer' },
+        {
+          type: 'tool',
+          id: 'call_old',
+          name: 'shell',
+          state: {
+            status: 'completed',
+            input: { command: 'pwd' },
+            content: [
+              { type: 'text', text: 'output one' },
+              { type: 'text', text: 'output two' },
+            ],
+          },
+        },
+      ],
+    },
+  ];
+  const frame = (type: string, data: Record<string, unknown>) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id: `evt_${type}`, type, data, created: 10, location: { directory } })}\n\n`
+    );
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(request) {
+      const pathname = new URL(request.url).pathname;
+      if (pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(frame('server.connected', {}));
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (pathname.endsWith('/message')) {
+        messageReads++;
+        return Response.json({ data: messages, cursor: { next: null } });
+      }
+      return Response.json({
+        data: { id: sessionID, location: { directory }, time: { created: 0, updated: 20 } },
+      });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    onEvent: event => events.push(event),
+    onFailure() {},
+  });
+  async function until(predicate: () => boolean) {
+    const deadline = Date.now() + 2000;
+    while (!predicate()) {
+      if (Date.now() > deadline) throw new Error('Native event did not arrive');
+      await Bun.sleep(5);
+    }
+  }
+  const renamedCount = () => events.filter(event => event.type === 'session.updated').length;
+  const projectedMessages = () =>
+    events.filter(event => event.type === 'conversation.message.updated');
+  const originalStringify = JSON.stringify;
+  const originalJoin = Array.prototype.join;
+  let hashInputs = 0;
+  let toolOutputJoins = 0;
+  try {
+    await feed.open();
+    controller?.enqueue(frame('session.execution.updated', { sessionID }));
+    controller?.enqueue(frame('session.renamed', { sessionID }));
+    await until(() => renamedCount() === 1);
+    expect(messageReads).toBe(1);
+    expect(projectedMessages()).toHaveLength(1);
+
+    JSON.stringify = ((value: unknown, ...rest: unknown[]) => {
+      if (value && typeof value === 'object' && 'message' in value && 'parentID' in value)
+        hashInputs++;
+      return originalStringify(value, rest[0] as never, rest[1] as never);
+    }) as typeof JSON.stringify;
+    Array.prototype.join = function (this: unknown[], separator?: string) {
+      const values = Array.from(this);
+      if (
+        separator === '\n' &&
+        values.length === 2 &&
+        values[0] === 'output one' &&
+        values[1] === 'output two'
+      )
+        toolOutputJoins++;
+      return originalJoin.call(this, separator);
+    } as typeof Array.prototype.join;
+
+    controller?.enqueue(frame('session.execution.updated', { sessionID }));
+    controller?.enqueue(frame('session.renamed', { sessionID }));
+    await until(() => renamedCount() === 2);
+    expect(messageReads).toBe(2);
+    expect(hashInputs).toBe(0);
+    expect(toolOutputJoins).toBe(0);
+    expect(projectedMessages()).toHaveLength(1);
+
+    messages[1] = { ...messages[1], time: { created: 2, completed: 4 } };
+    hashInputs = 0;
+    toolOutputJoins = 0;
+    controller?.enqueue(frame('session.execution.updated', { sessionID }));
+    controller?.enqueue(frame('session.renamed', { sessionID }));
+    await until(() => renamedCount() === 3);
+    expect(hashInputs).toBe(1);
+    expect(toolOutputJoins).toBe(1);
+    expect(projectedMessages()).toHaveLength(2);
+  } finally {
+    JSON.stringify = originalStringify;
+    Array.prototype.join = originalJoin;
+    feed.close();
+    await native.stop(true);
+  }
 });
 
 it('restricts step starts to their message and emits each pending permission once', async () => {
@@ -1054,4 +1203,851 @@ it('restricts step starts to their message and emits each pending permission onc
     feed.close();
     await native.stop(true);
   }
+});
+
+it('reuses cached session metadata and invalidates it on lifecycle events', async () => {
+  const directory = '/workspace';
+  const events: KiloFeedEvent[] = [];
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let sessionReads = 0;
+  const frame = (type: string, data: Record<string, unknown> = {}) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id: `evt_${type}`, type, data, created: 10, location: { directory } })}\n\n`
+    );
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(frame('server.connected'));
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (url.pathname.endsWith('/message'))
+        return Response.json({ data: [], cursor: { next: null } });
+      sessionReads += 1;
+      return Response.json({
+        data: {
+          id: url.pathname.split('/').at(-1),
+          title: `title-${sessionReads}`,
+          location: { directory },
+          time: { created: 0, updated: sessionReads },
+        },
+      });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    onEvent: event => events.push(event),
+    onFailure() {},
+  });
+  async function waitFor(predicate: () => boolean) {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      if (predicate()) return;
+      await Bun.sleep(5);
+    }
+    throw new Error('Native event did not arrive');
+  }
+  const sourceCount = () => events.filter(event => event.type === 'conversation.source').length;
+  try {
+    await feed.open();
+    const sessionID = 'ses_cached';
+    controller?.enqueue(frame('session.step.started', { sessionID, assistantMessageID: 'msg_a' }));
+    await waitFor(() => sourceCount() === 1);
+    expect(sessionReads).toBe(1);
+
+    controller?.enqueue(frame('session.step.ended', { sessionID }));
+    await waitFor(() => sourceCount() === 2);
+    controller?.enqueue(frame('session.execution.updated', { sessionID }));
+    await waitFor(() => sourceCount() === 3);
+    expect(sessionReads).toBe(1);
+
+    controller?.enqueue(frame('session.execution.started', { sessionID }));
+    await waitFor(() => sourceCount() === 4);
+    expect(sessionReads).toBe(2);
+
+    controller?.enqueue(frame('session.renamed', { sessionID }));
+    await waitFor(() => events.some(event => event.type === 'session.updated'));
+    expect(sessionReads).toBe(3);
+    expect(events.find(event => event.type === 'session.updated')?.properties.info).toMatchObject({
+      title: 'title-3',
+    });
+
+    controller?.enqueue(frame('session.updated', { sessionID }));
+    await waitFor(() => sourceCount() === 6);
+    expect(sessionReads).toBe(4);
+    controller?.enqueue(frame('session.created', { sessionID }));
+    await waitFor(() => events.some(event => event.type === 'session.created'));
+    expect(sessionReads).toBe(5);
+
+    let expectedSources = sourceCount();
+    let expectedReads = sessionReads;
+    for (const type of ['session.model.selected', 'session.agent.selected', 'session.moved']) {
+      controller?.enqueue(frame(type, { sessionID }));
+      expectedSources += 1;
+      expectedReads += 1;
+      await waitFor(() => sourceCount() === expectedSources);
+      expect(sessionReads).toBe(expectedReads);
+    }
+
+    controller?.enqueue(frame('session.deleted', { sessionID }));
+    await waitFor(() => events.some(event => event.type === 'session.deleted'));
+    expect(sessionReads).toBe(8);
+    controller?.enqueue(
+      frame('session.retry.scheduled', {
+        sessionID,
+        attempt: 1,
+        at: 20,
+        error: { message: 'retry' },
+      })
+    );
+    await waitFor(() =>
+      events.some(
+        event =>
+          event.type === 'session.status' &&
+          (event.properties.status as { type?: string } | undefined)?.type === 'retry'
+      )
+    );
+    expect(sessionReads).toBe(9);
+    expect(sourceCount()).toBe(11);
+  } finally {
+    feed.close();
+    await native.stop(true);
+  }
+});
+
+it('fetches session metadata and messages concurrently while preserving event order', async () => {
+  const directory = '/workspace';
+  const sessionID = 'ses_concurrent';
+  const events: KiloFeedEvent[] = [];
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let sessionSawMessageRequest = false;
+  const messageRequested = Promise.withResolvers<void>();
+  const frame = (type: string, data: Record<string, unknown> = {}) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id: `evt_${type}`, type, data, created: 10, location: { directory } })}\n\n`
+    );
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(request) {
+      const pathname = new URL(request.url).pathname;
+      if (pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(frame('server.connected'));
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (pathname.endsWith('/message')) {
+        messageRequested.resolve();
+        return Response.json({
+          data: [
+            {
+              id: 'msg_answer',
+              type: 'assistant',
+              time: { created: 2, completed: 3 },
+              content: [{ type: 'text', text: 'hello' }],
+            },
+          ],
+          cursor: { next: null },
+        });
+      }
+      const sawMessageRequest = await Promise.race([
+        messageRequested.promise.then(() => true),
+        new Promise<boolean>(resolve => {
+          if (request.signal.aborted) resolve(false);
+          else request.signal.addEventListener('abort', () => resolve(false), { once: true });
+        }),
+      ]);
+      sessionSawMessageRequest = sawMessageRequest;
+      return Response.json({
+        data: { id: sessionID, location: { directory }, time: { created: 0, updated: 20 } },
+      });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    onEvent: event => events.push(event),
+    onFailure() {},
+  });
+  async function waitFor(predicate: () => boolean) {
+    for (let attempt = 0; attempt < 400; attempt++) {
+      if (predicate()) return;
+      await Bun.sleep(5);
+    }
+    throw new Error('Native event did not arrive');
+  }
+  try {
+    await feed.open();
+    controller?.enqueue(frame('session.step.ended', { sessionID }));
+    await waitFor(() => events.some(event => event.type === 'conversation.message.updated'));
+    expect(sessionSawMessageRequest).toBe(true);
+    const sourceIndex = events.findIndex(event => event.type === 'conversation.source');
+    const messageIndex = events.findIndex(event => event.type === 'conversation.message.updated');
+    expect(sourceIndex).toBeGreaterThanOrEqual(0);
+    expect(sourceIndex).toBeLessThan(messageIndex);
+  } finally {
+    feed.close();
+    await native.stop(true);
+  }
+});
+
+it('aborts prefetched reads when the session read or emit fails', async () => {
+  const directory = '/workspace';
+  const sessionID = 'ses_prefetch_abort';
+  const events: KiloFeedEvent[] = [];
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let messageAborted = false;
+  const messageRequested = Promise.withResolvers<void>();
+  const messageAbortedSignal = Promise.withResolvers<void>();
+  const frame = (type: string, data: Record<string, unknown> = {}) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id: `evt_${type}`, type, data, created: 10, location: { directory } })}\n\n`
+    );
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(request) {
+      const pathname = new URL(request.url).pathname;
+      if (pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(frame('server.connected'));
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (pathname.endsWith('/message')) {
+        messageRequested.resolve();
+        request.signal.addEventListener(
+          'abort',
+          () => {
+            messageAborted = true;
+            messageAbortedSignal.resolve();
+          },
+          { once: true }
+        );
+        await messageAbortedSignal.promise;
+        return Response.json({ data: [], cursor: { next: null } });
+      }
+      await messageRequested.promise;
+      return new Response(null, { status: 503 });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    onEvent: event => events.push(event),
+    onFailure() {},
+  });
+  async function waitFor(predicate: () => boolean) {
+    for (let attempt = 0; attempt < 400; attempt++) {
+      if (predicate()) return;
+      await Bun.sleep(5);
+    }
+    throw new Error('Prefetched message request was not aborted');
+  }
+  try {
+    await feed.open();
+    controller?.enqueue(frame('session.step.ended', { sessionID }));
+    await waitFor(() => messageAborted);
+    expect(events.some(event => event.type === 'conversation.source')).toBe(false);
+  } finally {
+    feed.close();
+    await native.stop(true);
+  }
+});
+
+async function waitForTest(predicate: () => boolean, message: string, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error(message);
+    await Bun.sleep(5);
+  }
+}
+
+async function stallUntilAborted(request: Request, aborted: Set<string>) {
+  const pathname = new URL(request.url).pathname;
+  if (request.signal.aborted) {
+    aborted.add(pathname);
+    return;
+  }
+  const stopped = Promise.withResolvers<void>();
+  request.signal.addEventListener(
+    'abort',
+    () => {
+      aborted.add(pathname);
+      stopped.resolve();
+    },
+    { once: true }
+  );
+  await stopped.promise;
+}
+
+it('bounds stalled message reads on terminal events and still emits turn close', async () => {
+  const directory = '/workspace';
+  const sessionID = 'ses_terminal_stall';
+  const events: KiloFeedEvent[] = [];
+  const logs: string[] = [];
+  const aborted = new Set<string>();
+  let failures = 0;
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const frame = (type: string, data: Record<string, unknown>, id = `evt_${type}`) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id, type, data, created: 10, location: { directory } })}\n\n`
+    );
+  const messagePath = `/api/session/${sessionID}/message`;
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(frame('server.connected', {}));
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (url.pathname === messagePath) {
+        await stallUntilAborted(request, aborted);
+        return new Response(null, { status: 503 });
+      }
+      if (url.pathname === `/api/session/${sessionID}`)
+        return Response.json({
+          data: { id: sessionID, location: { directory }, time: { created: 0, updated: 10 } },
+        });
+      return new Response(null, { status: 404 });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    readTimeoutMs: 100,
+    log: line => logs.push(line),
+    onEvent: event => events.push(event),
+    onFailure() {
+      failures += 1;
+    },
+  });
+  try {
+    await feed.open();
+    controller?.enqueue(frame('session.execution.succeeded', { sessionID }, 'evt_succeeded'));
+    await waitForTest(
+      () => events.some(event => event.type === 'session.turn.close'),
+      'Terminal turn close was dropped after the read stalled'
+    );
+    await waitForTest(() => logs.some(line => line.includes('phase=frame_failed')), 'No timeout');
+    await waitForTest(() => aborted.has(messagePath), 'Stalled message read was not aborted');
+    expect(events.some(event => event.type === 'conversation.source')).toBe(true);
+    expect(events.find(event => event.type === 'session.status')?.properties).toEqual({
+      sessionID,
+      status: { type: 'idle' },
+    });
+    expect(events.find(event => event.type === 'session.turn.close')?.properties).toMatchObject({
+      sessionID,
+      reason: 'completed',
+    });
+    expect(events.some(event => event.type === 'session.idle')).toBe(true);
+
+    controller?.enqueue(frame('command.updated', {}, 'evt_updated'));
+    await waitForTest(
+      () => events.some(event => event.type === 'command.updated'),
+      'Feed stopped consuming frames after the timed-out read'
+    );
+    expect(failures).toBe(0);
+  } finally {
+    feed.close();
+    await native.stop(true);
+  }
+});
+
+it('cancels sibling prefetched reads when a synthetic notice read stalls', async () => {
+  const directory = '/workspace';
+  const sessionID = 'ses_synthetic_stall';
+  const events: KiloFeedEvent[] = [];
+  const logs: string[] = [];
+  const aborted = new Set<string>();
+  let failures = 0;
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const sessionPath = `/api/session/${sessionID}`;
+  const messagePath = `${sessionPath}/message/msg_notice`;
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(
+                new TextEncoder().encode(
+                  `data: ${JSON.stringify({ id: 'evt_connected', type: 'server.connected', data: {}, created: 1 })}\n\n`
+                )
+              );
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (url.pathname === sessionPath || url.pathname === messagePath) {
+        await stallUntilAborted(request, aborted);
+        return new Response(null, { status: 503 });
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    readTimeoutMs: 100,
+    log: line => logs.push(line),
+    onEvent: event => events.push(event),
+    onFailure() {
+      failures += 1;
+    },
+  });
+  try {
+    await feed.open();
+    controller?.enqueue(
+      new TextEncoder().encode(
+        `data: ${JSON.stringify({ id: 'evt_notice', type: 'session.synthetic', created: 10, data: { sessionID, text: 'notice' }, location: { directory } })}\n\n`
+      )
+    );
+    await waitForTest(() => logs.some(line => line.includes('phase=frame_failed')), 'No timeout');
+    await waitForTest(
+      () => aborted.has(sessionPath) && aborted.has(messagePath),
+      'Stalled synthetic reads were not both aborted'
+    );
+    expect(events.some(event => event.type === 'conversation.source')).toBe(false);
+
+    controller?.enqueue(
+      new TextEncoder().encode(
+        `data: ${JSON.stringify({ id: 'evt_updated', type: 'command.updated', data: {}, created: 11, location: { directory } })}\n\n`
+      )
+    );
+    await waitForTest(
+      () => events.some(event => event.type === 'command.updated'),
+      'Feed stopped consuming frames after the synthetic timeout'
+    );
+    expect(failures).toBe(0);
+  } finally {
+    feed.close();
+    await native.stop(true);
+  }
+});
+
+it('bounds stalled session reads on retry events and still emits retry status', async () => {
+  const directory = '/workspace';
+  const sessionID = 'ses_retry_stall';
+  const events: KiloFeedEvent[] = [];
+  const logs: string[] = [];
+  const aborted = new Set<string>();
+  let failures = 0;
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const sessionPath = `/api/session/${sessionID}`;
+  const frame = (type: string, data: Record<string, unknown>, id = `evt_${type}`) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id, type, data, created: 10, location: { directory } })}\n\n`
+    );
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(frame('server.connected', {}));
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (url.pathname === sessionPath) {
+        await stallUntilAborted(request, aborted);
+        return new Response(null, { status: 503 });
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    readTimeoutMs: 100,
+    log: line => logs.push(line),
+    onEvent: event => events.push(event),
+    onFailure() {
+      failures += 1;
+    },
+  });
+  try {
+    await feed.open();
+    controller?.enqueue(
+      frame(
+        'session.retry.scheduled',
+        { sessionID, attempt: 1, at: 20, error: { message: 'retry' } },
+        'evt_retry'
+      )
+    );
+    await waitForTest(
+      () =>
+        events.some(
+          event =>
+            event.type === 'session.status' &&
+            (event.properties.status as { type?: string } | undefined)?.type === 'retry'
+        ),
+      'Retry status was dropped after the session read stalled'
+    );
+    await waitForTest(() => logs.some(line => line.includes('phase=frame_failed')), 'No timeout');
+    await waitForTest(() => aborted.has(sessionPath), 'Stalled session read was not aborted');
+
+    controller?.enqueue(frame('command.updated', {}, 'evt_updated'));
+    await waitForTest(
+      () => events.some(event => event.type === 'command.updated'),
+      'Feed stopped consuming frames after the retry timeout'
+    );
+    expect(failures).toBe(0);
+  } finally {
+    feed.close();
+    await native.stop(true);
+  }
+});
+
+it('bounds stalled permission pending-list reads without closing the feed', async () => {
+  const directory = '/workspace';
+  const sessionID = 'ses_permission_stall';
+  const events: KiloFeedEvent[] = [];
+  const logs: string[] = [];
+  const aborted = new Set<string>();
+  let failures = 0;
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const frame = (type: string, data: Record<string, unknown>, id = `evt_${type}`) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id, type, data, created: 10, location: { directory } })}\n\n`
+    );
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(frame('server.connected', {}));
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (url.pathname === '/api/permission/request') {
+        await stallUntilAborted(request, aborted);
+        return new Response(null, { status: 503 });
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    readTimeoutMs: 100,
+    log: line => logs.push(line),
+    onEvent: event => events.push(event),
+    onFailure() {
+      failures += 1;
+    },
+  });
+  try {
+    await feed.open();
+    controller?.enqueue(frame('permission.asked', { sessionID, action: 'shell' }, 'evt_perm'));
+    await waitForTest(() => logs.some(line => line.includes('phase=frame_failed')), 'No timeout');
+    await waitForTest(
+      () => aborted.has('/api/permission/request'),
+      'Stalled permission read was not aborted'
+    );
+    expect(events.some(event => event.type === 'permission.asked')).toBe(false);
+
+    controller?.enqueue(frame('command.updated', {}, 'evt_updated'));
+    await waitForTest(
+      () => events.some(event => event.type === 'command.updated'),
+      'Feed stopped consuming frames after the permission timeout'
+    );
+    expect(failures).toBe(0);
+  } finally {
+    feed.close();
+    await native.stop(true);
+  }
+});
+
+it('bounds cached sessions with LRU eviction and a finite TTL', async () => {
+  const directory = '/workspace';
+  const events: KiloFeedEvent[] = [];
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let sessionReads = 0;
+  const frame = (sessionID: string) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id: `evt_${sessionID}`, type: 'session.retry.scheduled', data: { sessionID, attempt: 1, at: 20, error: { message: 'retry' } }, created: 10, location: { directory } })}\n\n`
+    );
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(
+                new TextEncoder().encode(
+                  `data: ${JSON.stringify({ id: 'evt_connected', type: 'server.connected', data: {}, created: 1 })}\n\n`
+                )
+              );
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      sessionReads += 1;
+      return Response.json({
+        data: {
+          id: url.pathname.split('/').at(-1),
+          location: { directory },
+          time: { created: 0, updated: sessionReads },
+        },
+      });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    onEvent: event => events.push(event),
+    onFailure() {},
+  });
+  async function waitFor(predicate: () => boolean, attempts = 400) {
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      if (predicate()) return;
+      await Bun.sleep(5);
+    }
+    throw new Error('Native event did not arrive');
+  }
+  const retryCount = () => events.filter(event => event.type === 'session.status').length;
+  const originalNow = Date.now;
+  let epoch = 100_000;
+  try {
+    await feed.open();
+    Date.now = () => epoch;
+    for (let index = 0; index < 256; index++) controller?.enqueue(frame(`ses_${index}`));
+    await waitFor(() => retryCount() === 256);
+    expect(sessionReads).toBe(256);
+
+    controller?.enqueue(frame('ses_0'));
+    await waitFor(() => retryCount() === 257);
+    expect(sessionReads).toBe(256);
+    controller?.enqueue(frame('ses_256'));
+    await waitFor(() => retryCount() === 258);
+    expect(sessionReads).toBe(257);
+    controller?.enqueue(frame('ses_0'));
+    await waitFor(() => retryCount() === 259);
+    expect(sessionReads).toBe(257);
+    controller?.enqueue(frame('ses_1'));
+    await waitFor(() => retryCount() === 260);
+    expect(sessionReads).toBe(258);
+
+    epoch += 30_001;
+    controller?.enqueue(frame('ses_0'));
+    await waitFor(() => retryCount() === 261);
+    expect(sessionReads).toBe(259);
+  } finally {
+    Date.now = originalNow;
+    feed.close();
+    await native.stop(true);
+  }
+});
+
+function sseStream(chunks: (string | Uint8Array)[]): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(typeof chunk === 'string' ? encoder.encode(chunk) : chunk);
+      }
+      controller.close();
+    },
+  });
+}
+
+it('parses SSE frames across split CRLF, LF, lone CR, empty frames, and UTF-8 chunks', async () => {
+  const encoder = new TextEncoder();
+  const emoji = encoder.encode('data: é😀\n\n');
+  const frames: string[] = [];
+  for await (const frame of readKilo2Sse(
+    sseStream([
+      'a:1\r',
+      '\ndata: emoji 😀\n\ndata: next\r\n\r\ndata: mixed\n\r',
+      '\n\n: heartbeat\n\n\n\n',
+      ...Array.from(emoji, byte => Uint8Array.of(byte)),
+      'lone\r',
+      'cr\n\n',
+    ]),
+    new AbortController().signal
+  )) {
+    frames.push(frame);
+  }
+  expect(frames).toEqual([
+    'a:1\ndata: emoji 😀',
+    'data: next',
+    'data: mixed',
+    '\n: heartbeat',
+    '',
+    'data: é😀',
+    'lone\rcr',
+  ]);
+});
+
+it('enforces the maximum frame size for completed and unterminated frames', async () => {
+  const frameLimit = 4 * 1024 * 1024;
+  const exact = 'x'.repeat(frameLimit);
+  const frames: string[] = [];
+  for await (const frame of readKilo2Sse(
+    sseStream([exact.slice(0, -1024), exact.slice(-1024), '\n\n']),
+    new AbortController().signal
+  )) {
+    frames.push(frame);
+  }
+  expect(frames).toEqual([exact]);
+
+  const oversized: string[] = [];
+  const readOversized = async (chunks: (string | Uint8Array)[]) => {
+    for await (const frame of readKilo2Sse(sseStream(chunks), new AbortController().signal)) {
+      oversized.push(frame);
+    }
+  };
+  await rejects(readOversized([exact, 'x']), /Kilo v2 event exceeded its bounded window/);
+  expect(oversized).toEqual([]);
+
+  await rejects(readOversized([`${exact}x\n\n`]), /Kilo v2 event exceeded its bounded window/);
+});
+
+it('stops reading when aborted and cancels the reader', async () => {
+  let reads = 0;
+  let cancelled = false;
+  const encoder = new TextEncoder();
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      reads += 1;
+      if (reads > 20) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(encoder.encode(reads === 1 ? 'one\n\n' : `data: ${reads}\n\n`));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const abort = new AbortController();
+  const frames: string[] = [];
+  for await (const frame of readKilo2Sse(body, abort.signal)) {
+    frames.push(frame);
+    abort.abort();
+  }
+  expect(frames).toEqual(['one']);
+  expect(reads).toBeLessThan(20);
+  expect(cancelled).toBe(true);
+
+  let preAbortedReads = 0;
+  let preAbortedCancelled = false;
+  const preAbortedBody = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      preAbortedReads += 1;
+      controller.enqueue(encoder.encode('never\n\n'));
+    },
+    cancel() {
+      preAbortedCancelled = true;
+    },
+  });
+  const preAbortedFrames: string[] = [];
+  for await (const frame of readKilo2Sse(preAbortedBody, abort.signal)) {
+    preAbortedFrames.push(frame);
+  }
+  expect(preAbortedFrames).toEqual([]);
+  expect(preAbortedReads).toBe(0);
+  expect(preAbortedCancelled).toBe(true);
+});
+
+it('performs linear string work when parsing many frames', async () => {
+  const chunks = [
+    ...Array.from({ length: 160 }, () => 'x'.repeat(400)),
+    Array.from(
+      { length: 160 },
+      (_, index) => `data: ${String(index).padStart(4, '0')}${'x'.repeat(400)}\n\n`
+    ).join(''),
+  ];
+  const inputLength = chunks.reduce((total, chunk) => total + chunk.length, 0);
+  const body = sseStream(chunks);
+  const frames: string[] = [];
+
+  const original = {
+    replaceAll: String.prototype.replaceAll as unknown as (
+      this: string,
+      ...args: unknown[]
+    ) => unknown,
+    indexOf: String.prototype.indexOf as unknown as (this: string, ...args: unknown[]) => unknown,
+    slice: String.prototype.slice as unknown as (this: string, ...args: unknown[]) => unknown,
+  };
+  let measuring = false;
+  let work = 0;
+  String.prototype.replaceAll = function (this: string, ...args: unknown[]) {
+    if (measuring) work += this.length;
+    return original.replaceAll.apply(this, args) as string;
+  } as unknown as typeof String.prototype.replaceAll;
+  String.prototype.indexOf = function (this: string, ...args: unknown[]) {
+    const result = original.indexOf.apply(this, args) as number;
+    if (measuring) {
+      const from = typeof args[1] === 'number' ? Math.max(0, args[1]) : 0;
+      work += result === -1 ? this.length - from : result - from + String(args[0]).length;
+    }
+    return result;
+  } as unknown as typeof String.prototype.indexOf;
+  String.prototype.slice = function (this: string, ...args: unknown[]) {
+    const result = original.slice.apply(this, args) as string;
+    if (measuring) work += result.length;
+    return result;
+  } as unknown as typeof String.prototype.slice;
+
+  try {
+    measuring = true;
+    for await (const frame of readKilo2Sse(body, new AbortController().signal)) {
+      frames.push(frame);
+    }
+  } finally {
+    measuring = false;
+    String.prototype.replaceAll =
+      original.replaceAll as unknown as typeof String.prototype.replaceAll;
+    String.prototype.indexOf = original.indexOf as unknown as typeof String.prototype.indexOf;
+    String.prototype.slice = original.slice as unknown as typeof String.prototype.slice;
+  }
+
+  expect(frames).toHaveLength(160);
+  expect(work).toBeLessThanOrEqual(inputLength * 12);
 });

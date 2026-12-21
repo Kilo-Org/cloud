@@ -5,15 +5,15 @@ import type {
 } from '@kilocode/worker-utils/session-sync-internal-contract';
 import { and, eq, isNotNull, lt } from 'drizzle-orm';
 
-import { blobs, receipts, session as sessionTable, sessionRoles } from '../../db/sqlite-schema';
+import { blobs, receipts } from '../../db/sqlite-schema';
 import type { SessionNotification } from '../../notifications/protocol';
 import type { Principal } from '../../protocol';
 import { snapshot, setHostedStatus } from './notifications';
 import {
+  createSession,
   effectiveTitle,
   isHosted,
   isPlaceholderTitle,
-  KEY,
   load,
   logHostedRefusal,
   raise,
@@ -46,40 +46,15 @@ export function precreate(
   if ((request.retentionPolicy ?? HOSTED_RETENTION) !== HOSTED_RETENTION) {
     raise('invalid_request', 'A hosted session requires hosted_explicit retention');
   }
-  const row: typeof sessionTable.$inferInsert = {
-    key: KEY,
-    session_id: sessionID,
-    tenant_type: principal.tenant.type,
-    tenant_id: principal.tenant.id,
-    creator_id: principal.userID,
-    source_id: null,
+  return createSession(db, principal, sessionID, now, {
     producer_epoch: request.allocationID === undefined ? 0 : 1,
     hosted_allocation_id: request.allocationID ?? null,
-    last_transition_id: null,
-    run_batches: 0,
-    retention_policy: request.retentionPolicy ?? HOSTED_RETENTION,
+    retention_policy: HOSTED_RETENTION,
     cloud_agent_session_id: request.cloudAgentSessionId ?? null,
     created_on_platform: request.createdOnPlatform ?? null,
     title_override: request.title === undefined ? null : boundedTitle(request.title),
-    generated_title: null,
     last_activity_at: request.lastActivityAt ?? now,
-    position: 0,
-    revision: 0,
-    batches: 0,
-    entity_count: 0,
-    inline_bytes: 0,
-    blob_bytes: 0,
-    tenant_lease: 0,
-    created_at: now,
-    updated_at: now,
-    last_write_at: now,
-    deleted_at: null,
-  };
-  db.insert(sessionTable).values(row).run();
-  db.insert(sessionRoles).values({ principal_id: principal.userID, role: 'owner' }).run();
-  const created = load(db);
-  if (!created) throw new Error('The precreated session row is missing');
-  return created;
+  });
 }
 
 /**
@@ -340,39 +315,10 @@ export function fenceMissingHostedSession(
   cloudAgentSessionId: string,
   now: number
 ): Meta {
-  db.insert(sessionTable)
-    .values({
-      key: KEY,
-      session_id: sessionID,
-      tenant_type: principal.tenant.type,
-      tenant_id: principal.tenant.id,
-      creator_id: principal.userID,
-      source_id: null,
-      producer_epoch: 0,
-      hosted_allocation_id: null,
-      last_transition_id: null,
-      run_batches: 0,
-      retention_policy: HOSTED_RETENTION,
-      cloud_agent_session_id: cloudAgentSessionId,
-      created_on_platform: null,
-      title_override: null,
-      generated_title: null,
-      last_activity_at: now,
-      position: 0,
-      revision: 0,
-      batches: 0,
-      entity_count: 0,
-      inline_bytes: 0,
-      blob_bytes: 0,
-      tenant_lease: -1,
-      created_at: now,
-      updated_at: now,
-      last_write_at: now,
-      deleted_at: now,
-    })
-    .run();
-  db.insert(sessionRoles).values({ principal_id: principal.userID, role: 'owner' }).run();
-  const created = load(db);
-  if (!created) throw new Error('The fenced session row is missing');
-  return created;
+  return createSession(db, principal, sessionID, now, {
+    retention_policy: HOSTED_RETENTION,
+    cloud_agent_session_id: cloudAgentSessionId,
+    tenant_lease: -1,
+    deleted_at: now,
+  });
 }

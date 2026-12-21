@@ -5,8 +5,11 @@ import type { BrowserCaller } from './browser-caller';
 
 /**
  * How long a caller that may not take a tab over — an agent or a workflow run —
- * waits for a tab someone else holds before `tab_busy`. Panels never wait: they
- * ask the user for a take-over instead.
+ * waits for a tab someone else holds before `tab_busy`. A panel does not wait
+ * out a tab held by an agent or owned by a live agent session: it returns
+ * `needs_take_over` immediately and asks the user for confirmation. A panel
+ * queued behind another panel or a workflow run waits without a timeout until
+ * the tab is released, closed, or the wait is aborted.
  */
 export const AGENT_TAB_WAIT_MS = 30_000;
 
@@ -31,9 +34,9 @@ export interface TabSessionOwner {
 /**
  * - `granted`: the caller owns the tab now. `takeover` names the agent it took
  *   the tab from, whose in-flight call the runtime ends with `tab_taken`.
- * - `busy`: the wait ran out (`tab_busy`). Agents time out after
- *   `AGENT_TAB_WAIT_MS`; a dropped queue slot for a disposed caller also lands
- *   here.
+ * - `busy`: the wait ran out (`tab_busy`). Non-panel callers (agents and
+ *   workflow runs) time out after `AGENT_TAB_WAIT_MS`; a dropped queue slot
+ *   for a disposed caller or an aborted wait also lands here.
  * - `needs_take_over`: a panel asked for a tab an agent holds or a live
  *   session owns. The panel must show its confirmation and ask again with
  *   `takeOver`.
@@ -341,8 +344,6 @@ export const createTabLeaseRegistry = ({
     if (caller.kind === 'agent' && takenBetweenCalls.get(tabId) === caller.sessionHandle) {
       takenBetweenCalls.delete(tabId);
     }
-
-    persist();
   };
 
   const removeQueued = (tabId: number, predicate: (waiter: QueuedWaiter) => boolean): void => {
@@ -396,8 +397,8 @@ export const createTabLeaseRegistry = ({
     }
 
     holders.delete(tabId);
-    persist();
     grantNext(tabId);
+    persist();
   };
 
   const acquire = async (
@@ -451,6 +452,7 @@ export const createTabLeaseRegistry = ({
       }
 
       grant(tabId, caller, options?.title);
+      persist();
       return { kind: 'granted' };
     }
 
@@ -475,6 +477,7 @@ export const createTabLeaseRegistry = ({
       }
 
       grant(tabId, caller, options.title);
+      persist();
       return { kind: 'granted', takeover: holder };
     }
 
@@ -488,7 +491,7 @@ export const createTabLeaseRegistry = ({
 
     queueFor(tabId).push(waiter);
 
-    // Only a panel may take a tab over, so only a panel may wait without a bound (for the user's confirmation answer).
+    // Only a panel may take a tab over, so only a panel may queue without a bound, waiting behind another panel or workflow run until released, closed, or aborted. Take-over confirmation happens before queuing (acquire returns `needs_take_over`).
     if (caller.kind !== 'panel') {
       waitForCallerTimeout(tabId, waiter);
     }
@@ -511,6 +514,7 @@ export const createTabLeaseRegistry = ({
   const releaseCaller = (caller: BrowserCaller): number => {
     const key = browserCallerKey(caller);
     let released = 0;
+    let changed = false;
 
     noteReleased({
       key,
@@ -521,7 +525,7 @@ export const createTabLeaseRegistry = ({
       for (const [tabId, sessionHandle] of takenBetweenCalls) {
         if (sessionHandle === caller.sessionHandle) {
           takenBetweenCalls.delete(tabId);
-          persist();
+          changed = true;
         }
       }
     }
@@ -529,10 +533,14 @@ export const createTabLeaseRegistry = ({
     for (const [tabId, holder] of holders) {
       if (holder.key === key) {
         holders.delete(tabId);
-        persist();
         released += 1;
+        changed = true;
         grantNext(tabId);
       }
+    }
+
+    if (changed) {
+      persist();
     }
 
     for (const tabId of queues.keys()) {

@@ -98,6 +98,7 @@ import {
   type SessionLiveSummaryState,
 } from './session-live-summary';
 import {
+  createPreviousPartLayoutChecker,
   personalDiffVersion,
   readKiloSdkMessages,
   readKiloSdkSessionSnapshot,
@@ -2079,7 +2080,10 @@ export class SessionIngestDO extends DurableObject<Env> {
    * the inclusive cut (see `isItemWithinMessageCut`) and emit an empty
    * `sessionDiff`; without it the output is the full export.
    */
-  async getAllStream(upToMessageId?: string): Promise<ReadableStream<Uint8Array>> {
+  async getAllStream(upToMessageId?: string): Promise<ReadableStream<Uint8Array> | null> {
+    if (upToMessageId !== undefined && !this.hasMessageItem(upToMessageId)) {
+      return null;
+    }
     return this.buildSessionExportStream({ upToMessageId });
   }
 
@@ -2209,6 +2213,7 @@ export class SessionIngestDO extends DurableObject<Env> {
           }
 
           const CURSOR_BATCH = 10;
+          const includePreviousLayout = createPreviousPartLayoutChecker(db);
           controller.enqueue(encoder.encode(',"messages":['));
           let msgCursor: IngestOrderCursor | undefined;
           let firstMsg = true;
@@ -2263,6 +2268,7 @@ export class SessionIngestDO extends DurableObject<Env> {
                 messageId: msgId,
                 order: 'ingest',
                 batchSize: CURSOR_BATCH,
+                includePreviousLayout: includePreviousLayout(msgId),
                 fetchPage: (range, after, limit) =>
                   db
                     .select({

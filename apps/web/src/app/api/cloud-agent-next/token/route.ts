@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { mintFromRequestSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
@@ -9,7 +8,6 @@ import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-t
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
   createControlTokenForRequest,
-  isModernResourceDelegationRequest,
   TypedResourceDelegationError,
 } from '@/lib/auth/resource-delegation';
 
@@ -19,7 +17,7 @@ const canonicalOrganizationIdSchema = z
   .string()
   .transform(value => value.toLowerCase())
   .pipe(z.uuid());
-const legacyRequestSchema = z
+const bearerRequestSchema = z
   .object({ organizationId: canonicalOrganizationIdSchema.optional() })
   .strict();
 const utsRequestSchema = z
@@ -32,15 +30,6 @@ function errorResponse(status: number, error: string, headers: Record<string, st
     status,
     headers: { ...responseHeaders, ...headers },
   });
-}
-
-async function isLegacySource(request: Request): Promise<boolean> {
-  try {
-    return !(await isModernResourceDelegationRequest(request.headers));
-  } catch {
-    // An unverifiable bearer is not a legacy source; the issuer rejects it with 401.
-    return false;
-  }
 }
 
 /**
@@ -135,11 +124,7 @@ async function postUtsTokenHandler(request: Request) {
   );
 }
 
-async function postLegacyTokenHandler(request: Request) {
-  if (!extractBearerToken(request.headers.get('authorization'))) {
-    return errorResponse(401, 'Bearer authentication is required');
-  }
-
+async function postBearerTokenHandler(request: Request) {
   const { user, authFailedResponse, organizationId } = await getUserFromAuth({
     adminOnly: false,
   });
@@ -154,7 +139,7 @@ async function postLegacyTokenHandler(request: Request) {
   } catch {
     return errorResponse(400, 'Invalid JSON body');
   }
-  const input = legacyRequestSchema.safeParse(body);
+  const input = bearerRequestSchema.safeParse(body);
   if (!input.success) {
     return errorResponse(400, 'Expected an object with an optional organizationId');
   }
@@ -165,12 +150,6 @@ async function postLegacyTokenHandler(request: Request) {
     input.data.organizationId !== canonicalHeaderOrganizationId
   ) {
     return errorResponse(400, 'organizationId does not match the organization header');
-  }
-
-  // This endpoint must never return the control issuer's legacy compatibility token.
-  // Modern sources reach the issuer, which keeps its rollback rules for them.
-  if (!isResourceTokenIssuanceEnabled('cloud-agent-next') && (await isLegacySource(request))) {
-    return errorResponse(503, 'Cloud Agent token issuance is unavailable');
   }
 
   try {
@@ -196,7 +175,7 @@ async function postLegacyTokenHandler(request: Request) {
  */
 async function postTokenHandler(request: Request) {
   if (extractBearerToken(request.headers.get('authorization')))
-    return postLegacyTokenHandler(request);
+    return postBearerTokenHandler(request);
   return postUtsTokenHandler(request);
 }
 

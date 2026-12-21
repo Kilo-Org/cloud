@@ -72,6 +72,8 @@ export type UsageHourlyFixture = {
 export type RoutingUsageHourlyFixture = UsageHourlyFixture & {
   taskType?: number | null;
   subtaskType?: number | null;
+  autoAnswerCount?: number;
+  autoAnswerCost?: number;
 };
 
 async function hourlyFixtureValues(
@@ -118,6 +120,8 @@ export async function insertRoutingUsageHourly(fixture: RoutingUsageHourlyFixtur
     ...(await hourlyFixtureValues(fixture)),
     task_type: fixture.taskType,
     subtask_type: fixture.subtaskType,
+    auto_answer_count: fixture.autoAnswerCount ?? 0,
+    auto_answer_cost_microdollars: fixture.autoAnswerCost ?? 0,
   });
 }
 

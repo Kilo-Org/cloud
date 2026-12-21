@@ -1,11 +1,21 @@
 import {
+  FEED_INLINE_LIST_MAX_BYTES,
+  FEED_SHARD_COUNT,
+  parseIncompleteSignersHeader,
   STS_UTS_FEED_REVOCATION_READ,
   STS_UTS_FEED_WIDGET_READ,
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
-import { UTS_JWKS_INCOMPLETE_SIGNERS_HEADER, type UtsEnvironment } from './environment';
+import { type UtsEnvironment } from './environment';
 import { UtsSignerIndexSchema } from './jwks';
 import { readCapped } from './read-capped';
+
+export {
+  FEED_HEAD_TYPE,
+  FEED_INLINE_LIST_MAX_BYTES,
+  FEED_MAX_FUTURE_MS,
+  FEED_SHARD_COUNT,
+} from '@kilocode/sts-contracts/service-names';
 
 /**
  * The UTS revocation feed (design 5.6, 7): a signed head and the list it covers, served by the
@@ -14,21 +24,10 @@ import { readCapped } from './read-capped';
  * publishes and the transports that implement the library's ports.
  */
 
-/** JWS `typ` of a signed feed head. */
-export const FEED_HEAD_TYPE = 'kilo-feed-head+jwt';
-
 const Base64Url32Schema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
 /** The base64url SHA-256 of the list bytes, which names the list. */
 export const FeedListHashSchema = Base64Url32Schema;
-
-/**
- * The fixed number of shards the whole revocation list is also served as: each entry belongs to
- * one shard, a signed head names every shard's hash beside the whole list's, and a verifier that
- * understands shards fetches only the shards that changed. The count is part of the wire shape:
- * a head carrying any other number of shard hashes is refused.
- */
-export const FEED_SHARD_COUNT = 16;
 
 /**
  * The payload UTS signs: when the feed object signed it, as a JWT NumericDate in seconds, and the
@@ -65,6 +64,8 @@ export type RevocationListWire = z.infer<typeof RevocationListWireSchema>;
 export const UTS_FEED_HEAD_PATH = '/revocation/head';
 /** Followed by the list hash. */
 export const UTS_FEED_LIST_PATH_PREFIX = '/revocation/list/';
+/** Batched list read: `?hashes=<hash>,<hash>...` answers one line per hash as NDJSON. */
+export const UTS_FEED_LISTS_PATH = '/revocation/lists';
 export const UTS_BOOTSTRAP_PATH = '/revocation/bootstrap';
 
 /**
@@ -153,14 +154,23 @@ const Unavailable = z.strictObject({
  */
 export const FEED_READS_LIST_MAX_LENGTH = 16 * 1024 * 1024;
 
+/** The most bytes one list body, or one list entry of a batch, may carry. */
+export const UTS_FEED_LIST_BODY_LIMIT = 16 * 1024 * 1024;
+
 /**
- * The most list text one combined `head({ list: true })` answer carries inline: the same
- * 512 KiB bound the feed Worker's isolate holds a list under (`HTTPS_MAX_HELD_LIST_BYTES` in
- * `services/uts-feed`), applied to UTF-8 bytes. The wire schema keeps the larger
- * `FEED_READS_LIST_MAX_LENGTH` bound so accepting lists stays compatible; a feed object omits
- * `list` above this cap instead of sending a list the caller would only drop.
+ * Cloudflare's Workers RPC message limit, including the serialized answer's own framing.
+ * A batched list answer must stay under it with room for its array and entry framing.
  */
-export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
+const WORKERS_RPC_MESSAGE_LIMIT_BYTES = 32 * 1024 * 1024;
+const BATCH_RPC_FRAMING_BYTES = 64 * 1024;
+
+/**
+ * The most list bytes one batched list read may carry in total across all its entries: enough for
+ * a complete set of shards (whose lists sum to about the whole list) plus JSON framing headroom,
+ * a hard cap on repeated hashes, and leaving room for RPC message framing inside Cloudflare's
+ * 32 MiB limit.
+ */
+export const FEED_LISTS_MAX_TOTAL_BYTES = WORKERS_RPC_MESSAGE_LIMIT_BYTES - BATCH_RPC_FRAMING_BYTES;
 
 /**
  * What one feed object answers through `FeedReads`: its current head with the list hash it
@@ -207,10 +217,46 @@ export const FeedReadsListSchema = z.discriminatedUnion('status', [
 ]);
 export type FeedReadsList = z.infer<typeof FeedReadsListSchema>;
 
+/** The hashes one batched list read names: one through `FEED_SHARD_COUNT`, in request order. */
+export const FeedListHashesSchema = z.array(FeedListHashSchema).min(1).max(FEED_SHARD_COUNT);
+
+const FeedReadsListEntrySchema = z.discriminatedUnion('status', [
+  z.strictObject({
+    status: z.literal('ok'),
+    list: z.string().min(1).max(FEED_READS_LIST_MAX_LENGTH),
+  }),
+  z.strictObject({ status: z.literal('not_found') }),
+]);
+
+/** One batched list answer: an entry per requested hash, in request order. */
+export const FeedReadsListsSchema = z.discriminatedUnion('status', [
+  z.strictObject({
+    status: z.literal('ok'),
+    lists: z
+      .array(FeedReadsListEntrySchema)
+      .min(1)
+      .max(FEED_SHARD_COUNT)
+      .refine(
+        entries =>
+          entries.reduce(
+            (total, entry) => total + (entry.status === 'ok' ? entry.list.length : 0),
+            0
+          ) <= FEED_LISTS_MAX_TOTAL_BYTES,
+        'batched lists exceed the total list limit'
+      ),
+  }),
+  z.strictObject({ status: z.literal('unavailable') }),
+  z.strictObject({ status: z.literal('misconfigured') }),
+  z.strictObject({ status: z.literal('too_large') }),
+  Refused,
+]);
+export type FeedReadsLists = z.infer<typeof FeedReadsListsSchema>;
+
 /** The `FeedReads` entrypoint as the feed Worker's binding exposes it; results are validated. */
 export type FeedReadsBinding = {
-  head(feed: number, options?: FeedHeadOptions): Promise<unknown>;
-  list(feed: number, listHash: string): Promise<unknown>;
+  head(feed: number, options?: FeedHeadOptions, auth?: string): Promise<unknown>;
+  list(feed: number, listHash: string, auth?: string): Promise<unknown>;
+  lists(feed: number, listHashes: readonly string[], auth?: string): Promise<unknown>;
 };
 
 /**
@@ -242,6 +288,37 @@ export const FeedReaderListSchema = z.discriminatedUnion('status', [
   Unavailable,
   Refused,
 ]);
+const FeedReaderListEntrySchema = z.discriminatedUnion('status', [
+  z.strictObject({
+    status: z.literal('ok'),
+    list: Bytes.refine(
+      bytes => bytes.byteLength <= UTS_FEED_LIST_BODY_LIMIT,
+      'batched list exceeds the list body limit'
+    ),
+  }),
+  z.strictObject({ status: z.literal('not_found') }),
+]);
+/** A batched `FeedReader.lists` answer: one entry per requested hash, in request order. */
+export const FeedReaderListsSchema = z.discriminatedUnion('status', [
+  z.strictObject({
+    status: z.literal('ok'),
+    lists: z
+      .array(FeedReaderListEntrySchema)
+      .min(1)
+      .max(FEED_SHARD_COUNT)
+      .refine(
+        entries =>
+          entries.reduce(
+            (total, entry) => total + (entry.status === 'ok' ? entry.list.byteLength : 0),
+            0
+          ) <= FEED_LISTS_MAX_TOTAL_BYTES,
+        'batched lists exceed the total list limit'
+      ),
+  }),
+  Unavailable,
+  z.strictObject({ status: z.literal('too_large') }),
+  Refused,
+]);
 export const FeedReaderBootstrapSchema = z.discriminatedUnion('status', [
   z.strictObject({
     status: z.literal('ok'),
@@ -268,6 +345,7 @@ export const FeedReaderJwksSchema = z.discriminatedUnion('status', [
 ]);
 export type FeedReaderHead = z.infer<typeof FeedReaderHeadSchema>;
 export type FeedReaderList = z.infer<typeof FeedReaderListSchema>;
+export type FeedReaderLists = z.infer<typeof FeedReaderListsSchema>;
 export type FeedReaderBootstrap = z.infer<typeof FeedReaderBootstrapSchema>;
 export type FeedReaderJwks = z.infer<typeof FeedReaderJwksSchema>;
 
@@ -297,7 +375,7 @@ export const WidgetGrantStatusOptionsSchema = z.object({ held: z.boolean().optio
 
 /** The `WidgetGrantReads` entrypoint as the feed Worker's binding exposes it. */
 export type WidgetGrantReadsBinding = {
-  status(sids: readonly string[], options?: { held?: boolean }): Promise<unknown>;
+  status(sids: readonly string[], options?: { held?: boolean }, auth?: string): Promise<unknown>;
 };
 
 /** The `FeedReader` entrypoint as a verifier's binding exposes it; results are validated. */
@@ -305,10 +383,15 @@ export type FeedReaderBinding = {
   head(options?: FeedReaderHeadOptions, auth?: string): Promise<unknown>;
   list(listHash: string, auth?: string): Promise<unknown>;
   /**
+   * Several lists in one read, answering `ok` with one entry per hash in request order. An older
+   * feed Worker does not implement it, so callers fall back to per-hash `list` reads.
+   */
+  lists?(listHashes: readonly string[], auth?: string): Promise<unknown>;
+  /**
    * `options.incompleteSigners` also names the signers whose keys the set carries no fresh
-   * answer for. A reader asks for it only when it treats such a key as unavailable (503): a feed
-   * Worker of an earlier release parses the answer strictly and would refuse a field it does not
-   * know, so the default answer never carries it.
+   * answer for. A reader asks for it only when it treats such a key as unavailable (503): a
+   * verifier of an earlier release parses the answer strictly and would refuse a field it does not
+   * know, so the feed Worker never carries it in the default answer.
    */
   bootstrap(options?: { incompleteSigners?: boolean }, auth?: string): Promise<unknown>;
   /** `options.incompleteSigners` as for `bootstrap`. */
@@ -358,6 +441,11 @@ export type RevocationFeedSourcePort = {
   /** The head, with the changed list beside it when this source holds it locally. */
   head(signal: AbortSignal, heldListHash?: string): Promise<RevocationFeedHeadAnswerPort>;
   list(listHash: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>>;
+  /** The list bytes for each hash in `listHashes`, in the same order, in one batched read. */
+  lists(
+    listHashes: readonly string[],
+    signal: AbortSignal
+  ): Promise<readonly Uint8Array<ArrayBuffer>[]>;
 };
 
 /**
@@ -504,20 +592,24 @@ export type RaceRpcResult<T> =
 
 /**
  * One RPC call raced against `timeoutMs` on an `AbortController` the caller cannot touch, so a
- * fake-timer test drives it with `setTimeout` alone. The answer is validated and disposed exactly
- * once on every outcome; a result that lands after the timeout is only disposed. A schema refusal
- * answers `invalid` (with the schema's failure beside it), a rejection answers `failed`, and the
- * timer answering first answers `timed_out`.
+ * fake-timer test drives it with `setTimeout` alone. The callback receives the race's
+ * `AbortSignal`, so work inside it aborts at the timeout too. The answer is validated and disposed
+ * exactly once on every outcome; a result that lands after the timeout is only disposed. A schema
+ * refusal answers `invalid` (with the schema's failure beside it), a rejection answers `failed`,
+ * and the timer answering first answers `timed_out`.
  */
 export async function raceRpcCall<T>(
-  call: () => Promise<unknown>,
+  call: (signal: AbortSignal) => Promise<unknown>,
   schema: SafeParseSchema<T>,
   timeoutMs: number
 ): Promise<RaceRpcResult<T>> {
   const controller = new AbortController();
   const handle = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return { status: 'ok', data: await rpcCallWithSchema(call, schema, controller.signal) };
+    return {
+      status: 'ok',
+      data: await rpcCallWithSchema(() => call(controller.signal), schema, controller.signal),
+    };
   } catch (error) {
     if (controller.signal.aborted) return { status: 'timed_out' };
     if (error instanceof RpcInvalidAnswerError) return { status: 'invalid', error: error.cause };
@@ -529,6 +621,81 @@ export async function raceRpcCall<T>(
 
 function copyBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
   return new Uint8Array(bytes);
+}
+
+/** How many single-hash list reads one fallback batch runs at once against an older feed Worker. */
+const FEED_LIST_FALLBACK_CONCURRENCY = 4;
+
+/** workerd rejects a call to a method the RPC receiver's release does not implement like this. */
+function isRpcMethodUnavailable(error: unknown, method: string): boolean {
+  return (
+    error instanceof Error &&
+    error.message.includes('does not implement the method') &&
+    error.message.includes(method)
+  );
+}
+
+/**
+ * Runs `run` over `items` with at most `limit` in flight. The first failure aborts the shared
+ * sibling signal and stops queued reads, so a rejected batch settles promptly without starting
+ * more work; aborting `signal` stops the whole batch the same way.
+ */
+async function mapBounded<T, R>(
+  items: readonly T[],
+  limit: number,
+  signal: AbortSignal,
+  run: (item: T, signal: AbortSignal) => Promise<R>
+): Promise<R[]> {
+  signal.throwIfAborted();
+  const stage = new AbortController();
+  const abort = Promise.withResolvers<never>();
+  // Prevent an unhandled rejection if all workers finish before racing `abort.promise`.
+  abort.promise.catch(() => undefined);
+  let firstError: unknown = null;
+  const cancel = (reason: unknown) => {
+    if (stage.signal.aborted) return;
+    firstError = reason;
+    stage.abort(reason);
+    abort.reject(reason);
+  };
+  const onParentAbort = () => cancel(signal.reason ?? new Error('batched list read aborted'));
+  signal.addEventListener('abort', onParentAbort, { once: true });
+  try {
+    const results = new Array<R>(items.length);
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        if (stage.signal.aborted) return;
+        const index = next;
+        if (index >= items.length) return;
+        next = index + 1;
+        const item = items[index];
+        if (item === undefined) return;
+        results[index] = await run(item, stage.signal);
+      }
+    };
+    const work = Promise.all(
+      Array.from({ length: Math.min(limit, items.length) }, () =>
+        worker().catch(error => {
+          cancel(error);
+        })
+      )
+    );
+    await Promise.race([work, abort.promise]);
+    if (firstError !== null) throw firstError;
+    if (stage.signal.aborted) throw stage.signal.reason ?? new Error('batched list read aborted');
+    return results;
+  } finally {
+    signal.removeEventListener('abort', onParentAbort);
+  }
+}
+
+type FeedReaderBindingWithLists = FeedReaderBinding & {
+  lists: NonNullable<FeedReaderBinding['lists']>;
+};
+
+function supportsLists(binding: FeedReaderBinding): binding is FeedReaderBindingWithLists {
+  return typeof binding.lists === 'function';
 }
 
 /**
@@ -606,22 +773,66 @@ export function feedReaderSources(
       ? read.head
       : { head: read.head, list: copyBytes(read.list) };
   }
+  async function readList(listHash: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
+    const read = await rpcCall(
+      async () => {
+        const authToken = await token(signal);
+        return authToken === undefined ? binding.list(listHash) : binding.list(listHash, authToken);
+      },
+      FeedReaderListSchema,
+      signal
+    );
+    if (read.status !== 'ok') throw new Error(`feed list ${read.status}`);
+    return copyBytes(read.list);
+  }
+  async function readLists(
+    withLists: FeedReaderBindingWithLists,
+    listHashes: readonly string[],
+    signal: AbortSignal
+  ): Promise<readonly Uint8Array<ArrayBuffer>[]> {
+    const read = await rpcCall(
+      async () => {
+        const authToken = await token(signal);
+        // Call the method on the stub itself: workerd rejects a detached method copy.
+        return authToken === undefined
+          ? withLists.lists(listHashes)
+          : withLists.lists(listHashes, authToken);
+      },
+      FeedReaderListsSchema,
+      signal
+    );
+    if (read.status !== 'ok') throw new Error(`feed lists ${read.status}`);
+    if (read.lists.length !== listHashes.length) {
+      throw new Error('feed lists answered the wrong number of lists');
+    }
+    const lists: Uint8Array<ArrayBuffer>[] = [];
+    for (const entry of read.lists) {
+      if (entry.status !== 'ok') throw new Error(`feed list ${entry.status}`);
+      lists.push(copyBytes(entry.list));
+    }
+    return lists;
+  }
   const sources: ReaderSources = {
     feed: {
       head,
-      async list(listHash, signal) {
-        const read = await rpcCall(
-          async () => {
-            const authToken = await token(signal);
-            return authToken === undefined
-              ? binding.list(listHash)
-              : binding.list(listHash, authToken);
-          },
-          FeedReaderListSchema,
-          signal
+      list: readList,
+      async lists(listHashes, signal) {
+        if (listHashes.length === 0) return [];
+        if (supportsLists(binding)) {
+          try {
+            return await readLists(binding, listHashes, signal);
+          } catch (error) {
+            if (!isRpcMethodUnavailable(error, 'lists')) throw error;
+          }
+        }
+        // An earlier feed Worker has no batched read: one by one, with the same bound the
+        // verifier used before batching so the fallback never bursts all shards at once.
+        return await mapBounded(
+          listHashes,
+          FEED_LIST_FALLBACK_CONCURRENCY,
+          signal,
+          (hash, stageSignal) => readList(hash, stageSignal)
         );
-        if (read.status !== 'ok') throw new Error(`feed list ${read.status}`);
-        return copyBytes(read.list);
       },
     },
     async bootstrap(signal) {
@@ -703,14 +914,7 @@ async function rejectNonOk(response: Response): Promise<never> {
  * as a malformed `Age` does, so a bad answer never replaces a good held set.
  */
 export function incompleteSignersHeader(headers: Headers): number[] | null {
-  const value = headers.get(UTS_JWKS_INCOMPLETE_SIGNERS_HEADER);
-  if (value === null) return null;
-  const parts = value.split(',').map(part => part.trim());
-  const parsed = UtsSignerIndexSchema.array().min(1).safeParse(parts.map(Number));
-  if (!parsed.success || parts.some(part => !/^[0-9]{1,2}$/.test(part))) {
-    throw new Error('key set answered a malformed incomplete-signers header');
-  }
-  return [...new Set(parsed.data)].sort((a, b) => a - b);
+  return parseIncompleteSignersHeader(headers);
 }
 
 async function okResponse(
@@ -730,8 +934,8 @@ async function okResponse(
  * base64url beside the key set), so these leave headroom and still bound an isolate's memory.
  */
 const HEAD_BODY_LIMIT = 16 * 1024;
-export const UTS_FEED_LIST_BODY_LIMIT = 16 * 1024 * 1024;
 const LIST_BODY_LIMIT = UTS_FEED_LIST_BODY_LIMIT;
+const BATCH_RESPONSE_LIMIT = FEED_LISTS_MAX_TOTAL_BYTES + FEED_SHARD_COUNT * 5;
 
 /**
  * The feed and bootstrap ports over HTTPS on the feed Worker's origin, for Vercel and Fly
@@ -744,6 +948,67 @@ export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFee
   const origin = feedOrigin.replace(/\/+$/, '');
   let held: { etag: string; head: string; request: number } | null = null;
   let requests = 0;
+  async function readList(listHash: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
+    const hash = FeedListHashSchema.parse(listHash);
+    const response = await okResponse(
+      fetcher,
+      `${origin}${UTS_FEED_LIST_PATH_PREFIX}${hash}`,
+      'application/json',
+      signal
+    );
+    return await readCapped(response, LIST_BODY_LIMIT);
+  }
+  async function readLists(
+    listHashes: readonly string[],
+    signal: AbortSignal
+  ): Promise<readonly Uint8Array<ArrayBuffer>[]> {
+    const hashes = FeedListHashesSchema.parse(listHashes);
+    const response = await fetcher(`${origin}${UTS_FEED_LISTS_PATH}?hashes=${hashes.join(',')}`, {
+      signal,
+      headers: { accept: 'application/x-ndjson' },
+    });
+    if (response.status === 404 || response.status === 405) {
+      // An earlier feed Worker does not serve the batched path: one by one, with the same
+      // bound the verifier used before batching so the fallback never bursts all shards.
+      await response.body?.cancel().catch(() => undefined);
+      return await mapBounded(hashes, FEED_LIST_FALLBACK_CONCURRENCY, signal, (hash, stageSignal) =>
+        readList(hash, stageSignal)
+      );
+    }
+    if (response.status !== 200) return await rejectNonOk(response);
+    const bytes = await readCapped(response, BATCH_RESPONSE_LIMIT);
+    // Count the newline-delimited segments first, so a wrong line count keeps precedence
+    // over per-line content errors and an excess answer fails before it is examined.
+    let start = 0;
+    let lineCount = 0;
+    for (;;) {
+      lineCount += 1;
+      if (lineCount > hashes.length) {
+        throw new Error('feed lists answered the wrong number of lists');
+      }
+      const newline = bytes.indexOf(0x0a, start);
+      if (newline === -1) break;
+      start = newline + 1;
+    }
+    if (lineCount !== hashes.length) {
+      throw new Error('feed lists answered the wrong number of lists');
+    }
+    const lists: Uint8Array<ArrayBuffer>[] = [];
+    start = 0;
+    for (let index = 0; index < hashes.length; index++) {
+      const newline = bytes.indexOf(0x0a, start);
+      const end = newline === -1 ? bytes.byteLength : newline;
+      const list = bytes.subarray(start, end);
+      if (isNullLine(list)) throw new Error('feed list not_found');
+      if (list.byteLength === 0) throw new Error('feed lists answer is malformed');
+      if (list.byteLength > UTS_FEED_LIST_BODY_LIMIT) {
+        throw new Error('feed list exceeds the list body limit');
+      }
+      lists.push(list);
+      start = end + 1;
+    }
+    return lists;
+  }
   return {
     feed: {
       async head(signal) {
@@ -772,16 +1037,8 @@ export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFee
         }
         return head;
       },
-      async list(listHash, signal) {
-        const hash = FeedListHashSchema.parse(listHash);
-        const response = await okResponse(
-          fetcher,
-          `${origin}${UTS_FEED_LIST_PATH_PREFIX}${hash}`,
-          'application/json',
-          signal
-        );
-        return await readCapped(response, LIST_BODY_LIMIT);
-      },
+      list: readList,
+      lists: readLists,
     },
     async bootstrap(signal) {
       const response = await okResponse(
@@ -805,6 +1062,16 @@ export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFee
       };
     },
   };
+}
+
+function isNullLine(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength === 4 &&
+    bytes[0] === 0x6e &&
+    bytes[1] === 0x75 &&
+    bytes[2] === 0x6c &&
+    bytes[3] === 0x6c
+  );
 }
 
 const BASE64URL_TEXT_DECODER = new TextDecoder();

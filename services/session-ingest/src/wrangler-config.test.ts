@@ -10,7 +10,6 @@ const PRODUCTION_HYPERDRIVE = '624ec80650dd414199349f4e217ddb10';
 const PRODUCTION_USER_EXISTS_CACHE = 'ab836697b6034a95beb92aceea474b10';
 
 const VARS = {
-  DIRECT_INGEST_PERCENT: '100',
   DIRECT_INGEST_MAX_BYTES: '4194304',
   SESSION_SHARE_TOKEN_MIN_IAT: '0',
 };
@@ -41,6 +40,7 @@ const BINDING_KINDS = [
   'd1_databases',
   'dispatch_namespaces',
   'durable_objects',
+  'federated_credentials',
   'hyperdrive',
   'images',
   'k2',
@@ -90,10 +90,11 @@ describe('session-ingest wrangler.jsonc', () => {
       { pattern: 'ingest.kilosessions.ai', zone_name: 'kilosessions.ai', custom_domain: true },
     ]);
     expect(production.workers_dev).toBeUndefined();
-    expect(production.preview_urls).toBeUndefined();
+    expect(production.preview_urls).toBe(false);
     expect(production.logpush).toBe(true);
     expect(production.observability).toEqual({
       enabled: true,
+      logs: { enabled: true, invocation_logs: false },
       traces: { enabled: false },
     });
     expect(production.placement).toEqual({ mode: 'smart' });
@@ -101,11 +102,6 @@ describe('session-ingest wrangler.jsonc', () => {
       ...VARS,
       WORKER_ENV: 'production',
       STS_ENVIRONMENT: 'production',
-      SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT: 'sts-only',
-      SESSION_INGEST_CALLER_ACCEPT: 'binding-only',
-      SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
-      SESSION_INGEST_LIVE_ROSTER: 'on',
-      TRANSCRIPT_AUTH: 'sts',
     });
     expect(boundKinds(production)).toEqual([
       'durable_objects',
@@ -136,7 +132,7 @@ describe('session-ingest wrangler.jsonc', () => {
       consumers: [
         {
           queue: 'session-ingest-processing',
-          max_retries: 3,
+          max_retries: 10,
           dead_letter_queue: 'session-ingest-dlq',
         },
       ],

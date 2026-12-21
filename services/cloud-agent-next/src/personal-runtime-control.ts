@@ -1,4 +1,4 @@
-import { DEFAULT_BACKEND_URL } from './constants.js';
+import { postBackendAdmission } from './backend-admission.js';
 import type { BalanceOnlyResult } from './balance-validation.js';
 import { getWorkerDb } from '@kilocode/db/client';
 import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
@@ -18,6 +18,7 @@ import type { HonoContext } from './hono-context.js';
 import { buildTrpcErrorResponse } from './trpc-error.js';
 import { sessionIdSchema, type Env, type ValidatedSessionAccess } from './types.js';
 import { fetchSessionMetadata } from './session/metadata.js';
+import { cloudAgentFeedEnv } from './uts/feed-auth.js';
 
 export const personalRuntimeControlRoutes = Object.fromEntries(
   Object.entries(PERSONAL_RUNTIME_CONTROL_SCOPES).map(([operation, scope]) => [
@@ -56,11 +57,8 @@ export async function admitPersonalRuntimeControl(
   )
     return null;
 
-  const decision = await gate.decide(
-    bearer,
-    { environment: c.env.ENVIRONMENT, feed: c.env.UTS_FEED },
-    operation,
-    promise => ctx?.waitUntil(promise)
+  const decision = await gate.decide(bearer, cloudAgentFeedEnv(c.env), operation, promise =>
+    ctx?.waitUntil(promise)
   );
   if (decision.kind === 'legacy') return null;
   if (decision.kind === 'refused') {
@@ -119,9 +117,15 @@ export async function validatePersonalRuntimeControl(
   let allowedKiloSessionId: string | undefined;
   try {
     const db = getWorkerDb(env.HYPERDRIVE.connectionString);
-    const target = await queryPersonalRuntimeControlTarget(db, kiloUserId, cloudAgentSessionId);
+    const [targetResult, metadataResult] = await Promise.allSettled([
+      queryPersonalRuntimeControlTarget(db, kiloUserId, cloudAgentSessionId),
+      fetchSessionMetadata(env, kiloUserId, cloudAgentSessionId),
+    ]);
+    if (targetResult.status === 'rejected') throw targetResult.reason;
+    const target = targetResult.value;
     if (target) {
-      const metadata = await fetchSessionMetadata(env, kiloUserId, cloudAgentSessionId);
+      if (metadataResult.status === 'rejected') throw metadataResult.reason;
+      const metadata = metadataResult.value;
       if (
         metadata?.identity.userId === kiloUserId &&
         metadata.identity.sessionId === cloudAgentSessionId &&
@@ -153,39 +157,12 @@ export async function validatePersonalRuntimeControlBalance(
   env: Pick<Env, 'KILOCODE_BACKEND_BASE_URL'>,
   authority: PersonalRuntimeControlAuthority
 ): Promise<BalanceOnlyResult> {
-  const response = await fetch(
-    new URL('/api/cloud-agent-next/balance', env.KILOCODE_BACKEND_BASE_URL || DEFAULT_BACKEND_URL),
-    {
-      method: 'POST',
-      // Workerd rejects `redirect: 'error'`; a 3xx surfaces here and fails closed below.
-      redirect: 'manual',
-      headers: {
-        authorization: `Bearer ${authority.bearer}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({ operation: authority.operation, sessionId: authority.cloudSession }),
-    }
-  ).catch(() => null);
-  if (response !== null && response.status >= 300 && response.status < 400) {
-    return {
-      success: false,
-      status: 503,
-      message: 'Cloud Agent balance is temporarily unavailable',
-    };
-  }
-  switch (response?.status) {
-    case 204:
-      return { success: true };
-    case 402:
-      return { success: false, status: 402, message: 'Insufficient credits: $1 minimum required' };
-    case 401:
-    case 403:
-      return { success: false, status: 404, message: 'Session access denied' };
-    default:
-      return {
-        success: false,
-        status: 503,
-        message: 'Cloud Agent balance is temporarily unavailable',
-      };
-  }
+  return postBackendAdmission({
+    backendBaseUrl: env.KILOCODE_BACKEND_BASE_URL,
+    path: '/api/cloud-agent-next/balance',
+    bearer: authority.bearer,
+    body: { operation: authority.operation, sessionId: authority.cloudSession },
+    unavailableMessage: 'Cloud Agent balance is temporarily unavailable',
+    denied: { status: 404, message: 'Session access denied' },
+  });
 }

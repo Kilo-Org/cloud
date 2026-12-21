@@ -205,6 +205,44 @@ describe('usage publisher', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  describe.each([
+    { label: '1-byte', unit: 'a', width: 1 },
+    { label: '2-byte', unit: 'é', width: 2 },
+    { label: '3-byte', unit: '€', width: 3 },
+    { label: '4-byte', unit: '🙂', width: 4 },
+  ])('enforces MAX_USAGE_BYTES with $label UTF-8 padding', ({ unit, width }) => {
+    function sizedEvent(targetBytes: number, latency?: number) {
+      const base = {
+        ...usage,
+        posthog_distinct_id: '',
+        ...(latency === undefined ? {} : { metadata: { ...usage.metadata, latency } }),
+      };
+      const extra = targetBytes - Buffer.byteLength(JSON.stringify(base));
+      const padding = unit.repeat(Math.floor(extra / width)) + 'a'.repeat(extra % width);
+      const event = { ...base, posthog_distinct_id: padding };
+      expect(Buffer.byteLength(JSON.stringify(event))).toBe(targetBytes);
+      return event;
+    }
+
+    it('accepts a serialized payload of exactly MAX_USAGE_BYTES bytes', async () => {
+      const { send, env } = setup();
+      const body = JSON.stringify(sizedEvent(MAX_USAGE_BYTES));
+      expect(Buffer.byteLength(body)).toBe(MAX_USAGE_BYTES);
+      expect((await worker.fetch(request(body), env)).status).toBe(202);
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects a reserialized payload of MAX_USAGE_BYTES + 1 bytes', async () => {
+      const { send, env } = setup();
+      const serialized = JSON.stringify(sizedEvent(MAX_USAGE_BYTES + 1, 1e20));
+      expect(Buffer.byteLength(serialized)).toBe(MAX_USAGE_BYTES + 1);
+      const body = serialized.replace('100000000000000000000', '1e20');
+      expect(Buffer.byteLength(body)).toBeLessThanOrEqual(MAX_USAGE_BYTES);
+      expect((await worker.fetch(request(body), env)).status).toBe(413);
+      expect(send).not.toHaveBeenCalled();
+    });
+  });
+
   it('accepts a legacy record at the boundary that the retired key padding grows', async () => {
     const { send, env } = setup();
     const legacy = {

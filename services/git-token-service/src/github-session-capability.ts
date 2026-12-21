@@ -64,6 +64,7 @@ const GitHubSessionCapabilityClaimsBaseSchema = z.object({
 });
 const GitHubBoundSessionCapabilityClaimsSchema = GitHubSessionCapabilityClaimsBaseSchema.extend({
   version: z.literal(2),
+  readOnly: z.never().optional(),
   outboundContainerId: z.string().min(1),
   permissionScope: z.literal('repository').optional(),
   signing: GitHubCommitSigningClaimSchema.optional(),
@@ -73,10 +74,23 @@ const GitHubTaskSessionCapabilityClaimsSchema = GitHubSessionCapabilityClaimsBas
   outboundContainerId: z.string().min(1),
   taskGrant: githubTaskGrantSchema,
 }).strict();
+const GitHubReadOnlySessionCapabilityClaimsSchema = GitHubBoundSessionCapabilityClaimsSchema.extend(
+  {
+    readOnly: z.literal(true),
+    orgId: z.string().uuid(),
+    integrationId: z.string().uuid(),
+    accessPurpose: z.literal('workflow'),
+    repositoryId: z.number().int().positive().safe(),
+    source: z.literal('installation'),
+    identity: GitHubSessionIdentitySchema.omit({ commitCoAuthor: true }),
+    signing: z.never().optional(),
+  }
+);
 const GitHubSessionCapabilityClaimsSchema = z
-  .discriminatedUnion('version', [
+  .union([
     GitHubBoundSessionCapabilityClaimsSchema,
     GitHubTaskSessionCapabilityClaimsSchema,
+    GitHubReadOnlySessionCapabilityClaimsSchema,
   ])
   .refine(
     claims =>
@@ -109,6 +123,7 @@ export type GitHubCommitSigningClaim = z.infer<typeof GitHubCommitSigningClaimSc
 export type GitHubSessionCapabilitySubject = {
   userId: string;
   outboundContainerId: string;
+  readOnly?: true;
   permissionScope?: 'repository';
   taskGrant?: GitHubTaskGrant;
   /** Sealed only on a personal, non-task-scoped v2 capability. */

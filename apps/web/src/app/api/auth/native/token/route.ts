@@ -20,8 +20,7 @@ import {
   hosted_domain_specials,
   SIGNUP_STEP_UP_METHODS,
 } from '@kilocode/web-shared/lib/auth/constants';
-import { consumeSignInTicket, readSignInTicket } from '@/lib/auth/passkey';
-import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { consumeSignInTicket, readSignInTicketWithUserAndSsoAuthority } from '@/lib/auth/passkey';
 import {
   createOrUpdateUser,
   findUserBySignInCodeEmail,
@@ -62,7 +61,6 @@ import {
   revokeDeviceSession,
   type DeviceSessionClaim,
 } from '@/lib/auth/device-sessions';
-import { withCredentialIssuanceReceipt } from '@/lib/auth/credential-issuance-receipts';
 import {
   checkNativeTokenUserRateLimit,
   isNativeTokenAddressRateLimited,
@@ -74,7 +72,9 @@ import {
   getPendingLinkMethods,
   resolvePendingLinkForUser,
 } from '@/lib/auth/pending-link';
-import { captureMessage } from '@sentry/nextjs';
+import { captureException, captureMessage } from '@sentry/nextjs';
+import { redactSecretValues } from '@kilocode/web-shared/lib/observability/sentry-secret-patterns';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import { scheduleNewSignInCheck } from '@/lib/auth/new-sign-in-check';
 import { nativeSignInDevice } from '@/lib/auth/sign-in-context';
@@ -353,6 +353,9 @@ async function settleNativeSignIn(params: {
   const email = result.user.google_user_email;
   const resolvedEligibility = await checkDomainSignInEligibility(email, {
     knownExistingUser: { google_user_email: email },
+    ...(result.verifiedSsoAuthority !== undefined
+      ? { preloadedSsoAuthority: result.verifiedSsoAuthority }
+      : {}),
   });
   if (!resolvedEligibility.ok) {
     return { ok: false, response: eligibilityResponse(resolvedEligibility) };
@@ -372,6 +375,145 @@ async function settleNativeSignIn(params: {
     return { ok: false, response: rateLimited };
   }
   return { ok: true, value: result };
+}
+
+const MAX_SANITIZED_ERROR_MESSAGE_LENGTH = 512;
+const MAX_SANITIZED_ERROR_STACK_LENGTH = 4096;
+const ERROR_CODE_PATTERN = /^[A-Za-z0-9_]{1,64}$/;
+
+function safeErrorProperty(value: unknown, key: string): unknown {
+  if (value === null || (typeof value !== 'object' && typeof value !== 'function')) {
+    return undefined;
+  }
+  try {
+    return (value as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function sanitizePersistenceErrorMessage(raw: string): string {
+  // Bound the input before running the database diagnostic rewrites.
+  let message = raw.slice(0, MAX_SANITIZED_ERROR_MESSAGE_LENGTH * 4);
+  if (/^Failed query:/i.test(message)) {
+    message = message.replace(/\s+params:[\s\S]*$/i, '');
+  } else {
+    message = message.replace(/\nparams:[\s\S]*$/i, '');
+  }
+  // Postgres unique-violation detail names bound key values, and invalid-input
+  // errors quote the input value that failed the cast.
+  message = message.replace(/\bKey\s*\([^)]*\)\s*=\s*\([^)]*\)/gi, 'Key ([redacted])=([redacted])');
+  message = message.replace(/(:\s*)"[^"]*"/g, '$1"[redacted]"');
+  return redactSecretValues(message, MAX_SANITIZED_ERROR_MESSAGE_LENGTH);
+}
+
+/**
+ * Normalizes any thrown value into a bounded, sanitized Error plus the fields
+ * the structured log record carries. A persistence error can embed bound
+ * query parameters, keys, emails, or credentials in its message, detail, and
+ * stack header, so only sanitized copies may leave this function.
+ */
+function sanitizeAttestedKeyPersistenceError(error: unknown): {
+  error: Error;
+  errorName: string;
+  errorMessage: string;
+  errorCode?: string;
+} {
+  const chain: unknown[] = [];
+  const seen = new Set<unknown>();
+  let current = error;
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (current === null || current === undefined || seen.has(current)) {
+      break;
+    }
+    seen.add(current);
+    chain.push(current);
+    const cause = safeErrorProperty(current, 'cause');
+    if (cause === undefined || cause === null) {
+      break;
+    }
+    current = cause;
+  }
+  const root = chain.length > 0 ? chain[chain.length - 1] : error;
+
+  const rawMessage =
+    nonEmptyString(safeErrorProperty(root, 'message')) ??
+    (typeof error === 'string' ? nonEmptyString(error) : undefined) ??
+    nonEmptyString(safeErrorProperty(error, 'message')) ??
+    (typeof root === 'string' ? nonEmptyString(root) : undefined) ??
+    'Unknown error';
+  const rawName =
+    nonEmptyString(safeErrorProperty(error, 'name')) ??
+    nonEmptyString(safeErrorProperty(root, 'name')) ??
+    'Error';
+
+  const errorName = redactSecretValues(rawName, 128);
+  const errorMessage = sanitizePersistenceErrorMessage(rawMessage);
+
+  let errorCode: string | undefined;
+  for (let index = chain.length - 1; index >= 0; index -= 1) {
+    const rawCode = safeErrorProperty(chain[index], 'code');
+    const code =
+      typeof rawCode === 'string'
+        ? rawCode
+        : typeof rawCode === 'number'
+          ? String(rawCode)
+          : undefined;
+    if (code !== undefined && ERROR_CODE_PATTERN.test(code)) {
+      errorCode = code;
+      break;
+    }
+  }
+
+  const rawStack =
+    nonEmptyString(safeErrorProperty(error, 'stack')) ??
+    nonEmptyString(safeErrorProperty(root, 'stack'));
+  const sanitized = new Error(errorMessage);
+  sanitized.name = errorName;
+  if (rawStack !== undefined) {
+    const framesAt = rawStack.search(/\n\s*at /);
+    const frames = framesAt === -1 ? '' : rawStack.slice(framesAt);
+    sanitized.stack = redactSecretValues(
+      `${errorName}: ${errorMessage}${frames}`,
+      MAX_SANITIZED_ERROR_STACK_LENGTH
+    );
+  }
+  return {
+    error: sanitized,
+    errorName,
+    errorMessage,
+    ...(errorCode !== undefined ? { errorCode } : {}),
+  };
+}
+
+function recordAttestedKeyPersistenceFailure(params: {
+  error: unknown;
+  platform: string;
+  supportsRefresh: boolean;
+}): void {
+  const details = sanitizeAttestedKeyPersistenceError(params.error);
+  captureException(details.error, {
+    tags: {
+      operation: 'native_attested_key_persist',
+      platform: params.platform,
+      supportsRefresh: params.supportsRefresh ? 'true' : 'false',
+      ...(details.errorCode !== undefined ? { errorCode: details.errorCode } : {}),
+    },
+  });
+  warnExceptInTest(
+    JSON.stringify({
+      event: 'native_attested_key_persist_failed_after_settlement',
+      platform: params.platform,
+      supportsRefresh: params.supportsRefresh,
+      errorName: details.errorName,
+      errorMessage: details.errorMessage,
+      ...(details.errorCode !== undefined ? { errorCode: details.errorCode } : {}),
+    })
+  );
 }
 
 /**
@@ -415,6 +557,11 @@ async function createNativeSignInSession(params: {
       return { ok: false, response: NextResponse.json({ error: 'BLOCKED' }, { status: 403 }) };
     }
     captureMessage('native_attested_key_persist_failed_after_settlement');
+    recordAttestedKeyPersistenceFailure({
+      error,
+      platform: admission.platform,
+      supportsRefresh: Boolean(supportsRefresh),
+    });
   }
   try {
     if (supportsRefresh) {
@@ -489,29 +636,21 @@ async function deliverNativeSignIn(params: {
       { deviceSessionId: session.sessionId },
       { expiresIn: TOKEN_EXPIRY.thirtyDays, secret: await params.signingSecret }
     );
-    // The session is committed and the 30-day key signed before this response exists.
-    return withCredentialIssuanceReceipt(
-      NextResponse.json(
-        { token, created, ...(pendingLink ? { pendingLink } : {}) },
-        { status: 200 }
-      ),
-      { route: 'native_token', returnedRefresh: false }
+    return NextResponse.json(
+      { token, created, ...(pendingLink ? { pendingLink } : {}) },
+      { status: 200 }
     );
   }
 
-  // The session and its signed pair are committed before this response exists.
-  return withCredentialIssuanceReceipt(
-    NextResponse.json(
-      {
-        token: session.credentials.token,
-        refreshToken: session.credentials.refreshToken,
-        expiresIn: session.credentials.expiresIn,
-        created,
-        ...(pendingLink ? { pendingLink } : {}),
-      },
-      { status: 200 }
-    ),
-    { route: 'native_token', returnedRefresh: true }
+  return NextResponse.json(
+    {
+      token: session.credentials.token,
+      refreshToken: session.credentials.refreshToken,
+      expiresIn: session.credentials.expiresIn,
+      created,
+      ...(pendingLink ? { pendingLink } : {}),
+    },
+    { status: 200 }
   );
 }
 
@@ -699,12 +838,12 @@ async function passkeySignIn(
   attempt: AuthAuditAttempt,
   signingSecret: Promise<string>
 ): Promise<Response> {
-  const ticket = await readSignInTicket(data.ticket);
-  if (!ticket) {
+  const resolved = await readSignInTicketWithUserAndSsoAuthority(data.ticket);
+  if (!resolved) {
     return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
   }
 
-  const user = await findUserById(ticket.kilo_user_id);
+  const { ticket, user, ssoAuthority } = resolved;
   attempt.userId = ticket.kilo_user_id;
   attempt.email = user?.google_user_email ?? null;
   if (!user) {
@@ -723,6 +862,7 @@ async function passkeySignIn(
   // Same forced-SSO and blacklist gate every other native provider passes.
   const eligibility = await checkDomainSignInEligibility(user.google_user_email, {
     knownExistingUser: { google_user_email: user.google_user_email },
+    ...(ssoAuthority !== undefined ? { preloadedSsoAuthority: ssoAuthority } : {}),
   });
   if (!eligibility.ok) {
     return eligibilityResponse(eligibility);

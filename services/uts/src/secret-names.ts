@@ -18,12 +18,10 @@ export const UTS_SECRET_NAMES = [
   'SIGNIN_WORKOS_API_KEY',
   'UTS_MAILGUN_SENDING_KEY',
   'UTS_TURNSTILE_SECRET_KEY',
-  'ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY',
   'UTS_RUNTIME_DELEGATION_PEPPER',
   'CLIENT_GEO_HASH_KEY',
   // The privileged-DO RPC caller-auth keys (src/dos/rpc-auth.ts), granted by the `uts` STS policy.
-  // Read as optional bundle values: until the manager holds values, both read absent and DO RPC
-  // rides its legacy dual-accept path, so boot and every request keep working unprovisioned.
+  // DO RPC is unavailable until a usable primary key is provisioned.
   'UTS_DO_RPC_HMAC_KEY',
   'UTS_DO_RPC_HMAC_KEY_PREVIOUS',
 ] as const;

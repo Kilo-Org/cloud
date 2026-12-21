@@ -49,6 +49,7 @@ import { unifiedSessionsRouter } from '@/routers/unified-sessions-router';
 import { activeSessionsRouter } from '@/routers/active-sessions-router';
 import { usageAnalyticsRouter } from '@/routers/usage-analytics-router';
 import { autoRoutingAnalyticsRouter } from '@/routers/auto-routing-analytics-router';
+import { autoRoutingRouter } from '@/routers/auto-routing-router';
 import { requestLogsRouter } from '@/routers/request-logs-router';
 import { modelPreferencesRouter } from '@/routers/model-preferences-router';
 import { githubPrReviewRouter } from '@/routers/github-pr-review-router';
@@ -59,11 +60,10 @@ import { factoryRouter } from '@/routers/factory-router';
 import { spendAlertRouter } from '@/routers/spend-alert-router';
 import { customRouterBenchmarksRouter } from '@/routers/custom-router-benchmarks-router';
 import { agentBriefingRouter } from '@/routers/agent-briefing-router';
-import { personalVercelComputeRouter } from '@/routers/organizations/organization-vercel-compute-router';
 import { computeBillingRouter } from '@/routers/compute-billing-router';
 import { customLlmDataConsentRouter } from '@/routers/custom-llm-data-consent-router';
+import { publicReportsRouter } from '@/routers/public-reports-router';
 export const rootRouter = createTRPCRouter({
-  vercelCompute: personalVercelComputeRouter,
   awsCompute: personalAwsComputeRouter,
   test: testRouter,
   organizations: organizationsRouter,
@@ -115,6 +115,7 @@ export const rootRouter = createTRPCRouter({
   activeSessions: activeSessionsRouter,
   usageAnalytics: usageAnalyticsRouter,
   autoRoutingAnalytics: autoRoutingAnalyticsRouter,
+  autoRouting: autoRoutingRouter,
   requestLogs: requestLogsRouter,
   modelPreferences: modelPreferencesRouter,
   githubPrReview: githubPrReviewRouter,
@@ -127,6 +128,7 @@ export const rootRouter = createTRPCRouter({
   agentBriefing: agentBriefingRouter,
   computeBilling: computeBillingRouter,
   customLlmDataConsent: customLlmDataConsentRouter,
+  publicReports: publicReportsRouter,
 });
 // export type definition of API
 export type RootRouter = typeof rootRouter;

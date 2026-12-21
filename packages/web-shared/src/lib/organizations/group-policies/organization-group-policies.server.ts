@@ -73,6 +73,25 @@ export async function lockOrganizationGroupPolicy(tx: DrizzleTransaction, organi
   `);
 }
 
+export async function lockOrganizationGroupPolicies(
+  tx: DrizzleTransaction,
+  organizationIds: readonly string[]
+): Promise<void> {
+  if (organizationIds.length === 0) return;
+  const orderedIds = [...new Set(organizationIds.map(id => id.toLowerCase()))].sort();
+  await tx.execute(sql`
+    WITH ordered_locks AS MATERIALIZED (
+      SELECT org_id
+      FROM unnest(${sql.param(orderedIds)}::text[]) WITH ORDINALITY AS u(org_id, ord)
+      ORDER BY ord
+    )
+    SELECT pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtextextended('organization-group-policy:' || lower(org_id), 0)
+    )
+    FROM ordered_locks
+  `);
+}
+
 export async function createOrganizationGroupPolicySettingsRow(
   tx: DrizzleTransaction,
   organizationId: string,

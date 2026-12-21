@@ -36,7 +36,6 @@ import {
   customRouterErrorResponse,
   DEPENDENCY_RETRY_AFTER_SECONDS,
   loadPayerBalanceUsd,
-  loadOrganizationBalanceUsd,
   type Caller,
 } from './caller-auth';
 import {
@@ -133,7 +132,8 @@ async function requireEvalPayerPaidUsageBalance(caller: Caller): Promise<void> {
   if (canSpendPaidUsage(caller.userBalanceMicrodollars / 1_000_000)) return;
   if (
     caller.organizationId !== null &&
-    canSpendPaidUsage(await loadOrganizationBalanceUsd(caller.db, caller.organizationId))
+    caller.organizationBalanceMicrodollars !== null &&
+    canSpendPaidUsage(caller.organizationBalanceMicrodollars / 1_000_000)
   ) {
     return;
   }
@@ -384,7 +384,7 @@ async function loadEditableRouter(
   }
   requirePaidUsageBalance(
     router.ownerType === 'org'
-      ? await loadOrganizationBalanceUsd(caller.db, router.ownerId)
+      ? (caller.organizationBalanceMicrodollars ?? 0) / 1_000_000
       : caller.userBalanceMicrodollars / 1_000_000
   );
   return router;

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { EventEmitter } from 'node:events';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,6 +17,7 @@ import {
   GH_STACK_EXTENSIONS_ROOT,
 } from '../../../src/shared/runtime-distribution.js';
 import {
+  cleanupFailedKiloStartup,
   cleanupStaleKiloPidfiles,
   createKiloRuntime,
   createKiloRuntimes,
@@ -26,6 +28,7 @@ import {
   liveRuntimeClient,
   parseKiloPidfile,
   prepareKiloFilesystem,
+  watchKiloProcessExit,
   type KiloFeedCallbacks,
   type KiloProcess,
   type KiloProcessSpawner,
@@ -406,7 +409,7 @@ describe('prepareKiloFilesystem', () => {
       feed: createFeedFactory(),
       scheduler: createScheduler(),
       probe: createProbe(true),
-      sandboxProvider: 'vercel',
+      sandboxProvider: 'aws-ec2',
       artifacts: true,
       prepareFilesystem: async (_env, _directory, sandboxProvider, enabled) => {
         providers.push(sandboxProvider);
@@ -414,7 +417,7 @@ describe('prepareKiloFilesystem', () => {
       },
     });
     await runtime.ensure();
-    expect(providers).toEqual(['vercel']);
+    expect(providers).toEqual(['aws-ec2']);
     expect(artifacts).toEqual([true]);
     await runtime.shutdown();
   });
@@ -693,6 +696,90 @@ describe('Kilo startup lifecycle', () => {
   });
 });
 
+describe('Kilo catalog recovery restart', () => {
+  function setup(options: { idle?: () => boolean | Promise<boolean> } = {}) {
+    const spawner = createSpawner();
+    const feed = createFeedFactory();
+    const probe = createProbe(true);
+    const scheduler = createScheduler();
+    const created = createRuntime({
+      spawner,
+      feed,
+      probe,
+      scheduler,
+      isIdle: options.idle ?? (() => true),
+    });
+    return { ...created, spawner, feed };
+  }
+
+  it('restarts a healthy idle runtime with the catalog reason and diagnostic', async () => {
+    const h = setup();
+    const first = await h.runtime.ensure();
+    expect(await h.runtime.restartIdleCatalog(() => true)).toBe(true);
+    expect(h.spawner.spawnCount()).toBe(2);
+    expect(h.restarts).toEqual([{ reason: 'catalog' }]);
+    expect(h.nativeDiagnostics).toContainEqual({
+      event: 'wrapper.lifecycle',
+      fields: { phase: 'kilo_restarting', kiloRestartReason: 'catalog' },
+    });
+    expect(h.nativeDiagnostics).toContainEqual({
+      event: 'wrapper.lifecycle',
+      fields: { phase: 'kilo_restarted', kiloRestartReason: 'catalog' },
+    });
+    expect(h.logs.some(line => line.includes('reason=catalog'))).toBe(true);
+    const second = await h.runtime.ensure();
+    expect(second).not.toBe(first);
+    expect(h.runtime.isRetiredClient(first)).toBe(true);
+    await h.runtime.shutdown();
+  });
+
+  it('refuses when the caller does not authorize the restart', async () => {
+    const h = setup();
+    await h.runtime.ensure();
+    expect(await h.runtime.restartIdleCatalog(() => false)).toBe(false);
+    expect(h.spawner.spawnCount()).toBe(1);
+    expect(h.restarts).toEqual([]);
+    await h.runtime.shutdown();
+  });
+
+  it('refuses while a terminal keeps the runtime busy', async () => {
+    const h = setup({ idle: () => false });
+    await h.runtime.ensure();
+    expect(await h.runtime.restartIdleCatalog(() => true)).toBe(false);
+    expect(h.spawner.spawnCount()).toBe(1);
+    expect(h.restarts).toEqual([]);
+    await h.runtime.shutdown();
+  });
+
+  it('refuses while an observed session execution keeps the runtime busy', async () => {
+    const h = setup();
+    await h.runtime.ensure();
+    const feed = h.feed.feeds.at(-1);
+    if (!feed) throw new Error('feed was not opened');
+    feed.callbacks.onEvent({
+      type: 'session.status',
+      properties: { sessionID: 'ses_busy', status: { type: 'busy' } },
+      nativeRuntimeId: feed.nativeRuntimeId,
+    });
+    await waitFor(() => h.runtime.sessionState('ses_busy') !== undefined);
+    expect(await h.runtime.restartIdleCatalog(() => true)).toBe(false);
+    expect(h.spawner.spawnCount()).toBe(1);
+    expect(h.restarts).toEqual([]);
+    await h.runtime.shutdown();
+  });
+
+  it('refuses after the caller cancels', async () => {
+    const h = setup();
+    await h.runtime.ensure();
+    const controller = new AbortController();
+    controller.abort(new Error('Stopped'));
+    expect(await h.runtime.restartIdleCatalog(() => true, controller.signal)).toBe(false);
+    expect(h.spawner.spawnCount()).toBe(1);
+    expect(h.restarts).toEqual([]);
+    await h.runtime.shutdown();
+  });
+});
+
 describe('parseKiloPidfile', () => {
   it('accepts a well-formed record and rejects anything else', () => {
     expect(parseKiloPidfile('{"pid":12,"startTime":"345"}')).toEqual({ pid: 12, startTime: '345' });
@@ -700,6 +787,47 @@ describe('parseKiloPidfile', () => {
     expect(parseKiloPidfile('{"pid":0,"startTime":"1"}')).toBeUndefined();
     expect(parseKiloPidfile('{"pid":12,"startTime":"abc"}')).toBeUndefined();
     expect(parseKiloPidfile('{"pid":12}')).toBeUndefined();
+  });
+});
+
+describe('Kilo process environment cleanup', () => {
+  it('resolves the process exit when environment cleanup throws', async () => {
+    const watcher = new EventEmitter() as EventEmitter & { pid?: number };
+    let cleaned = 0;
+    const exited = watchKiloProcessExit(watcher, () => {
+      cleaned += 1;
+      throw new Error('cleanup failed');
+    });
+    watcher.emit('exit', 1, null);
+    await exited;
+    expect(cleaned).toBe(1);
+  });
+
+  it('resolves the process exit when spawn fails before a pid exists', async () => {
+    const watcher = new EventEmitter() as EventEmitter & { pid?: number };
+    let cleaned = 0;
+    const exited = watchKiloProcessExit(watcher, () => {
+      cleaned += 1;
+    });
+    watcher.emit('error', new Error('spawn failed'));
+    await exited;
+    expect(cleaned).toBe(1);
+  });
+
+  it('cleans the environment after a failed startup only when stop confirms exit', async () => {
+    let cleaned = 0;
+    const cleanup = (): void => {
+      cleaned += 1;
+    };
+    await cleanupFailedKiloStartup(Promise.resolve(false), cleanup);
+    expect(cleaned).toBe(0);
+    await cleanupFailedKiloStartup(Promise.reject(new Error('stop failed')), cleanup);
+    expect(cleaned).toBe(0);
+    await cleanupFailedKiloStartup(Promise.resolve(true), () => {
+      throw new Error('cleanup failed');
+    });
+    await cleanupFailedKiloStartup(Promise.resolve(true), cleanup);
+    expect(cleaned).toBe(1);
   });
 });
 

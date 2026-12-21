@@ -1,16 +1,22 @@
 /* eslint-disable max-lines -- Comprehensive test suite covering all feature states; splitting would obscure coverage relationships. */
 import { describe, expect, it } from 'vitest';
+import type { z } from 'zod';
 import {
   WORKFLOW_INDEX_ENTRY_COUNT,
   WORKFLOW_SEARCH_RESULT_COUNT,
   MAX_WORKFLOW_SCRIPT_LENGTH,
   MAX_WORKFLOW_NAME_LENGTH,
+  MAX_WORKFLOW_DESCRIPTION_LENGTH,
+  agentWorkflowBaseSchema,
   agentWorkflowSchema,
   agentWorkflowInputSchema,
+  agentWorkflowMetadataSchema,
+  pendingAgentWorkflowDraftSchema,
   storedAgentWorkflowsSchema,
   findMissingRequiredParams,
   formatAgentWorkflowIndex,
   formatMissingParamsError,
+  formatWorkflowScope,
   hashWorkflowScript,
   isWorkflowApproved,
   matchesWorkflowScope,
@@ -69,6 +75,122 @@ describe('workflow schemas', () => {
       script: 's'.repeat(MAX_WORKFLOW_SCRIPT_LENGTH + 1),
     });
     expect(result.success).toBe(false);
+  });
+
+  it('enforces shared description and name length limits across all derived schemas', () => {
+    const identities = { createdAt: 1, id: 'abc', updatedAt: 2 };
+    const cases: {
+      build: (description: string, name: string) => unknown;
+      schema: z.ZodType;
+    }[] = [
+      {
+        build: (description: string, name: string) => ({
+          description,
+          name,
+          scopeOrigin: 'https://example.com',
+          script: 'return 1;',
+        }),
+        schema: agentWorkflowBaseSchema,
+      },
+      {
+        build: (description: string, name: string) => ({
+          ...identities,
+          description,
+          name,
+          scopeOrigin: 'https://example.com',
+          script: 'return 1;',
+        }),
+        schema: agentWorkflowSchema,
+      },
+      {
+        build: (description: string, name: string) => ({
+          ...identities,
+          description,
+          name,
+          scopeOrigin: 'https://example.com',
+        }),
+        schema: agentWorkflowMetadataSchema,
+      },
+      {
+        build: (description: string, name: string) => ({
+          description,
+          name,
+          scopeOrigin: 'https://example.com',
+          script: 'return 1;',
+        }),
+        schema: agentWorkflowInputSchema,
+      },
+      {
+        build: (description: string, name: string) => ({
+          createdAt: 1,
+          description,
+          name,
+          scopeOrigin: 'https://example.com',
+          script: 'return 1;',
+        }),
+        schema: pendingAgentWorkflowDraftSchema,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const tooLongDescription = testCase.schema.safeParse(
+        testCase.build('d'.repeat(MAX_WORKFLOW_DESCRIPTION_LENGTH + 1), 'test')
+      );
+      expect(tooLongDescription.success).toBe(false);
+      const tooLongName = testCase.schema.safeParse(
+        testCase.build('desc', 'n'.repeat(MAX_WORKFLOW_NAME_LENGTH + 1))
+      );
+      expect(tooLongName.success).toBe(false);
+    }
+  });
+
+  it('strips script from agentWorkflowMetadataSchema output', () => {
+    const result = agentWorkflowMetadataSchema.safeParse({
+      createdAt: 1,
+      description: 'desc',
+      id: 'abc',
+      name: 'test',
+      scopeOrigin: 'https://example.com',
+      script: 'return 1;',
+      updatedAt: 2,
+    });
+    expect(result.success).toBe(true);
+    /* eslint-disable jest/no-conditional-in-test, jest/no-conditional-expect -- Discriminated union narrowing with preceding runtime assertion. */
+    if (result.success) {
+      expect(result.data).not.toHaveProperty('script');
+    }
+    /* eslint-enable jest/no-conditional-in-test, jest/no-conditional-expect */
+  });
+
+  it('accepts null draft pathPrefix and startUrl while keeping omitted keys absent', () => {
+    const withNulls = pendingAgentWorkflowDraftSchema.safeParse({
+      createdAt: 1,
+      description: 'desc',
+      name: 'test',
+      pathPrefix: null,
+      scopeOrigin: 'https://example.com',
+      script: 'return 1;',
+      startUrl: null,
+    });
+    expect(withNulls.success).toBe(true);
+    const omitted = pendingAgentWorkflowDraftSchema.safeParse({
+      createdAt: 1,
+      description: 'desc',
+      name: 'test',
+      scopeOrigin: 'https://example.com',
+      script: 'return 1;',
+    });
+    expect(omitted.success).toBe(true);
+    /* eslint-disable jest/no-conditional-in-test, jest/no-conditional-expect -- Discriminated union narrowing with preceding runtime assertion. */
+    if (withNulls.success) {
+      expect(withNulls.data.pathPrefix).toBeNull();
+      expect(withNulls.data.startUrl).toBeNull();
+    }
+    if (omitted.success) {
+      expect(Object.hasOwn(omitted.data, 'pathPrefix')).toBe(false);
+      expect(Object.hasOwn(omitted.data, 'startUrl')).toBe(false);
+    }
+    /* eslint-enable jest/no-conditional-in-test, jest/no-conditional-expect */
   });
 
   it('storedAgentWorkflowsSchema accepts unknown array entries', () => {
@@ -463,10 +585,10 @@ describe('cross-site workflow search', () => {
     name: 'Google Flights Search',
     scopeOrigin: 'https://www.google.com',
     script: '1',
-    updatedAt: 50,
+    updatedAt: 200,
   });
   const local = workflow({
-    description: 'Reads the cart',
+    description: 'Reads the cart search results',
     id: 'cart',
     name: 'Cart reader',
     scopeOrigin: 'https://shop.example.com',
@@ -484,19 +606,36 @@ describe('cross-site workflow search', () => {
   });
 
   it('ranks in-scope matches before out-of-scope matches', () => {
-    const both = searchAgentWorkflows([flights, local], 'https://shop.example.com/page', 'reads');
-    expect(both.map(entry => entry.id)).toStrictEqual(['cart']);
-
-    const searchAll = searchAgentWorkflows(
+    const results = searchAgentWorkflows(
       [flights, local],
       'https://shop.example.com/page',
       'search'
     );
-    expect(searchAll.map(entry => entry.id)).toStrictEqual(['flights']);
+    expect(results.map(entry => entry.id)).toStrictEqual(['cart', 'flights']);
   });
 
   it('still lists only in-scope workflows without a query', () => {
     const results = searchAgentWorkflows([flights, local], 'https://shop.example.com/page');
     expect(results.map(entry => entry.id)).toStrictEqual(['cart']);
+  });
+});
+
+describe('workflow scope formatting', () => {
+  it('joins the scope origin and path prefix', () => {
+    expect(
+      formatWorkflowScope({ pathPrefix: '/admin', scopeOrigin: 'https://shop.example.com' })
+    ).toBe('https://shop.example.com/admin');
+  });
+
+  it('omits absent, empty, or null path prefixes', () => {
+    expect(formatWorkflowScope({ scopeOrigin: 'https://shop.example.com' })).toBe(
+      'https://shop.example.com'
+    );
+    expect(formatWorkflowScope({ pathPrefix: '', scopeOrigin: 'https://shop.example.com' })).toBe(
+      'https://shop.example.com'
+    );
+    expect(formatWorkflowScope({ pathPrefix: null, scopeOrigin: 'https://shop.example.com' })).toBe(
+      'https://shop.example.com'
+    );
   });
 });

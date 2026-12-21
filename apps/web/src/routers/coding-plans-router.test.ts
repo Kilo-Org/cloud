@@ -11,7 +11,11 @@ import { getBytePlusUsage } from '@/lib/coding-plans/byteplus-usage';
 import { CodingPlanUsageError } from '@/lib/coding-plans/usage-contract';
 import { CODING_PLAN_IDS } from '@/lib/coding-plans/pricing';
 import type { RedisClient } from '@kilocode/web-shared/lib/redis';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { rootRouter } from '@/routers/root-router';
 import { sealedInventoryColumns } from '@/tests/helpers/coding-plan-inventory.helper';
 import {
   isFakeByokKmsRequest,
@@ -30,10 +34,6 @@ import {
   kilocode_users,
 } from '@kilocode/db/schema';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
-  BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'test-byteplus-access',
-}));
 jest.mock('@/lib/coding-plans/byteplus-usage', () => ({
   getBytePlusUsage: jest.fn(),
 }));
@@ -47,7 +47,11 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
     set: jest.fn(),
     del: jest.fn(),
   };
-  return { redisClient, getRedisClient: async () => redisClient };
+  return {
+    redisClient,
+    getRedisClient: async () => redisClient,
+    getReplicaReadRedisClient: async () => redisClient,
+  };
 });
 const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
   '@kilocode/web-shared/lib/redis'
@@ -67,6 +71,22 @@ const mockedGetBytePlusUsage = jest.mocked(getBytePlusUsage);
 const mockedRedisGet = jest.mocked(redisClient.get);
 const mockedRedisSet = jest.mocked(redisClient.set);
 const mockedRedisDel = jest.mocked(redisClient.del);
+const createRootCaller = createCallerFactory(rootRouter);
+
+async function createScopeCallerForUser(
+  userId: string,
+  scope: {
+    signedOrganizationId?: string;
+    utsSignedOrganizationId?: string;
+    utsPersonalScopeOnly?: true;
+  }
+) {
+  const user = await findUserById(userId);
+  if (!user) {
+    throw new Error(`Test user not found: ${userId}`);
+  }
+  return createRootCaller({ user, ...scope });
+}
 
 function inventoryEntry(key: string, upstreamPlanId = `minimax-plan-${crypto.randomUUID()}`) {
   return `${key}::${upstreamPlanId}`;
@@ -214,9 +234,12 @@ function usageResponse() {
 
 useFakeByokKms();
 
+const originalSecretRead = globalThis.__kilocodeServerSecretRead;
+
 beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
+    BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'test-byteplus-access',
     BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY: 'synthetic-byteplus-secret',
   });
   mockedGetBytePlusUsage.mockResolvedValue({
@@ -248,6 +271,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  globalThis.__kilocodeServerSecretRead = originalSecretRead;
   jest.restoreAllMocks();
   await db.delete(coding_plan_availability_intents);
   await db.delete(coding_plan_terms);
@@ -761,6 +785,18 @@ describe('coding plans router', () => {
       planId: BYTEPLUS_PLAN_ID,
       idempotencyKey: 'byteplus-usage',
     });
+
+    delete process.env.BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID;
+    delete process.env.BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY;
+    installServerSecretRead(
+      Object.assign(
+        async (name: string, fallback: string) => {
+          if (name.startsWith('BYTEPLUS_CODING_PLAN_')) throw new Error('STS is unavailable');
+          return fallback;
+        },
+        { fromSts: (name: string) => name.startsWith('BYTEPLUS_CODING_PLAN_') }
+      )
+    );
 
     const subscriptions = await ownerCaller.codingPlans.listSubscriptions();
     const detail = await ownerCaller.codingPlans.getSubscriptionDetail({
@@ -2289,5 +2325,72 @@ describe('coding plans router', () => {
         currentWaitlistTotal: 3,
       },
     });
+  });
+
+  it.each([
+    ['legacy organization-bound token', { signedOrganizationId: crypto.randomUUID() }],
+    ['UTS organization-bound token', { utsSignedOrganizationId: crypto.randomUUID() }],
+  ] as const)(
+    'rejects %s across all personal procedures without side effects',
+    async (_label, scope) => {
+      const user = await insertTestUser({
+        total_microdollars_acquired: COST_MICRODOLLARS,
+        microdollars_used: 0,
+      });
+      const inventory = await insertInventory({ status: 'assigned' });
+      const [subscription] = await db
+        .insert(coding_plan_subscriptions)
+        .values(
+          subscriptionValues(user.id, {
+            status: 'active',
+            key_inventory_id: inventory.id,
+          })
+        )
+        .returning({ id: coding_plan_subscriptions.id });
+      const caller = await createScopeCallerForUser(user.id, scope);
+
+      const calls = [
+        () => caller.codingPlans.catalog(),
+        () => caller.codingPlans.listSubscriptions(),
+        () => caller.codingPlans.getSubscriptionDetail({ subscriptionId: subscription.id }),
+        () => caller.codingPlans.getUsage({ subscriptionId: subscription.id }),
+        () => caller.codingPlans.getBillingHistory({ subscriptionId: subscription.id }),
+        () =>
+          caller.codingPlans.subscribe({
+            planId: BYTEPLUS_PLAN_ID,
+            idempotencyKey: 'org-scoped-subscribe',
+          }),
+        () => caller.codingPlans.requestAvailabilityNotification({ planId: BYTEPLUS_PRO_PLAN_ID }),
+        () => caller.codingPlans.cancel({ subscriptionId: subscription.id }),
+      ];
+
+      for (const call of calls) {
+        await expect(call()).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Organization does not match the credential',
+        });
+      }
+
+      const [unchanged] = await db
+        .select()
+        .from(coding_plan_subscriptions)
+        .where(eq(coding_plan_subscriptions.id, subscription.id));
+      expect(unchanged).toMatchObject({ status: 'active', cancel_at_period_end: false });
+      expect(await db.select().from(coding_plan_availability_intents)).toHaveLength(0);
+      const [updatedUser] = await db
+        .select()
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, user.id));
+      expect(updatedUser).toMatchObject({ microdollars_used: 0 });
+      expect(updatedUser.total_microdollars_acquired).toBe(COST_MICRODOLLARS);
+    }
+  );
+
+  it('allows personal-scope-only UTS tokens on personal procedures', async () => {
+    const user = await insertTestUser();
+    const caller = await createScopeCallerForUser(user.id, { utsPersonalScopeOnly: true });
+
+    await expect(caller.codingPlans.listSubscriptions()).resolves.toEqual([]);
+    await expect(caller.codingPlans.catalog()).resolves.toEqual(expect.any(Array));
   });
 });

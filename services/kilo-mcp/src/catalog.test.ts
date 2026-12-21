@@ -1,8 +1,9 @@
 import { Validator, type Schema } from '@cfworker/json-schema';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import bundledCatalog from '../catalog.json';
+import { callCatalogEndpoint } from './call';
 import { searchCatalog } from './search';
-import type { Catalog } from './types';
+import type { Catalog, ForwardedAuth } from './types';
 
 const catalog = bundledCatalog as Catalog;
 const organizationId = '12345678-1234-4234-8234-123456789abc';
@@ -94,6 +95,55 @@ describe.each([
         expect(validator.validate({ ...input, ...variant, egressAudit: false }).valid).toBe(true);
         expect(validator.validate({ ...input, ...variant, egressAudit: 'true' }).valid).toBe(false);
       }
+    }
+  );
+});
+
+describe('byok catalog', () => {
+  const auth: ForwardedAuth = {
+    credential: 'legacy',
+    authorization: 'Bearer tok_byok',
+    kiloUserId: 'user-byok',
+    clientId: 'client-byok',
+  };
+
+  it('rejects unsupported provider ids in byok.create without an open schema branch', () => {
+    const validator = new Validator(catalog['byok.create'].inputSchema as Schema, '2020-12');
+    expect(validator.validate({ provider_id: 'anthropic', api_key: 'sk-test' }).valid).toBe(true);
+    expect(
+      validator.validate({ provider_id: 'private-a1b2c3d4e5', api_key: 'sk-test' }).valid
+    ).toBe(true);
+    expect(validator.validate({ provider_id: 'venice', api_key: 'sk-test' }).valid).toBe(false);
+    expect(validator.validate({ provider_id: 'cloudflare', api_key: 'sk-test' }).valid).toBe(false);
+    expect(
+      validator.validate({ provider_id: 'xprivate-a1b2c3d4e5', api_key: 'sk-test' }).valid
+    ).toBe(false);
+    expect(
+      validator.validate({ provider_id: 'private-a1b2c3d4e5x', api_key: 'sk-test' }).valid
+    ).toBe(false);
+  });
+
+  it.each(['byok.list', 'byok.listProviders'])(
+    'forwards ?input={} when %s is called without input',
+    async path => {
+      const fetchImpl = vi.fn(
+        async () =>
+          new Response(JSON.stringify({ result: { data: [] } }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+      );
+      await callCatalogEndpoint({
+        catalog,
+        path,
+        input: undefined,
+        auth,
+        webBaseUrl: 'https://app.kilo.ai',
+        fetchImpl,
+      });
+      const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+      expect(url).toBe(`https://app.kilo.ai/api/trpc/${path}?input=%7B%7D`);
+      expect(init.method).toBe('GET');
     }
   );
 });

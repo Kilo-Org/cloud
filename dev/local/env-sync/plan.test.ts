@@ -82,7 +82,6 @@ test('local Code Review uses the loopback Cloud Agent URL instead of the product
   const { vars } = renderStrictWorker('services/code-review-infra');
   const port = getService('cloud-agent-next').port;
   assert.equal(vars.CLOUD_AGENT_NEXT_URL, `http://localhost:${port}`);
-  assert.equal(vars.CLOUD_AGENT_NEXT_CALLER_AUTH, undefined);
 });
 
 test('local webhook dispatch mints only against the loopback broker and calls the dev Cloud Agent', () => {
@@ -162,13 +161,27 @@ function withFakePnpm(output: string, fn: () => void): void {
   }
 }
 
-test('overrides the pulled web attachment bucket for nextjs development-local output', () => {
-  const repo = createRepo({
-    '.env.local': 'CLOUD_AGENT_R2_ATTACHMENTS_BUCKET_NAME=cloud-agent-attachments\n',
+function realWebEnvFiles(): Record<string, string> {
+  return {
+    'config/env/targets.yaml': fs.readFileSync(
+      new URL('../../../config/env/targets.yaml', import.meta.url),
+      'utf-8'
+    ),
+    'config/env/local.yaml': fs.readFileSync(
+      new URL('../../../config/env/local.yaml', import.meta.url),
+      'utf-8'
+    ),
     'apps/web/.env.development.local.example': fs.readFileSync(
       new URL('../../../apps/web/.env.development.local.example', import.meta.url),
       'utf-8'
     ),
+  };
+}
+
+test('overrides the pulled web attachment bucket for nextjs development-local output', () => {
+  const repo = createRepo({
+    '.env.local': 'CLOUD_AGENT_R2_ATTACHMENTS_BUCKET_NAME=cloud-agent-attachments\n',
+    ...realWebEnvFiles(),
   });
   try {
     const plan = computePlan(repo.root, new Set(['nextjs']));
@@ -191,10 +204,7 @@ test('overrides the pulled web attachment bucket for nextjs development-local ou
 test('generates the auto routing worker URL for local Next.js', () => {
   const repo = createRepo({
     '.env.local': '',
-    'apps/web/.env.development.local.example': fs.readFileSync(
-      new URL('../../../apps/web/.env.development.local.example', import.meta.url),
-      'utf-8'
-    ),
+    ...realWebEnvFiles(),
   });
   try {
     const plan = computePlan(repo.root, new Set(['nextjs']));
@@ -215,10 +225,7 @@ test('generates the auto routing worker URL for local Next.js', () => {
 test('generates the user data export Worker URL for local Next.js', () => {
   const repo = createRepo({
     '.env.local': '',
-    'apps/web/.env.development.local.example': fs.readFileSync(
-      new URL('../../../apps/web/.env.development.local.example', import.meta.url),
-      'utf-8'
-    ),
+    ...realWebEnvFiles(),
   });
   try {
     const plan = computePlan(repo.root, new Set(['nextjs']));
@@ -242,10 +249,7 @@ test('generates the session ingest Worker URL for local Next.js', () => {
   // throws PRECONDITION_FAILED ("Session ingest is not configured").
   const repo = createRepo({
     '.env.local': '',
-    'apps/web/.env.development.local.example': fs.readFileSync(
-      new URL('../../../apps/web/.env.development.local.example', import.meta.url),
-      'utf-8'
-    ),
+    ...realWebEnvFiles(),
   });
   try {
     const plan = computePlan(repo.root, new Set(['nextjs']));
@@ -413,9 +417,9 @@ test('syncs the meter payer list to an empty list, whatever the local value', ()
       );
       assert.ok(meter, 'expected a meter .dev.vars plan');
       assert.equal(meter.isNew, false);
-      assert.ok(!meter.missingValues.includes('CONTAINER_BILLING_CLOUD_AGENT_USER_IDS'));
+      assert.ok(!meter.missingValues.includes('CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS'));
       return meter.keyChanges.find(
-        change => change.key === 'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS'
+        change => change.key === 'CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS'
       );
     } finally {
       repo.cleanup();
@@ -424,17 +428,17 @@ test('syncs the meter payer list to an empty list, whatever the local value', ()
 
   // An existing .dev.vars without the key gets it.
   assert.deepEqual(meterPlan('', 'KILOCODE_BACKEND_BASE_URL=http://localhost:3000\n'), {
-    key: 'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS',
+    key: 'CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS',
     oldValue: undefined,
     newValue: '',
   });
   // A local enrolment is reset, and .env.local does not set one.
   assert.deepEqual(
     meterPlan(
-      'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS=user-from-env-local\n',
-      'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS=local-user\n'
+      'CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS=org-from-env-local\n',
+      'CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS=*\n'
     ),
-    { key: 'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS', oldValue: 'local-user', newValue: '' }
+    { key: 'CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS', oldValue: '*', newValue: '' }
   );
 });
 
@@ -518,10 +522,7 @@ test('renders the native session sync worker from its strict local profile', () 
 test('generates a blank cron secret and writes it to the web development env', () => {
   const repo = createRepo({
     '.env.local': 'CRON_SECRET=\n',
-    'apps/web/.env.development.local.example': fs.readFileSync(
-      new URL('../../../apps/web/.env.development.local.example', import.meta.url),
-      'utf-8'
-    ),
+    ...realWebEnvFiles(),
   });
   try {
     const plan = computePlan(repo.root, new Set(['nextjs']));
@@ -742,7 +743,6 @@ test('keeps the session-ingest web routes on the dual receiver locally', () => {
   // The local launcher labels the receiver development and pins no canonical resource origin, so the
   // strict production value would answer both web routes with 500 server_misconfigured.
   assert.equal(vars.STS_ENVIRONMENT, 'development');
-  assert.equal(vars.SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT, 'legacy-and-sts');
 });
 
 test('applies generation only to the annotated Secrets Store binding', () => {

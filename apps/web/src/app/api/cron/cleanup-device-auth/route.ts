@@ -1,46 +1,45 @@
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   buildScheduledJobFailureEvent,
   buildScheduledJobSuccessEvent,
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
+import { cleanupExpiredDesktopProvenance } from '@/lib/device-auth/desktop-poll-token-provenance';
 import { cleanupExpiredDeviceAuthRequests } from '@/lib/device-auth/device-auth';
 import { flushPendingBotGrantRevocations } from '@/lib/bot-grants';
-import {
-  cleanupExpiredDesktopPollTokenProvenance,
-  reportDesktopPollProvenanceFailure,
-} from '@/lib/device-auth/desktop-poll-token-provenance';
 import { cleanupExpiredAdmissionChallenges } from '@/lib/auth/native-admission';
 import { cleanupExpiredPendingAuthLinks } from '@/lib/auth/pending-link';
 import { cleanupExpiredDeviceRefreshTokens } from '@/lib/auth/device-sessions';
 import { cleanupExpiredPasskeyRows } from '@/lib/auth/passkey';
 import { cleanupExpiredAccessCodes } from '@/lib/kiloclaw/access-codes';
 import { cleanupExpiredSessionStepUpRows } from '@kilocode/web-shared/lib/admin/step-up-store';
-import { cleanupExpiredWebSessionRevocations } from '@kilocode/web-shared/lib/web-session-revocation';
+import {
+  cleanupExpiredWebSessionRevocations,
+  cleanupExpiredWebSessionSignOutAttempts,
+} from '@kilocode/web-shared/lib/web-session-revocation';
 import { cleanupExpiredInstallStates } from '@/lib/integrations/github/install-state';
 import { cleanupExpiredAppShellHandoffTokens } from '@/lib/app-shell/handoff-token';
 import { cleanupExpiredBrowserAuthorityRows } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { retireGitHubForgeGrants } from '@/lib/integrations/platforms/github/forge-grant';
+import { pruneProviderOAuthAttempts } from '@/lib/integrations/provider-oauth-attempts';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 /**
  * Cron job endpoint to cleanup expired device authorization requests
  */
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  // Verify authorization
   const authHeader = request.headers.get('authorization');
-
-  // Check if authorization header matches the secret
-  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-    sentryLogger(
-      'cron',
-      'warning'
-    )(`SECURITY: ${authHeader ? 'Invalid' : 'Missing'} CRON job authorization`);
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) {
+    if (refusal.status === 401) {
+      sentryLogger(
+        'cron',
+        'warning'
+      )(`SECURITY: ${authHeader ? 'Invalid' : 'Missing'} CRON job authorization`);
+    }
+    return refusal;
   }
 
   const run = createScheduledJobRun({
@@ -66,6 +65,7 @@ export async function GET(request: Request) {
 
     await cleanupExpiredBrowserAuthorityRows(new Date());
     await retireGitHubForgeGrants();
+    await pruneProviderOAuthAttempts();
     const passkeyRowsDeleted = await cleanupExpiredPasskeyRows();
     sentryLogger(
       'cron',
@@ -110,10 +110,22 @@ export async function GET(request: Request) {
       'info'
     )(`Cleaned up ${revokedSessionsDeleted} expired revoked web sessions`);
 
+    const signoutAttemptsDeleted = await cleanupExpiredWebSessionSignOutAttempts();
+    sentryLogger(
+      'cron',
+      'info'
+    )(`Cleaned up ${signoutAttemptsDeleted} expired web session sign-out attempts`);
+
     try {
-      await cleanupExpiredDesktopPollTokenProvenance();
+      await cleanupExpiredDesktopProvenance();
     } catch {
-      reportDesktopPollProvenanceFailure('sweep');
+      console.warn(
+        JSON.stringify({
+          event: 'desktop_poll_token_provenance_failed',
+          operation: 'sweep',
+          count: 1,
+        })
+      );
     }
 
     await flushPendingBotGrantRevocations();
@@ -133,6 +145,7 @@ export async function GET(request: Request) {
         deleted_step_up_challenge_count: stepUpDeleted.challenges,
         deleted_step_up_proof_count: stepUpDeleted.proofs,
         deleted_revoked_web_session_count: revokedSessionsDeleted,
+        deleted_web_session_signout_attempt_count: signoutAttemptsDeleted,
       })
     );
 
@@ -151,6 +164,7 @@ export async function GET(request: Request) {
       stepUpChallengesDeleted: stepUpDeleted.challenges,
       stepUpProofsDeleted: stepUpDeleted.proofs,
       revokedWebSessionsDeleted: revokedSessionsDeleted,
+      webSessionSignoutAttemptsDeleted: signoutAttemptsDeleted,
       timestamp: new Date().toISOString(),
     });
   } catch (error) {

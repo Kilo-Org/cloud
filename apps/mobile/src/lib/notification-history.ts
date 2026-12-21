@@ -1,14 +1,12 @@
 import {
-  genericPushTitle,
-  localizedPushParams,
   NOTIFICATION_HISTORY_CATEGORIES,
   type NotificationHistoryCategory,
   pushBodyCatalogKey,
   type PushData,
   pushDataSchema,
   pushTitleCatalogKey,
-  translatePush,
 } from '@kilocode/notifications';
+import { genericPushTitle, localizedPushParams, translatePush } from '@kilocode/notifications/i18n';
 
 import { notificationPathForData } from './notification-path';
 

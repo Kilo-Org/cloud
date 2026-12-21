@@ -28,8 +28,9 @@ export function resolveStsCanaryDiscovery(
   appUrl: string,
   stsUrl: string
 ): StsCanaryDiscovery | null {
-  const environment = STS_ENVIRONMENTS.find(name => STS_ISSUERS[name] === stsUrl);
-  if (environment === undefined || !stsUrl.startsWith('https://')) return null;
+  const issuer = stsUrl;
+  const environment = STS_ENVIRONMENTS.find(name => STS_ISSUERS[name] === issuer);
+  if (environment === undefined || !issuer.startsWith('https://')) return null;
 
   let app: URL;
   try {
@@ -44,7 +45,7 @@ export function resolveStsCanaryDiscovery(
     metadataUrl: `${app.origin}${STS_CANARY_METADATA_PATH}`,
     document: {
       resource: `${app.origin}${STS_CANARY_ROUTE_PATH}`,
-      authorization_servers: [stsUrl],
+      authorization_servers: [issuer],
       scopes_supported: [WEB_CANARY_TOKEN.scope],
       bearer_methods_supported: ['header'],
     },

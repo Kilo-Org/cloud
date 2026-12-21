@@ -45,6 +45,9 @@ const dbState = vi.hoisted(() => ({
   deviceActive: true,
   queries: 0,
   downstreamCalls: 0,
+  accountInFlight: false,
+  accountFailures: [] as unknown[],
+  onDeviceQuery: null as (() => void) | null,
 }));
 const getWorkerDbMock = vi.hoisted(() => vi.fn());
 const admitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
@@ -62,19 +65,38 @@ vi.mock('@kilocode/db/client', () => ({
           limit: async () => {
             dbState.queries++;
             if (fields && 'id' in fields) {
+              dbState.onDeviceQuery?.();
               if (dbState.deviceFails) throw new Error('connection refused');
               return dbState.deviceActive ? [{ id: 'device-session-id' }] : [];
             }
-            if (dbState.fails) throw new Error('connection refused');
-            const row = userRowByUserId.get('usr_123');
-            if (!row) return [];
-            return [{ api_token_pepper: row.pepper, blocked_reason: row.blockedReason }];
+            dbState.accountInFlight = true;
+            try {
+              await Promise.resolve();
+              const accountFailure = dbState.accountFailures.shift();
+              if (accountFailure !== undefined) throw accountFailure;
+              if (dbState.fails) throw new Error('connection refused');
+              const row = userRowByUserId.get('usr_123');
+              if (!row) return [];
+              return [{ api_token_pepper: row.pepper, blocked_reason: row.blockedReason }];
+            } finally {
+              dbState.accountInFlight = false;
+            }
           },
         }),
       }),
     }),
   })),
 }));
+
+/** A failure shaped like Drizzle's wrapper, so the SQL and parameters are in the message. */
+function failedAccountQuery(cause: unknown): Error {
+  return Object.assign(
+    new Error(
+      'Failed query: select "api_token_pepper", "blocked_at" from "kilocode_users" where "id" = $1\nparams: usr_123'
+    ),
+    { name: 'DrizzleQueryError', cause }
+  );
+}
 
 type TicketSession = { sub: string; sid: string; issuedAt: number; expiresAt: number };
 type StoredTicket = {
@@ -88,7 +110,12 @@ type StoredTicket = {
 
 type TicketStore = {
   tickets: Map<string, StoredTicket>;
-  mint: (userId: string, expiresAt: number, session?: TicketSession | string) => string;
+  mint: (
+    userId: string,
+    expiresAt: number,
+    session?: TicketSession | string,
+    deviceSessionId?: string
+  ) => string;
   namespace: {
     idFromString: (id: string) => string;
     get: (id: string) => {
@@ -108,19 +135,23 @@ function makeTicketStore(): TicketStore {
   const tickets = new Map<string, StoredTicket>();
   return {
     tickets,
-    mint(userId: string, expiresAt: number, session?: TicketSession | string): string {
+    mint(
+      userId: string,
+      expiresAt: number,
+      session?: TicketSession | string,
+      deviceSessionId?: string
+    ): string {
       const objectId = crypto.randomUUID().replaceAll('-', '').repeat(2);
       const secret = crypto.randomUUID();
+      const ticketSession = typeof session === 'string' ? undefined : session;
+      const ticketDeviceSessionId = typeof session === 'string' ? session : deviceSessionId;
       tickets.set(objectId, {
         tenant: 'account',
         userId,
         expiresAt,
         secret,
-        ...(typeof session === 'string'
-          ? { deviceSessionId: session }
-          : session
-            ? { session }
-            : {}),
+        ...(ticketDeviceSessionId ? { deviceSessionId: ticketDeviceSessionId } : {}),
+        ...(ticketSession ? { session: ticketSession } : {}),
       });
       return `${objectId}.${secret}`;
     },
@@ -150,6 +181,7 @@ function makeTicketStore(): TicketStore {
 
 type TestEnv = {
   STS: ReturnType<typeof testSts>;
+  STS_BROKER_CALLER_HMAC_KEY?: string;
   HYPERDRIVE: {
     connectionString: string;
   };
@@ -161,6 +193,7 @@ type TestEnv = {
 
 function makeEnv(secret: string | null, ticketStore: TicketStore = makeTicketStore()): TestEnv {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: testSts(secret === null ? {} : { NEXTAUTH_SECRET: secret }),
     HYPERDRIVE: { connectionString: 'postgres://test' },
     CONNECTION_TICKET_DO: ticketStore.namespace,
@@ -355,6 +388,9 @@ describe('kiloJwtAuthMiddleware', () => {
     dbState.deviceActive = true;
     dbState.queries = 0;
     dbState.downstreamCalls = 0;
+    dbState.accountInFlight = false;
+    dbState.accountFailures = [];
+    dbState.onDeviceQuery = null;
     getWorkerDbMock.mockClear();
     admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
   });
@@ -564,6 +600,66 @@ describe('kiloJwtAuthMiddleware', () => {
     });
   });
 
+  it('overlaps the organization SSO check with the account read', async () => {
+    const fixture = await (connectFixture ??= createUtsFixture('production'));
+    const env: TestEnv = {
+      ...makeEnv(null),
+      NEXTAUTH_SECRET_PROD: { get: async () => TEST_JWT_SECRET },
+      WORKER_ENV: 'production',
+      UTS_FEED: fixture.feed,
+    };
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const claims = {
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      scope: SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
+      client_id: 'kilo-web',
+      org: organizationId,
+    };
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    let sawAccountInFlight = false;
+    admitsInteractiveOrganizationCredential.mockImplementation(async () => {
+      sawAccountInFlight = dbState.accountInFlight;
+      return true;
+    });
+
+    const res = await request(await fixture.mint(claims), {
+      env,
+      path: '/api/sessions/active',
+    }).response;
+
+    expect(res.status).toBe(200);
+    expect(sawAccountInFlight).toBe(true);
+  });
+
+  it('keeps an account refusal ahead of an SSO lookup failure', async () => {
+    const fixture = await (connectFixture ??= createUtsFixture('production'));
+    const env: TestEnv = {
+      ...makeEnv(null),
+      NEXTAUTH_SECRET_PROD: { get: async () => TEST_JWT_SECRET },
+      WORKER_ENV: 'production',
+      UTS_FEED: fixture.feed,
+    };
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const claims = {
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      scope: SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
+      client_id: 'kilo-web',
+      org: organizationId,
+    };
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: 'blocked' });
+    admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('sso unavailable'));
+
+    const res = await request(await fixture.mint(claims), {
+      env,
+      path: '/api/sessions/active',
+    }).response;
+
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ success: false, error: 'Invalid or expired token' });
+  });
+
   it('binds sso_org on the ordinary API route: a mismatched signer is refused, matching and legacy admitted', async () => {
     const fixture = await (connectFixture ??= createUtsFixture('production'));
     const env: TestEnv = {
@@ -758,6 +854,84 @@ describe('kiloJwtAuthMiddleware', () => {
     );
 
     expect(res.status).toBe(503);
+    // A plain driver error is not a retryable transport fault.
+    expect(dbState.queries).toBe(1);
+  });
+
+  it('repeats a terminated connection on the account read instead of answering 503', async () => {
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    // The driver reports a dropped socket as a message only.
+    dbState.accountFailures.push(new Error('Connection terminated unexpectedly'));
+    const token = await signUserToken('pepper-current');
+
+    const res = await makeApp().fetch(
+      new Request('http://local/api/me', { headers: { Authorization: `Bearer ${token}` } }),
+      makeEnv(TEST_JWT_SECRET)
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ user_id: 'usr_123' });
+    expect(dbState.queries).toBe(2);
+  });
+
+  it('repeats a terminated connection on the signed-token account read', async () => {
+    const fixture = await (developmentFixture ??= createUtsFixture());
+    const env: TestEnv = {
+      ...makeEnv(null),
+      WORKER_ENV: 'development',
+      UTS_FEED: fixture.feed,
+    };
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    dbState.accountFailures.push(new Error('Connection terminated unexpectedly'));
+    const token = await fixture.mint({
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      scope: 'session-ingest:sessions.read',
+    });
+
+    const res = await request(token, { env }).response;
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ user_id: 'usr_123' });
+    expect(dbState.queries).toBe(2);
+  });
+
+  it('keeps the 503 without a repeat when the account read fails with a query fault', async () => {
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    dbState.accountFailures.push(
+      failedAccountQuery(
+        Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' })
+      )
+    );
+    const token = await signUserToken('pepper-current');
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const res = await makeApp().fetch(
+        new Request('http://local/api/me', { headers: { Authorization: `Bearer ${token}` } }),
+        makeEnv(TEST_JWT_SECRET)
+      );
+
+      expect(res.status).toBe(503);
+      expect(dbState.queries).toBe(1);
+      // The database read reports itself with safe fields. The legacy catch does not repeat it,
+      // so the Drizzle message, which quotes SQL and bound parameters, never reaches the log.
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledWith({
+        event: 'db_operation_failed',
+        operation: 'kilo_user_pepper_read',
+        attempt: 1,
+        errorClass: 'DrizzleQueryError',
+        sqlState: '57014',
+        reason: 'statement_timeout',
+      });
+      const logged = JSON.stringify(log.mock.calls);
+      expect(logged).not.toContain('api_token_pepper');
+      expect(logged).not.toContain('usr_123');
+      expect(logged).not.toContain('Auth infrastructure failure');
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('rejects missing Authorization header', async () => {
@@ -1140,6 +1314,99 @@ describe('kiloJwtAuthMiddleware', () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ user_id: 'usr_123' });
+  });
+
+  it('rechecks a UTS-bound ticket and its device session concurrently', async () => {
+    const fixture = await (developmentFixture ??= createUtsFixture());
+    const ticketStore = makeTicketStore();
+    const deviceSessionId = '22222222-2222-4222-8222-222222222222';
+    let deviceStarted = false;
+    let feedSawDeviceStarted = false;
+    dbState.onDeviceQuery = () => {
+      deviceStarted = true;
+    };
+    const feed: UtsFeedBinding = {
+      head: async () => {
+        feedSawDeviceStarted ||= deviceStarted;
+        return fixture.feed.head();
+      },
+      list: async hash => {
+        feedSawDeviceStarted ||= deviceStarted;
+        return fixture.feed.list(hash);
+      },
+      bootstrap: async () => {
+        feedSawDeviceStarted ||= deviceStarted;
+        return fixture.feed.bootstrap();
+      },
+      jwks: async () => {
+        feedSawDeviceStarted ||= deviceStarted;
+        return fixture.feed.jwks();
+      },
+    };
+    const env = {
+      ...makeEnv(TEST_JWT_SECRET, ticketStore),
+      WORKER_ENV: 'development',
+      UTS_FEED: feed,
+    };
+    const session = {
+      sub: 'usr_123',
+      sid: crypto.randomUUID(),
+      issuedAt: Math.floor(Date.now() / 1000) - 60,
+      expiresAt: Math.floor(Date.now() / 1000) + 600,
+    };
+    const ticket = ticketStore.mint('usr_123', Date.now() + 60_000, session, deviceSessionId);
+
+    const res = await makeApp().fetch(
+      new Request(`http://local/api/user/web?ticket=${ticket}`, {
+        headers: { Upgrade: 'websocket' },
+      }),
+      env
+    );
+
+    expect(res.status).toBe(200);
+    expect(feedSawDeviceStarted).toBe(true);
+  });
+
+  it('keeps a UTS feed refusal ahead of a failing device-session check', async () => {
+    const fixture = await (developmentFixture ??= createUtsFixture());
+    const ticketStore = makeTicketStore();
+    const deviceSessionId = '22222222-2222-4222-8222-222222222222';
+    const env = {
+      ...makeEnv(TEST_JWT_SECRET, ticketStore),
+      WORKER_ENV: 'development',
+      UTS_FEED: fixture.feed,
+    };
+    const ticket = ticketStore.mint(
+      'usr_123',
+      Date.now() + 60_000,
+      {
+        sub: 'usr_123',
+        sid: FIXTURE_REVOKED_SESSION,
+        issuedAt: Math.floor(Date.now() / 1000) - 60,
+        expiresAt: Math.floor(Date.now() / 1000) + 600,
+      },
+      deviceSessionId
+    );
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    dbState.deviceFails = true;
+    try {
+      const res = await makeApp().fetch(
+        new Request(`http://local/api/user/web?ticket=${ticket}`, {
+          headers: { Upgrade: 'websocket' },
+        }),
+        env
+      );
+      expect(res.status).toBe(401);
+      expect(await res.json()).toEqual({ success: false, error: 'Invalid or expired ticket' });
+      expect(log).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ event: 'session_ingest_relay_ticket_refused' })
+      );
+    } finally {
+      log.mockRestore();
+      warn.mockRestore();
+    }
   });
 
   it('refuses a UTS-bound ticket whose grant the feed revoked before redemption', async () => {

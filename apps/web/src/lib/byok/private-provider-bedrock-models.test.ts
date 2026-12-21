@@ -1,7 +1,7 @@
 import { ModelsDevProviderSchema } from '@/lib/providers/direct-byok/models-dev';
-import { parseAwsBedrockModelsDevModels } from './private-provider-bedrock-models';
+import { selectAwsBedrockModelsDevModels } from './private-provider-bedrock-models';
 
-describe('parseAwsBedrockModelsDevModels', () => {
+describe('selectAwsBedrockModelsDevModels', () => {
   const mantle = (path: string) => ({
     npm: '@ai-sdk/amazon-bedrock/mantle',
     api: `https://bedrock-mantle.\${AWS_REGION}.api.aws${path}`,
@@ -38,8 +38,8 @@ describe('parseAwsBedrockModelsDevModels', () => {
 
   test('selects one endpoint per model and skips unsupported and deprecated models', () => {
     expect(
-      parseAwsBedrockModelsDevModels(ModelsDevProviderSchema.parse({ models })).map(
-        ({ raw: { id }, endpoint }) => ({ id, endpoint })
+      selectAwsBedrockModelsDevModels(ModelsDevProviderSchema.parse({ models })).map(
+        ({ id, endpoint }) => ({ id, endpoint })
       )
     ).toEqual([
       { id: 'global.anthropic.claude-sonnet-4-6', endpoint: 'runtime-messages' },

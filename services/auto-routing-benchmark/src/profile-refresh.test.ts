@@ -14,6 +14,21 @@ const catalog = BenchmarkModelCatalogSchema.parse({
 let sqlite: DatabaseSync;
 let db: D1Database;
 
+function countingBatchDb(base: D1Database) {
+  const batchSizes: number[] = [];
+  return {
+    db: {
+      prepare: (sql: string) => base.prepare(sql),
+      batch: async (statements: D1PreparedStatement[]) => {
+        batchSizes.push(statements.length);
+        return base.batch(statements);
+      },
+      exec: (sql: string) => base.exec(sql),
+    } as D1Database,
+    batchSizes,
+  };
+}
+
 function seedRun(id: string, startedAt = measuredAt) {
   sqlite
     .prepare(`INSERT INTO benchmark_runs (
@@ -61,6 +76,45 @@ beforeEach(() => {
 afterEach(() => sqlite.close());
 
 describe('targeted benchmark refresh', () => {
+  it('returns an empty response without touching D1 for empty entries', async () => {
+    let calls = 0;
+    const countedDb = sqliteD1(sqlite, () => {
+      calls += 1;
+    });
+    const result = await refreshCurrentProfiles(
+      countedDb,
+      { ...current, mode: 'refresh', entries: [] },
+      catalog,
+      refreshedAt
+    );
+    expect(result).toEqual({ refreshed: [], unavailable: [], skipped: [], refusals: [] });
+    expect(calls).toBe(0);
+  });
+
+  it('executes bulk refresh as a constant-size batch and deduplicates entries', async () => {
+    const models = Array.from({ length: 6 }, (_, index) => `vendor/model-${index}`);
+    const bulkCatalog = BenchmarkModelCatalogSchema.parse({
+      data: models.map(id => ({ id })),
+    });
+    for (const model of models) seedProfile(model);
+    const { db: countedDb, batchSizes } = countingBatchDb(db);
+    const pairs = models.map(model => ({ model, variant: null }));
+    const result = await refreshCurrentProfiles(
+      countedDb,
+      { ...current, mode: 'refresh', entries: [...pairs, ...pairs] },
+      bulkCatalog,
+      refreshedAt
+    );
+    expect(result.refreshed.map(row => row.model).sort()).toEqual([...models].sort());
+    expect(result.skipped).toEqual([]);
+    expect(batchSizes).toEqual([4]);
+    expect(
+      sqlite
+        .prepare(`SELECT COUNT(*) AS count FROM profile_attempt_history WHERE outcome = 'reset'`)
+        .get()
+    ).toEqual({ count: models.length });
+  });
+
   it('invalidates only selected current pairs and fails unavailable models permanently', async () => {
     seedProfile('vendor/selected');
     seedProfile('vendor/removed');
@@ -205,7 +259,7 @@ describe('targeted benchmark refresh', () => {
     let calls = 0;
     const racingDb = sqliteD1(sqlite, () => {
       calls += 1;
-      if (calls === 3)
+      if (calls === 2)
         sqlite
           .prepare(`UPDATE benchmark_profiles SET run_id='replacement'
         WHERE model='vendor/selected'`)
@@ -225,6 +279,28 @@ describe('targeted benchmark refresh', () => {
     expect(
       sqlite.prepare(`SELECT status, run_id, invalidated_at FROM benchmark_profiles`).get()
     ).toEqual({ status: 'ready', run_id: 'replacement', invalidated_at: null });
+  });
+
+  it('refuses repair_unavailable when a requested profile is running', async () => {
+    seedProfile('vendor/selected', 'running');
+    await expect(
+      refreshCurrentProfiles(
+        db,
+        {
+          ...current,
+          mode: 'repair_unavailable',
+          entries: [{ model: 'vendor/selected', variant: null }],
+        },
+        catalog,
+        refreshedAt
+      )
+    ).rejects.toBeInstanceOf(ProfileRefreshConflictError);
+    expect(
+      sqlite
+        .prepare(`SELECT status, run_id, invalidated_at FROM benchmark_profiles
+      WHERE model='vendor/selected'`)
+        .get()
+    ).toEqual({ status: 'running', run_id: 'source', invalidated_at: null });
   });
 
   it('refuses a selection containing an active measurement without partial changes', async () => {
@@ -283,7 +359,7 @@ describe('targeted benchmark refresh', () => {
     let calls = 0;
     const racingDb = sqliteD1(sqlite, () => {
       calls += 1;
-      if (calls === 2)
+      if (calls === 1)
         sqlite
           .prepare(`UPDATE benchmark_profiles SET status='running'
         WHERE model='vendor/selected'`)
@@ -305,6 +381,45 @@ describe('targeted benchmark refresh', () => {
       status: 'running',
       invalidated_at: null,
     });
+    expect(
+      sqlite
+        .prepare(`SELECT COUNT(*) AS count FROM profile_attempt_history WHERE outcome = 'reset'`)
+        .get()
+    ).toEqual({ count: 0 });
+  });
+
+  it('inserts no reset marker when a requested entry acquires a live chunk before the batch', async () => {
+    seedProfile('vendor/selected', 'failed');
+    let calls = 0;
+    const racingDb = sqliteD1(sqlite, () => {
+      calls += 1;
+      if (calls === 1)
+        sqlite
+          .prepare(`INSERT INTO scheduler_chunks (
+          id, run_id, model, variant, providers, rep, chunk, case_ids, status, slot
+        ) VALUES ('active-case', 'source', 'vendor/selected', '', '[]', 0, 0, '["case-a"]', 'active', 0)`)
+          .run();
+    });
+    await expect(
+      refreshCurrentProfiles(
+        racingDb,
+        {
+          ...current,
+          mode: 'refresh',
+          entries: [{ model: 'vendor/selected', variant: null }],
+        },
+        catalog,
+        refreshedAt
+      )
+    ).rejects.toBeInstanceOf(ProfileRefreshConflictError);
+    expect(
+      sqlite.prepare(`SELECT status FROM benchmark_profiles WHERE model = 'vendor/selected'`).get()
+    ).toEqual({ status: 'failed' });
+    expect(
+      sqlite
+        .prepare(`SELECT COUNT(*) AS count FROM profile_attempt_history WHERE outcome = 'reset'`)
+        .get()
+    ).toEqual({ count: 0 });
   });
 
   it('re-admits a permanent failure without invalidating or discarding compatible results', async () => {

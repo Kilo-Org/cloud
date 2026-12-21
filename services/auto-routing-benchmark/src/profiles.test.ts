@@ -77,7 +77,14 @@ vi.mock('drizzle-orm/d1', () => {
     let orderAsc = false;
 
     const builder = {
+      __select: true as const,
       from() {
+        return builder;
+      },
+      leftJoin() {
+        return builder;
+      },
+      crossJoin() {
         return builder;
       },
       where(clause: WhereClause) {
@@ -245,14 +252,31 @@ vi.mock('drizzle-orm/d1', () => {
           },
         };
       },
-      async batch(stmts: Array<{ __stmt?: PendingStmt } | PendingStmt>) {
+      async batch(
+        stmts: Array<
+          { __stmt?: PendingStmt; __select?: true; execute?: () => Promise<unknown> } | PendingStmt
+        >
+      ) {
+        const results: unknown[] = [];
         for (const s of stmts) {
-          const stmt = (s as { __stmt?: PendingStmt }).__stmt ?? (s as PendingStmt);
+          const stmt = (s as { __stmt?: PendingStmt }).__stmt ?? s;
+          if (
+            stmt &&
+            typeof stmt === 'object' &&
+            '__select' in stmt &&
+            'execute' in stmt &&
+            typeof stmt.execute === 'function'
+          ) {
+            results.push(await stmt.execute());
+            continue;
+          }
           if (!stmt || typeof stmt !== 'object' || !('kind' in stmt)) {
             throw new Error('batch received untagged statement');
           }
-          applyStmt(stmt);
+          applyStmt(stmt as PendingStmt);
+          results.push(undefined);
         }
+        return results;
       },
     };
   }

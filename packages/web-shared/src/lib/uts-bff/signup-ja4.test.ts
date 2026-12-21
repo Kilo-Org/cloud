@@ -6,29 +6,22 @@ import {
   firstPartyClient,
   type UtsSignupJa4Request,
 } from '@kilocode/uts-contracts';
-import {
-  registerSignupJa4,
-  utsSignupJa4ForwardingEnabled,
-  type SignupJa4Setup,
-} from './signup-ja4';
+import { registerSignupJa4, type SignupJa4Setup } from './signup-ja4';
 
 const STATE = 'a'.repeat(43);
 const CHALLENGE = 'b'.repeat(43);
 const JA4 = 't13d1516h2_8daaf6cafe';
 const PRODUCTION_RUNTIME = {
-  UTS_SIGNUP_JA4_FORWARDING: 'on',
   VERCEL: '1',
   VERCEL_ENV: 'production',
   VERCEL_TARGET_ENV: 'production',
 };
 const STAGING_RUNTIME = {
-  UTS_SIGNUP_JA4_FORWARDING: 'on',
   VERCEL: '1',
   VERCEL_ENV: 'preview',
   VERCEL_TARGET_ENV: 'staging',
 };
 const DEVELOPMENT_RUNTIME = {
-  UTS_SIGNUP_JA4_FORWARDING: 'on',
   VERCEL_ENV: 'development',
 };
 
@@ -86,20 +79,6 @@ function sentBody(fetchImpl: jest.Mock<Promise<Response>, Parameters<typeof fetc
   };
 }
 
-describe('the signup JA4 forwarding selector', () => {
-  test.each([
-    ['unset', {}],
-    ['off', { UTS_SIGNUP_JA4_FORWARDING: 'off' }],
-    ['a non-on value', { UTS_SIGNUP_JA4_FORWARDING: 'true' }],
-  ])('is off when the selector is %s by default', (_label, runtime) => {
-    expect(utsSignupJa4ForwardingEnabled(runtime)).toBe(false);
-  });
-
-  test('is on only for the exact on value', () => {
-    expect(utsSignupJa4ForwardingEnabled({ UTS_SIGNUP_JA4_FORWARDING: 'on' })).toBe(true);
-  });
-});
-
 describe('registerSignupJa4', () => {
   test('posts the canonical digest for the exact transaction in the authorize URL', async () => {
     const setup = setupFor('production');
@@ -142,19 +121,6 @@ describe('registerSignupJa4', () => {
     );
     expect(mint).toHaveBeenCalledTimes(1);
     expect(sentBody(fetchImpl).url).toBe(`${setup.issuer}${UTS_SIGNUP_JA4_PATH}`);
-  });
-
-  test('does nothing while the selector is off', async () => {
-    const setup = setupFor('production');
-    const { mint, fetchImpl } = standIns();
-    await registerSignupJa4(
-      browserRequest({ 'x-vercel-ja4-digest': JA4 }),
-      authorizeUrl(setup),
-      setup,
-      { runtime: { ...PRODUCTION_RUNTIME, UTS_SIGNUP_JA4_FORWARDING: 'off' }, mint, fetchImpl }
-    );
-    expect(mint).not.toHaveBeenCalled();
-    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   test.each([

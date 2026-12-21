@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "आपका स्वागत है",
+    "subtitle": "Kilo पर जारी रखने के लिए साइन इन करें।",
     "logo": "Kilo का लोगो",
-    "openSignInPageInBrowser": "ब्राउज़र में साइन इन पेज खोलें",
     "organizationUsesSso": "आपका संगठन सिंगल साइन-ऑन का उपयोग करता है।",
     "continueWithSso": "SSO के साथ जारी रखें",
     "useDifferentEmail": "किसी दूसरे ईमेल पते का उपयोग करें",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "अगर इस ईमेल पते से साइन इन करने की अनुमति है, तो कोड एक मिनट के भीतर मिल जाएगा।",
     "verifyCode": "कोड सत्यापित करें",
     "resendCode": "कोड फिर से भेजें",
-    "termsPrefix": "आगे बढ़ने का मतलब है कि आप इनसे सहमत हैं: ",
-    "termsInSentence": "सेवा की शर्तें",
-    "terms": "शर्तें",
-    "termsConnector": " और ",
-    "termsSuffix": "।",
     "moreSignInOptions": "साइन इन करने के और विकल्प",
     "passkeyCancelled": "पासकी से साइन इन रद्द कर दिया गया। कृपया फिर से प्रयास करें।",
     "passkeyNotFound": "इस डिवाइस के लिए कोई पासकी सहेजी नहीं गई है। इसके बजाय Apple, Google या अपने ईमेल से साइन इन करें।",
@@ -258,7 +253,8 @@
     "codeSent": "कोड भेजा गया",
     "signInCodeField": "साइन इन कोड",
     "pleaseEnterEmail": "कृपया अपना ईमेल पता दर्ज करें।",
-    "or": "या"
+    "or": "या",
+    "termsLeadIn": "आगे बढ़ने का मतलब है कि आप इनसे सहमत हैं:"
   },
   "pendingLink": {
     "description": "{{email}} पहले से एक खाते में इस्तेमाल हो रहा है। {{provider}} जोड़ने के लिए उस खाते के किसी तरीके से साइन इन करें।",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "साइन इन के तरीके",
-      "unlink": "अनलिंक करें",
-      "unlinkProvider": "{{provider}} अनलिंक करें",
-      "unlinkTitle": "{{provider}} अनलिंक करें?",
-      "unlinkMessage": "आप अब {{provider}} से साइन इन नहीं कर पाएँगे। आपके अन्य तरीके पहले जैसे ही रहेंगे।",
-      "unlinked": "{{provider}} अनलिंक हो गया",
-      "lastMethod": "आप साइन इन का अपना एकमात्र तरीका अनलिंक नहीं कर सकते। पहले दूसरा तरीका लिंक करें।",
-      "notLinked": "{{provider}} अब आपके खाते से लिंक नहीं है।",
       "linkAnother": "दूसरा प्रदाता लिंक करें",
       "linkAnotherSubtitle": "kilo.ai पर कनेक्ट किए गए खातों का पेज खोलता है",
       "emptyTitle": "साइन इन का कोई तरीका नहीं",
@@ -431,7 +420,6 @@
       "testIncomplete": "प्रदाता ने जाँच पूरी होने से पहले ही उसे समाप्त कर दिया। फिर से प्रयास करें।",
       "testUnsupportedProvider": "यह प्रदाता अब समर्थित नहीं है। कुंजी हटाएँ।",
       "testUnreadableKey": "सहेजी गई कुंजी पढ़ी नहीं जा सकी। बाद में फिर से प्रयास करें।",
-      "testDeprecatedProvider": "यह प्रदाता अप्रचलित है, इसलिए इसकी कुंजी की जाँच नहीं की जा सकती।",
       "keyManagedByCodingPlan": "कोडिंग प्लान इस प्रदाता की कुंजी को प्रबंधित करता है और कुंजी केवल पढ़ने के लिए है। अपनी कुंजी जोड़ने के लिए कोडिंग प्लान रद्द करें।",
       "providerUnavailable": "यह प्रदाता अभी उपलब्ध नहीं है, इसलिए इसके लिए कुंजी नहीं जोड़ी जा सकती।",
       "testFailed": "कुंजी की जाँच विफल रही। फिर से प्रयास करें।",
@@ -448,7 +436,6 @@
       "privateKeyBlockRequired": "BEGIN पंक्ति से END पंक्ति तक पूरा कुंजी ब्लॉक पेस्ट करें।",
       "privateKeyEncrypted": "यह कुंजी ब्लॉक पासफ़्रेज़ से सुरक्षित है। ऐसी सर्विस अकाउंट कुंजी पेस्ट करें जिसमें कोई पासफ़्रेज़ न हो।",
       "names": {
-        "codestral": "केवल पुराना Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT से साइन इन करें)",
         "xiaomi": "Xiaomi (उपयोग के अनुसार भुगतान)",
@@ -2775,11 +2762,9 @@
     "aiProvidersTitle": "AI मॉडल प्रदाता",
     "gatewayTitle": "Kilo Gateway (हमारा बैकएंड)",
     "crashReportingTitle": "क्रैश रिपोर्टिंग",
-    "crashReportingNote": "वैकल्पिक साझाकरण चालू होने पर ही क्रैश रिपोर्ट में स्क्रीन की तस्वीर शामिल होती है (नीचे देखें)। हम आपकी स्क्रीन के व्यू की संरचना कभी रिकॉर्ड नहीं करते।",
+    "crashReportingNote": "क्रैश रिपोर्ट में स्क्रीन की तस्वीर या आपकी स्क्रीन के व्यू की संरचना कभी शामिल नहीं होती।",
     "productAnalyticsTitle": "उत्पाद के उपयोग का विश्लेषण",
     "productAnalyticsNote": "प्रॉम्प्ट या बातचीत की कोई सामग्री उत्पाद विश्लेषण को नहीं भेजी जाती।",
-    "errorScreenshotsTitle": "त्रुटियों के स्क्रीनशॉट और सत्र की रिकॉर्डिंग",
-    "errorScreenshotsNote": "कुछ भी भेजे जाने से पहले आपके डिवाइस पर ही टेक्स्ट और छवियाँ छिपा दी जाती हैं।",
     "installAttributionTitle": "इंस्टॉल के स्रोत की पहचान",
     "voiceTranscriptionTitle": "आवाज़ को टेक्स्ट में बदलना",
     "retentionPrefix": "डेटा रखने की पूरी समय-सीमा, आपके अधिकार और संपर्क की जानकारी यहाँ दी गई है:",
@@ -2817,12 +2802,6 @@
     "productAnalyticsWhat": "ऐप में होने वाली गतिविधियाँ (खोलना, स्क्रीन देखना, सुविधाओं का उपयोग), डिवाइस का प्रकार और ऐप का संस्करण।",
     "productAnalyticsWhy": "ऐप की परफ़ॉर्मेंस मापने और सुविधाओं के उपयोग को समझने के लिए।",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "त्रुटि के समय लिए गए स्क्रीनशॉट और सत्रों के एक छोटे नमूने की रिकॉर्डिंग, जिनमें टेक्स्ट और छवियाँ छिपा दी गई हैं।",
-    "errorScreenshotsWhy": "यह देखने के लिए कि समस्या आने पर ऐप में क्या दिखाई दे रहा था।",
-    "performanceProfilingTitle": "परफ़ॉर्मेंस प्रोफ़ाइलिंग",
-    "performanceProfilingWhat": "सत्रों के एक छोटे नमूने से बने CPU प्रोफ़ाइल, जिनमें फ़ंक्शन नाम और कॉल स्टैक शामिल हैं।",
-    "performanceProfilingWhy": "ऐप को धीमा करने वाला कोड ढूँढ़कर ठीक करना।",
-    "performanceProfilingNote": "प्रोफ़ाइल में फ़ंक्शन नाम और कॉल स्टैक होते हैं, आपके प्रॉम्प्ट या बातचीत की सामग्री कभी नहीं।",
     "installAttributionWhat": "इंस्टॉल का स्रोत और अभियान के पहचानकर्ता।",
     "installAttributionWhy": "यह समझने के लिए कि नए उपयोगकर्ता किन माध्यमों से आते हैं।",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3876,8 @@
     "signInTimedOut": "साइन-इन का समय समाप्त हो गया। कृपया फिर से कोशिश करें।",
     "tooManySignInAttempts": "साइन इन करने की बहुत बार कोशिश की गई है। कृपया थोड़ा इंतज़ार करें और फिर से कोशिश करें।",
     "emailLinkSent": "हमने आपके ईमेल पर एक साइन-इन लिंक भेजा है। साइन इन करने के लिए उसे खोलें, या '$t(login.moreSignInOptions)' का उपयोग करें।",
-    "emailCodesStopped": "इस ईमेल के लिए साइन-इन कोड अस्थायी रूप से उपलब्ध नहीं हैं। अपने इनबॉक्स में मौजूद साइन-इन लिंक या '$t(login.moreSignInOptions)' का उपयोग करें।"
+    "emailCodesStopped": "इस ईमेल के लिए साइन-इन कोड अस्थायी रूप से उपलब्ध नहीं हैं। अपने इनबॉक्स में मौजूद साइन-इन लिंक या '$t(login.moreSignInOptions)' का उपयोग करें।",
+    "grantLimit": "बहुत अधिक सक्रिय साइन-इन हैं। app.kilo.ai/account/sessions पर किसी डिवाइस से साइन आउट करें और लगभग 20 मिनट बाद फिर से कोशिश करें।"
   },
   "models": {
     "auto": {
@@ -4979,7 +4959,23 @@
     "historyPartialNotice": "{{date}} से पहले का उपयोग अभी उपलब्ध नहीं है, इसलिए ये कुल योग अधूरे हो सकते हैं।",
     "historyNotBuiltNotice": "उपयोग का इतिहास अभी उपलब्ध नहीं है।",
     "viewDetails": "उपयोग विवरण देखें",
-    "orgSelfEntryTitle": "आपका उपयोग"
+    "orgSelfEntryTitle": "आपका उपयोग",
+    "viewPicker": "उपयोग दृश्य",
+    "compute": {
+      "title": "कंप्यूट शुल्क",
+      "groupPicker": "कंप्यूट शुल्क को समूहित करें",
+      "byDay": "दिन के अनुसार",
+      "bySession": "सत्र के अनुसार",
+      "payerPersonal": "व्यक्तिगत खाता",
+      "payerNotice": "भुगतानकर्ता: {{payer}}। मॉडल शुल्क अलग से सूचीबद्ध हैं। तिथियाँ UTC का उपयोग करती हैं।",
+      "emptyTitle": "इस अवधि में कोई कंप्यूट शुल्क नहीं।",
+      "truncated": "अधिक शुल्क उपलब्ध हैं। उन्हें देखने के लिए छोटी समय अवधि चुनें।",
+      "sharedSession": "साझा या असाइन न किया गया कंप्यूट",
+      "unassignedMember": "असाइन नहीं किया गया",
+      "page": "पृष्ठ {{page}} · अधिकतम 100 पंक्तियाँ",
+      "previous": "पिछला",
+      "next": "अगला"
+    }
   },
   "integrations": {
     "title": "इंटीग्रेशन",
@@ -5179,17 +5175,20 @@
         "description": "निर्देशों को ओवरराइड करने या मॉडल को जेलब्रेक करने के प्रयासों का पता लगाता है।"
       },
       "pii": {
-        "label": "PII और गोपनीय जानकारी"
+        "label": "PII और गोपनीय जानकारी",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API कुंजियाँ",
+      "contactInformation": "संपर्क की जानकारी",
       "personalData": {
         "label": "व्यक्तिगत डेटा",
         "description": "नाम, ईमेल पते, फ़ोन नंबर।"
       },
       "secrets": {
         "label": "गोपनीय जानकारी",
-        "description": "API कुंजियाँ, टोकन, पासवर्ड।"
+        "description": "API कुंजियाँ, टोकन।"
       }
     }
   },
@@ -5244,5 +5243,24 @@
       "notifications": "सूचनाएँ|अलर्ट|पुश सूचनाएँ",
       "privacy": "विश्लेषण|ट्रैकिंग"
     }
+  },
+  "codingPlans": {
+    "title": "कोडिंग प्लान",
+    "profileSubtitle": "अपने कोडिंग प्लान सब्सक्रिप्शन देखें",
+    "intro": "Kilo Credits से भुगतान किए गए प्रदाता प्लान।",
+    "emptyTitle": "कोई कोडिंग प्लान नहीं",
+    "emptyDescription": "आपके द्वारा सब्सक्राइब किए गए कोडिंग प्लान यहाँ दिखाई देंगे।",
+    "sectionLive": "सक्रिय प्लान",
+    "sectionEnded": "समाप्त प्लान",
+    "statusCanceled": "रद्द किया गया",
+    "priceMonthly": "{{amount}} प्रति माह",
+    "priceForDays": "{{amount}} हर {{days}} दिन में",
+    "billingDateEndedAt": "समाप्त होने की तिथि",
+    "billingDateGraceExpires": "ग्रेस समाप्त होने की तिथि",
+    "billingDateAccessEnds": "एक्सेस समाप्त होने की तिथि",
+    "billingDateRenewsAt": "नवीनीकरण की तिथि",
+    "attentionPastDue": "{{date}} से पहले भुगतान बहाली आवश्यक है।",
+    "attentionPendingCancellation": "{{date}} तक एक्सेस सक्रिय रहेगा।",
+    "staleRefresh": "आपके कोडिंग प्लान रीफ्रेश नहीं हो सके।"
   }
 }

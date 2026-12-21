@@ -8,11 +8,8 @@ import {
   toBrowserOrigin,
 } from './browser-agent-checks';
 import type { AgentSnapshotLine } from './browser-agent-checks';
-import {
-  readFrameHiddenText,
-  readFrameSensitiveBoxes,
-  readFrameSensitiveValues,
-} from './browser-agent-probes';
+import { readFrameAgentProbes, readFrameSensitiveBoxes } from './browser-agent-probes';
+import type { FrameSensitiveBoxes } from './browser-agent-probes';
 import { readIsolatedFrames } from './browser-agent-isolated-probe';
 import type {
   BrowserConsoleMessage,
@@ -220,23 +217,31 @@ export const readAgentFrames = async (session: AgentFrameSession): Promise<Agent
   }
 
   const attached: ReadonlyMap<string, BrowserToolChildFrame> = session.childFrames?.() ?? new Map();
+  const seenFrameIds = new Set(frames.map(frame => frame.id));
+  const newChildren = [...attached].filter(([frameId]) => !seenFrameIds.has(frameId));
 
-  for (const [frameId, child] of attached) {
-    if (!frames.some(frame => frame.id === frameId)) {
-      childSessions.set(frameId, child.sessionId);
-      // eslint-disable-next-line no-await-in-loop -- one child-session read per attached frame
-      const childFrame = await readChildFrame(session, child.sessionId);
-      const url =
-        childFrame?.url === undefined || childFrame.url === '' ? child.url : childFrame.url;
+  for (const [frameId, child] of newChildren) {
+    childSessions.set(frameId, child.sessionId);
+  }
 
-      frames.push({
-        id: frameId,
-        // A URL no origin can be read from is opaque, so no grant matches it until the frame's own document names one.
-        origin: childFrame?.origin ?? toBrowserOrigin(child.url) ?? 'opaque:null',
-        parentId: childFrame?.parentId ?? main.id,
-        url,
-      });
-    }
+  const childFrames = await Promise.all(
+    newChildren.map(async ([frameId, child]) => ({
+      child,
+      childFrame: await readChildFrame(session, child.sessionId),
+      frameId,
+    }))
+  );
+
+  for (const { child, childFrame, frameId } of childFrames) {
+    const url = childFrame?.url === undefined || childFrame.url === '' ? child.url : childFrame.url;
+
+    frames.push({
+      id: frameId,
+      // A URL no origin can be read from is opaque, so no grant matches it until the frame's own document names one.
+      origin: childFrame?.origin ?? toBrowserOrigin(child.url) ?? 'opaque:null',
+      parentId: childFrame?.parentId ?? main.id,
+      url,
+    });
   }
 
   return { childSessions, complete: sameProcess !== undefined, frames };
@@ -657,12 +662,16 @@ export const readFrameOwners = async (
   session: Pick<BrowserToolPageSession, 'send'>,
   frameIds: readonly string[]
 ): Promise<ReadonlyMap<string, number>> => {
+  if (frameIds.length === 0) {
+    return new Map();
+  }
+
+  const entries = await Promise.all(
+    frameIds.map(async frameId => [frameId, await readFrameOwner(session, frameId)] as const)
+  );
   const owners = new Map<string, number>();
 
-  for (const frameId of frameIds) {
-    // eslint-disable-next-line no-await-in-loop -- CDP is a sequential request/response channel per frame
-    const owner = await readFrameOwner(session, frameId);
-
+  for (const [frameId, owner] of entries) {
     if (owner !== undefined) {
       owners.set(frameId, owner);
     }
@@ -676,10 +685,12 @@ export const readFrameOwners = async (
  * an iframe element as living in its parent's document, so a target that is the
  * iframe itself is mapped to the frame it hosts through `DOM.getFrameOwner`.
  */
+// eslint-disable-next-line max-params -- session, frames, owner node id, and preloaded owners stay explicit
 export const frameWithOwnerNode = async (
   session: Pick<BrowserToolPageSession, 'send'>,
   frames: readonly BrowserAgentFrame[],
-  backendNodeId: number
+  backendNodeId: number,
+  preloadedOwners?: ReadonlyMap<string, number>
 ): Promise<BrowserAgentFrame | undefined> => {
   const children = frames.filter(frame => frame.parentId !== undefined);
 
@@ -687,10 +698,12 @@ export const frameWithOwnerNode = async (
     return undefined;
   }
 
-  const owners = await readFrameOwners(
-    session,
-    children.map(frame => frame.id)
-  );
+  const owners =
+    preloadedOwners ??
+    (await readFrameOwners(
+      session,
+      children.map(frame => frame.id)
+    ));
 
   return children.find(frame => owners.get(frame.id) === backendNodeId);
 };
@@ -772,9 +785,12 @@ export const captureAgentAriaSnapshot = async (
     readonly depth?: number | undefined;
     readonly maxLines?: number | undefined;
     readonly rootFrameId?: string | undefined;
+    /** The call's shared frame inventory reader; falls back to reading the tab's frames once. */
+    readonly readFrames?: (() => Promise<AgentFrameInventory>) | undefined;
   } = {}
 ): Promise<AgentSnapshotCapture> => {
-  const inventory = await readAgentFrames(session);
+  const inventory =
+    options.readFrames === undefined ? await readAgentFrames(session) : await options.readFrames();
   const { frames } = inventory;
   const tabChannel: FrameChannel = {
     child: false,
@@ -862,12 +878,23 @@ export const captureAgentAriaSnapshot = async (
 
   const readableTrees = new Map<string, readonly AxNode[]>();
   const unreadableFrameIds = new Set<string>();
+  const [treeReads, owners] = await Promise.all([
+    Promise.all(
+      readableTreeFrames.map(async frame => ({
+        frame,
+        tree: await readFrameAxTree(
+          frameChannel(session, inventory.childSessions, frame.id),
+          frame.id
+        ),
+      }))
+    ),
+    readFrameOwners(
+      session,
+      descendants.map(frame => frame.id)
+    ),
+  ]);
 
-  for (const frame of readableTreeFrames) {
-    const channel = frameChannel(session, inventory.childSessions, frame.id);
-    // eslint-disable-next-line no-await-in-loop -- one CDP read per frame, in document order
-    const tree = await readFrameAxTree(channel, frame.id);
-
+  for (const { frame, tree } of treeReads) {
     if (tree === undefined) {
       // A granted frame that cannot be read is withheld, exactly like an ungranted one: the agent must not infer content from its absence.
       unreadableFrameIds.add(frame.id);
@@ -883,11 +910,6 @@ export const captureAgentAriaSnapshot = async (
       frameId: frame.id,
       origin: withheldByFrameId.get(frame.id) ?? frame.origin,
     }));
-
-  const owners = await readFrameOwners(
-    session,
-    descendants.map(frame => frame.id)
-  );
   const ownerFrameByBackendNodeId = new Map<number, string>();
 
   for (const [frameId, backendNodeId] of owners) {
@@ -995,6 +1017,44 @@ const intersectBox = (outer: ScreenshotBox, inner: ScreenshotBox): ScreenshotBox
   return { height: Math.max(0, bottom - top), left, top, width: Math.max(0, right - left) };
 };
 
+const readFrameContentBoxes = async (
+  session: Pick<BrowserToolPageSession, 'send'>,
+  backendNodeIds: ReadonlySet<number>
+): Promise<ReadonlyMap<number, ScreenshotBox>> => {
+  if (backendNodeIds.size === 0) {
+    return new Map();
+  }
+
+  const entries = await Promise.all(
+    Array.from(
+      backendNodeIds,
+      async backendNodeId =>
+        [backendNodeId, await readFrameContentBox(session, backendNodeId)] as const
+    )
+  );
+  const boxes = new Map<number, ScreenshotBox>();
+
+  for (const [backendNodeId, box] of entries) {
+    if (box !== undefined) {
+      boxes.set(backendNodeId, box);
+    }
+  }
+
+  return boxes;
+};
+
+const frameParentMap = (
+  frames: readonly BrowserAgentFrame[]
+): ReadonlyMap<string, string | undefined> => {
+  const parents = new Map<string, string | undefined>();
+
+  for (const frame of frames) {
+    parents.set(frame.id, frame.parentId);
+  }
+
+  return parents;
+};
+
 /**
  * The frames whose boxes clip one frame's region, innermost first. `undefined`
  * when an ancestor is missing from the frame list: its box is then unknown,
@@ -1002,15 +1062,9 @@ const intersectBox = (outer: ScreenshotBox, inner: ScreenshotBox): ScreenshotBox
  * capture fails instead.
  */
 const frameChain = (
-  frames: readonly BrowserAgentFrame[],
+  parents: ReadonlyMap<string, string | undefined>,
   frameId: string
 ): readonly string[] | undefined => {
-  const parents = new Map<string, string | undefined>();
-
-  for (const frame of frames) {
-    parents.set(frame.id, frame.parentId);
-  }
-
   const chain: string[] = [];
   let current: string | undefined = frameId;
 
@@ -1041,7 +1095,7 @@ export const readWithheldFrameBoxes = async (
   withheld: readonly WithheldFrame[],
   options: {
     readonly offset?: { readonly x: number; readonly y: number };
-    /** Owners the caller already read for this frame list; a screenshot reads them once for every box it paints. */
+    /** Owners the caller already read for this frame list, so a box reader does not query them again. */
     readonly owners?: ReadonlyMap<string, number> | undefined;
   } = {}
 ): Promise<{ readonly boxes: readonly ScreenshotBox[] } | { readonly error: string }> => {
@@ -1049,17 +1103,13 @@ export const readWithheldFrameBoxes = async (
     return { boxes: [] };
   }
 
-  const owners =
-    options.owners ??
-    (await readFrameOwners(
-      session,
-      frames.filter(frame => frame.parentId !== undefined).map(frame => frame.id)
-    ));
-  const boxes: ScreenshotBox[] = [];
   const offset = options.offset ?? { x: 0, y: 0 };
+  const parents = frameParentMap(frames);
+  const chains: { readonly chain: readonly string[]; readonly frame: WithheldFrame }[] = [];
+  const neededFrameIds = new Set<string>();
 
   for (const frame of withheld) {
-    const chain = frameChain(frames, frame.frameId);
+    const chain = frameChain(parents, frame.frameId);
 
     if (chain === undefined) {
       return {
@@ -1067,6 +1117,34 @@ export const readWithheldFrameBoxes = async (
       };
     }
 
+    chains.push({ chain, frame });
+
+    for (const frameId of chain) {
+      neededFrameIds.add(frameId);
+    }
+  }
+
+  const owners = options.owners ?? (await readFrameOwners(session, [...neededFrameIds]));
+  const ownerBackendNodeIds = new Set<number>();
+
+  for (const { chain, frame } of chains) {
+    for (const frameId of chain) {
+      const ownerBackendNodeId = owners.get(frameId);
+
+      if (ownerBackendNodeId === undefined) {
+        return {
+          error: `The region of the ${frame.origin} frame could not be measured, so no screenshot was returned.`,
+        };
+      }
+
+      ownerBackendNodeIds.add(ownerBackendNodeId);
+    }
+  }
+
+  const boxByOwner = await readFrameContentBoxes(session, ownerBackendNodeIds);
+  const boxes: ScreenshotBox[] = [];
+
+  for (const { chain, frame } of chains) {
     let accumulated: ScreenshotBox | undefined = undefined;
 
     // Outermost frame first: each ancestor clips its own subtree.
@@ -1079,8 +1157,7 @@ export const readWithheldFrameBoxes = async (
         };
       }
 
-      // eslint-disable-next-line no-await-in-loop -- each ancestor box needs the previous one's frame
-      const box = await readFrameContentBox(session, ownerBackendNodeId);
+      const box = boxByOwner.get(ownerBackendNodeId);
 
       if (box === undefined) {
         return {
@@ -1184,7 +1261,7 @@ export interface AgentSnapshotView extends AgentSnapshotCapture {
  * the refs here keeps a ref from a readable frame resolvable by the next call.
  */
 export const captureAgentSnapshotView = async (
-  session: Pick<BrowserToolPageSession, 'send' | 'registerRefs'>,
+  session: Pick<BrowserToolPageSession, 'probeWorlds' | 'send' | 'registerRefs'>,
   scope: AgentReadScope,
   options: {
     readonly depth?: number | undefined;
@@ -1193,12 +1270,15 @@ export const captureAgentSnapshotView = async (
     readonly mergeRefs?: boolean;
     /** The frame a targeted snapshot starts from; defaults to the tab's main frame. */
     readonly rootFrameId?: string | undefined;
+    /** The call's shared frame inventory reader; falls back to reading the tab's frames once. */
+    readonly readFrames?: (() => Promise<AgentFrameInventory>) | undefined;
   } = {}
 ): Promise<AgentSnapshotView> => {
   const capture = await captureAgentAriaSnapshot(session, scope, {
     depth: options.depth,
     maxLines: options.maxLines,
     ...(options.rootFrameId === undefined ? {} : { rootFrameId: options.rootFrameId }),
+    ...(options.readFrames === undefined ? {} : { readFrames: options.readFrames }),
   });
   // The hidden-text filter only ever asks about the names these lines print, so the probe checks those and no other text.
   const candidates = [
@@ -1206,21 +1286,20 @@ export const captureAgentSnapshotView = async (
   ];
   const hiddenText = new Set<string>();
   const sensitiveValues = new Set<string>();
+  const frameProbes = await Promise.all(
+    capture.readableFrameIds.map(frameId => {
+      const sessionId = capture.childSessions?.get(frameId);
 
-  for (const frameId of capture.readableFrameIds) {
-    const channel = frameChannel(session, capture.childSessions ?? new Map(), frameId);
+      return readFrameAgentProbes(session, frameId, candidates, sessionId);
+    })
+  );
 
-    // eslint-disable-next-line no-await-in-loop -- one probe pair per frame; a frame probe is two CDP round trips
-    const hidden = await readFrameHiddenText({ send: channel.send }, frameId, candidates);
-
-    for (const text of hidden) {
+  for (const probe of frameProbes) {
+    for (const text of probe.hiddenText) {
       hiddenText.add(text);
     }
 
-    // eslint-disable-next-line no-await-in-loop -- see above: probes run per frame
-    const values = await readFrameSensitiveValues({ send: channel.send }, frameId);
-
-    for (const value of values) {
+    for (const value of probe.sensitiveValues) {
       sensitiveValues.add(value);
     }
   }
@@ -1319,14 +1398,14 @@ export const readAgentScreenshotGeometry = async (
  */
 // eslint-disable-next-line max-params -- the frame tree, the read grants and the offset are separate boundary inputs
 export const readSensitiveFieldBoxes = async (
-  session: Pick<BrowserToolPageSession, 'send'>,
+  session: Pick<BrowserToolPageSession, 'probeWorlds' | 'send'>,
   frames: readonly BrowserAgentFrame[],
   readableOrigins: readonly string[],
   options: {
     readonly offset?: { readonly x: number; readonly y: number };
     /** Flattened child session per out-of-process iframe, so its own document is probed. */
     readonly childSessions?: ReadonlyMap<string, string>;
-    /** Owners the caller already read for this frame list, so a screenshot reads them once. */
+    /** Owners the caller already read for this frame list, so a box reader does not query them again. */
     readonly owners?: ReadonlyMap<string, number> | undefined;
   } = {}
 ): Promise<{ readonly boxes: readonly ScreenshotBox[] } | { readonly error: string }> => {
@@ -1338,21 +1417,23 @@ export const readSensitiveFieldBoxes = async (
     return { boxes: [] };
   }
 
-  const owners =
-    options.owners ??
-    (await readFrameOwners(
-      session,
-      frames.filter(frame => frame.parentId !== undefined).map(frame => frame.id)
-    ));
   const offset = options.offset ?? { x: 0, y: 0 };
-  const boxes: ScreenshotBox[] = [];
+  const probes = await Promise.all(
+    readable.map(frame =>
+      readFrameSensitiveBoxes(session, frame.id, options.childSessions?.get(frame.id))
+    )
+  );
 
-  for (const frame of readable) {
-    const channel = frameChannel(session, options.childSessions ?? new Map(), frame.id);
-    // eslint-disable-next-line no-await-in-loop -- one probe per frame, in document order
-    const probe = await readFrameSensitiveBoxes({ send: channel.send }, frame.id);
+  const parents = frameParentMap(frames);
+  const chains: {
+    readonly chain: readonly string[];
+    readonly frame: BrowserAgentFrame;
+    readonly probe: FrameSensitiveBoxes;
+  }[] = [];
+  const neededFrameIds = new Set<string>();
 
-    const chain = frameChain(frames, frame.id);
+  for (const [index, frame] of readable.entries()) {
+    const chain = frameChain(parents, frame.id);
 
     if (chain === undefined) {
       return {
@@ -1360,6 +1441,42 @@ export const readSensitiveFieldBoxes = async (
       };
     }
 
+    const probe = probes[index] ?? { boxes: [], scrollX: 0, scrollY: 0 };
+
+    if (probe.boxes.length > 0) {
+      chains.push({ chain, frame, probe });
+
+      for (const frameId of chain) {
+        neededFrameIds.add(frameId);
+      }
+    }
+  }
+
+  if (chains.length === 0) {
+    return { boxes: [] };
+  }
+
+  const owners = options.owners ?? (await readFrameOwners(session, [...neededFrameIds]));
+  const ownerBackendNodeIds = new Set<number>();
+
+  for (const { chain, frame } of chains) {
+    for (const frameId of chain) {
+      const ownerBackendNodeId = owners.get(frameId);
+
+      if (ownerBackendNodeId === undefined) {
+        return {
+          error: `The region of a ${frame.origin} form field could not be measured, so no screenshot was returned.`,
+        };
+      }
+
+      ownerBackendNodeIds.add(ownerBackendNodeId);
+    }
+  }
+
+  const boxByOwner = await readFrameContentBoxes(session, ownerBackendNodeIds);
+  const boxes: ScreenshotBox[] = [];
+
+  for (const { chain, frame, probe } of chains) {
     let frameOriginX = 0;
     let frameOriginY = 0;
 
@@ -1372,8 +1489,7 @@ export const readSensitiveFieldBoxes = async (
         };
       }
 
-      // eslint-disable-next-line no-await-in-loop -- ancestor chain, one box per level
-      const box = await readFrameContentBox(session, ownerBackendNodeId);
+      const box = boxByOwner.get(ownerBackendNodeId);
 
       if (box === undefined) {
         return {
@@ -1385,15 +1501,13 @@ export const readSensitiveFieldBoxes = async (
       frameOriginY += box.top;
     }
 
-    if (probe.boxes.length > 0) {
-      for (const box of probe.boxes) {
-        boxes.push({
-          height: box.height,
-          left: frameOriginX + box.x + probe.scrollX + offset.x,
-          top: frameOriginY + box.y + probe.scrollY + offset.y,
-          width: box.width,
-        });
-      }
+    for (const box of probe.boxes) {
+      boxes.push({
+        height: box.height,
+        left: frameOriginX + box.x + probe.scrollX + offset.x,
+        top: frameOriginY + box.y + probe.scrollY + offset.y,
+        width: box.width,
+      });
     }
   }
 

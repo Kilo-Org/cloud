@@ -1,4 +1,4 @@
-/* eslint-disable max-lines -- the suite owns the sign-in hierarchy contract and the inline-link touch-target audit for one screen, and the SSO-recovery, passkey, legal-link, and email-validation suites share one native-auth mock harness; splitting them would duplicate every mock in this file */
+/* eslint-disable max-lines -- the suite owns the sign-in hierarchy contract and the legal-link touch-target audit for one screen, and the SSO-recovery, passkey, legal-link, and email-validation suites share one native-auth mock harness; splitting them would duplicate every mock in this file */
 // eslint-disable-next-line import/no-nodejs-modules -- Use the compiler's compatible CommonJS export.
 import { createRequire } from 'node:module';
 import tailwindcss from '@tailwindcss/postcss';
@@ -9,19 +9,9 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  FLOOR_BOX_MEASURED_DP,
-  INLINE_LINK_BOX_CLASS,
-  INLINE_LINK_CONNECTOR_CLASS,
-  INLINE_LINK_FACING_HIT_SLOP_DP,
-  INLINE_LINK_FACING_VERTICAL_HIT_SLOP_DP,
-  INLINE_LINK_LINE_GAP_CLASS,
-  INLINE_LINK_LINE_GAP_DP,
-  INLINE_LINK_OUTER_HIT_SLOP_DP,
-  INLINE_LINK_OUTER_VERTICAL_HIT_SLOP_DP,
-  INLINE_LINK_ROW_CLASS,
-  INLINE_LINK_ROW_MARGIN_DP,
-  INLINE_LINK_SENTENCE_LINE_DP,
-  MIN_TAP_TARGET_DP,
+  LEGAL_LINK_BOX_CLASS,
+  LEGAL_LINK_MIN_DP,
+  LEGAL_LINK_ROW_CLASS,
   TOUCH_TARGET_DP,
 } from '@/lib/a11y/tap-target';
 import { i18n } from '@/i18n';
@@ -54,6 +44,10 @@ const nativeAuth = vi.hoisted(() => ({
   signInWithApple: vi.fn(),
   signInWithPasskey: vi.fn(),
 }));
+
+// Live so a case can flip the interface direction before it renders: the
+// directional chevron picks its glyph from `I18nManager.isRTL` on every render.
+const i18nManager = vi.hoisted(() => ({ isRTL: false }));
 
 vi.mock('@/lib/auth/passkey-client', () => ({
   passkeysSupported: () => passkeySupport.supported,
@@ -94,7 +88,7 @@ vi.mock('expo-apple-authentication', () => ({
 vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'ActivityIndicator' }));
 vi.mock('react-native', () => ({
   ActivityIndicator: 'ActivityIndicator',
-  I18nManager: { isRTL: false },
+  I18nManager: i18nManager,
   Platform: { OS: 'ios' },
   Pressable: 'Pressable',
   useColorScheme: () => 'light',
@@ -111,7 +105,16 @@ vi.mock('@/components/ui/form-field', () => ({ FormField: 'FormField' }));
 vi.mock('@/components/login/email-otp-form', () => ({ EmailOtpForm: 'EmailOtpForm' }));
 vi.mock('@/components/login/apple-logo', () => ({ AppleLogo: 'AppleLogo' }));
 vi.mock('@/components/login/google-logo', () => ({ GoogleLogo: 'GoogleLogo' }));
-vi.mock('@/components/ui/icons', () => ({ KeyRound: 'KeyRound', Mail: 'Mail' }));
+vi.mock('@/components/ui/icons', () => ({
+  ArrowLeft: 'ArrowLeft',
+  ArrowRight: 'ArrowRight',
+  ChevronLeft: 'ChevronLeft',
+  ChevronRight: 'ChevronRight',
+  KeyRound: 'KeyRound',
+  LogOut: 'LogOut',
+  Logs: 'Logs',
+  Mail: 'Mail',
+}));
 
 const mockedPush = vi.hoisted(() => vi.fn());
 
@@ -133,6 +136,7 @@ type I = TestRenderer.ReactTestInstance;
 const renderers: R[] = [];
 
 afterEach(() => {
+  i18nManager.isRTL = false;
   act(() => {
     for (const renderer of renderers.splice(0)) {
       renderer.unmount();
@@ -144,10 +148,14 @@ afterEach(async () => {
   await i18n.changeLanguage('en');
 });
 
-async function mountIdleAuth(start: StartFn, onSignInStart?: () => void): Promise<R> {
+async function mountIdleAuth(
+  start: StartFn,
+  onSignInStart?: () => void,
+  props: Partial<Parameters<typeof IdleAuth>[0]> = {}
+): Promise<R> {
   const ref: { current: R | undefined } = { current: undefined };
   await act(async () => {
-    ref.current = TestRenderer.create(createElement(IdleAuth, { start, onSignInStart }));
+    ref.current = TestRenderer.create(createElement(IdleAuth, { ...props, start, onSignInStart }));
     await Promise.resolve();
   });
   const r = ref.current;
@@ -210,66 +218,53 @@ function findLink(root: I, label: string): I {
   return link;
 }
 
-/** The sentence end a legal link's accessibility label sits at. */
-function linkEdge(label: string | undefined): 'start' | 'end' {
-  return label === 'Terms of Service' ? 'start' : 'end';
+/** The single naturally wrapping consent caption. */
+function legalCaption(root: I): I {
+  const captions = root.findAll(
+    n =>
+      typeof n.type === 'string' &&
+      (n.type as string) === 'Text' &&
+      n.props.variant === 'muted' &&
+      String(n.props.className).includes('text-center')
+  );
+  const caption = captions[0];
+  if (!caption || captions.length !== 1) {
+    throw new Error(`legal caption found ${captions.length} times, expected once`);
+  }
+  return caption;
 }
 
 /**
- * The per-side slop the legal link at one end of the sentence must render. The
- * facing side points at the connector (4dp) or, vertically, at the line the
- * neighbour can occupy below it (0dp); the outer side reaches over plain prose
- * (12dp) and past the row's own line (18dp). The vertical sides still sum to the
- * symmetric reach the consent sentence uses, and the box's 27.8dp measured
- * height plus that 18dp clears the 44pt target where 16dp landed 0.2dp short.
- * The sentence is LTR in this suite's native mock.
- */
-function expectedLinkSlop(edge: 'start' | 'end'): {
-  top: number;
-  bottom: number;
-  left: number;
-  right: number;
-} {
-  return {
-    top:
-      edge === 'start'
-        ? INLINE_LINK_OUTER_VERTICAL_HIT_SLOP_DP
-        : INLINE_LINK_FACING_VERTICAL_HIT_SLOP_DP,
-    bottom:
-      edge === 'start'
-        ? INLINE_LINK_FACING_VERTICAL_HIT_SLOP_DP
-        : INLINE_LINK_OUTER_VERTICAL_HIT_SLOP_DP,
-    left: edge === 'start' ? INLINE_LINK_OUTER_HIT_SLOP_DP : INLINE_LINK_FACING_HIT_SLOP_DP,
-    right: edge === 'start' ? INLINE_LINK_FACING_HIT_SLOP_DP : INLINE_LINK_OUTER_HIT_SLOP_DP,
-  };
-}
-
-/**
- * The legal line's copy in render order: the prefix Text's children plus every
- * link label, connector, and the suffix, concatenated. The sentence's own word
- * spaces are what a reader sees, so a doubled space or a floating period shows
- * up here without measuring pixels.
+ * The consent lead-in: one Text node whose copy the catalog owns, so doubled
+ * spaces or punctuation drift show up here without measuring pixels.
  */
 function legalSentence(root: I): string {
-  const row = root.find(
+  return String(legalCaption(root).props.children);
+}
+
+/** The centered wrapping row holding the two standalone legal links. */
+function legalLinkRow(root: I): I {
+  return root.find(
     n =>
       typeof n.type === 'string' &&
       (n.type as string) === 'View' &&
-      String(n.props.className).includes('flex-wrap')
+      String(n.props.className).includes(LEGAL_LINK_ROW_CLASS)
   );
-  return row
-    .findAll(n => typeof n.type === 'string' && (n.type as string) === 'Text')
-    .map(node => {
-      const children = node.props.children;
-      if (typeof children === 'string') {
-        return children;
-      }
-      if (Array.isArray(children)) {
-        return children.map(child => (typeof child === 'string' ? child : '')).join('');
-      }
-      return '';
-    })
-    .join('');
+}
+
+function mainColumn(root: I): I {
+  const columns = root.findAll(
+    n =>
+      typeof n.type === 'string' && (n.type as string) === 'View' && n.props.className === 'gap-6'
+  );
+  expect(columns).toHaveLength(1);
+  return columns[0] as I;
+}
+
+function directViewChildren(node: I): I[] {
+  return node.children.filter(
+    (child): child is I => typeof child !== 'string' && (child.type as string) === 'View'
+  );
 }
 
 /** The box a control's className declares, in dp: its own height and width. */
@@ -319,11 +314,11 @@ async function compiledNumber(classes: string, property: string): Promise<number
   return undefined;
 }
 
-/** A Button that keeps the default (brand-filled) variant is a primary action. */
+/** A Button that uses the default (brand-filled) variant is a primary action. */
 function filledPrimaryLabels(root: I): (string | undefined)[] {
   return root
     .findAll(n => typeof n.type === 'string' && (n.type as string) === 'Button')
-    .filter(b => b.props.variant === undefined)
+    .filter(b => b.props.variant === undefined || b.props.variant === 'default')
     .map(b => b.props.accessibilityLabel as string | undefined);
 }
 
@@ -365,6 +360,9 @@ describe('IdleAuth provider chrome parity', () => {
     for (const button of [apple, google, passkey]) {
       expect(button.props.variant).toBe('outline');
       expect(button.props.size).toBe('lg');
+      expect(String(button.props.className)).toContain('border-neutral-300');
+      expect(String(button.props.className)).toContain('dark:border-neutral-700');
+      expect(String(button.props.className)).not.toContain('border-input');
     }
     expect(apple.props.className).toBe(google.props.className);
     expect(apple.props.className).toBe(passkey.props.className);
@@ -372,6 +370,9 @@ describe('IdleAuth provider chrome parity', () => {
     // Apple's HIG mark replaces the native chrome, drawn inside the button.
     expect(apple.findByType('AppleLogo')).toBeTruthy();
 
+    // Continue keeps the primary Button role even while empty; its disabled
+    // primary fill keeps it quieter than the provider controls without
+    // changing the control's semantic variant.
     expect(filledPrimaryLabels(renderer.root)).toEqual(['Continue with email']);
 
     act(() => {
@@ -435,7 +436,7 @@ describe('IdleAuth provider chrome parity', () => {
     });
   });
 
-  it('keeps one filled primary action without Apple sign-in', async () => {
+  it('keeps the empty Continue composed without Apple sign-in', async () => {
     providers.appleAvailable = false;
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
 
@@ -443,6 +444,7 @@ describe('IdleAuth provider chrome parity', () => {
       'button "Sign in with Apple" not found'
     );
     expect(filledPrimaryLabels(renderer.root)).toEqual(['Continue with email']);
+    expect(findButton(renderer.root, 'Continue with email').props.variant).toBe('default');
 
     act(() => {
       renderer.unmount();
@@ -459,17 +461,55 @@ describe('IdleAuth text action affordance', () => {
     providers.googleConfigured = false;
   });
 
-  it('draws "More sign-in options" as an underlined link, not plain text', async () => {
+  it('draws "More sign-in options" as a secondary action with a direction-aware chevron', async () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
     const more = findButton(renderer.root, 'More sign-in options');
 
-    // A tappable control with no underline, chevron or button shape read as a
-    // plain bold sentence next to the underlined Terms and Privacy Policy links.
-    expect(more.props.variant).toBe('link');
+    // The chevron gives the action its tappable affordance without an underline
+    // that clips Arabic diacritics, and the muted ink keeps tertiary chrome
+    // behind the primary Continue action.
+    expect(more.props.variant).toBe('ghost');
     expect(more.props.className as string).toContain('active:opacity-60');
     const label = more.findAll(n => typeof n.type === 'string' && (n.type as string) === 'Text')[0];
-    expect(label?.props.className as string).toContain('underline');
+    const labelClass = String(label?.props.className);
+    expect(labelClass).toContain('text-ink2');
+    expect(labelClass).not.toContain('underline');
+    expect(labelClass).not.toMatch(/(?:^|\s)text-primary(?:\s|$)/);
+    expect(more.findAll(n => Object.is(n.type, 'ChevronRight'))).toHaveLength(1);
 
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('mirrors the "More sign-in options" chevron in an RTL interface', async () => {
+    i18nManager.isRTL = true;
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
+    const more = findButton(renderer.root, 'More sign-in options');
+
+    expect(more.findAll(n => Object.is(n.type, 'ChevronLeft'))).toHaveLength(1);
+    expect(more.findAll(n => Object.is(n.type, 'ChevronRight'))).toHaveLength(0);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('carries the typed address into the browser sign-in from More sign-in options', async () => {
+    const start = vi.fn<StartFn>().mockResolvedValue(undefined);
+    const renderer = await mountIdleAuth(start);
+
+    act(() => {
+      (renderer.root.findByType('FormField').props.onChangeText as (value: string) => void)(
+        'typed@example.com'
+      );
+    });
+    await act(async () => {
+      (findButton(renderer.root, 'More sign-in options').props.onPress as () => void)();
+      await Promise.resolve();
+    });
+
+    expect(start).toHaveBeenCalledExactlyOnceWith('signin', 'typed@example.com', undefined);
     act(() => {
       renderer.unmount();
     });
@@ -768,6 +808,110 @@ describe('IdleAuth new-attempt notification', () => {
   });
 });
 
+describe('IdleAuth email continue emphasis', () => {
+  beforeEach(() => {
+    ssoRecovery.value = null;
+    nativeAuth.busy = undefined;
+    passkeySupport.supported = false;
+    providers.appleAvailable = false;
+    providers.googleConfigured = false;
+  });
+
+  it('keeps Continue on the primary Button with a disabled-primary fill until an address is entered', async () => {
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
+    const field = renderer.root.findByType('FormField');
+
+    // The field stays uncontrolled: the ref owns the value, and `hasEmail` only
+    // derives the button's emphasis.
+    expect(field.props.value).toBeUndefined();
+    expect(field.props.defaultValue).toBeUndefined();
+
+    const empty = findButton(renderer.root, 'Continue with email');
+    expect(empty.props.variant).toBe('default');
+    expect(empty.props.size).toBe('lg');
+    expect(empty.props.disabled).toBe(false);
+    expect(empty.props.className).toBe('bg-primary-disabled shadow-none');
+    expect(await compiledNumber(String(empty.props.className), 'borderWidth')).toBeUndefined();
+
+    act(() => {
+      (field.props.onChangeText as (value: string) => void)('   ');
+    });
+    const whitespace = findButton(renderer.root, 'Continue with email');
+    expect(whitespace.props.variant).toBe('default');
+    expect(whitespace.props.size).toBe('lg');
+    expect(whitespace.props.className).toBe('bg-primary-disabled shadow-none');
+
+    act(() => {
+      (field.props.onChangeText as (value: string) => void)('user@example.com');
+    });
+    const populated = findButton(renderer.root, 'Continue with email');
+    expect(populated.props.variant).toBe('default');
+    expect(populated.props.size).toBe('lg');
+    expect(populated.props.className).toBeUndefined();
+
+    act(() => {
+      (field.props.onChangeText as (value: string) => void)('');
+    });
+    const cleared = findButton(renderer.root, 'Continue with email');
+    expect(cleared.props.variant).toBe('default');
+    expect(cleared.props.size).toBe('lg');
+    expect(cleared.props.className).toBe('bg-primary-disabled shadow-none');
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('promotes Continue when an email draft is restored into the field', async () => {
+    const renderer = await mountIdleAuth(vi.fn<StartFn>(), undefined, {
+      initialEmail: 'draft@example.com',
+    });
+
+    const field = renderer.root.findByType('FormField');
+    expect(field.props.value).toBeUndefined();
+    expect(field.props.defaultValue).toBe('draft@example.com');
+    const continueButton = findButton(renderer.root, 'Continue with email');
+    expect(continueButton.props.variant).toBe('default');
+    expect(continueButton.props.className).toBeUndefined();
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('keeps the empty Continue label on the primary ink when another action disables it', async () => {
+    nativeAuth.busy = 'passkey';
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
+
+    const button = findButton(renderer.root, 'Continue with email');
+    expect(button.props.variant).toBe('default');
+    expect(button.props.disabled).toBe(true);
+    expect(button.props.className).toBe('bg-primary-disabled shadow-none');
+    const label = button.find(n => typeof n.type === 'string' && (n.type as string) === 'Text');
+    expect(String(label.props.className)).toContain('text-primary-foreground');
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('keeps Continue primary while an OTP send is in flight even with an empty field', async () => {
+    nativeAuth.busy = 'otp-send';
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
+
+    const button = findButton(renderer.root, 'Continue with email');
+    expect(button.props.variant).toBe('default');
+    expect(button.props.size).toBe('lg');
+    expect(button.props.className).toBeUndefined();
+    expect(button.props.disabled).toBe(true);
+    expect(button.props.loading).toBe(true);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+});
+
 describe('IdleAuth email continue copy', () => {
   it('shows a Continue button with email accessibility', async () => {
     const start = vi.fn<StartFn>();
@@ -788,7 +932,29 @@ describe('IdleAuth email continue copy', () => {
     expect(texts(renderer.root)).toContain('Privacy Policy');
   });
 
-  it('offers each legal link as its own pressable target on the audit floor', async () => {
+  it('names each legal document once, only on its own link', async () => {
+    const start = vi.fn<StartFn>();
+    const renderer = await mountIdleAuth(start);
+
+    const caption = legalSentence(renderer.root);
+    expect(caption).toBe('By continuing, you agree to:');
+    expect(caption).not.toContain('Terms of Service');
+    expect(caption).not.toContain('Privacy Policy');
+    expect(linkPressables(renderer.root).map(link => link.props.accessibilityLabel)).toEqual([
+      'Terms of Service',
+      'Privacy Policy',
+    ]);
+
+    const shown = texts(renderer.root);
+    expect(shown.filter(text => text === 'Terms of Service')).toHaveLength(1);
+    expect(shown.filter(text => text === 'Privacy Policy')).toHaveLength(1);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('offers each legal link as its own full-size pressable target', async () => {
     const start = vi.fn<StartFn>();
     const renderer = await mountIdleAuth(start);
 
@@ -798,61 +964,60 @@ describe('IdleAuth email continue copy', () => {
       'Privacy Policy',
     ]);
 
+    const [minHeight, minWidth] = await Promise.all([
+      compiledNumber(LEGAL_LINK_BOX_CLASS, 'minHeight'),
+      compiledNumber(LEGAL_LINK_BOX_CLASS, 'minWidth'),
+    ]);
+    expect(minHeight).toBeGreaterThanOrEqual(LEGAL_LINK_MIN_DP);
+    expect(minWidth).toBeGreaterThanOrEqual(LEGAL_LINK_MIN_DP);
+    expect(minHeight).toBeGreaterThanOrEqual(TOUCH_TARGET_DP);
+    expect(minWidth).toBeGreaterThanOrEqual(TOUCH_TARGET_DP);
+
     for (const link of links) {
-      const box = boxDp(link.props.className as string);
-      expect(box.width).toBeGreaterThanOrEqual(MIN_TAP_TARGET_DP);
-      expect(box.height).toBeGreaterThanOrEqual(MIN_TAP_TARGET_DP);
-      // Each link reaches the 44pt design target from its own rect: the facing
-      // side (4dp) points at the connector, the outer side (12dp) reaches over
-      // plain prose, so the two sides are not equal and the reach is
-      // box + facing + outer rather than box + 2 * slop.
-      const slop = link.props.hitSlop as {
-        top: number;
-        bottom: number;
-        left: number;
-        right: number;
-      };
-      expect(slop).toEqual(expectedLinkSlop(linkEdge(link.props.accessibilityLabel as string)));
-      // Horizontal is the declared 28dp box plus its 4dp/12dp sides; this slice
-      // leaves those slops alone. Vertical is measured: the box lays out at
-      // FLOOR_BOX_MEASURED_DP on Android, and 27.8 + 18 = 45.8dp carries the
-      // target where the old 16dp far side landed at 43.8dp.
-      expect(box.width + slop.left + slop.right).toBeGreaterThanOrEqual(TOUCH_TARGET_DP);
-      expect(FLOOR_BOX_MEASURED_DP + slop.top + slop.bottom).toBeGreaterThanOrEqual(
-        TOUCH_TARGET_DP
-      );
+      const className = String(link.props.className);
+      expect(link.props.accessibilityRole).toBe('link');
+      // A real control-sized node: no hitSlop or negative margin reaching into
+      // the Continue or More sign-in options gutters.
+      expect(link.props.hitSlop).toBeUndefined();
+      expect(className).not.toMatch(/(?:^|\s)-m[xy]?-/);
+      expect(className).toContain(LEGAL_LINK_BOX_CLASS);
+      expect(className).toContain('active:opacity-70');
+      const box = boxDp(className);
+      expect(box.width).toBeGreaterThanOrEqual(LEGAL_LINK_MIN_DP);
+      expect(box.height).toBeGreaterThanOrEqual(LEGAL_LINK_MIN_DP);
+      // The visible label and the accessible label name the same document.
+      const labels = link
+        .findAll(n => typeof n.type === 'string' && (n.type as string) === 'Text')
+        .map(n => n.props.children);
+      expect(labels).toEqual([link.props.accessibilityLabel]);
     }
 
-    // The sentence's copy is unchanged: both links still render, with the
-    // connector and suffix the sentence carried before.
-    expect(texts(renderer.root)).toEqual(
-      expect.arrayContaining(['Terms of Service', 'Privacy Policy', ' and ', '.'])
-    );
+    // The caption is a lead-in only; the document names live on the links.
+    expect(legalSentence(renderer.root)).toBe('By continuing, you agree to:');
 
     act(() => {
       renderer.unmount();
     });
   });
 
-  it('routes the sentence connector through the shared inline-link gap', async () => {
-    const start = vi.fn<StartFn>();
-    const renderer = await mountIdleAuth(start);
-
-    // The connector text is the only node between the two links, so it carries
-    // the shared gap class that keeps their facing reaches off each other in a
-    // catalog with a short conjunction (ru " и ", pl " i ", ar " و ",
-    // zh " 和 "). `tap-target.test.ts` compiles the class's width.
-    const connectors = renderer.root.findAll(
-      n =>
-        typeof n.type === 'string' && (n.type as string) === 'Text' && n.props.children === ' and '
+  it('separates the legal links with a decorative dot hidden from assistive technology', async () => {
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
+    const row = legalLinkRow(renderer.root);
+    const dots = row.findAll(
+      n => typeof n.type === 'string' && (n.type as string) === 'Text' && n.props.children === '·'
     );
-    expect(connectors).toHaveLength(1);
-    expect(connectors[0]?.props.className).toContain(INLINE_LINK_CONNECTOR_CLASS);
-    // The connector's compiled floor holds both facing reaches apart: 2 * 4dp
-    // plus 2dp of headroom, so the two touch regions never meet between the
-    // links. `tap-target.test.ts` checks the same floor against the constant.
-    const connectorFloorDp = await compiledNumber(INLINE_LINK_CONNECTOR_CLASS, 'minWidth');
-    expect(connectorFloorDp).toBeGreaterThanOrEqual(2 * INLINE_LINK_FACING_HIT_SLOP_DP);
+    expect(dots).toHaveLength(1);
+    const dot = dots[0];
+    if (!dot) {
+      throw new Error('expected a decorative separator in the legal link row');
+    }
+    expect(dot.props.accessible).toBe(false);
+    expect(dot.props.importantForAccessibility).toBe('no');
+    expect(dot.props.accessibilityElementsHidden).toBeUndefined();
+
+    const children = row.children.filter((child): child is I => typeof child !== 'string');
+    expect(children.map(child => child.type)).toEqual(['Pressable', 'Text', 'Pressable']);
+    expect(children[1]).toBe(dot);
 
     act(() => {
       renderer.unmount();
@@ -883,48 +1048,34 @@ describe('IdleAuth email continue copy', () => {
     });
   });
 
-  it('reads the whole sentence from one accessible wrapper in visible order', async () => {
+  it('renders the lead-in in one caption and exposes both links directly in order', async () => {
     const start = vi.fn<StartFn>();
     const renderer = await mountIdleAuth(start);
 
-    // Android's screen reader does not keep the row's visual order once the
-    // line wraps (pt-BR announced the Privacy link before Terms), so the
-    // wrapper — not the flattened children — carries the sentence.
-    const wrapper = renderer.root.find(
-      n =>
-        typeof n.type === 'string' &&
-        (n.type as string) === 'View' &&
-        n.props.accessible === true &&
-        typeof n.props.accessibilityLabel === 'string' &&
-        n.props.accessibilityLabel.includes('By continuing')
-    );
-    expect(wrapper.props.accessibilityRole).toBe('text');
-    expect(wrapper.props.accessibilityLabel).toBe(
-      'By continuing you agree to our Terms of Service and Privacy Policy.'
-    );
-    expect(wrapper.props.accessibilityActions).toEqual([
-      { name: 'openTerms', label: 'Terms' },
-      { name: 'openPrivacy', label: 'Privacy Policy' },
-    ]);
+    const caption = legalCaption(renderer.root);
+    expect(caption.props.variant).toBe('muted');
+    expect(String(caption.props.className)).toBe('text-center');
+    expect(caption.props.children).toBe('By continuing, you agree to:');
 
-    // The wrapper's action handlers open the same screens the hidden links do.
-    const handleAction = wrapper.props.onAccessibilityAction as (event: {
-      nativeEvent: { actionName: string };
-    }) => void;
-    act(() => {
-      handleAction({ nativeEvent: { actionName: 'openTerms' } });
-    });
-    expect(mockedPush).toHaveBeenCalledWith({
-      pathname: '/(auth)/legal/[document]',
-      params: { document: 'terms' },
-    });
-    act(() => {
-      handleAction({ nativeEvent: { actionName: 'openPrivacy' } });
-    });
-    expect(mockedPush).toHaveBeenCalledWith({
-      pathname: '/(auth)/legal/[document]',
-      params: { document: 'privacy' },
-    });
+    // No hidden wrapper and no custom accessibility actions: the caption reads
+    // as a paragraph and each link is its own focusable control in reading
+    // order, below the caption.
+    expect(
+      renderer.root.findAll(n => n.props.importantForAccessibility === 'no-hide-descendants')
+    ).toHaveLength(0);
+    expect(
+      renderer.root.findAll(n => n.props.accessibilityElementsHidden !== undefined)
+    ).toHaveLength(0);
+    expect(renderer.root.findAll(n => n.props.accessibilityActions !== undefined)).toHaveLength(0);
+
+    const links = linkPressables(renderer.root);
+    for (const link of links) {
+      expect(link.props.importantForAccessibility).toBeUndefined();
+      expect(link.props.accessibilityElementsHidden).toBeUndefined();
+      expect(link.props.accessibilityActions).toBeUndefined();
+    }
+    const order = renderer.root.findAll(n => n === caption || links.includes(n));
+    expect(order).toEqual([caption, ...links]);
 
     act(() => {
       renderer.unmount();
@@ -1063,22 +1214,10 @@ describe('IdleAuth layout repairs', () => {
     // the input; the two-line 'Unable to deliver email...' message reserved a
     // 35pt hole the owner measured as a 50pt input-to-Continue gap.
     expect(renderer.root.findByType('FormField').props.reserveErrorMessages).toBeUndefined();
-    // The only `no-hide-descendants` nodes on the screen are the legal
-    // sentence's own five children under its accessible wrapper.
-    const hidden = renderer.root.findAllByProps({
-      importantForAccessibility: 'no-hide-descendants',
-    });
-    expect(hidden).toHaveLength(5);
-    const wrapper = renderer.root.find(
-      n =>
-        typeof n.type === 'string' &&
-        (n.type as string) === 'View' &&
-        n.props.accessible === true &&
-        typeof n.props.accessibilityLabel === 'string' &&
-        n.props.accessibilityLabel.includes('By continuing')
-    );
-    const wrapperNodes = new Set(wrapper.findAll(() => true));
-    expect(hidden.every(node => wrapperNodes.has(node))).toBe(true);
+    // No node hides the consent caption's descendants or its legal links.
+    expect(
+      renderer.root.findAll(n => n.props.importantForAccessibility === 'no-hide-descendants')
+    ).toHaveLength(0);
 
     act(() => {
       renderer.unmount();
@@ -1138,9 +1277,9 @@ describe('IdleAuth layout repairs', () => {
 
     const field = renderer.root.findByType('FormField');
     const button = findButton(renderer.root, 'Continue with email');
-    // The block under the field is its next sibling in the screen's `gap-3`
-    // column, so with no reserved slot the visible input-to-Continue space is
-    // still exactly `gap-3` (10.5pt / 21px at 2.02 px per point).
+    // The block under the field is its next sibling in the email form's
+    // `gap-3` column, so with no reserved slot the visible input-to-Continue
+    // space is still exactly `gap-3` (10.5pt / 21px at 2.02 px per point).
     expect(field.parent?.props.className).toBe('gap-3');
     const below = belowFieldBlock(renderer.root);
     expect(below.parent).toBe(field.parent);
@@ -1153,21 +1292,17 @@ describe('IdleAuth layout repairs', () => {
     });
   });
 
-  it('renders the legal sentence with single word spaces and no extra link padding', async () => {
+  it('renders the legal lead-in with single word spaces and no extra link padding', async () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
 
-    // The whole line reads as plain prose: one space between words, the period
-    // tight against "Privacy Policy". The links' own px-1 padding widened every
-    // boundary it touched.
-    expect(legalSentence(renderer.root)).toBe(
-      'By continuing you agree to our Terms of Service and Privacy Policy.'
-    );
+    // The line reads as plain prose and names no document the links below
+    // already name. The links' own px-1 padding widened every boundary it
+    // touched.
+    expect(legalSentence(renderer.root)).toBe('By continuing, you agree to:');
     for (const link of linkPressables(renderer.root)) {
       expect(String(link.props.className)).not.toMatch(/(?:^|\s)px-/);
-      expect(String(link.props.className)).toContain(INLINE_LINK_BOX_CLASS);
-      expect(link.props.hitSlop).toEqual(
-        expectedLinkSlop(linkEdge(link.props.accessibilityLabel as string))
-      );
+      expect(String(link.props.className)).toContain(LEGAL_LINK_BOX_CLASS);
+      expect(link.props.hitSlop).toBeUndefined();
     }
 
     act(() => {
@@ -1176,121 +1311,329 @@ describe('IdleAuth layout repairs', () => {
   });
 
   it.each([
-    ['zh-Hans', '服务条款', '继续即表示你同意我们的服务条款和隐私政策。'],
-    ['zh-Hant', '服務條款', '繼續即表示你同意我們的服務條款和隱私權政策。'],
-    ['ja', '利用規約', '続行すると、利用規約およびプライバシーポリシーに同意したことになります。'],
-    [
-      'th',
-      'ข้อกำหนดในการให้บริการ',
-      'การดำเนินการต่อแสดงว่าคุณยอมรับข้อกำหนดในการให้บริการและนโยบายความเป็นส่วนตัว.',
-    ],
-    ['lo', 'ຂໍ້ກຳນົດການໃຫ້ບໍລິການ', 'ການສືບຕໍ່ໝາຍຄວາມວ່າທ່ານຍອມຮັບຂໍ້ກຳນົດການໃຫ້ບໍລິການແລະນະໂຍບາຍຄວາມເປັນສ່ວນຕົວ.'],
-    ['km', 'លក្ខខណ្ឌសេវាកម្ម', 'តាមរយៈការបន្ត អ្នកយល់ព្រមតាមលក្ខខណ្ឌសេវាកម្មនិងគោលការណ៍ឯកជនភាព។'],
-    [
-      'my',
-      'ဝန်ဆောင်မှု စည်းကမ်းချက်များ',
-      'ဆက်လုပ်ခြင်းဖြင့် သင်သည် ကျွန်ုပ်တို့၏ဝန်ဆောင်မှု စည်းကမ်းချက်များနှင့်ကိုယ်ရေးအချက်အလက် မူဝါဒကို သဘောတူလက်ခံပါသည်။',
-    ],
-  ])(
-    'abuts the %s legal sentence, the connector and the spoken label to the words',
-    async (language, terms, expected) => {
-      await act(async () => {
-        await i18n.changeLanguage(language);
+    ['zh-Hans', '服务条款'],
+    ['zh-Hant', '服務條款'],
+    ['ja', '利用規約'],
+    ['th', 'ข้อกำหนดในการให้บริการ'],
+    ['lo', 'ຂໍ້ກຳນົດການໃຫ້ບໍລິການ'],
+    ['km', 'លក្ខខណ្ឌសេវាកម្ម'],
+    ['my', 'ဝန်ဆောင်မှု စည်းကမ်းချက်များ'],
+  ])('renders a non-duplicated %s legal lead-in above the two links', async (language, terms) => {
+    await act(async () => {
+      await i18n.changeLanguage(language);
+    });
+    try {
+      const renderer = await mountIdleAuth(vi.fn<StartFn>());
+
+      // The catalog owns the lead-in's whole flow, and neither document name
+      // appears in it: the reader sees each name once, on its own link.
+      const leadIn = legalSentence(renderer.root);
+      expect(leadIn).toBe(i18n.t('login.termsLeadIn'));
+      expect(leadIn).not.toContain(terms);
+      expect(leadIn).not.toContain(i18n.t('common.privacyPolicy'));
+      expect(linkPressables(renderer.root).map(link => link.props.accessibilityLabel)).toEqual([
+        i18n.t('common.termsOfService'),
+        i18n.t('common.privacyPolicy'),
+      ]);
+
+      act(() => {
+        renderer.unmount();
       });
-      try {
-        const renderer = await mountIdleAuth(vi.fn<StartFn>());
-
-        // Chinese separates no words with spaces, so the catalog carries
-        // neither a separator before the Terms link nor spaces around the
-        // conjunction: the row and the wrapper's label render the same
-        // unspaced sentence.
-        expect(legalSentence(renderer.root)).toBe(expected);
-        const wrapper = renderer.root.find(
-          n =>
-            typeof n.type === 'string' &&
-            (n.type as string) === 'View' &&
-            n.props.accessible === true &&
-            typeof n.props.accessibilityLabel === 'string' &&
-            n.props.accessibilityLabel.includes(terms)
-        );
-        expect(wrapper.props.accessibilityLabel).toBe(expected);
-
-        act(() => {
-          renderer.unmount();
-        });
-      } finally {
-        await act(async () => {
-          await i18n.changeLanguage('en');
-        });
-      }
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage('en');
+      });
     }
-  );
-
-  it('cancels the inline link box height so the box never lifts the sentence line', async () => {
-    // The audit floor stays on the node's own rect...
-    expect(await compiledNumber(INLINE_LINK_BOX_CLASS, 'minHeight')).toBe(28);
-    expect(await compiledNumber(INLINE_LINK_BOX_CLASS, 'minWidth')).toBe(28);
-    // ...while the vertical cancel keeps its outer at 14dp, below the 17.5dp
-    // text-sm line, so the legal row lays out on the sentence's own line and
-    // never on the box's 28dp floor.
-    expect(await compiledNumber(INLINE_LINK_BOX_CLASS, 'marginBlock')).toBe(-7);
-    const cancelDp = (await compiledNumber(INLINE_LINK_BOX_CLASS, 'marginBlock')) ?? 0;
-    expect(28 + 2 * cancelDp).toBeLessThan(INLINE_LINK_SENTENCE_LINE_DP);
   });
 
-  it('keeps each legal link touch region inside the row gutter, clear of the Continue button', async () => {
+  it('sizes each legal link as a full 48dp control in the flow without negative margins', async () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
 
-    // Each legal link keeps its whole vertical reach on the far side of the
-    // sentence line (the facing side belongs to the neighbour's line), so a
-    // link's region reaches (28 - 17.5) / 2 + 18 = 23.25dp past that line. The
-    // screen's `gap-3` gutter to the Continue button above the row (and the
-    // ghost button below) is 10.5dp, so the legal row carries its own margin and
-    // the free space is 10.5 + 13 = 23.5dp each side. Without that clearance the
-    // region covered the Continue button's bottom strip and a tap there opened
-    // the link instead of sending the code (the earlier mis-routed-tap finding).
-    expect(INLINE_LINK_ROW_CLASS).toBe(
-      `my-[${INLINE_LINK_ROW_MARGIN_DP}px] ${INLINE_LINK_LINE_GAP_CLASS}`
-    );
-    // Two link boxes on adjacent wrapped lines: the gap beats both overflows
-    // together, and the two facing reaches (which sit on top of those overflows)
-    // still stop short of each other inside it.
-    const overflowDp = (MIN_TAP_TARGET_DP - INLINE_LINK_SENTENCE_LINE_DP) / 2;
-    expect(overflowDp).toBe(5.25);
-    expect(INLINE_LINK_LINE_GAP_DP).toBeGreaterThan(2 * overflowDp);
-    expect(2 * (overflowDp + INLINE_LINK_FACING_VERTICAL_HIT_SLOP_DP)).toBeLessThan(
-      INLINE_LINK_LINE_GAP_DP
-    );
-    // The far reach is what the screen gutter and the row's margin have to hold.
-    const gutterDp = 10.5 + INLINE_LINK_ROW_MARGIN_DP;
-    expect(overflowDp + INLINE_LINK_OUTER_VERTICAL_HIT_SLOP_DP).toBeLessThanOrEqual(gutterDp);
-
-    const row = renderer.root.find(
-      n =>
-        typeof n.type === 'string' &&
-        (n.type as string) === 'View' &&
-        String(n.props.className).includes('flex-wrap')
-    );
-    expect(String(row.props.className)).toContain(INLINE_LINK_ROW_CLASS);
-
+    expect(await compiledNumber(LEGAL_LINK_BOX_CLASS, 'minHeight')).toBe(LEGAL_LINK_MIN_DP);
+    expect(await compiledNumber(LEGAL_LINK_BOX_CLASS, 'minWidth')).toBe(LEGAL_LINK_MIN_DP);
+    const marginBlock = await compiledNumber(LEGAL_LINK_BOX_CLASS, 'marginBlock');
+    expect(marginBlock ?? 0).toBe(0);
     for (const link of linkPressables(renderer.root)) {
-      const slop = link.props.hitSlop as {
-        top: number;
-        bottom: number;
-        left: number;
-        right: number;
-      };
-      // The side that points at the other link's line carries no reach; the far
-      // side carries all of it, and the row's gutter has to hold it.
-      expect(Math.min(slop.top, slop.bottom)).toBe(INLINE_LINK_FACING_VERTICAL_HIT_SLOP_DP);
-      expect(Math.max(slop.top, slop.bottom)).toBe(INLINE_LINK_OUTER_VERTICAL_HIT_SLOP_DP);
-      expect(overflowDp + Math.max(slop.top, slop.bottom)).toBeLessThanOrEqual(gutterDp);
-      // The region the gutter bounds is still the full design target, measured
-      // from the box's Android height rather than its declared floor.
-      expect(FLOOR_BOX_MEASURED_DP + slop.top + slop.bottom).toBeGreaterThanOrEqual(
-        TOUCH_TARGET_DP
-      );
+      expect(String(link.props.className)).toContain(LEGAL_LINK_BOX_CLASS);
     }
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('lays the legal links in a centered wrapping row clear of adjacent buttons', async () => {
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
+
+    const row = legalLinkRow(renderer.root);
+    const className = String(row.props.className);
+    expect(className).toContain(LEGAL_LINK_ROW_CLASS);
+    expect(className).toContain('justify-center');
+    // The row centres itself at its intrinsic width instead of stretching and
+    // centring its children inside a full-width box: on wide screens the form
+    // is a centred max-width block, and an off-start child there leaves the
+    // page gutter as a stray content column.
+    expect(className).toContain('self-center');
+    expect(className).not.toMatch(/(?:^|\s)-m[xy]?-/);
+
+    const rowLinks = linkPressables(row);
+    expect(rowLinks.map(link => link.props.accessibilityLabel)).toEqual([
+      'Terms of Service',
+      'Privacy Policy',
+    ]);
+    for (const link of rowLinks) {
+      // Adjacent wrapping is the row's own gap, never a negative margin or slop.
+      expect(link.props.hitSlop).toBeUndefined();
+      expect(String(link.props.className)).not.toMatch(/(?:^|\s)-m[xy]?-/);
+    }
+
+    // The caption sits above the link row as separate blocks, so long
+    // sentences wrap naturally without fragmenting into flex items.
+    expect(legalCaption(renderer.root).parent).not.toBe(row);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('renders the Arabic RTL consent lead-in as one caption above the two Arabic links', async () => {
+    await act(async () => {
+      await i18n.changeLanguage('ar');
+    });
+    try {
+      const renderer = await mountIdleAuth(vi.fn<StartFn>());
+
+      const leadIn = legalSentence(renderer.root);
+      expect(leadIn).toBe(i18n.t('login.termsLeadIn'));
+      expect(leadIn).not.toContain('شروط الخدمة');
+      expect(leadIn).not.toContain('سياسة الخصوصية');
+      const caption = legalCaption(renderer.root);
+      expect(caption.props.variant).toBe('muted');
+      expect(String(caption.props.className)).toContain('text-center');
+      expect(linkPressables(renderer.root).map(link => link.props.accessibilityLabel)).toEqual([
+        'شروط الخدمة',
+        'سياسة الخصوصية',
+      ]);
+
+      act(() => {
+        renderer.unmount();
+      });
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage('en');
+      });
+    }
+  });
+});
+
+describe('IdleAuth sign-in hierarchy', () => {
+  beforeEach(() => {
+    ssoRecovery.value = null;
+    nativeAuth.busy = undefined;
+    passkeySupport.supported = false;
+    providers.appleAvailable = false;
+    providers.googleConfigured = false;
+  });
+
+  it('keeps More sign-in options in the sign-in controls group above the legal footer', async () => {
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
+    const column = mainColumn(renderer.root);
+    const groups = directViewChildren(column);
+    expect(groups).toHaveLength(2);
+    const [controls, footer] = groups;
+    if (!controls || !footer) {
+      throw new Error('expected sign-in controls and legal footer groups');
+    }
+
+    const more = findButton(renderer.root, 'More sign-in options');
+    const caption = legalCaption(renderer.root);
+    const row = legalLinkRow(renderer.root);
+    const links = linkPressables(renderer.root);
+
+    expect(controls.findAll(n => n === more)).toHaveLength(1);
+    expect(controls.findAll(n => n === caption)).toHaveLength(0);
+    expect(controls.findAll(n => n === row)).toHaveLength(0);
+    expect(footer.findAll(n => n === caption)).toHaveLength(1);
+    expect(footer.findAll(n => n === row)).toHaveLength(1);
+    expect(footer.findAll(n => n === more)).toHaveLength(0);
+
+    const ordered = renderer.root.findAll(n => n === more || n === caption || links.includes(n));
+    expect(ordered).toEqual([more, caption, ...links]);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('subdues More sign-in options and both legal links to secondary ink while the Continue CTA leads', async () => {
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
+    const field = renderer.root.findByType('FormField');
+
+    // Empty email: the neutral Continue action is the field's next step, and
+    // the tertiary link chrome stays out of the brand accent.
+    const continueButton = findButton(renderer.root, 'Continue with email');
+    expect(continueButton.props.variant).toBe('default');
+    expect(continueButton.props.className).toBe('bg-primary-disabled shadow-none');
+
+    const moreLabel = findButton(renderer.root, 'More sign-in options').find(
+      n => typeof n.type === 'string' && (n.type as string) === 'Text'
+    );
+    expect(String(moreLabel.props.className)).toContain('text-ink2');
+    expect(String(moreLabel.props.className)).not.toContain('underline');
+    expect(String(moreLabel.props.className)).not.toMatch(/(?:^|\s)text-primary(?:\s|$)/);
+
+    for (const label of ['Terms of Service', 'Privacy Policy']) {
+      const linkLabel = findLink(renderer.root, label).find(
+        n => typeof n.type === 'string' && (n.type as string) === 'Text'
+      );
+      const className = String(linkLabel.props.className);
+      expect(className).toContain('text-ink2');
+      expect(className).not.toContain('underline');
+      expect(className).not.toMatch(/(?:^|\s)text-primary(?:\s|$)/);
+    }
+
+    // Entering an address promotes Continue in place; the tertiary links keep
+    // their subdued ink and un-underlined treatment instead of competing for
+    // the accent.
+    act(() => {
+      (field.props.onChangeText as (value: string) => void)('user@example.com');
+    });
+    const promotedContinue = findButton(renderer.root, 'Continue with email');
+    expect(promotedContinue.props.variant).toBe('default');
+    expect(promotedContinue.props.size).toBe('lg');
+    expect(promotedContinue.props.className).toBeUndefined();
+    expect(String(moreLabel.props.className)).toContain('text-ink2');
+    expect(String(moreLabel.props.className)).not.toMatch(/(?:^|\s)text-primary(?:\s|$)/);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('groups the legal footer below the sign-in controls while keeping field-to-Continue spacing intact', async () => {
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
+    const column = mainColumn(renderer.root);
+    const [controls, footer] = directViewChildren(column);
+    if (!controls || !footer) {
+      throw new Error('expected sign-in controls and legal footer groups');
+    }
+
+    expect(column.props.className).toBe('gap-6');
+    expect(controls.props.className).toBe('gap-4');
+    expect(footer.props.className).toBe('gap-1');
+
+    const field = renderer.root.findByType('FormField');
+    const below = belowFieldBlock(renderer.root);
+    const continueButton = findButton(renderer.root, 'Continue with email');
+    const more = findButton(renderer.root, 'More sign-in options');
+    const emailForm = field.parent;
+    if (!emailForm) {
+      throw new Error('expected the email form group');
+    }
+
+    expect(emailForm.props.className).toBe('gap-3');
+    expect(emailForm.parent).toBe(controls);
+    expect(below.parent).toBe(emailForm);
+    expect(continueButton.parent).toBe(below);
+    expect(more.parent).toBe(emailForm);
+    const siblings = emailForm.children;
+    expect(siblings[siblings.indexOf(field) + 1]).toBe(below);
+    expect(siblings.indexOf(more)).toBeGreaterThan(siblings.indexOf(below));
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('separates provider actions and the email form with the divider inside the controls column', async () => {
+    passkeySupport.supported = true;
+    providers.googleConfigured = true;
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
+    const column = mainColumn(renderer.root);
+    const [controls] = directViewChildren(column);
+    if (!controls) {
+      throw new Error('expected the sign-in controls group');
+    }
+    expect(controls.props.className).toBe('gap-4');
+
+    const sections = directViewChildren(controls);
+    expect(sections).toHaveLength(3);
+    const [providerGroup, divider, emailForm] = sections;
+    if (!providerGroup || !divider || !emailForm) {
+      throw new Error('expected provider, divider, and email form sections');
+    }
+    expect(providerGroup.props.className).toBe('gap-2.5');
+    expect(divider.props.className).toBe('flex-row items-center gap-3');
+    expect(texts(divider)).toEqual(['or']);
+    const ruleClasses = divider
+      .findAll(n => typeof n.type === 'string' && (n.type as string) === 'View')
+      .map(n => String(n.props.className));
+    expect(ruleClasses).toContain('h-px flex-1 bg-neutral-300 dark:bg-neutral-700');
+    expect(emailForm.props.className).toBe('gap-3');
+
+    const google = findButton(renderer.root, 'Sign in with Google');
+    const passkey = findButton(renderer.root, 'Sign in with a passkey');
+    expect(providerGroup.findAll(n => n === google)).toHaveLength(1);
+    expect(providerGroup.findAll(n => n === passkey)).toHaveLength(1);
+
+    const field = renderer.root.findByType('FormField');
+    expect(emailForm.findAll(n => n === field)).toHaveLength(1);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('keeps the email field on the elevated card surface in both schemes', async () => {
+    providers.googleConfigured = true;
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
+    const field = renderer.root.findByType('FormField');
+    const fieldClasses = String(field.props.className).split(/\s+/);
+    expect(fieldClasses).toContain('bg-card');
+    expect(fieldClasses).toContain('dark:bg-card');
+    expect(fieldClasses).not.toContain('bg-background');
+    expect(fieldClasses).not.toContain('dark:bg-background');
+    expect(field.props.className).not.toContain('dark:bg-[#FFFFFF0A]');
+
+    const google = findButton(renderer.root, 'Sign in with Google');
+    expect(google.props.variant).toBe('outline');
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('tightens the section rhythm on a compact viewport while preserving the footer grouping', async () => {
+    passkeySupport.supported = true;
+    providers.googleConfigured = true;
+    const renderer = await mountIdleAuth(vi.fn<StartFn>(), undefined, { compact: true });
+    const field = renderer.root.findByType('FormField');
+    const emailForm = field.parent;
+    if (!emailForm) {
+      throw new Error('expected the email form group');
+    }
+    const controls = emailForm.parent;
+    if (!controls) {
+      throw new Error('expected the sign-in controls group');
+    }
+    const column = controls.parent;
+    if (!column) {
+      throw new Error('expected the sign-in column');
+    }
+
+    expect(column.props.className).toBe('gap-3');
+    expect(controls.props.className).toBe('gap-3');
+    expect(emailForm.props.className).toBe('gap-2');
+
+    const sections = directViewChildren(controls);
+    expect(sections).toHaveLength(3);
+    const [providerGroup, divider, emailSection] = sections;
+    expect(providerGroup?.props.className).toBe('gap-2');
+    expect(divider?.props.className).toBe('flex-row items-center gap-3');
+    expect(emailSection).toBe(emailForm);
+
+    const footer = directViewChildren(column)[1];
+    expect(footer?.props.className).toBe('gap-1');
 
     act(() => {
       renderer.unmount();

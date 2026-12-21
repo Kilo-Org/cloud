@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { exportLocalTargetVars, loadManifest } from '../../packages/env-config/src/index';
 import { detectLanIp, isUsableDevHost, isUsableIpv4 } from './lan-ip';
 import { services } from './services';
 
@@ -94,15 +95,34 @@ function upsertRootEnv(content: string, values: MobileEnvValues): string {
   return applyEnvValues(content, quotedValues);
 }
 
+function loadManifestMobileDefaults(repoRoot: string): Map<string, string> {
+  const manifestDir = path.join(repoRoot, 'config/env');
+  if (!fs.existsSync(manifestDir)) {
+    return new Map();
+  }
+  const manifest = loadManifest(manifestDir);
+  if (!manifest.targets.has('local:mobile')) {
+    return new Map();
+  }
+  return new Map(
+    exportLocalTargetVars(manifest, 'local:mobile').map(entry => [entry.key, entry.value])
+  );
+}
+
 function writeMobileEnv(repoRoot: string, host: string): void {
   const examplePath = path.join(repoRoot, MOBILE_ENV_EXAMPLE_REL_PATH);
   const envPath = path.join(repoRoot, MOBILE_ENV_REL_PATH);
-  if (!fs.existsSync(examplePath)) {
+  const manifestDefaults = loadManifestMobileDefaults(repoRoot);
+  if (manifestDefaults.size === 0 && !fs.existsSync(examplePath)) {
     throw new Error(`Missing ${MOBILE_ENV_EXAMPLE_REL_PATH}`);
   }
 
-  const content = fs.readFileSync(examplePath, 'utf-8');
-  fs.writeFileSync(envPath, applyEnvValues(content, buildMobileEnvValues(host)), 'utf-8');
+  const merged = new Map<string, string>(manifestDefaults);
+  for (const [key, value] of buildMobileEnvValues(host)) {
+    merged.set(key, value);
+  }
+  const baseContent = fs.existsSync(examplePath) ? fs.readFileSync(examplePath, 'utf-8') : '';
+  fs.writeFileSync(envPath, applyEnvValues(baseContent, merged), 'utf-8');
 }
 
 function writeRootEnv(repoRoot: string, host: string): void {

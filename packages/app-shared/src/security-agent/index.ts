@@ -1,4 +1,5 @@
 export * from './presentation';
+export * from './remediation-status';
 export * from './filters';
 export * from './dashboard';
 export * from './commands';

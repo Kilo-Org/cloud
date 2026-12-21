@@ -1,10 +1,14 @@
 import { CodeReviewPublicationStatus } from '@kilocode/db/schema-types';
+import type { PlatformIntegration } from '@kilocode/db/schema';
 import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
-import { findKiloReviewComment } from '@/lib/integrations/platforms/github/adapter';
+import {
+  findKiloReviewComment,
+  type GitHubInstallationClientScope,
+} from '@/lib/integrations/platforms/github/adapter';
 import {
   claimCodeReviewAttemptPublicationOutcome,
   getCodeReviewAttemptPublicationStatus,
-  type RecordPublicationOutcomeResult,
+  type RecordPublicationOutcomeResult as PersistenceOutcome,
 } from '../db/code-reviews';
 import {
   classifyCodeReviewPublication,
@@ -33,6 +37,16 @@ export const CODE_REVIEW_PUBLICATION_MISSING_SENTENCE =
   'The review finished, but the summary was not published to GitHub.';
 export const CODE_REVIEW_PUBLICATION_UNKNOWN_SENTENCE =
   'The review finished, but GitHub publication could not be verified.';
+
+export type SummaryPublicationObservation =
+  | { kind: 'found'; commentId: number; body: string }
+  | { kind: 'missing' }
+  | { kind: 'not_read' };
+
+export type RecordCodeReviewPublicationOutcome = {
+  result: PersistenceOutcome;
+  observation: SummaryPublicationObservation;
+};
 
 class PublicationLookupTimeoutError extends Error {
   constructor() {
@@ -77,24 +91,27 @@ export async function recordCodeReviewPublicationOutcome(params: {
   reviewId: string;
   platform: string;
   platformIntegrationId: string | null;
+  integration?: PlatformIntegration | null;
+  clientScope?: GitHubInstallationClientScope;
   repoFullName: string;
   prNumber: number;
   previousSummaryBody: string | null;
   previousSummaryObserved: boolean | null;
   shouldPublish: boolean;
-}): Promise<RecordPublicationOutcomeResult> {
+}): Promise<RecordCodeReviewPublicationOutcome> {
+  const notRead: SummaryPublicationObservation = { kind: 'not_read' };
   try {
     const stored = await getCodeReviewAttemptPublicationStatus(params.attemptId);
-    if (stored !== null) return 'already_recorded';
+    if (stored !== null) return { result: 'already_recorded', observation: notRead };
   } catch {
-    return 'write_failed';
+    return { result: 'write_failed', observation: notRead };
   }
 
   const claim = async (
     status: CodeReviewPublicationStatus,
     sentence: string | null,
     recheckResult?: CodeReviewPublicationRecheckResult
-  ) => {
+  ): Promise<PersistenceOutcome> => {
     const result = await claimCodeReviewAttemptPublicationOutcome({
       attemptId: params.attemptId,
       reviewId: params.reviewId,
@@ -116,17 +133,29 @@ export async function recordCodeReviewPublicationOutcome(params: {
   };
 
   if (!params.shouldPublish || params.platform !== 'github') {
-    return claim(CodeReviewPublicationStatus.NotApplicable, null);
+    return {
+      result: await claim(CodeReviewPublicationStatus.NotApplicable, null),
+      observation: notRead,
+    };
   }
 
+  let observation: SummaryPublicationObservation = notRead;
   try {
-    if (!params.platformIntegrationId) {
-      return claim(CodeReviewPublicationStatus.Unknown, CODE_REVIEW_PUBLICATION_UNKNOWN_SENTENCE);
-    }
-    const integration = await getIntegrationById(params.platformIntegrationId);
+    const integration =
+      params.integration !== undefined
+        ? params.integration
+        : params.platformIntegrationId
+          ? await getIntegrationById(params.platformIntegrationId)
+          : null;
     const installationId = integration?.platform_installation_id;
     if (!installationId) {
-      return claim(CodeReviewPublicationStatus.Unknown, CODE_REVIEW_PUBLICATION_UNKNOWN_SENTENCE);
+      return {
+        result: await claim(
+          CodeReviewPublicationStatus.Unknown,
+          CODE_REVIEW_PUBLICATION_UNKNOWN_SENTENCE
+        ),
+        observation,
+      };
     }
     const [owner, repo] = params.repoFullName.split('/');
     const deadline = Date.now() + PUBLICATION_LOOKUP_TIMEOUT_MS;
@@ -137,7 +166,8 @@ export async function recordCodeReviewPublicationOutcome(params: {
           owner,
           repo,
           params.prNumber,
-          integration.github_app_type ?? 'standard'
+          integration.github_app_type ?? 'standard',
+          params.clientScope
         ),
         Math.max(0, readDeadline - Date.now())
       );
@@ -150,6 +180,9 @@ export async function recordCodeReviewPublicationOutcome(params: {
       });
 
     const summary = await readSummary(deadline);
+    observation = summary
+      ? { kind: 'found', commentId: summary.commentId, body: summary.body }
+      : { kind: 'missing' };
     const firstReadEnd = Date.now();
     let status = classify(summary?.body ?? null);
     let recheckResult: CodeReviewPublicationRecheckResult | undefined;
@@ -165,6 +198,9 @@ export async function recordCodeReviewPublicationOutcome(params: {
       if (Date.now() < recheckDeadline) {
         try {
           const reread = await readSummary(recheckDeadline);
+          observation = reread
+            ? { kind: 'found', commentId: reread.commentId, body: reread.body }
+            : { kind: 'missing' };
           if (reread === null || !hasGenuineCurrentReviewSummary(reread.body)) {
             recheckResult = 'empty';
           } else {
@@ -192,8 +228,14 @@ export async function recordCodeReviewPublicationOutcome(params: {
         : status === CodeReviewPublicationStatus.Unknown
           ? CODE_REVIEW_PUBLICATION_UNKNOWN_SENTENCE
           : null;
-    return claim(status, sentence, recheckResult);
+    return { result: await claim(status, sentence, recheckResult), observation };
   } catch {
-    return claim(CodeReviewPublicationStatus.Unknown, CODE_REVIEW_PUBLICATION_UNKNOWN_SENTENCE);
+    return {
+      result: await claim(
+        CodeReviewPublicationStatus.Unknown,
+        CODE_REVIEW_PUBLICATION_UNKNOWN_SENTENCE
+      ),
+      observation,
+    };
   }
 }

@@ -24,6 +24,7 @@ import { readSignInConfig } from '../../src/signin/providers/config';
 import type { PendingDevice } from '../../src/signin/store';
 import { type FlatSettings, signInInput } from '../secrets-support';
 import { SIGNIN_SCRIPT_URL } from '../../src/signin/script';
+import { SIGNIN_NOSCRIPT_STYLE_URL, SIGNIN_STYLE_URL, signInStyle } from '../../src/signin/style';
 import { config } from './test-env';
 
 const RP_ID = 'app.kilo.ai';
@@ -735,7 +736,6 @@ const EVERY_PROVIDER: FlatSettings = {
   SIGNIN_DISCORD_CLIENT_SECRET: 'discord-secret',
   SIGNIN_LINKEDIN_CLIENT_ID: 'linkedin-client',
   SIGNIN_LINKEDIN_CLIENT_SECRET: 'linkedin-secret',
-  SIGNIN_APPLE_ENABLED: 'true',
   SIGNIN_APPLE_CLIENT_ID: 'apple-client',
   SIGNIN_APPLE_TEAM_ID: 'TEAM',
   SIGNIN_APPLE_KEY_ID: 'KEY',
@@ -786,7 +786,14 @@ const SSO_ON: FlatSettings = {
 describe('sign-in page tiles', () => {
   it('puts Anaconda, Google, GitHub, ChatGPT and Claude first, and the rest under Other', async () => {
     const html = await configuredPage(EVERY_PROVIDER);
-    const [main, disclosure] = html.split('<details class="more-providers">');
+    expect(html).toContain('<div class="provider-views" id="provider-views" data-view="main">');
+    expect(html).not.toContain('<details');
+    const [, afterMain] = html.split(
+      '<div class="provider-view provider-view-main" id="provider-view-main">'
+    );
+    const [main, other] = afterMain.split(
+      '<div class="provider-view provider-view-other" id="provider-view-other">'
+    );
     expect(tileLabels(main)).toEqual([
       'Continue with Anaconda',
       'Continue with Google',
@@ -794,7 +801,7 @@ describe('sign-in page tiles', () => {
       'Continue with ChatGPT',
       'Continue with Claude',
     ]);
-    expect(tileLabels(disclosure.split('</details>')[0])).toEqual([
+    expect(tileLabels(other.split('</div>')[0])).toEqual([
       'Continue with Apple',
       'Continue with GitLab',
       'Continue with Discord',
@@ -805,13 +812,11 @@ describe('sign-in page tiles', () => {
       expect(main).toContain(`href="/signin/oauth/${provider}/start?return_to=%2Fsignin%2Fdone"`);
     }
     for (const provider of ['apple', 'gitlab', 'discord', 'linkedin']) {
-      expect(disclosure).toContain(
-        `href="/signin/oauth/${provider}/start?return_to=%2Fsignin%2Fdone"`
-      );
+      expect(other).toContain(`href="/signin/oauth/${provider}/start?return_to=%2Fsignin%2Fdone"`);
     }
   });
 
-  it('shows only configured providers, and no disclosure without another provider', async () => {
+  it('shows only configured providers, and no switcher without both lists', async () => {
     const some = await configuredPage({
       SIGNIN_GITHUB_CLIENT_ID: 'github-client',
       SIGNIN_GITHUB_CLIENT_SECRET: 'github-secret',
@@ -819,15 +824,13 @@ describe('sign-in page tiles', () => {
       SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
     });
     expect(tileLabels(some)).toEqual(['Continue with Google', 'Continue with GitHub']);
-    expect(some).not.toContain('<details');
+    expect(some).not.toContain('id="provider-views"');
     const otherOnly = await configuredPage({
       SIGNIN_DISCORD_CLIENT_ID: 'discord-client',
       SIGNIN_DISCORD_CLIENT_SECRET: 'discord-secret',
     });
-    expect(tileLabels(otherOnly.split('<details class="more-providers">')[1])).toEqual([
-      'Continue with Discord',
-    ]);
-    expect(tileLabels(otherOnly.split('<details class="more-providers">')[0])).toEqual([]);
+    expect(tileLabels(otherOnly)).toEqual(['Continue with Discord']);
+    expect(otherOnly).not.toContain('id="provider-views"');
     expect(await configuredPage({})).not.toContain('class="providers"');
   });
 
@@ -858,27 +861,70 @@ describe('sign-in page tiles', () => {
     expect(html).toContain('placeholder="you@corp.example"');
   });
 
-  it('keeps the marks decorative, the disclosure native, and every field labelled', async () => {
+  it('keeps the marks decorative, the switcher accessible, and every field labelled', async () => {
     const html = await configuredPage({
       ...EVERY_PROVIDER,
       SIGNIN_WORKOS_CLIENT_ID: 'client_workos',
       SIGNIN_WORKOS_API_KEY: 'sk_test',
     });
     const marks = html.match(/<svg\b[^>]*>/g) ?? [];
-    // The Kilo brand mark, nine providers, the chevron, the SSO note, the email and the passkey.
-    expect(marks).toHaveLength(14);
+    // The Kilo brand mark, nine providers, two chevrons, the SSO note, the email and the passkey.
+    expect(marks).toHaveLength(15);
     for (const mark of marks) expect(mark).toMatch(/ aria-hidden="true" focusable="false"/);
     // The page's style-src 'self' would block an inline style; the marks use attributes only.
     expect(html).not.toMatch(/\sstyle=/);
     expect(html).toContain(
-      '<details class="more-providers">\n<summary class="button button-outline"><span>Other sign-in options</span>'
+      'd="M0,0v100h100V0H0ZM92.5925926,92.5925926H7.4074074V7.4074074h85.1851852v85.1851852ZM61.1111044'
     );
-    expect(html).not.toMatch(/<details[^>]* open/);
+    expect(html).toContain('h-9.2592593v-7.4074074h11.6402116');
+    expect(html).not.toContain('h9.2592593v-7.4074074h11.6402116');
+    expect(html).toContain(
+      '<input type="checkbox" id="other-providers-state" class="provider-views-state" aria-controls="provider-view-other">'
+    );
+    expect(html).toContain(
+      '<label for="other-providers-state" class="button button-outline provider-views-toggle" id="other-providers-toggle">'
+    );
+    expect(html).toContain('<span>Other sign-in options</span>');
+    expect(html).toContain('<span>Back to main options</span>');
+    // Never emit `inert` statically, so scripting-disabled browsers keep every provider link usable.
+    expect(html).not.toContain(' inert');
     for (const [, id] of html.matchAll(/<input id="([^"]+)"/g)) {
       expect(html).toContain(`<label for="${id}">`);
     }
     expect(html).toContain('<span>Sign in with a passkey</span>');
     expect(html).toContain('<span>Continue with email</span>');
+  });
+
+  it('stacks provider views in one grid cell and reveals both without scripting', async () => {
+    const css = await signInStyle(new Request(`https://uts.test${SIGNIN_STYLE_URL}`)).text();
+    expect(css).toContain('@supports selector(:has(*))');
+    expect(css).toContain('.provider-view { grid-area: 1 / 1; min-inline-size: 0; }');
+    expect(css).toContain('.provider-views:has(.provider-views-state:checked) .provider-view-main');
+    expect(css).toContain('@media (scripting: none)');
+    expect(css).not.toContain('.more-providers');
+    const withSwitcher = await configuredPage(EVERY_PROVIDER);
+    expect(withSwitcher).toContain(
+      `<noscript><link rel="stylesheet" href="${SIGNIN_NOSCRIPT_STYLE_URL.replace('&', '&amp;')}"></noscript>`
+    );
+    const withoutSwitcher = await configuredPage({
+      SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
+      SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+    });
+    expect(withoutSwitcher).not.toContain('noscript=1');
+    const noscriptResponse = signInStyle(
+      new Request(`https://uts.test${SIGNIN_NOSCRIPT_STYLE_URL}`)
+    );
+    expect(noscriptResponse.headers.get('Cache-Control')).toBe(
+      'public, max-age=31536000, immutable'
+    );
+    const noscriptCss = await noscriptResponse.text();
+    expect(noscriptCss).toContain('.provider-view { grid-area: auto; }');
+    expect(noscriptCss).toContain('.provider-views-control { display: none; }');
+    expect(noscriptCss).not.toContain('@media');
+    const staleNoscript = signInStyle(
+      new Request('https://uts.test/signin/assets/signin.css?noscript=1&v=stale')
+    );
+    expect(staleNoscript.headers.get('Cache-Control')).toBe('no-store');
   });
 });
 
@@ -898,14 +944,20 @@ describe('last used badge', () => {
     );
   });
 
-  it('badges the last provider and opens Other when the provider sits in it', async () => {
+  it('badges the last provider and starts on Other when the provider sits in it', async () => {
     const html = await configuredPage(EVERY_PROVIDER, `${LAST_METHOD_COOKIE}=linkedin`);
     expect(html.match(/class="badge"/g)).toHaveLength(1);
     expect(html).toContain(`<span>Continue with LinkedIn</span>${BADGE}</a>`);
-    expect(html).toContain('<details class="more-providers" open>');
+    expect(html).toContain('<div class="provider-views" id="provider-views" data-view="other">');
+    expect(html).toContain(
+      '<input type="checkbox" id="other-providers-state" class="provider-views-state" aria-controls="provider-view-other" checked>'
+    );
     const google = await configuredPage(EVERY_PROVIDER, `${LAST_METHOD_COOKIE}=google`);
     expect(google).toContain(`<span>Continue with Google</span>${BADGE}</a>`);
-    expect(google).toContain('<details class="more-providers">');
+    expect(google).toContain('<div class="provider-views" id="provider-views" data-view="main">');
+    expect(google).toContain(
+      '<input type="checkbox" id="other-providers-state" class="provider-views-state" aria-controls="provider-view-other">'
+    );
   });
 
   it('badges the address button for email and SSO, and the passkey tile for a passkey', async () => {
@@ -937,7 +989,7 @@ describe('last used badge', () => {
       `${LAST_METHOD_COOKIE}=linkedin`
     );
     expect(html).not.toContain('class="badge"');
-    expect(html).not.toContain('<details');
+    expect(html).not.toContain('id="provider-views"');
   });
 });
 
@@ -949,6 +1001,33 @@ describe('passkey autofill markup', () => {
     expect(await signInPage({ ...choices({ email: null }), sso: true }).text()).toContain(
       '<input id="sso-email" name="email" type="email" autocomplete="email webauthn"'
     );
+  });
+});
+
+describe('login_hint pre-fill', () => {
+  it('starts both address fields with the hinted address, escaped', async () => {
+    const loginHint = "o'brien&co@example.com";
+    const escaped = 'value="o&#39;brien&amp;co@example.com"';
+    const email = await signInPage({ ...choices({ email: RECORDING_EMAIL }), loginHint }).text();
+    expect(email).toMatch(new RegExp(`<input id="email-address" [^>]*${escaped}`));
+    const sso = await signInPage({ ...choices({ email: null }), sso: true, loginHint }).text();
+    expect(sso).toMatch(new RegExp(`<input id="sso-email" [^>]*${escaped}`));
+  });
+
+  it('keeps the SSO hint domain beside the pre-filled address', async () => {
+    const html = await signInPage({
+      ...choices({ email: null }),
+      sso: true,
+      ssoHint: { domain: 'corp.example' },
+      loginHint: 'user@corp.example',
+    }).text();
+    expect(html).toContain('Continue with your company account at corp.example.');
+    expect(html).toContain('placeholder="you@corp.example" value="user@corp.example"');
+  });
+
+  it('leaves the address fields empty without a hint', async () => {
+    const html = await signInPage(choices({ email: RECORDING_EMAIL })).text();
+    expect(html).not.toMatch(/<input id="email-address" [^>]*value=/);
   });
 });
 
@@ -1192,6 +1271,171 @@ describe('consent step-up per organization', () => {
       expect(anonymous).not.toContain('Signed in as');
     });
   });
+
+  describe('switch account', () => {
+    const switchAccount = {
+      returnTo: '/authorize?client_id=example&state=s&scope=a+b',
+      approvalSession: APPROVAL_SESSION,
+    };
+    const switchForm = `<form method="post" action="/signin/switch-account" id="switch-account-form">
+<input type="hidden" name="return_to" value="/authorize?client_id=example&amp;state=s&amp;scope=a+b">
+<input type="hidden" name="approval_session" value="${APPROVAL_SESSION}">
+<button type="submit" class="button-outline" id="switch-account">Switch account</button>
+</form>`;
+    /** The switch form renders beside "Signed in as" and closes before the page's own form opens. */
+    const expectSwitchBefore = (html: string, mainForm: string) => {
+      const signedIn = html.indexOf('Signed in as <strong>person@example.test</strong>');
+      const form = html.indexOf(switchForm);
+      expect(signedIn).toBeGreaterThanOrEqual(0);
+      expect(form).toBeGreaterThan(signedIn);
+      expect(form + switchForm.length).toBeLessThan(html.indexOf(mainForm));
+    };
+
+    it('offers the switch form on the confirm app page, outside its Continue form', async () => {
+      const html = await confirmAppPage({
+        appName: 'Example App',
+        redirectUri: 'https://app.example/callback',
+        confirmation: 'confirmation-value',
+        signedInAs: 'person@example.test',
+        switchAccount,
+      }).text();
+      expectSwitchBefore(html, 'id="confirm-app-form"');
+    });
+
+    it('offers the switch form on the consent page, outside its Allow form', async () => {
+      const html = await consentPage({
+        clientName: 'Example App',
+        clientId: 'https://app.example/client',
+        lines: [{ scope: 'profile', text: 'Read your profile' }],
+        orgId: null,
+        redirectUri: 'https://app.example/callback',
+        rpId: RP_ID,
+        sessionId: '11111111-1111-4111-8111-111111111111',
+        state: 'ask',
+        signedInAs: 'person@example.test',
+        switchAccount,
+      }).text();
+      expectSwitchBefore(html, 'id="consent-form"');
+    });
+
+    it('renders no switch form without one', async () => {
+      const html = await confirmAppPage({
+        appName: 'Example App',
+        redirectUri: 'https://app.example/callback',
+        signedInAs: 'person@example.test',
+      }).text();
+      expect(html).not.toContain('switch-account');
+    });
+  });
+});
+
+describe('consent permissions grouping', () => {
+  const consent = (view: Partial<Parameters<typeof consentPage>[0]> = {}) =>
+    consentPage({
+      clientName: 'Example App',
+      clientId: 'https://app.example/client',
+      lines: [{ scope: 'profile', text: 'Read your profile' }],
+      orgId: null,
+      redirectUri: 'https://app.example/callback',
+      rpId: RP_ID,
+      sessionId: '11111111-1111-4111-8111-111111111111',
+      state: 'ask',
+      ...view,
+    });
+
+  it('groups a single requested permission in a labelled fieldset with an upfront hint', async () => {
+    const html = await consent().text();
+    expect(html).toContain(
+      '<fieldset class="consent-permissions" aria-describedby="consent-permissions-hint">\n<legend>Requested permission</legend>\n<p class="hint" id="consent-permissions-hint">The listed permission must be checked to allow access, or select Deny.</p>\n<label class="consent-option" for="consent-0"><input type="checkbox" id="consent-0" name="consent" value="profile" required><span>Read your profile</span></label>\n</fieldset>'
+    );
+    expect(html).not.toMatch(/\sstyle=/);
+  });
+
+  it('uses plural copy and preserves checked scopes on a multi-scope retry', async () => {
+    const response = consent({
+      lines: [
+        { scope: 'profile', text: 'Read your profile' },
+        { scope: 'write', text: 'Update your profile' },
+      ],
+      state: 'untick',
+      checkedScopes: new Set(['profile']),
+    });
+    expect(response.status).toBe(400);
+    const html = await response.text();
+    expect(html).toContain('<legend>Requested permissions</legend>');
+    expect(html).toContain(
+      'Every listed permission must be checked to allow access, or select Deny.'
+    );
+    expect(html).toContain(
+      '<label class="consent-option" for="consent-0"><input type="checkbox" id="consent-0" name="consent" value="profile" checked required>'
+    );
+    expect(html).toContain(
+      '<label class="consent-option" for="consent-1"><input type="checkbox" id="consent-1" name="consent" value="write" required>'
+    );
+    expect(html).toContain(
+      '<p class="notice notice-error" role="alert">Tick each box to allow this access, or deny it.</p>'
+    );
+  });
+
+  it('omits the fieldset when no consent lines are requested or none can be approved', async () => {
+    const empty = await consent({ lines: [] }).text();
+    expect(empty).not.toContain('consent-permissions');
+    expect(empty).not.toContain('<fieldset');
+    const refused = await consent({
+      picker: { organizations: [], selected: null, allowPersonal: false },
+    }).text();
+    expect(refused).not.toContain('consent-permissions');
+    expect(refused).not.toContain('name="consent"');
+  });
+
+  it('groups third-party device approval scopes without Allow-specific wording', async () => {
+    const thirdParty = {
+      deviceCodeId: 'device-code',
+      page: 'p'.repeat(43),
+      deny: 'd'.repeat(43),
+      personal: 'e'.repeat(43),
+      organizations: new Map<string, string>(),
+      lines: [{ scope: 'kilo-mcp:catalog.read', text: 'Read the catalog' }],
+      picker: { organizations: [], selected: null, allowPersonal: true },
+    };
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Example',
+      device,
+      RP_ID,
+      APPROVAL_SESSION,
+      false,
+      thirdParty
+    ).text();
+    expect(html).toContain(
+      '<fieldset class="consent-permissions" aria-describedby="consent-permissions-hint">\n<legend>Requested permission</legend>\n<p class="hint" id="consent-permissions-hint">The listed permission must be checked to allow access, or select Deny.</p>'
+    );
+    expect(html).toContain('id="consent-0" name="consent" value="kilo-mcp:catalog.read" required');
+    expect(html).not.toMatch(/\sstyle=/);
+    const cannotApprove = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Example',
+      { ...device, recent: false, hasPasskey: false },
+      RP_ID,
+      APPROVAL_SESSION,
+      false,
+      thirdParty
+    ).text();
+    expect(cannotApprove).not.toContain('consent-permissions');
+    expect(cannotApprove).not.toContain('name="consent"');
+  });
+
+  it('styles the permission fieldset without browser borders or mobile overflow', async () => {
+    const css = await signInStyle(new Request(`https://uts.test${SIGNIN_STYLE_URL}`)).text();
+    expect(css).toContain(
+      '.consent-permissions {\n  display: grid;\n  gap: 0.75rem;\n  min-inline-size: 0;\n  margin: 0;\n  padding: 0;\n  border: 0;\n}'
+    );
+    expect(css).toContain(
+      '.consent-permissions legend { padding: 0; font-size: 0.75rem; font-weight: 500; line-height: 1.4; }'
+    );
+  });
 });
 
 describe('unavailable page', () => {
@@ -1321,21 +1565,16 @@ describe('create card', () => {
 describe('lazy import refusal', () => {
   const returnTo = '/authorize?client_id=kilo-web&state=a';
 
-  it('offers the one-time email confirmation for a sign-in that does not prove the account address', async () => {
+  it('asks for a safe retry when the resolver cannot bind recovery to an account', async () => {
     const response = lazyImportRefusal('mailbox_unverified', returnTo, 'person@example.test', true);
-    expect(response.status).toBe(409);
+    expect(response.status).toBe(503);
+    expect(response.headers.has('Retry-After')).toBe(true);
     const html = await response.text();
-    expect(html).toContain(
-      'Enter the address your account uses once to finish signing in; we email you a link'
-    );
-    expect(html).toContain('id="email-recovery-form"');
-    expect(html).toContain('action="/signin/email/start"');
-    // The account exists and its address is unproved; that is not the "already exists" refusal.
-    expect(html).not.toContain('already have a Kilo account');
-    expect(html).not.toContain('already exists');
+    expect(html).not.toContain('id="email-recovery-form"');
+    expect(html).not.toContain('person@example.test');
   });
 
-  it('pre-fills the recovery address only for email_in_use, never for an unproved mailbox', async () => {
+  it('pre-fills the existing-account email form without recovery authority', async () => {
     const inUse = await lazyImportRefusal(
       'email_in_use',
       returnTo,
@@ -1345,14 +1584,7 @@ describe('lazy import refusal', () => {
     expect(inUse).toContain('id="email-recovery-form"');
     expect(inUse).toContain('id="recovery-email" name="email" type="email"');
     expect(inUse).toContain('value="person@example.test"');
-    const unproved = await lazyImportRefusal(
-      'mailbox_unverified',
-      returnTo,
-      'person@example.test',
-      true
-    ).text();
-    expect(unproved).toContain('id="recovery-email" name="email" type="email"');
-    expect(unproved).not.toContain('value="person@example.test"');
+    expect(inUse).not.toContain('name="mailbox_recovery"');
     // The address is an editable pre-fill, not a fixed identity.
     expect(inUse).not.toContain('readonly');
   });
@@ -1448,7 +1680,9 @@ describe('lazy import refusal', () => {
       'google'
     );
     expect(google.status).toBe(409);
-    expect(await google.text()).toContain('already exists');
+    const googleHtml = await google.text();
+    expect(googleHtml).toContain('The sign-in was refused.');
+    expect(googleHtml).not.toContain('An account with this email address already exists.');
   });
 
   describe('styled surfaces and next steps', () => {
@@ -1567,6 +1801,32 @@ describe('lazy import refusal', () => {
       expect(fresh).toContain('<input type="hidden" name="return_to" value="/device">');
     });
 
+    it('names credential ids for the passkey signal only where UTS manages the account', async () => {
+      const users = [{ userId: 'dXNlcg', credentialIds: ['Y3JlZDE', 'Y3JlZDI'] }];
+      const owned = await passkeysPage(RP_ID, null, {
+        name: 'a&b@example.test',
+        users,
+        accepted: true,
+      }).text();
+      expect(owned).toContain(
+        '<div id="passkey-signal" data-name="a&amp;b@example.test" data-user-ids="dXNlcg" data-accepted="dXNlcg:Y3JlZDE,Y3JlZDI" hidden></div>'
+      );
+      const mirrored = await passkeysPage(RP_ID, null, {
+        name: 'a@example.test',
+        users,
+        accepted: false,
+      }).text();
+      expect(mirrored).toContain('data-user-ids="dXNlcg"');
+      expect(mirrored).not.toContain('Y3JlZDE');
+      expect(
+        await passkeysPage(RP_ID, null, {
+          name: 'a@example.test',
+          users: [],
+          accepted: true,
+        }).text()
+      ).not.toContain('passkey-signal');
+    });
+
     it('wraps the passkey name and register button in a form', async () => {
       const html = await passkeysPage(RP_ID).text();
       expect(html).toContain('<form method="post" id="passkey-register-form">');
@@ -1617,5 +1877,85 @@ describe('lazy import refusal', () => {
       expect(html).toContain('organization <strong>Anaconda</strong>');
       expect(html).not.toContain(orgId);
     });
+  });
+});
+
+describe('device approval page cross-device safeguards (RFC 10027)', () => {
+  it('warns against approving a relayed code on every approval page', async () => {
+    for (const source of ['link', 'typed'] as const) {
+      const html = await deviceApprovalPage(
+        'ABCD-EFGH',
+        source,
+        'Kilo',
+        device,
+        RP_ID,
+        APPROVAL_SESSION,
+        false
+      ).text();
+      expect(html).toContain('id="device-phishing-warning"');
+      expect(html).toContain('Never approve a code someone sent you or asked you to enter');
+    }
+  });
+
+  it('flags a requester country that differs from the approving browser', async () => {
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Kilo',
+      { ...device, country: 'RU' },
+      RP_ID,
+      APPROVAL_SESSION,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      'DE'
+    ).text();
+    expect(html).toContain('id="device-location-mismatch"');
+    expect(html).toContain('requested from RU, but you are in DE');
+  });
+
+  it('shows no mismatch when the countries match or either is unknown', async () => {
+    for (const [requester, approver] of [
+      ['DE', 'DE'],
+      [null, 'DE'],
+      ['DE', null],
+    ] as const) {
+      const html = await deviceApprovalPage(
+        'ABCD-EFGH',
+        'typed',
+        'Kilo',
+        { ...device, country: requester },
+        RP_ID,
+        APPROVAL_SESSION,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        approver
+      ).text();
+      expect(html).not.toContain('device-location-mismatch');
+    }
+  });
+
+  it('never auto-approves a link code: it shows the code and waits for a passkey-gated press', async () => {
+    const response = deviceApprovalPage(
+      'ABCD-EFGH',
+      'link',
+      'Kilo',
+      device,
+      RP_ID,
+      APPROVAL_SESSION,
+      false
+    );
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.get('Referrer-Policy')).toBe('same-origin');
+    const html = await response.text();
+    expect(html).toMatch(/<dd id="device-user-code"[^>]*>ABCD-EFGH<\/dd>/);
+    expect(html).toContain(
+      '<button type="button" id="device-approve" data-passkey>Approve</button>'
+    );
+    expect(html).not.toMatch(/<form[^>]*action="\/device\/decision"/);
+    expect(html).not.toContain('http-equiv="refresh"');
   });
 });

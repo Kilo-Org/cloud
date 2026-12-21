@@ -7,6 +7,11 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   LINEAR_CLIENT_ID: 'fixture-client-id',
 }));
 
+const mockLinearRawRequest = jest.fn();
+jest.mock('@linear/sdk', () => ({
+  LinearClient: jest.fn(() => ({ client: { rawRequest: mockLinearRawRequest } })),
+}));
+
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { organizations, platform_integrations } from '@kilocode/db/schema';
@@ -18,10 +23,106 @@ import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
 import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import {
   exchangeLinearOAuthCode,
+  fetchLinearOAuthIdentity,
   LinearWorkspaceAlreadyConnectedError,
   retirePreviousLinearWorkspace,
   upsertLinearInstallation,
 } from './linear-service';
+
+describe('fetchLinearOAuthIdentity', () => {
+  beforeEach(() => {
+    mockLinearRawRequest.mockReset();
+  });
+
+  test('fetches viewer and organization in a single GraphQL request', async () => {
+    mockLinearRawRequest.mockResolvedValue({
+      data: {
+        viewer: {
+          id: 'linear-viewer-1',
+          displayName: 'Viewer Name',
+          name: 'viewer-login',
+          organization: {
+            id: 'linear-org-1',
+            name: 'Acme',
+            urlKey: 'acme',
+          },
+        },
+      },
+    });
+
+    await expect(fetchLinearOAuthIdentity('fixture-token')).resolves.toEqual({
+      viewerId: 'linear-viewer-1',
+      viewerName: 'Viewer Name',
+      organizationId: 'linear-org-1',
+      organizationName: 'Acme',
+    });
+
+    expect(mockLinearRawRequest).toHaveBeenCalledTimes(1);
+    expect(mockLinearRawRequest.mock.calls[0]).toHaveLength(1);
+    const query = mockLinearRawRequest.mock.calls[0]?.[0] as string;
+    expect(query).toContain('viewer');
+    expect(query).toContain('displayName');
+    expect(query).toContain('organization');
+    expect(query).toContain('urlKey');
+  });
+
+  test('falls back to alternate name fields when preferred names are null', async () => {
+    mockLinearRawRequest.mockResolvedValue({
+      data: {
+        viewer: {
+          id: 'linear-viewer-1',
+          displayName: null,
+          name: 'viewer-login',
+          organization: {
+            id: 'linear-org-1',
+            name: null,
+            urlKey: 'acme',
+          },
+        },
+      },
+    });
+
+    await expect(fetchLinearOAuthIdentity('fixture-token')).resolves.toEqual({
+      viewerId: 'linear-viewer-1',
+      viewerName: 'viewer-login',
+      organizationId: 'linear-org-1',
+      organizationName: 'acme',
+    });
+  });
+
+  test.each([
+    ['rejected request', () => mockLinearRawRequest.mockRejectedValue(new Error('token=secret'))],
+    ['missing data', () => mockLinearRawRequest.mockResolvedValue({ data: null })],
+    ['missing viewer', () => mockLinearRawRequest.mockResolvedValue({ data: {} })],
+    [
+      'missing organization',
+      () =>
+        mockLinearRawRequest.mockResolvedValue({
+          data: { viewer: { id: 'viewer-1', organization: null } },
+        }),
+    ],
+    [
+      'empty viewer id',
+      () =>
+        mockLinearRawRequest.mockResolvedValue({
+          data: { viewer: { id: '', organization: { id: 'org-1' } } },
+        }),
+    ],
+    [
+      'non-string organization id',
+      () =>
+        mockLinearRawRequest.mockResolvedValue({
+          data: { viewer: { id: 'viewer-1', organization: { id: 42 } } },
+        }),
+    ],
+  ])('redacts failure details for %s', async (_label, arrange) => {
+    arrange();
+
+    const result = fetchLinearOAuthIdentity('fixture-token');
+    await expect(result).rejects.toHaveProperty('message', 'Linear OAuth identity lookup failed');
+    await expect(result).rejects.not.toHaveProperty('cause');
+  });
+});
 
 describe('exchangeLinearOAuthCode', () => {
   beforeEach(() => {

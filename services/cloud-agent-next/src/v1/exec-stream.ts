@@ -2,8 +2,10 @@ import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type { V1Auth } from './auth.js';
 import type { V1WorkspaceControl } from './workspace-peer.js';
 
+const CAPACITY_WAIT_TIMEOUT_MS = 30_000;
+
 export function streamExec(
-  control: Pick<V1WorkspaceControl, 'readWorkspaceProcessOutput' | 'getWorkspaceProcesses'>,
+  control: Pick<V1WorkspaceControl, 'readWorkspaceProcessOutput'>,
   auth: Pick<V1Auth, 'previewCredential' | 'revalidate'>,
   pid: string,
   headers: Record<string, string> = {}
@@ -22,11 +24,43 @@ export function streamExec(
       const send = (frame: unknown) => {
         if (!cancelled) controller.enqueue(encoder.encode(`${JSON.stringify(frame)}\n`));
       };
+      let from = 0;
+      let lastCheck = Date.now();
+      const authorized = async () => {
+        if (cancelled) return false;
+        if (Date.now() - lastCheck >= 5_000 || Date.now() >= auth.previewCredential.exp * 1000) {
+          lastCheck = Date.now();
+          if (!(await auth.revalidate().catch(() => false))) {
+            logControlDiagnostic(
+              'cloud_agent_sandbox_v1_stream_terminated',
+              { route: 'exec', reason: 'credential_revoked' },
+              'warn'
+            );
+            send({ type: 'exit', exitCode: null, error: 'unauthorized' });
+            return false;
+          }
+        }
+        return !cancelled;
+      };
       // The producer waits for the client to take a frame before paging more output, so a
       // client that stops reading cannot grow the Worker's buffer without bound.
       const waitForCapacity = async (): Promise<boolean> => {
+        const startedAt = Date.now();
         while (!cancelled) {
           if (hasCapacity()) return true;
+          if (!(await authorized())) return false;
+          // The client can resume reading while revalidation is in flight, so check again
+          // before treating the stream as stalled.
+          if (hasCapacity()) return true;
+          if (Date.now() - startedAt >= CAPACITY_WAIT_TIMEOUT_MS) {
+            logControlDiagnostic(
+              'cloud_agent_sandbox_v1_stream_terminated',
+              { route: 'exec', reason: 'client_stalled' },
+              'warn'
+            );
+            send({ type: 'exit', exitCode: null, error: 'stream_unavailable' });
+            return false;
+          }
           await new Promise(resolve => setTimeout(resolve, 50));
         }
         return false;
@@ -38,25 +72,8 @@ export function streamExec(
         if (hasCapacity()) send({ type: 'heartbeat' });
       }, 15_000);
       try {
-        let from = 0;
-        let lastCheck = Date.now();
-        const authorized = async () => {
-          if (cancelled) return false;
-          if (Date.now() - lastCheck >= 5_000 || Date.now() >= auth.previewCredential.exp * 1000) {
-            lastCheck = Date.now();
-            if (!(await auth.revalidate().catch(() => false))) {
-              logControlDiagnostic(
-                'cloud_agent_sandbox_v1_stream_terminated',
-                { route: 'exec', reason: 'credential_revoked' },
-                'warn'
-              );
-              send({ type: 'exit', exitCode: null, error: 'unauthorized' });
-              return false;
-            }
-          }
-          return !cancelled;
-        };
         const drain = async () => {
+          if (!(await waitForCapacity())) return null;
           const output = await control.readWorkspaceProcessOutput({
             processId: pid,
             fromSeq: from,
@@ -77,20 +94,24 @@ export function streamExec(
             send({ type: 'output', ...chunk, encoding: 'base64' });
             from = chunk.seq + 1;
           }
-          return from > previous;
+          return { progressed: from > previous, process: output.process };
         };
         while (await authorized()) {
-          if ((await drain()) === null) return;
-          const processes = await control.getWorkspaceProcesses();
-          const record = processes.find(item => item.pid === pid);
-          if (record === undefined || record.status === 'lost') {
+          const page = await drain();
+          if (page === null) return;
+          let record = page.process;
+          if (record === null || record.status === 'lost') {
             throw new Error('Process result unavailable');
           }
           if (record.status === 'exited') {
             for (;;) {
               const more = await drain();
               if (more === null) return;
-              if (!more) break;
+              record = more.process;
+              if (record === null || record.status === 'lost') {
+                throw new Error('Process result unavailable');
+              }
+              if (!more.progressed) break;
             }
             if (from < record.lastSeq || record.error === 'output_drain_timeout') {
               throw new Error('Terminal output is incomplete');
@@ -103,6 +124,7 @@ export function streamExec(
             });
             break;
           }
+          if (page.progressed) continue;
           await new Promise(resolve => setTimeout(resolve, 250));
         }
       } catch {

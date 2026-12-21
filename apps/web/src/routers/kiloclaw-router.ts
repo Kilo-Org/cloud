@@ -9,7 +9,11 @@ import {
   createTRPCRouter,
   UpstreamApiError,
 } from '@kilocode/web-shared/lib/trpc/init';
-import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import {
+  generateApiToken,
+  generateKiloClawGoogleSetupToken,
+  TOKEN_EXPIRY,
+} from '@/lib/auth/kilo-token-signing';
 import { KiloClawInternalClient, KiloClawApiError } from '@/lib/kiloclaw/kiloclaw-internal-client';
 import {
   AgentIdSchema,
@@ -21,7 +25,7 @@ import {
 import { kiloclawFilePathSchema } from '@/lib/kiloclaw/file-path-schema';
 import { pushPinToWorker } from '@/lib/kiloclaw/pin-sync';
 import { KiloClawUserClient } from '@/lib/kiloclaw/kiloclaw-user-client';
-import { encryptKiloClawSecret } from '@/lib/kiloclaw/encryption';
+import { kiloClawSecretSealer } from '@/lib/kiloclaw/encryption';
 import {
   ALL_SECRET_FIELD_KEYS,
   FIELD_KEY_TO_ENTRY,
@@ -98,7 +102,14 @@ import {
   workerInstanceId,
   type ActiveKiloClawInstance,
 } from '@/lib/kiloclaw/instance-registry';
-import { encryptProvisionSecretsForWorker } from '@/lib/kiloclaw/provision-secrets';
+import {
+  encryptChannelsPatchForWorker,
+  encryptProvisionChannelsForWorker,
+  encryptProvisionSecretsForWorker,
+  encryptSecretsPatchForWorker,
+  SECRETS_PER_WRITE_MESSAGE,
+  withinSecretsPerWrite,
+} from '@/lib/kiloclaw/provision-secrets';
 import { handleProvisionError } from '@/lib/kiloclaw/provision-error-handler';
 import {
   clearSubscriptionLifecycleAfterInstanceDestroy,
@@ -115,6 +126,7 @@ import type Stripe from 'stripe';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getAffiliateAttribution } from '@/lib/affiliate-attribution';
 import { clawAccessProcedure } from '@/lib/kiloclaw/access-gate';
+import { requireFreshGoogleSetupBrowserPrincipal } from '@/lib/kiloclaw/google-setup-session';
 import { dispatchInstallFromSource } from '@/lib/kiloclaw/install-dispatch';
 import { INSTALL_SOURCE_KEYS } from '@/lib/kiloclaw/install-sources';
 import { cancelCliRun, createCliRun, getCliRunStatus } from '@/lib/kiloclaw/cli-runs';
@@ -940,7 +952,10 @@ const channelsSchema = z
 
 const updateConfigSchema = z.object({
   envVars: z.record(z.string(), z.string()).optional(),
-  secrets: z.record(z.string(), z.string().max(MAX_CUSTOM_SECRET_VALUE_LENGTH)).optional(),
+  secrets: z
+    .record(z.string(), z.string().max(MAX_CUSTOM_SECRET_VALUE_LENGTH))
+    .refine(withinSecretsPerWrite, { message: SECRETS_PER_WRITE_MESSAGE })
+    .optional(),
   channels: channelsSchema,
   kilocodeDefaultModel: kilocodeDefaultModelSchema.nullable().optional(),
   userTimezone: userTimezoneSchema.nullable().optional(),
@@ -971,42 +986,6 @@ const patchBotIdentitySchema = z.object({
   botVibe: z.string().trim().min(1).max(120).nullable().optional(),
   botEmoji: z.string().trim().min(1).max(16).nullable().optional(),
 });
-
-/**
- * Build the worker provision payload from plaintext channel tokens.
- * The worker expects the flat encrypted envelope shape for channels.
- */
-function buildWorkerChannels(channels: z.infer<typeof updateConfigSchema>['channels']) {
-  if (!channels) return undefined;
-  return {
-    telegramBotToken: channels.telegramBotToken
-      ? encryptKiloClawSecret(channels.telegramBotToken)
-      : undefined,
-    discordBotToken: channels.discordBotToken
-      ? encryptKiloClawSecret(channels.discordBotToken)
-      : undefined,
-    slackBotToken: channels.slackBotToken
-      ? encryptKiloClawSecret(channels.slackBotToken)
-      : undefined,
-    slackAppToken: channels.slackAppToken
-      ? encryptKiloClawSecret(channels.slackAppToken)
-      : undefined,
-  };
-}
-
-/**
- * Encrypt channel tokens for a PATCH (supports null for removal).
- */
-function buildWorkerChannelsPatch(channels: z.infer<typeof patchChannelsSchema>) {
-  const result: Record<string, ReturnType<typeof encryptKiloClawSecret> | null | undefined> = {};
-
-  for (const [key, value] of Object.entries(channels)) {
-    if (value === undefined) continue;
-    result[key] = value === null ? null : encryptKiloClawSecret(value);
-  }
-
-  return result;
-}
 
 type KiloCodeConfigPublicResponse = Pick<
   KiloCodeConfigResponse,
@@ -1193,10 +1172,15 @@ function sanitizeKiloCodeConfigResponse(
 async function provisionInstance(
   user: Parameters<typeof generateApiToken>[0],
   input: z.infer<typeof updateConfigSchema>,
-  params: { instanceId: string | null; bootstrapSubscription: boolean },
+  params: { instance: ProvisionTargetInstance | null; bootstrapSubscription: boolean },
   executor: typeof db | DrizzleTransaction = db
 ) {
-  const encryptedSecrets = encryptProvisionSecretsForWorker(input.secrets);
+  const instanceId = params.instance?.id ?? null;
+  const client = new KiloClawInternalClient();
+  // Every secret binds the sandbox the instance's DO keeps across re-provisions.
+  const sealer = kiloClawSecretSealer({ userId: user.id, instance: params.instance }, client);
+  const encryptedSecrets = await encryptProvisionSecretsForWorker(input.secrets, sealer);
+  const channels = await encryptProvisionChannelsForWorker(input.channels, sealer);
 
   const expiresInSeconds = TOKEN_EXPIRY.thirtyDays;
   const kilocodeApiKey = await generateApiToken(user, undefined, {
@@ -1204,24 +1188,23 @@ async function provisionInstance(
   });
   const kilocodeApiKeyExpiresAt = new Date(Date.now() + expiresInSeconds * 1000).toISOString();
 
-  const pinnedImageTag = params.instanceId
+  const pinnedImageTag = instanceId
     ? (
         await executor
           .select({ image_tag: kiloclaw_version_pins.image_tag })
           .from(kiloclaw_version_pins)
-          .where(eq(kiloclaw_version_pins.instance_id, params.instanceId))
+          .where(eq(kiloclaw_version_pins.instance_id, instanceId))
           .limit(1)
       )[0]?.image_tag
     : undefined;
 
-  const client = new KiloClawInternalClient();
   try {
     return await client.provision(
       user.id,
       {
         envVars: input.envVars,
         encryptedSecrets,
-        channels: buildWorkerChannels(input.channels),
+        channels,
         kilocodeApiKey,
         kilocodeApiKeyExpiresAt,
         kilocodeDefaultModel: input.kilocodeDefaultModel ?? undefined,
@@ -1229,9 +1212,9 @@ async function provisionInstance(
         userLocation: input.userLocation === undefined ? undefined : input.userLocation,
         pinnedImageTag,
       },
-      params.instanceId
+      instanceId
         ? {
-            instanceId: params.instanceId,
+            instanceId,
             bootstrapSubscription: params.bootstrapSubscription,
           }
         : undefined
@@ -1377,6 +1360,9 @@ function throwNewKiloClawSubscriptionsUnavailable(): never {
   });
 }
 
+/** The active instance a provision updates, as its row names it. */
+type ProvisionTargetInstance = { id: string; sandboxId: string };
+
 /**
  * Ensure user has billing access for provisioning.
  * Returns active instance when access is bound to one, otherwise null when
@@ -1386,7 +1372,7 @@ async function ensureProvisionAccess(
   userId: string,
   executor: typeof db | DrizzleTransaction = db
 ): Promise<{
-  instanceId: string | null;
+  instance: ProvisionTargetInstance | null;
   bootstrapSubscription: boolean;
 }> {
   const now = new Date();
@@ -1443,18 +1429,13 @@ async function ensureProvisionAccess(
     });
   }
 
+  const instance = activeInstance && { id: activeInstance.id, sandboxId: activeInstance.sandboxId };
   if (getKiloClawSubscriptionAccessReason(currentRow?.subscription, now)) {
-    return {
-      instanceId: activeInstance?.id ?? null,
-      bootstrapSubscription: false,
-    };
+    return { instance, bootstrapSubscription: false };
   }
 
   if (detachedAccessGrantingSubscription) {
-    return {
-      instanceId: activeInstance?.id ?? null,
-      bootstrapSubscription: activeInstance !== null,
-    };
+    return { instance, bootstrapSubscription: activeInstance !== null };
   }
 
   throw new TRPCError({
@@ -3583,11 +3564,7 @@ export const kiloclawRouter = createTRPCRouter({
 
   // Explicit lifecycle APIs
   provision: baseProcedure.input(updateConfigSchema).mutation(async ({ ctx, input }) => {
-    const { instanceId, bootstrapSubscription } = await ensureProvisionAccess(ctx.user.id);
-    return await provisionInstance(ctx.user, input, {
-      instanceId,
-      bootstrapSubscription,
-    });
+    return await provisionInstance(ctx.user, input, await ensureProvisionAccess(ctx.user.id));
   }),
 
   patchConfig: clawAccessProcedure
@@ -3598,11 +3575,7 @@ export const kiloclawRouter = createTRPCRouter({
 
   // Backward-compatible alias — uses the same subscription admission rules as provision.
   updateConfig: baseProcedure.input(updateConfigSchema).mutation(async ({ ctx, input }) => {
-    const { instanceId, bootstrapSubscription } = await ensureProvisionAccess(ctx.user.id);
-    return await provisionInstance(ctx.user, input, {
-      instanceId,
-      bootstrapSubscription,
-    });
+    return await provisionInstance(ctx.user, input, await ensureProvisionAccess(ctx.user.id));
   }),
 
   updateKiloCodeConfig: clawAccessProcedure
@@ -3614,11 +3587,11 @@ export const kiloclawRouter = createTRPCRouter({
   patchChannels: clawAccessProcedure.input(patchChannelsSchema).mutation(async ({ ctx, input }) => {
     const instance = await getActiveInstance(ctx.user.id);
     const client = new KiloClawInternalClient();
-    return client.patchChannels(
-      ctx.user.id,
-      { channels: buildWorkerChannelsPatch(input) },
-      workerInstanceId(instance)
+    const channels = await encryptChannelsPatchForWorker(
+      input,
+      kiloClawSecretSealer({ userId: ctx.user.id, instance }, client)
     );
+    return client.patchChannels(ctx.user.id, { channels }, workerInstanceId(instance));
   }),
 
   patchExecPreset: clawAccessProcedure
@@ -3667,7 +3640,8 @@ export const kiloclawRouter = createTRPCRouter({
               message:
                 'Invalid secret key: must be a catalog field key or valid env var name (A-Z, 0-9, _, no KILOCLAW_ prefix)',
             }
-          ),
+          )
+          .refine(withinSecretsPerWrite, { message: SECRETS_PER_WRITE_MESSAGE }),
         meta: z
           .record(
             z.string(),
@@ -3717,15 +3691,15 @@ export const kiloclawRouter = createTRPCRouter({
         // Custom keys: no pattern validation — the blanket zod .max() is sufficient
       }
 
-      // 3. Encrypt non-null values
-      const encryptedPatch: Record<string, ReturnType<typeof encryptKiloClawSecret> | null> = {};
-      for (const [key, value] of Object.entries(secrets)) {
-        encryptedPatch[key] = value === null ? null : encryptKiloClawSecret(value);
-      }
-
-      // 4. Forward to worker — translate 4xx responses into TRPCErrors
+      // 3. Encrypt non-null values, bound to the active instance's sandbox
       const instance = await getActiveInstance(ctx.user.id);
       const client = new KiloClawInternalClient();
+      const encryptedPatch = await encryptSecretsPatchForWorker(
+        secrets,
+        kiloClawSecretSealer({ userId: ctx.user.id, instance }, client)
+      );
+
+      // 4. Forward to worker — translate 4xx responses into TRPCErrors
       try {
         return await client.patchSecrets(
           ctx.user.id,
@@ -4166,30 +4140,42 @@ export const kiloclawRouter = createTRPCRouter({
   }),
 
   getGoogleSetupCommand: clawAccessProcedure.query(async ({ ctx }) => {
-    // Short-lived token — the user should run the setup command promptly.
-    // Regenerated on each page load, so 1 hour is sufficient.
-    const token = await generateApiToken(
-      ctx.user,
-      { deviceSessionId: ctx.deviceSessionId },
-      {
-        expiresIn: TOKEN_EXPIRY.oneHour,
-      }
-    );
+    const freshUser = await requireFreshGoogleSetupBrowserPrincipal(ctx);
+    const instance = await getActiveInstance(freshUser.id);
+    if (!instance) {
+      throw new TRPCError({
+        code: 'NOT_FOUND',
+        message: 'No active KiloClaw instance',
+      });
+    }
     const isDev = process.env.NODE_ENV === 'development';
-    const imageTag = isDev ? ':dev' : ':latest';
+    const token = await generateKiloClawGoogleSetupToken(freshUser, {
+      deviceSessionId: ctx.deviceSessionId,
+      instanceId: instance.id,
+    });
+    const imageTag = isDev ? ':dev' : ':v2';
     const workerFlag = isDev
       ? ` --worker-url=${process.env.KILOCLAW_API_URL ?? 'http://localhost:8795'}`
       : '';
+    let appFlag = '';
+    if (isDev) {
+      const parsed = new URL(APP_URL);
+      const origin =
+        parsed.protocol === 'https:'
+          ? parsed.origin
+          : `http://127.0.0.1:${process.env.PORT || parsed.port || '3000'}`;
+      appFlag = ` --app-url=${origin}`;
+    } else if (APP_URL !== 'https://app.kilo.ai') {
+      appFlag = ` --app-url=${APP_URL}`;
+    }
     const gmailPushFlag =
       isDev && process.env.GMAIL_PUSH_WORKER_URL
         ? ` --gmail-push-worker-url=${process.env.GMAIL_PUSH_WORKER_URL}`
         : '';
-    const instance = await getActiveInstance(ctx.user.id);
-    const iid = workerInstanceId(instance);
-    const instanceFlag = iid ? ` --instance-id=${iid}` : '';
+    const instanceFlag = ` --instance-id=${instance.id}`;
     const imageUrl = `ghcr.io/kilo-org/google-setup${imageTag}`;
     return {
-      command: `docker pull ${imageUrl} ; docker run -it --network host ${imageUrl} --token="${token}"${instanceFlag}${workerFlag}${gmailPushFlag}`,
+      command: `docker pull ${imageUrl} ; docker run -it --network host ${imageUrl} --token="${token}"${instanceFlag}${workerFlag}${appFlag}${gmailPushFlag}`,
     };
   }),
 

@@ -1,3 +1,5 @@
+import { sha256Hex } from '@kilocode/worker-utils/sha256';
+
 /** A random per-request proof for binding delivery. Only its hash lives in the receiver row. */
 export const CALLBACK_CAPABILITY_HEADER = 'x-webhook-callback-capability';
 
@@ -16,8 +18,7 @@ function base64url(bytes: Uint8Array): string {
 
 /** SHA-256 of the value, lowercase hex: the only form the request row holds. */
 export async function hashCallbackCapability(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+  return sha256Hex(value);
 }
 
 export type IssuedCallbackCapability = { value: string; hash: string; expiresAt: number };

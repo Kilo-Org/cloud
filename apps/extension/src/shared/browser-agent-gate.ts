@@ -1,5 +1,4 @@
 /* eslint-disable max-lines -- The gate owns grant matching, frame target resolution, sensitive classification and the post-navigate check; splitting it would scatter the pre-action contract. */
-import { z } from 'zod';
 import {
   ambiguousSelectorError,
   looksLikeBrowserRef,
@@ -15,6 +14,7 @@ import {
 } from './browser-agent-checks';
 import type {
   BrowserGrant,
+  BrowserGrantClass,
   BrowserNeedsPermission,
   BrowserOriginChanged,
   BrowserPermissionItem,
@@ -25,20 +25,29 @@ import type {
 import {
   frameWithOwnerNode,
   mainFrameOf,
-  readAgentFrames,
   readAgentFrameTree,
+  readAgentFrames,
+  readFrameOwners,
 } from './browser-agent-frames';
 import type { AgentFrameInventory, BrowserAgentFrame } from './browser-agent-frames';
-import { readIsolatedHostedFrame } from './browser-agent-isolated-probe';
+import { readIsolatedTargetProbe } from './browser-agent-isolated-probe';
+import type { IsolatedTargetProbeAnswer } from './browser-agent-isolated-probe';
 import {
+  argumentStringOf as argumentString,
   classifyFocusedElement,
   classifyTargetElement,
   frameExecutionContext,
   readFrameSensitiveFields,
   sensitiveTargetsOf,
+  targetArgumentsOf,
 } from './browser-agent-probes';
+import type { ClassifiableTarget } from './browser-agent-probes';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
-import type { BrowserToolDownload, BrowserToolSession } from './browser-tool-session';
+import type {
+  BrowserToolDownload,
+  BrowserToolResolvedTarget,
+  BrowserToolSession,
+} from './browser-tool-session';
 import type { WebMcpToolDescriptor } from './tab-debugger';
 
 /**
@@ -48,8 +57,13 @@ import type { WebMcpToolDescriptor } from './tab-debugger';
  * single-use token bound to this exact call.
  */
 
-type GateSession = Pick<BrowserToolPageSession, 'isolatedProbe' | 'send' | 'resolveTarget'> &
+type GateSession = Pick<
+  BrowserToolPageSession,
+  'isolatedProbe' | 'probeWorlds' | 'send' | 'resolveTarget'
+> &
   Pick<BrowserToolSession, 'takeDownloads'>;
+
+type TargetResolver = (target: string) => Promise<BrowserToolResolvedTarget | undefined>;
 
 export interface BrowserSensitiveStep {
   readonly element?: string | undefined;
@@ -92,33 +106,64 @@ export type AgentPreflight =
       readonly sensitive?: BrowserSensitiveStep | undefined;
     };
 
-const describeNodeSchema = z.object({
-  node: z
-    .object({
-      backendDOMNodeId: z.number().optional(),
-      localName: z.string().optional(),
-      nodeName: z.string().optional(),
-    })
-    .optional(),
-});
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates one protocol reply at its boundary
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
-const argumentTextSchema = z.string().min(1);
+const isNumber = (value: unknown): value is number =>
+  // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates one protocol reply at its boundary
+  typeof value === 'number' && !Number.isNaN(value);
 
-/** A `browser_fill_form` field as the vendored contract carries it: `target` is the element reference. */
-const formFieldTargetsSchema = z.array(
-  z.object({
-    element: z.string().optional(),
-    name: z.string().optional(),
-    target: z.string().optional(),
-    type: z.string().optional(),
-    value: z.string().optional(),
-  })
-);
+const isString = (value: unknown): value is string =>
+  // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates one protocol reply at its boundary
+  typeof value === 'string';
 
-const argumentString = (args: Record<string, unknown>, key: string): string | undefined => {
-  const parsed = argumentTextSchema.safeParse(args[key]);
+const isBoolean = (value: unknown): value is boolean =>
+  // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates one protocol reply at its boundary
+  typeof value === 'boolean';
 
-  return parsed.success ? parsed.data : undefined;
+interface DescribedNode {
+  readonly backendDOMNodeId?: number | undefined;
+  readonly localName?: string | undefined;
+  readonly nodeName?: string | undefined;
+}
+
+const describedNodeOf = (response: unknown): DescribedNode | undefined => {
+  if (!isRecord(response)) {
+    return undefined;
+  }
+
+  const { node } = response;
+
+  if (!isRecord(node)) {
+    return undefined;
+  }
+
+  return {
+    ...(isNumber(node['backendDOMNodeId']) ? { backendDOMNodeId: node['backendDOMNodeId'] } : {}),
+    ...(isString(node['localName']) ? { localName: node['localName'] } : {}),
+    ...(isString(node['nodeName']) ? { nodeName: node['nodeName'] } : {}),
+  };
+};
+
+const objectIdOf = (response: unknown): string | undefined => {
+  if (!isRecord(response)) {
+    return undefined;
+  }
+
+  const { object } = response;
+
+  return isRecord(object) && isString(object['objectId']) ? object['objectId'] : undefined;
+};
+
+const booleanValueOf = (response: unknown): boolean | undefined => {
+  if (!isRecord(response)) {
+    return undefined;
+  }
+
+  const { result } = response;
+
+  return isRecord(result) && isBoolean(result['value']) ? result['value'] : undefined;
 };
 
 /** A resolved target whose frame cannot be established: no grant can cover it. */
@@ -142,65 +187,16 @@ interface TargetFrame {
  * The element references a call carries, without human-readable descriptions:
  * a description may coincide with several elements and must not be resolved.
  */
-const targetReferencesOf = (args: Record<string, unknown>): readonly string[] => {
-  const texts: string[] = [];
-
-  for (const key of ['target', 'startTarget', 'endTarget']) {
-    const text = argumentString(args, key);
-
-    if (text !== undefined) {
-      texts.push(text);
-    }
-  }
-
-  const fields = formFieldTargetsSchema.safeParse(args['fields']);
-
-  for (const field of fields.success ? fields.data : []) {
-    const text = argumentString(field, 'target');
-
-    if (text !== undefined) {
-      texts.push(text);
-    }
-  }
-
-  return [...new Set(texts)];
-};
+const targetReferencesOf = (args: Record<string, unknown>): readonly string[] =>
+  targetArgumentsOf(args, ['target', 'startTarget', 'endTarget']);
 
 /**
  * Every reference a call could target, including the legacy `ref`/`selector`
  * keys, for the frame and sensitive checks. A human-readable description is not
  * a reference and is never resolved.
  */
-const targetTextsOf = (args: Record<string, unknown>): readonly string[] => {
-  const texts: string[] = [];
-
-  for (const key of ['target', 'ref', 'selector', 'startTarget', 'endTarget']) {
-    const text = argumentString(args, key);
-
-    if (text !== undefined) {
-      texts.push(text);
-    }
-  }
-
-  const fields = formFieldTargetsSchema.safeParse(args['fields']);
-
-  for (const field of fields.success ? fields.data : []) {
-    const text = argumentString(field, 'target');
-
-    if (text !== undefined) {
-      texts.push(text);
-    }
-  }
-
-  return [...new Set(texts)];
-};
-
-const resolveNodeSchema = z.object({
-  object: z.object({ objectId: z.string().optional() }).optional(),
-});
-const booleanResultSchema = z.object({
-  result: z.object({ value: z.unknown().optional() }).optional(),
-});
+const targetTextsOf = (args: Record<string, unknown>): readonly string[] =>
+  targetArgumentsOf(args, ['target', 'ref', 'selector', 'startTarget', 'endTarget']);
 
 /**
  * Runs in the candidate frame's isolated world, where `document` is that
@@ -211,29 +207,91 @@ const booleanResultSchema = z.object({
 const NODE_DOCUMENT_PROBE =
   'function () { var doc = this.ownerDocument || this; return doc === document; }';
 
-/** Whether this frame's isolated world holds the node's document; a frame that cannot be probed is not the owner. */
-const frameHoldsNode = async (
+/** One preflight call's memoized frame and node resolution, never shared across calls. */
+interface PreflightMemo {
+  /** Frame ownership by backend node id; concurrent probes of one node share a lookup. */
+  readonly nodeOwners: Map<number, Promise<BrowserAgentFrame | undefined>>;
+  /** The ref node handle resolved in the main frame's isolated world, reusable for classification. */
+  readonly mainNodeObjectIds: Map<number, string>;
+  /** Child frame owner nodes, read at most once for this call. */
+  readonly readFrameOwners: () => Promise<ReadonlyMap<string, number>>;
+  /** Target frame resolution by target text. */
+  readonly targetFrames: Map<string, Promise<TargetFrame | undefined>>;
+  /** Combined isolated target probe answers by target text; one injection per target. */
+  readonly targetProbes: Map<string, Promise<IsolatedTargetProbeAnswer | undefined>>;
+}
+
+/** Reads a selector target's combined probe answer once, memoized by target text for one preflight. */
+// eslint-disable-next-line max-params -- session, target text, selector, frame id, and the call-scoped memo stay explicit
+const isolatedTargetProbeOf = (
+  session: GateSession,
+  target: string,
+  selector: string,
+  frameId: number | undefined,
+  memo?: PreflightMemo
+): Promise<IsolatedTargetProbeAnswer | undefined> => {
+  const { isolatedProbe } = session;
+
+  if (isolatedProbe === undefined) {
+    // eslint-disable-next-line unicorn/no-useless-undefined -- no probe is the memoized undefined answer
+    return Promise.resolve(undefined);
+  }
+
+  const cached = memo?.targetProbes.get(target);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const pending = readIsolatedTargetProbe(isolatedProbe, selector, frameId);
+
+  memo?.targetProbes.set(target, pending);
+
+  return pending;
+};
+
+/** Releases a remote handle after its last use; cleanup failures never change the outcome. */
+const releaseRemoteObject = async (session: GateSession, objectId: string): Promise<void> => {
+  try {
+    await session.send('Runtime.releaseObject', { objectId });
+  } catch {
+    // A destroyed context or closed tab has nothing left to release.
+  }
+};
+
+/** Releases every main-frame node handle this preflight kept for classification. */
+const releaseMainNodeHandles = async (session: GateSession, memo: PreflightMemo): Promise<void> => {
+  const objectIds = [...memo.mainNodeObjectIds.values()];
+
+  memo.mainNodeObjectIds.clear();
+  await Promise.all(objectIds.map(objectId => releaseRemoteObject(session, objectId)));
+};
+
+/** The node handle this frame's isolated world resolved for the node when it holds its document. */
+const frameNodeHandle = async (
   session: GateSession,
   frameId: string,
   backendNodeId: number
-): Promise<boolean> => {
+): Promise<{ readonly objectId: string } | undefined> => {
   const executionContextId = await frameExecutionContext(session, frameId);
 
   if (executionContextId === undefined) {
-    return false;
+    return undefined;
   }
 
+  let objectId: string | undefined = undefined;
+  let ownedHandle: { readonly objectId: string } | undefined = undefined;
+
   try {
-    const resolved = resolveNodeSchema.safeParse(
+    objectId = objectIdOf(
       await session.send('DOM.resolveNode', { backendNodeId, executionContextId })
     );
-    const objectId = resolved.success ? resolved.data.object?.objectId : undefined;
 
     if (objectId === undefined) {
-      return false;
+      return undefined;
     }
 
-    const owned = booleanResultSchema.safeParse(
+    const owned = booleanValueOf(
       await session.send('Runtime.callFunctionOn', {
         functionDeclaration: NODE_DOCUMENT_PROBE,
         objectId,
@@ -241,10 +299,19 @@ const frameHoldsNode = async (
       })
     );
 
-    return owned.success && owned.data.result?.value === true;
+    if (owned === true) {
+      ownedHandle = { objectId };
+      objectId = undefined;
+    }
   } catch {
-    return false;
+    // Fall through to release a handle resolved before the failed probe.
   }
+
+  if (objectId !== undefined) {
+    await releaseRemoteObject(session, objectId);
+  }
+
+  return ownedHandle;
 };
 
 /**
@@ -252,23 +319,66 @@ const frameHoldsNode = async (
  * frame only for frame-owner elements, so an ordinary node is attributed by
  * resolving it into each candidate frame's isolated world and asking that
  * world whether the node's document is its own. The tab's frame is tried
- * first, so the common case costs one world and two commands.
+ * first, so the common case costs one world and two commands; only when it
+ * does not hold the node are the child frames probed concurrently.
  */
-const frameOwningNode = async (
+// eslint-disable-next-line max-params -- session, frames, backend node id, and the call-scoped memo stay explicit
+const frameOwningNode = (
   session: GateSession,
   frames: readonly BrowserAgentFrame[],
-  backendNodeId: number
+  backendNodeId: number,
+  memo?: PreflightMemo
 ): Promise<BrowserAgentFrame | undefined> => {
-  for (const frame of frames) {
-    // eslint-disable-next-line no-await-in-loop -- one frame's isolated world at a time, the tab's frame first
-    const holds = await frameHoldsNode(session, frame.id, backendNodeId);
+  const cached = memo?.nodeOwners.get(backendNodeId);
 
-    if (holds) {
-      return frame;
-    }
+  if (cached !== undefined) {
+    return cached;
   }
 
-  return undefined;
+  const pending = (async () => {
+    const [main, ...children] = frames;
+
+    if (main === undefined) {
+      return;
+    }
+
+    const mainHandle = await frameNodeHandle(session, main.id, backendNodeId);
+
+    if (mainHandle !== undefined) {
+      if (memo === undefined) {
+        await releaseRemoteObject(session, mainHandle.objectId);
+      } else {
+        memo.mainNodeObjectIds.set(backendNodeId, mainHandle.objectId);
+      }
+
+      return main;
+    }
+
+    if (children.length === 0) {
+      return;
+    }
+
+    const probed = await Promise.all(
+      children.map(async frame => ({
+        frame,
+        handle: await frameNodeHandle(session, frame.id, backendNodeId),
+      }))
+    );
+    const owner = probed.find(({ handle }) => handle !== undefined)?.frame;
+
+    // Child handles are not reused for classification; release every probe left over.
+    await Promise.all(
+      probed.flatMap(({ handle }) =>
+        handle === undefined ? [] : [releaseRemoteObject(session, handle.objectId)]
+      )
+    );
+
+    return owner;
+  })();
+
+  memo?.nodeOwners.set(backendNodeId, pending);
+
+  return pending;
 };
 
 /**
@@ -277,12 +387,15 @@ const frameOwningNode = async (
  * resolved target whose frame is unknown yields the opaque origin so the call
  * is refused instead of falling back to the tab's origin.
  */
-const targetFrameOf = async (
+// eslint-disable-next-line max-params -- session, frames, target text, the deduplicating resolver, and the call-scoped memo stay explicit
+const resolveTargetFrameOf = async (
   session: GateSession,
   frames: readonly BrowserAgentFrame[],
-  target: string
+  target: string,
+  resolveTarget: TargetResolver,
+  memo?: PreflightMemo
 ): Promise<TargetFrame | undefined> => {
-  const resolved = await session.resolveTarget(target);
+  const resolved = await resolveTarget(target);
 
   if (resolved === undefined) {
     return undefined;
@@ -295,13 +408,18 @@ const targetFrameOf = async (
 
   // Without a debugger protocol the probe names the frame a frame element hosts (Firefox).
   if (session.isolatedProbe !== undefined && resolved.kind === 'selector') {
-    const hosted = await readIsolatedHostedFrame(
-      session.isolatedProbe,
+    const answer = await isolatedTargetProbeOf(
+      session,
+      target,
       resolved.selector,
-      resolved.frameId
+      resolved.frameId,
+      memo
     );
+    const hosted = answer?.hostedFrame;
     const frame =
-      hosted === undefined ? undefined : frames.find(candidate => candidate.id === hosted.frameId);
+      hosted === undefined || hosted.frameId === undefined
+        ? undefined
+        : frames.find(candidate => candidate.id === hosted.frameId);
 
     // The document holding the element: the tab's own, or the spliced child frame a ref came from.
     const holder =
@@ -324,22 +442,26 @@ const targetFrameOf = async (
     }
   }
 
-  let node: z.infer<typeof describeNodeSchema>['node'] = undefined;
-
-  try {
-    const parsed = describeNodeSchema.safeParse(
-      await session.send(
-        'DOM.describeNode',
-        resolved.kind === 'ref'
-          ? { backendNodeId: resolved.backendNodeId }
-          : { nodeId: resolved.nodeId }
-      )
-    );
-
-    node = parsed.success ? parsed.data.node : undefined;
-  } catch {
-    node = undefined;
-  }
+  const describePromise = (async (): Promise<DescribedNode | undefined> => {
+    try {
+      return describedNodeOf(
+        await session.send(
+          'DOM.describeNode',
+          resolved.kind === 'ref'
+            ? { backendNodeId: resolved.backendNodeId }
+            : { nodeId: resolved.nodeId }
+        )
+      );
+    } catch {
+      return undefined;
+    }
+  })();
+  // A ref's frame ownership is independent of its node description, so both start together.
+  const refOwningPromise =
+    resolved.kind === 'ref'
+      ? frameOwningNode(session, frames, resolved.backendNodeId, memo)
+      : undefined;
+  const node = await describePromise;
 
   // An iframe belongs to its parent's document and hosts a child frame: a read or act on that ref needs the hosted frame's origin (how a withheld frame is targeted for its read grant).
   const nodeName = (node?.nodeName ?? node?.localName ?? '').toUpperCase();
@@ -347,9 +469,20 @@ const targetFrameOf = async (
     node?.backendDOMNodeId ?? (resolved.kind === 'ref' ? resolved.backendNodeId : undefined);
 
   if ((nodeName === 'FRAME' || nodeName === 'IFRAME') && ownerBackendNodeId !== undefined) {
-    const hosted = await frameWithOwnerNode(session, frames, ownerBackendNodeId);
+    const owningPromise =
+      resolved.kind === 'ref' &&
+      ownerBackendNodeId === resolved.backendNodeId &&
+      refOwningPromise !== undefined
+        ? refOwningPromise
+        : frameOwningNode(session, frames, ownerBackendNodeId, memo);
+    const hostedPromise = (async () => {
+      const owners = memo === undefined ? undefined : await memo.readFrameOwners();
 
-    const owning = await frameOwningNode(session, frames, ownerBackendNodeId);
+      return owners === undefined
+        ? frameWithOwnerNode(session, frames, ownerBackendNodeId)
+        : frameWithOwnerNode(session, frames, ownerBackendNodeId, owners);
+    })();
+    const [hosted, owning] = await Promise.all([hostedPromise, owningPromise]);
 
     // A frame owner whose frame this tab cannot see (an out-of-process iframe, a frame still loading) has no origin the gate can judge.
     return {
@@ -372,46 +505,33 @@ const targetFrameOf = async (
       : { frame: false, origin: main.origin };
   }
 
-  const owning = await frameOwningNode(session, frames, resolved.backendNodeId);
+  const owning = await (refOwningPromise ??
+    frameOwningNode(session, frames, resolved.backendNodeId, memo));
 
   return owning === undefined
     ? { frame: true, origin: OPAQUE_ORIGIN }
     : { frame: owning.parentId !== undefined, frameId: owning.id, origin: owning.origin };
 };
 
-const frameOwnerSchema = z.object({ backendNodeId: z.number().optional() });
-
-/** One frame's owner backendNodeId, or undefined when the frame's owner cannot be read. */
-const frameOwnerBackendNodeId = async (
-  session: GateSession,
-  frameId: string
-): Promise<number | undefined> => {
-  try {
-    const owner = frameOwnerSchema.safeParse(await session.send('DOM.getFrameOwner', { frameId }));
-
-    return owner.success ? owner.data.backendNodeId : undefined;
-  } catch {
-    return undefined;
-  }
-};
-
-/**
- * The origin of the frame whose owner element is this node. The handle comes from
- * the same read that found focus, so a page mutating its DOM cannot redirect it
- * to another frame; an unmatched frame is opaque and the others keep their origins.
- */
-const frameOriginForOwner = async (
+// eslint-disable-next-line max-params -- session, frames, target text, the deduplicating resolver, and the call-scoped memo stay explicit
+const targetFrameOf = (
   session: GateSession,
   frames: readonly BrowserAgentFrame[],
-  backendNodeId: number
-): Promise<string> => {
-  const children = frames.filter(frame => frame.parentId !== undefined);
-  const owners = await Promise.all(
-    children.map(child => frameOwnerBackendNodeId(session, child.id))
-  );
-  const match = children.find((_child, position) => owners[position] === backendNodeId);
+  target: string,
+  resolveTarget: TargetResolver,
+  memo?: PreflightMemo
+): Promise<TargetFrame | undefined> => {
+  const cached = memo?.targetFrames.get(target);
 
-  return match?.origin ?? OPAQUE_ORIGIN;
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const pending = resolveTargetFrameOf(session, frames, target, resolveTarget, memo);
+
+  memo?.targetFrames.set(target, pending);
+
+  return pending;
 };
 
 type NavigationDestination =
@@ -489,11 +609,16 @@ export const tabsNewDestinationCheck = (
 const sensitiveStepFor = async (input: {
   readonly args: Record<string, unknown>;
   readonly authorized: readonly BrowserGrant[];
+  readonly childSessions: ReadonlyMap<string, string>;
   readonly frames: readonly BrowserAgentFrame[];
   /** The target is a frame whose own document this read could not place, so its page is unknown. */
   readonly framePageUnknown?: boolean;
+  /** Handles the main frame's isolated world resolved for ref targets during this preflight. */
+  readonly mainNodeObjectIds: ReadonlyMap<number, string>;
+  readonly memo: PreflightMemo;
   readonly origin: string;
   readonly pageUrl: string | undefined;
+  readonly resolveTarget: TargetResolver;
   readonly session: GateSession;
   readonly toolName: string;
 }): Promise<BrowserSensitiveStep | undefined> => {
@@ -517,11 +642,14 @@ const sensitiveStepFor = async (input: {
       frame =>
         frame.origin === mainOrigin || isOriginGranted(input.authorized, 'read', frame.origin)
     );
+    // Probe every reachable frame concurrently, then judge the verdicts in frame-tree order.
+    const verdicts = await Promise.all(
+      reachable.map(frame =>
+        readFrameSensitiveFields(input.session, frame.id, input.childSessions.get(frame.id))
+      )
+    );
 
-    for (const frame of reachable) {
-      // eslint-disable-next-line no-await-in-loop -- one frame probe per round trip, in frame-tree order
-      const verdict = await readFrameSensitiveFields(input.session, frame.id);
-
+    for (const verdict of verdicts) {
       if (verdict === 'present') {
         return { origin: input.origin, reason: SENSITIVE_REASON.script };
       }
@@ -539,7 +667,7 @@ const sensitiveStepFor = async (input: {
 
   if (input.toolName === 'browser_press_key' && targets.length === 0) {
     // A press without an element types into whatever the page has focused.
-    const verdict = await classifyFocusedElement(input.session);
+    const verdict = await classifyFocusedElement(input.session, mainFrameOf(input.frames)?.id);
 
     if (verdict.kind === 'plain') {
       return undefined;
@@ -561,26 +689,69 @@ const sensitiveStepFor = async (input: {
     }
 
     // A frame the page cannot read is sensitive by itself; label it with its origin.
-    const frameOrigin = await frameOriginForOwner(
+    const hosted = await frameWithOwnerNode(
       input.session,
       input.frames,
       verdict.frameBackendNodeId
     );
+    const frameOrigin = hosted?.origin ?? OPAQUE_ORIGIN;
 
     return { origin: frameOrigin, reason: `typing into a field inside ${frameOrigin}` };
   }
 
-  for (const target of targets) {
-    // eslint-disable-next-line no-await-in-loop -- one probe per targeted element, in argument order
-    const verdict = await classifyTargetElement(input.session, target);
+  const mainFrameId = mainFrameOf(input.frames)?.id;
+  // Probe every target concurrently, then judge the verdicts in argument order.
+  const verdicts = await Promise.all(
+    targets.map(async target => {
+      try {
+        const resolved = await input.resolveTarget(target);
+        let classifiable: ClassifiableTarget | undefined = resolved;
 
-    if (verdict.kind === 'sensitive') {
-      return { element: target, origin: input.origin, reason: verdict.reason };
-    }
+        if (resolved?.kind === 'ref') {
+          const objectId = input.mainNodeObjectIds.get(resolved.backendNodeId);
 
-    if (verdict.kind === 'unknown') {
-      // A target that cannot be resolved or classified is assumed sensitive.
-      return { element: target, origin: input.origin, reason: SENSITIVE_REASON.unknownField };
+          if (objectId !== undefined) {
+            classifiable = { ...resolved, objectId };
+          }
+        }
+
+        const readTargetProbe =
+          input.session.isolatedProbe !== undefined && resolved?.kind === 'selector'
+            ? () =>
+                isolatedTargetProbeOf(
+                  input.session,
+                  target,
+                  resolved.selector,
+                  resolved.frameId,
+                  input.memo
+                )
+            : undefined;
+
+        return await classifyTargetElement(
+          input.session,
+          target,
+          mainFrameId,
+          classifiable,
+          readTargetProbe
+        );
+      } catch {
+        return { cause: 'the target could not be inspected', kind: 'unknown' } as const;
+      }
+    })
+  );
+
+  for (const [index, verdict] of verdicts.entries()) {
+    const target = targets[index];
+
+    if (target !== undefined) {
+      if (verdict.kind === 'sensitive') {
+        return { element: target, origin: input.origin, reason: verdict.reason };
+      }
+
+      if (verdict.kind === 'unknown') {
+        // A target that cannot be resolved or classified is assumed sensitive.
+        return { element: target, origin: input.origin, reason: SENSITIVE_REASON.unknownField };
+      }
     }
   }
 
@@ -615,6 +786,12 @@ export interface AgentPreflightInput {
   /** The call's shared frame inventory, so the preflight and the tool read one tree. */
   readonly readFrames?: (() => Promise<AgentFrameInventory>) | undefined;
   /**
+   * The frame inventory the act-time page URL is read from, so a navigation
+   * during preflight cannot hide a consent screen behind the shared inventory.
+   * Defaults to a fresh read; a dialog overrides it with its opening frame.
+   */
+  readonly readActionFrames?: (() => Promise<AgentFrameInventory>) | undefined;
+  /**
    * The WebMCP tools the tab's top-level document registers, or `undefined`
    * when the page cannot report them. Required so no caller can skip the
    * origin check by omission; the session's `discoverWebMcpTools` supplies it.
@@ -639,8 +816,21 @@ export interface AgentPreflightInput {
 export const preflightAgentCall = async (input: AgentPreflightInput): Promise<AgentPreflight> => {
   const grantClass = toolGrantClass(input.toolName);
   const readFrames = input.readFrames ?? (() => readAgentFrames(input.session));
-  const { frames } = await readFrames();
+  const readActionFrames = input.readActionFrames ?? (() => readAgentFrames(input.session));
+  const { childSessions, frames } = await readFrames();
   const mainOrigin = mainFrameOf(frames)?.origin ?? OPAQUE_ORIGIN;
+  let frameOwnersPromise: Promise<ReadonlyMap<string, number>> | undefined = undefined;
+  const memo: PreflightMemo = {
+    mainNodeObjectIds: new Map(),
+    nodeOwners: new Map(),
+    readFrameOwners: () =>
+      (frameOwnersPromise ??= readFrameOwners(
+        input.session,
+        frames.filter(frame => frame.parentId !== undefined).map(frame => frame.id)
+      )),
+    targetFrames: new Map(),
+    targetProbes: new Map(),
+  };
 
   // `browser_tabs` is one tool over four actions: list filters per tab and select/close are checked by the handler against the group and `act`; only `new` navigates, so it needs the destination's `navigate` grant here.
   if (input.toolName === 'browser_tabs') {
@@ -710,17 +900,67 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
     };
   }
 
+  return runResolvedPreflight(input, {
+    childSessions,
+    destination,
+    frames,
+    grantClass,
+    mainOrigin,
+    memo,
+    readActionFrames,
+  });
+};
+
+interface ResolvedPreflightContext {
+  readonly childSessions: ReadonlyMap<string, string>;
+  readonly destination: NavigationDestination | undefined;
+  readonly frames: readonly BrowserAgentFrame[];
+  readonly grantClass: BrowserGrantClass;
+  readonly mainOrigin: string;
+  readonly memo: PreflightMemo;
+  readonly readActionFrames: () => Promise<AgentFrameInventory>;
+}
+
+/** Runs the target and sensitive-step checks, releasing kept node handles on every outcome. */
+const runResolvedPreflight = async (
+  input: AgentPreflightInput,
+  context: ResolvedPreflightContext
+): Promise<AgentPreflight> => {
+  try {
+    return await evaluateResolvedPreflight(input, context);
+  } finally {
+    await releaseMainNodeHandles(input.session, context.memo);
+  }
+};
+
+const evaluateResolvedPreflight = async (
+  input: AgentPreflightInput,
+  context: ResolvedPreflightContext
+): Promise<AgentPreflight> => {
+  const { childSessions, destination, frames, grantClass, mainOrigin, memo, readActionFrames } =
+    context;
   const targetTexts = grantClass === 'navigate' ? [] : targetTextsOf(input.args);
+  const resolvedTargets = new Map<string, Promise<BrowserToolResolvedTarget | undefined>>();
+  const resolveTarget: TargetResolver = text => {
+    let resolved = resolvedTargets.get(text);
 
-  const targetFrames: TargetFrame[] = [];
-
-  for (const text of targetTexts) {
-    // eslint-disable-next-line no-await-in-loop -- one target's frame per round trip, in argument order
-    const targetFrame = await targetFrameOf(input.session, frames, text);
-
-    if (targetFrame !== undefined) {
-      targetFrames.push(targetFrame);
+    if (resolved === undefined) {
+      resolved = input.session.resolveTarget(text);
+      resolvedTargets.set(text, resolved);
     }
+
+    return resolved;
+  };
+  const resolvedTargetFrames = await Promise.all(
+    targetTexts.map(text => targetFrameOf(input.session, frames, text, resolveTarget, memo))
+  );
+  const targetFrames: TargetFrame[] = resolvedTargetFrames.filter(
+    (frame): frame is TargetFrame => frame !== undefined
+  );
+  const targetFramesByText = new Map<string, TargetFrame | undefined>();
+
+  for (const [index, text] of targetTexts.entries()) {
+    targetFramesByText.set(text, resolvedTargetFrames[index]);
   }
 
   const destinationOrigin = destination?.kind === 'origin' ? destination.origin : undefined;
@@ -753,6 +993,11 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
     requiredOrigins.add(origin);
   }
 
+  // Firefox's isolated screenshots always capture the full viewport, so a child-frame target still exposes the tab's top document.
+  if (input.toolName === 'browser_take_screenshot' && input.session.isolatedProbe !== undefined) {
+    requiredOrigins.add(mainOrigin);
+  }
+
   const missing = [...requiredOrigins].filter(
     required => !isOriginGranted(input.authorized, grantClass, required)
   );
@@ -768,9 +1013,11 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
   }
 
   // The call is granted: only now spend a DOM read on cardinality. A selector that names several elements, or a ref no snapshot holds any more, cannot run, so it is refused plainly with the tool's own error before any sensitive-step ask instead of prompting for a call that would fail.
-  for (const text of targetReferencesOf(input.args)) {
-    // eslint-disable-next-line no-await-in-loop -- one resolution per reference, in argument order
-    const resolved = await input.session.resolveTarget(text);
+  const referenceTexts = targetReferencesOf(input.args);
+  const resolvedReferences = await Promise.all(referenceTexts.map(text => resolveTarget(text)));
+
+  for (const [index, resolved] of resolvedReferences.entries()) {
+    const text = referenceTexts[index];
 
     if (resolved?.kind === 'ambiguous') {
       return {
@@ -779,7 +1026,7 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
       };
     }
 
-    if (resolved === undefined && looksLikeBrowserRef(text)) {
+    if (resolved === undefined && text !== undefined && looksLikeBrowserRef(text)) {
       return { failure: { error: STALE_REF_ERROR, kind: 'blocked' }, ok: false };
     }
   }
@@ -788,14 +1035,18 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
     return { class: grantClass, ok: true, origin, targetOriginFrame };
   }
 
-  const pageUrl = await pageUrlFor(targetFrame, readFrames);
+  const pageUrl = await pageUrlFor(targetFrame, readActionFrames);
   const sensitive = await sensitiveStepFor({
     args: input.args,
     authorized: input.authorized,
+    childSessions,
     ...(targetFrame?.frame === true && pageUrl === undefined ? { framePageUnknown: true } : {}),
     frames,
+    mainNodeObjectIds: memo.mainNodeObjectIds,
+    memo,
     origin,
     pageUrl,
+    resolveTarget,
     session: input.session,
     toolName: input.toolName,
   });
@@ -821,10 +1072,13 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
   }
 
   // The approval is labelled with the sensitive element's own frame origin, not the first target's: a password field may live in another frame than the form.
-  const sensitiveFrame =
-    sensitive.element === undefined
-      ? undefined
-      : await targetFrameOf(input.session, frames, sensitive.element);
+  let sensitiveFrame: TargetFrame | null = null;
+  if (sensitive.element !== undefined) {
+    sensitiveFrame = targetFramesByText.has(sensitive.element)
+      ? (targetFramesByText.get(sensitive.element) ?? null)
+      : ((await targetFrameOf(input.session, frames, sensitive.element, resolveTarget, memo)) ??
+        null);
+  }
   // A focused cross-origin press carries its own frame origin and no element.
   const sensitiveOrigin =
     sensitive.element === undefined ? sensitive.origin : (sensitiveFrame?.origin ?? origin);

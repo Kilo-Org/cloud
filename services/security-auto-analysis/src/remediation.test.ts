@@ -1,3 +1,4 @@
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { createHash } from 'crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getWorkerDb } from '@kilocode/db/client';
@@ -350,7 +351,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
     });
   });
 
-  it('presents a web:security-notifications.lifecycle STS token under sts', async () => {
+  it('presents a web:security-notifications.lifecycle STS token on the local stack', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue({
       id: findingId,
       owned_by_user_id: 'user-1',
@@ -363,10 +364,11 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
 
     await dispatchSecurityLifecycleEventForFinding({
       env: {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
         ENVIRONMENT: 'development',
         INTERNAL_API_SECRET: { get: secret },
-        WEB_INTERNAL_AUTH: 'sts',
+        STS_ISSUER: LOCAL_STS_ISSUER,
         STS: {
           async mintTokens(request: { tokens: { audience: string; scope: string }[] }) {
             minted.push(request);
@@ -399,7 +401,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
     ]);
   });
 
-  it('mints the lifecycle token in production whatever WEB_INTERNAL_AUTH says', async () => {
+  it('mints the lifecycle token in production', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue({
       id: findingId,
       owned_by_user_id: 'user-1',
@@ -412,10 +414,10 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
 
     await dispatchSecurityLifecycleEventForFinding({
       env: {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
         ENVIRONMENT: 'production',
         INTERNAL_API_SECRET: { get: secret },
-        WEB_INTERNAL_AUTH: 'legacy',
         STS: {
           async mintTokens(request: { tokens: { audience: string; scope: string }[] }) {
             minted.push(request);
@@ -462,9 +464,8 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
       dispatchSecurityLifecycleEventForFinding({
         env: {
           KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
-          ENVIRONMENT: 'development',
+          ENVIRONMENT: 'production',
           INTERNAL_API_SECRET: { get: vi.fn().mockResolvedValue('internal-secret') },
-          WEB_INTERNAL_AUTH: 'sts',
         } as never,
         db: {} as never,
         findingId,

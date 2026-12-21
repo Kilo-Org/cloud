@@ -65,6 +65,16 @@ describe('classifyTerminalCreateError', () => {
   it('retries wrapper and workspace availability failures', () => {
     expect(
       classifyTerminalCreateError({
+        data: {
+          code: 'SERVICE_UNAVAILABLE',
+          error: 'TERMINAL_UNAVAILABLE',
+          retryable: true,
+        },
+        message: 'Wrapper disconnected',
+      })
+    ).toEqual({ kind: 'retry', statusText: 'Waiting for terminal' });
+    expect(
+      classifyTerminalCreateError({
         data: { code: 'SERVICE_UNAVAILABLE' },
         message: 'Terminal is unavailable because the session wrapper is not healthy',
       })
@@ -91,6 +101,38 @@ describe('classifyTerminalCreateError', () => {
     expect(classifyTerminalCreateError(new Error('Failed to fetch'))).toEqual({
       kind: 'retry',
       statusText: 'Waiting for terminal',
+    });
+  });
+
+  it('classifies typed terminal failure codes independently of message wording', () => {
+    expect(
+      classifyTerminalCreateError({
+        data: {
+          code: 'PRECONDITION_FAILED',
+          error: 'TERMINAL_WORKSPACE_NOT_READY',
+          retryable: true,
+          clientError: {
+            code: 'TERMINAL_WORKSPACE_NOT_READY',
+            message: 'Terminal unavailable until the workspace is prepared',
+            retryable: true,
+          },
+        },
+        message: 'Terminal unavailable until the workspace is prepared',
+      })
+    ).toEqual({ kind: 'retry', statusText: 'Waiting for workspace' });
+
+    expect(
+      classifyTerminalCreateError({
+        data: {
+          code: 'PRECONDITION_FAILED',
+          error: 'TERMINAL_SANDBOX_SLEEPING',
+          retryable: false,
+        },
+        message: 'The sandbox is sleeping. Send a message to resume.',
+      })
+    ).toEqual({
+      kind: 'sleeping',
+      statusText: 'The sandbox is sleeping. Send a message to resume.',
     });
   });
 

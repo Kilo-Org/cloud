@@ -1,6 +1,11 @@
 import {
+  BOT_EMAIL_DOMAIN,
   CODE_REVIEWER_SUBJECT_PREFIX,
   GATEWAY_CI_BOTS,
+  INTERNAL_BOT_SLUG_PATTERN,
+  INTERNAL_BOT_USER_ID_PREFIX,
+  internalBotUserEmail,
+  internalBotUserId,
   type GatewayCiBot,
 } from '@kilocode/uts-contracts';
 
@@ -44,7 +49,7 @@ export function generateBotUserId(organizationId: string, botType: BotType): str
 
 export function generateBotUserEmail(organizationId: string, botType: BotType): string {
   const pattern = BOT_USER_PATTERNS[botType];
-  return `${pattern.emailSuffix}-${organizationId}@kilocode.internal`;
+  return `${pattern.emailSuffix}-${organizationId}@${BOT_EMAIL_DOMAIN}`;
 }
 
 export function getBotDisplayName(botType: BotType): string {
@@ -52,17 +57,13 @@ export function getBotDisplayName(botType: BotType): string {
 }
 
 /** Internal bots are platform-owned workload users, not per-org product bots. */
-export const INTERNAL_BOT_USER_ID_PREFIX = 'bot-internal-';
-const INTERNAL_BOT_EMAIL_DOMAIN = 'kilocode.internal';
-export const INTERNAL_BOT_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,40}$/;
-
-export function internalBotUserId(slug: string): string {
-  return `${INTERNAL_BOT_USER_ID_PREFIX}${slug}`;
-}
-
-export function internalBotUserEmail(slug: string): string {
-  return `${slug}-internal-bot@${INTERNAL_BOT_EMAIL_DOMAIN}`;
-}
+export {
+  BOT_EMAIL_DOMAIN,
+  INTERNAL_BOT_SLUG_PATTERN,
+  INTERNAL_BOT_USER_ID_PREFIX,
+  internalBotUserEmail,
+  internalBotUserId,
+};
 
 /** The per-job Gateway CI bots, in registry order, for admin provisioning. */
 export const CI_BOTS = Object.entries(GATEWAY_CI_BOTS).map(([workload, bot]) => ({

@@ -73,7 +73,7 @@ export async function resetSecretCrudObject(stub: DurableObjectStub): Promise<vo
 
 /** The key ring goes too, so each test starts from a signer that has never generated a key. */
 export async function resetTokenSignerObject(stub: DurableObjectStub): Promise<void> {
-  await resetObject(stub, [], ['token-key-ring']);
+  await resetObject(stub, [], ['token-key-ring', 'audit-relay-next-at']);
 }
 
 /** The key-set object has no tables: its documents and alarm go, then the instance. */
@@ -117,8 +117,14 @@ export async function resetDbMigrationLeaseObject(stub: DurableObjectStub): Prom
 /** The aborted instance also forgets its minting credential and manager access token. */
 export async function resetDeployTokenObject(stub: DurableObjectStub): Promise<void> {
   await runInDurableObject(stub, (_instance, state) => {
-    for (const [key] of state.storage.kv.list({ prefix: 'slot_routes_by_script:' })) {
-      state.storage.kv.delete(key);
+    for (const prefix of [
+      'slot_routes_by_script:',
+      'slot_grant_fingerprint:',
+      'slot_identity_digest:',
+    ]) {
+      for (const [key] of state.storage.kv.list({ prefix })) {
+        state.storage.kv.delete(key);
+      }
     }
     state.storage.kv.delete('window_check_script_baseline');
     state.storage.kv.delete('window_check_custom_domains');

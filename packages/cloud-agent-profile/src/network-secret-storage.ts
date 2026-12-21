@@ -4,7 +4,7 @@ import {
   cloud_agent_environment_setup_runs,
   cloud_agent_environment_vars,
 } from '@kilocode/db/schema';
-import { encryptWithPublicKey } from '@kilocode/encryption';
+import { bindEnvelopeAad } from '@kilocode/encryption';
 import { and, eq, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import {
@@ -28,8 +28,12 @@ import {
   type NetworkSecretStore,
 } from '@kilocode/worker-utils/network-secrets';
 import { assertValidEnvironmentKey, validateEnvironmentSecretValue } from './environment-contracts';
+import { sealSecret, type SecretEncryption } from './secret-sealing';
 
-/** A Cloudflare row seals the value to the Worker; an EC2 row names its stack's SSM version. */
+/**
+ * A Cloudflare row seals the value to the Worker, as a legacy RSA or a GCP KMS envelope; an EC2
+ * row names its stack's SSM version.
+ */
 const storedNetworkValueSchema = z.union([
   z.object({ network: networkSecretEnvelopeSchema }).strict(),
   z.object({ aws: awsNetworkSecretRefSchema }).strict(),
@@ -50,8 +54,8 @@ export function storedAwsNetworkSecret(value: string): AwsNetworkSecretRef | und
   }
 }
 
-function storeShape(value: StoredNetworkValue) {
-  return 'aws' in value ? { aws: value.aws } : { envelope: value.network };
+function storeShape(value: StoredNetworkValue, aad: () => string) {
+  return 'aws' in value ? { aws: value.aws } : { envelope: bindEnvelopeAad(value.network, aad) };
 }
 
 /**
@@ -71,7 +75,10 @@ export function networkSecretAllocationStore(
   const error =
     count > 0 && store === null
       ? networkSecretStoreError(null, [{}])
-      : networkSecretStoreError(store, retained.map(storeShape));
+      : networkSecretStoreError(
+          store,
+          retained.map(value => ('aws' in value ? { aws: value.aws } : { envelope: value.network }))
+        );
   if (error) throw new TRPCError({ code: 'BAD_REQUEST', message: error });
   return store ?? 'envelope';
 }
@@ -86,6 +93,9 @@ export type AwsNetworkSecretStore = {
  * One request's SSM writes. SSM is written before Postgres commits, so a failed transaction
  * removes the parameters this request created, and a committed one removes those it retired. A
  * new value of a stored secret is a new version of its parameter, so a rollback keeps the old pin.
+ * Omitting `pinnedParameters` bypasses the live-workspace pin check: every retired parameter that
+ * no stored variable or setup run references is deleted even if a live workspace still pins it,
+ * so callers that can retire parameters must supply the lookup.
  */
 export function networkSecretWrites(
   aws: AwsNetworkSecretStore,
@@ -93,7 +103,9 @@ export function networkSecretWrites(
    * The parameters a live workspace still pins. A workspace can outlive the row that saved its
    * secret, so a candidate is deleted only when this lookup confirms no live workspace names it.
    * A lookup failure protects every candidate: an orphaned parameter is recoverable, a broken
-   * running sandbox is not.
+   * running sandbox is not. Leaving this undefined skips the live-workspace pin check entirely
+   * and deletes every unreferenced retired parameter, so callers that can retire parameters must
+   * supply the lookup.
    */
   pinnedParameters?: (parameters: readonly string[]) => Promise<readonly string[]>
 ) {
@@ -179,18 +191,19 @@ export function validateNetworkSecretChanges(changes: readonly NetworkSecretChan
   }
 }
 
-export function networkSecretColumns(publicKeyBase64: string, input: NetworkSecretInput) {
-  if (!publicKeyBase64)
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'Agent environment encryption key not configured',
-    });
+/**
+ * The columns of one envelope-stored network secret. `aad` derives the row-identity AAD a Cloud
+ * KMS write binds; the matching reader derives the same one.
+ */
+export async function networkSecretColumns(
+  encryption: SecretEncryption,
+  input: NetworkSecretInput,
+  aad: () => string
+) {
   const policy = networkSecretPolicySchema.parse(input);
   return {
     key: input.key,
-    value: JSON.stringify({
-      network: encryptWithPublicKey(input.value, Buffer.from(publicKeyBase64, 'base64')),
-    }),
+    value: JSON.stringify({ network: await sealSecret(encryption, input.value, aad) }),
     is_secret: true,
     delivery: 'network' as const,
     allowed_hosts: policy.allowedHosts,
@@ -204,15 +217,17 @@ export function networkSecretColumns(publicKeyBase64: string, input: NetworkSecr
  */
 export async function networkSecretRow(
   store: NetworkSecretStore,
-  publicKeyBase64: string,
+  encryption: SecretEncryption,
   input: NetworkSecretInput,
   previous: StoredNetworkValue | undefined,
-  writes: NetworkSecretWrites | undefined
+  writes: NetworkSecretWrites | undefined,
+  aad: () => string
 ) {
   const previousRef = previous && 'aws' in previous ? previous.aws : undefined;
   if (store === 'envelope') {
+    const columns = await networkSecretColumns(encryption, input, aad);
     if (previousRef) writes?.retire(previousRef);
-    return networkSecretColumns(publicKeyBase64, input);
+    return columns;
   }
   if (!writes)
     throw new TRPCError({
@@ -251,16 +266,23 @@ export function assertNetworkSecretKeySpace(
   }
 }
 
-export function storedNetworkSecret(variable: {
-  value: string;
-  allowedHosts: string[] | null;
-  locations: string[] | null;
-}): NetworkSecrets[string] {
+/**
+ * A loaded network secret row. `aad` derives the row-identity AAD, attached only to a KMS
+ * envelope so the Worker can open it after the row is gone from view.
+ */
+export function storedNetworkSecret(
+  variable: {
+    value: string;
+    allowedHosts: string[] | null;
+    locations: string[] | null;
+  },
+  aad: () => string
+): NetworkSecrets[string] {
   return {
     ...networkSecretStoredPolicySchema.parse({
       allowedHosts: variable.allowedHosts,
       locations: variable.locations,
     }),
-    ...storeShape(parseStoredNetworkValue(variable.value)),
+    ...storeShape(parseStoredNetworkValue(variable.value), aad),
   };
 }

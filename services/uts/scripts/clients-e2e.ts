@@ -9,9 +9,8 @@
  * exchange, the broker exchange to `kilo-api:mcp.read` (300 s, `act` kilo-mcp), refusals for an
  * undelegated scope and a subject token with 20 s left, the withdrawal on the apps page (its
  * `third_party_family` entry reaches a vouching feed object), the refusal after it, then both 429
- * limits. For each case it counts the exchange statements (`pg_stat_user_functions`, which needs
- * `track_functions = 'all'` on the local server) and the audit rows the case wrote. Synthetic data
- * only; it prints token ids, never a token.
+ * limits. For each case it logs the audit rows the case wrote. Synthetic data only; it prints
+ * token ids, never a token.
  *
  *   UTS_E2E_BASE_URL   the mint Worker, such as http://127.0.0.1:9120/
  *   UTS_E2E_ADMIN_URL  admin login to the local identity-store database
@@ -115,15 +114,6 @@ async function fakeSts() {
 
 const admin = new pg.Client({ connectionString: adminUrl });
 
-async function exchangeCalls(): Promise<number> {
-  await admin.query('SELECT pg_stat_clear_snapshot()');
-  const result = await admin.query<{ calls: string | null }>(
-    `SELECT sum(calls)::text AS calls FROM pg_stat_user_functions
-     WHERE schemaname = 'uts' AND funcname = 'exchange_delegated_token'`
-  );
-  return Number(result.rows[0].calls ?? '0');
-}
-
 async function auditCounts(): Promise<Record<string, number>> {
   const result = await admin.query<{ event_type: string; count: number }>(
     `SELECT event_type, count(*)::int AS count FROM uts.audit_events WHERE account_id = $1
@@ -133,12 +123,8 @@ async function auditCounts(): Promise<Record<string, number>> {
   return Object.fromEntries(result.rows.map(row => [row.event_type, row.count]));
 }
 
-/**
- * Runs one case and logs what it cost: exchange statements and audit rows by type. A closed
- * connection flushes its statistics, so the count waits a moment after the case.
- */
+/** Runs one case and logs the audit rows it wrote by type. */
 async function measured<Result>(name: string, work: () => Promise<Result>): Promise<Result> {
-  const callsBefore = await exchangeCalls();
   const auditBefore = await auditCounts();
   const result = await work();
   await new Promise(resolve => setTimeout(resolve, 1_500));
@@ -148,7 +134,7 @@ async function measured<Result>(name: string, work: () => Promise<Result>): Prom
     const delta = count - (auditBefore[type] ?? 0);
     if (delta !== 0) audit[type.replace('ai.kilo.uts.', '')] = delta;
   }
-  log(`cost: ${name}`, { exchangeStatements: (await exchangeCalls()) - callsBefore, audit });
+  log(`cost: ${name}`, { audit });
   return result;
 }
 

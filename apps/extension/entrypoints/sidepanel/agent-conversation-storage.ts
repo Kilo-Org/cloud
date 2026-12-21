@@ -1,14 +1,38 @@
 /* eslint-disable max-lines -- the persisted-event migration table is one cohesive unit; splitting it would scatter the union's cases. */
 import { storage } from '#imports';
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useSetAtom } from 'jotai';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
-import { conversationEventsSchema, storedConversationsSchema } from './agent-conversation-schemas';
-import { scopedStoreKey } from '@/src/shared/account-scope';
+import {
+  LEGACY_PAGE_TOOL_NAMES,
+  conversationEventsSchema,
+  storedConversationEventsSchema,
+  storedConversationIndexSchema,
+  storedConversationsSchema,
+} from './agent-conversation-schemas';
+import type {
+  LegacyPageToolName,
+  ParsedConversationEvent,
+  StoredConversationIndex,
+} from './agent-conversation-schemas';
+import {
+  accountScope,
+  accountScopeGeneration,
+  conversationItemStoreKey,
+  scopedStoreKey,
+} from '@/src/shared/account-scope';
 import { toPersistedConversationEvents } from '@/src/shared/agent-conversation-persistence';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
-import { normalizeStoredConversations } from '@/src/shared/agent-conversation-tabs';
-import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
+import {
+  conversationStoreAtom,
+  normalizeStoredConversations,
+} from '@/src/shared/agent-conversation-tabs';
+import { SUMMARY_PREFIX } from '@/src/shared/agent-context-compaction';
+import type {
+  StoredAgentConversation,
+  StoredAgentConversationStore,
+} from '@/src/shared/agent-conversation-tabs';
 export {
   closeStoredConversation,
   closeStoredConversationTab,
@@ -29,20 +53,15 @@ export type { StoredAgentConversation } from '@/src/shared/agent-conversation-ta
 
 const legacyConversationStorageKey = 'local:kiloAgentConversation';
 const conversationStorageKey = 'local:kiloAgentConversations';
+export const MAX_STORED_CONVERSATIONS = 50;
+export const MAX_STORED_EVENTS_PER_CONVERSATION = 500;
 /* Both keys follow the panel's account, so a stale document writes only its own store. */
 const conversationStoreKey = (): `local:${string}` => scopedStoreKey(conversationStorageKey);
 const legacyConversationStoreKey = (): `local:${string}` =>
   scopedStoreKey(legacyConversationStorageKey);
 const conversationStoreQueryKey = ['side-panel', 'agent-conversations'] as const;
 
-// The retired page tools, mapped to the Playwright MCP tool that replaced each.
-const LEGACY_PAGE_TOOL_NAMES = {
-  find_in_page: 'kilo_browser_find',
-  get_element_details: 'kilo_browser_snapshot',
-  get_page_snapshot: 'kilo_browser_snapshot',
-  get_viewport_screenshot: 'kilo_browser_take_screenshot',
-} as const;
-type LegacyPageToolName = keyof typeof LEGACY_PAGE_TOOL_NAMES;
+// The retired page tools table is shared with the persisted schema so migration and validation stay in lockstep.
 const isLegacyPageToolName = (name: string): name is LegacyPageToolName =>
   Object.hasOwn(LEGACY_PAGE_TOOL_NAMES, name);
 
@@ -71,13 +90,11 @@ const toMigratedBrowserArguments = (
   }
 };
 
-const normalizeConversationEvents = (value: unknown): AgentConversationEvent[] | undefined => {
-  const parsed = conversationEventsSchema.safeParse(value);
-  if (!parsed.success) {
-    return undefined;
-  }
+const normalizeParsedConversationEvents = (
+  parsedEvents: readonly ParsedConversationEvent[]
+): AgentConversationEvent[] => {
   const events: AgentConversationEvent[] = [];
-  for (const event of parsed.data) {
+  for (const event of parsedEvents) {
     switch (event.type) {
       case 'message': {
         events.push({
@@ -89,6 +106,10 @@ const normalizeConversationEvents = (value: unknown): AgentConversationEvent[] |
           text: event.text,
           type: event.type,
         });
+        break;
+      }
+      case 'compaction-summary': {
+        events.push(event);
         break;
       }
       case 'thinking': {
@@ -191,7 +212,6 @@ const normalizeConversationEvents = (value: unknown): AgentConversationEvent[] |
           break;
         }
         events.push({
-          ...(event.elementId === undefined ? {} : { elementId: event.elementId }),
           id: event.id,
           ...(event.memoryId === undefined ? {} : { memoryId: event.memoryId }),
           name: event.name,
@@ -202,7 +222,6 @@ const normalizeConversationEvents = (value: unknown): AgentConversationEvent[] |
           ...(event.reasoningDetails === undefined
             ? {}
             : { reasoningDetails: event.reasoningDetails }),
-          ...(event.snapshotId === undefined ? {} : { snapshotId: event.snapshotId }),
           tabId: event.tabId,
           type: event.type,
         });
@@ -221,7 +240,104 @@ const normalizeConversationEvents = (value: unknown): AgentConversationEvent[] |
       }
     }
   }
+
+  const [first] = events;
+
+  if (
+    first !== undefined &&
+    first.type === 'message' &&
+    first.role === 'assistant' &&
+    first.text.startsWith(SUMMARY_PREFIX)
+  ) {
+    events[0] = {
+      id: first.id,
+      text: first.text,
+      type: 'compaction-summary',
+    };
+  }
+
   return events;
+};
+
+const normalizeConversationEvents = (value: unknown): AgentConversationEvent[] | undefined => {
+  if (value === null || value === undefined) {
+    return undefined;
+  }
+  const parsed = conversationEventsSchema.safeParse(value);
+  if (!parsed.success) {
+    return undefined;
+  }
+  return normalizeParsedConversationEvents(parsed.data);
+};
+
+const isUserMessageEvent = (event: AgentConversationEvent): boolean =>
+  event.type === 'message' && event.role === 'user';
+
+const findLastUserMessageBefore = (
+  events: readonly AgentConversationEvent[],
+  beforeIndex: number
+): AgentConversationEvent | undefined => {
+  for (let index = beforeIndex - 1; index >= 0; index -= 1) {
+    const event = events[index];
+    if (event !== undefined && isUserMessageEvent(event)) {
+      return event;
+    }
+  }
+  return undefined;
+};
+
+const trimConversationEvents = (events: AgentConversationEvent[]): AgentConversationEvent[] => {
+  if (events.length <= MAX_STORED_EVENTS_PER_CONVERSATION) {
+    return events;
+  }
+  const maxRetained = MAX_STORED_EVENTS_PER_CONVERSATION;
+  const start = events.length - maxRetained;
+  let retained = events.slice(start);
+  if (!retained.some(event => isUserMessageEvent(event))) {
+    const lastUserMessage = findLastUserMessageBefore(events, start);
+    if (lastUserMessage !== undefined) {
+      retained = [lastUserMessage, ...events.slice(events.length - (maxRetained - 1))];
+    }
+  }
+  const retainedToolCallIds = new Set<string>();
+  for (const event of retained) {
+    if (event.type === 'tool-call') {
+      retainedToolCallIds.add(event.id);
+    }
+  }
+  const filtered = retained.filter(
+    event => event.type !== 'tool-result' || retainedToolCallIds.has(event.toolCallId)
+  );
+  return filtered.length === retained.length ? retained : filtered;
+};
+
+export const applyConversationRetention = (
+  store: StoredAgentConversationStore
+): StoredAgentConversationStore => {
+  let conversations: StoredAgentConversation[] | undefined = undefined;
+
+  for (const [index, conversation] of store.conversations.entries()) {
+    const events = trimConversationEvents(conversation.events);
+    if (events !== conversation.events) {
+      conversations ??= [...store.conversations];
+      conversations[index] = { ...conversation, events };
+    }
+  }
+
+  const retained = conversations ?? store.conversations;
+  if (retained.length > MAX_STORED_CONVERSATIONS) {
+    const protectedIds = new Set([...store.openConversationIds, store.activeConversationId]);
+    const evictable = retained
+      .filter(conversation => !protectedIds.has(conversation.id))
+      .toSorted((first, second) => first.updatedAt.localeCompare(second.updatedAt))
+      .slice(0, retained.length - MAX_STORED_CONVERSATIONS);
+    if (evictable.length > 0) {
+      const evictedIds = new Set(evictable.map(conversation => conversation.id));
+      conversations = retained.filter(conversation => !evictedIds.has(conversation.id));
+    }
+  }
+
+  return conversations === undefined ? store : { ...store, conversations };
 };
 
 export const normalizeStoredConversationStore = (
@@ -235,7 +351,7 @@ export const normalizeStoredConversationStore = (
     store: {
       activeConversationId: parsed.data.activeConversationId,
       conversations: parsed.data.conversations.map(conversation => ({
-        events: normalizeConversationEvents(conversation.events) ?? [],
+        events: normalizeParsedConversationEvents(conversation.events),
         id: conversation.id,
         ...(conversation.mode === undefined ? {} : { mode: conversation.mode }),
         ...(conversation.model === undefined ? {} : { model: conversation.model }),
@@ -255,41 +371,509 @@ export const normalizeStoredConversationStore = (
 
 export const toPersistedConversationStore = (
   store: StoredAgentConversationStore
-): StoredAgentConversationStore => ({
-  ...store,
-  conversations: store.conversations.map(conversation => ({
-    ...conversation,
-    events: toPersistedConversationEvents(conversation.events),
-  })),
-});
+): StoredAgentConversationStore => {
+  const retained = applyConversationRetention(store);
+  let conversations: StoredAgentConversationStore['conversations'] | undefined = undefined;
 
-const loadStoredConversationStore = async (
-  createDefaultEvents: () => AgentConversationEvent[]
-): Promise<StoredAgentConversationStore> => {
-  const storedConversations = normalizeStoredConversationStore(
-    await storage.getItem(conversationStoreKey())
-  );
-  const legacyEvents = normalizeConversationEvents(
-    await storage.getItem(legacyConversationStoreKey())
-  );
+  for (const [index, conversation] of retained.conversations.entries()) {
+    const events = toPersistedConversationEvents(conversation.events);
+    if (events !== conversation.events) {
+      conversations ??= [...retained.conversations];
+      conversations[index] = { ...conversation, events };
+    }
+  }
 
-  return normalizeStoredConversations({
-    defaultEvents: createDefaultEvents(),
-    legacyEvents,
-    store: storedConversations,
-  });
+  return conversations === undefined ? retained : { ...retained, conversations };
 };
 
-export const useStoredAgentConversations = (
-  createDefaultEvents: () => AgentConversationEvent[]
-): readonly [
+type StoredConversationMetadata = StoredConversationIndex['conversations'][number];
+
+const toStoredConversationMetadata = (
+  conversation: StoredAgentConversation
+): StoredConversationMetadata => ({
+  id: conversation.id,
+  ...(conversation.mode === undefined ? {} : { mode: conversation.mode }),
+  ...(conversation.model === undefined ? {} : { model: conversation.model }),
+  ...(conversation.selectedTabId === undefined
+    ? {}
+    : { selectedTabId: conversation.selectedTabId }),
+  ...(conversation.thinkingEffort === undefined
+    ? {}
+    : { thinkingEffort: conversation.thinkingEffort }),
+  title: conversation.title,
+  updatedAt: conversation.updatedAt,
+});
+
+const toPersistedConversationIndex = (
+  store: StoredAgentConversationStore,
+  skippedConversations: readonly StoredConversationMetadata[] = []
+) => ({
+  activeConversationId: store.activeConversationId,
+  conversations: [
+    ...store.conversations.map(toStoredConversationMetadata),
+    ...skippedConversations,
+  ],
+  openConversationIds: [...store.openConversationIds],
+  version: 2 as const,
+});
+
+export interface PersistedConversationSnapshot {
+  readonly activeConversationId: string;
+  readonly conversationOrder: readonly string[];
+  readonly conversations: ReadonlyMap<string, StoredAgentConversation>;
+  readonly knownConversationIds: ReadonlySet<string>;
+  readonly openConversationIds: readonly string[];
+  readonly skippedConversations?: readonly StoredConversationMetadata[];
+  readonly sourceEvents: ReadonlyMap<string, AgentConversationEvent[]>;
+}
+
+export interface ConversationPersistencePlan {
+  readonly removeKeys: readonly `local:${string}`[];
+  readonly snapshot: PersistedConversationSnapshot;
+  readonly writes: readonly { readonly key: `local:${string}`; readonly value: unknown }[];
+}
+
+const sameStringList = (first: readonly string[], second: readonly string[]): boolean =>
+  first.length === second.length && first.every((value, index) => value === second[index]);
+
+const sameConversationMetadata = (
+  first: StoredAgentConversation,
+  second: StoredAgentConversation
+): boolean =>
+  first.id === second.id &&
+  first.mode === second.mode &&
+  first.model === second.model &&
+  first.selectedTabId === second.selectedTabId &&
+  first.thinkingEffort === second.thinkingEffort &&
+  first.title === second.title &&
+  first.updatedAt === second.updatedAt;
+
+const sameSkippedConversations = (
+  previous: readonly StoredConversationMetadata[] | undefined,
+  next: readonly StoredConversationMetadata[]
+): boolean => {
+  if (previous === undefined) {
+    return next.length === 0;
+  }
+  return (
+    previous.length === next.length && previous.every((metadata, index) => metadata === next[index])
+  );
+};
+
+const sameIndexMetadata = (
+  snapshot: PersistedConversationSnapshot,
+  store: StoredAgentConversationStore,
+  skippedConversations: readonly StoredConversationMetadata[]
+): boolean =>
+  snapshot.activeConversationId === store.activeConversationId &&
+  sameStringList(snapshot.openConversationIds, store.openConversationIds) &&
+  snapshot.conversationOrder.length === store.conversations.length &&
+  store.conversations.every((conversation, index) => {
+    const previousId = snapshot.conversationOrder[index];
+    const previous = previousId === undefined ? undefined : snapshot.conversations.get(previousId);
+    return previous !== undefined && sameConversationMetadata(previous, conversation);
+  }) &&
+  sameSkippedConversations(snapshot.skippedConversations, skippedConversations);
+
+const sameEventList = (
+  previous: readonly AgentConversationEvent[] | undefined,
+  next: readonly AgentConversationEvent[]
+): boolean => {
+  if (previous === next) {
+    return true;
+  }
+  if (previous === undefined || previous.length !== next.length) {
+    return false;
+  }
+  return previous.every((event, index) => event === next[index]);
+};
+
+type MaybePromise<Value> = Promise<Value> | Value;
+
+interface ConversationBatchStorage {
+  getItems?(keys: readonly `local:${string}`[]): MaybePromise<unknown>;
+  setItems?(
+    items: readonly { readonly key: `local:${string}`; readonly value: unknown }[]
+  ): MaybePromise<void>;
+  removeItems?(keys: readonly `local:${string}`[]): MaybePromise<void>;
+}
+
+// oxlint-disable-next-line typescript/no-unsafe-type-assertion, anti-slop/no-chained-type-assertions -- WXT's storage type omits the optional batch methods probed at runtime.
+const batchStorage = storage as unknown as ConversationBatchStorage;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- batch storage returns are normalized across WXT's array and record shapes.
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const recordConversationItems = (
+  values: Map<string, unknown>,
+  keys: readonly `local:${string}`[],
+  raw: unknown
+): void => {
+  if (Array.isArray(raw)) {
+    for (const [index, entry] of raw.entries()) {
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- batch entry keys are validated structurally before reading.
+      if (isRecord(entry) && typeof entry['key'] === 'string' && 'value' in entry) {
+        values.set(entry['key'], entry['value']);
+      } else {
+        const key = keys[index];
+        if (key !== undefined) {
+          values.set(key, entry);
+        }
+      }
+    }
+    return;
+  }
+  if (!isRecord(raw)) {
+    return;
+  }
+  for (const key of keys) {
+    if (Object.hasOwn(raw, key)) {
+      values.set(key, raw[key]);
+    }
+  }
+};
+
+const readConversationItems = async (
+  keys: readonly `local:${string}`[]
+): Promise<Map<string, unknown>> => {
+  const values = new Map<string, unknown>();
+  if (keys.length === 0) {
+    return values;
+  }
+  if (batchStorage.getItems !== undefined) {
+    recordConversationItems(values, keys, await batchStorage.getItems(keys));
+    return values;
+  }
+  const entries = await Promise.all(
+    keys.map(async key => [key, await storage.getItem(key)] as const)
+  );
+  for (const [key, value] of entries) {
+    values.set(key, value);
+  }
+  return values;
+};
+
+const writeConversationItems = async (
+  items: readonly { readonly key: `local:${string}`; readonly value: unknown }[]
+): Promise<void> => {
+  if (items.length === 0) {
+    return;
+  }
+  if (batchStorage.setItems !== undefined) {
+    await batchStorage.setItems(items);
+    return;
+  }
+  for (const item of items) {
+    // eslint-disable-next-line no-await-in-loop -- the single-item fallback preserves write order when batching is unavailable.
+    await storage.setItem(item.key, item.value);
+  }
+};
+
+const removeConversationItems = async (keys: readonly `local:${string}`[]): Promise<void> => {
+  if (keys.length === 0) {
+    return;
+  }
+  if (batchStorage.removeItems !== undefined) {
+    await batchStorage.removeItems(keys);
+    return;
+  }
+  for (const key of keys) {
+    // eslint-disable-next-line no-await-in-loop -- the single-item fallback preserves removal order when batching is unavailable.
+    await storage.removeItem(key);
+  }
+};
+
+interface ConversationStoreScope {
+  readonly account: string | null;
+  readonly generation: number;
+  readonly legacyKey: `local:${string}`;
+  readonly storeKey: `local:${string}`;
+}
+
+interface LoadedConversationStore extends ConversationStoreScope {
+  readonly needsLegacyCleanup: boolean;
+  readonly persistedSnapshot: PersistedConversationSnapshot | undefined;
+  readonly store: StoredAgentConversationStore;
+}
+
+const emptyLoadedConversationStore = (scope: ConversationStoreScope): LoadedConversationStore => ({
+  ...scope,
+  needsLegacyCleanup: false,
+  persistedSnapshot: undefined,
+  store: normalizeStoredConversations(),
+});
+
+const loadPartitionedConversationStore = async (
+  scope: ConversationStoreScope,
+  index: StoredConversationIndex
+): Promise<LoadedConversationStore | undefined> => {
+  const itemKeys = index.conversations.map(conversation =>
+    conversationItemStoreKey(scope.account, conversation.id)
+  );
+  const items = await readConversationItems(itemKeys);
+  if (accountScopeGeneration() !== scope.generation) {
+    return undefined;
+  }
+
+  const loadedConversations: StoredAgentConversation[] = [];
+  const skippedConversations: StoredConversationMetadata[] = [];
+  for (const [position, metadata] of index.conversations.entries()) {
+    const itemKey = itemKeys[position];
+    const parsedItem = storedConversationEventsSchema.safeParse(
+      itemKey === undefined ? undefined : items.get(itemKey)
+    );
+    if (parsedItem.success) {
+      loadedConversations.push({
+        events: normalizeParsedConversationEvents(parsedItem.data.events),
+        id: metadata.id,
+        ...(metadata.mode === undefined ? {} : { mode: metadata.mode }),
+        ...(metadata.model === undefined ? {} : { model: metadata.model }),
+        ...(metadata.selectedTabId === undefined ? {} : { selectedTabId: metadata.selectedTabId }),
+        ...(metadata.thinkingEffort === undefined
+          ? {}
+          : { thinkingEffort: metadata.thinkingEffort }),
+        title: metadata.title,
+        updatedAt: metadata.updatedAt ?? new Date().toISOString(),
+      });
+    } else {
+      skippedConversations.push(metadata);
+    }
+  }
+
+  const persistedSnapshot: PersistedConversationSnapshot = {
+    activeConversationId: index.activeConversationId,
+    conversationOrder: loadedConversations.map(conversation => conversation.id),
+    conversations: new Map(
+      loadedConversations.map(conversation => [conversation.id, conversation])
+    ),
+    knownConversationIds: new Set(index.conversations.map(conversation => conversation.id)),
+    openConversationIds: [...index.openConversationIds],
+    skippedConversations,
+    sourceEvents: new Map(
+      loadedConversations.map(conversation => [conversation.id, conversation.events])
+    ),
+  };
+  const hydrated = normalizeStoredConversations({
+    reservedConversationIds: skippedConversations.map(metadata => metadata.id),
+    store: {
+      activeConversationId: index.activeConversationId,
+      conversations: loadedConversations,
+      openConversationIds: index.openConversationIds,
+    },
+  });
+
+  return {
+    ...scope,
+    needsLegacyCleanup: true,
+    persistedSnapshot,
+    store: hydrated,
+  };
+};
+
+const loadStoredConversationStore = async (): Promise<LoadedConversationStore> => {
+  const scope: ConversationStoreScope = {
+    account: accountScope(),
+    generation: accountScopeGeneration(),
+    legacyKey: legacyConversationStoreKey(),
+    storeKey: conversationStoreKey(),
+  };
+  const storedValue = await storage.getItem(scope.storeKey);
+  if (accountScopeGeneration() !== scope.generation) {
+    return emptyLoadedConversationStore(scope);
+  }
+  const parsedIndex = storedConversationIndexSchema.safeParse(storedValue);
+  if (parsedIndex.success) {
+    const partitioned = await loadPartitionedConversationStore(scope, parsedIndex.data);
+    if (partitioned !== undefined) {
+      return partitioned;
+    }
+    return emptyLoadedConversationStore(scope);
+  }
+  const storedConversations = normalizeStoredConversationStore(storedValue);
+  if (storedConversations !== undefined) {
+    // The store wins over any legacy value, but still attempt one cleanup in case
+    // A previous migration wrote the store and failed to remove the legacy key.
+    return {
+      ...scope,
+      needsLegacyCleanup: true,
+      persistedSnapshot: undefined,
+      store: storedConversations,
+    };
+  }
+  const legacyValue = await storage.getItem(scope.legacyKey);
+  if (accountScopeGeneration() !== scope.generation) {
+    return emptyLoadedConversationStore(scope);
+  }
+  const legacyEvents = normalizeConversationEvents(legacyValue);
+
+  return {
+    ...scope,
+    needsLegacyCleanup: legacyValue !== null && legacyValue !== undefined,
+    persistedSnapshot: undefined,
+    store: normalizeStoredConversations({
+      legacyEvents,
+      store: storedConversations,
+    }),
+  };
+};
+
+interface PendingConversationWrite extends ConversationStoreScope {
+  readonly store: StoredAgentConversationStore;
+}
+
+interface ConversationWriteState {
+  inFlight: boolean;
+  pending: PendingConversationWrite | undefined;
+}
+
+export const planConversationPersistence = ({
+  account,
+  previous,
+  store,
+  storeKey,
+}: {
+  readonly account: string | null;
+  readonly previous: PersistedConversationSnapshot | undefined;
+  readonly store: StoredAgentConversationStore;
+  readonly storeKey: `local:${string}`;
+}): ConversationPersistencePlan => {
+  const retained = applyConversationRetention(store);
+  const persistedConversations: StoredAgentConversation[] = [];
+  const itemWrites: { readonly key: `local:${string}`; readonly value: unknown }[] = [];
+
+  for (const conversation of retained.conversations) {
+    const previousEvents = previous?.sourceEvents.get(conversation.id);
+    const dirty =
+      previousEvents === undefined || !sameEventList(previousEvents, conversation.events);
+    let conversationToPersist = conversation;
+    if (dirty) {
+      const events = toPersistedConversationEvents(conversation.events);
+      conversationToPersist =
+        events === conversation.events ? conversation : { ...conversation, events };
+      itemWrites.push({
+        key: conversationItemStoreKey(account, conversation.id),
+        value: { events },
+      });
+    }
+    persistedConversations.push(conversationToPersist);
+  }
+
+  const currentIds = new Set(persistedConversations.map(conversation => conversation.id));
+  const skippedConversations = (previous?.skippedConversations ?? []).filter(
+    metadata => !currentIds.has(metadata.id)
+  );
+  const skippedIds = new Set(skippedConversations.map(metadata => metadata.id));
+  const indexChanged =
+    previous === undefined || !sameIndexMetadata(previous, retained, skippedConversations);
+  const writes = indexChanged
+    ? [
+        ...itemWrites,
+        {
+          key: storeKey,
+          value: toPersistedConversationIndex(retained, skippedConversations),
+        },
+      ]
+    : itemWrites;
+  const removeKeys: `local:${string}`[] = [];
+  if (previous !== undefined) {
+    for (const conversationId of previous.knownConversationIds) {
+      if (!currentIds.has(conversationId) && !skippedIds.has(conversationId)) {
+        removeKeys.push(conversationItemStoreKey(account, conversationId));
+      }
+    }
+  }
+  const snapshot: PersistedConversationSnapshot = {
+    activeConversationId: retained.activeConversationId,
+    conversationOrder: persistedConversations.map(conversation => conversation.id),
+    conversations: new Map(
+      persistedConversations.map(conversation => [conversation.id, conversation])
+    ),
+    knownConversationIds: new Set([...currentIds, ...skippedIds]),
+    openConversationIds: [...retained.openConversationIds],
+    skippedConversations,
+    sourceEvents: new Map(
+      retained.conversations.map(conversation => [conversation.id, conversation.events])
+    ),
+  };
+  return { removeKeys, snapshot, writes };
+};
+
+const persistConversationWrite = async (
+  write: PendingConversationWrite,
+  needsLegacyCleanup: { current: boolean },
+  persistedSnapshot: { current: PersistedConversationSnapshot | null }
+): Promise<void> => {
+  if (accountScopeGeneration() !== write.generation) {
+    return;
+  }
+  const plan = planConversationPersistence({
+    account: write.account,
+    previous: persistedSnapshot.current ?? undefined,
+    store: write.store,
+    storeKey: write.storeKey,
+  });
+
+  try {
+    await writeConversationItems(plan.writes);
+    if (accountScopeGeneration() !== write.generation) {
+      return;
+    }
+    await removeConversationItems(plan.removeKeys);
+  } catch {
+    // A rejected write must not escape; the next store update retries the latest snapshot.
+    return;
+  }
+  if (accountScopeGeneration() !== write.generation) {
+    return;
+  }
+  persistedSnapshot.current = plan.snapshot;
+  if (!needsLegacyCleanup.current) {
+    return;
+  }
+  try {
+    await storage.removeItem(write.legacyKey);
+  } catch {
+    // Keep the flag set so the next store update retries cleanup; the write itself already succeeded.
+    return;
+  }
+  if (accountScopeGeneration() === write.generation) {
+    needsLegacyCleanup.current = false;
+  }
+};
+
+const flushConversationWrites = async (
+  state: ConversationWriteState,
+  needsLegacyCleanup: { current: boolean },
+  persistedSnapshot: { current: PersistedConversationSnapshot | null }
+): Promise<void> => {
+  try {
+    while (state.pending !== undefined) {
+      const next = state.pending;
+      state.pending = undefined;
+      // eslint-disable-next-line no-await-in-loop -- one write at a time; the loop only re-runs when a newer snapshot arrived mid-write.
+      await persistConversationWrite(next, needsLegacyCleanup, persistedSnapshot);
+    }
+  } finally {
+    // Reset synchronously with the loop exit so an update queued right after it starts a fresh flush.
+    state.inFlight = false;
+  }
+};
+
+export type SetTransientConversationStore = (
+  update: SetStateAction<StoredAgentConversationStore>
+) => void;
+
+export const useStoredAgentConversations = (): readonly [
   StoredAgentConversationStore,
   Dispatch<SetStateAction<StoredAgentConversationStore>>,
   boolean,
   boolean,
+  SetTransientConversationStore,
+  () => void,
 ] => {
-  const [store, setStore] = useState<StoredAgentConversationStore>(() =>
-    normalizeStoredConversations({ defaultEvents: createDefaultEvents() })
+  const [storeState, setStoreState] = useState<StoredAgentConversationStore>(() =>
+    normalizeStoredConversations()
   );
   const [isLoaded, setIsLoaded] = useState(false);
   const {
@@ -298,20 +882,141 @@ export const useStoredAgentConversations = (
     isSuccess,
   } = useQuery({
     gcTime: 0,
-    queryFn: () => loadStoredConversationStore(createDefaultEvents),
+    queryFn: () => loadStoredConversationStore(),
     queryKey: conversationStoreQueryKey,
   });
+  const needsLegacyCleanupRef = useRef(false);
+  const writeStateRef = useRef<ConversationWriteState>({ inFlight: false, pending: undefined });
+  const persistedSnapshotRef = useRef<PersistedConversationSnapshot | null>(null);
+  const scopeRef = useRef<ConversationStoreScope | null>(null);
+  const storeRef = useRef(storeState);
+  const isLoadedRef = useRef(false);
+  const pendingPersistRef = useRef(false);
+  const pendingTransientRef = useRef(false);
+  const setConversationStoreAtom = useSetAtom(conversationStoreAtom);
+
+  const enqueueWrite = useCallback((snapshot: StoredAgentConversationStore): void => {
+    if (!isLoadedRef.current) {
+      return;
+    }
+    const scope = scopeRef.current;
+    // A snapshot belongs to the account it was loaded under: never re-key it after a switch.
+    if (scope === null || accountScopeGeneration() !== scope.generation) {
+      return;
+    }
+    const request: PendingConversationWrite = { ...scope, store: snapshot };
+    const state = writeStateRef.current;
+    state.pending = request;
+    if (state.inFlight) {
+      return;
+    }
+    state.inFlight = true;
+    void flushConversationWrites(state, needsLegacyCleanupRef, persistedSnapshotRef);
+  }, []);
+
+  const applyUpdate = useCallback(
+    (update: SetStateAction<StoredAgentConversationStore>, persist: boolean): void => {
+      const previous = storeRef.current;
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- React's SetStateAction union is either a value or an updater function.
+      const next = typeof update === 'function' ? update(previous) : update;
+      if (next === previous) {
+        return;
+      }
+      storeRef.current = next;
+      if (persist) {
+        pendingPersistRef.current = true;
+      } else {
+        pendingTransientRef.current = true;
+      }
+      setStoreState(next);
+      setConversationStoreAtom(next);
+    },
+    [setConversationStoreAtom]
+  );
+
+  const setStore = useCallback<Dispatch<SetStateAction<StoredAgentConversationStore>>>(
+    update => {
+      applyUpdate(update, true);
+    },
+    [applyUpdate]
+  );
+
+  const setTransient = useCallback<SetTransientConversationStore>(
+    update => {
+      applyUpdate(update, false);
+    },
+    [applyUpdate]
+  );
+
+  const flush = useCallback((): void => {
+    if (!pendingPersistRef.current && !pendingTransientRef.current) {
+      return;
+    }
+    pendingPersistRef.current = false;
+    pendingTransientRef.current = false;
+    enqueueWrite(storeRef.current);
+  }, [enqueueWrite]);
+
   useEffect(() => {
     if (isSuccess && loadedStore !== undefined) {
-      setStore(loadedStore);
+      if (accountScopeGeneration() !== loadedStore.generation) {
+        return;
+      }
+      scopeRef.current = {
+        account: loadedStore.account,
+        generation: loadedStore.generation,
+        legacyKey: loadedStore.legacyKey,
+        storeKey: loadedStore.storeKey,
+      };
+      needsLegacyCleanupRef.current = loadedStore.needsLegacyCleanup;
+      persistedSnapshotRef.current = loadedStore.persistedSnapshot ?? null;
+
+      storeRef.current = loadedStore.store;
+      pendingPersistRef.current = true;
+      setStoreState(loadedStore.store);
+      setConversationStoreAtom(loadedStore.store);
+      isLoadedRef.current = true;
       setIsLoaded(true);
     }
-  }, [isSuccess, loadedStore]);
+  }, [isSuccess, loadedStore, setConversationStoreAtom]);
+
   useEffect(() => {
-    if (isLoaded) {
-      void storage.setItem(conversationStoreKey(), toPersistedConversationStore(store));
-      void storage.removeItem(legacyConversationStoreKey());
+    /*
+     * Re-publish the loaded store after a StrictMode remount or provider swap so
+     * derived readers never observe a cleared atom while the hook stays loaded.
+     */
+    if (isLoadedRef.current) {
+      setConversationStoreAtom(storeRef.current);
     }
-  }, [isLoaded, store]);
-  return [store, setStore, isLoaded, isSuccess || isError];
+    return () => {
+      // Reset the canonical store so derived readers see the unloaded state.
+      setConversationStoreAtom(undefined);
+    };
+  }, [setConversationStoreAtom]);
+
+  useEffect(() => {
+    if (!isLoaded) {
+      return;
+    }
+    if (!pendingPersistRef.current) {
+      // Transient streaming updates render from React state without scheduling a storage write.
+      return;
+    }
+    pendingPersistRef.current = false;
+    pendingTransientRef.current = false;
+    enqueueWrite(storeRef.current);
+  }, [enqueueWrite, isLoaded, storeState]);
+
+  useEffect(() => {
+    const handlePageHide = (): void => {
+      flush();
+    };
+    globalThis.addEventListener('pagehide', handlePageHide);
+    return () => {
+      globalThis.removeEventListener('pagehide', handlePageHide);
+      flush();
+    };
+  }, [flush]);
+
+  return [storeState, setStore, isLoaded, isSuccess || isError, setTransient, flush];
 };

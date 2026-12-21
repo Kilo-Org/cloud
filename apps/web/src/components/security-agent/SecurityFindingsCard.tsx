@@ -14,10 +14,8 @@ import {
   Loader2,
   RefreshCw,
   Settings2,
-  Shield,
   ShieldCheck,
 } from 'lucide-react';
-import Link from 'next/link';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -32,6 +30,7 @@ import type { SecurityFindingWithRemediation } from '@/lib/security-agent/db/sec
 import { cn } from '@/lib/utils';
 import { RepositoryFilter } from './RepositoryFilter';
 import { SecurityAgentActionBar, SecurityAgentActionBarField } from './SecurityAgentActionBar';
+import { SecurityAgentGitHubInstallCta } from './SecurityAgentGitHubInstallCta';
 import { SecurityFindingRow } from './SecurityFindingRow';
 import { getFindingListGridClass } from './security-finding-list-presentation';
 
@@ -179,24 +178,7 @@ export function SecurityFindingsCard({
   };
 
   if (!state.hasIntegration) {
-    return (
-      <div className="border-border flex flex-col items-center justify-center rounded-xl border border-dashed px-6 py-16 text-center">
-        <Shield className="text-muted-foreground mb-4 size-12 opacity-40" aria-hidden="true" />
-        <h2 className="text-lg font-semibold">Connect GitHub to get started</h2>
-        <p className="text-muted-foreground mt-2 max-w-md text-sm leading-relaxed">
-          Install Kilo GitHub App to sync Dependabot alerts and manage findings across your
-          repositories.
-        </p>
-        {installUrl && (
-          <Button
-            asChild
-            className="bg-brand-primary text-primary-foreground hover:bg-brand-primary/90 mt-6"
-          >
-            <Link href={installUrl}>Install GitHub App</Link>
-          </Button>
-        )}
-      </div>
-    );
+    return <SecurityAgentGitHubInstallCta installUrl={installUrl} />;
   }
 
   return (
@@ -473,19 +455,19 @@ function FindingsSkeleton({ showSla }: { showSla: boolean }) {
           )}
         >
           <div className="flex items-center gap-3 sm:col-span-2 xl:col-span-1">
-            <Skeleton className="h-5 w-16 shrink-0" />
-            <Skeleton className="h-4 w-4/5" />
+            <Skeleton className="h-5 w-16 shrink-0 motion-reduce:animate-none" />
+            <Skeleton className="h-4 w-4/5 motion-reduce:animate-none" />
           </div>
-          <Skeleton className="h-7 w-28" />
+          <Skeleton className="h-7 w-28 motion-reduce:animate-none" />
           {showSla && (
             <div className="space-y-2">
-              <Skeleton className="h-3 w-24" />
-              <Skeleton className="h-3 w-28" />
+              <Skeleton className="h-3 w-24 motion-reduce:animate-none" />
+              <Skeleton className="h-3 w-28 motion-reduce:animate-none" />
             </div>
           )}
           <div className="flex items-center justify-end gap-2 sm:col-span-2 xl:col-span-2 xl:grid xl:grid-cols-[minmax(9rem,auto)_2.25rem]">
-            <Skeleton className="h-9 w-full sm:w-28 xl:justify-self-end" />
-            <Skeleton className="size-9 shrink-0" />
+            <Skeleton className="h-9 w-full sm:w-28 motion-reduce:animate-none xl:justify-self-end" />
+            <Skeleton className="size-9 shrink-0 motion-reduce:animate-none" />
           </div>
         </div>
       ))}

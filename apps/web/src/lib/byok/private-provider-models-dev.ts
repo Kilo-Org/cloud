@@ -1,3 +1,4 @@
+import * as z from 'zod';
 import {
   BYOK_PRIVATE_MODEL_INTERNAL_ID_MAX_LENGTH,
   BYOK_PRIVATE_MODEL_NAME_MAX_LENGTH,
@@ -11,23 +12,27 @@ import {
   type ByokPrivateVertexEndpoint,
   type ReasoningOption,
 } from '@kilocode/db/schema-types';
-import { toGcpVertexOpenApiModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/route';
-import { parseAwsBedrockModelsDevModels } from '@/lib/byok/private-provider-bedrock-models';
+import { selectAwsBedrockModelsDevModels } from '@/lib/byok/private-provider-bedrock-models';
 import {
   isUsableModelsDevModel,
+  applyModelsDevPricing,
+  loadModelsDevCatalog,
   normalizeRawModel,
   toRawModel,
+  ModelsDevModelSchema,
   ModelsDevProviderSchema,
   type ModelsDevCatalog,
   type ModelsDevModel,
   type ModelsDevProvider,
-  type RawModel,
 } from '@/lib/providers/direct-byok/models-dev';
 import {
   indexCatalogModelIdsByCanonicalId,
   mapModelsDevModelsToCatalogIds,
 } from '@/lib/providers/direct-byok/sync-direct-byok';
-import { parseGcpVertexModelsDevModels } from '@/lib/byok/private-provider-vertex-models';
+import {
+  selectGcpVertexModelsDevModels,
+  toVertexInternalId,
+} from '@/lib/byok/private-provider-vertex-models';
 import { MAX_LISTED_MODELS } from '@/lib/byok/private-provider-models';
 import { toByokPrivateModelId, uniqueModelId } from '@/lib/byok/private-provider-model-id';
 import { listModelsDevPlaceholders } from '@/lib/byok/private-provider-models-dev-placeholders';
@@ -54,7 +59,9 @@ type Candidate = {
   /** The model's id in its models.dev provider entry. */
   sourceId: string;
   internalId: string;
-  raw: RawModel;
+  model: ModelsDevModel;
+  /** The id the imported RawModel uses when the provider's endpoint renames it. */
+  rawId?: string;
   endpoint?: ByokPrivateBedrockEndpoint | ByokPrivateVertexEndpoint;
 };
 
@@ -177,10 +184,11 @@ function isServedLikeProvider(provider: ModelsDevProvider, model: ModelsDevModel
 }
 
 function selectBedrockCandidates(provider: ModelsDevProvider): Candidate[] {
-  return parseAwsBedrockModelsDevModels(provider).map(({ raw, endpoint }) => ({
-    sourceId: raw.id,
-    internalId: raw.id,
-    raw,
+  return selectAwsBedrockModelsDevModels(provider).map(({ model, id, endpoint }) => ({
+    sourceId: id,
+    internalId: id,
+    model,
+    rawId: id,
     endpoint,
   }));
 }
@@ -191,20 +199,9 @@ function selectBedrockCandidates(provider: ModelsDevProvider): Candidate[] {
  * path segment of their `rawPredict` URLs, so they must match `VERTEX_MODEL_ID_PATTERN`.
  */
 function selectVertexCandidates(provider: ModelsDevProvider): Candidate[] {
-  return parseGcpVertexModelsDevModels(provider).flatMap(({ raw, endpoint }): Candidate[] => {
-    const candidate = (internalId: string): Candidate[] => [
-      { sourceId: raw.id, internalId, raw, endpoint },
-    ];
-    switch (endpoint) {
-      case 'openapi-chat-and-generate-content':
-        return candidate(raw.id);
-      case 'openapi-chat':
-      case 'openapi-responses':
-        return candidate(toGcpVertexOpenApiModelId(raw.id));
-      case 'raw-predict-messages':
-      case 'raw-predict-chat':
-        return VERTEX_MODEL_ID_PATTERN.test(raw.id) ? candidate(raw.id) : [];
-    }
+  return selectGcpVertexModelsDevModels(provider).flatMap(({ model, endpoint }): Candidate[] => {
+    const internalId = toVertexInternalId(model.id, endpoint);
+    return internalId ? [{ sourceId: model.id, internalId, model, endpoint }] : [];
   });
 }
 
@@ -216,7 +213,7 @@ function selectVertexAnthropicCandidates(provider: ModelsDevProvider): Candidate
           {
             sourceId: model.id,
             internalId: model.id,
-            raw: toRawModel(model),
+            model,
             endpoint: 'raw-predict-messages',
           },
         ]
@@ -227,7 +224,7 @@ function selectVertexAnthropicCandidates(provider: ModelsDevProvider): Candidate
 function selectGenericCandidates(provider: ModelsDevProvider): Candidate[] {
   return Object.values(provider.models).flatMap(model =>
     isUsableModelsDevModel(model) && isServedLikeProvider(provider, model)
-      ? [{ sourceId: model.id, internalId: model.id, raw: toRawModel(model) }]
+      ? [{ sourceId: model.id, internalId: model.id, model }]
       : []
   );
 }
@@ -299,18 +296,35 @@ function parseProvider(entry: unknown): ModelsDevProvider | null {
   return parsed.success ? parsed.data : null;
 }
 
-/** The models.dev providers that a private provider can be proposed from, by name. */
-export function listModelsDevProvidersForPrivateProvider(
-  catalog: ModelsDevCatalog
-): ModelsDevProviderSummary[] {
+/**
+ * The fields of a provider summary need only shallow validation: pricing and reasoning options
+ * are never read, so their expensive schemas and transforms are skipped. Every other field is
+ * derived from the canonical schemas so catalog additions are not silently dropped.
+ */
+const ModelsDevSummaryModelSchema = ModelsDevModelSchema.omit({
+  cost: true,
+  reasoning_options: true,
+});
+
+const ModelsDevSummaryProviderSchema = ModelsDevProviderSchema.extend({
+  models: z.record(z.string(), ModelsDevSummaryModelSchema),
+});
+
+function parseProviderSummary(entry: unknown): ModelsDevProvider | null {
+  const parsed = ModelsDevSummaryProviderSchema.safeParse(entry);
+  return parsed.success ? parsed.data : null;
+}
+
+function computeProviderSummaries(catalog: ModelsDevCatalog): ModelsDevProviderSummary[] {
   const summaries: ModelsDevProviderSummary[] = [];
   for (const [id, entry] of Object.entries(catalog)) {
-    const provider = parseProvider(entry);
-    const collected = provider && collectCandidates(id, provider);
-    if (!provider || !collected) continue;
+    const provider = parseProviderSummary(entry);
+    if (!provider) continue;
+    const collected = collectCandidates(id, provider);
+    if (!collected) continue;
     summaries.push({
       id,
-      name: provider.name?.trim() || id,
+      name: (provider.name?.trim() || id).slice(0, BYOK_PRIVATE_PROVIDER_NAME_MAX_LENGTH),
       model_count: collected.candidates.length,
     });
   }
@@ -318,6 +332,180 @@ export function listModelsDevProvidersForPrivateProvider(
     (a, b) =>
       a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }) || a.id.localeCompare(b.id)
   );
+}
+
+export const MODELS_DEV_CATALOG_CACHE_TTL_MS = 5 * 60_000;
+
+type LoadedCatalogCacheEntry = {
+  catalog: ModelsDevCatalog;
+  expiresAt: number;
+};
+
+// A single parsed catalog is retained so private-provider requests share its identity, letting
+// the canonical ID index cache hit instead of rebuilding on every proposal. Invalidation prevents
+// an in-flight load from repopulating the cache after a refresh.
+let loadedCatalogCache: LoadedCatalogCacheEntry | null = null;
+let loadedCatalogInFlight: {
+  generation: number;
+  promise: Promise<ModelsDevCatalog>;
+} | null = null;
+let loadedCatalogGeneration = 0;
+
+/** Drops the cached models.dev catalog, including any in-flight load's result. */
+export function invalidateModelsDevCatalogCache() {
+  loadedCatalogGeneration += 1;
+  loadedCatalogCache = null;
+  loadedCatalogInFlight = null;
+}
+
+/**
+ * The stored models.dev catalog, shared across private-provider requests so repeated proposals
+ * reuse the parsed catalog and its canonical ID index. Concurrent loads share one read, and
+ * rejected loads are not cached.
+ */
+export async function loadModelsDevCatalogForPrivateProvider(
+  loadCatalog: () => Promise<ModelsDevCatalog> = loadModelsDevCatalog
+): Promise<ModelsDevCatalog> {
+  const now = Date.now();
+  if (loadedCatalogCache) {
+    if (loadedCatalogCache.expiresAt > now) return loadedCatalogCache.catalog;
+    loadedCatalogCache = null;
+  }
+  const generation = loadedCatalogGeneration;
+  const inFlight = loadedCatalogInFlight;
+  if (inFlight && inFlight.generation === generation) {
+    return inFlight.promise;
+  }
+  const promise = loadCatalog();
+  const inFlightEntry = { generation, promise };
+  loadedCatalogInFlight = inFlightEntry;
+  try {
+    const catalog = await promise;
+    if (generation === loadedCatalogGeneration) {
+      loadedCatalogCache = {
+        catalog,
+        expiresAt: Date.now() + MODELS_DEV_CATALOG_CACHE_TTL_MS,
+      };
+    }
+    return catalog;
+  } finally {
+    if (loadedCatalogInFlight === inFlightEntry) {
+      loadedCatalogInFlight = null;
+    }
+  }
+}
+
+type CatalogKeyedCacheEntry<T> = {
+  value: T;
+  expiresAt: number;
+  catalogRef: WeakRef<ModelsDevCatalog>;
+};
+
+/**
+ * A cache of values derived from a models.dev catalog. Keyed weakly by catalog so catalogs are
+ * collected once their caller drops them, and ordered oldest to newest so the cache stays bounded.
+ */
+function createCatalogKeyedCache<T>(maxEntries: number, ttlMs: number) {
+  let cache = new WeakMap<ModelsDevCatalog, CatalogKeyedCacheEntry<T>>();
+  const order = new Set<CatalogKeyedCacheEntry<T>>();
+
+  return {
+    get(catalog: ModelsDevCatalog, create: () => T): T {
+      const now = Date.now();
+      const cached = cache.get(catalog);
+      if (cached) {
+        if (cached.expiresAt > now) {
+          // Refresh recency for LRU eviction.
+          order.delete(cached);
+          order.add(cached);
+          return cached.value;
+        }
+        cache.delete(catalog);
+        order.delete(cached);
+      }
+      const value = create();
+      for (const entry of order) {
+        if (entry.expiresAt > now) continue;
+        order.delete(entry);
+        const expiredCatalog = entry.catalogRef.deref();
+        if (expiredCatalog) cache.delete(expiredCatalog);
+      }
+      if (order.size >= maxEntries) {
+        const oldest = order.values().next().value;
+        if (oldest) {
+          order.delete(oldest);
+          const oldestCatalog = oldest.catalogRef.deref();
+          if (oldestCatalog) cache.delete(oldestCatalog);
+        }
+      }
+      const entry: CatalogKeyedCacheEntry<T> = {
+        value,
+        expiresAt: now + ttlMs,
+        catalogRef: new WeakRef(catalog),
+      };
+      cache.set(catalog, entry);
+      order.add(entry);
+      return value;
+    },
+    clear() {
+      cache = new WeakMap();
+      order.clear();
+    },
+  };
+}
+
+export const MODELS_DEV_PROVIDER_SUMMARIES_CACHE_MAX_ENTRIES = 16;
+export const MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS = 5 * 60_000;
+
+const providerSummaryCache = createCatalogKeyedCache<ModelsDevProviderSummary[]>(
+  MODELS_DEV_PROVIDER_SUMMARIES_CACHE_MAX_ENTRIES,
+  MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS
+);
+
+function cloneSummaries(
+  summaries: ReadonlyArray<ModelsDevProviderSummary>
+): ModelsDevProviderSummary[] {
+  return summaries.map(summary => ({ ...summary }));
+}
+
+/** Drops every cached models.dev provider summary. */
+export function invalidateModelsDevProviderSummariesCache() {
+  providerSummaryCache.clear();
+}
+
+/** The models.dev providers that a private provider can be proposed from, by name. */
+export function listModelsDevProvidersForPrivateProvider(
+  catalog: ModelsDevCatalog
+): ModelsDevProviderSummary[] {
+  return cloneSummaries(providerSummaryCache.get(catalog, () => computeProviderSummaries(catalog)));
+}
+
+/**
+ * The models.dev provider summaries from the stored catalog, caching only the compact summaries.
+ * Concurrent loads share one catalog read, and rejected loads are not cached.
+ */
+export async function loadModelsDevProvidersForPrivateProvider(
+  loadCatalog: () => Promise<ModelsDevCatalog> = loadModelsDevCatalog
+): Promise<ModelsDevProviderSummary[]> {
+  const catalog = await loadModelsDevCatalogForPrivateProvider(loadCatalog);
+  return listModelsDevProvidersForPrivateProvider(catalog);
+}
+
+export const MODELS_DEV_CANONICAL_ID_INDEX_CACHE_MAX_ENTRIES = 16;
+export const MODELS_DEV_CANONICAL_ID_INDEX_CACHE_TTL_MS = 5 * 60_000;
+
+const canonicalIdIndexCache = createCatalogKeyedCache<ReadonlyMap<string, string>>(
+  MODELS_DEV_CANONICAL_ID_INDEX_CACHE_MAX_ENTRIES,
+  MODELS_DEV_CANONICAL_ID_INDEX_CACHE_TTL_MS
+);
+
+/** Drops every cached models.dev canonical ID index. */
+export function invalidateModelsDevCanonicalIdIndexCache() {
+  canonicalIdIndexCache.clear();
+}
+
+function catalogModelIdsByCanonicalId(catalog: ModelsDevCatalog): ReadonlyMap<string, string> {
+  return canonicalIdIndexCache.get(catalog, () => indexCatalogModelIdsByCanonicalId(catalog));
 }
 
 /**
@@ -390,22 +578,27 @@ function storableReasoningOptions(
 export async function proposeByokPrivateProviderFromModelsDev(
   catalog: ModelsDevCatalog,
   providerId: string,
-  options: { isServableCatalogModelId: (id: string) => Promise<boolean> }
+  options: {
+    isServableCatalogModelId: (id: string) => Promise<boolean>;
+    pricingCatalog?: ModelsDevCatalog | null;
+  }
 ): Promise<ByokPrivateProviderModelsDevProposal | null> {
   if (!Object.hasOwn(catalog, providerId)) return null;
   const provider = parseProvider(catalog[providerId]);
+  if (provider) applyModelsDevPricing(provider, providerId, options.pricingCatalog);
   const collected = provider && collectCandidates(providerId, provider);
   if (!provider || !collected) return null;
   const { connection, candidates } = collected;
 
   const catalogIds = mapModelsDevModelsToCatalogIds(
     provider,
-    indexCatalogModelIdsByCanonicalId(catalog)
+    catalogModelIdsByCanonicalId(catalog)
   );
   const ids = await assignPublicIds(candidates, catalogIds, options.isServableCatalogModelId);
 
   const models = candidates.map(
-    ({ raw, internalId, endpoint }, index): ImportedByokPrivateModel => {
+    ({ model, rawId, internalId, endpoint }, index): ImportedByokPrivateModel => {
+      const raw = { ...toRawModel(model), id: rawId ?? model.id };
       // models.dev states an unknown limit as 0 for some models; the defaults apply instead.
       const contextLength = positiveLimit(raw.context_length);
       const maxCompletionTokens = positiveLimit(raw.max_completion_tokens);
@@ -425,6 +618,7 @@ export async function proposeByokPrivateProviderFromModelsDev(
         internal_id: internalId,
         ...(name && { name }),
         ...(normalized.flags && { flags: normalized.flags }),
+        ...(normalized.pricing && { pricing: normalized.pricing }),
         context_length: normalized.context_length,
         max_completion_tokens: normalized.max_completion_tokens,
         ...(guessed.length > 0 && { guessed }),

@@ -44,6 +44,7 @@ import {
   MAX_ATTEMPTS,
   recordUsageInPrimaryRegion,
 } from './usage-record-client';
+import { postUsageRegionHandoff, prepareUsageRegionHandoff } from './usage-region-handoff';
 import type { UsageRecordRequest } from '@kilocode/usage-contracts';
 
 const mockedCaptureException = jest.requireMock<typeof SentryNextjs>('@sentry/nextjs')
@@ -108,7 +109,7 @@ describe('recordUsageInPrimaryRegion', () => {
     expect(outcome).toEqual({ kind: 'ok', result: recorded.result });
     expect(mockFetch).toHaveBeenCalledTimes(1);
     const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe('https://app.example.com/api/internal/usage/record');
+    expect(String(url)).toBe('https://app.example.com/api/internal/usage/record');
     expect(init.method).toBe('POST');
     expect(JSON.parse(init.body as string).metadata).toMatchObject({
       http_x_vercel_ip_latitude: null,
@@ -121,6 +122,16 @@ describe('recordUsageInPrimaryRegion', () => {
     expect((init.headers as Record<string, string>)['x-internal-api-key']).toBe(
       'test-internal-secret'
     );
+  });
+
+  test('never follows a redirect, because the credential is for this origin only', async () => {
+    mockFetch.mockResolvedValue(jsonResponse(recorded));
+
+    await recordUsageInPrimaryRegion(payload);
+
+    const [, init] = mockFetch.mock.calls[0] as [URL, RequestInit];
+    expect(init.redirect).toBe('error');
+    expect(init.cache).toBe('no-store');
   });
 
   test('treats a duplicate as success so a redelivered write is not reported as lost', async () => {
@@ -272,5 +283,44 @@ describe('recordUsageInPrimaryRegion', () => {
     ];
     expect(options.tags.source).toBe('recordUsageInPrimaryRegion');
     expect(options.extra.usageId).toBe('usage-1');
+  });
+});
+
+describe('shared usage region handoff transport', () => {
+  test('resolves the endpoint and credential on APP_URL', async () => {
+    const prepared = await prepareUsageRegionHandoff('/api/internal/usage/record');
+
+    expect(prepared.kind).toBe('ready');
+    if (prepared.kind !== 'ready') return;
+    expect(prepared.handoff.endpoint.toString()).toBe(
+      'https://app.example.com/api/internal/usage/record'
+    );
+    expect(prepared.handoff.elapsedMs).toBeGreaterThanOrEqual(0);
+  });
+
+  test('posts with the credential, no-store cache, redirect refusal, and a clamped signal', async () => {
+    const prepared = await prepareUsageRegionHandoff('/api/internal/usage/record');
+    if (prepared.kind !== 'ready') throw new Error(`unexpected: ${prepared.reason}`);
+    mockFetch.mockResolvedValue(jsonResponse(recorded));
+
+    await postUsageRegionHandoff({
+      handoff: prepared.handoff,
+      body: '{"ok":true}',
+      timeoutMs: 0,
+      headers: { 'x-usage-write-source': 'region_handoff' },
+    });
+
+    const [url, init] = mockFetch.mock.calls[0] as [URL, RequestInit];
+    expect(url.toString()).toBe('https://app.example.com/api/internal/usage/record');
+    expect(init.method).toBe('POST');
+    expect(init.body).toBe('{"ok":true}');
+    expect(init.cache).toBe('no-store');
+    expect(init.redirect).toBe('error');
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    expect(init.headers).toEqual({
+      'content-type': 'application/json',
+      'x-usage-write-source': 'region_handoff',
+      [prepared.handoff.credential.header]: 'test-internal-secret',
+    });
   });
 });

@@ -44,7 +44,9 @@ const PRIVILEGED_MAX_LIFETIME_SECONDS = 300;
  * - a `delegatesTo` source is a grant scope that is not delegable itself, and each target is a
  *   registered exchange scope;
  * - a scope has a consent line exactly when a third-party client can ask for it at `/authorize`
- *   (third-party-safe and minted from a grant): one line of plain text, at most 200 characters.
+ *   (third-party-safe and minted from a grant): one line of plain text, at most 200 characters;
+ * - a browser-session-coalescable scope is browser-session-mintable, and a browser-session-mintable
+ *   scope is a grant scope whose allowed clients include `kilo-web`.
  */
 export function scopeRegistryProblems(registry: Readonly<Record<string, UtsScopeEntry>>): string[] {
   const problems: string[] = [];
@@ -190,6 +192,15 @@ export function scopeRegistryProblems(registry: Readonly<Record<string, UtsScope
         /[\p{Cc}<>]/u.test(entry.consentText))
     ) {
       problem('consent line must be one line of plain text, 1 to 200 characters');
+    }
+    if (entry.browserSessionCoalescable === true && entry.browserSessionMint !== true) {
+      problem('is browser-session coalescable but not browser-session mintable');
+    }
+    if (
+      entry.browserSessionMint === true &&
+      (entry.issuance !== 'grant' || !entry.allowedClients.includes('kilo-web'))
+    ) {
+      problem('is browser-session mintable but not a grant scope allowed for kilo-web');
     }
   }
   return problems;

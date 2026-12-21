@@ -59,13 +59,16 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
   }),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
+  getDirectByokModels: jest.fn(),
   getDirectByokModelsForUser: jest.fn(),
   getDirectByokCatalogServing: jest.fn(async () => new Map()),
+  getDirectByokCatalogServingForKeys: jest.fn(async () => new Map()),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
   addDirectByokCatalogAvailability: jest.requireActual('@kilocode/web-shared/lib/ai-gateway/byok')
     .addDirectByokCatalogAvailability,
   addUserByokAvailability: jest.fn(),
+  getEnabledByokProviders: jest.fn(),
   getUserByokProviderIds: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-models', () => ({
@@ -90,7 +93,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import type { PatLookupBinding } from '@kilocode/uts-contracts';
-import { GET as models } from './models/route';
+import { GET as models, HEAD as modelsHead } from './models/route';
 import { GET as organizationModels } from './organizations/[id]/models/route';
 import { POST as validateOrganizationModel } from './organizations/[id]/models/validate/route';
 import { GET as modelsByProvider } from './models-by-provider/route';
@@ -120,7 +123,7 @@ import {
   getGatewayUserFromAuth,
   resolveGatewayBearer,
 } from '@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer';
-import { POST as fim } from './fim/completions/route';
+import { POST as embeddings } from './embeddings/route';
 import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import type { UtsEnvironmentTransportConfig } from '@kilocode/web-shared/lib/user/uts-environment-transport';
@@ -151,12 +154,14 @@ const { db, readDb } = drizzle;
 const { getEnhancedOpenRouterModels } = jest.requireMock(
   '@kilocode/web-shared/lib/ai-gateway/providers/openrouter'
 );
-const { getDirectByokModelsForUser, getDirectByokCatalogServing } = jest.requireMock(
-  '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok'
-);
-const { addUserByokAvailability, getUserByokProviderIds } = jest.requireMock(
-  '@kilocode/web-shared/lib/ai-gateway/byok'
-);
+const {
+  getDirectByokModels,
+  getDirectByokModelsForUser,
+  getDirectByokCatalogServing,
+  getDirectByokCatalogServingForKeys,
+} = jest.requireMock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok');
+const { addUserByokAvailability, getEnabledByokProviders, getUserByokProviderIds } =
+  jest.requireMock('@kilocode/web-shared/lib/ai-gateway/byok');
 const { getAvailableModelsForOrganization } = jest.requireMock(
   '@kilocode/web-shared/lib/organizations/organization-models'
 );
@@ -233,11 +238,14 @@ async function withWebGatewayRewrite(
   }
 }
 
-function modelsRequest(token?: string, org?: string) {
+function modelsRequest(token?: string, org?: string, method: 'GET' | 'HEAD' = 'GET') {
   currentHeaders = new Headers({ cookie: 'next-auth.session-token=valid-cookie' });
   if (token !== undefined) currentHeaders.set('authorization', `Bearer ${token}`);
   if (org !== undefined) currentHeaders.set('x-kilocode-organizationid', org);
-  return models(new NextRequest('http://localhost/api/v1/models', { headers: currentHeaders }));
+  const handler = method === 'HEAD' ? modelsHead : models;
+  return handler(
+    new NextRequest('https://example.test/api/v1/models', { method, headers: currentHeaders })
+  );
 }
 
 function signToken(
@@ -287,14 +295,17 @@ describe('gateway models audience authentication', () => {
     mockHeaders.mockImplementation(() => currentHeaders);
     mockGetServerSession.mockResolvedValue(null);
     getEnhancedOpenRouterModels.mockResolvedValue(publicCatalog);
+    getDirectByokModels.mockResolvedValue([{ id: 'private/byok' }]);
     getDirectByokModelsForUser.mockResolvedValue([{ id: 'private/byok' }]);
     getDirectByokCatalogServing.mockResolvedValue(new Map());
+    getDirectByokCatalogServingForKeys.mockResolvedValue(new Map());
+    getEnabledByokProviders.mockResolvedValue([]);
     getUserByokProviderIds.mockResolvedValue([]);
     addUserByokAvailability.mockImplementation(async (models: unknown[]) => models);
     getAvailableModelsForOrganization.mockResolvedValue({ data: [{ id: 'organization/model' }] });
   });
 
-  test('FIM OAuth discovery challenges missing credentials without changing legacy and UTS responses', async () => {
+  test('embeddings OAuth discovery challenges missing credentials without changing legacy and UTS responses', async () => {
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
       VERCEL: '1',
@@ -321,27 +332,28 @@ describe('gateway models audience authentication', () => {
         env: 'production',
       };
       const tokenCases = [
-        [signToken(user.id, user.api_token_pepper, KILO_GATEWAY_AUDIENCE), 400],
+        [signToken(user.id, user.api_token_pepper, KILO_GATEWAY_AUDIENCE), 404],
         [signToken(user.id, crypto.randomUUID(), KILO_GATEWAY_AUDIENCE), 401],
-        [await fixture.token(claims), 400],
+        [await fixture.token(claims), 404],
         [await fixture.foreignToken(claims), 401],
         ['anonymous', 401],
       ] as const;
       // Isolate the route so its cached verifier uses this test's issuer and feed.
       await jest.isolateModulesAsync(async () => {
-        const { POST } = await import('./fim/completions/route');
+        const { POST } = await import('./embeddings/route');
         const request = (token?: string, host = 'ai-gateway.kilo.ai') => {
           currentHeaders = new Headers({
             host,
             'x-forwarded-host': host,
+            'x-forwarded-for': '203.0.113.7',
             ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
           });
           // The URL and both host signals name the canonical endpoint, as a request that arrived
           // on the deployed gateway does.
-          return new NextRequest('https://ai-gateway.kilo.ai/api/v1/fim/completions', {
+          return new NextRequest('https://ai-gateway.kilo.ai/api/v1/embeddings', {
             method: 'POST',
             headers: currentHeaders,
-            body: JSON.stringify({ model: 'unsupported', prompt: 'test' }),
+            body: JSON.stringify({ model: 'private-a1b2c3d4e5/test', input: 'test' }),
           });
         };
         const responses = async () => {
@@ -363,7 +375,7 @@ describe('gateway models audience authentication', () => {
         expect(legacyAnonymous.status).toBe(401);
         const challenge = legacyAnonymous.headers.get('www-authenticate');
         expect(challenge).toBe(
-          'Bearer resource_metadata="https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/fim/completions"'
+          'Bearer resource_metadata="https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/embeddings"'
         );
         const existingTokenResponses = await responses();
 
@@ -397,7 +409,7 @@ describe('gateway models audience authentication', () => {
           bearer_methods_supported: ['header'],
           resource_documentation: UTS_THIRD_PARTY_OAUTH_DOCS_URL,
         });
-        expect(challengedEndpoint).toBe('https://ai-gateway.kilo.ai/api/v1/fim/completions');
+        expect(challengedEndpoint).toBe('https://ai-gateway.kilo.ai/api/v1/embeddings');
       });
     } finally {
       env.restore();
@@ -419,8 +431,11 @@ describe('gateway models audience authentication', () => {
     expect(await response.json()).toEqual({
       data: [{ id: 'public/model' }, { id: 'private/byok' }],
     });
-    expect(getDirectByokModelsForUser).toHaveBeenCalledWith(user.id);
-    expect(getUserByokProviderIds).toHaveBeenCalledWith(expect.anything(), user.id);
+    expect(getEnabledByokProviders).toHaveBeenCalledWith(expect.anything(), {
+      type: 'user',
+      id: user.id,
+    });
+    expect(getDirectByokModels).toHaveBeenCalledWith([]);
     expect(getAvailableModelsForOrganization).not.toHaveBeenCalled();
   });
 
@@ -466,8 +481,8 @@ describe('gateway models audience authentication', () => {
 
     expect(await response.json()).toEqual(publicCatalog);
     expect(mockGetServerSession).not.toHaveBeenCalled();
-    expect(getDirectByokModelsForUser).not.toHaveBeenCalled();
-    expect(getUserByokProviderIds).not.toHaveBeenCalled();
+    expect(getDirectByokModels).not.toHaveBeenCalled();
+    expect(getEnabledByokProviders).not.toHaveBeenCalled();
     expect(getAvailableModelsForOrganization).not.toHaveBeenCalled();
   });
 
@@ -489,8 +504,8 @@ describe('gateway models audience authentication', () => {
 
       expect(await response.json()).toEqual(publicCatalog);
       expect(mockGetServerSession).not.toHaveBeenCalled();
-      expect(getDirectByokModelsForUser).not.toHaveBeenCalled();
-      expect(getUserByokProviderIds).not.toHaveBeenCalled();
+      expect(getDirectByokModels).not.toHaveBeenCalled();
+      expect(getEnabledByokProviders).not.toHaveBeenCalled();
     });
 
     test('is refused by an authenticated-only route', async () => {
@@ -548,14 +563,17 @@ describe('gateway models audience authentication', () => {
       expect(await response.json()).toEqual({
         data: [{ id: 'public/model' }, { id: 'private/byok' }],
       });
-      expect(getDirectByokModelsForUser).toHaveBeenLastCalledWith(user.id);
+      expect(getEnabledByokProviders).toHaveBeenLastCalledWith(expect.anything(), {
+        type: 'user',
+        id: user.id,
+      });
     }
     const wrongPepper = await modelsRequest(
       signToken(user.id, crypto.randomUUID(), KILO_GATEWAY_AUDIENCE)
     );
     expect(wrongPepper.status).toBe(200);
     expect(await wrongPepper.json()).toEqual(publicCatalog);
-    expect(getDirectByokModelsForUser).toHaveBeenCalledTimes(4);
+    expect(getEnabledByokProviders).toHaveBeenCalledTimes(4);
     expect(mockUtsTransport).not.toHaveBeenCalled();
   });
 
@@ -575,14 +593,15 @@ describe('gateway models audience authentication', () => {
       NEXTAUTH_SECRET,
       { algorithm: 'HS256', expiresIn: -60 }
     );
-    const response = await fim(
-      new NextRequest('http://localhost/api/v1/fim/completions', {
+    const response = await embeddings(
+      new NextRequest('http://localhost/api/v1/embeddings', {
         method: 'POST',
         headers: {
           authorization: `Bearer ${token}`,
+          'x-forwarded-for': '203.0.113.7',
           [ORGANIZATION_ID_HEADER]: crypto.randomUUID(),
         },
-        body: JSON.stringify({ model: 'mistralai/codestral-2508', prompt: 'fixture' }),
+        body: JSON.stringify({ model: 'private-a1b2c3d4e5/test', input: 'fixture' }),
       })
     );
 
@@ -707,7 +726,10 @@ describe('gateway models audience authentication', () => {
       expect(await response.json()).toEqual({
         data: [{ id: 'public/model' }, { id: 'private/byok' }],
       });
-      expect(getDirectByokModelsForUser).toHaveBeenLastCalledWith(user.id);
+      expect(getEnabledByokProviders).toHaveBeenLastCalledWith(expect.anything(), {
+        type: 'user',
+        id: user.id,
+      });
     }
     expect(bootstrap).toHaveBeenCalledTimes(1);
     expect(mockUtsTransport).toHaveBeenCalledTimes(1);
@@ -747,7 +769,7 @@ describe('gateway models audience authentication', () => {
     const wrongOrg = await modelsRequest(await fixture.token(claims), crypto.randomUUID());
     expect(wrongOrg.status).toBe(403);
     expect(getEnhancedOpenRouterModels).toHaveBeenCalledTimes(3);
-    expect(getDirectByokModelsForUser).toHaveBeenCalledTimes(3);
+    expect(getEnabledByokProviders).toHaveBeenCalledTimes(3);
     expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 
@@ -898,13 +920,6 @@ describe('gateway models audience authentication', () => {
     // Load the route modules inside the isolate so they share a fresh Gateway verifier.
     await jest.isolateModulesAsync(async () => {
       const routes = [
-        [
-          'http://localhost/api/v1/fim/completions',
-          (await import('./fim/completions/route')).POST,
-          { model: 'not-a-fim-model', prompt: 'test' },
-          400,
-          { error: 'not-a-fim-model is not a supported FIM model' },
-        ],
         [
           'http://localhost/api/v1/embeddings',
           (await import('./embeddings/route')).POST,
@@ -1249,6 +1264,16 @@ describe('gateway models audience authentication', () => {
       'member',
       expect.anything()
     );
+    const headResponse = await modelsRequest(gatewayBot, organizationId, 'HEAD');
+    expect(headResponse.status).toBe(200);
+    expect(await headResponse.text()).toBe('');
+    expect(headResponse.headers.get('cache-control')).toBe('private, no-store');
+    expect(headResponse.headers.get('etag')).toBeNull();
+    expect(getAvailableModelsForOrganization).toHaveBeenCalledTimes(3);
+    const refusedHead = await modelsRequest(apiBot, undefined, 'HEAD');
+    expect(refusedHead.status).toBe(403);
+    expect(await refusedHead.text()).toBe('');
+    expect(refusedHead.headers.get('cache-control')).toMatch(/no-store/);
     const otherOrg = crypto.randomUUID();
     const refusals = [
       [await orgRequest(gatewayBot), 403],
@@ -1308,7 +1333,7 @@ describe('gateway models audience authentication', () => {
       .where(eq(organization_memberships.kilo_user_id, user.id));
     expect((await modelsRequest(gatewayBot)).status).toBe(403);
     expect(replicaSelect).not.toHaveBeenCalled();
-    expect(getAvailableModelsForOrganization).toHaveBeenCalledTimes(2);
+    expect(getAvailableModelsForOrganization).toHaveBeenCalledTimes(3);
     expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 
@@ -1443,14 +1468,14 @@ describe('gateway models audience authentication', () => {
       });
     }
     expect((await modelsRequest(token)).status).toBe(403);
-    const completion = await fim(
-      new NextRequest('http://localhost/api/v1/fim/completions', {
+    const embedding = await embeddings(
+      new NextRequest('http://localhost/api/v1/embeddings', {
         method: 'POST',
-        headers,
-        body: JSON.stringify({ model: 'codestral-latest', prompt: 'hello' }),
+        headers: { authorization: `Bearer ${token}`, 'x-forwarded-for': '203.0.113.7' },
+        body: JSON.stringify({ model: 'mistralai/codestral-embed-2505', input: 'hello' }),
       })
     );
-    expect(completion.status).toBe(403);
+    expect(embedding.status).toBe(403);
 
     headers.set('x-kilocode-organizationid', crypto.randomUUID());
     await expect(resolveGatewayBearer(headers, 'ci-chat')).resolves.toMatchObject({

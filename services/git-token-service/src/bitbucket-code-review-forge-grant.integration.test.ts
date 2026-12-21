@@ -381,20 +381,17 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
     provider = [];
     hooks = new Map();
     env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       HYPERDRIVE: { connectionString: databaseUrl },
       WORKER_ENV: uts.environment,
       UTS_FEED: uts.feed,
-      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       STS_ENVIRONMENT: 'development',
       STS_RESOURCE_ORIGIN: `https://${randomUUID()}.git-token-verifier.test`,
       GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({
         keys: [{ ...webKey.publicJwk, kid: 'fixture-web-key' }],
       }),
-      STS: testSts({
-        BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(rsa.privateKey).toString(
-          'base64'
-        ),
-      }),
+      STS: testSts({}),
+      BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(rsa.privateKey).toString('base64'),
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'test',
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(rsa.publicKey).toString('base64'),
     };

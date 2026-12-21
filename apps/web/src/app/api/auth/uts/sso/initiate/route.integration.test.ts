@@ -3,7 +3,7 @@ jest.mock('@/lib/auth/auth-audit', () => ({
   recordAuthEvent: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getBrowserSessionState: jest.fn(),
+  getBrowserSessionStateWithAuthority: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
   readFeatureFlagValue: jest.fn(),
@@ -16,7 +16,7 @@ import { web_browser_authorities } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { recordAuthEvent } from '@/lib/auth/auth-audit';
 import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
+import { getBrowserSessionStateWithAuthority } from '@kilocode/web-shared/lib/user/server';
 import {
   createFakeUts,
   generateKiloWebTestKey,
@@ -38,7 +38,6 @@ const CONNECTION = 'conn_01E4ZCR3C56J083X43JQXF3JK5';
 const SWITCHES = [
   'UTS_BROWSER_SESSIONS',
   'UTS_KILO_WEB_CLIENT_KEY',
-  'UTS_SSO_IDP_INITIATE',
   'VERCEL',
   'VERCEL_ENV',
   'VERCEL_TARGET_ENV',
@@ -53,7 +52,6 @@ beforeAll(async () => {
   key = await generateKiloWebTestKey();
   process.env.UTS_BROWSER_SESSIONS = 'on';
   process.env.UTS_KILO_WEB_CLIENT_KEY = key.privateJwk;
-  process.env.UTS_SSO_IDP_INITIATE = 'on';
   delete process.env.VERCEL;
   delete process.env.VERCEL_TARGET_ENV;
   process.env.VERCEL_ENV = 'development';
@@ -76,7 +74,9 @@ afterAll(() => {
 beforeEach(() => {
   jest.resetAllMocks();
   jest.mocked(recordAuthEvent).mockResolvedValue(undefined);
-  jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'signed_out' });
+  jest.mocked(getBrowserSessionStateWithAuthority).mockResolvedValue({
+    state: { status: 'signed_out' },
+  });
   uts = createFakeUts(key);
   jest.spyOn(globalThis, 'fetch').mockImplementation(uts.fetch);
 });

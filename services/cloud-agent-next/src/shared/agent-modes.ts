@@ -92,6 +92,53 @@ export function isMappedAgentMode(mode: string): boolean {
 /** Built-in mode slugs recognized by the CLI. */
 export const BUILTIN_AGENT_MODES = new Set<string>(AgentModes);
 
+export function isBuiltinMode(slug: string): boolean {
+  return BUILTIN_AGENT_MODES.has(slug);
+}
+
 export function isRepositoryAgentOrigin(createdOnPlatform: string | undefined): boolean {
   return createdOnPlatform === 'webhook' || createdOnPlatform === 'scheduled';
+}
+
+/**
+ * Internal automation may select a repository-defined agent before its files are
+ * cloned. Only the Worker-owned billing origin can grant that deferral, so the
+ * two origins must match and be a repository-agent origin.
+ */
+export function allowsRepositoryAgentMode(identity: {
+  createdOnPlatform?: string;
+  billingOrigin?: string;
+}): boolean {
+  return (
+    identity.billingOrigin === identity.createdOnPlatform &&
+    isRepositoryAgentOrigin(identity.billingOrigin)
+  );
+}
+
+/** True when a mode is built-in or matches a runtime agent slug on the session. */
+export function isModeAvailableForRuntimeAgents(
+  mode: string,
+  runtimeAgents: ReadonlyArray<{ slug: string }> | undefined
+): boolean {
+  if (isBuiltinMode(mode)) return true;
+  return runtimeAgents !== undefined && runtimeAgents.some(agent => agent.slug === mode);
+}
+
+export type ModeValidationScope = 'session' | 'payload';
+
+/**
+ * Validate a mode against the runtime agents available to the session.
+ * Returns an error message when the mode is unavailable, or null when accepted.
+ */
+export function validateModeForRuntimeAgents(
+  mode: string | null | undefined,
+  runtimeAgents: ReadonlyArray<{ slug: string }> | undefined,
+  options: { allowRepositoryAgent?: boolean; scope?: ModeValidationScope } = {}
+): string | null {
+  if (!mode || isBuiltinMode(mode) || options.allowRepositoryAgent) return null;
+  if (isModeAvailableForRuntimeAgents(mode, runtimeAgents)) return null;
+  if (options.scope === 'payload') {
+    return `Mode "${mode}" is not a built-in slug and does not match any runtimeAgents[].slug in this payload`;
+  }
+  return `Mode "${mode}" is not a built-in and does not match any runtimeAgents on this session`;
 }

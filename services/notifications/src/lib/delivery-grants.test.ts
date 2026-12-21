@@ -1,4 +1,8 @@
-import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import {
+  STS_UTS_GRANTS_LIVE_READ,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS, UTS_GRANTS_LIVE_PATH, type GrantPair } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -59,6 +63,14 @@ const liveOnly = (pairs: GrantPair[]) =>
 
 const ctx = { waitUntil: vi.fn() };
 
+function grantEnv(issued = true, workerEnv = 'production') {
+  return {
+    STS: mintBinding(issued),
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-notifications-test-broker-key',
+    WORKER_ENV: workerEnv,
+  };
+}
+
 function rows() {
   return [
     { token: 'legacy', userId: 'user-a', utsSid: null },
@@ -76,7 +88,7 @@ describe('delivery grant liveness', () => {
         held: [],
       })
     );
-    const liveness = utsGrantLiveness({ STS: mintBinding(true), WORKER_ENV: 'production' }, ctx);
+    const liveness = utsGrantLiveness(grantEnv(), ctx);
 
     const kept = await deliverableRows(rows(), liveness);
 
@@ -87,6 +99,7 @@ describe('delivery grant liveness', () => {
     expect(requests).toHaveLength(1);
     expect(requests[0]?.url).toBe(`${UTS_ENDPOINTS.production.issuer}${UTS_GRANTS_LIVE_PATH}`);
     expect(requests[0]?.authorization).toBe('Bearer minted.uts.token');
+    expect(STS_UTS_GRANTS_LIVE_READ).toEqual({ audience: 'uts', scope: 'uts:grants.live.read' });
     // The dispatch asks for the hold separation so a masked grant is never sent a wake.
     expect(requests[0]?.held).toBe(true);
     expect(requests[0]?.pairs).toEqual([
@@ -100,7 +113,7 @@ describe('delivery grant liveness', () => {
     const requests = utsAnswers(liveOnly);
     const kept = await deliverableRows(
       [{ token: 'legacy', userId: 'user-a', utsSid: null }],
-      utsGrantLiveness({ STS: mintBinding(true), WORKER_ENV: 'production' }, ctx)
+      utsGrantLiveness(grantEnv(), ctx)
     );
     expect(kept).toEqual({
       rows: [{ token: 'legacy', userId: 'user-a', utsSid: null }],
@@ -131,10 +144,7 @@ describe('delivery grant liveness', () => {
     ],
   ])('skips every stamped row and still sends null rows on %s', async (_label, setup) => {
     utsAnswers(setup.answer);
-    const liveness = utsGrantLiveness(
-      { STS: mintBinding(setup.issued ?? true), WORKER_ENV: setup.workerEnv ?? 'production' },
-      ctx
-    );
+    const liveness = utsGrantLiveness(grantEnv(setup.issued, setup.workerEnv), ctx);
     const kept = await deliverableRows(rows(), liveness);
     expect(kept.rows.map(row => row.token)).toEqual(['legacy']);
     // An unsupported environment can never answer; every other failure may pass, so a later
@@ -183,7 +193,7 @@ describe('delivery grant liveness', () => {
         live: body.pairs.filter(pair => pair.sid === LIVE_SID && pair.user_id === 'user-a'),
       });
     });
-    const liveness = utsGrantLiveness({ STS: mintBinding(true), WORKER_ENV: 'production' }, ctx);
+    const liveness = utsGrantLiveness(grantEnv(), ctx);
 
     const kept = await deliverableRows(rows(), liveness);
 
@@ -228,6 +238,60 @@ describe('delivery grant liveness', () => {
     expect(kept).toEqual({ rows: [legacy], unknown: false, held: false });
   });
 
+  it('clears the UTS request timer after the answer settles', async () => {
+    const timerIds: Array<ReturnType<typeof setTimeout>> = [];
+    const realSetTimeout = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation((handler, ms, ...args) => {
+      const id = realSetTimeout(handler, ms, ...args);
+      if (ms === 5_000) timerIds.push(id);
+      return id;
+    });
+    const clear = vi.spyOn(globalThis, 'clearTimeout');
+    utsAnswers(pairs =>
+      Response.json({
+        live: pairs.filter(pair => pair.sid === LIVE_SID && pair.user_id === 'user-a'),
+      })
+    );
+    const liveness = utsGrantLiveness(grantEnv(), ctx);
+
+    const kept = await deliverableRows(rows(), liveness);
+
+    expect(kept.rows.map(row => row.token)).toEqual(['legacy', 'live']);
+    expect(timerIds.length).toBeGreaterThan(0);
+    for (const id of timerIds) {
+      expect(clear).toHaveBeenCalledWith(id);
+    }
+  });
+
+  it('cancels a non-200 answer body so a discarded answer does not keep its timer', async () => {
+    const cancelled: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('unavailable'));
+            },
+            cancel() {
+              cancelled.push('uts');
+            },
+          }),
+          { status: 503 }
+        )
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const liveness = utsGrantLiveness(grantEnv(), ctx);
+
+    const kept = await deliverableRows(rows(), liveness);
+
+    expect(kept.rows.map(row => row.token)).toEqual(['legacy']);
+    expect(cancelled).toEqual(['uts']);
+    expect(warn).toHaveBeenCalledWith('delivery_grants_unavailable', {
+      reason: 'status',
+      status: 503,
+    });
+  });
+
   it('skips a held grant and reports it, and retries when a producer omits held', async () => {
     let heldReported = true;
     utsAnswers(pairs =>
@@ -236,7 +300,7 @@ describe('delivery grant liveness', () => {
         ...(heldReported ? { held: pairs.filter(pair => pair.sid === DEAD_SID) } : {}),
       })
     );
-    const liveness = utsGrantLiveness({ STS: mintBinding(true), WORKER_ENV: 'production' }, ctx);
+    const liveness = utsGrantLiveness(grantEnv(), ctx);
     const listed = [
       { token: 'legacy', userId: 'user-a', utsSid: null },
       { token: 'live', userId: 'user-a', utsSid: LIVE_SID },

@@ -58,6 +58,11 @@ export type ScopedScmAdmissionDependencies<
     outboundContainerId: string;
   }) => Promise<{ grant: G; credential: string } | null>;
   persist: (grant: G) => void;
+  /**
+   * Revalidates external authority inside the serialized section immediately before a renewed
+   * grant is persisted. Returning false denies the admission.
+   */
+  revalidate?: () => Promise<boolean>;
   memberIds: (grant: G) => readonly string[];
   /**
    * Admits an unmanaged request whose target no grant covers. The AWS stack proxy uses this
@@ -233,6 +238,7 @@ export async function admitScopedScmRequest<
     const latest = await currentGrants();
     if (!latest?.grants.some(candidate => JSON.stringify(candidate) === original))
       return deny('credential_denied');
+    if (deps.revalidate && !(await deps.revalidate())) return deny('allocation_unavailable');
     deps.persist(resolved.grant);
     return {
       ok: true,

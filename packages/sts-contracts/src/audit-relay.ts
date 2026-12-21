@@ -50,7 +50,7 @@ const MAX_BATCHES_PER_RUN = 20;
  * envelope adds well under 1 KB and gzip adds well under 1 KB to incompressible input, against a
  * 60,000-byte compressed and a 1 MiB uncompressed limit.
  */
-const ALWAYS_FITS_BYTES = 50_000;
+export const AUDIT_ALWAYS_FITS_BYTES = 50_000;
 
 const utf8Encoder = new TextEncoder();
 
@@ -72,8 +72,8 @@ export async function assertRelayableSerialized(
     throw new AuditEventInvalidError();
   }
   const json = JSON.stringify(event);
-  if (json.length * 3 < ALWAYS_FITS_BYTES) return json;
-  if (utf8Encoder.encode(json).byteLength < ALWAYS_FITS_BYTES) return json;
+  if (json.length * 3 < AUDIT_ALWAYS_FITS_BYTES) return json;
+  if (utf8Encoder.encode(json).byteLength < AUDIT_ALWAYS_FITS_BYTES) return json;
   try {
     await encodeAuditBatch({
       schemaVersion: 1,
@@ -104,11 +104,14 @@ export async function relayAudit<Row = AuditEvent>(input: {
   const { store, stream, encode, send } = input;
 
   async function sendRows(rows: readonly AuditRow<Row>[]): Promise<void> {
-    const toSeq = rows[rows.length - 1].seq;
+    const first = rows[0];
+    const last = rows[rows.length - 1];
+    if (first === undefined || last === undefined) return;
+    const toSeq = last.seq;
     try {
       const bytes = await encode({
         stream,
-        fromSeq: rows[0].seq,
+        fromSeq: first.seq,
         toSeq,
         rows: rows.map(row => row.event),
       });
@@ -129,10 +132,11 @@ export async function relayAudit<Row = AuditEvent>(input: {
   let cursor = store.watermark();
   for (let run = 0; run < MAX_BATCHES_PER_RUN; run += 1) {
     const rows = store.nextRows(cursor, AUDIT_BATCH_MAX_EVENTS);
-    if (rows.length === 0) break;
+    const last = rows[rows.length - 1];
+    if (last === undefined) break;
     await sendRows(rows);
     sent += rows.length;
-    cursor = rows[rows.length - 1].seq;
+    cursor = last.seq;
     if (rows.length < AUDIT_BATCH_MAX_EVENTS) break;
   }
   return sent;

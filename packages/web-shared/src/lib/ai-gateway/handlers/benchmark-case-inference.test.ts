@@ -11,8 +11,8 @@ import { rebuildBenchmarkProxyRequest } from './benchmark-case-inference';
  * `handleBenchmarkCaseInference` authenticates a signed assignment, then hands the normal LLM
  * proxy a rebuilt `/api/v1/<api>` request. The proxy derives the client IP from
  * `x-forwarded-for` only and refuses before any admission work when it is absent, so these
- * cases pin exactly what the rebuild carries: the hop's own transport `x-forwarded-for`, and
- * nothing invented.
+ * cases pin exactly what the rebuild carries: the hop's own transport `x-forwarded-for` and
+ * `host`, and nothing invented.
  */
 const CASE_BODY = {
   model: 'openai/gpt-4o',
@@ -57,6 +57,26 @@ describe('benchmark gateway rebuilt proxy request', () => {
     expect(rebuilt.headers.get('x-forwarded-for')).toBe('203.0.113.7, 70.41.3.18');
   });
 
+  it('carries the hop host so the firewall rate limit resolves the real host', () => {
+    const rebuilt = rebuildBenchmarkProxyRequest(
+      'chat/completions',
+      CASE_BODY,
+      '203.0.113.7',
+      'ai-gateway.example.com'
+    );
+
+    // Without it, the firewall client falls back to the synthetic internal host and resolves
+    // a name that does not exist in DNS.
+    expect(rebuilt.headers.get('host')).toBe('ai-gateway.example.com');
+  });
+
+  it('omits the host when the hop sent none', () => {
+    const rebuilt = rebuildBenchmarkProxyRequest('chat/completions', CASE_BODY, null, null);
+
+    // Nothing synthesized: the rebuilt request carries no host header.
+    expect(rebuilt.headers.get('host')).toBeNull();
+  });
+
   it('rebuilds the canonical proxy path for every inference API', () => {
     expect(rebuildBenchmarkProxyRequest('chat/completions', CASE_BODY, null).url).toBe(
       'https://ai-gateway.internal/api/v1/chat/completions'
@@ -73,5 +93,12 @@ describe('benchmark gateway rebuilt proxy request', () => {
     const rebuilt = rebuildBenchmarkProxyRequest('chat/completions', CASE_BODY, '203.0.113.7');
     // The signed request is what the proxy bills: the rebuild must not reshape it.
     expect(await rebuilt.text()).toBe(JSON.stringify(CASE_BODY));
+  });
+
+  it('omits the body when the caller supplies none', async () => {
+    const rebuilt = rebuildBenchmarkProxyRequest('chat/completions', undefined, '203.0.113.7');
+
+    expect(rebuilt.body).toBeNull();
+    await expect(rebuilt.text()).resolves.toBe('');
   });
 });

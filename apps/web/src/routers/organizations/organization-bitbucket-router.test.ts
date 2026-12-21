@@ -471,6 +471,7 @@ describe('organization Bitbucket router', () => {
       integrationId: integration.id,
       authorizingNickname: 'bucket-admin',
       availableWorkspaces: expect.arrayContaining([expect.objectContaining({ slug: 'acme' })]),
+      canSelectWorkspace: true,
       canManage: true,
     });
     await expect(
@@ -480,12 +481,13 @@ describe('organization Bitbucket router', () => {
       method: 'oauth',
       authorizingNickname: null,
       availableWorkspaces: [],
+      canSelectWorkspace: false,
       canManage: false,
     });
   });
 
-  it('lets a billing manager select the OAuth workspace and primes the repository cache', async () => {
-    const integration = await insertPendingOAuthIntegration(organization.id, owner.id);
+  it('lets the authorizing billing manager select the OAuth workspace and primes the repository cache', async () => {
+    const integration = await insertPendingOAuthIntegration(organization.id, billingManager.id);
     const caller = await createCallerForUser(billingManager.id);
 
     await expect(
@@ -508,6 +510,37 @@ describe('organization Bitbucket router', () => {
       kiloUserId: billingManager.id,
       integrationId: integration.id,
     });
+  });
+
+  it('hides pending OAuth workspaces from other managers and staff admins and rejects their selection', async () => {
+    await insertPendingOAuthIntegration(organization.id, owner.id);
+    const staffAdmin = await insertTestUser({ is_admin: true });
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: staffAdmin.id,
+      role: 'billing_manager',
+    });
+
+    for (const userId of [billingManager.id, staffAdmin.id]) {
+      const caller = await createCallerForUser(userId);
+      await expect(
+        caller.organizations.bitbucket.getStatus({ organizationId: organization.id })
+      ).resolves.toMatchObject({
+        status: 'workspace_selection_required',
+        method: 'oauth',
+        authorizingNickname: null,
+        availableWorkspaces: [],
+        canSelectWorkspace: false,
+        canManage: true,
+      });
+      await expect(
+        caller.organizations.bitbucket.selectWorkspace({
+          organizationId: organization.id,
+          workspaceUuid: WORKSPACE_UUID,
+          workspaceSlug: 'acme',
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
   });
 
   it('returns OAuth repository cache and disconnects OAuth integrations by id', async () => {
@@ -654,50 +687,32 @@ describe('organization Bitbucket router', () => {
     ).resolves.toEqual([{ id: integration.id }]);
   });
 
-  it('lets a guarded staff caller disconnect after Code Reviewer cleanup', async () => {
+  it('refuses a staff caller without a support grant before Code Reviewer cleanup', async () => {
     const staff = await insertTestUser({ is_admin: true });
     const integration = await insertStaticIntegration(organization.id, owner.id);
-    const { reviewId, attemptId } = await insertRunningCodeReview(
-      organization.id,
-      owner.id,
-      integration.id
-    );
-    mockDisconnect.mockImplementationOnce(realDisconnect);
-    const previousSupport = process.env.SUPPORT_ACCESS_ENABLED;
-    delete process.env.SUPPORT_ACCESS_ENABLED;
-    try {
-      const caller = await createSessionCallerForUser(staff.id);
-      await expect(
-        caller.organizations.bitbucket.disconnect({
-          organizationId: organization.id,
-          integrationId: integration.id,
-        })
-      ).resolves.toEqual({ integrationId: integration.id });
-    } finally {
-      if (previousSupport === undefined) delete process.env.SUPPORT_ACCESS_ENABLED;
-      else process.env.SUPPORT_ACCESS_ENABLED = previousSupport;
-    }
+    const { reviewId } = await insertRunningCodeReview(organization.id, owner.id, integration.id);
 
-    expect(mockDisconnect).toHaveBeenCalledWith(
-      expect.objectContaining({ actorUserId: staff.id, authority: 'staff' })
-    );
+    const caller = await createSessionCallerForUser(staff.id);
+    await expect(
+      caller.organizations.bitbucket.disconnect({
+        organizationId: organization.id,
+        integrationId: integration.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(mockDisconnect).not.toHaveBeenCalled();
     await expect(codeReviewerState(organization.id, reviewId)).resolves.toEqual({
-      isEnabled: false,
-      status: 'cancelled',
+      isEnabled: true,
+      status: 'running',
     });
-    expect(mockCancelReview).toHaveBeenCalledWith(
-      reviewId,
-      'Bitbucket Code Reviewer disabled',
-      attemptId,
-      'user_cancelled'
-    );
-    expect(mockDeleteBitbucketWorkspaceWebhooksFromTokenService).toHaveBeenCalledTimes(1);
+    expect(mockCancelReview).not.toHaveBeenCalled();
+    expect(mockDeleteBitbucketWorkspaceWebhooksFromTokenService).not.toHaveBeenCalled();
     await expect(
       db
         .select({ id: platform_integrations.id })
         .from(platform_integrations)
         .where(eq(platform_integrations.id, integration.id))
-    ).resolves.toEqual([]);
+    ).resolves.toEqual([{ id: integration.id }]);
   });
 
   it('answers a retryable failure when the forge grant cannot be retired', async () => {

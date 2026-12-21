@@ -9,6 +9,8 @@ import * as z from 'zod';
 import { getEnvVariable, requireEnv } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
+import { APPLE_OFFICIAL_ROOT_CERTIFICATES_PEM } from './apple-root-certificates';
+
 export const APPLE_STORE_BUNDLE_ID = 'com.kilocode.kiloapp';
 
 type CachedValue<T> = {
@@ -75,10 +77,8 @@ function getAppleRootCertificates(pemBundle: string): Buffer[] {
 }
 
 export function createAppleStoreSignedDataVerifier(): SignedDataVerifier {
-  const pemBundle = requireEnv(
-    'APPLE_ROOT_CERTIFICATES_PEM',
-    getEnvVariable('APPLE_ROOT_CERTIFICATES_PEM')
-  );
+  const pemBundle =
+    getEnvVariable('APPLE_ROOT_CERTIFICATES_PEM').trim() || APPLE_OFFICIAL_ROOT_CERTIFICATES_PEM;
   const environment = getAppleEnvironment();
   const appAppleId = getAppleAppAppleId();
   const key = JSON.stringify([pemBundle, environment, appAppleId ?? null]);

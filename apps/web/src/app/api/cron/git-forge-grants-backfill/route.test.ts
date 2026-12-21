@@ -1,13 +1,12 @@
 import { GET, maxDuration } from './route';
-import { runGitForgeGrantsBackfill } from '@/lib/backfills/git-forge-grants';
 import { drainBitbucketAutoEnrollOrphans } from '@/lib/integrations/platforms/bitbucket/auto-enroll-orphans';
+import { captureException } from '@sentry/nextjs';
+
+jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
 jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/server-secret'),
   readServerSecret: jest.fn(async () => 'synthetic-cron-secret'),
-}));
-
-jest.mock('@/lib/backfills/git-forge-grants', () => ({
-  runGitForgeGrantsBackfill: jest.fn(),
 }));
 
 jest.mock('@/lib/integrations/platforms/bitbucket/auto-enroll-orphans', () => ({
@@ -17,10 +16,9 @@ jest.mock('@/lib/integrations/platforms/bitbucket/auto-enroll-orphans', () => ({
 const validAuthorization = ['Bearer', 'synthetic-cron-secret'].join(' ');
 
 const summary = {
-  github: { enrolled: 2, deferred: 0, failed: 0, remaining: 0 },
-  bitbucketWorkspace: { enrolled: 1, deferred: 0, failed: 0, remaining: 0 },
-  bitbucketCodeReview: { enrolled: 0, deferred: 0, failed: 0, remaining: 0 },
-  gitlab: { enrolled: 0, deferred: 0, failed: 0, remaining: 0 },
+  scanned: 1,
+  retired: 1,
+  skipped: 0,
 };
 
 const request = (authorization?: string) =>
@@ -28,70 +26,104 @@ const request = (authorization?: string) =>
     headers: authorization === undefined ? {} : { authorization },
   });
 
-const originalFlag = process.env.UTS_FORGE_GRANT_BACKFILL;
+const emittedEvent = (spy: jest.SpyInstance) => {
+  const call = spy.mock.calls.at(-1)?.[0];
+  return typeof call === 'string' ? JSON.parse(call) : undefined;
+};
 
 beforeEach(() => {
   jest.clearAllMocks();
-  jest.mocked(drainBitbucketAutoEnrollOrphans).mockResolvedValue({
-    scanned: 0,
-    retired: 0,
-    skipped: 0,
-  });
-  delete process.env.UTS_FORGE_GRANT_BACKFILL;
+  jest.mocked(drainBitbucketAutoEnrollOrphans).mockResolvedValue(summary);
 });
 
-afterEach(() => {
-  if (originalFlag === undefined) delete process.env.UTS_FORGE_GRANT_BACKFILL;
-  else process.env.UTS_FORGE_GRANT_BACKFILL = originalFlag;
-});
-
-it('runs the backfill under the route duration limit', () => {
+it('runs the orphan drain under the route duration limit', () => {
   expect(maxDuration).toBe(300);
 });
 
 it.each([undefined, 'Bearer wrong', 'synthetic-cron-secret'])(
   'rejects incorrect cron authorization',
   async authorization => {
-    process.env.UTS_FORGE_GRANT_BACKFILL = 'on';
+    const infoSpy = jest.spyOn(console, 'info');
+    const errorSpy = jest.spyOn(console, 'error');
 
     const response = await GET(request(authorization));
 
     expect(response.status).toBe(401);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
-    expect(runGitForgeGrantsBackfill).not.toHaveBeenCalled();
+    expect(drainBitbucketAutoEnrollOrphans).not.toHaveBeenCalled();
+    expect(infoSpy).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(captureException).not.toHaveBeenCalled();
   }
 );
 
-it('answers a skipped run while the flag is off', async () => {
-  const response = await GET(request(validAuthorization));
-
-  expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ skipped: true, reason: 'disabled' });
-  expect(runGitForgeGrantsBackfill).not.toHaveBeenCalled();
-  // Orphan cleanup is independent of the backfill switch.
-  expect(drainBitbucketAutoEnrollOrphans).toHaveBeenCalledTimes(1);
-});
-
-it('runs the backfill and returns its per-forge summary while the flag is on', async () => {
-  process.env.UTS_FORGE_GRANT_BACKFILL = 'on';
-  jest.mocked(runGitForgeGrantsBackfill).mockResolvedValue(summary);
+it('drains Bitbucket auto-enroll orphans and returns its summary', async () => {
+  const infoSpy = jest.spyOn(console, 'info').mockImplementation(() => {});
 
   const response = await GET(request(validAuthorization));
 
   expect(response.status).toBe(200);
   expect(response.headers.get('Cache-Control')).toBe('no-store');
-  expect(await response.json()).toEqual({ skipped: false, summary });
-  expect(runGitForgeGrantsBackfill).toHaveBeenCalledTimes(1);
+  expect(await response.json()).toEqual(summary);
   expect(drainBitbucketAutoEnrollOrphans).toHaveBeenCalledTimes(1);
+  const deadline = jest.mocked(drainBitbucketAutoEnrollOrphans).mock.calls[0]?.[0];
+  expect(deadline).toBeGreaterThan(Date.now());
+  expect(deadline).toBeLessThanOrEqual(Date.now() + 30_000);
+  expect(emittedEvent(infoSpy)).toMatchObject({
+    event_name: 'scheduled_job.completed',
+    job_name: 'web.git_forge_grants_backfill',
+    outcome: 'succeeded',
+    ...summary,
+  });
 });
 
-it('reports a failed pass without leaking the error', async () => {
-  process.env.UTS_FORGE_GRANT_BACKFILL = 'on';
-  jest.mocked(runGitForgeGrantsBackfill).mockRejectedValue(new Error('synthetic-secret-detail'));
+it('reports a failed drain without leaking the error', async () => {
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  jest
+    .mocked(drainBitbucketAutoEnrollOrphans)
+    .mockRejectedValue(new Error('synthetic-secret-detail'));
 
   const response = await GET(request(validAuthorization));
 
   expect(response.status).toBe(500);
   expect(response.headers.get('Cache-Control')).toBe('no-store');
   expect(JSON.stringify(await response.json())).not.toContain('synthetic-secret-detail');
+  expect(emittedEvent(errorSpy)).toMatchObject({
+    event_name: 'scheduled_job.completed',
+    job_name: 'web.git_forge_grants_backfill',
+    outcome: 'failed',
+    exception_name: 'Error',
+  });
+  expect(errorSpy.mock.calls.at(-1)?.[0]).not.toContain('synthetic-secret-detail');
+  expect(captureException).toHaveBeenCalledTimes(1);
+  const [capturedError, captureOptions] = jest.mocked(captureException).mock.calls[0] ?? [];
+  expect(capturedError).toBeInstanceOf(Error);
+  if (capturedError instanceof Error) {
+    expect(capturedError.name).toBe('Error');
+    expect(JSON.stringify({ message: capturedError.message, captureOptions })).not.toContain(
+      'synthetic-secret-detail'
+    );
+  }
+  expect(captureOptions).toMatchObject({
+    tags: {
+      endpoint: 'cron/git-forge-grants-backfill',
+      exception_name: 'Error',
+    },
+  });
+});
+
+it('reports a non-Error failure with a sanitized exception name', async () => {
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  jest.mocked(drainBitbucketAutoEnrollOrphans).mockRejectedValue('synthetic-secret-detail');
+
+  const response = await GET(request(validAuthorization));
+
+  expect(response.status).toBe(500);
+  expect(emittedEvent(errorSpy)).toMatchObject({
+    outcome: 'failed',
+    exception_name: 'UnknownError',
+  });
+  const [capturedError] = jest.mocked(captureException).mock.calls[0] ?? [];
+  expect(capturedError).toBeInstanceOf(Error);
+  if (capturedError instanceof Error) expect(capturedError.name).toBe('UnknownError');
 });

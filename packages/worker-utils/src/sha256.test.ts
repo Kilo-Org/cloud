@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
-import { sha256Hex } from './sha256';
+import { createHash } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import { sha256Hex, sha384Hex, sha512Hex } from './sha256';
 
 describe('sha256Hex', () => {
   it('produces the canonical lowercase hex digest', async () => {
@@ -15,5 +16,13 @@ describe('sha256Hex', () => {
     await expect(sha256Hex('你好')).resolves.toBe(
       '670d9743542cae3ea7ebe36af56bd53648b0a1126162e78d81a32934a711302e'
     );
+  });
+});
+
+describe('SHA-2 hex digests', () => {
+  it.each(['', 'abc', 'café'])('hashes UTF-8 bytes for %j', async value => {
+    expect(await sha256Hex(value)).toBe(createHash('sha256').update(value).digest('hex'));
+    expect(await sha384Hex(value)).toBe(createHash('sha384').update(value).digest('hex'));
+    expect(await sha512Hex(value)).toBe(createHash('sha512').update(value).digest('hex'));
   });
 });

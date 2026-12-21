@@ -13,6 +13,7 @@ jest.mock('@kilocode/web-shared/lib/creditExpiration', () => ({
   processLocalExpirations: jest.fn(),
   processOrganizationExpirations: jest.fn(),
   processOrganizationExpirationsBatch: jest.fn(),
+  processUserExpirationsBatch: jest.fn(),
 }));
 jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
   createScheduledJobRun: jest.fn(() => ({ runId: 'run-id' })),
@@ -32,6 +33,7 @@ import {
   processLocalExpirations,
   processOrganizationExpirations,
   processOrganizationExpirationsBatch,
+  processUserExpirationsBatch,
 } from '@kilocode/web-shared/lib/creditExpiration';
 import { GET, maxDuration } from './route';
 
@@ -76,12 +78,13 @@ describe('credit expiry cron', () => {
     expect(users.limit).toHaveBeenCalledWith(101);
     expect(orgs.limit).toHaveBeenCalledWith(101);
     expect(users.orderBy).toHaveBeenCalledWith(expect.anything(), expect.anything());
-    expect(processLocalExpirations).toHaveBeenCalledWith('user', expect.any(Date));
+    expect(processUserExpirationsBatch).toHaveBeenCalledWith([{ id: 'user' }], expect.any(Date));
+    expect(processLocalExpirations).not.toHaveBeenCalled();
     expect(processOrganizationExpirationsBatch).toHaveBeenCalledWith(
       [{ id: 'org' }],
       expect.any(Date)
     );
-    expect(jest.mocked(processLocalExpirations).mock.calls[0][1]).toBe(
+    expect(jest.mocked(processUserExpirationsBatch).mock.calls[0][1]).toBe(
       jest.mocked(processOrganizationExpirationsBatch).mock.calls[0][1]
     );
   });
@@ -97,8 +100,12 @@ describe('credit expiry cron', () => {
       hasMore: true,
     });
     expect(db.select).toHaveBeenCalledTimes(4);
-    expect(processLocalExpirations).toHaveBeenCalledTimes(200);
+    expect(processLocalExpirations).not.toHaveBeenCalled();
+    expect(processUserExpirationsBatch).toHaveBeenCalledTimes(2);
     expect(processOrganizationExpirationsBatch).toHaveBeenCalledTimes(2);
+    for (const [users] of jest.mocked(processUserExpirationsBatch).mock.calls) {
+      expect(users).toHaveLength(100);
+    }
     for (const [orgs] of jest.mocked(processOrganizationExpirationsBatch).mock.calls) {
       expect(orgs).toHaveLength(100);
     }
@@ -112,10 +119,12 @@ describe('credit expiry cron', () => {
     expect(db.select).toHaveBeenCalledTimes(3);
   });
 
-  it('continues past a failed user reconciliation and reports the run as failed for retry', async () => {
+  it('falls back to per-user reconciliation when a user batch fails', async () => {
     queueBatch([{ id: 'failing-user' }, { id: 'user' }]);
     queueBatch([{ id: 'org' }]);
+    const batchFailure = new Error('user batch failed');
     const failure = new Error('reconcile failed');
+    jest.mocked(processUserExpirationsBatch).mockRejectedValueOnce(batchFailure);
     jest.mocked(processLocalExpirations).mockRejectedValueOnce(failure);
     const response = await GET(request());
     expect(response.status).toBe(500);
@@ -125,11 +134,17 @@ describe('credit expiry cron', () => {
       organizationsProcessed: 1,
       hasMore: false,
     });
-    expect(processLocalExpirations).toHaveBeenCalledTimes(2);
+    expect(jest.mocked(processLocalExpirations).mock.calls.map(([id]) => id)).toEqual([
+      'failing-user',
+      'user',
+    ]);
     expect(processOrganizationExpirationsBatch).toHaveBeenCalledWith(
       [{ id: 'org' }],
       expect.any(Date)
     );
+    expect(captureException).toHaveBeenCalledWith(batchFailure, {
+      tags: { source: 'expire_credits_cron' },
+    });
     expect(captureException).toHaveBeenCalledWith(failure, {
       tags: { source: 'expire_credits_cron' },
       extra: { kilo_user_id: 'failing-user' },

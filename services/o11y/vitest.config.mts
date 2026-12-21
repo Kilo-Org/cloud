@@ -1,5 +1,5 @@
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 export default defineConfig({
   plugins: [
@@ -7,6 +7,7 @@ export default defineConfig({
       wrangler: { configPath: './wrangler.jsonc' },
       remoteBindings: false,
       miniflare: {
+        bindings: { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key' },
         // Worker unit tests resolve the STS binding to the stub below instead of the deployed
         // broker. The binding names the `SecretsBroker` entrypoint, so the stub exports it.
         serviceBindings: { STS: 'sts-stub' },
@@ -30,4 +31,8 @@ export default defineConfig({
       },
     }),
   ],
+  test: {
+    // Node-only suites (shell helper tests) run in vitest.node.config.ts.
+    exclude: [...configDefaults.exclude, 'src/**/*.node.test.ts'],
+  },
 });

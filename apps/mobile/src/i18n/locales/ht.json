@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "Byenvini",
+    "subtitle": "Konekte pou kontinye nan Kilo.",
     "logo": "Logo Kilo a",
-    "openSignInPageInBrowser": "Louvri paj koneksyon an nan navigatè a",
     "organizationUsesSso": "Òganizasyon ou an itilize otantifikasyon inik.",
     "continueWithSso": "Kontinye ak SSO",
     "useDifferentEmail": "Sèvi ak yon lòt adrès imèl",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "Si adrès sa a kalifye, kòd la ap rive nan yon minit pou pi ta.",
     "verifyCode": "Verifye kòd la",
     "resendCode": "Voye kòd la ankò",
-    "termsPrefix": "Lè ou kontinye, ou dakò ak ",
-    "termsInSentence": "Kondisyon sèvis yo",
-    "terms": "Kondisyon nou yo",
-    "termsConnector": " ak ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Plis opsyon koneksyon",
     "passkeyCancelled": "Yo anile koneksyon ak kle aksè. Eseye ankò.",
     "passkeyNotFound": "Pa gen okenn kle aksè ki anrejistre pou aparèy sa a. Konekte ak Apple, Google oswa imèl ou pito.",
@@ -258,7 +253,8 @@
     "codeSent": "Kòd voye",
     "pleaseEnterEmail": "Tanpri antre adrès imèl ou.",
     "signInCodeField": "Kòd koneksyon",
-    "or": "oswa"
+    "or": "oswa",
+    "termsLeadIn": "Lè ou kontinye, ou dakò ak:"
   },
   "pendingLink": {
     "description": "Gen yon kont ki deja itilize {{email}}. Konekte ak youn nan metòd li yo pou ajoute {{provider}}.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "Metòd koneksyon",
-      "unlink": "Retire lyen",
-      "unlinkProvider": "Retire lyen {{provider}}",
-      "unlinkTitle": "Retire lyen {{provider}}?",
-      "unlinkMessage": "Ou p ap ka konekte ak {{provider}} ankò. Lòt metòd ou yo ap rete jan yo ye a.",
-      "unlinked": "Lyen {{provider}} retire",
-      "lastMethod": "Ou pa ka retire lyen sèl metòd koneksyon ou a. Lye yon lòt metòd anvan.",
-      "notLinked": "{{provider}} pa gen lyen ak kont ou ankò.",
       "linkAnother": "Lye yon lòt founisè",
       "linkAnotherSubtitle": "Ouvri paj kont ki konekte yo sou kilo.ai",
       "emptyTitle": "Pa gen metòd koneksyon",
@@ -431,7 +420,6 @@
       "testIncomplete": "Founisè a fini tès la anvan li te konplete. Eseye ankò.",
       "testUnsupportedProvider": "Founisè sa a pa sipòte ankò. Retire kle a.",
       "testUnreadableKey": "Kle ki anrejistre a pa t kapab li. Eseye ankò pita.",
-      "testDeprecatedProvider": "Founisè sa a pa rekòmande ankò, kidonk kle li pa ka teste.",
       "keyManagedByCodingPlan": "Yon plan kodaj jere kle founisè sa a, epi kle a se lekti sèlman. Anile plan kodaj la pou ajoute pwòp kle ou.",
       "providerUnavailable": "Founisè sa a poko disponib, kidonk ou pa ka ajoute yon kle pou li.",
       "testFailed": "Tès kle a echwe. Eseye ankò.",
@@ -448,7 +436,6 @@
       "privateKeyBlockRequired": "Kole tout blòk kle a, soti nan liy BEGIN rive nan liy END.",
       "privateKeyEncrypted": "Blòk kle sa a pwoteje pa yon pasfraz. Kole yon kle kont sèvis ki pa gen pasfraz.",
       "names": {
-        "codestral": "Ansyen Codestral sèlman",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Konekte ak ChatGPT)",
         "xiaomi": "Xiaomi (peye selon itilizasyon)",
@@ -3337,11 +3324,9 @@
     "aiProvidersTitle": "Founisè modèl AI",
     "gatewayTitle": "Kilo Gateway (sèvè nou an)",
     "crashReportingTitle": "Rapò pann",
-    "crashReportingNote": "Rapò pann yo pa gen foto ekran, sof si pataj opsyonèl la aktive (gade anba a). Nou pa janm anrejistre estrikti eleman ki sou ekran ou a.",
+    "crashReportingNote": "Rapò pann yo pa janm gen foto ekran ni estrikti eleman ki sou ekran ou a.",
     "productAnalyticsTitle": "Analiz itilizasyon aplikasyon an",
     "productAnalyticsNote": "Nou pa voye kontni enstriksyon oswa konvèsasyon yo nan sèvis analiz itilizasyon aplikasyon an.",
-    "errorScreenshotsTitle": "Foto ekran erè ak relèkti sesyon",
-    "errorScreenshotsNote": "Yo maske tèks ak imaj yo sou aparèy ou a anvan yo voye anyen.",
     "installAttributionTitle": "Sous enstalasyon",
     "voiceTranscriptionTitle": "Transkripsyon vwa",
     "retentionPrefix": "Ou ap jwenn tout delè konsèvasyon yo, dwa ou yo ak enfòmasyon pou kontakte nou nan",
@@ -3379,12 +3364,6 @@
     "productAnalyticsWhat": "Evènman nan aplikasyon an (ouvèti, ekran ou gade, fonksyon ou itilize), kalite aparèy la ak vèsyon aplikasyon an.",
     "productAnalyticsWhy": "Mezire pèfòmans aplikasyon an epi konprann kijan moun itilize fonksyon yo.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Foto ekran ki maske lè yon erè rive, ak anrejistreman ki maske pou yon ti echantiyon sesyon.",
-    "errorScreenshotsWhy": "Wè sa aplikasyon an te afiche lè yon pwoblèm te rive.",
-    "performanceProfilingTitle": "Pwofil pèfòmans",
-    "performanceProfilingWhat": "Pwofil CPU soti nan yon ti echantiyon sesyon, ki gen non fonksyon ak pil apèl ladan yo.",
-    "performanceProfilingWhy": "Jwenn epi repare kòd ki ralanti aplikasyon an.",
-    "performanceProfilingNote": "Pwofil yo pran non fonksyon ak pil apèl, pa janm enstriksyon w ni kontni konvèsasyon w.",
     "installAttributionWhat": "Sous enstalasyon ak idantifyan kanpay.",
     "installAttributionWhy": "Konprann ki sous ki mennen nouvo itilizatè yo nan aplikasyon an.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3876,8 @@
     "signInTimedOut": "Tan pou konekte a fini. Tanpri eseye ankò.",
     "tooManySignInAttempts": "Twòp tantativ koneksyon. Tanpri tann epi eseye ankò.",
     "emailLinkSent": "Nou voye yon lyen koneksyon nan imèl ou. Louvri l pou w konekte, oswa itilize '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Kòd koneksyon yo pa disponib tanporèman pou imèl sa a. Itilize lyen koneksyon ki nan bwat resepsyon ou oswa '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Kòd koneksyon yo pa disponib tanporèman pou imèl sa a. Itilize lyen koneksyon ki nan bwat resepsyon ou oswa '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Twòp koneksyon aktif. Dekonekte sou yon aparèy nan app.kilo.ai/account/sessions epi eseye ankò nan anviwon 20 minit."
   },
   "models": {
     "auto": {
@@ -4978,7 +4958,23 @@
     "historyPartialNotice": "Itilizasyon anvan {{date}} poko disponib, kidonk total sa yo ka pa konplè.",
     "historyNotBuiltNotice": "Istwa itilizasyon poko disponib.",
     "viewDetails": "Wè detay itilizasyon",
-    "orgSelfEntryTitle": "Itilizasyon ou"
+    "orgSelfEntryTitle": "Itilizasyon ou",
+    "viewPicker": "Vi itilizasyon",
+    "compute": {
+      "title": "Depans kalkil",
+      "groupPicker": "Gwoupe depans kalkil",
+      "byDay": "Pa jou",
+      "bySession": "Pa sesyon",
+      "payerPersonal": "Kont pèsonèl",
+      "payerNotice": "Peye pa: {{payer}}. Depans modèl yo endike separeman. Dat yo itilize UTC.",
+      "emptyTitle": "Pa gen depans kalkil nan peryòd sa a.",
+      "truncated": "Gen plis depans disponib. Chwazi yon peryòd dat pi kout pou wè yo.",
+      "sharedSession": "Kalkil pataje oswa pa asiyen",
+      "unassignedMember": "Pa asiyen",
+      "page": "Paj {{page}} · Jiska 100 liy",
+      "previous": "Anvan",
+      "next": "Apre"
+    }
   },
   "integrations": {
     "title": "Entegrasyon",
@@ -5178,17 +5174,20 @@
         "description": "Detekte tantativ pou chanje enstriksyon yo oswa pou fè modèl la soti nan kad li."
       },
       "pii": {
-        "label": "PII ak sekrè"
+        "label": "PII ak sekrè",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Kle API",
+      "contactInformation": "Enfòmasyon pou kontakte",
       "personalData": {
         "label": "Done pèsonèl",
         "description": "Non, adrès imèl, nimewo telefòn."
       },
       "secrets": {
         "label": "Sekrè",
-        "description": "Kle API, jeton, modpas."
+        "description": "Kle API, jeton."
       }
     }
   },
@@ -5243,5 +5242,24 @@
       "notifications": "alèt|notifikasyon",
       "privacy": "analiz|swivi|konfidansyalite"
     }
+  },
+  "codingPlans": {
+    "title": "Plan Kodaj",
+    "profileSubtitle": "Gade abònman ou yo nan Plan Kodaj",
+    "intro": "Plan founisè yo peye ak Kilo Credits.",
+    "emptyTitle": "Pa gen Plan Kodaj",
+    "emptyDescription": "Plan Kodaj ou abònman yo ap parèt isit la.",
+    "sectionLive": "Plan aktif yo",
+    "sectionEnded": "Plan ki fini yo",
+    "statusCanceled": "Anile",
+    "priceMonthly": "{{amount}} pa mwa",
+    "priceForDays": "{{amount}} chak {{days}} jou",
+    "billingDateEndedAt": "Fini sou",
+    "billingDateGraceExpires": "Gras la ekspire",
+    "billingDateAccessEnds": "Aksè a fini",
+    "billingDateRenewsAt": "Renouvle sou",
+    "attentionPastDue": "Rekiperasyon peman obligatwa anvan {{date}}.",
+    "attentionPendingCancellation": "Aksè a rete aktif jiska {{date}}.",
+    "staleRefresh": "Pa t kapab rafrechi Plan Kodaj ou yo."
   }
 }

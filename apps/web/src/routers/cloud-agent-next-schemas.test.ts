@@ -1004,8 +1004,6 @@ describe('prepare session sandbox selection', () => {
   const allocations = SELECTABLE_SANDBOX_ALLOCATIONS;
   const requests: SelectableSandboxAllocationRequest[] = [
     ...allocations.map(allocation => getSandboxAllocationRequest(allocation)),
-    { provider: { id: 'vercel', account: 'byoc' }, instanceType: 'small' },
-    { provider: { id: 'vercel', account: 'byoc' }, instanceType: 'large' },
   ];
 
   it.each(['isolated-standard', getSandboxAllocationRequest('isolated-standard')])(
@@ -1047,6 +1045,11 @@ describe('prepare session sandbox selection', () => {
   it.each([
     'default',
     'vercel-medium',
+    // Retired Vercel compute is not selectable.
+    'vercel-small',
+    'vercel-large',
+    { provider: { id: 'vercel', account: 'byoc' }, instanceType: 'small' },
+    { provider: { id: 'vercel', account: 'byoc' }, instanceType: 'large' },
     '',
     null,
     2,
@@ -1351,6 +1354,61 @@ describe('basePrepareSessionNextSchema config caps', () => {
     const overCap = { ...atCap, 'extra.md': 'x' };
     expect(accepts({ runtimeSkills: [skillWithFiles(atCap)] })).toBe(true);
     expect(accepts({ runtimeSkills: [skillWithFiles(overCap)] })).toBe(false);
+  });
+
+  it('rejects unsafe skill companion file paths and case-folded duplicates', () => {
+    expect(accepts({ runtimeSkills: [skillWithFiles({ 'notes.md': 'x' })] })).toBe(true);
+    expect(accepts({ runtimeSkills: [skillWithFiles({ '': 'x' })] })).toBe(false);
+    expect(accepts({ runtimeSkills: [skillWithFiles({ '../escape.md': 'x' })] })).toBe(false);
+    expect(accepts({ runtimeSkills: [skillWithFiles({ 'nested/../escape.md': 'x' })] })).toBe(
+      false
+    );
+    expect(accepts({ runtimeSkills: [skillWithFiles({ 'SKILL.md': 'x' })] })).toBe(false);
+    expect(accepts({ runtimeSkills: [skillWithFiles({ 'skill.md': 'x' })] })).toBe(false);
+    expect(accepts({ runtimeSkills: [skillWithFiles({ 'bad name.md': 'x' })] })).toBe(false);
+    expect(accepts({ runtimeSkills: [skillWithFiles({ 'Notes.md': 'x', 'notes.md': 'y' })] })).toBe(
+      false
+    );
+  });
+
+  it('caps runtime skills at 50 and runtime agents at 20 entries', () => {
+    const skill = (index: number) => ({ name: `skill-${index}`, rawMarkdown: 'body' });
+    const agent = (index: number) => ({
+      slug: `agent-${index}`,
+      name: `Agent ${index}`,
+      config: {},
+    });
+    const skills = (count: number) => Array.from({ length: count }, (_, index) => skill(index));
+    const agents = (count: number) => Array.from({ length: count }, (_, index) => agent(index));
+
+    expect(accepts({ runtimeSkills: skills(50) })).toBe(true);
+    expect(accepts({ runtimeSkills: skills(51) })).toBe(false);
+    expect(accepts({ runtimeAgents: agents(20) })).toBe(true);
+    expect(accepts({ runtimeAgents: agents(21) })).toBe(false);
+  });
+
+  it('rejects reserved CLI agent slugs in runtime agents', () => {
+    for (const slug of ['plan', 'code', 'custom', 'general', 'build']) {
+      expect(accepts({ runtimeAgents: [{ slug, name: 'Reserved', config: {} }] })).toBe(false);
+    }
+    expect(accepts({ runtimeAgents: [{ slug: 'my-agent', name: 'Custom', config: {} }] })).toBe(
+      true
+    );
+  });
+
+  it('validates runtime agent permissions at the web boundary', () => {
+    const withPermission = (permission: unknown) => ({
+      runtimeAgents: [{ slug: 'my-agent', name: 'Custom', config: { permission } }],
+    });
+
+    expect(accepts(withPermission('allow'))).toBe(true);
+    expect(accepts(withPermission({ edit: 'deny', bash: { 'git *': 'ask' } }))).toBe(true);
+    expect(accepts(withPermission({ edit: null }))).toBe(true);
+
+    expect(accepts(withPermission('sometimes'))).toBe(false);
+    expect(accepts(withPermission({ edit: 'sometimes' }))).toBe(false);
+    expect(accepts(withPermission({ bash: { 'git *': true } }))).toBe(false);
+    expect(accepts(withPermission(['allow']))).toBe(false);
   });
 
   it('caps environment variables at 50 entries', () => {

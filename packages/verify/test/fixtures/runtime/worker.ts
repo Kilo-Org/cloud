@@ -112,6 +112,9 @@ const revocation: RevocationFeedSource = {
   async list() {
     return LIST_BYTES;
   },
+  async lists(listHashes) {
+    return listHashes.map(() => LIST_BYTES);
+  },
 };
 
 /** The fixture's UTS key set is always freshly read. */

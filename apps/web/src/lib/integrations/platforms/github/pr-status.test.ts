@@ -268,6 +268,7 @@ describe('fetchPullRequestObservations', () => {
     expect(mockOctokitConstructor).toHaveBeenCalledWith({
       auth: 'installation-token',
       request: { signal: expect.any(AbortSignal) },
+      log: expect.any(Object),
     });
   });
 
@@ -281,6 +282,7 @@ describe('fetchPullRequestObservations', () => {
     expect(mockOctokitConstructor).toHaveBeenCalledWith({
       auth: 'installation-token',
       request: { signal: expect.any(AbortSignal), fetch: egress },
+      log: expect.any(Object),
     });
   });
 
@@ -924,6 +926,7 @@ describe('fetchPullRequestObservations', () => {
     expect(mockOctokitConstructor).toHaveBeenCalledWith({
       auth: 'installation-token',
       request: { signal: controller.signal },
+      log: expect.any(Object),
     });
   });
 

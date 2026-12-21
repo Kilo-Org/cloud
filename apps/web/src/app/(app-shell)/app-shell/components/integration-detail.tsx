@@ -15,9 +15,9 @@ type AppShellIntegrationDetailsProps = {
   /** True for an organization owner/admin, which Slack shows as edit authority. */
   canManage: boolean;
   /**
-   * True for a role that may manage organization billing, which GitLab and
-   * Linear show as edit authority: the same role set their connect routes and
-   * procedures enforce.
+   * True for a role that may manage organization billing, which GitLab shows
+   * as edit authority: the same role set its connect routes and procedures
+   * enforce.
    */
   canManageBilling: boolean;
   success: boolean;
@@ -80,7 +80,7 @@ export function AppShellIntegrationDetails({
           organizationId={organizationId}
           success={success}
           error={error}
-          canManage={canManageBilling}
+          canManage={canManage}
           connectPath={buildAppShellConnectPath('linear', { organizationId })}
         />
       );

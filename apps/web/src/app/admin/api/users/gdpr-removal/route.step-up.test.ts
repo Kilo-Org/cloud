@@ -14,6 +14,8 @@ import { eq } from 'drizzle-orm';
 import { passkey_credentials, session_step_up_proofs } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
+
 import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { scopedWebSessionCookie } from '@kilocode/web-shared/tests/helpers/scoped-web-session.helper';
@@ -24,11 +26,14 @@ import { POST } from './route';
 const route = '/admin/api/users/gdpr-removal';
 const webSessionId = crypto.randomUUID();
 const pepper = 'gdpr-removal-session-pepper';
-const originalSwitch = process.env.ADMIN_STEP_UP_ENABLED;
 const mockedEnqueue = jest.mocked(enqueueUserDeletionTargets);
 
+beforeEach(() => {
+  setAdminStepUpEnabledForTest(true);
+});
+
 afterEach(() => {
-  process.env.ADMIN_STEP_UP_ENABLED = originalSwitch;
+  setAdminStepUpEnabledForTest(undefined);
   mockHeaders.mockReset();
   mockedEnqueue.mockReset();
 });
@@ -101,8 +106,8 @@ async function consumedAt(proofId: string) {
 
 describe('POST /admin/api/users/gdpr-removal operation proof', () => {
   it('refuses a proof minted for another account without spending it or enqueuing', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
     const { operator, credentialId } = await removalOperator();
+
     const confirmed = await insertTestUser();
     const other = await insertTestUser();
     const proof = await proofFor(operator.id, credentialId, confirmed.id);
@@ -121,8 +126,8 @@ describe('POST /admin/api/users/gdpr-removal operation proof', () => {
   });
 
   it('enqueues the account the proof names and spends it', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
     const { operator, credentialId } = await removalOperator();
+
     const target = await insertTestUser();
     const proof = await proofFor(operator.id, credentialId, target.id);
     mockedEnqueue.mockResolvedValue([{ status: 'enqueued', requestId: 'request-1' }]);

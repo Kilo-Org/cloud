@@ -5,7 +5,21 @@ import {
   relayAudit,
   type AuditEvent,
 } from '@kilocode/sts-contracts';
-import { and, asc, between, count, desc, eq, gt, lt, lte, or, sql } from 'drizzle-orm';
+import {
+  advanceAuditWatermark,
+  insertAuditEvent,
+  isStalePastAlarm,
+  pruneAuditEventsIfDue,
+  readAuditPruneAt,
+  readAuditWatermark,
+  recordAuditPrune,
+  scheduleAlarmAt as armAlarmAt,
+  selectAuditEventRelayRows,
+  selectLatestAuditSeq,
+  shouldReplaceAlarm,
+  STALE_ALARM_GRACE_MS,
+} from '@kilocode/worker-utils';
+import { and, asc, between, count, desc, eq, gt, lte, or, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import {
   AUDIT_RETENTION_MS,
@@ -13,13 +27,9 @@ import {
   RELAY_DELAY_MS,
   RELAY_RETRY_MS,
 } from '../constants';
-import { auditEvent, auditPrune, auditWatermark } from '../db/audit-tables';
+import { auditEvent } from '../db/audit-tables';
 import { bundleDeliveredKey } from '../db/bundle-schema';
-import { isValidatedAuditEvent } from './events';
-
-/** Rows deleted per statement, and statements per prune, so one alarm stays short. */
-const PRUNE_BATCH_ROWS = 5_000;
-const PRUNE_MAX_BATCHES = 10;
+import { BUNDLE_DELIVERED_EVENT_TYPE, isValidatedAuditEvent } from './events';
 
 /** KV key: every audit row at or below this sequence is indexed in `bundle_delivered_key`. */
 export const BUNDLE_DELIVERED_KEY_CHECKPOINT = 'bundle-delivered-key-index-v1-through-seq';
@@ -52,11 +62,17 @@ function readLiveIndexedSuffix(kv: DurableObjectStorage['kv']): LiveIndexedSuffi
 /** One secret key a `bundle.delivered` event names, and whether it proved own-folder provenance. */
 export type BundleDeliveredKeyProjection = { key: string; ownFolder: 0 | 1 };
 
-/** The `json_each` values `insertDeliveredKeys` binds for `rows`, as one JSON string. */
+/**
+ * The `json_each` values `insertDeliveredKeys` binds for `rows`, as one JSON string: a
+ * prototype-safe object mapping each (already deduplicated) key to its `0 | 1`
+ * own-folder flag, so SQLite exposes the pair as the scalar `key`/`atom` columns.
+ */
 export function bundleDeliveredKeyValuesJson(
   rows: readonly BundleDeliveredKeyProjection[]
 ): string {
-  return JSON.stringify(rows.map(row => [row.key, row.ownFolder]));
+  const values = Object.create(null) as Record<string, 0 | 1>;
+  for (const row of rows) values[row.key] = row.ownFolder;
+  return JSON.stringify(values);
 }
 
 /**
@@ -71,7 +87,7 @@ export function bundleDeliveredKeyValuesJson(
  * rather than swallow it as zero hits.
  */
 export function projectBundleDeliveredKeys(event: AuditEvent): Array<BundleDeliveredKeyProjection> {
-  if (event.type !== 'ai.kilo.sts.bundle.delivered') return [];
+  if (event.type !== BUNDLE_DELIVERED_EVENT_TYPE) return [];
   const attributes: unknown = event.data?.attributes;
   if (typeof attributes !== 'object' || attributes === null || Array.isArray(attributes)) {
     throw new Error('malformed bundle.delivered audit attributes');
@@ -222,25 +238,13 @@ export class AuditLog {
 
   #seedLatestSeq(): number {
     if (this.#latestSeq !== undefined) return this.#latestSeq;
-    const newest = this.db
-      .select({ seq: auditEvent.seq })
-      .from(auditEvent)
-      .orderBy(desc(auditEvent.seq))
-      .limit(1)
-      .get();
-    this.#latestSeq = Math.max(this.watermark(), newest?.seq ?? 0);
+    const newest = selectLatestAuditSeq(this.storage);
+    this.#latestSeq = Math.max(this.watermark(), newest ?? 0);
     return this.#latestSeq;
   }
 
   #insertJson(eventJson: string): number {
-    const rows = this.storage.sql
-      .exec<{ seq: number }>(
-        'INSERT INTO audit_event (event, created_at) VALUES (?, ?) RETURNING seq',
-        eventJson,
-        Date.now()
-      )
-      .toArray();
-    const seq = rows[0].seq;
+    const seq = insertAuditEvent(this.storage, eventJson, Date.now());
     this.#latestSeq = seq;
     this.#markValidated(seq);
     return seq;
@@ -281,14 +285,7 @@ export class AuditLog {
         // read to reseed from committed rows only.
         this.#latestSeq = undefined;
         for (const eventJson of eventJsons) {
-          const inserted = this.storage.sql
-            .exec<{ seq: number }>(
-              'INSERT INTO audit_event (event, created_at) VALUES (?, ?) RETURNING seq',
-              eventJson,
-              Date.now()
-            )
-            .toArray()[0];
-          if (inserted !== undefined) this.#markValidated(inserted.seq);
+          this.#markValidated(insertAuditEvent(this.storage, eventJson, Date.now()));
         }
       } catch (error) {
         this.#invalidateCaches();
@@ -335,54 +332,45 @@ export class AuditLog {
             ? this.#checkpoint
             : (store.get<number>(BUNDLE_DELIVERED_KEY_CHECKPOINT) ?? 0);
         if (isDefaultKv) this.#checkpoint = checkpoint;
-        const inserted = this.storage.sql
-          .exec<{ seq: number }>(
-            'INSERT INTO audit_event (event, created_at) VALUES (?, ?) RETURNING seq',
-            eventJson,
-            now
-          )
-          .toArray()[0];
-        this.insertDeliveredKeysJson(inserted.seq, valuesJson);
+        const inserted = insertAuditEvent(this.storage, eventJson, now);
+        this.insertDeliveredKeysJson(inserted, valuesJson);
         finalCheckpoint = checkpoint;
         finalHasLiveSuffix = isDefaultKv ? this.#hasLiveSuffix : undefined;
-        // `seq` is autoincrement, so `checkpoint === inserted.seq - 1` proves no unindexed row
-        // exists below `inserted.seq` without an extra SQL read on the steady-state hot path.
-        let contiguous = checkpoint === inserted.seq - 1;
-        let previousSeq = inserted.seq - 1;
+        // `seq` is autoincrement, so `checkpoint === inserted - 1` proves no unindexed row
+        // exists below `inserted` without an extra SQL read on the steady-state hot path.
+        let contiguous = checkpoint === inserted - 1;
+        let previousSeq = inserted - 1;
         if (!contiguous) {
           const previous = this.storage.sql
             .exec<{ seq: number }>(
               'SELECT seq FROM audit_event WHERE seq < ? ORDER BY seq DESC LIMIT 1',
-              inserted.seq
+              inserted
             )
             .toArray()[0];
           previousSeq = previous?.seq ?? 0;
           contiguous = checkpoint === previousSeq;
         }
         if (contiguous) {
-          store.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, inserted.seq);
-          finalCheckpoint = inserted.seq;
+          store.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, inserted);
+          finalCheckpoint = inserted;
           if (!(isDefaultKv && this.#hasLiveSuffix === false)) {
             store.delete(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX);
           }
           finalHasLiveSuffix = false;
         } else {
           const suffix = readLiveIndexedSuffix(store);
-          if (
-            suffix !== undefined &&
-            (suffix.end === inserted.seq - 1 || suffix.end === previousSeq)
-          ) {
-            store.put(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX, { start: suffix.start, end: inserted.seq });
+          if (suffix !== undefined && (suffix.end === inserted - 1 || suffix.end === previousSeq)) {
+            store.put(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX, { start: suffix.start, end: inserted });
           } else {
             store.put(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX, {
-              start: inserted.seq,
-              end: inserted.seq,
+              start: inserted,
+              end: inserted,
             });
           }
           finalHasLiveSuffix = true;
         }
-        options?.onCommit?.(inserted.seq, now);
-        return inserted.seq;
+        options?.onCommit?.(inserted, now);
+        return inserted;
       });
     } catch (error) {
       this.#invalidateCaches();
@@ -510,10 +498,10 @@ export class AuditLog {
   }
 
   private insertDeliveredKeysJson(seq: number, valuesJson: string): void {
-    if (valuesJson === '[]') return;
+    if (valuesJson === '{}') return;
     this.storage.sql.exec(
       `INSERT OR IGNORE INTO bundle_delivered_key (seq, key, own_folder)
-       SELECT ?, json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)`,
+       SELECT ?, key, atom FROM json_each(?)`,
       seq,
       valuesJson
     );
@@ -535,29 +523,33 @@ export class AuditLog {
     return Math.max(0, latest - relayed);
   }
 
-  /** Sends every unrelayed row as batches of `stream`; throws when the queue refuses one. */
-  async relay(stream: string): Promise<number> {
+  /** Sends unrelayed rows as batches of `stream`; throws when the queue refuses one. */
+  async relay(stream: string, options?: { maxBatches?: number }): Promise<number> {
     try {
+      let validatedThroughSeq = 0;
+      let fetchedBatches = 0;
+      const maxBatches = options?.maxBatches;
       return await relayAudit<string>({
         store: {
-          nextRows: (afterSeq, limit) =>
-            this.storage.sql
-              .exec<{ seq: number; event: string }>(
-                'SELECT seq, event FROM audit_event WHERE seq > ? ORDER BY seq ASC LIMIT ?',
-                afterSeq,
-                limit
-              )
-              .toArray(),
+          nextRows: (afterSeq, limit) => {
+            if (maxBatches !== undefined && fetchedBatches >= maxBatches) return [];
+            fetchedBatches += 1;
+            return selectAuditEventRelayRows(this.storage, afterSeq, limit);
+          },
           watermark: () => this.watermark(),
           advanceWatermark: toSeq => this.#advanceWatermark(toSeq),
         },
         stream,
         encode: ({ stream: batchStream, fromSeq, toSeq, rows }) => {
           // Rows written before this isolate started may come from an older schema or build:
-          // revalidate them against the current `AuditEventSchema` so an unrelayable row fails
-          // closed with the watermark unchanged instead of quarantining a batch downstream.
-          if (this.#validatedFromSeq === null || fromSeq < this.#validatedFromSeq) {
+          // revalidate each row at most once (never again when `relayAudit` splits an oversized
+          // batch) so an unrelayable row fails closed without multiplying CPU work on splits.
+          if (
+            (this.#validatedFromSeq === null || fromSeq < this.#validatedFromSeq) &&
+            toSeq > validatedThroughSeq
+          ) {
             for (const raw of rows) AuditEventSchema.parse(JSON.parse(raw));
+            validatedThroughSeq = toSeq;
           }
           return encodePrevalidatedAuditBatchJson({
             stream: batchStream,
@@ -577,11 +569,7 @@ export class AuditLog {
   }
 
   #advanceWatermark(toSeq: number): void {
-    this.db
-      .insert(auditWatermark)
-      .values({ id: 1, relayedSeq: toSeq })
-      .onConflictDoUpdate({ target: auditWatermark.id, set: { relayedSeq: toSeq } })
-      .run();
+    advanceAuditWatermark(this.storage, toSeq);
     this.#relayedSeq = toSeq;
   }
 
@@ -630,7 +618,7 @@ export class AuditLog {
     const capped = rows.length > 5_000;
     for (const row of rows) {
       if (row.seq > watermark) unrelayedCount += 1;
-      if (capped || row.event.type !== 'ai.kilo.sts.bundle.delivered') continue;
+      if (capped || row.event.type !== BUNDLE_DELIVERED_EVENT_TYPE) continue;
       try {
         const projected = projectBundleDeliveredKeys(row.event);
         if (
@@ -774,8 +762,8 @@ export class AuditLog {
 
   /** When the next prune is due; a log that never pruned is due now. */
   nextPruneAt(): number {
-    const row = this.db.select().from(auditPrune).where(eq(auditPrune.id, 1)).get();
-    return row === undefined ? 0 : row.prunedAt + this.retention.pruneIntervalMs;
+    const prunedAt = readAuditPruneAt(this.storage);
+    return prunedAt === null ? 0 : prunedAt + this.retention.pruneIntervalMs;
   }
 
   /**
@@ -786,26 +774,10 @@ export class AuditLog {
    * A row past the watermark (not yet relayed) is never deleted.
    */
   pruneIfDue(now: number): void {
-    if (now < this.nextPruneAt()) return;
-    const cutoff = now - this.retention.retentionMs;
-    const watermark = this.watermark();
-    for (let batch = 0; batch < PRUNE_MAX_BATCHES; batch += 1) {
-      const oldest = this.db
-        .select({ seq: auditEvent.seq, createdAt: auditEvent.createdAt })
-        .from(auditEvent)
-        .orderBy(asc(auditEvent.seq))
-        .limit(1)
-        .get();
-      if (oldest === undefined || oldest.seq > watermark || oldest.createdAt >= cutoff) {
-        this.recordPrune(now);
-        return;
-      }
-      const upTo = Math.min(watermark, oldest.seq + PRUNE_BATCH_ROWS - 1);
-      this.db
-        .delete(auditEvent)
-        .where(and(between(auditEvent.seq, oldest.seq, upTo), lt(auditEvent.createdAt, cutoff)))
-        .run();
-    }
+    pruneAuditEventsIfDue(this.storage, now, {
+      retentionMs: this.retention.retentionMs,
+      pruneIntervalMs: this.retention.pruneIntervalMs,
+    });
   }
 
   pruneBundleDeliveredKeysIfDue(
@@ -826,7 +798,7 @@ export class AuditLog {
         )
         .toArray()[0];
       if (oldest === undefined || oldest.seq > watermark || oldest.created_at >= cutoff) {
-        this.recordPrune(now);
+        recordAuditPrune(this.storage, now);
         return { pruned: false, more: false };
       }
       // Bound eligible parents to a small primary-key range before joining child rows, so even
@@ -886,7 +858,7 @@ export class AuditLog {
           )
           .toArray()[0];
         more = next !== undefined && next.created_at < cutoff;
-        if (!more) this.recordPrune(now);
+        if (!more) recordAuditPrune(this.storage, now);
       });
       return { pruned: selected.length > 0, more };
     } catch (error) {
@@ -895,35 +867,24 @@ export class AuditLog {
     }
   }
 
-  private recordPrune(now: number): void {
-    this.db
-      .insert(auditPrune)
-      .values({ id: 1, prunedAt: now })
-      .onConflictDoUpdate({ target: auditPrune.id, set: { prunedAt: now } })
-      .run();
-  }
-
   private watermark(): number {
-    const relayed =
-      this.db.select().from(auditWatermark).where(eq(auditWatermark.id, 1)).get()?.relayedSeq ?? 0;
+    const relayed = readAuditWatermark(this.storage);
     this.#relayedSeq = relayed;
     return relayed;
   }
 }
 
+export { isStalePastAlarm, shouldReplaceAlarm, STALE_ALARM_GRACE_MS };
+
 /**
- * Brings the object's alarm forward to `at`, never past an already earlier one; null leaves it.
- * Every object schedules its audit work this way, so a due alarm always moves to the future.
+ * Brings the object's alarm forward to `at`, never past a live earlier one; null leaves it.
+ * A stored alarm further in the past than `STALE_ALARM_GRACE_MS` is treated as abandoned and
+ * overwritten so an object never strands with an unfireable past alarm.
  */
 export async function scheduleAlarmAt(
   storage: DurableObjectStorage,
   at: number | null
 ): Promise<number> {
   if (at === null) return (await storage.getAlarm()) ?? 0;
-  const current = await storage.getAlarm();
-  if (current === null || current > at) {
-    await storage.setAlarm(at);
-    return at;
-  }
-  return current;
+  return armAlarmAt(storage, at);
 }

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  personalGrantRefOf,
   personalGrantSsoAllows,
   personalOriginalConnectionAllows,
 } from '../../src/grants/personal-sso';
@@ -7,10 +8,8 @@ import type { OrgAuthority } from '../../src/sso-authority/ports';
 
 /**
  * The personal-grant SSO decision every grant statement shares. The statement-level wiring
- * (prefetch, outcome mapping) is covered in test/db/personal-grant-sso.test.ts; the
- * original-connection half is pinned here because a personal grant's stored proof cannot be
- * seeded in the schema (`refresh_grants_selected_sso_shape` reserves selected proofs to
- * organization-bound rows) while the decision must still refuse one where it exists.
+ * (proof persistence, prefetch, outcome mapping) is covered in
+ * test/db/personal-grant-sso.test.ts.
  */
 
 const authority = (
@@ -28,7 +27,11 @@ const authority = (
 });
 
 const proof = { connection: 'conn-live', organization: 'workos-org' };
-const meta = { flow: 'first_party_refresh', clientKind: 'first_party' } as const;
+const meta = {
+  flow: 'first_party_refresh',
+  clientKind: 'first_party',
+  grantId: 'grant-telemetry-1',
+} as const;
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -182,6 +185,8 @@ describe('personalGrantSsoAllows domain requirement', () => {
         mode: 'observe',
         hasProof: false,
         clientKind: 'first_party',
+        orgId: 'app-org',
+        grantRef: personalGrantRefOf('grant-telemetry-1'),
       },
       {
         event: 'uts.grant.personal_domain_sso_mismatch',
@@ -189,6 +194,8 @@ describe('personalGrantSsoAllows domain requirement', () => {
         mode: 'enforce',
         hasProof: false,
         clientKind: 'first_party',
+        orgId: 'app-org',
+        grantRef: personalGrantRefOf('grant-telemetry-1'),
       },
     ]);
   });

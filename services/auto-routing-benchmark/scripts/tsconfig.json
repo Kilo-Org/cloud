@@ -12,7 +12,9 @@
   "include": [
     "../src/bindings.d.ts",
     "router-runtime.ts",
+    "capture-probe-templates.ts",
     "router-isolated-worker.ts",
-    "render-deployed-custom-table.ts"
+    "render-deployed-custom-table.ts",
+    "screen-candidates.ts"
   ]
 }

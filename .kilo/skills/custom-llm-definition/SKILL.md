@@ -140,7 +140,14 @@ they become 502 errors.
   `openai` uses Responses, and `openrouter` or unset uses Chat Completions. The gateway does not
   translate between APIs. `api_kinds`, when set, must include that API.
 - **`supports_image_input`** follows the upstream's input modalities, not the model family.
-- **`pricing`** is what Kilo bills users, in custom pricing tiers; leave it unset for free ids.
+- **`pricing`** is what Kilo bills users in USD per million tokens; leave it unset for free ids.
+  Start with `[{"start_context_length":0,"input":1,"output":4,"cache_read":0.1}]`.
+  Each tier applies to the entire request when its input count reaches `start_context_length`;
+  list the tiers in strictly increasing order. `cache_read` and `cache_write` default to `input`;
+  `reasoning` defaults to `output`. Set an explicit `0` for a free token category. Each tier can
+  have `time_adjustments`, for example `[{"days":[1,2,3,4,5],"start":"08:00","end":"12:00","multiplier":2}]`.
+  The first matching UTC window at request start applies (Sunday = 0, end exclusive). A window
+  can specify replacement `pricing` rates instead of a `multiplier`.
   `may_train_on_prompts: false` (requires `pricing`) admits `data_collection: deny` requests; no
   custom LLM ever qualifies for `zdr`.
 
@@ -208,8 +215,8 @@ also drops `none` from an effort list. An effort list yields one variant per acc
   logs. Clients see the catalog's metadata and variants, not the definition's. Map efforts the
   upstream rejects with `reasoning_effort_map`, or declare the supported ones in
   `opencode_settings.reasoning_options` so requests for other efforts skip the partner. Keep
-  `pricing` at or below the catalog price, including OpenRouter's off-peak rates, which tiers
-  cannot express. Set `is_enabled: false` to turn the partner off and keep the row.
+  `pricing` at or below the catalog price, including OpenRouter's off-peak rates. Set
+  `is_enabled: false` to turn the partner off and keep the row.
 
 ## Naming and descriptions
 

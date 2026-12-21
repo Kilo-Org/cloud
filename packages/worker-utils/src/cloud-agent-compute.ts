@@ -4,8 +4,6 @@ export const SANDBOX_USAGE_SKUS = {
   SandboxContainersStandard3: 'cloud-agent-containers-standard-3-2026-09',
   SandboxContainersStandard4: 'cloud-agent-containers-standard-4-2026-09',
   SandboxContainersCodeReview: 'cloud-agent-code-review-2026-07',
-  SandboxVercelSmall: 'cloud-agent-vercel-small-2026-09',
-  SandboxVercelLarge: 'cloud-agent-vercel-large-2026-09',
 } as const;
 
 export const CLOUD_AGENT_CONTAINER_CLASSES = {
@@ -25,3 +23,16 @@ export const CLOUD_AGENT_CONTAINER_SKUS = Object.fromEntries(
     SANDBOX_USAGE_SKUS[className],
   ])
 ) as ContainerSkus;
+
+const USAGE_SERVICE_ROOT = 'cloud-agent-next';
+
+export function usageServiceForSandboxClass(
+  sandboxClassName: keyof typeof SANDBOX_USAGE_SKUS
+): string {
+  const suffix = sandboxClassName.replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase();
+  return `${USAGE_SERVICE_ROOT}-${suffix}`;
+}
+
+export const CODE_REVIEW_CONTAINERS_BILLING_SERVICE = usageServiceForSandboxClass(
+  'SandboxContainersCodeReview'
+);

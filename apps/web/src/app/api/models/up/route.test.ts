@@ -39,7 +39,6 @@ describe('GET /api/models/up', () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
       MODELS_HEALTH_SECRET: 'test-models-monitor-secret',
-      MODELS_HEALTH_RECEIVER_AUTH: 'legacy',
       INTERNAL_AUTH_OBSERVATION_ENABLED: 'true',
       R2_ACCOUNT_ID: 'test-analytics-account',
       CF_ANALYTICS_ENGINE_TOKEN: 'test-analytics-token',

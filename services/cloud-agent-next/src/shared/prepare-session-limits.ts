@@ -103,8 +103,13 @@ const secretPlaintextBytes = (value: unknown): number => {
   }
   if (!isRecord(value)) return 0;
   const data = value.encryptedData;
-  if (typeof data !== 'string') return 0;
-  return Math.max(0, Math.ceil((data.length * 3) / 4) - ENVELOPE_FRAMING_BYTES);
+  if (typeof data === 'string') {
+    return Math.max(0, Math.ceil((data.length * 3) / 4) - ENVELOPE_FRAMING_BYTES);
+  }
+  // A KMS envelope keeps its IV and tag apart, so its ciphertext is the plaintext alone.
+  const ciphertext = value.ciphertext;
+  if (typeof ciphertext === 'string') return Math.ceil((ciphertext.length * 3) / 4);
+  return 0;
 };
 
 /**

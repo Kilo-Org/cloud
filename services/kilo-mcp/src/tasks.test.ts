@@ -1,0 +1,963 @@
+import { describe, expect, it, vi } from 'vitest';
+import catalogJson from '../catalog.json';
+import { createMcpHandler } from './index';
+import {
+  getMcpTask,
+  getMcpTaskResult,
+  mapExecutionStatus,
+  RELATED_TASK_META_KEY,
+  TASKS_EXTENSION_ID,
+} from './tasks';
+import type { Catalog, ForwardedAuth } from './types';
+
+const CATALOG = catalogJson as Catalog;
+const CHILD_ID_1 = 'workspace_33333333-3333-4333-8333-333333333333';
+const CHILD_ID_2 = 'workspace_44444444-4444-4444-8444-444444444444';
+const CHILD_ID_3 = 'workspace_55555555-5555-4555-8555-555555555555';
+const MSG_ID_1 = 'msg_0123456789abABCDEFGHIJKLM1';
+const MSG_ID_2 = 'msg_0123456789abABCDEFGHIJKLM2';
+const MSG_ID_3 = 'msg_0123456789abABCDEFGHIJKLM3';
+const NEXT_CURSOR = '66666666-6666-4666-8666-666666666666';
+
+const CHILD_AUTH: ForwardedAuth = {
+  authorization: 'Bearer tok',
+  kiloUserId: 'u_owner',
+  clientId: 'cloud-agent',
+  cloudAgentAuthority: {
+    version: 1,
+    ownerId: 'u_owner',
+    organizationId: null,
+    parentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+    authorizationId: '22222222-2222-4222-8222-222222222222',
+    expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  },
+};
+
+const GENERAL_AUTH: ForwardedAuth = {
+  authorization: 'Bearer tok',
+  kiloUserId: 'u_owner',
+  clientId: 'client_1',
+};
+
+/** Real `getSession` output only ever sets `execution.status` to `'pending' | 'running'` or `null` with `error: null`. */
+function realGetSessionPayload(
+  sessionId: string,
+  initialMessageId: string,
+  activeStatus: 'pending' | 'running' | null,
+  opts: { title?: string; prompt?: string } = {}
+) {
+  return {
+    sessionId,
+    userId: 'u_owner',
+    title: opts.title ?? 'Child task',
+    initialMessageId,
+    prompt: opts.prompt,
+    execution:
+      activeStatus === null
+        ? null
+        : {
+            id: initialMessageId,
+            status: activeStatus,
+            startedAt: 1766145600000,
+            lastHeartbeat: 1766145900000,
+            processId: null,
+            error: null,
+            health: 'healthy' as const,
+          },
+  };
+}
+
+/** Real `GetMessageResultOutput` carries authoritative terminal status, assistant text, and failure details. */
+function realMessageResultPayload(
+  cloudAgentSessionId: string,
+  messageId: string,
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted',
+  opts: {
+    assistantText?: string;
+    failure?: { stage: string; code: string; retryable: boolean };
+  } = {}
+) {
+  return {
+    cloudAgentSessionId,
+    messageId,
+    status,
+    createdAt: 1766145600000,
+    ...(status === 'completed' || status === 'failed' || status === 'interrupted'
+      ? { terminalAt: 1766145900000 }
+      : { acceptedAt: 1766145650000 }),
+    ...(opts.assistantText !== undefined
+      ? { assistant: { messageId: `assistant_${messageId}`, text: opts.assistantText } }
+      : {}),
+    ...(opts.failure ? { failure: opts.failure } : {}),
+  };
+}
+
+describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
+  it('maps real getMessageResult statuses to SEP-1686 TaskStatus', () => {
+    expect(mapExecutionStatus('queued')).toBe('working');
+    expect(mapExecutionStatus('running')).toBe('working');
+    expect(mapExecutionStatus('completed')).toBe('completed');
+    expect(mapExecutionStatus('failed')).toBe('failed');
+    expect(mapExecutionStatus('interrupted')).toBe('cancelled');
+  });
+
+  it('advertises io.modelcontextprotocol/tasks (without unimplemented requests.tools.call) only on Cloud Agent authority connections', async () => {
+    const handler = createMcpHandler({ catalog: CATALOG, webBaseUrl: 'https://app.kilo.ai' });
+
+    const childInit = (await (
+      await handler(
+        new Request('https://mcp.kiloapps.io/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2025-11-25' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+        }),
+        CHILD_AUTH
+      )
+    ).json()) as { result: { capabilities: { extensions: Record<string, unknown> } } };
+    expect(childInit.result.capabilities.extensions[TASKS_EXTENSION_ID]).toEqual({
+      list: {},
+      cancel: {},
+    });
+
+    const generalInit = (await (
+      await handler(
+        new Request('https://mcp.kiloapps.io/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2025-11-25' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'initialize', params: {} }),
+        }),
+        GENERAL_AUTH
+      )
+    ).json()) as { result: { capabilities: { extensions: Record<string, unknown> } } };
+    expect(generalInit.result.capabilities.extensions[TASKS_EXTENSION_ID]).toBeUndefined();
+
+    const refused = (await (
+      await handler(
+        new Request('https://mcp.kiloapps.io/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2025-11-25' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tasks/list', params: {} }),
+        }),
+        GENERAL_AUTH
+      )
+    ).json()) as { error: { code: number } };
+    expect(refused.error.code).toBe(-32601);
+  });
+
+  it('bridges real listChildSessions, getSession (>16KiB prompt), getMessageResult terminal outcomes, and SEP-1686 rules', async () => {
+    const sessions: Record<string, ReturnType<typeof realGetSessionPayload>> = {
+      [CHILD_ID_1]: realGetSessionPayload(CHILD_ID_1, MSG_ID_1, 'running', {
+        title: 'Running child',
+        prompt: 'x'.repeat(24_000),
+      }),
+      [CHILD_ID_2]: realGetSessionPayload(CHILD_ID_2, MSG_ID_2, null, { title: 'Done child' }),
+      [CHILD_ID_3]: realGetSessionPayload(CHILD_ID_3, MSG_ID_3, null, { title: 'Broken child' }),
+    };
+    const messageResults: Record<string, ReturnType<typeof realMessageResultPayload>> = {
+      [MSG_ID_1]: realMessageResultPayload(CHILD_ID_1, MSG_ID_1, 'running'),
+      [MSG_ID_2]: realMessageResultPayload(CHILD_ID_2, MSG_ID_2, 'completed', {
+        assistantText: 'All checks passed and PR merged.',
+      }),
+      [MSG_ID_3]: realMessageResultPayload(CHILD_ID_3, MSG_ID_3, 'failed', {
+        failure: { stage: 'agent_activity', code: 'assistant_error', retryable: false },
+      }),
+    };
+
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.listChildSessions') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                sessions: [
+                  { cloudAgentSessionId: CHILD_ID_1, initialMessageId: MSG_ID_1 },
+                  { cloudAgentSessionId: CHILD_ID_2, initialMessageId: MSG_ID_2 },
+                  { cloudAgentSessionId: CHILD_ID_3, initialMessageId: MSG_ID_3 },
+                ],
+                nextCursor: NEXT_CURSOR,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+        const rawInput = JSON.parse(url.searchParams.get('input') ?? '{}') as {
+          cloudAgentSessionId?: string;
+        };
+        const payload = rawInput.cloudAgentSessionId
+          ? sessions[rawInput.cloudAgentSessionId]
+          : undefined;
+        if (!payload) {
+          return new Response(
+            JSON.stringify({
+              error: { message: 'Session not found', data: { code: 'NOT_FOUND', httpStatus: 404 } },
+            }),
+            { status: 404, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify({ result: { data: payload } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getMessageResult') {
+        const rawInput = JSON.parse(url.searchParams.get('input') ?? '{}') as {
+          messageId?: string;
+        };
+        const payload = rawInput.messageId ? messageResults[rawInput.messageId] : undefined;
+        return new Response(JSON.stringify({ result: { data: payload } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.interruptSession') {
+        return new Response(
+          JSON.stringify({
+            result: { data: { success: true, message: 'Interrupted.', processesFound: 1 } },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const handler = createMcpHandler({
+      catalog: CATALOG,
+      webBaseUrl: 'https://app.kilo.ai',
+      fetchImpl,
+    });
+
+    const rpc = (method: string, params: Record<string, unknown> = {}) =>
+      handler(
+        new Request('https://mcp.kiloapps.io/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2025-11-25' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+        }),
+        CHILD_AUTH
+      ).then(r => r.json());
+
+    // tasks/list reads real cloudAgentSessionId + initialMessageId -> hydrates authoritative status from getMessageResult
+    const listed = (await rpc('tasks/list')) as {
+      result: { tasks: Array<{ taskId: string; status: string }>; nextCursor?: string };
+    };
+    expect(listed.result.tasks).toMatchObject([
+      { taskId: CHILD_ID_1, status: 'working' },
+      { taskId: CHILD_ID_2, status: 'completed' },
+      { taskId: CHILD_ID_3, status: 'failed' },
+    ]);
+    expect(listed.result.nextCursor).toBe(NEXT_CURSOR);
+
+    // tasks/get parses >16 KiB prompt session cleanly and resolves status via getMessageResult
+    const runningTask = (await rpc('tasks/get', { taskId: CHILD_ID_1 })) as {
+      result: { taskId: string; status: string; pollInterval?: number };
+    };
+    expect(runningTask.result).toMatchObject({
+      taskId: CHILD_ID_1,
+      status: 'working',
+      pollInterval: 5000,
+    });
+
+    // Unknown task ID maps upstream NOT_FOUND to -32602
+    const unknownTask = (await rpc('tasks/get', {
+      taskId: 'workspace_99999999-9999-4999-8999-999999999999',
+    })) as { error: { code: number } };
+    expect(unknownTask.error.code).toBe(-32602);
+
+    // tasks/result blocks while running and returns assistant answer once completed
+    let pollCount = 0;
+    const transitioningFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+        return new Response(JSON.stringify({ result: { data: sessions[CHILD_ID_1] } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      pollCount += 1;
+      const msg =
+        pollCount < 2
+          ? realMessageResultPayload(CHILD_ID_1, MSG_ID_1, 'running')
+          : realMessageResultPayload(CHILD_ID_1, MSG_ID_1, 'completed', {
+              assistantText: 'Finished on poll 2',
+            });
+      return new Response(JSON.stringify({ result: { data: msg } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as unknown as typeof fetch;
+    const waited = await getMcpTaskResult(
+      {
+        auth: CHILD_AUTH,
+        catalog: CATALOG,
+        webBaseUrl: 'https://app.kilo.ai',
+        fetchImpl: transitioningFetch,
+        resultPollIntervalMs: 10,
+        resultMaxWaitMs: 500,
+      },
+      CHILD_ID_1
+    );
+    expect(pollCount).toBe(2);
+    expect(waited._meta[RELATED_TASK_META_KEY]).toEqual({ taskId: CHILD_ID_1 });
+    expect(waited.content[0]!.text).toBe('Finished on poll 2');
+
+    // Wait budget exhausted -> retryable -32000
+    await expect(
+      getMcpTaskResult(
+        {
+          auth: CHILD_AUTH,
+          catalog: CATALOG,
+          webBaseUrl: 'https://app.kilo.ai',
+          fetchImpl,
+          resultPollIntervalMs: 10,
+          resultMaxWaitMs: 25,
+        },
+        CHILD_ID_1
+      )
+    ).rejects.toMatchObject({ code: -32000, data: { retryable: true, status: 'working' } });
+
+    // tasks/result on completed task returns real assistant text
+    const doneResult = (await rpc('tasks/result', { taskId: CHILD_ID_2 })) as {
+      result: {
+        content: Array<{ text: string }>;
+        isError?: boolean;
+        _meta: Record<string, unknown>;
+      };
+    };
+    expect(doneResult.result._meta[RELATED_TASK_META_KEY]).toEqual({ taskId: CHILD_ID_2 });
+    expect(doneResult.result.isError).toBeUndefined();
+    expect(doneResult.result.content[0]!.text).toBe('All checks passed and PR merged.');
+
+    // tasks/result on failed task sets isError: true and surfaces failure details
+    const failedResult = (await rpc('tasks/result', { taskId: CHILD_ID_3 })) as {
+      result: { isError?: boolean; content: Array<{ text: string }> };
+    };
+    expect(failedResult.result.isError).toBe(true);
+    expect(failedResult.result.content[0]!.text).toContain('assistant_error');
+
+    // tasks/cancel on an already-completed task rejects with -32602 per SEP-1686
+    const cancelTerminal = (await rpc('tasks/cancel', { taskId: CHILD_ID_2 })) as {
+      error: { code: number };
+    };
+    expect(cancelTerminal.error.code).toBe(-32602);
+
+    // tasks/cancel on a working task interrupts and returns cancelled
+    const cancelled = (await rpc('tasks/cancel', { taskId: CHILD_ID_1 })) as {
+      result: { taskId: string; status: string };
+    };
+    expect(cancelled.result).toMatchObject({ taskId: CHILD_ID_1, status: 'cancelled' });
+  });
+
+  it('skips NOT_FOUND children in tasks/list but propagates 500 upstream errors instead of returning empty tasks', async () => {
+    const notFoundFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.listChildSessions') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: { sessions: [{ cloudAgentSessionId: CHILD_ID_1, initialMessageId: MSG_ID_1 }] },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          error: { message: 'Not found', data: { code: 'NOT_FOUND', httpStatus: 404 } },
+        }),
+        { status: 404, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as unknown as typeof fetch;
+
+    const notFoundHandler = createMcpHandler({
+      catalog: CATALOG,
+      webBaseUrl: 'https://app.kilo.ai',
+      fetchImpl: notFoundFetch,
+    });
+    const skipped = (await (
+      await notFoundHandler(
+        new Request('https://mcp.kiloapps.io/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2025-11-25' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tasks/list', params: {} }),
+        }),
+        CHILD_AUTH
+      )
+    ).json()) as { result: { tasks: unknown[] } };
+    expect(skipped.result.tasks).toEqual([]);
+
+    const errorFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.listChildSessions') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: { sessions: [{ cloudAgentSessionId: CHILD_ID_1, initialMessageId: MSG_ID_1 }] },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          error: {
+            message: 'Internal failure',
+            data: { code: 'INTERNAL_SERVER_ERROR', httpStatus: 500 },
+          },
+        }),
+        { status: 500, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as unknown as typeof fetch;
+
+    const errorHandler = createMcpHandler({
+      catalog: CATALOG,
+      webBaseUrl: 'https://app.kilo.ai',
+      fetchImpl: errorFetch,
+    });
+    const failed = (await (
+      await errorHandler(
+        new Request('https://mcp.kiloapps.io/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2025-11-25' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tasks/list', params: {} }),
+        }),
+        CHILD_AUTH
+      )
+    ).json()) as { error?: { code: number } };
+    expect(failed.error?.code).toBe(-32000);
+  });
+
+  it('fails closed on tasks/cancel when interruptSession returns success:false or an unparseable body', async () => {
+    for (const interruptBody of [
+      { result: { data: { success: false, message: 'Cannot interrupt right now.' } } },
+      { result: { data: { unexpected: 'shape' } } },
+    ]) {
+      const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        );
+        if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+          return new Response(
+            JSON.stringify({
+              result: {
+                data: realGetSessionPayload(CHILD_ID_1, MSG_ID_1, 'running', {
+                  title: 'Running child',
+                }),
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.pathname === '/api/trpc/cloudAgentNext.getMessageResult') {
+          return new Response(
+            JSON.stringify({
+              result: {
+                data: realMessageResultPayload(CHILD_ID_1, MSG_ID_1, 'running'),
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.pathname === '/api/trpc/cloudAgentNext.interruptSession') {
+          return new Response(JSON.stringify(interruptBody), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response('not found', { status: 404 });
+      }) as unknown as typeof fetch;
+
+      const handler = createMcpHandler({
+        catalog: CATALOG,
+        webBaseUrl: 'https://app.kilo.ai',
+        fetchImpl,
+      });
+      const res = (await (
+        await handler(
+          new Request('https://mcp.kiloapps.io/mcp', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2025-11-25' },
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              id: 1,
+              method: 'tasks/cancel',
+              params: { taskId: CHILD_ID_1 },
+            }),
+          }),
+          CHILD_AUTH
+        )
+      ).json()) as { error?: { code: number } };
+      expect(res.error?.code).toBe(-32000);
+    }
+  });
+
+  it('forwards AbortSignal through fetchChildProcedure to the underlying fetch call', async () => {
+    const controller = new AbortController();
+    const seenSignals: Array<AbortSignal | null | undefined> = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      seenSignals.push(init?.signal);
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: realGetSessionPayload(CHILD_ID_1, MSG_ID_1, 'running', {
+                title: 'Signal test',
+              }),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          result: {
+            data: realMessageResultPayload(CHILD_ID_1, MSG_ID_1, 'running'),
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as unknown as typeof fetch;
+
+    await getMcpTask(
+      {
+        auth: CHILD_AUTH,
+        catalog: CATALOG,
+        webBaseUrl: 'https://app.kilo.ai',
+        fetchImpl,
+        signal: controller.signal,
+      },
+      CHILD_ID_1
+    );
+    expect(seenSignals.length).toBeGreaterThanOrEqual(2);
+    expect(seenSignals.every(sig => sig === controller.signal)).toBe(true);
+  });
+
+  it('returns working before first dispatch when initialMessageId is absent, execution is null, and message history is empty', async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                sessionId: CHILD_ID_1,
+                title: 'Idle prepared session',
+                execution: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSessionMessagesPage') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                kind: 'success',
+                messages: [],
+                nextCursor: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const task = await getMcpTask(
+      {
+        auth: CHILD_AUTH,
+        catalog: CATALOG,
+        webBaseUrl: 'https://app.kilo.ai',
+        fetchImpl,
+      },
+      CHILD_ID_1
+    );
+    expect(task.status).toBe('working');
+    expect(task.pollInterval).toBeGreaterThan(0);
+  });
+
+  it('resolves completed (and recovers messageId via getMessageResult) for finished sibling chats without initialMessageId', async () => {
+    // Case A: page message carries a msg_* ID -> resolves authoritative outcome via getMessageResult
+    const withMsgIdFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                sessionId: CHILD_ID_1,
+                title: 'Sibling chat with msg id',
+                execution: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSessionMessagesPage') {
+        const pageInput = JSON.parse(url.searchParams.get('input') ?? '{}') as {
+          toolDisplay?: string;
+        };
+        expect(pageInput.toolDisplay).toBe('preview');
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                kind: 'success',
+                // Native Kilo v2 message shape `{ message: { id, type } }` with a trailing
+                // assistant reply whose msg_* ID must be skipped in favor of the user prompt ID.
+                messages: [
+                  { message: { id: MSG_ID_1, type: 'user' } },
+                  { message: { id: MSG_ID_2, type: 'assistant' } },
+                ],
+                nextCursor: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getMessageResult') {
+        const inputParam = JSON.parse(url.searchParams.get('input') ?? '{}') as {
+          messageId?: string;
+        };
+        if (inputParam.messageId !== MSG_ID_1) {
+          return new Response(
+            JSON.stringify({
+              error: { message: 'Message not found', data: { code: 'NOT_FOUND', httpStatus: 404 } },
+            }),
+            { status: 404, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: realMessageResultPayload(CHILD_ID_1, MSG_ID_1, 'completed', {
+                assistantText: 'Sibling chat finished cleanly.',
+              }),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const resolvedViaMsgId = await getMcpTask(
+      {
+        auth: CHILD_AUTH,
+        catalog: CATALOG,
+        webBaseUrl: 'https://app.kilo.ai',
+        fetchImpl: withMsgIdFetch,
+      },
+      CHILD_ID_1
+    );
+    expect(resolvedViaMsgId.status).toBe('completed');
+    expect(resolvedViaMsgId.pollInterval).toBeUndefined();
+    // createdAt is only populated by the authoritative getMessageResult path when execution is null.
+    expect(resolvedViaMsgId.createdAt).toBeDefined();
+
+    // Case B: page has persisted messages without a msg_* ID -> still settles as completed instead of stuck working
+    const withoutMsgIdFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                sessionId: CHILD_ID_1,
+                title: 'Sibling chat with legacy messages',
+                execution: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSessionMessagesPage') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                kind: 'success',
+                messages: [{ role: 'assistant', text: 'Done' }],
+                nextCursor: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const settledFallback = await getMcpTask(
+      {
+        auth: CHILD_AUTH,
+        catalog: CATALOG,
+        webBaseUrl: 'https://app.kilo.ai',
+        fetchImpl: withoutMsgIdFetch,
+      },
+      CHILD_ID_1
+    );
+    expect(settledFallback.status).toBe('completed');
+    expect(settledFallback.pollInterval).toBeUndefined();
+
+    // Case C: recovered user msg_* ID returns NOT_FOUND from getMessageResult -> falls back to completed instead of -32602
+    const recoveredNotFoundFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                sessionId: CHILD_ID_1,
+                title: 'Sibling chat unindexed message',
+                execution: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSessionMessagesPage') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                kind: 'success',
+                messages: [{ info: { id: MSG_ID_1, role: 'user' } }],
+                nextCursor: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          error: { message: 'Message not found', data: { code: 'NOT_FOUND', httpStatus: 404 } },
+        }),
+        { status: 404, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as unknown as typeof fetch;
+
+    const recoveredFallback = await getMcpTask(
+      {
+        auth: CHILD_AUTH,
+        catalog: CATALOG,
+        webBaseUrl: 'https://app.kilo.ai',
+        fetchImpl: recoveredNotFoundFetch,
+      },
+      CHILD_ID_1
+    );
+    expect(recoveredFallback.status).toBe('completed');
+    expect(recoveredFallback.pollInterval).toBeUndefined();
+
+    // Case D: persisted history ends with a failed native v2 message -> reports failed instead of masking as completed
+    const failedHistoryFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                sessionId: CHILD_ID_1,
+                title: 'Failed sibling chat',
+                execution: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSessionMessagesPage') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                kind: 'success',
+                messages: [
+                  {
+                    message: {
+                      type: 'assistant',
+                      status: 'failed',
+                      error: { message: 'Upstream sandbox crashed' },
+                    },
+                  },
+                ],
+                nextCursor: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const failedFallback = await getMcpTask(
+      {
+        auth: CHILD_AUTH,
+        catalog: CATALOG,
+        webBaseUrl: 'https://app.kilo.ai',
+        fetchImpl: failedHistoryFetch,
+      },
+      CHILD_ID_1
+    );
+    expect(failedFallback.status).toBe('failed');
+    expect(failedFallback.statusMessage).toBe('Upstream sandbox crashed');
+
+    // Case E: older message failed, latest retry succeeded -> reports completed (latest wins)
+    const retriedSuccessFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                sessionId: CHILD_ID_1,
+                title: 'Retried sibling chat',
+                execution: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSessionMessagesPage') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                kind: 'success',
+                messages: [
+                  {
+                    message: {
+                      type: 'assistant',
+                      status: 'failed',
+                      error: { message: 'Old transient failure' },
+                    },
+                  },
+                  {
+                    message: {
+                      type: 'assistant',
+                      status: 'completed',
+                    },
+                  },
+                ],
+                nextCursor: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const retriedFallback = await getMcpTask(
+      {
+        auth: CHILD_AUTH,
+        catalog: CATALOG,
+        webBaseUrl: 'https://app.kilo.ai',
+        fetchImpl: retriedSuccessFetch,
+      },
+      CHILD_ID_1
+    );
+    expect(retriedFallback.status).toBe('completed');
+
+    // Case F: interrupted native v2 (`error.type === 'aborted'`) and v1 (`MessageAbortedError` + `data.message`)
+    // classify as 'cancelled' instead of 'failed'.
+    for (const [entry, expectedMsg] of [
+      [
+        { message: { type: 'assistant', error: { type: 'aborted', message: 'Stopped by user' } } },
+        'Stopped by user',
+      ],
+      [
+        {
+          info: {
+            role: 'assistant',
+            error: { name: 'MessageAbortedError', data: { message: 'Aborted turn' } },
+          },
+        },
+        'Aborted turn',
+      ],
+    ] as const) {
+      const abortedFetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        );
+        if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+          return new Response(
+            JSON.stringify({
+              result: {
+                data: {
+                  sessionId: CHILD_ID_1,
+                  title: 'Aborted sibling chat',
+                  execution: null,
+                },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.pathname === '/api/trpc/cloudAgentNext.getSessionMessagesPage') {
+          return new Response(
+            JSON.stringify({
+              result: {
+                data: {
+                  kind: 'success',
+                  messages: [entry],
+                  nextCursor: null,
+                },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response('not found', { status: 404 });
+      }) as unknown as typeof fetch;
+
+      const abortedTask = await getMcpTask(
+        {
+          auth: CHILD_AUTH,
+          catalog: CATALOG,
+          webBaseUrl: 'https://app.kilo.ai',
+          fetchImpl: abortedFetch,
+        },
+        CHILD_ID_1
+      );
+      expect(abortedTask.status).toBe('cancelled');
+      expect(abortedTask.statusMessage).toBe(expectedMsg);
+    }
+  });
+});

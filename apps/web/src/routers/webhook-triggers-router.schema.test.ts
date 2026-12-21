@@ -3,9 +3,9 @@ import type { SQL } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import type { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
-import type { User } from '@kilocode/db/schema';
+import { organization_audit_logs, type User } from '@kilocode/db/schema';
 import type { CloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
-import type { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import type * as OrganizationsUtilsModule from '@kilocode/web-shared/routers/organizations/utils';
 import type { adminWebhookTriggersRouter as AdminWebhookTriggersRouter } from './admin-webhook-triggers-router';
 import type { getWebhookRequestLogs } from '@/lib/webhook-request-logs';
 import { webhookTriggerModeSchema } from '@/lib/webhook-trigger-validation';
@@ -18,6 +18,7 @@ import type {
   createWorkerTrigger as createWorkerTriggerType,
   getWorkerTrigger as getWorkerTriggerType,
   updateWorkerTrigger as updateWorkerTriggerType,
+  deleteWorkerTrigger as deleteWorkerTriggerType,
   invokeWorkerScheduledTrigger as invokeWorkerScheduledTriggerType,
   listWorkerRequests as listWorkerRequestsType,
   TriggerConfigResponse,
@@ -33,7 +34,8 @@ import {
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 
-const mockEnsureOrganizationAccess = jest.fn<typeof ensureOrganizationAccess>();
+const mockEnsureOrganizationAccess =
+  jest.fn<typeof OrganizationsUtilsModule.ensureOrganizationAccess>();
 const mockGetWebhookRequestLogs = jest.fn<typeof getWebhookRequestLogs>();
 jest.mock('@/lib/webhook-request-logs', () => ({
   getWebhookRequestLogs: mockGetWebhookRequestLogs,
@@ -69,6 +71,7 @@ jest.mock('@/lib/auth/cloud-agent-workflow-user', () => ({
 const mockCreateWorkerTrigger = jest.fn<typeof createWorkerTriggerType>();
 const mockGetWorkerTrigger = jest.fn<typeof getWorkerTriggerType>();
 const mockUpdateWorkerTrigger = jest.fn<typeof updateWorkerTriggerType>();
+const mockDeleteWorkerTrigger = jest.fn<typeof deleteWorkerTriggerType>();
 const mockInvokeWorkerScheduledTrigger = jest.fn<typeof invokeWorkerScheduledTriggerType>();
 const mockListWorkerRequests = jest.fn<typeof listWorkerRequestsType>();
 const mockIsWebhookAgentConfigured = jest.fn(() => true);
@@ -149,19 +152,27 @@ jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
   createWorkerTrigger: mockCreateWorkerTrigger,
   getWorkerTrigger: mockGetWorkerTrigger,
   updateWorkerTrigger: mockUpdateWorkerTrigger,
+  deleteWorkerTrigger: mockDeleteWorkerTrigger,
   invokeWorkerScheduledTrigger: mockInvokeWorkerScheduledTrigger,
   listWorkerRequests: mockListWorkerRequests,
 }));
 
-jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
-  ensureOrganizationAccess: mockEnsureOrganizationAccess,
-}));
+jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
+  const actual = jest.requireActual<typeof OrganizationsUtilsModule>(
+    '@kilocode/web-shared/routers/organizations/utils'
+  );
+  return {
+    ...actual,
+    ensureOrganizationAccess: mockEnsureOrganizationAccess,
+  };
+});
 
 let createCaller: ReturnType<
   typeof createCallerFactory<typeof webhookTriggersRouterType._def.record>
 >;
 let WebhookTriggerCreateInput: typeof WebhookTriggerCreateInputType;
 let WebhookTriggerUpdateInput: typeof WebhookTriggerUpdateInputType;
+let webhookTriggersRouter: typeof webhookTriggersRouterType;
 let createAdminCaller: ReturnType<
   typeof createCallerFactory<typeof AdminWebhookTriggersRouter._def.record>
 >;
@@ -198,6 +209,7 @@ beforeAll(async () => {
   // the current row through the mocked database rather than the real one.
   const { createCallerFactory } = await import('@kilocode/web-shared/lib/trpc/init');
   const router = await import('./webhook-triggers-router');
+  webhookTriggersRouter = router.webhookTriggersRouter;
   createCaller = createCallerFactory(router.webhookTriggersRouter);
   WebhookTriggerCreateInput = router.WebhookTriggerCreateInput;
   WebhookTriggerUpdateInput = router.WebhookTriggerUpdateInput;
@@ -461,6 +473,100 @@ describe('webhook trigger variant inputs', () => {
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(mockSelectWhere).not.toHaveBeenCalled();
+    expect(mockGetWebhookRequestLogs).not.toHaveBeenCalled();
+  });
+
+  it('allows the creator to read request logs for a runAsCreator org trigger', async () => {
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: { ...triggerConfig, executionUserId: user.id },
+    });
+    mockGetWebhookRequestLogs.mockResolvedValue({
+      logs: [],
+      transcript: null,
+      processStatus: 'captured',
+      logsReady: false,
+    });
+    await createCaller({ user }).getRequestLogs({
+      triggerId: 'trigger-id',
+      requestId: '00000000-0000-4000-8000-000000000005',
+      organizationId,
+    });
+    expect(mockGetWebhookRequestLogs).toHaveBeenCalledWith(
+      undefined,
+      organizationId,
+      'trigger-id',
+      '00000000-0000-4000-8000-000000000005',
+      { executionUserId: user.id }
+    );
+  });
+
+  it('rejects non-creators reading request logs for a runAsCreator org trigger', async () => {
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: { ...triggerConfig, executionUserId: 'another-user' },
+    });
+    await expect(
+      createCaller({ user }).getRequestLogs({
+        triggerId: 'trigger-id',
+        requestId: '00000000-0000-4000-8000-000000000005',
+        organizationId: '00000000-0000-4000-8000-000000000001',
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Only the creator can view logs for a trigger that runs as its creator',
+    });
+    expect(mockGetWebhookRequestLogs).not.toHaveBeenCalled();
+  });
+
+  it('allows org members to read bot-run trigger request logs without a user filter', async () => {
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: { ...triggerConfig, executionUserId: null },
+    });
+    mockGetWebhookRequestLogs.mockResolvedValue({
+      logs: [],
+      transcript: null,
+      processStatus: 'captured',
+      logsReady: false,
+    });
+    await createCaller({ user }).getRequestLogs({
+      triggerId: 'trigger-id',
+      requestId: '00000000-0000-4000-8000-000000000005',
+      organizationId,
+    });
+    expect(mockGetWebhookRequestLogs).toHaveBeenCalledWith(
+      undefined,
+      organizationId,
+      'trigger-id',
+      '00000000-0000-4000-8000-000000000005'
+    );
+  });
+
+  it('fails closed when the worker cannot resolve the trigger execution identity', async () => {
+    mockGetWorkerTrigger.mockResolvedValue({ found: 'error', error: 'boom', status: 500 });
+    await expect(
+      createCaller({ user }).getRequestLogs({
+        triggerId: 'trigger-id',
+        requestId: '00000000-0000-4000-8000-000000000005',
+        organizationId: '00000000-0000-4000-8000-000000000001',
+      })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    expect(mockGetWebhookRequestLogs).not.toHaveBeenCalled();
+  });
+
+  it('keeps orphaned trigger records for investigation when the worker trigger is missing', async () => {
+    mockGetWorkerTrigger.mockResolvedValue({ found: false });
+    await expect(
+      createCaller({ user }).getRequestLogs({
+        triggerId: 'trigger-id',
+        requestId: '00000000-0000-4000-8000-000000000005',
+        organizationId: '00000000-0000-4000-8000-000000000001',
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(mockDbDelete).not.toHaveBeenCalled();
     expect(mockGetWebhookRequestLogs).not.toHaveBeenCalled();
   });
 
@@ -793,13 +899,82 @@ describe('webhook trigger variant inputs', () => {
     expect(mockDbUpdate).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['owner', { promptTemplate: 'Changed prompt' }],
+    ['admin', { promptTemplate: 'Changed prompt' }],
+    ['owner', { isActive: true }],
+    ['admin', { isActive: true }],
+    ['owner', { webhookAuth: { secret: creatorSecret } }],
+    ['admin', { cronExpression: '0 9 * * *' }],
+  ] as const)(
+    'rejects an organization %s changing configuration on another members creator-run trigger: %j',
+    async (role, patch) => {
+      mockEnsureOrganizationAccess.mockResolvedValue(role);
+      mockGetWorkerTrigger.mockResolvedValue({
+        found: true,
+        config: { ...triggerConfig, executionUserId: 'another-user' },
+      });
+      await expect(
+        createCaller({ user }).update({
+          triggerId: 'trigger-id',
+          organizationId: '00000000-0000-4000-8000-000000000001',
+          ...patch,
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
+      expect(mockDbUpdate).not.toHaveBeenCalled();
+      expect(mockDbInsert).not.toHaveBeenCalled();
+    }
+  );
+
   it.each(['owner', 'admin'] as const)(
-    'allows an organization %s to edit another members creator-run trigger',
+    'allows an organization %s to deactivate another members creator-run trigger with an audit log',
     async role => {
       mockEnsureOrganizationAccess.mockResolvedValue(role);
       mockGetWorkerTrigger.mockResolvedValue({
         found: true,
         config: { ...triggerConfig, executionUserId: 'another-user' },
+      });
+      await createCaller({ user }).update({
+        triggerId: 'trigger-id',
+        organizationId: '00000000-0000-4000-8000-000000000001',
+        isActive: false,
+      });
+      expect(mockUpdateWorkerTrigger).toHaveBeenCalledWith(
+        undefined,
+        '00000000-0000-4000-8000-000000000001',
+        'trigger-id',
+        expect.objectContaining({ isActive: false })
+      );
+      expect(mockDbUpdate).toHaveBeenCalledTimes(1);
+      expect(mockDbInsert).toHaveBeenCalledWith(organization_audit_logs);
+    }
+  );
+
+  it('rejects a member deactivating another members creator-run trigger', async () => {
+    mockEnsureOrganizationAccess.mockResolvedValue('member');
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: { ...triggerConfig, executionUserId: 'another-user' },
+    });
+    await expect(
+      createCaller({ user }).update({
+        triggerId: 'trigger-id',
+        organizationId: '00000000-0000-4000-8000-000000000001',
+        isActive: false,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockDbUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each(['owner', 'admin', 'member'] as const)(
+    'allows an organization %s to edit a bot-run trigger',
+    async role => {
+      mockEnsureOrganizationAccess.mockResolvedValue(role);
+      mockGetWorkerTrigger.mockResolvedValue({
+        found: true,
+        config: { ...triggerConfig, executionUserId: null },
       });
       await createCaller({ user }).update({
         triggerId: 'trigger-id',
@@ -812,15 +987,14 @@ describe('webhook trigger variant inputs', () => {
         'trigger-id',
         expect.objectContaining({ promptTemplate: 'Changed prompt' })
       );
-      expect(mockDbInsert).toHaveBeenCalledTimes(1);
     }
   );
 
   it.each([
     ['member', 'another-user', false, 'creator_run', false],
     ['billing_manager', 'another-user', false, 'creator_run', false],
-    ['admin', 'another-user', true, null, false],
-    ['owner', 'another-user', true, null, false],
+    ['admin', 'another-user', false, 'creator_run', false],
+    ['owner', 'another-user', false, 'creator_run', false],
     ['member', user.id, true, null, true],
     ['billing_manager', null, false, 'role', false],
   ] as const)(
@@ -1136,8 +1310,8 @@ describe('webhook trigger variant inputs', () => {
       enabled: true,
       options: [
         {
-          allocation: getSandboxAllocationRequest('vercel-small'),
-          unavailableReason: 'Vercel sandboxes are not configured',
+          allocation: getSandboxAllocationRequest('aws-ec2-4g'),
+          unavailableReason: 'AWS compute is not connected',
         },
       ],
     };
@@ -1219,47 +1393,32 @@ describe('webhook trigger variant inputs', () => {
     ) as { verifyKiloTokenForResource: typeof verifyKiloTokenForResource };
     const secret = getEnvVariable('NEXTAUTH_SECRET');
 
-    const saved = new Map(
-      ['SHARED_RESOURCE_TOKENS_ENABLED', 'CLOUD_AGENT_RESOURCE_TOKENS_ENABLED'].map(key => [
-        key,
-        process.env[key],
-      ])
-    );
-    process.env.SHARED_RESOURCE_TOKENS_ENABLED = 'true';
-    process.env.CLOUD_AGENT_RESOURCE_TOKENS_ENABLED = 'true';
-    try {
-      const pepperedUser = { ...user, api_token_pepper: 'webhook-trigger-pepper' } as User;
-      const token = await tokens.generateCloudAgentWorkflowToken(pepperedUser, {
-        tokenSource: 'webhook-trigger',
-        expiresIn: tokens.TOKEN_EXPIRY.oneHour,
-      });
-      await expect(
-        verifyForResource(token, secret, {
-          audience: CLOUD_AGENT_NEXT_AUDIENCE,
-          mode: 'allow-legacy',
-        })
-      ).resolves.toMatchObject({
-        kiloUserId: user.id,
-        tokenSource: 'webhook-trigger',
-        runtimeAdmission: { source: 'automation' },
-      });
-      const claims = jwt.decode(token) as unknown as {
-        aud: string;
-        tokenPurpose: string;
-        credentialExchange: boolean;
-        iat: number;
-        exp: number;
-      };
-      expect(claims.aud).toBe(CLOUD_AGENT_NEXT_AUDIENCE);
-      expect(claims.tokenPurpose).toBe('internal-service');
-      expect(claims.credentialExchange).toBe(false);
-      expect(claims.exp - claims.iat).toBe(3600);
-    } finally {
-      for (const [key, value] of saved) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
-    }
+    const pepperedUser = { ...user, api_token_pepper: 'webhook-trigger-pepper' } as User;
+    const token = await tokens.generateCloudAgentWorkflowToken(pepperedUser, {
+      tokenSource: 'webhook-trigger',
+      expiresIn: tokens.TOKEN_EXPIRY.oneHour,
+    });
+    await expect(
+      verifyForResource(token, secret, {
+        audience: CLOUD_AGENT_NEXT_AUDIENCE,
+        mode: 'allow-legacy',
+      })
+    ).resolves.toMatchObject({
+      kiloUserId: user.id,
+      tokenSource: 'webhook-trigger',
+      runtimeAdmission: { source: 'automation' },
+    });
+    const claims = jwt.decode(token) as unknown as {
+      aud: string;
+      tokenPurpose: string;
+      credentialExchange: boolean;
+      iat: number;
+      exp: number;
+    };
+    expect(claims.aud).toBe(CLOUD_AGENT_NEXT_AUDIENCE);
+    expect(claims.tokenPurpose).toBe('internal-service');
+    expect(claims.credentialExchange).toBe(false);
+    expect(claims.exp - claims.iat).toBe(3600);
   });
 
   it.each(['webhook', 'scheduled'] as const)(
@@ -1332,13 +1491,13 @@ describe('webhook trigger variant inputs', () => {
     const organizationId = '00000000-0000-4000-8000-000000000003';
     mockGetSandboxSelectionOptions.mockResolvedValueOnce({
       enabled: true,
-      options: [{ allocation: getSandboxAllocationRequest('vercel-small') }],
+      options: [{ allocation: getSandboxAllocationRequest('aws-ec2-4g') }],
     });
 
     await createCaller({ user }).create({
       ...createInput,
       organizationId,
-      sandboxAllocation: 'vercel-small',
+      sandboxAllocation: 'aws-ec2-4g',
     });
 
     expect(mockGetSandboxSelectionOptions).toHaveBeenCalledWith({
@@ -1350,7 +1509,7 @@ describe('webhook trigger variant inputs', () => {
       undefined,
       organizationId,
       'trigger-id',
-      expect.objectContaining({ sandboxAllocation: 'vercel-small' })
+      expect.objectContaining({ sandboxAllocation: 'aws-ec2-4g' })
     );
   });
 
@@ -1366,13 +1525,13 @@ describe('webhook trigger variant inputs', () => {
     ]);
     mockGetSandboxSelectionOptions.mockResolvedValueOnce({
       enabled: true,
-      options: [{ allocation: getSandboxAllocationRequest('vercel-large') }],
+      options: [{ allocation: getSandboxAllocationRequest('aws-ec2-8g') }],
     });
 
     await createCaller({ user }).update({
       triggerId: 'trigger-id',
       organizationId,
-      sandboxAllocation: 'vercel-large',
+      sandboxAllocation: 'aws-ec2-8g',
     });
 
     expect(mockGetSandboxSelectionOptions).toHaveBeenCalledWith({
@@ -1384,25 +1543,25 @@ describe('webhook trigger variant inputs', () => {
       undefined,
       organizationId,
       'trigger-id',
-      expect.objectContaining({ sandboxAllocation: 'vercel-large' })
+      expect.objectContaining({ sandboxAllocation: 'aws-ec2-8g' })
     );
   });
 
   it.each([
-    { unavailableReason: 'Vercel sandboxes are not configured' },
+    { unavailableReason: 'AWS compute is not connected' },
     { repositoryUnavailableReason: 'This allocation does not support the repository' },
   ])('rejects an unavailable allocation option %j before writes', async reasons => {
     const organizationId = '00000000-0000-4000-8000-000000000003';
     mockGetSandboxSelectionOptions.mockResolvedValueOnce({
       enabled: true,
-      options: [{ allocation: getSandboxAllocationRequest('vercel-small'), ...reasons }],
+      options: [{ allocation: getSandboxAllocationRequest('aws-ec2-4g'), ...reasons }],
     });
 
     await expect(
       createCaller({ user }).create({
         ...createInput,
         organizationId,
-        sandboxAllocation: 'vercel-small',
+        sandboxAllocation: 'aws-ec2-4g',
       })
     ).rejects.toMatchObject({
       code: 'BAD_REQUEST',
@@ -1412,20 +1571,23 @@ describe('webhook trigger variant inputs', () => {
     expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
   });
 
-  it('rejects an allocation the Worker does not offer before writes', async () => {
-    const organizationId = '00000000-0000-4000-8000-000000000003';
-    mockGetSandboxSelectionOptions.mockResolvedValueOnce({ enabled: true, options: [] });
+  it.each(['cloudflare-shared', 'vercel-small'] as const)(
+    'rejects an allocation the Worker does not offer before writes: %s',
+    async sandboxAllocation => {
+      const organizationId = '00000000-0000-4000-8000-000000000003';
+      mockGetSandboxSelectionOptions.mockResolvedValueOnce({ enabled: true, options: [] });
 
-    await expect(
-      createCaller({ user }).create({
-        ...createInput,
-        organizationId,
-        sandboxAllocation: 'cloudflare-shared',
-      })
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    expect(mockDbInsert).not.toHaveBeenCalled();
-    expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
-  });
+      await expect(
+        createCaller({ user }).create({
+          ...createInput,
+          organizationId,
+          sandboxAllocation,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(mockDbInsert).not.toHaveBeenCalled();
+      expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
+    }
+  );
 
   it('rejects an explicit allocation when the organization does not exist', async () => {
     const organizationId = '00000000-0000-4000-8000-000000000003';
@@ -2037,6 +2199,109 @@ describe('scheduled trigger invocation', () => {
   });
 });
 
+describe('webhook trigger deletion authorization', () => {
+  const organizationId = '00000000-0000-4000-8000-000000000003';
+  const dbTriggerRow = {
+    id: '00000000-0000-4000-8000-000000000002',
+    activation_mode: 'webhook',
+    target_type: 'cloud_agent',
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockSelectWhere.mockResolvedValue([dbTriggerRow]);
+    mockEnsureOrganizationAccess.mockResolvedValue('member');
+    mockGetWorkerTrigger.mockResolvedValue({ found: true, config: triggerConfig });
+    mockDeleteWorkerTrigger.mockResolvedValue({ success: true });
+  });
+
+  it("rejects a regular member deleting another user's creator-run trigger", async () => {
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: { ...triggerConfig, executionUserId: 'another-user' },
+    });
+
+    await expect(
+      createCaller({ user }).delete({ triggerId: 'trigger-id', organizationId })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(mockDeleteWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockDbDelete).not.toHaveBeenCalled();
+  });
+
+  it('allows the creator and organization owners/admins to delete a creator-run trigger', async () => {
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: { ...triggerConfig, executionUserId: 'another-user' },
+    });
+
+    for (const role of ['owner', 'admin'] as const) {
+      mockEnsureOrganizationAccess.mockResolvedValueOnce(role);
+      await expect(
+        createCaller({ user }).delete({ triggerId: 'trigger-id', organizationId })
+      ).resolves.toEqual({ success: true });
+    }
+
+    mockEnsureOrganizationAccess.mockResolvedValueOnce('member');
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: { ...triggerConfig, executionUserId: user.id },
+    });
+    await expect(
+      createCaller({ user }).delete({ triggerId: 'trigger-id', organizationId })
+    ).resolves.toEqual({ success: true });
+
+    expect(mockDeleteWorkerTrigger).toHaveBeenCalledTimes(3);
+    expect(mockDbDelete).toHaveBeenCalledTimes(3);
+  });
+
+  it('allows members to delete bot-run organization triggers and owners to delete personal triggers', async () => {
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: { ...triggerConfig, executionUserId: null },
+    });
+
+    await expect(
+      createCaller({ user }).delete({ triggerId: 'trigger-id', organizationId })
+    ).resolves.toEqual({ success: true });
+    expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(undefined, organizationId, 'trigger-id');
+
+    jest.clearAllMocks();
+    mockSelectWhere.mockResolvedValue([dbTriggerRow]);
+    mockDeleteWorkerTrigger.mockResolvedValue({ success: true });
+
+    await expect(createCaller({ user }).delete({ triggerId: 'trigger-id' })).resolves.toEqual({
+      success: true,
+    });
+    expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith('user-1', undefined, 'trigger-id');
+    expect(mockDbDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed when the execution identity lookup errors', async () => {
+    mockGetWorkerTrigger.mockResolvedValue({ found: 'error', error: 'Unavailable', status: 503 });
+
+    await expect(
+      createCaller({ user }).delete({ triggerId: 'trigger-id', organizationId })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+
+    expect(mockDeleteWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockDbDelete).not.toHaveBeenCalled();
+  });
+
+  it('cleans up the orphan database row without calling the worker when the trigger is missing', async () => {
+    mockGetWorkerTrigger.mockResolvedValue({ found: false });
+
+    await expect(
+      createCaller({ user }).delete({ triggerId: 'trigger-id', organizationId })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    expect(mockDeleteWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockDbDelete).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('webhook trigger request listing', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -2359,7 +2624,7 @@ describe('webhook trigger list editability', () => {
     ]);
   });
 
-  it('allows the creator, an owner, and an admin to write a run-as-creator trigger', async () => {
+  it('refuses owners and admins writing another members run-as-creator trigger', async () => {
     mockGetWorkerTrigger.mockResolvedValue({
       found: true,
       config: { ...triggerConfig, executionUserId: 'another-user' },
@@ -2367,9 +2632,11 @@ describe('webhook trigger list editability', () => {
     for (const role of ['owner', 'admin'] as const) {
       mockEnsureOrganizationAccess.mockResolvedValueOnce(role);
       const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
-      expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
+      expect(rows[0]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
     }
+  });
 
+  it('allows the creator to write their run-as-creator trigger', async () => {
     mockEnsureOrganizationAccess.mockResolvedValueOnce('member');
     mockGetWorkerTrigger.mockResolvedValueOnce({
       found: true,
@@ -2429,5 +2696,140 @@ describe('webhook trigger list editability', () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
     expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+  });
+});
+
+describe('webhookTriggersRouter signed organization scope', () => {
+  const organizationId = '00000000-0000-4000-8000-000000000003';
+  const otherOrganizationId = '00000000-0000-4000-8000-000000000004';
+  const requestId = '00000000-0000-4000-8000-000000000005';
+
+  type CredentialScope = {
+    signedOrganizationId?: string;
+    utsSignedOrganizationId?: string;
+    utsPersonalScopeOnly?: true;
+  };
+
+  const cases: Array<{
+    name: keyof typeof webhookTriggersRouterType._def.procedures;
+    input: object;
+    organizationInput: object;
+  }> = [
+    { name: 'listChatTargets', input: {}, organizationInput: { organizationId } },
+    { name: 'capabilities', input: {}, organizationInput: { organizationId } },
+    { name: 'list', input: {}, organizationInput: { organizationId } },
+    {
+      name: 'get',
+      input: { triggerId: 'trigger-id' },
+      organizationInput: { triggerId: 'trigger-id', organizationId },
+    },
+    {
+      name: 'create',
+      input: createInput,
+      organizationInput: { ...createInput, organizationId },
+    },
+    {
+      name: 'update',
+      input: { triggerId: 'trigger-id', model: 'other-model' },
+      organizationInput: { triggerId: 'trigger-id', model: 'other-model', organizationId },
+    },
+    {
+      name: 'invoke',
+      input: { triggerId: 'trigger-id' },
+      organizationInput: { triggerId: 'trigger-id', organizationId },
+    },
+    {
+      name: 'delete',
+      input: { triggerId: 'trigger-id' },
+      organizationInput: { triggerId: 'trigger-id', organizationId },
+    },
+    {
+      name: 'getRequestLogs',
+      input: { triggerId: 'trigger-id', requestId },
+      organizationInput: { triggerId: 'trigger-id', requestId, organizationId },
+    },
+    {
+      name: 'listRequests',
+      input: { triggerId: 'trigger-id' },
+      organizationInput: { triggerId: 'trigger-id', organizationId },
+    },
+  ];
+
+  function callerFor(scope: CredentialScope) {
+    return createCaller({ user, ...scope });
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockSelectWhere.mockResolvedValue([]);
+    mockEnsureOrganizationAccess.mockResolvedValue('member');
+  });
+
+  it('covers every procedure', () => {
+    expect(Object.keys(webhookTriggersRouter._def.procedures).sort()).toEqual(
+      cases.map(entry => entry.name).sort()
+    );
+  });
+
+  it('refuses personal namespace access for organization-scoped credentials', async () => {
+    for (const entry of cases) {
+      for (const scope of [
+        { signedOrganizationId: organizationId },
+        { utsSignedOrganizationId: organizationId },
+      ]) {
+        await expect(
+          (callerFor(scope) as unknown as Record<string, (input: object) => Promise<unknown>>)[
+            entry.name
+          ](entry.input)
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      }
+    }
+    expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockSelectWhere).not.toHaveBeenCalled();
+    expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockInvokeWorkerScheduledTrigger).not.toHaveBeenCalled();
+    expect(mockListWorkerRequests).not.toHaveBeenCalled();
+    expect(mockGetWebhookRequestLogs).not.toHaveBeenCalled();
+    expect(mockDbInsert).not.toHaveBeenCalled();
+    expect(mockDbUpdate).not.toHaveBeenCalled();
+    expect(mockDbDelete).not.toHaveBeenCalled();
+  });
+
+  it('refuses mismatched organizations and organization targets on personal-only credentials', async () => {
+    for (const entry of cases) {
+      await expect(
+        (
+          callerFor({ signedOrganizationId: organizationId }) as unknown as Record<
+            string,
+            (input: object) => Promise<unknown>
+          >
+        )[entry.name]({ ...entry.organizationInput, organizationId: otherOrganizationId })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+      await expect(
+        (
+          callerFor({ utsPersonalScopeOnly: true }) as unknown as Record<
+            string,
+            (input: object) => Promise<unknown>
+          >
+        )[entry.name](entry.organizationInput)
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
+    expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockSelectWhere).not.toHaveBeenCalled();
+  });
+
+  it('keeps matching organization and personal-only unscoped access', async () => {
+    await expect(
+      callerFor({ signedOrganizationId: organizationId }).list({ organizationId })
+    ).resolves.toEqual([]);
+    await expect(callerFor({ utsPersonalScopeOnly: true }).list({})).resolves.toEqual([]);
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(expect.anything(), organizationId, [
+      'owner',
+      'admin',
+      'member',
+    ]);
   });
 });

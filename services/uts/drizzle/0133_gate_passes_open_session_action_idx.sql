@@ -1,0 +1,1 @@
+CREATE INDEX CONCURRENTLY "gate_passes_open_session_action_idx" ON "uts"."gate_passes" USING btree ("browser_session_id","account_id","action","passed_at") WHERE ((status = 'open'::uts.gate_pass_status) AND (browser_session_id IS NOT NULL));

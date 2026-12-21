@@ -11,16 +11,22 @@ import {
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
   UtsAccessTokenClaimsSchema,
 } from '@kilocode/uts-contracts';
+import type { IdentityStore } from '../db/client';
 import type { UtsConfig } from '../env';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import { readBoundedJsonResult } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
-import type { ExchangeService } from './endpoint';
+import { type ExchangeService, verifyExchangeCaller } from './endpoint';
 import { windowRetryAfter } from '../windows';
 import type { ExchangeWindows } from './limits';
-import { renewBotRuntime, type BotRuntime } from './bot-runtime';
+import {
+  botRuntimeRenewalResponse,
+  issueBotRuntimeRenewal,
+  readBotRuntimeRenewalLink,
+  type BotRuntime,
+} from './bot-runtime';
 
 function slowDown(limit: RuntimeDelegationSlowDown['limit'], wait: number): Response {
   return jsonResponse({ error: 'slow_down', limit }, 429, {
@@ -39,6 +45,29 @@ type RuntimeDelegationDeps = {
   windows: ExchangeWindows;
 };
 
+async function withSharedStore<Result>(
+  deps: RuntimeDelegationDeps,
+  work: (store: IdentityStore | undefined) => Promise<Result>
+): Promise<Result> {
+  const personal = deps.runtime?.store;
+  const bot = deps.botRuntime?.store;
+  if (personal !== undefined && bot !== undefined) {
+    if (personal.withStore !== undefined) return personal.withStore(work);
+    if (bot.withStore !== undefined) return bot.withStore(work);
+  }
+  return work(undefined);
+}
+
+type StoreAttempt<Result> = { ok: true; value: Result } | { ok: false };
+
+async function storeAttempt<Result>(work: () => Promise<Result>): Promise<StoreAttempt<Result>> {
+  try {
+    return { ok: true, value: await work() };
+  } catch {
+    return { ok: false };
+  }
+}
+
 export async function handleRuntimeDelegation(
   request: Request,
   operation: 'renew' | 'revoke',
@@ -53,14 +82,11 @@ export async function handleRuntimeDelegation(
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
   try {
-    const caller = await deps.callers(
-      request.headers.get('Authorization'),
-      UTS_RUNTIME_DELEGATION_STS_SCOPE
-    );
-    if (caller.status === 'unavailable') return temporarilyUnavailable();
-    if (caller.status !== 'verified' || caller.workload !== UTS_RUNTIME_DELEGATION_ACTOR) {
-      return oauthError('invalid_client', 401, undefined, { 'WWW-Authenticate': 'Bearer' });
-    }
+    const caller = await verifyExchangeCaller(deps, request, {
+      scope: UTS_RUNTIME_DELEGATION_STS_SCOPE,
+      workload: UTS_RUNTIME_DELEGATION_ACTOR,
+    });
+    if (caller instanceof Response) return caller;
     const nowMs = deps.now();
     const callerWait = windowRetryAfter(
       deps.windows.caller,
@@ -84,23 +110,38 @@ export async function handleRuntimeDelegation(
     if (delegationWait !== null) return slowDown('delegation', delegationWait);
     const input = { id, actor: caller.workload, environment: deps.config.environment };
     if (operation === 'revoke') {
-      const [personalResult, botResult] = await Promise.allSettled([
-        runtime === undefined ? Promise.resolve([]) : runtime.store.revoke(input),
-        deps.botRuntime === undefined
-          ? Promise.resolve({ entries: [] })
-          : deps.botRuntime.store.revoke(input),
-      ]);
+      const botRuntime = deps.botRuntime;
+      const revoked = await withSharedStore(deps, async store => {
+        const personal = await storeAttempt(() =>
+          runtime === undefined ? Promise.resolve([]) : runtime.store.revoke(input, store)
+        );
+        // A personal lease (or its still-live runtime_lease revocation) owns this id; revoking it
+        // in the bot store too would write a spurious tombstone that blocks future registration.
+        if (botRuntime === undefined || (personal.ok && personal.value.length !== 0))
+          return { personal, bot: undefined };
+        return {
+          personal,
+          bot: await storeAttempt(() => botRuntime.store.revoke(input, store)),
+        };
+      }).then(
+        value => ({ ok: true as const, value }),
+        () => ({ ok: false as const })
+      );
+      if (!revoked.ok) return temporarilyUnavailable();
+      const { personal, bot } = revoked.value;
+      const personalEntries = personal.ok ? personal.value : null;
       const personalPublished =
-        personalResult.status === 'fulfilled' &&
+        personalEntries !== null &&
         (runtime === undefined ||
-          personalResult.value.length === 0 ||
-          (await runtime.publish(personalResult.value)) === 'published');
+          personalEntries.length === 0 ||
+          (await runtime.publish(personalEntries)) === 'published');
+      const botRevoked = bot !== undefined && bot.ok ? bot.value : null;
       const botPublished =
-        botResult.status === 'fulfilled' &&
-        (deps.botRuntime === undefined ||
-          (botResult.value !== null &&
-            (botResult.value.entries.length === 0 ||
-              (await deps.botRuntime.publish(botResult.value.entries)) === 'published')));
+        botRuntime === undefined ||
+        bot === undefined ||
+        (botRevoked !== null &&
+          (botRevoked.entries.length === 0 ||
+            (await botRuntime.publish(botRevoked.entries)) === 'published'));
       if (!personalPublished || !botPublished) return temporarilyUnavailable();
       return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
     }
@@ -109,17 +150,37 @@ export async function handleRuntimeDelegation(
     const pepper = await runtime.pepper(id);
     if (pepper === null) return temporarilyUnavailable();
     const now = Math.floor(deps.now() / 1000);
-    const authorized = await runtime.store.renew({
-      ...input,
-      pepper,
-      issuedAt: new Date(now * 1000),
-      maxLifetimeSeconds: UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
+    const botRuntime = deps.botRuntime;
+    const renewal = await withSharedStore(deps, async store => {
+      const authorized = await runtime.store.renew(
+        {
+          ...input,
+          pepper,
+          issuedAt: new Date(now * 1000),
+          maxLifetimeSeconds: UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
+        },
+        store
+      );
+      if (authorized !== null || botRuntime === undefined)
+        return { kind: 'personal' as const, authorized };
+      return {
+        kind: 'bot' as const,
+        runtime: botRuntime,
+        link: await readBotRuntimeRenewalLink(botRuntime, id, store),
+      };
     });
-    if (authorized === null) {
-      return deps.botRuntime === undefined
-        ? oauthError('invalid_grant', 400)
-        : await renewBotRuntime(deps.botRuntime, id, pepper, deps.now);
+    if (renewal.kind === 'bot') {
+      const botRenewal = await issueBotRuntimeRenewal(
+        renewal.runtime,
+        id,
+        pepper,
+        deps.now,
+        renewal.link
+      );
+      return botRuntimeRenewalResponse(renewal.runtime, id, deps.now, botRenewal);
     }
+    const authorized = renewal.authorized;
+    if (authorized === null) return oauthError('invalid_grant', 400);
     if (authorized.outcome === 'pepper_unavailable') return temporarilyUnavailable();
     const claims = UtsAccessTokenClaimsSchema.parse({
       iss: deps.config.endpoints.issuer,

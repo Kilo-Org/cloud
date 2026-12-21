@@ -1,3 +1,11 @@
+import {
+  UTS_FEED_KID_PREFIX as CanonicalUtsFeedKidPrefix,
+  UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
+  UTS_JWKS_OLDEST_AGE_HEADER,
+  UTS_JWKS_OLDEST_READ_AT_HEADER,
+  UTS_TOKEN_KID_PREFIX as CanonicalUtsTokenKidPrefix,
+} from '@kilocode/sts-contracts';
+import { exportJWK, generateKeyPair } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   JWKS_FETCH_TIMEOUT_MS,
@@ -10,20 +18,22 @@ import {
   KEY_SET_OLDEST_AGE_HEADER,
   KEY_SET_OLDEST_READ_AT_HEADER,
   UNKNOWN_KID_REFRESH_INTERVAL_MS,
+  UTS_FEED_KID_PREFIX,
+  UTS_TOKEN_KID_PREFIX,
   createVerifier,
   httpJwksSource,
   type Verifier,
   type VerifyResult,
 } from '../src/index';
 import { newCallScope } from '../src/flight';
-import { createKeySetCache, importKeySet } from '../src/jwks';
+import { KEY_SET_INCOMPLETE_SIGNERS_HEADER, createKeySetCache, importKeySet } from '../src/jwks';
 import {
   AUDIENCE,
   RESOURCE_METADATA,
   SCOPE,
   STS_ISSUER,
   STS_REGISTRY,
-  STS_SECONDARY_ISSUER,
+  STS_FOREIGN_ISSUER,
   UTS_FEED_KID,
   UTS_ISSUER,
   UTS_TOKEN_KID,
@@ -69,27 +79,80 @@ async function verifyWith(issuer: Issuer): Promise<VerifyResult> {
 
 const verify = () => verifyWith(h.sts);
 
-describe('secondary STS issuer key set', () => {
-  it('verifies a secondary-iss token from the primary key set with one fetch', async () => {
-    const dual = await harness({ stsAdditionalIssuers: [STS_SECONDARY_ISSUER] });
-    const result = await dual.verifier.verify(
-      bearer(await sign(dual.sts, stsClaims({ iss: STS_SECONDARY_ISSUER }))),
-      { issuer: 'sts', scope: SCOPE },
-      dual.ctx
-    );
-    expect(result).toMatchObject({ ok: true });
-    expect(dual.stsJwks.calls).toBe(1);
-  });
+it('verifies EdDSA from a mixed set when the runtime cannot import ML-DSA-87', async () => {
+  const modern = await createIssuer(STS_ISSUER, '', 'ML-DSA-87');
+  h.stsJwks.keys.unshift(modern.jwk);
+  const imports = vi.spyOn(crypto.subtle, 'importKey');
+  try {
+    imports.mockRejectedValueOnce(new DOMException('unsupported algorithm', 'NotSupportedError'));
+    expect(await verify()).toMatchObject({ ok: true });
+    expect(imports.mock.calls[0]?.[2]).toBe('ML-DSA-87');
+    expect(await verifyWith(modern)).toMatchObject({
+      ok: false,
+      status: 503,
+      error: 'temporarily_unavailable',
+      reason: 'jwks_unavailable',
+    });
+    expect(await verify()).toMatchObject({ ok: true });
+  } finally {
+    imports.mockRestore();
+  }
+});
 
-  it('refuses a secondary-iss token whose kid is only in another set', async () => {
-    const dual = await harness({ stsAdditionalIssuers: [STS_SECONDARY_ISSUER] });
-    const stranger = await createIssuer(STS_SECONDARY_ISSUER);
-    const result = await dual.verifier.verify(
-      bearer(await sign(stranger, stsClaims({ iss: STS_SECONDARY_ISSUER }))),
+it('treats a wholly unsupported STS key set as unavailable for every kid', async () => {
+  const modern = await createIssuer(STS_ISSUER, '', 'ML-DSA-87');
+  h.stsJwks.keys = [modern.jwk];
+  const imports = vi.spyOn(crypto.subtle, 'importKey');
+  try {
+    imports.mockRejectedValueOnce(new DOMException('unsupported algorithm', 'NotSupportedError'));
+    const unavailable = { ok: false, status: 503, reason: 'jwks_unavailable' };
+    expect(await verifyWith(modern)).toMatchObject(unavailable);
+    expect(await verify()).toMatchObject(unavailable);
+  } finally {
+    imports.mockRestore();
+  }
+});
+
+it('propagates malformed AKP and unsupported Ed25519 import errors', async () => {
+  const modern = await createIssuer(STS_ISSUER, '', 'ML-DSA-87');
+  const imports = vi.spyOn(crypto.subtle, 'importKey');
+  try {
+    const malformed = new DOMException('invalid key', 'DataError');
+    imports.mockRejectedValueOnce(malformed);
+    await expect(importKeySet({ keys: [modern.jwk] }, 'sts')).rejects.toBe(malformed);
+    const unsupported = new DOMException('unsupported algorithm', 'NotSupportedError');
+    imports.mockRejectedValueOnce(unsupported);
+    await expect(importKeySet({ keys: [h.sts.jwk] }, 'sts')).rejects.toBe(unsupported);
+  } finally {
+    imports.mockRestore();
+  }
+});
+
+it('skips mismatched algorithm metadata and private AKP material', async () => {
+  const modern = await generateKeyPair('ML-DSA-87', { extractable: true });
+  const classical = await generateKeyPair('EdDSA', { extractable: true });
+  const akp = await exportJWK(modern.publicKey);
+  const okp = await exportJWK(classical.publicKey);
+  const keys = [
+    { ...akp, kid: 'wrong-akp', alg: 'EdDSA' },
+    { ...okp, kid: 'wrong-okp', alg: 'ML-DSA-87' },
+    { ...akp, kid: 'unspecified', alg: undefined },
+    { ...(await exportJWK(modern.privateKey)), kid: 'private' },
+    { ...akp, kid: 'valid', alg: 'ML-DSA-87' },
+  ];
+  const imported = await importKeySet({ keys }, 'sts');
+  expect([...imported.tokenKeys.keys()]).toEqual(['valid']);
+});
+
+describe('foreign STS issuer key set', () => {
+  it('refuses a foreign-iss token without fetching another key set', async () => {
+    const result = await h.verifier.verify(
+      bearer(await sign(h.sts, stsClaims({ iss: STS_FOREIGN_ISSUER }))),
       { issuer: 'sts', scope: SCOPE },
-      dual.ctx
+      h.ctx
     );
-    expect(result).toMatchObject({ ok: false, status: 401, reason: 'unknown_kid' });
+    expect(result).toMatchObject({ ok: false, status: 401, reason: 'issuer' });
+    expect(h.stsJwks.calls).toBe(0);
   });
 });
 
@@ -439,7 +502,7 @@ describe('unknown kid', () => {
     h.stsJwks.mode = 'hang';
     const token = await sign(stranger, stsClaims());
     const results: Promise<VerifyResult>[] = [];
-    // 1.5 s apart: past the 1 s abandonment mark, inside the 5 s fetch timeout, for 3 minutes.
+    // 1.5 s apart: past the 1 s abandonment mark, inside the 7.5 s fetch timeout, for 3 minutes.
     for (let step = 0; step < 120; step++) {
       results.push(h.verifier.verify(bearer(token), { issuer: 'sts', scope: SCOPE }, h.ctx));
       advance(1_500);
@@ -810,6 +873,43 @@ describe('the default key-set source shared per isolate', () => {
     });
     expect(before).toHaveBeenCalledOnce();
     expect(after).toHaveBeenCalledOnce();
+  });
+});
+
+describe('canonical key-set headers and kid prefixes', () => {
+  it('derives the lowercase receiver headers from the canonical sts-contracts headers', () => {
+    expect(KEY_SET_OLDEST_AGE_HEADER).toBe(UTS_JWKS_OLDEST_AGE_HEADER.toLowerCase());
+    expect(KEY_SET_OLDEST_READ_AT_HEADER).toBe(UTS_JWKS_OLDEST_READ_AT_HEADER.toLowerCase());
+    expect(KEY_SET_INCOMPLETE_SIGNERS_HEADER).toBe(
+      UTS_JWKS_INCOMPLETE_SIGNERS_HEADER.toLowerCase()
+    );
+  });
+
+  it('re-exports the canonical key-id prefixes', () => {
+    expect(UTS_TOKEN_KID_PREFIX).toBe(CanonicalUtsTokenKidPrefix);
+    expect(UTS_FEED_KID_PREFIX).toBe(CanonicalUtsFeedKidPrefix);
+  });
+
+  it('parses incomplete-signers headers and refuses malformed values', async () => {
+    const source = (incomplete: string) =>
+      httpJwksSource('https://uts.test', async () =>
+        Response.json(
+          { keys: [] },
+          {
+            headers: {
+              age: '0',
+              [KEY_SET_OLDEST_AGE_HEADER]: '0',
+              [KEY_SET_INCOMPLETE_SIGNERS_HEADER]: incomplete,
+            },
+          }
+        )
+      );
+    expect(await source('7, 3, 7')(AbortSignal.timeout(1000))).toMatchObject({
+      incompleteSigners: [3, 7],
+    });
+    await expect(source('16')(AbortSignal.timeout(1000))).rejects.toThrow(
+      'malformed kilo-key-set-incomplete-signers header'
+    );
   });
 });
 

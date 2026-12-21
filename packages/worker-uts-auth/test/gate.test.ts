@@ -112,11 +112,72 @@ describe('bearer family', () => {
     expect(userBearerFamily('_w.e30.c2ln')).toBe('legacy');
     expect(userBearerFamily(utsToken)).toBe('uts');
   });
+
+  it('routes truncated and delimiter-less UTS headers to the UTS verifier', async () => {
+    const header = btoa(JSON.stringify({ alg: 'EdDSA', typ: 'at+jwt' }))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    expect(userBearerFamily(`${header}.`)).toBe('uts');
+    expect(userBearerFamily(header)).toBe('uts');
+    expect(userBearerFamily('.e30.c2ln')).toBe('legacy');
+    expect(userBearerFamily(`${header}.e30.c2ln`, { alg: 'EdDSA', typ: 'at+jwt' })).toBe('uts');
+  });
+});
+
+describe('legacy bearer classification work', () => {
+  it('parses only the JWS header of a legacy bearer, never its payload', async () => {
+    const { decide } = await setup();
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      expect(await decide(LEGACY_TOKEN)).toEqual({ kind: 'legacy' });
+      expect(parse).toHaveBeenCalledTimes(1);
+      expect(parse.mock.calls[0]?.[0]).toContain('HS256');
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('returns legacy without coercing the token to build a request header', async () => {
+    const { decide } = await setup();
+    let coercions = 0;
+    const token = {
+      length: LEGACY_TOKEN.length,
+      startsWith: () => false,
+      slice: () => 'not-a-jwt',
+      [Symbol.toPrimitive]: () => {
+        coercions++;
+        return LEGACY_TOKEN;
+      },
+    } as unknown as string;
+    expect(await decide(token)).toEqual({ kind: 'legacy' });
+    expect(coercions).toBe(0);
+  });
+
+  it('refuses a misconfigured UTS credential without coercing the token into a header', async () => {
+    const { decide } = await setup();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let coercions = 0;
+    const token = {
+      length: 8,
+      startsWith: (prefix: string) => prefix === 'kilo_pat_',
+      [Symbol.toPrimitive]: () => {
+        coercions++;
+        return `kilo_pat_${'A'.repeat(49)}`;
+      },
+    } as unknown as string;
+    try {
+      const decision = await decide(token, 'read', { feed: undefined });
+      expect(decision.kind).toBe('refused');
+      expect(coercions).toBe(0);
+    } finally {
+      error.mockRestore();
+    }
+  });
 });
 
 describe('authorization length', () => {
-  // Two header-sized segments and a signature: classification would decode the first one.
-  const OVERSIZED = `${'a'.repeat(4_096)}.${'b'.repeat(4_096)}.c`;
+  const OVERSIZED = `e30.${'b'.repeat(MAX_AUTHORIZATION_LENGTH)}.c`;
 
   it('refuses an oversized bearer before it reads the token header', async () => {
     const { decide } = await setup();
@@ -137,7 +198,6 @@ describe('authorization length', () => {
 
   it('counts the Bearer prefix toward the shared header limit', async () => {
     const { decide } = await setup();
-    // The limit covers `Bearer ` plus the token: 8,192 characters passes, 8,193 is refused.
     const atLimit = 'a'.repeat(MAX_AUTHORIZATION_LENGTH - 'Bearer '.length);
     expect(atLimit.length + 'Bearer '.length).toBe(MAX_AUTHORIZATION_LENGTH);
     expect(await decide(atLimit)).toEqual({ kind: 'legacy' });
@@ -354,7 +414,7 @@ describe('a UTS user token', () => {
     ],
     ['another scope of this audience', { scope: WRITE }, 403, 'scope_mismatch'],
     ['an unregistered scope', { scope: `${AUDIENCE}:unknown.read` }, 403, 'scope_unknown'],
-    ['the STS issuer', { iss: 'https://sts.kiloapps.io' }, 401, 'issuer'],
+    ['the STS issuer', { iss: 'https://sts.kilo-sts.dev' }, 401, 'issuer'],
     ['the production UTS issuer', { iss: 'https://uts.kiloapps.io' }, 401, 'issuer'],
     ['an expired token', { iat: 1_000, exp: 1_600 }, 401, 'expired'],
     ['no session', { sid: undefined }, 401, 'session_required'],
@@ -643,7 +703,7 @@ describe('the RFC 9728 metadata merge', () => {
   it('keeps the STS document when the two documents name different resources', async () => {
     const document = (resource: string) => ({
       resource,
-      authorization_servers: ['https://sts.kiloapps.io'],
+      authorization_servers: ['https://sts.kilo-sts.dev'],
       bearer_methods_supported: ['header'],
       scopes_supported: ['example-service:things.read'],
     });
@@ -684,7 +744,7 @@ describe('the RFC 9728 metadata merge', () => {
   it('merges both issuers and both scope sets on the shared resource', async () => {
     const sts = Response.json({
       resource: RESOURCE,
-      authorization_servers: ['https://sts.kiloapps.io', 'https://both.kiloapps.io'],
+      authorization_servers: ['https://sts.kilo-sts.dev', 'https://both.kiloapps.io'],
       bearer_methods_supported: ['header'],
       scopes_supported: ['example-service:sts.read'],
     });
@@ -700,7 +760,7 @@ describe('the RFC 9728 metadata merge', () => {
     expect(await response?.json()).toEqual({
       resource: RESOURCE,
       authorization_servers: [
-        'https://sts.kiloapps.io',
+        'https://sts.kilo-sts.dev',
         'https://both.kiloapps.io',
         'https://uts.kiloapps.io',
       ],
@@ -776,6 +836,45 @@ describe('readWidgetGrantRevocations', () => {
       expect(await pending).toEqual(UNAVAILABLE);
       late.resolve({ status: 'ok', revoked: [], [Symbol.dispose]: dispose });
       await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('passes the race abort signal to feed auth and the token to the feed', async () => {
+    const widgetRevocations = vi.fn(async () => ({ status: 'ok', revoked: [SID] }));
+    const auth = vi.fn(async (signal: AbortSignal) => {
+      expect(signal).toBeInstanceOf(AbortSignal);
+      expect(signal.aborted).toBe(false);
+      return 'feed-token';
+    });
+    expect(
+      await readWidgetGrantRevocations(feedWith(widgetRevocations), [SID], { held: true }, auth)
+    ).toEqual({ status: 'ok', revoked: [SID] });
+    expect(widgetRevocations).toHaveBeenCalledWith([SID], { held: true }, 'feed-token');
+  });
+
+  it('aborts feed auth at the timeout and never calls the feed', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      let received: AbortSignal | undefined;
+      const auth = vi.fn(
+        async (signal: AbortSignal) =>
+          await new Promise<string | undefined>(() => {
+            received = signal;
+          })
+      );
+      const widgetRevocations = vi.fn(async () => ({ status: 'ok', revoked: [] }));
+      const pending = readWidgetGrantRevocations(
+        feedWith(widgetRevocations),
+        [SID],
+        undefined,
+        auth
+      );
+      await vi.advanceTimersByTimeAsync(WIDGET_GRANT_REVOCATIONS_TIMEOUT_MS);
+      expect(await pending).toEqual(UNAVAILABLE);
+      expect(received?.aborted).toBe(true);
+      expect(widgetRevocations).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

@@ -8,7 +8,6 @@ import { allocation as allocationTable } from '../../src/control-plane/sandbox/s
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import type { SnapshotResolution } from '../../src/environment-build/coordinator.js';
-import { ENVIRONMENT_SNAPSHOT_MESSAGES } from '../../src/control-plane/sandbox/environment-snapshot-launch.js';
 import type { SessionEnvironmentReference } from '../../src/environment-build/reference.js';
 import type {
   ProviderAdapter,
@@ -19,8 +18,6 @@ import type {
   ProviderStartupCommand,
   StopResult,
 } from '../../src/sandbox-control/provider.js';
-import { ProviderSnapshotCreationError } from '../../src/sandbox-control/provider.js';
-import { RUNTIME_BASE_ABI } from '../../src/sandbox-control/runtime-release.js';
 import { DEADLINE_MS } from '../../src/sandbox-control/deadlines.js';
 import type { ControlPlaneRouteSpec } from '../../src/shared/control-plane-protocol.js';
 import { CONTROL_PLANE_TIMERS } from '../../src/shared/control-plane-timers.js';
@@ -80,35 +77,6 @@ const MISSING: SnapshotResolution = {
   reason: 'missing',
   admission: { status: 'active', buildId: '77777777-7777-4777-8777-777777777777' },
 };
-const VERCEL_SNAPSHOT = { ...SNAPSHOT, provider: 'vercel' as const };
-const RESOLVED_VERCEL: SnapshotResolution = {
-  ...RESOLVED,
-  snapshot: { ...RESOLVED.snapshot!, provider: VERCEL_SNAPSHOT.provider },
-};
-const BYOC = {
-  credentialId: '88888888-8888-4888-8888-888888888888',
-  organizationId: REFERENCE.owner.id,
-};
-const VERCEL_SELECTION = { provider: 'vercel' as const, byoc: BYOC };
-const RUNTIME_DESCRIPTOR = JSON.stringify({
-  format: 1,
-  bootstrap: 1,
-  platform: { os: 'linux', arch: 'x64', libc: 'glibc', cpu: 'baseline' },
-  abi: RUNTIME_BASE_ABI,
-  cliVersion: '7.8.1',
-  cliExecutable: 'package/bin/kilo',
-  wrapperSdkVersion: '7.8.1',
-  protocol: '1',
-  artifacts: [
-    { role: 'cli', sha256: 'a'.repeat(64), transferBytes: 1, expandedBytes: 1, fileCount: 1 },
-    { role: 'control', sha256: 'b'.repeat(64), transferBytes: 1, expandedBytes: 1, fileCount: 1 },
-  ],
-  caps: { maxTransferBytes: 100, maxExpandedBytes: 100, maxFileCount: 10 },
-  inventory: [
-    ['cli', 'package/bin/kilo', 0o755, 1, 'a'.repeat(64)],
-    ['control', 'usr/local/bin/wrapper', 0o755, 1, 'b'.repeat(64)],
-  ],
-});
 /** A coordinator namespace that answers every lookup with one resolution and records it. */
 function fakeEnvironmentBuild(resolution: SnapshotResolution = RESOLVED, events?: string[]) {
   const lookups: unknown[] = [];
@@ -127,31 +95,6 @@ function fakeEnvironmentBuild(resolution: SnapshotResolution = RESOLVED, events?
 }
 const WITH_SNAPSHOT = { ENVIRONMENT_BUILD: fakeEnvironmentBuild().namespace };
 const WITHOUT_SNAPSHOT = { ENVIRONMENT_BUILD: fakeEnvironmentBuild(MISSING).namespace };
-const VERCEL_ENV = {
-  ...WITH_SNAPSHOT,
-  VERCEL_SANDBOX_RUNTIME: 'node24',
-  VERCEL_SANDBOX_INITIAL_TIMEOUT_MS: '300000',
-  VERCEL_SANDBOX_EXTEND_DURATION_MS: '600000',
-  RUNTIME_RELEASE_DESCRIPTOR: RUNTIME_DESCRIPTOR,
-  RUNTIME_RELEASE_BUCKET: {
-    async head() {
-      return { size: 1 };
-    },
-  },
-  // Vercel has no outbound credential proxy, so a managed repository token is resolved directly.
-  GIT_TOKEN_SERVICE: {
-    ...createFakeCredentialBroker(),
-    async getTokenForRepo() {
-      return {
-        success: true as const,
-        token: 'ghs_fake_installation_token',
-        installationId: '1',
-        accountLogin: 'acme',
-        appType: 'standard' as const,
-      };
-    },
-  },
-};
 // The Durable Object shares one env object across tests, so every test states the env it
 // needs and the Worker secret a previous test removed is put back.
 const WORKER_SECRET = (env as unknown as { NEXTAUTH_SECRET: unknown }).NEXTAUTH_SECRET;
@@ -174,7 +117,6 @@ type FakeProvider = {
   launchDiagnostics: Array<ProviderLaunchOptions['snapshotDiagnostic']>;
   launchRefs: string[];
   stopRefs: Array<string | null>;
-  stopMismatches: Array<{ boundName: string; ref: string | null }>;
   launchHold: boolean;
   releaseLaunch: () => void;
   createHoldIndex: number | undefined;
@@ -196,9 +138,6 @@ function createFakeProvider(
     creates?: Array<{ snapshotFailed?: true } | { unresolved: true } | undefined>;
     createErrors?: Array<Error | undefined>;
     createErrorsBeforeRef?: Array<Error | undefined>;
-    observeReplacement?: () => 'unknown' | { providerRef: string };
-    /** Physical refs include the allocation name, like the real Vercel provider. */
-    vercel?: boolean;
     events?: string[];
     stopResult?: StopResult;
     /** The answer to each stop in turn, before `stopResult`; a function answers as it likes. */
@@ -222,7 +161,6 @@ function createFakeProvider(
     launchDiagnostics: [],
     launchRefs: [],
     stopRefs: [],
-    stopMismatches: [],
     launchHold: options.holdLaunch ?? false,
     releaseLaunch: () => releaseLaunch(),
     createHoldIndex: options.holdCreateIndex,
@@ -245,9 +183,7 @@ function createFakeProvider(
       if (configured !== undefined && 'unresolved' in configured) return configured;
       const createErrorBeforeRef = options.createErrorsBeforeRef?.[createIndex];
       if (createErrorBeforeRef !== undefined) throw createErrorBeforeRef;
-      const providerRef = options.vercel
-        ? `mem_${intent.allocationName}_${intent.intentId}`
-        : `mem_${intent.intentId}`;
+      const providerRef = `mem_${intent.intentId}`;
       provider.createdRefs.push(providerRef);
       const createError = options.createErrors?.[createIndex];
       if (createError !== undefined) throw createError;
@@ -283,17 +219,7 @@ function createFakeProvider(
       if (typeof result === 'function') return result(launchOptions);
       return result ?? { startSource: options.startSource ?? 'image' };
     },
-    async observe(ref, intent) {
-      if (ref === null && intent !== undefined && options.vercel) {
-        const scripted = options.observeReplacement?.();
-        if (scripted === 'unknown') return { status: 'unknown' as const };
-        if (scripted !== undefined)
-          return { status: 'active' as const, providerRef: scripted.providerRef };
-        const expected = `mem_${intent.allocationName}_${intent.intentId}`;
-        return provider.createdRefs.includes(expected)
-          ? { status: 'active' as const, providerRef: expected }
-          : { status: 'unknown' as const };
-      }
+    async observe(ref) {
       return { status: 'active', ...(ref === null ? {} : { providerRef: ref }) };
     },
     async stop(ref) {
@@ -316,28 +242,11 @@ function createFakeProvider(
     async logs() {
       return '';
     },
-    ...(options.vercel ? { applyContainedCredentials: async () => {} } : {}),
     ...(options.snapshots === false
       ? {}
-      : {
-          environmentSnapshots: options.vercel
-            ? { provider: 'vercel', phase: 'create' }
-            : { provider: 'cloudflare-containers', phase: 'launch' },
-        }),
+      : { environmentSnapshots: { provider: 'cloudflare-containers', phase: 'launch' } }),
   };
-  provider.adapterFor = allocationName =>
-    options.vercel
-      ? {
-          ...provider.adapter,
-          async stop(ref, intent) {
-            if (ref !== null && !ref.startsWith(`mem_${allocationName}_`)) {
-              provider.stopMismatches.push({ boundName: allocationName, ref });
-              return 'retryable';
-            }
-            return provider.adapter.stop(ref, intent);
-          },
-        }
-      : provider.adapter;
+  provider.adapterFor = () => provider.adapter;
   return provider;
 }
 
@@ -1775,202 +1684,5 @@ describe('environment snapshot session preparation', () => {
     );
     expect(provider.stopRefs).toEqual([]);
     expect(provider.launchEnvs).toHaveLength(1);
-  });
-});
-
-describe('Vercel BYOC environment snapshot restore', () => {
-  it('looks up and passes the selected snapshot in the create intent before Vercel starts', async () => {
-    const sandboxId = 'sbx__vercel_snapshot_intent';
-    const events: string[] = [];
-    const lookups = fakeEnvironmentBuild(RESOLVED_VERCEL, events);
-    const provider = createFakeProvider({ startSource: 'repository', vercel: true, events });
-    const { stub } = await setup(sandboxId, provider, {
-      ...VERCEL_ENV,
-      ENVIRONMENT_BUILD: lookups.namespace,
-    });
-    await stub.prepare({ ...prepareInput(BUILD), sandboxSelection: VERCEL_SELECTION });
-    const { wrapper, allocationId } = await connect(sandboxId, provider);
-    await prepareFrameOf(wrapper);
-
-    expect(events).toEqual(['lookup', 'create']);
-    expect(lookups.lookups).toEqual([
-      { reference: REFERENCE, actorUserId: 'user_123', provider: 'vercel' },
-    ]);
-    expect(provider.createIntents).toHaveLength(1);
-    expect(provider.createIntents[0]?.allocationName).toMatch(/^sbx-[0-9a-f]{32}$/);
-    const selectedSnapshot = VERCEL_SNAPSHOT;
-    expect(provider.createIntents[0]).toMatchObject({ snapshot: selectedSnapshot });
-    expect(provider.launchOptions).toEqual([
-      { snapshot: selectedSnapshot, nativeImage: 'runtime-free' },
-    ]);
-    // Vercel always downloads its own runtime, including a restore from a snapshot.
-    const command = provider.launchCommands[0]!;
-    expect(command.argv.some(value => value.includes('package/bin/kilo'))).toBe(true);
-    expect(command.argv.some(value => value.includes('https://worker.example.com'))).toBe(true);
-    expect(await readLaunchRecord(stub)).toEqual({
-      allocationId,
-      startupMode: 'downloaded',
-      startSource: 'repository',
-      confirmed: true,
-    });
-    expect((await stub.getAllocationState()).provider).toBe('vercel');
-  });
-
-  it('reports a missing Vercel environment snapshot without creating a clean-base replacement', async () => {
-    const diagnostics = vi.spyOn(logger, 'withFields');
-    const sandboxId = 'sbx__vercel_snapshot_missing';
-    const provider = createFakeProvider({
-      vercel: true,
-      createErrorsBeforeRef: [new ProviderSnapshotCreationError('missing')],
-    });
-    const { stub, peer } = await setup(sandboxId, provider, {
-      ...VERCEL_ENV,
-      ENVIRONMENT_BUILD: fakeEnvironmentBuild(RESOLVED_VERCEL).namespace,
-    });
-    await stub.prepare({ ...prepareInput(BUILD), sandboxSelection: VERCEL_SELECTION });
-    await waitForFailed(peer);
-
-    expect(provider.createIntents).toHaveLength(1);
-    expect(provider.createIntents[0]?.snapshot).toEqual(VERCEL_SNAPSHOT);
-    expect(provider.launchEnvs).toEqual([]);
-    expect(environmentSnapshotDetails(peer)).toContain(
-      'Environment snapshot is unavailable. Rebuild the environment.'
-    );
-    await waitFor(() =>
-      expect(diagnostics).toHaveBeenCalledWith(
-        expect.objectContaining({
-          diagnosticEvent: 'snapshot_start_blocked',
-          sandboxId,
-          environmentId: REFERENCE.environmentId,
-          buildId: '77777777-7777-4777-8777-777777777777',
-        })
-      )
-    );
-  });
-
-  it('logs the persisted attempt number and actual retry decision for snapshot creates', async () => {
-    const sandboxId = 'sbx__vercel_snapshot_create_attempts';
-    const provider = createFakeProvider({
-      vercel: true,
-      startSource: 'repository',
-      createErrorsBeforeRef: [new Error('provider create failed')],
-    });
-    const fields = vi.spyOn(logger, 'withFields');
-    const { stub } = await setup(sandboxId, provider, {
-      ...VERCEL_ENV,
-      ENVIRONMENT_BUILD: fakeEnvironmentBuild(RESOLVED_VERCEL).namespace,
-    });
-    await stub.prepare({ ...prepareInput(BUILD), sandboxSelection: VERCEL_SELECTION });
-    const creates = () =>
-      fields.mock.calls
-        .map(([record]) => record)
-        .filter(record => record.diagnosticEvent === 'snapshot_restore_attempt_finished');
-    await waitFor(() => expect(creates()).toHaveLength(1));
-    await runInDurableObject(stub, async (instance, state) => {
-      const db = drizzle(state.storage, { logger: false });
-      await db
-        .update(allocationTable)
-        .set({ create_deadline_at: Date.now() - 1 })
-        .where(eq(allocationTable.id, 'current'));
-      await instance.alarm();
-    });
-    await waitFor(() => expect(creates()).toHaveLength(2));
-    expect(provider.createIntents.map(intent => intent.snapshot?.snapshotId)).toEqual([
-      VERCEL_SNAPSHOT.snapshotId,
-      VERCEL_SNAPSHOT.snapshotId,
-    ]);
-    expect(creates()).toEqual([
-      expect.objectContaining({
-        stage: 'provider_create',
-        allocationId: provider.createIntents[0]?.intentId,
-        attempt: 1,
-        outcome: 'failed',
-        willRetry: true,
-      }),
-      expect.objectContaining({
-        stage: 'provider_create',
-        allocationId: provider.createIntents[1]?.intentId,
-        attempt: 2,
-        outcome: 'restored',
-        willRetry: false,
-      }),
-    ]);
-  });
-
-  it('recreates from the same Vercel snapshot after a transient launch failure', async () => {
-    const fields = vi.spyOn(logger, 'withFields');
-    const sandboxId = 'sbx__vercel_snapshot_launch_retry';
-    const provider = createFakeProvider({
-      vercel: true,
-      launches: [new Error('temporary command request failure'), { startSource: 'repository' }],
-    });
-    const { stub } = await setup(sandboxId, provider, {
-      ...VERCEL_ENV,
-      ENVIRONMENT_BUILD: fakeEnvironmentBuild(RESOLVED_VERCEL).namespace,
-    });
-    await stub.prepare({ ...prepareInput(BUILD), sandboxSelection: VERCEL_SELECTION });
-    await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
-    await waitFor(async () => expect((await stub.getAllocationState()).providerRef).toBeNull());
-    // A snapshot that started at create is not stopped and relaunched: the launch error reaches
-    // the create failure unchanged, which stops the sandbox once.
-    expect(provider.launchEnvs).toHaveLength(1);
-    expect(diagnostics(fields, 'snapshot_launch_failed')).toEqual([]);
-    expect(diagnostics(fields, 'snapshot_launch_retry')).toEqual([]);
-    expect(diagnostics(fields, 'create_failed')).toEqual([
-      expect.objectContaining({
-        stage: 'launch',
-        errorName: 'Error',
-        cause: 'temporary_command_request_failure',
-      }),
-    ]);
-    expect(cleanupStops(fields)).toHaveLength(1);
-    await runInDurableObject(stub, async (instance, state) => {
-      const db = drizzle(state.storage, { logger: false });
-      await db
-        .update(allocationTable)
-        .set({ create_deadline_at: Date.now() - 1 })
-        .where(eq(allocationTable.id, 'current'));
-      await instance.alarm();
-    });
-    await connect(sandboxId, provider, 2);
-
-    expect(provider.createIntents).toHaveLength(2);
-    expect(provider.createIntents.map(intent => intent.snapshot)).toEqual([
-      VERCEL_SNAPSHOT,
-      VERCEL_SNAPSHOT,
-    ]);
-    expect(provider.launchRefs[1]).not.toBe(provider.launchRefs[0]);
-    expect(provider.stopRefs).toContain(provider.launchRefs[0]);
-  });
-
-  it('fails a Vercel start at once, without a rebuild instruction, when the environment builds on other compute', async () => {
-    const sandboxId = 'sbx__vercel_snapshot_provider_mismatch';
-    const lookups = fakeEnvironmentBuild({
-      snapshot: null,
-      reason: 'provider_mismatch',
-      admission: { status: 'skipped', reason: 'unsupported' },
-    });
-    const provider = createFakeProvider({ startSource: 'image', vercel: true });
-    const { stub, peer } = await setup(sandboxId, provider, {
-      ...VERCEL_ENV,
-      ENVIRONMENT_BUILD: lookups.namespace,
-    });
-    await stub.prepare({ ...prepareInput(BUILD), sandboxSelection: VERCEL_SELECTION });
-    await waitForFailed(peer);
-
-    expect(lookups.lookups).toEqual([
-      { reference: REFERENCE, actorUserId: 'user_123', provider: 'vercel' },
-    ]);
-    expect(provider.createIntents).toHaveLength(0);
-    expect((await stub.getAllocationState()).provider).toBe('vercel');
-    expect(environmentSnapshotDetails(peer)).toEqual([]);
-    const sandboxDetails = peer
-      .routeUpdatesFor(SESSION)
-      .flatMap(update =>
-        update.state === 'preparing' && update.step === 'sandbox_create' && update.detail
-          ? [update.detail]
-          : []
-      );
-    expect(sandboxDetails).toContain(ENVIRONMENT_SNAPSHOT_MESSAGES.providerMismatch);
   });
 });

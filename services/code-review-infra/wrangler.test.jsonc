@@ -3,7 +3,7 @@
   "name": "kilo-code-review-worker-test",
   "main": "src/index.ts",
   "compatibility_date": "2026-06-03",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "durable_objects": {
     "bindings": [
       {
@@ -19,6 +19,7 @@
     },
   ],
   "vars": {
+    "STS_BROKER_CALLER_HMAC_KEY": "synthetic-sts-worker-test-broker-key",
     "API_URL": "https://app.kilo.ai",
     "INTERNAL_API_SECRET": "test-internal-secret",
     "CALLBACK_TOKEN_SECRET": "test-callback-token-secret",

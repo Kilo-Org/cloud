@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { and, eq, exists, isNotNull, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { IdentityStoreError, type UtsDb } from '../db/client';
-import { accounts, passkeyCredentials, signInMethods } from '../db/schema';
+import { accounts, passkeyCredentials, pendingMailboxMoves, signInMethods } from '../db/schema';
 import type { FeedMode } from '../grants/end';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
 import { ssoAuthorityForConnection, ssoAuthorityForDomain } from '../sso-authority/ports';
@@ -33,6 +34,39 @@ export type WorkosAnswer =
   | { kind: 'retry' };
 
 export type UnmirroredWorkos = ReadonlyMap<string, WorkosAnswer>;
+
+/**
+ * The account's primary email and the WorkOS connections its methods name, read in one
+ * pre-transaction LEFT JOIN statement. A missing account is `{ email: null, connections: [] }`,
+ * and an account without WorkOS connections keeps its email with an empty connection list.
+ */
+export async function accountEmailAndUnmirroredWorkosOf(
+  db: UtsDb,
+  subject: string
+): Promise<{ email: string | null; connections: string[] }> {
+  const rows = await db
+    .select({
+      email: accounts.primaryEmail,
+      connectionId: signInMethods.workosConnectionId,
+    })
+    .from(accounts)
+    .leftJoin(
+      signInMethods,
+      and(
+        eq(signInMethods.accountId, accounts.id),
+        eq(signInMethods.provider, 'workos'),
+        isNotNull(signInMethods.workosConnectionId)
+      )
+    )
+    .where(eq(accounts.id, subject));
+  if (rows.length === 0) return { email: null, connections: [] };
+  return {
+    email: rows[0]?.email ?? null,
+    connections: [
+      ...new Set(rows.flatMap(row => (row.connectionId === null ? [] : [row.connectionId]))),
+    ],
+  };
+}
 
 /**
  * The WorkOS connections the account's methods name, read before any transaction. UTS holds no
@@ -96,9 +130,13 @@ export function passkeyRef(id: Buffer) {
 }
 
 export function importBytes(value: string) {
-  // The contract checks the alphabet. A one-character final group is not valid base64url.
+  // The contract checks the alphabet. A one-character final group is not valid base64url, and
+  // Buffer.from ignores non-zero trailing pad bits and non-alphabet bytes, so re-encoding is the
+  // canonicality check that keeps distinct accepted strings from decoding to the same bytes.
   if (value.length % 4 === 1) rejectAuthorityEffect('22023');
-  return Buffer.from(value, 'base64url');
+  const bytes = Buffer.from(value, 'base64url');
+  if (bytes.toString('base64url') !== value) rejectAuthorityEffect('22023');
+  return bytes;
 }
 
 export function lockMailboxes(tx: UtsDb, ...addresses: (string | undefined)[]) {
@@ -112,6 +150,74 @@ export function lockMailboxes(tx: UtsDb, ...addresses: (string | undefined)[]) {
 export async function lockCredentialMailbox(tx: UtsDb, email: string) {
   await lockSsoDomain(tx, mailboxDomain(email), 'shared');
   await lockMailboxes(tx, email);
+}
+
+/**
+ * Locks the SSO domains in sorted unique order, then the mailboxes, for the requested address
+ * and the account's current primary email, and returns the locked account snapshot. A mailbox
+ * that moved between the pre-lock read and the locks retries.
+ */
+export async function lockSubjectMailbox(tx: UtsDb, subject: string, email: string) {
+  const [seen] = await tx
+    .select({ email: accounts.primaryEmail })
+    .from(accounts)
+    .where(eq(accounts.id, subject));
+  const addresses = seen === undefined ? [email] : [email, seen.email];
+  for (const domain of [...new Set(addresses.map(mailboxDomain))].sort())
+    await lockSsoDomain(tx, domain, 'shared');
+  await lockMailboxes(tx, ...addresses);
+  const [account] = await tx
+    .select({
+      primaryEmail: accounts.primaryEmail,
+      importVersion: accounts.credentialImportVersion,
+      importedAt: accounts.importedAt,
+      recovery: accounts.credentialRecoveryRequired,
+    })
+    .from(accounts)
+    .where(eq(accounts.id, subject))
+    .for('update');
+  // The mailbox locks cover the address read before them; a mailbox that moved since retries.
+  if (account?.primaryEmail !== seen?.email) rejectAuthorityEffect('40001');
+  return account;
+}
+
+const MailboxConflictsRow = z.object({
+  otherPending: z.boolean(),
+  anyPending: z.boolean(),
+  holder: z.boolean(),
+  otherMethod: z.boolean(),
+});
+
+/**
+ * Who else claims `email`, read in one statement once its mailbox lock is held: a pending move of
+ * this subject or of the address (`otherPending` when another subject's), another account's
+ * primary address, and another account's `email` sign-in method for it.
+ */
+export async function mailboxConflicts(tx: UtsDb, subject: string, email: string) {
+  const p = pendingMailboxMoves;
+  const m = signInMethods;
+  const {
+    rows: [row],
+  } = await tx.execute(sql`
+    SELECT
+      EXISTS (
+        SELECT 1 FROM ${p}
+        WHERE (subject = ${subject} OR primary_email = ${email}) AND subject <> ${subject}
+      ) AS "otherPending",
+      EXISTS (
+        SELECT 1 FROM ${p}
+        WHERE subject = ${subject} OR primary_email = ${email}
+      ) AS "anyPending",
+      EXISTS (
+        SELECT 1 FROM ${accounts}
+        WHERE primary_email = ${email} AND id <> ${subject}
+      ) AS holder,
+      EXISTS (
+        SELECT 1 FROM ${m}
+        WHERE provider = 'email' AND provider_subject = ${email} AND account_id <> ${subject}
+      ) AS "otherMethod"
+  `);
+  return MailboxConflictsRow.parse(row);
 }
 
 /**
@@ -211,14 +317,14 @@ export async function remainingMethods(
     )
       sso = true;
   }
-  if (sso) return { ...found, ssoRequired, sso: true, ssoUnknown: false, usable: true };
+  if (sso) return { ...found, ssoRequired, sso: true, usable: true };
   // A local method that already makes the account usable decides on its own, so a failed live read
   // of a WorkOS connection never blocks an operation it cannot affect. It never stands in for the
   // SSO strength a live answer proves.
   if (!ssoRequired && (found.passkey || found.method))
-    return { ...found, ssoRequired, sso: false, ssoUnknown: sawRetry, usable: true };
+    return { ...found, ssoRequired, sso: false, usable: true };
   if (sawRetry) throw remainingAuthorityUnavailable();
-  return { ...found, ssoRequired, sso: false, ssoUnknown: false, usable: false };
+  return { ...found, ssoRequired, sso: false, usable: false };
 }
 
 export async function containCredentialRecovery(

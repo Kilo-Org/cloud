@@ -10,13 +10,17 @@ import {
 } from '@tanstack/react-query';
 import type { WorkspaceChatTabSummary } from '../worktree-chat-tabs';
 import { workspaceSummaryFixture } from './workspace-summary-test-fixtures';
+import { sidebarUserQueryKey } from './sidebar-queries';
 import { useClosedWorktreeChatTabs } from './useClosedWorktreeChatTabs';
 
+const USER_ID = 'synthetic-user-a';
+const OTHER_USER_ID = 'synthetic-user-b';
 const WORKTREE = 'worktree_11111111-1111-4111-8111-111111111111';
 const STORAGE_KEY = 'cloud-agent:closed-worktree-chat-tabs:user:synthetic:personal';
 const LIST_KEY = ['listWorkspaces'];
 const SELECTED_TABS_KEY = ['selectedTabs'];
-const SUMMARY_KEY = ['workspaceSummaries'];
+const SUMMARY_PATH = 'workspaceSummaries';
+const SUMMARY_KEY = [SUMMARY_PATH, { input: { organizationId: null } }];
 const TAB_KEY = [
   'workspaceChats',
   { input: { worktreeId: WORKTREE, organizationId: null, tabState: 'open' } },
@@ -55,9 +59,9 @@ const mockTrpc = {
     listWorkspaces: { pathFilter: () => ({ queryKey: LIST_KEY }) },
     workspaceChats: { pathFilter: () => ({ queryKey: ['workspaceChats'] }) },
     workspaceSummaries: {
-      pathFilter: () => ({ queryKey: SUMMARY_KEY }),
+      pathFilter: () => ({ queryKey: [SUMMARY_PATH] }),
       queryOptions: (input: unknown) => ({
-        queryKey: [...SUMMARY_KEY, { input }],
+        queryKey: [SUMMARY_PATH, { input }],
         queryFn: () => mockSummaries(input),
       }),
     },
@@ -134,9 +138,11 @@ describe('server-backed workspace chat tabs', () => {
   function Probe({
     storageKey = STORAGE_KEY,
     organizationId = null,
+    userId,
   }: {
     storageKey?: string | null;
     organizationId?: string | null;
+    userId?: string;
   }) {
     const { data } = useQuery<WorkspaceCache>({
       queryKey: SELECTED_TABS_KEY,
@@ -148,7 +154,7 @@ describe('server-backed workspace chat tabs', () => {
         ? data.pages.flatMap(page => page.workspaces)
         : data.workspaces
       : [];
-    probe = useClosedWorktreeChatTabs(storageKey, { organizationId, workspaces });
+    probe = useClosedWorktreeChatTabs(storageKey, { organizationId, userId, workspaces });
     firstClosed ??= [...probe.closedSessionIds];
     return null;
   }
@@ -249,6 +255,45 @@ describe('server-backed workspace chat tabs', () => {
     await act(async () => finish({ worktreeIds: [WORKTREE] }));
     await flush();
     expect(probe?.closedSessionIds).toEqual(['closed', 'b']);
+  });
+
+  it('refreshes workspace caches and tab queries only for the current user in the same organization', async () => {
+    const refreshed = workspaceSummaryFixture({
+      name: 'Refreshed workspace',
+      chatCount: 2,
+      openChatCount: 1,
+      closedChatCount: 1,
+    });
+    const oldA = workspaceSummaryFixture({ name: 'First user workspace' });
+    const oldB = workspaceSummaryFixture({ name: 'Second user workspace' });
+    mockSummaries.mockResolvedValue({ workspaces: [refreshed] });
+    const summaryKeyA = sidebarUserQueryKey(
+      [SUMMARY_PATH, { input: { organizationId: null } }],
+      USER_ID
+    );
+    const summaryKeyB = sidebarUserQueryKey(
+      [SUMMARY_PATH, { input: { organizationId: null } }],
+      OTHER_USER_ID
+    );
+    const tabKeyA = sidebarUserQueryKey(TAB_KEY, USER_ID);
+    const tabKeyB = sidebarUserQueryKey(TAB_KEY, OTHER_USER_ID);
+    queryClient.setQueryData(summaryKeyA, { workspaces: [oldA] });
+    queryClient.setQueryData(summaryKeyB, { workspaces: [oldB] });
+    queryClient.setQueryData(tabKeyA, { chats: [] });
+    queryClient.setQueryData(tabKeyB, { chats: [] });
+
+    await render({ userId: USER_ID });
+    await act(async () => probe?.closeChatTab('b'));
+    await flush();
+
+    expect(queryClient.getQueryData(summaryKeyA)).toMatchObject({
+      workspaces: [{ name: 'Refreshed workspace' }],
+    });
+    expect(queryClient.getQueryData(summaryKeyB)).toMatchObject({
+      workspaces: [{ name: 'Second user workspace' }],
+    });
+    expect(queryClient.getQueryState(tabKeyA)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(tabKeyB)?.isInvalidated).toBe(false);
   });
 
   it('invalidates the selected workspace tab query and refreshes summary counts after a mutation', async () => {

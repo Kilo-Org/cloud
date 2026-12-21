@@ -24,12 +24,19 @@ export type ParsedKiloRun = {
   eventCount: number;
   lastEventTypes: string[];
   tools: ToolEvidence;
+  /** An `error` event carried a throttle diagnostic, without retaining the payload. */
+  hasThrottleError: boolean;
+  /** Ordered `providerID/modelID` identities from `ProviderModelNotFoundError` events. */
+  notFoundModels: string[];
 };
+
+export const THROTTLE_DIAGNOSTIC = /(?:\b429\b|rate.?limit|throttl)/i;
 
 type LooseEvent = {
   type?: unknown;
   text?: unknown;
   cost?: unknown;
+  error?: unknown;
   time?: { end?: unknown };
   part?: {
     text?: unknown;
@@ -69,6 +76,26 @@ function readTokenCount(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
+function readNotFoundModel(evt: LooseEvent): string | null {
+  if (evt.type !== 'error') return null;
+  const error = evt.error;
+  if (typeof error !== 'object' || error === null) return null;
+  const isNotFound =
+    ('name' in error && error.name === 'ProviderModelNotFoundError') ||
+    ('_tag' in error && error._tag === 'ProviderModelNotFoundError');
+  if (!isNotFound) return null;
+  const data =
+    'data' in error && typeof error.data === 'object' && error.data !== null ? error.data : error;
+  if (
+    !('providerID' in data) ||
+    typeof data.providerID !== 'string' ||
+    !('modelID' in data) ||
+    typeof data.modelID !== 'string'
+  )
+    return null;
+  return `${data.providerID}/${data.modelID}`;
+}
+
 export function parseKiloRunEvents(lines: string[]): ParsedKiloRun {
   const textParts: string[] = [];
   let costUsd: number | null = null;
@@ -78,6 +105,8 @@ export function parseKiloRunEvents(lines: string[]): ParsedKiloRun {
   let reasoningTokens: number | null = null;
   const eventTypes: string[] = [];
   const tools: ToolEvidence = { calls: 0, names: [], steps: 0, finalFinishReason: null };
+  let hasThrottleError = false;
+  const notFoundModels: string[] = [];
 
   for (const line of lines) {
     let evt: LooseEvent;
@@ -88,6 +117,12 @@ export function parseKiloRunEvents(lines: string[]): ParsedKiloRun {
     }
     if (evt === null || typeof evt !== 'object') continue;
     if (typeof evt.type === 'string') eventTypes.push(evt.type);
+
+    if (evt.type === 'error') {
+      if (THROTTLE_DIAGNOSTIC.test(line)) hasThrottleError = true;
+      const notFoundModel = readNotFoundModel(evt);
+      if (notFoundModel !== null) notFoundModels.push(notFoundModel);
+    }
 
     if (evt.type === 'text' && isCompletedTextEvent(evt)) {
       const text = readText(evt);
@@ -131,5 +166,7 @@ export function parseKiloRunEvents(lines: string[]): ParsedKiloRun {
     eventCount: eventTypes.length,
     lastEventTypes: eventTypes.slice(-3),
     tools,
+    hasThrottleError,
+    notFoundModels,
   };
 }

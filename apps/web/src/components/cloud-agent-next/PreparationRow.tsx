@@ -109,6 +109,10 @@ function RowLabel({ summary }: { summary: PreparationRowSummary }) {
   if (summary.kind === 'incomplete') {
     return <span className="text-status-destructive min-w-0 truncate">{summary.text}</span>;
   }
+  if (summary.kind === 'reset') {
+    // Informational: the completed attempt stays successful.
+    return <span className="min-w-0 truncate">{summary.text}</span>;
+  }
   return (
     <>
       <span className="shrink-0">Preparation failed</span>

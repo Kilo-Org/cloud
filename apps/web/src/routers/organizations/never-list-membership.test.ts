@@ -1,5 +1,6 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
-import { afterAll, afterEach, beforeAll, describe, expect, it } from '@jest/globals';
+import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
+
 import {
   kilocode_users,
   organization_memberships,
@@ -130,16 +131,15 @@ const BILLING_ONLY = NEVER_LIST_CALLS.filter(
   ([key]) => key !== 'organizations.cloudAgentNext.createWorktreeChat'
 );
 
-describe.each(['false', 'true'])('never-list tRPC procedures (support access %s)', support => {
+describe('never-list tRPC procedures', () => {
   let owner: User;
   let member: User;
   let admin: User;
   let organization: Organization;
-  const previousSupport = process.env.SUPPORT_ACCESS_ENABLED;
 
   beforeAll(async () => {
-    process.env.SUPPORT_ACCESS_ENABLED = support;
     owner = await insertTestUser();
+
     member = await insertTestUser();
     admin = await insertTestUser({ is_admin: true });
     organization = await createTestOrganization('Never-list membership', owner.id, 0);
@@ -148,12 +148,7 @@ describe.each(['false', 'true'])('never-list tRPC procedures (support access %s)
       .values({ organization_id: organization.id, kilo_user_id: member.id, role: 'member' });
   });
 
-  afterEach(() => {
-    process.env.SUPPORT_ACCESS_ENABLED = support;
-  });
-
   afterAll(async () => {
-    process.env.SUPPORT_ACCESS_ENABLED = previousSupport;
     await db.delete(organizations);
     await db.delete(kilocode_users);
   });

@@ -4,13 +4,8 @@ import {
 } from '@kilocode/worker-utils/egress-audit';
 import { EgressAuditStore } from '../../src/sandbox-containers/egress-audit.js';
 import { env, reset, runInDurableObject } from 'cloudflare:test';
-import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createEgressAdmissionCache } from '../../src/egress/egress-admission.js';
 import { egressAuditStore } from '../../src/egress/sandbox-egress.js';
-import { registerVercelEgressRoute } from '../../src/egress/vercel-egress-route.js';
-import type { HonoContext } from '../../src/hono-context.js';
-import type { Env } from '../../src/types.js';
 import type { EgressAuditRequest } from '../../src/shared/egress-audit.js';
 import {
   CurrentSessionMetadataSchema,
@@ -27,7 +22,7 @@ vi.mock('@kilocode/worker-utils/cloud-agent-session-access', () => ({
 
 const { appRouter } = await import('../../src/router.js');
 
-// A logical sandbox of a provider without a Containers allocation (for example Vercel).
+// A logical sandbox of a provider without a Containers allocation (for example AWS).
 const logicalSandboxId = 'ses-egress-store-0001';
 const PREFIX = 'containers:egress-audit:chunk:';
 
@@ -118,59 +113,7 @@ describe('egress audit store of a logical sandbox', () => {
     });
   });
 
-  it('stores rows written through the real egress route of a restricted sandbox', async () => {
-    const store = egressAuditStore(env, { logicalSandboxId });
-    const start = await watchContainerStart(store);
-    const upstream = vi.fn(async (_request: Request) => new Response('listed'));
-    vi.stubGlobal('fetch', upstream);
-    const app = new Hono<HonoContext>();
-    registerVercelEgressRoute(app, {
-      admitEgress: createEgressAdmissionCache(),
-      admitScm: async () => ({ ok: false, status: 403, code: 'credential_denied' }),
-    });
-    // The admission is faked here; its own tests cover the identity check.
-    const bindings = {
-      ...env,
-      SANDBOX_CONTROL: {
-        getByName: () => ({
-          admitEgressForward: async () => ({
-            ok: true,
-            policy: { allowlist: ['example.com'], audit: { allocationRef: 'alloc-0001' } },
-            expiresAt: Date.now() + 60_000,
-          }),
-        }),
-      },
-    } as unknown as Env;
-    const send = (host: string) =>
-      app.fetch(
-        new Request(`https://worker.test/scm/vercel/${logicalSandboxId}`, {
-          headers: {
-            'vercel-forwarded-host': host,
-            'vercel-forwarded-scheme': 'https',
-            'vercel-forwarded-port': '443',
-            'vercel-forwarded-path': '/',
-            'vercel-sandbox-oidc-token': 'synthetic-oidc-token',
-          },
-        }),
-        bindings
-      );
-    expect((await send('example.com')).status).toBe(200);
-    expect((await send('unlisted.example')).status).toBe(403);
-    expect(upstream).toHaveBeenCalledOnce();
-
-    const audit = await store.getEgressAudit();
-    expect(audit.records.map(record => [record.hostname, record.decision])).toEqual([
-      ['example.com', 'allowed'],
-      ['unlisted.example', 'denied'],
-    ]);
-    expect(start).not.toHaveBeenCalled();
-    await runInDurableObject(store, async (_instance, state) => {
-      await expect(state.storage.getAlarm()).resolves.toBeNull();
-      expect([...(await state.storage.list()).keys()]).toEqual([`${PREFIX}0000000000000000`]);
-    });
-  });
-
-  it('reads the rows of a restricted Vercel session through the real audit handler', async () => {
+  it('reads the rows of a restricted AWS session through the real audit handler', async () => {
     const sandboxId = 'ses-0123456789abcdef0123456789abcdef0123456789abcdef';
     const userId = 'oauth/google:audit-owner';
     const sessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
@@ -181,7 +124,15 @@ describe('egress audit store of a logical sandbox', () => {
       auth: { kiloSessionId: 'kilo_root' },
       workspace: {
         sandboxId,
-        sandboxProvider: 'vercel',
+        sandboxProvider: 'aws-ec2',
+        sandboxProviderBinding: {
+          kind: 'aws-ec2',
+          source: {
+            kind: 'byoc',
+            organizationId: '11111111-1111-4111-8111-111111111111',
+            credentialId: '22222222-2222-4222-8222-222222222222',
+          },
+        },
         egressMode: 'allowlist',
         egressAllowlist: ['example.com'],
         egressAudit: true,

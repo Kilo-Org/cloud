@@ -12,7 +12,11 @@ const config: PreferredProviderOrderConfig = {
   rules: [
     { includes: ['openai', 'gpt'], excludes: ['gpt-oss'], providers: ['openai'] },
     { includes: ['claude'], providers: ['amazon-bedrock', 'google-vertex'] },
-    { includes: ['minimax'], providers: ['minimax/fp8'] },
+    {
+      includes: ['minimax'],
+      providers: ['minimax/fp8'],
+      note: 'Prefer this endpoint for tool calls.',
+    },
   ],
 };
 

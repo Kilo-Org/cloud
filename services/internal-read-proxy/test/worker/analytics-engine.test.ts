@@ -1,5 +1,6 @@
 import {
   AuditEventSchema,
+  INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
   INTERNAL_READ_PROXY_PATHS,
   InternalReadProxyAeSqlResultSchema,
   InternalReadProxyManageResultSchema,
@@ -7,6 +8,7 @@ import {
   isInternalReadProxyAuditEvent,
   type BundleResult,
 } from '@kilocode/sts-contracts';
+import type * as StsContractsModule from '@kilocode/sts-contracts';
 import {
   createExecutionContext,
   env,
@@ -18,6 +20,18 @@ import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src
 import { handleRequest } from '../../src/index';
 import { sha256Hex } from '../../src/token-ledger';
 import { fakeAuthDeps } from './fake-auth';
+
+const mockContractState = vi.hoisted(() => ({ maxResultRows: 1_000 }));
+
+vi.mock('@kilocode/sts-contracts', async () => {
+  const actual = await vi.importActual<typeof StsContractsModule>('@kilocode/sts-contracts');
+  return {
+    ...actual,
+    get INTERNAL_READ_PROXY_MAX_RESULT_ROWS() {
+      return mockContractState.maxResultRows;
+    },
+  };
+});
 
 const SECRET = 'IRP_CF_AE_READ_TOKEN';
 const UPSTREAM_TOKEN = 'fixture-ae-token';
@@ -72,7 +86,7 @@ async function post(
       },
       body: JSON.stringify(body),
     }),
-    { ...env, STS: secret },
+    { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', ...env, STS: secret },
 
     ctx,
     { authDeps: () => fakeAuthDeps({}, subject), fetch: fetchImpl }
@@ -413,7 +427,12 @@ describe('Analytics Engine data plane', () => {
       'databaseUrl',
       'connectionString',
     ];
-    const metrics = { authorization_mode: 'enabled', prompt_tokens: '1234' };
+    const metrics = {
+      authorization_mode: 'enabled',
+      prompt_tokens: '1234',
+      path: '/api/health',
+      pattern: 'metric-*',
+    };
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       Response.json({
         meta: [{ name: 'blob1', type: 'Object' }],
@@ -512,6 +531,41 @@ describe('Analytics Engine data plane', () => {
     }
   });
 
+  it('defaults omitted maxRows to the shared result-row bound', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        meta: [{ name: 'blob1', type: 'String' }],
+        data: [{ blob1: 'value' }],
+      })
+    );
+    const result = await query({ sql: VALID_SQL }, fetchImpl);
+    expect(result.status).toBe(200);
+    expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe(
+      `${VALID_SQL} LIMIT ${INTERNAL_READ_PROXY_MAX_RESULT_ROWS + 1} FORMAT JSON`
+    );
+  });
+
+  it('derives the omitted maxRows default from the shared result-row constant', async () => {
+    const driftedLimit = 7;
+    const originalLimit = mockContractState.maxResultRows;
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        meta: [{ name: 'blob1', type: 'String' }],
+        data: [{ blob1: 'value' }],
+      })
+    );
+    mockContractState.maxResultRows = driftedLimit;
+    try {
+      const result = await query({ sql: VALID_SQL }, fetchImpl);
+      expect(result.status).toBe(200);
+      expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe(
+        `${VALID_SQL} LIMIT ${driftedLimit + 1} FORMAT JSON`
+      );
+    } finally {
+      mockContractState.maxResultRows = originalLimit;
+    }
+  });
+
   it('assembles a byte-identical JSON body for repeated non-ASCII redacted cells', async () => {
     const note = 'café 😀 reader@example.test 192.0.2.17';
     const fetchImpl = vi.fn<typeof fetch>(async () =>
@@ -562,7 +616,12 @@ describe('Analytics Engine data plane', () => {
     "SHOW TABLES LIKE 'o11y%'",
     `SELECT '${['kilo', 'irp', 'placeholder'].join('_')}'`,
     `SELECT '${['xaat', 'placeholder'].join('-')}'`,
+    `SELECT '${['xapt', 'placeholder'].join('-')}'`,
     `SELECT '${['sntrys', 'placeholder'].join('_')}'`,
+    `SELECT '${['sntryu', 'placeholder'].join('_')}'`,
+    `SELECT '${['kilo', 'pat', 'placeholder'].join('_')}'`,
+    `SELECT '${['kilo', 'bot', 'placeholder'].join('_')}'`,
+    `SELECT '${['phx', 'placeholder'].join('_')}'`,
     `SELECT '${['postgres:', '//example.test'].join('')}'`,
   ])('refuses disallowed SQL without dispatching upstream (case %#)', async sql => {
     const fetchImpl = vi.fn<typeof fetch>();

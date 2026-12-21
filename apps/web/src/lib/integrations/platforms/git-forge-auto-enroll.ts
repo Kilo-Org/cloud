@@ -1,11 +1,9 @@
 import 'server-only';
 
 import { createHash } from 'node:crypto';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
   agent_configs,
   bitbucket_code_review_grants,
-  organization_memberships,
   platform_integrations,
 } from '@kilocode/db/schema';
 import {
@@ -19,7 +17,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getDeferredRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { createGitForgeGrant } from './git-forge-grants';
+import { resolveGitForgeGrantSession, type GitForgeGrantSession } from './git-forge-grants';
 import {
   BITBUCKET_WORKSPACE_DISCONNECTING_KEY,
   BITBUCKET_WORKSPACE_GRANT_ID_KEY,
@@ -32,6 +30,7 @@ import {
   settleBitbucketAutoEnrollMint,
   type BitbucketGrantRetirementIntent,
 } from './bitbucket/auto-enroll-orphans';
+import { loadDirectManagerOrganizationIds } from './bitbucket/workspace-access-token-organization-authorization';
 
 /** One connection's outcome on one surface. */
 export type GitForgeAutoEnrollCounts = {
@@ -59,7 +58,18 @@ type AutoEnrollContext = {
   deadlineAt: number;
   redis: RedisClient;
   sessionFingerprint: string;
+  grantSession?: Promise<GitForgeGrantSession>;
 };
+
+async function resolvePassGrantSession(context: AutoEnrollContext): Promise<GitForgeGrantSession> {
+  context.grantSession ??= resolveGitForgeGrantSession(context.headers, context.userId);
+  try {
+    return await context.grantSession;
+  } catch (error) {
+    context.grantSession = undefined;
+    throw error;
+  }
+}
 
 /** The whole deferred pass stops starting new items after this budget. */
 const AUTO_ENROLL_BUDGET_MS = 60_000;
@@ -106,17 +116,13 @@ function logItemError(platform: string, resourceId: string, error: unknown): voi
 
 /**
  * Whether this request may schedule the silent enrollment: it must be a UTS browser session, so
- * the consent it carries is the caller's own, and the deployment feature is not switched off.
+ * the consent it carries is the caller's own.
  */
 export function isGitForgeAutoEnrollCandidate(ctx: {
   browserSessionFamily?: string | null;
   webSessionId?: string;
 }): ctx is { browserSessionFamily: 'uts'; webSessionId: string } {
-  return (
-    process.env.UTS_FORGE_GRANT_AUTO_ENROLL !== 'off' &&
-    ctx.browserSessionFamily === 'uts' &&
-    ctx.webSessionId !== undefined
-  );
+  return ctx.browserSessionFamily === 'uts' && ctx.webSessionId !== undefined;
 }
 
 async function deferredRedis(): Promise<RedisClient | null> {
@@ -254,27 +260,6 @@ export async function scheduleGitForgeAutoEnroll(ctx: {
 }
 
 /**
- * The organizations where the user holds a manager role **directly**. The token broker requires
- * a direct membership row for the owning organization, so an owner who only inherits the role
- * from a parent organization must not be enrolled here.
- */
-async function loadDirectManagerOrganizationIds(userId: string): Promise<string[]> {
-  const rows = await db
-    .select({
-      organizationId: organization_memberships.organization_id,
-      role: organization_memberships.role,
-    })
-    .from(organization_memberships)
-    .where(
-      and(
-        eq(organization_memberships.kilo_user_id, userId),
-        inArray(organization_memberships.role, [...ORGANIZATION_BILLING_ROLES])
-      )
-    );
-  return [...new Set(rows.map(row => row.organizationId))];
-}
-
-/**
  * Enrolls the Bitbucket connections of `userId` that never carried a grant, using the consent of
  * the browser session `headers` name. Each surface and each connection is isolated, so one
  * refusal never stops its sibling.
@@ -298,7 +283,7 @@ export async function enrollUnenrolledGitForgeGrants(input: {
 
   let managerOrganizationIds: string[] = [];
   try {
-    managerOrganizationIds = await loadDirectManagerOrganizationIds(input.userId);
+    managerOrganizationIds = await loadDirectManagerOrganizationIds(db, input.userId);
   } catch (error) {
     logItemError('membership', 'memberships', error);
   }
@@ -360,47 +345,38 @@ async function settleFailedMint(
   return outcome;
 }
 
-async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<PlatformResult> {
-  const counts = zeroCounts();
-  if (context.managerOrganizationIds.length === 0) return { counts, candidates: 0 };
-  const key = `git-forge-auto-enroll:cursor:${context.userId}:bitbucketWorkspace`;
-  const cursor = await readDiscoveryCursor(context.redis, key);
-  if (Date.now() >= context.deadlineAt) return { counts, candidates: 0 };
-  const rows = await db
-    .select({
-      id: platform_integrations.id,
-      organizationId: platform_integrations.owned_by_organization_id,
-    })
-    .from(platform_integrations)
-    .where(
-      and(
-        cursor === undefined ? undefined : gt(platform_integrations.id, cursor),
-        inArray(platform_integrations.owned_by_organization_id, context.managerOrganizationIds),
-        eq(platform_integrations.platform, 'bitbucket'),
-        eq(platform_integrations.integration_type, 'workspace_access_token'),
-        eq(platform_integrations.integration_status, 'active'),
-        isNull(platform_integrations.auth_invalid_at),
-        sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY})`,
-        sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_GRANT_ID_KEY})`,
-        sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY})`
-      )
-    )
-    .orderBy(platform_integrations.id)
-    .limit(MAX_CANDIDATES_PER_PASS);
+type SurfaceCandidate = { organizationId: string; integrationId: string };
 
-  const candidates = rows.filter(row => row.organizationId !== null);
-  const deniedKeys = candidates.map(row =>
+/**
+ * Owns the shared per-pass control flow for both auto-enrollment surfaces: backoff reads,
+ * attempt and deadline budgets, cached grant-session resolution, minting, outcome accounting,
+ * error backoff, and discovery-cursor checkpointing.
+ */
+async function runSurfacePass<TCandidate extends SurfaceCandidate>(input: {
+  context: AutoEnrollContext;
+  platform: Surface;
+  logPlatform: string;
+  cursorKey: string;
+  cursor: string | undefined;
+  rawRowCount: number;
+  candidates: TCandidate[];
+  grantScopes: string[];
+  enroll: (candidate: TCandidate, grantId: string) => Promise<'enrolled' | 'skipped'>;
+}): Promise<PlatformResult> {
+  const { context, platform, candidates } = input;
+  const counts = zeroCounts();
+  const deniedKeys = candidates.map(candidate =>
     deniedBackoffKey({
       sessionFingerprint: context.sessionFingerprint,
-      platform: 'bitbucketWorkspace',
-      integrationId: row.id,
+      platform,
+      integrationId: candidate.integrationId,
     })
   );
-  const errorKeys = candidates.map(row =>
+  const errorKeys = candidates.map(candidate =>
     errorBackoffKey({
       userId: context.userId,
-      platform: 'bitbucketWorkspace',
-      integrationId: row.id,
+      platform,
+      integrationId: candidate.integrationId,
     })
   );
   if (Date.now() >= context.deadlineAt) return { counts, candidates: candidates.length };
@@ -408,11 +384,9 @@ async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<Pla
 
   let attempts = 0;
   let examined = 0;
-  for (const [index, row] of candidates.entries()) {
+  for (const [index, candidate] of candidates.entries()) {
     if (Date.now() >= context.deadlineAt || attempts >= MAX_ATTEMPTS_PER_PASS) break;
     examined = index + 1;
-    const organizationId = row.organizationId;
-    if (organizationId === null) continue;
     if (blocked.has(deniedKeys[index] ?? '') || blocked.has(errorKeys[index] ?? '')) {
       continue;
     }
@@ -420,15 +394,40 @@ async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<Pla
     let mintedGrantId: string | null = null;
     try {
       if (
-        await hasPendingBitbucketGrantRetirementIntent(context.redis, 'bitbucketWorkspace', row.id)
+        await hasPendingBitbucketGrantRetirementIntent(
+          context.redis,
+          platform,
+          candidate.integrationId
+        )
       ) {
         counts.skipped += 1;
         continue;
       }
       if (Date.now() >= context.deadlineAt) break;
-      const created = await createGitForgeGrant(context.headers, context.userId, {
-        scopes: [BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE],
-        org: organizationId,
+      const session = await resolvePassGrantSession(context);
+      if (session.kind === 'denied') {
+        counts.denied += 1;
+        await setBackoff(
+          context.redis,
+          deniedKeys[index] ?? '',
+          DENIED_BACKOFF_SECONDS,
+          session.kind
+        );
+        continue;
+      }
+      if (session.kind !== 'ok') {
+        counts.failed += 1;
+        await setBackoff(
+          context.redis,
+          errorKeys[index] ?? '',
+          ERROR_BACKOFF_SECONDS,
+          session.kind
+        );
+        continue;
+      }
+      const created = await session.createGrant({
+        scopes: input.grantScopes,
+        org: candidate.organizationId,
       });
       if (created.kind === 'denied' || created.kind === 'subject_revoked') {
         counts.denied += 1;
@@ -454,31 +453,25 @@ async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<Pla
       if (Date.now() >= context.deadlineAt) {
         // The pass ended between the mint and the bind: settle the mint without binding.
         await settleFailedMint(context, {
-          platform: 'bitbucketWorkspace',
-          organizationId,
-          integrationId: row.id,
+          platform,
+          organizationId: candidate.organizationId,
+          integrationId: candidate.integrationId,
           grantId: mintedGrantId,
         });
         counts.failed += 1;
         mintedGrantId = null;
         break;
       }
-      const outcome = await enrollUnenrolledBitbucketWorkspaceAccessTokenGrant({
-        organizationId,
-        integrationId: row.id,
-        userId: context.userId,
-        grantId: mintedGrantId,
-        deadlineAt: context.deadlineAt,
-      });
+      const outcome = await input.enroll(candidate, mintedGrantId);
       if (outcome === 'enrolled') {
         counts.enrolled += 1;
         mintedGrantId = null;
         continue;
       }
       const settled = await settleFailedMint(context, {
-        platform: 'bitbucketWorkspace',
-        organizationId,
-        integrationId: row.id,
+        platform,
+        organizationId: candidate.organizationId,
+        integrationId: candidate.integrationId,
         grantId: mintedGrantId,
       });
       if (settled === 'bound') counts.enrolled += 1;
@@ -486,12 +479,12 @@ async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<Pla
       else counts.skipped += 1;
       mintedGrantId = null;
     } catch (error) {
-      logItemError('bitbucket_workspace', row.id, error);
+      logItemError(input.logPlatform, candidate.integrationId, error);
       if (mintedGrantId !== null) {
         const settled = await settleFailedMint(context, {
-          platform: 'bitbucketWorkspace',
-          organizationId,
-          integrationId: row.id,
+          platform,
+          organizationId: candidate.organizationId,
+          integrationId: candidate.integrationId,
           grantId: mintedGrantId,
         });
         if (settled === 'bound') counts.enrolled += 1;
@@ -504,20 +497,71 @@ async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<Pla
   }
   await checkpointDiscoveryCursor({
     redis: context.redis,
-    key,
-    previous: cursor,
-    lastExamined: candidates[examined - 1]?.id,
-    exhausted: examined === candidates.length && rows.length < MAX_CANDIDATES_PER_PASS,
+    key: input.cursorKey,
+    previous: input.cursor,
+    lastExamined: candidates[examined - 1]?.integrationId,
+    exhausted: examined === candidates.length && input.rawRowCount < MAX_CANDIDATES_PER_PASS,
   });
   return { counts, candidates: candidates.length };
 }
 
+async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<PlatformResult> {
+  if (context.managerOrganizationIds.length === 0) return { counts: zeroCounts(), candidates: 0 };
+  const cursorKey = `git-forge-auto-enroll:cursor:${context.userId}:bitbucketWorkspace`;
+  const cursor = await readDiscoveryCursor(context.redis, cursorKey);
+  if (Date.now() >= context.deadlineAt) return { counts: zeroCounts(), candidates: 0 };
+  const rows = await db
+    .select({
+      id: platform_integrations.id,
+      organizationId: platform_integrations.owned_by_organization_id,
+    })
+    .from(platform_integrations)
+    .where(
+      and(
+        cursor === undefined ? undefined : gt(platform_integrations.id, cursor),
+        inArray(platform_integrations.owned_by_organization_id, context.managerOrganizationIds),
+        eq(platform_integrations.platform, 'bitbucket'),
+        eq(platform_integrations.integration_type, 'workspace_access_token'),
+        eq(platform_integrations.integration_status, 'active'),
+        isNull(platform_integrations.auth_invalid_at),
+        sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY})`,
+        sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_GRANT_ID_KEY})`,
+        sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY})`
+      )
+    )
+    .orderBy(platform_integrations.id)
+    .limit(MAX_CANDIDATES_PER_PASS);
+
+  const candidates = rows.flatMap(row =>
+    row.organizationId === null
+      ? []
+      : [{ integrationId: row.id, organizationId: row.organizationId }]
+  );
+  return runSurfacePass({
+    context,
+    platform: 'bitbucketWorkspace',
+    logPlatform: 'bitbucket_workspace',
+    cursorKey,
+    cursor,
+    rawRowCount: rows.length,
+    candidates,
+    grantScopes: [BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE],
+    enroll: (candidate, grantId) =>
+      enrollUnenrolledBitbucketWorkspaceAccessTokenGrant({
+        organizationId: candidate.organizationId,
+        integrationId: candidate.integrationId,
+        userId: context.userId,
+        grantId,
+        deadlineAt: context.deadlineAt,
+      }),
+  });
+}
+
 async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<PlatformResult> {
-  const counts = zeroCounts();
-  if (context.managerOrganizationIds.length === 0) return { counts, candidates: 0 };
-  const key = `git-forge-auto-enroll:cursor:${context.userId}:bitbucketCodeReview`;
-  const cursor = await readDiscoveryCursor(context.redis, key);
-  if (Date.now() >= context.deadlineAt) return { counts, candidates: 0 };
+  if (context.managerOrganizationIds.length === 0) return { counts: zeroCounts(), candidates: 0 };
+  const cursorKey = `git-forge-auto-enroll:cursor:${context.userId}:bitbucketCodeReview`;
+  const cursor = await readDiscoveryCursor(context.redis, cursorKey);
+  if (Date.now() >= context.deadlineAt) return { counts: zeroCounts(), candidates: 0 };
   const rows = await db
     .select({
       configId: agent_configs.id,
@@ -564,132 +608,36 @@ async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<Pl
     .orderBy(platform_integrations.id, agent_configs.id)
     .limit(MAX_CANDIDATES_PER_PASS);
 
-  const candidates = rows.filter(row => row.organizationId !== null && row.workspaceUuid !== null);
-  const deniedKeys = candidates.map(row =>
-    deniedBackoffKey({
-      sessionFingerprint: context.sessionFingerprint,
-      platform: 'bitbucketCodeReview',
-      integrationId: row.integrationId,
-    })
+  const candidates = rows.flatMap(row =>
+    row.organizationId === null || row.workspaceUuid === null
+      ? []
+      : [
+          {
+            configId: row.configId,
+            integrationId: row.integrationId,
+            organizationId: row.organizationId,
+            workspaceUuid: row.workspaceUuid,
+          },
+        ]
   );
-  const errorKeys = candidates.map(row =>
-    errorBackoffKey({
-      userId: context.userId,
-      platform: 'bitbucketCodeReview',
-      integrationId: row.integrationId,
-    })
-  );
-  if (Date.now() >= context.deadlineAt) return { counts, candidates: candidates.length };
-  const blocked = await readBlockedBackoffs(context.redis, [...deniedKeys, ...errorKeys]);
-
-  let attempts = 0;
-  let examined = 0;
-  for (const [index, row] of candidates.entries()) {
-    if (Date.now() >= context.deadlineAt || attempts >= MAX_ATTEMPTS_PER_PASS) break;
-    examined = index + 1;
-    const organizationId = row.organizationId;
-    const workspaceUuid = row.workspaceUuid;
-    if (organizationId === null || workspaceUuid === null) continue;
-    if (blocked.has(deniedKeys[index] ?? '') || blocked.has(errorKeys[index] ?? '')) {
-      continue;
-    }
-    attempts += 1;
-    let mintedGrantId: string | null = null;
-    try {
-      if (
-        await hasPendingBitbucketGrantRetirementIntent(
-          context.redis,
-          'bitbucketCodeReview',
-          row.integrationId
-        )
-      ) {
-        counts.skipped += 1;
-        continue;
-      }
-      if (Date.now() >= context.deadlineAt) break;
-      const created = await createGitForgeGrant(context.headers, context.userId, {
-        scopes: Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
-        org: organizationId,
-      });
-      if (created.kind === 'denied' || created.kind === 'subject_revoked') {
-        counts.denied += 1;
-        await setBackoff(
-          context.redis,
-          deniedKeys[index] ?? '',
-          DENIED_BACKOFF_SECONDS,
-          created.kind
-        );
-        continue;
-      }
-      if (created.kind !== 'created') {
-        counts.failed += 1;
-        await setBackoff(
-          context.redis,
-          errorKeys[index] ?? '',
-          ERROR_BACKOFF_SECONDS,
-          created.kind
-        );
-        continue;
-      }
-      mintedGrantId = created.grantId;
-      if (Date.now() >= context.deadlineAt) {
-        await settleFailedMint(context, {
-          platform: 'bitbucketCodeReview',
-          organizationId,
-          integrationId: row.integrationId,
-          grantId: mintedGrantId,
-        });
-        counts.failed += 1;
-        mintedGrantId = null;
-        break;
-      }
-      const outcome = await enrollUnenrolledBitbucketCodeReviewGrant({
-        organizationId,
-        configId: row.configId,
-        integrationId: row.integrationId,
-        workspaceUuid,
+  return runSurfacePass({
+    context,
+    platform: 'bitbucketCodeReview',
+    logPlatform: 'bitbucket_code_review',
+    cursorKey,
+    cursor,
+    rawRowCount: rows.length,
+    candidates,
+    grantScopes: Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
+    enroll: (candidate, grantId) =>
+      enrollUnenrolledBitbucketCodeReviewGrant({
+        organizationId: candidate.organizationId,
+        configId: candidate.configId,
+        integrationId: candidate.integrationId,
+        workspaceUuid: candidate.workspaceUuid,
         userId: context.userId,
-        grantId: mintedGrantId,
+        grantId,
         deadlineAt: context.deadlineAt,
-      });
-      if (outcome === 'enrolled') {
-        counts.enrolled += 1;
-        mintedGrantId = null;
-        continue;
-      }
-      const settled = await settleFailedMint(context, {
-        platform: 'bitbucketCodeReview',
-        organizationId,
-        integrationId: row.integrationId,
-        grantId: mintedGrantId,
-      });
-      if (settled === 'bound') counts.enrolled += 1;
-      else if (settled === 'unrecorded') counts.failed += 1;
-      else counts.skipped += 1;
-      mintedGrantId = null;
-    } catch (error) {
-      logItemError('bitbucket_code_review', row.integrationId, error);
-      if (mintedGrantId !== null) {
-        const settled = await settleFailedMint(context, {
-          platform: 'bitbucketCodeReview',
-          organizationId,
-          integrationId: row.integrationId,
-          grantId: mintedGrantId,
-        });
-        if (settled === 'bound') counts.enrolled += 1;
-        else counts.failed += 1;
-      } else {
-        counts.failed += 1;
-      }
-      await setBackoff(context.redis, errorKeys[index] ?? '', ERROR_BACKOFF_SECONDS, 'error');
-    }
-  }
-  await checkpointDiscoveryCursor({
-    redis: context.redis,
-    key,
-    previous: cursor,
-    lastExamined: candidates[examined - 1]?.integrationId,
-    exhausted: examined === candidates.length && rows.length < MAX_CANDIDATES_PER_PASS,
+      }),
   });
-  return { counts, candidates: candidates.length };
 }

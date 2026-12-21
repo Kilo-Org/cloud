@@ -1,4 +1,5 @@
 import { createSessionCallerForUser } from '@/routers/test-utils';
+import { PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES } from '@kilocode/organization-entitlement';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   admin_action_audit_logs,
@@ -143,6 +144,55 @@ describe('organization admin router', () => {
       ).toMatchObject({ freeTrialEndAt: '2099-01-01T00:00:00.000Z' });
     });
 
+    it('toggles GitHub Egress only for Kilo admins and audits both values', async () => {
+      await expect(
+        (
+          await createSessionCallerForUser(nonAdminUser.id)
+        ).organizations.admin.updateGitHubEgressEnabled({
+          organizationId: testOrganization.id,
+          github_egress_enabled: true,
+        })
+      ).rejects.toThrow();
+
+      const adminCaller = await createSessionCallerForUser(adminUser.id);
+      await adminCaller.organizations.admin.updateGitHubEgressEnabled({
+        organizationId: testOrganization.id,
+        github_egress_enabled: true,
+      });
+      const [enabled] = await db
+        .select({ settings: organizations.settings })
+        .from(organizations)
+        .where(eq(organizations.id, testOrganization.id));
+      expect(enabled?.settings.github_egress_enabled).toBe(true);
+
+      await adminCaller.organizations.admin.updateGitHubEgressEnabled({
+        organizationId: testOrganization.id,
+        github_egress_enabled: false,
+      });
+      const [disabled] = await db
+        .select({ settings: organizations.settings })
+        .from(organizations)
+        .where(eq(organizations.id, testOrganization.id));
+      expect(disabled?.settings.github_egress_enabled).toBe(false);
+
+      const audits = await db
+        .select()
+        .from(admin_action_audit_logs)
+        .where(
+          and(
+            eq(admin_action_audit_logs.action, 'organization.github_egress.set'),
+            eq(admin_action_audit_logs.target_id, testOrganization.id)
+          )
+        );
+      expect(audits).toHaveLength(2);
+      expect(audits.map(audit => audit.metadata)).toEqual(
+        expect.arrayContaining([
+          { previousGitHubEgressEnabled: null, githubEgressEnabled: true },
+          { previousGitHubEgressEnabled: true, githubEgressEnabled: false },
+        ])
+      );
+    });
+
     it('revokes organization shares and invalidates every affected member on delete', async () => {
       const member = await insertTestUser();
       const otherUser = await insertTestUser();
@@ -224,16 +274,15 @@ describe('organization admin router', () => {
         expect(bySession.get(otherOrgSession)).toBe(otherOrgPublicId);
         expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(
           adminUser.id,
-          organization.id
+          organization.id,
+          { allSessions: true }
         );
         expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(
           member.id,
-          organization.id
+          organization.id,
+          { allSessions: true }
         );
-        expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalledWith(
-          otherUser.id,
-          organization.id
-        );
+        expect(invalidateOrganizationSessionAccess).toHaveBeenCalledTimes(2);
       } finally {
         await db
           .delete(cli_sessions_v2)
@@ -670,9 +719,9 @@ describe('organization admin router', () => {
       expect(credit).toMatchObject({
         is_free: false,
         credit_source: 'admin',
-        paid_credit_policy: 'legacy',
-        expiry_date: null,
+        paid_credit_policy: 'one_year',
       });
+      expect(credit?.expiry_date).toEqual(expect.any(String));
     });
 
     it('should successfully grant positive credits', async () => {
@@ -850,7 +899,7 @@ describe('organization admin router', () => {
         creditKind: 'paid',
         expiry_date: pastDate,
       });
-      // Negative grants store no expiry at all.
+      // A negative grant retires the paid lot and inherits its captured expiry.
       await caller.organizations.admin.grantCredit({
         organizationId: testOrganization.id,
         amount_usd: -5,
@@ -863,8 +912,12 @@ describe('organization admin router', () => {
         .from(credit_transactions)
         .where(eq(credit_transactions.organization_id, testOrganization.id));
       expect(txns).toHaveLength(2);
+      const paid = txns.find(t => t.amount_microdollars > 0)!;
       const debit = txns.find(t => t.amount_microdollars < 0)!;
-      expect(debit.expiry_date).toBeNull();
+      expect(paid).toMatchObject({ paid_credit_policy: 'one_year' });
+      expect(paid.expiry_date).not.toBeNull();
+      expect(new Date(paid.expiry_date!).getTime()).toBeGreaterThan(Date.now());
+      expect(debit.expiry_date).toBe(paid.expiry_date);
     });
 
     it('should store expiry from expiry_hours', async () => {
@@ -1279,6 +1332,140 @@ describe('organization admin router', () => {
     });
   });
 
+  it('reports saved controls independently of catalog drift and plan', async () => {
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const prefix = 'Admin provider control fixture';
+    const cases = [
+      {
+        name: 'full',
+        settings: { model_allow_list: ['a/x:free', 'b/y'], model_deny_list: ['a/x'] },
+        active: false,
+      },
+      { name: 'pending', settings: { model_allow_list: ['a/x', 'gone/id'] }, active: false },
+      {
+        name: 'partial',
+        settings: { model_allow_list: ['a/x'], model_deny_list: ['b/y:free'] },
+        active: true,
+      },
+      {
+        name: 'downgraded with a retained opt-out',
+        settings: { model_allow_list: ['a/x', 'b/y'], model_deny_list: ['retired/id'] },
+        teams: true,
+        active: true,
+      },
+      { name: 'empty', settings: { model_allow_list: [] }, active: true },
+      { name: 'uninitialized', settings: { model_deny_list: [] }, active: false },
+      { name: 'legacy', settings: { model_deny_list: ['b/y'] }, active: true },
+      { name: 'providers', settings: { provider_allow_list: [] }, active: true },
+      {
+        name: 'new models',
+        settings: { model_allow_list: ['a/x', 'b/y'], disable_new_models: true },
+        active: true,
+      },
+    ];
+    const ids: string[] = [];
+    try {
+      for (const { name, settings, teams } of cases) {
+        const org = await createTestOrganization(
+          `${prefix} ${name}`,
+          adminUser.id,
+          0,
+          settings,
+          teams ?? false
+        );
+        ids.push(org.id);
+      }
+      const page = await caller.organizations.admin.list({
+        page: 1,
+        limit: 25,
+        sortBy: 'name',
+        sortOrder: 'asc',
+        search: prefix,
+        mode: 'all',
+        include_deleted: false,
+      });
+      expect(
+        Object.fromEntries(page.organizations.map(org => [org.name, org.has_provider_controls]))
+      ).toEqual(Object.fromEntries(cases.map(({ name, active }) => [`${prefix} ${name}`, active])));
+    } finally {
+      await db.delete(organizations).where(inArray(organizations.id, ids));
+    }
+  });
+
+  it('derives MRR values and subscription_amount_usd sorting from the canonical paid status set', async () => {
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const prefix = 'Admin MRR status fixture';
+    const paidStatuses = PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES as unknown as string[];
+    const transientStatus = 'provider_future_paid_status';
+    paidStatuses.push(transientStatus);
+    const cases = [
+      { name: 'active', status: 'active', amount: 10 },
+      { name: 'trialing', status: 'trialing', amount: 20 },
+      { name: 'past_due', status: 'past_due', amount: 30 },
+      { name: transientStatus, status: transientStatus, amount: 40 },
+      { name: 'canceled', status: 'canceled', amount: 99 },
+    ] as const;
+    const orgIds: string[] = [];
+    const purchaseIds: string[] = [];
+    try {
+      for (const { name, status, amount } of cases) {
+        const org = await createTestOrganization(`${prefix} ${name}`, adminUser.id, 0);
+        orgIds.push(org.id);
+        const [purchase] = await db
+          .insert(organization_seats_purchases)
+          .values({
+            organization_id: org.id,
+            subscription_stripe_id: `sub_test_admin_mrr_${name}`,
+            subscription_status: status,
+            seat_count: 1,
+            amount_usd: amount,
+            starts_at: '2026-04-01T00:00:00.000Z',
+            expires_at: '2027-04-01T00:00:00.000Z',
+            billing_cycle: 'yearly',
+          })
+          .returning();
+        if (purchase) purchaseIds.push(purchase.id);
+      }
+
+      const page = await caller.organizations.admin.list({
+        page: 1,
+        limit: 25,
+        sortBy: 'subscription_amount_usd',
+        sortOrder: 'desc',
+        search: prefix,
+        mode: 'all',
+        include_deleted: false,
+      });
+
+      const byName = new Map(page.organizations.map(org => [org.name, org]));
+      expect(byName.get(`${prefix} active`)?.subscription_amount_usd).toBe(10);
+      expect(byName.get(`${prefix} trialing`)?.subscription_amount_usd).toBe(20);
+      expect(byName.get(`${prefix} past_due`)?.subscription_amount_usd).toBe(30);
+      expect(byName.get(`${prefix} ${transientStatus}`)?.subscription_amount_usd).toBe(40);
+      expect(byName.get(`${prefix} canceled`)?.subscription_amount_usd).toBeNull();
+
+      const paidNamesInOrder = page.organizations
+        .filter(org => org.subscription_amount_usd !== null)
+        .map(org => org.name);
+      expect(paidNamesInOrder).toEqual([
+        `${prefix} ${transientStatus}`,
+        `${prefix} past_due`,
+        `${prefix} trialing`,
+        `${prefix} active`,
+      ]);
+    } finally {
+      paidStatuses.pop();
+      if (purchaseIds.length > 0) {
+        await db
+          .delete(organization_seats_purchases)
+          .where(inArray(organization_seats_purchases.id, purchaseIds));
+      }
+      if (orgIds.length > 0) {
+        await db.delete(organizations).where(inArray(organizations.id, orgIds));
+      }
+    }
+  });
+
   // Regressions for the count query branches:
   //   - the stripe_status branch joins latestSubscriptions; previously the
   //     countQuery omitted that join, so any stripe_status value referenced
@@ -1567,11 +1754,11 @@ describe('organization admin router', () => {
         expect(result.organization.parent_organization_id).toBe(parentOrganization.id);
         expect(result.organization.require_seats).toBe(false);
         expect(result.organization.free_trial_end_at).toBeNull();
-        expect(result.organization.settings.suppress_trial_messaging).toBe(true);
+        expect(result.organization.settings).not.toHaveProperty('suppress_trial_messaging');
         expect(childOrganization.parent_organization_id).toBe(parentOrganization.id);
         expect(childOrganization.require_seats).toBe(false);
         expect(childOrganization.free_trial_end_at).toBeNull();
-        expect(childOrganization.settings.suppress_trial_messaging).toBe(true);
+        expect(childOrganization.settings).not.toHaveProperty('suppress_trial_messaging');
         expect(childOrganization.member_count).toBe(0);
       } finally {
         await db
@@ -1582,6 +1769,70 @@ describe('organization admin router', () => {
           await db.delete(organizations).where(eq(organizations.id, childOrganizationId));
         }
         await db.delete(organizations).where(eq(organizations.id, parentOrganization.id));
+      }
+    });
+
+    it('rejects creating a child under an existing child without inserting an organization', async () => {
+      const searchPrefix = `Admin Nested Child ${crypto.randomUUID()}`;
+      const rootOrganization = await createTestOrganization(
+        `${searchPrefix} root`,
+        adminUser.id,
+        0
+      );
+      const childOrganization = await createTestOrganization(
+        `${searchPrefix} child`,
+        adminUser.id,
+        0
+      );
+      const grandchildName = `${searchPrefix} grandchild`;
+
+      let hierarchySelectCount = 0;
+      const commitTransaction = db.transaction.bind(db);
+      const transactionSpy = jest.spyOn(db, 'transaction').mockImplementationOnce(async run => {
+        return commitTransaction(async tx => {
+          const selectSpy = jest.spyOn(tx, 'select');
+          try {
+            return await run(tx);
+          } finally {
+            hierarchySelectCount = selectSpy.mock.calls.length;
+          }
+        });
+      });
+
+      try {
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: rootOrganization.id })
+          .where(eq(organizations.id, childOrganization.id));
+
+        const caller = await createSessionCallerForUser(adminUser.id);
+        await expect(
+          caller.organizations.admin.create({
+            name: grandchildName,
+            parentOrganizationId: childOrganization.id,
+          })
+        ).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message: 'Cannot add child organizations to an organization that is already a child',
+        });
+        expect(hierarchySelectCount).toBe(1);
+
+        const [createdOrganization] = await db
+          .select({ id: organizations.id })
+          .from(organizations)
+          .where(eq(organizations.name, grandchildName))
+          .limit(1);
+        expect(createdOrganization).toBeUndefined();
+      } finally {
+        transactionSpy.mockRestore();
+        await db.delete(organizations).where(eq(organizations.name, grandchildName));
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(eq(organizations.id, childOrganization.id));
+        await db
+          .delete(organizations)
+          .where(inArray(organizations.id, [childOrganization.id, rootOrganization.id]));
       }
     });
 
@@ -1628,7 +1879,7 @@ describe('organization admin router', () => {
         });
         expect(updatedChildOrganization.require_seats).toBe(false);
         expect(updatedChildOrganization.free_trial_end_at).toBeNull();
-        expect(updatedChildOrganization.settings.suppress_trial_messaging).toBe(true);
+        expect(updatedChildOrganization.settings).not.toHaveProperty('suppress_trial_messaging');
       } finally {
         await db
           .update(organizations)
@@ -1659,8 +1910,7 @@ describe('organization admin router', () => {
         });
         process.env = {
           ...previous,
-          UTS_WEB_AUTHORITY_SCRUB: 'on',
-          UTS_WEB_AUTHORITY_OUTBOX: 'on',
+          UTS_BROWSER_SESSIONS: 'on',
         };
         const caller = await createSessionCallerForUser(adminUser.id);
         await expect(

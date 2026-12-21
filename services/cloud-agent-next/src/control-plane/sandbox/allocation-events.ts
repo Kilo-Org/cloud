@@ -1,25 +1,33 @@
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { DEADLINE_MS } from '../../sandbox-control/deadlines.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
+import {
+  factoryAllocationNeedsStop,
+  factoryProviderCallUnsettled,
+  recordFactoryAllocationStop,
+} from './factory-allocation-evidence.js';
 import type { ControlPlaneFailureReason } from '../../shared/control-plane-protocol.js';
 import { PROVIDER_DESCRIPTORS } from '../../shared/sandbox-provider.js';
 import type { AgentSandboxProvider } from '../../types.js';
 import {
   reduceAllocation,
+  CREATE_ATTEMPT_LIMIT,
+  FACTORY_CREATE_RETRY,
   type AllocationEffect,
   type AllocationEvent,
   type AllocationState,
 } from './allocation.js';
 import { readAllocationState, upsertAllocationState } from './allocation-store.js';
 import { runCreate, type LaunchOwners } from './launch.js';
-import type { Platform } from './platform.js';
+import { revokeStaleWorkspaceScmGrant, type WorkspaceScm } from './workspace-scm.js';
+import type { AllocationCommit, Platform } from './platform.js';
 import {
   renewProviderLease,
   runProviderStop,
   type ProviderLeaseOwners,
   type ProviderRuntimeOwners,
 } from './provider-runtime.js';
-import { listRoutes } from './routes.js';
+import { listRoutes, pendingRouteDeadlineAt } from './routes.js';
 import { resetRuntimeContract } from './runtime-contract.js';
 import { resetRuntimeIdentity } from './runtime-identity.js';
 import { markRuntimeProxyOriginAllocation } from './runtime-proxy-origin-gate.js';
@@ -37,14 +45,21 @@ import {
 } from './workspace-snapshot.js';
 import {
   isSandboxV1Workspace,
+  markWorkspacePrepareFailed,
+  markWorkspaceStopped,
   readWorkspaceSpec,
+  requiresExactWorkspaceStop,
   requiresSandboxV1,
   workspaceMutable,
+  workspacePrepareDeadlineAt,
 } from './workspace-spec.js';
 import { startWorkspaceStop, workspaceIdleDue, workspaceReconnectAt } from './workspace-stop.js';
+import { scheduleRetainedWorkspaceRelease } from './workspace-teardown.js';
+import { dropWorkspaceScmGrant } from './workspace-scm.js';
 import { closeWrapperConnection, type WrapperLink } from './wrapper-link.js';
 
 type AllocationDatabase = ReturnType<typeof drizzle>;
+type CreateFailure = Extract<AllocationEvent, { type: 'create-failed' }>;
 
 /**
  * The allocation row: its read and each write, by what the write is for. A write that moves the row
@@ -57,13 +72,30 @@ export function createAllocation(
   changed: (state: AllocationState) => void
 ) {
   const read = () => readAllocationState(db);
-  const write = (state: AllocationState, previous?: AllocationState): void => {
+  const write = (
+    state: AllocationState,
+    previous?: AllocationState,
+    commit?: AllocationCommit
+  ): void => {
     db.transaction(tx => {
       upsertAllocationState(tx, state);
       if (previous !== undefined && previous.allocationId !== state.allocationId) {
         resetRuntimeContract(kv, state.allocationId);
         resetRuntimeIdentity(kv);
         markRuntimeProxyOriginAllocation(kv, state.allocationId);
+      }
+      const result: unknown = commit?.();
+      if (result !== undefined && result !== null) {
+        const then =
+          typeof result === 'object' || typeof result === 'function'
+            ? (result as { then?: unknown }).then
+            : undefined;
+        if (typeof then === 'function') {
+          // Consume a rejected async callback's result so the synchronous guard fails cleanly
+          // without leaving an unhandled rejection behind.
+          void Promise.resolve(result).catch(() => {});
+          throw new Error('Allocation commit hook must be synchronous');
+        }
       }
     });
     if (
@@ -76,14 +108,17 @@ export function createAllocation(
   };
   return {
     read,
-    /** Stores the event reducer's next state; only the allocation event loop calls it. */
-    commit: async (state: AllocationState, previous: AllocationState): Promise<void> =>
-      write(state, previous),
+    /**
+     * Stores the event reducer's next state; only the allocation event loop calls it.
+     * `commit` runs synchronously inside the same transaction.
+     */
+    commit: async (
+      state: AllocationState,
+      previous: AllocationState,
+      commit?: AllocationCommit
+    ): Promise<void> => write(state, previous, commit),
     /** Stores an adopted allocation as it is, without the event reducer. */
     adopt: async (state: AllocationState): Promise<void> => write(state),
-    /** Consumes a reconnect deadline: the next authenticated hello opens a new window. */
-    clearLastFrame: async (state: AllocationState): Promise<void> =>
-      write({ ...state, lastFrameAt: null }, state),
     /**
      * Moves the idle clock of a connected allocation to `at` and returns what it stored; an
      * allocation that is not connected has no idle clock and is left as it is.
@@ -115,6 +150,7 @@ export type AllocationEventOwners = LaunchOwners &
   AllocationLeaseOwners &
   ProviderRuntimeOwners & {
     allocation: Pick<Allocation, 'read' | 'commit'>;
+    workspaceScm: Pick<WorkspaceScm, 'issueForConnected'>;
     wrapper: WrapperLink;
     pending: { disconnect(socket: WebSocket): void };
     routes: {
@@ -133,21 +169,96 @@ export type AllocationEventOwners = LaunchOwners &
 /**
  * Applies an event to the allocation: the v1 workspace's tick decision, the reducer, the write,
  * then what the transition does to the alarm and the routes, and the effects it asks for. Call it
- * on the serial queue.
+ * on the serial queue. `commit` runs synchronously inside the allocation-row transaction only when
+ * this event writes a new state; an event that leaves the allocation unchanged returns `previous`
+ * without invoking it.
  */
 export async function applyAllocationEvent(
   platform: Platform,
   storage: DurableObjectStorage,
   db: AllocationDatabase,
   owners: AllocationEventOwners,
-  event: AllocationEvent
+  event: AllocationEvent,
+  commit?: AllocationCommit
 ): Promise<AllocationState> {
   const previous = await owners.allocation.read();
-  const timers = { ...platform.timers() };
-  if (requiresSandboxV1(db)) {
+  const workspaceSpec = readWorkspaceSpec(db);
+  const requireStopConfirmation = requiresExactWorkspaceStop(workspaceSpec);
+  const timers = { ...platform.timers(), requireStopConfirmation };
+  const factoryStop =
+    workspaceSpec?.spec.factoryGrantId === undefined ? undefined : owners.stop.factory();
+  const explicitFreshStop =
+    workspaceSpec?.spec.repositoryPolicy === 'isolated-read-only' &&
+    workspaceSpec.desiredState === 'stopped';
+  const factoryPrepareDeadline =
+    requireStopConfirmation && owners.prepare.dispatching(workspaceSpec.prepareAttempt)
+      ? workspacePrepareDeadlineAt(workspaceSpec)
+      : null;
+  let factoryRetryToDispatch: CreateFailure | undefined;
+  if (
+    event.type === 'tick' &&
+    factoryPrepareDeadline !== null &&
+    factoryPrepareDeadline > event.at
+  ) {
+    event = { ...event, retryAllowed: true };
+  }
+  if (
+    event.type === 'tick' &&
+    requireStopConfirmation &&
+    previous.kind === 'creating' &&
+    previous.createDeadlineAt !== null &&
+    event.at >= previous.createDeadlineAt
+  ) {
+    const retry = storage.kv.get<CreateFailure>(FACTORY_CREATE_RETRY);
+    if (retry?.nextAllocationId === previous.allocationId) {
+      factoryRetryToDispatch = retry;
+      const deadline = Math.max(
+        factoryPrepareDeadline ?? 0,
+        (await pendingRouteDeadlineAt(db)) ?? 0
+      );
+      const hasDemand = deadline > event.at;
+      if (
+        hasDemand &&
+        event.at >= (retry.retryDeadlineAt ?? Infinity) &&
+        previous.allocationId !== null
+      ) {
+        event = {
+          type: 'create-failed',
+          at: event.at,
+          allocationId: previous.allocationId,
+          nextAllocationId: retry.nextAllocationId,
+          retryAllowed: true,
+          retryBudgetExpired: true,
+        };
+      } else {
+        event = { ...event, retryAllowed: hasDemand };
+      }
+    }
+  }
+  if (
+    requireStopConfirmation &&
+    event.type === 'stop-result' &&
+    event.confirmed &&
+    !event.providerFenced &&
+    event.allocationId !== null &&
+    factoryProviderCallUnsettled(storage.kv, event.allocationId)
+  ) {
+    event = { ...event, confirmed: false };
+  }
+  if (isSandboxV1Workspace(workspaceSpec)) {
+    if (factoryStop?.grantDenied && event.type === 'ensure') return previous;
+    if (
+      factoryStop?.forceAt != null &&
+      (event.type === 'ensure' ||
+        (previous.allocationId === factoryStop.allocationId &&
+          previous.kind === 'creating' &&
+          (event.type === 'create-failed' || event.type === 'tick')))
+    )
+      return previous;
     if (
       !workspaceMutable(db) &&
-      (event.type === 'ensure' || (event.type === 'tick' && previous.kind === 'creating'))
+      (event.type === 'ensure' ||
+        (previous.kind === 'creating' && (event.type === 'tick' || event.type === 'create-failed')))
     )
       return previous;
     if (event.type === 'ensure' && previous.unconfirmedProviderRef !== null) return previous;
@@ -161,9 +272,15 @@ export async function applyAllocationEvent(
         reconnectAt: workspaceReconnectAt(platform, owners, previous),
         checkAt: owners.lease.nextCheckAt(),
         stopping: owners.stop.inFlight(),
+        forcedStop:
+          (owners.stop.lease()?.forceAt ?? null) !== null ||
+          (owners.stop.factory()?.forceAt ?? null) !== null,
         idleDue: workspaceIdleDue(db, owners, previous, event.at),
       });
       if (tick.kind === 'hold') {
+        if (tick.scheduleCheckAt !== undefined) owners.lease.scheduleCheck(tick.scheduleCheckAt);
+        if (tick.recheckLease)
+          platform.waitUntil(recheckWorkspaceLease(platform, db, owners, previous));
         if (tick.reconnectStop)
           platform.waitUntil(
             startWorkspaceStop(platform, db, owners, {
@@ -182,6 +299,86 @@ export async function applyAllocationEvent(
         // Keep heartbeat liveness checks. The workspace owns idle release.
         timers.idleMs = Infinity;
       }
+    }
+  }
+  if (
+    requireStopConfirmation &&
+    previous.kind === 'creating' &&
+    previous.allocationId !== null &&
+    factoryAllocationNeedsStop(storage.kv, previous.allocationId)
+  ) {
+    if (
+      event.type === 'tick' &&
+      previous.createDeadlineAt !== null &&
+      event.at >= previous.createDeadlineAt
+    ) {
+      event = {
+        type: 'create-failed',
+        at: event.at,
+        allocationId: previous.allocationId,
+        nextAllocationId: event.nextAllocationId,
+        retryAllowed: event.retryAllowed,
+        retryDeadlineAt: Math.max(
+          factoryPrepareDeadline ?? 0,
+          (await pendingRouteDeadlineAt(db)) ?? 0
+        ),
+      };
+    }
+    if (event.type === 'create-failed' && event.allocationId === previous.allocationId) {
+      const { retryDeadlineAt, at } = event;
+      const retryBudgetExpired =
+        event.retryBudgetExpired || (retryDeadlineAt !== undefined && retryDeadlineAt <= at);
+      event = {
+        ...event,
+        ...(retryBudgetExpired && { retryBudgetExpired: true }),
+        fenceBeforeRetry: true,
+      };
+      if (
+        event.retryAllowed &&
+        !retryBudgetExpired &&
+        (event.transientStorage || previous.createAttempt < CREATE_ATTEMPT_LIMIT)
+      ) {
+        storage.kv.put(FACTORY_CREATE_RETRY, event);
+      } else {
+        storage.kv.delete(FACTORY_CREATE_RETRY);
+      }
+    }
+  }
+  const confirmedFactoryStop =
+    requireStopConfirmation &&
+    event.type === 'stop-result' &&
+    event.confirmed &&
+    previous.kind === 'stopping' &&
+    previous.allocationId !== null &&
+    previous.allocationId === event.allocationId &&
+    previous.stopAttempt === event.stopAttempt &&
+    !previous.stopPending;
+  let cancelFactoryRetry = false;
+  if (confirmedFactoryStop && event.type === 'stop-result' && previous.allocationId !== null) {
+    const retry = storage.kv.get<CreateFailure>(FACTORY_CREATE_RETRY);
+    cancelFactoryRetry =
+      (retry?.allocationId === event.allocationId ||
+        retry?.nextAllocationId === event.allocationId) &&
+      (explicitFreshStop ||
+        (factoryStop?.allocationId === event.allocationId &&
+          factoryStop.forceAt !== null &&
+          workspaceMutable(db)));
+    if (
+      retry?.allocationId === event.allocationId &&
+      factoryStop?.forceAt == null &&
+      !factoryStop?.grantDenied &&
+      !explicitFreshStop &&
+      workspaceMutable(db)
+    ) {
+      const demandUntil = Math.max(
+        factoryPrepareDeadline ?? 0,
+        (await pendingRouteDeadlineAt(db)) ?? 0
+      );
+      const retryDeadlineAt = Math.min(demandUntil, retry.retryDeadlineAt ?? Infinity);
+      event = {
+        ...event,
+        retryCreate: { ...retry, at: event.at, retryAllowed: true, retryDeadlineAt },
+      };
     }
   }
   if (
@@ -226,14 +423,84 @@ export async function applyAllocationEvent(
     pinned !== null &&
     PROVIDER_DESCRIPTORS[pinned.provider].uniqueAllocationName
   ) {
-    // Vercel retains stopped names. Pin a unique physical name before create,
+    // Some providers retain stopped names. Pin a unique physical name before create,
     // so retries and reconstruction address this allocation's exact resource.
     await owners.provider.bind({
       ...pinned,
       allocationName: `sbx-${state.allocationId.replaceAll('-', '')}`,
     });
   }
-  await owners.allocation.commit(state, previous);
+  const recordedStop =
+    confirmedFactoryStop &&
+    event.type === 'stop-result' &&
+    previous.allocationId !== null &&
+    recordFactoryAllocationStop(storage.kv, previous.allocationId, event.providerFenced);
+  if (commit === undefined) await owners.allocation.commit(state, previous);
+  else await owners.allocation.commit(state, previous, commit);
+  if (cancelFactoryRetry) {
+    markWorkspaceStopped(db);
+    dropWorkspaceScmGrant(platform, db, 'prepare_failed');
+    await owners.routes.failPreparing('sandbox_stopped', 'explicit_stop');
+  }
+  if (requireStopConfirmation && previous.allocationId !== null && recordedStop) {
+    logControlDiagnostic('factory_allocation_stopped', {
+      workspaceId: workspaceSpec.workspaceId,
+      allocationId: previous.allocationId,
+    });
+  }
+  if (
+    event.type === 'stop-result' &&
+    previous.kind === 'stopping' &&
+    state.allocationId !== previous.allocationId &&
+    requireStopConfirmation
+  ) {
+    if (state.kind === 'creating' && event.retryCreate)
+      storage.kv.put(FACTORY_CREATE_RETRY, event.retryCreate);
+    else storage.kv.delete(FACTORY_CREATE_RETRY);
+  }
+  if (factoryRetryToDispatch && state.allocationId !== previous.allocationId) {
+    if (state.kind === 'creating' && state.allocationId !== null) {
+      storage.kv.put(FACTORY_CREATE_RETRY, {
+        ...factoryRetryToDispatch,
+        nextAllocationId: state.allocationId,
+      });
+    } else {
+      storage.kv.delete(FACTORY_CREATE_RETRY);
+    }
+  }
+  if (
+    factoryStop?.allocationId === previous.allocationId &&
+    factoryStop.forceAt !== null &&
+    state.kind === 'stopped' &&
+    state.unconfirmedProviderRef === null
+  )
+    owners.stop.setFactory({ ...factoryStop, forceAt: null });
+  const leaseStop = isSandboxV1Workspace(workspaceSpec) ? owners.stop.lease() : undefined;
+  if (
+    leaseStop &&
+    (state.kind === 'stopped' ||
+      (state.allocationId !== null && state.allocationId !== leaseStop.allocationId))
+  )
+    owners.stop.setLease(null);
+  // Every stop and every new allocation ends the repository access issued to the old one.
+  revokeStaleWorkspaceScmGrant(platform, db, state);
+  // Before chats bind again: an allocation that connects to a ready workspace gets its own grant.
+  if (event.type === 'hello-accepted') await owners.workspaceScm.issueForConnected(state);
+  // A confirmed stop leaves the provider's disk retained. Schedule its release
+  // now: every stop path ends here, so this is the one place that observes it.
+  // The release is cleanup, so a failure here must not fail the transition.
+  if (state.kind === 'stopped') {
+    await scheduleRetainedWorkspaceRelease(platform, db, owners, state).catch(error => {
+      logControlDiagnostic(
+        'retained_workspace_release_schedule_failed',
+        {
+          sandboxId: platform.sandboxId,
+          errorName: error instanceof Error ? error.name : 'unknown',
+        },
+        'warn'
+      );
+    });
+  }
   if (
     previous.kind !== state.kind ||
     previous.stopAttempt !== state.stopAttempt ||
@@ -257,6 +524,15 @@ export async function applyAllocationEvent(
   // Fail the routes before the stopped sweep: a failed route has no attempt
   // time left, so nothing else retries a create that just spent its budget.
   if (routeFailure !== undefined) {
+    if (
+      requireStopConfirmation &&
+      routeFailure === 'sandbox_create_failed' &&
+      workspaceSpec.desiredState === 'preparing'
+    ) {
+      if (markWorkspacePrepareFailed(db, { error: routeFailure }) !== null) {
+        dropWorkspaceScmGrant(platform, db, 'prepare_failed');
+      }
+    }
     if (event.type === 'create-failed' && event.launchFailure !== undefined) {
       logControlDiagnostic(
         'native_startup_exhausted',
@@ -313,7 +589,9 @@ async function runAllocationEffect(
       platform.waitUntil(runCreate(platform, storage, db, owners, effect.allocationId));
       return;
     case 'stop':
-      platform.waitUntil(runProviderStop(platform, owners, effect.stopAttempt));
+      platform.waitUntil(
+        runProviderStop(platform, storage, db, owners, state.allocationId, effect.stopAttempt)
+      );
       return;
     case 'lease':
       platform.waitUntil(renewAllocationLease(platform, db, owners));
@@ -367,6 +645,6 @@ export async function touchWorkspaceActivity(
   allocationId: string | null
 ): Promise<void> {
   await touchActivity(platform, owners, Date.now());
-  if (requiresSandboxV1(db) && owners.provider.kind() === 'cloudflare-containers')
+  if (owners.provider.kind() === 'cloudflare-containers' && requiresSandboxV1(db))
     platform.waitUntil(renewAllocationLease(platform, db, owners, allocationId));
 }

@@ -6,9 +6,16 @@
   "compatibility_date": "2026-06-03",
   // Same flags and reason as wrangler.jsonc: rejection processing at the microtask checkpoint is
   // the default from 2026-03-03.
-  "compatibility_flags": ["nodejs_compat", "service_binding_extra_handlers"],
+  "compatibility_flags": [
+    "nodejs_compat",
+    "service_binding_extra_handlers",
+    "webcrypto_modern_algorithms",
+  ],
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
-  "vars": { "WORKER_URL": "https://cloud-agent.test" },
+  "vars": {
+    "WORKER_URL": "https://cloud-agent.test",
+    "STS_BROKER_CALLER_HMAC_KEY": "synthetic-sts-worker-test-broker-key",
+  },
 
   // Durable Objects
   "durable_objects": {

@@ -67,6 +67,8 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { admitStaff } from '@kilocode/web-shared/lib/admin/admin-guard';
+import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
+
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
   SessionCheckUnavailableError,
@@ -179,39 +181,41 @@ function requestWith(cookie: string) {
 type SessionCallback = (params: { session: object; token: object }) => Promise<Session>;
 
 /**
- * A NextAuth session cookie of `user`, read as installed next-auth 4.24.15 reads it for a
- * one-argument `getServerSession`: `core/routes/session.js` gives the session callback the token
- * it decrypted and verified with a rolling `expires`, then `next/index.js` deletes `expires` and
- * sends no cookie.
+ * A NextAuth session cookie of `user`, read as installed next-auth 4.24.15 reads it for
+ * `getServerSession`: `core/routes/session.js` gives the session callback the token it decrypted
+ * and verified with a rolling `expires`, then `next/index.js` deletes `expires` and sends no
+ * cookie. The session read passes the captured request snapshot with the three-argument overload
+ * when it has one.
  */
 function legacySession(user: User, token: { exp?: number; isAdmin?: boolean } = {}) {
   const now = Math.floor(Date.now() / 1000);
-  mockGetServerSession.mockImplementation(
-    async (options: { callbacks: { session: SessionCallback } }) => {
-      const verified = {
-        name: user.google_user_name,
-        email: user.google_user_email,
-        picture: user.google_user_image_url,
-        sub: user.id,
-        kiloUserId: user.id,
-        webSessionPepper: user.web_session_pepper,
-        webSessionId: 'legacy-session',
-        authenticatedAt: 1,
-        iat: now - DAY_SECONDS,
-        exp: now + 29 * DAY_SECONDS,
-        ...token,
-      };
-      const session = await options.callbacks.session({
-        session: {
-          user: { name: verified.name, email: verified.email, image: verified.picture },
-          expires: new Date((now + 30 * DAY_SECONDS) * 1000).toISOString(),
-        },
-        token: verified,
-      });
-      Reflect.deleteProperty(session, 'expires');
-      return session;
-    }
-  );
+  mockGetServerSession.mockImplementation(async (...args: unknown[]) => {
+    const options = (args.length === 3 ? args[2] : args[0]) as {
+      callbacks: { session: SessionCallback };
+    };
+    const verified = {
+      name: user.google_user_name,
+      email: user.google_user_email,
+      picture: user.google_user_image_url,
+      sub: user.id,
+      kiloUserId: user.id,
+      webSessionPepper: user.web_session_pepper,
+      webSessionId: 'legacy-session',
+      authenticatedAt: 1,
+      iat: now - DAY_SECONDS,
+      exp: now + 29 * DAY_SECONDS,
+      ...token,
+    };
+    const session = await options.callbacks.session({
+      session: {
+        user: { name: verified.name, email: verified.email, image: verified.picture },
+        expires: new Date((now + 30 * DAY_SECONDS) * 1000).toISOString(),
+      },
+      token: verified,
+    });
+    Reflect.deleteProperty(session, 'expires');
+    return session;
+  });
 }
 
 describe('the retired NextAuth cookie', () => {
@@ -595,14 +599,16 @@ describe('outage', () => {
 });
 
 describe('staff authority', () => {
-  const originalStepUp = process.env.ADMIN_STEP_UP_ENABLED;
+  function setStepUpEnabled(enabled: boolean): void {
+    setAdminStepUpEnabledForTest(enabled);
+  }
+
   afterEach(() => {
-    if (originalStepUp === undefined) delete process.env.ADMIN_STEP_UP_ENABLED;
-    else process.env.ADMIN_STEP_UP_ENABLED = originalStepUp;
+    setAdminStepUpEnabledForTest(undefined);
   });
 
   test('a staff sign-in through UTS passes the existing staff checks and never reads NextAuth', async () => {
-    delete process.env.ADMIN_STEP_UP_ENABLED;
+    setStepUpEnabled(false);
     const admin = await insertTestUser({ is_admin: true });
     const cookie = await signInThroughUts(admin);
     const [session] = uts.sessions.values();
@@ -634,7 +640,7 @@ describe('staff authority', () => {
   });
 
   test('an admin request asks the issuer, so a session UTS just ended is refused inside the read cache window', async () => {
-    delete process.env.ADMIN_STEP_UP_ENABLED;
+    setStepUpEnabled(false);
     const admin = await insertTestUser({ is_admin: true });
     const cookie = await signInThroughUts(admin);
     requestWith(cookie);
@@ -686,7 +692,7 @@ describe('staff authority', () => {
   beforeEach(() => resetFreshStaffSessionReadsForTest());
 
   test('adminProcedure asks the issuer, so a session UTS just ended is refused on tRPC', async () => {
-    delete process.env.ADMIN_STEP_UP_ENABLED;
+    setStepUpEnabled(false);
     const admin = await insertTestUser({ is_admin: true });
     const cookie = await signInThroughUts(admin);
     requestWith(cookie);
@@ -701,7 +707,7 @@ describe('staff authority', () => {
   });
 
   test('an organization staff admission asks the issuer, so a session UTS just ended is refused', async () => {
-    delete process.env.ADMIN_STEP_UP_ENABLED;
+    setStepUpEnabled(false);
     const admin = await insertTestUser({ is_admin: true });
     const cookie = await signInThroughUts(admin);
     requestWith(cookie);
@@ -714,7 +720,7 @@ describe('staff authority', () => {
   });
 
   test('a REST staff admission asks the issuer, so a session UTS just ended is refused', async () => {
-    delete process.env.ADMIN_STEP_UP_ENABLED;
+    setStepUpEnabled(false);
     const admin = await insertTestUser({ is_admin: true });
     const cookie = await signInThroughUts(admin);
     requestWith(cookie);
@@ -736,7 +742,7 @@ describe('staff authority', () => {
   });
 
   test('every staff admission of one tRPC request shares one fresh issuer read', async () => {
-    delete process.env.ADMIN_STEP_UP_ENABLED;
+    setStepUpEnabled(false);
     const admin = await insertTestUser({ is_admin: true });
     const cookie = await signInThroughUts(admin);
     requestWith(cookie);
@@ -750,7 +756,7 @@ describe('staff authority', () => {
   });
 
   test('a read reuses a confirmation for five seconds, while a write always asks the issuer', async () => {
-    delete process.env.ADMIN_STEP_UP_ENABLED;
+    setStepUpEnabled(false);
     const admin = await insertTestUser({ is_admin: true });
     const cookie = await signInThroughUts(admin);
     requestWith(cookie);
@@ -772,7 +778,7 @@ describe('staff authority', () => {
   });
 
   test('a read-only confirmation does not survive a session-read epoch bump', async () => {
-    delete process.env.ADMIN_STEP_UP_ENABLED;
+    setStepUpEnabled(false);
     const admin = await insertTestUser({ is_admin: true });
     const cookie = await signInThroughUts(admin);
     requestWith(cookie);
@@ -789,7 +795,7 @@ describe('staff authority', () => {
   });
 
   test('an epoch bump while the issuer check is in flight is not cached as a fresh confirmation', async () => {
-    delete process.env.ADMIN_STEP_UP_ENABLED;
+    setStepUpEnabled(false);
     const admin = await insertTestUser({ is_admin: true });
     const cookie = await signInThroughUts(admin);
     requestWith(cookie);
@@ -824,7 +830,7 @@ describe('staff authority', () => {
   });
 
   test('stepUp.getStatus refuses an ended session but answers while the issuer is unreachable', async () => {
-    delete process.env.ADMIN_STEP_UP_ENABLED;
+    setStepUpEnabled(false);
     const admin = await insertTestUser({ is_admin: true });
     const cookie = await signInThroughUts(admin);
     requestWith(cookie);
@@ -839,7 +845,7 @@ describe('staff authority', () => {
   });
 
   test('an issuer 503 does not poison later procedures in the same request', async () => {
-    delete process.env.ADMIN_STEP_UP_ENABLED;
+    setStepUpEnabled(false);
     const admin = await insertTestUser({ is_admin: true });
     const cookie = await signInThroughUts(admin);
     requestWith(cookie);
@@ -853,7 +859,8 @@ describe('staff authority', () => {
   });
 
   test('a tRPC proof refresh reuses the successful fresh session from staff admission', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setStepUpEnabled(true);
+
     const admin = await insertTestUser({ is_admin: true });
     const cookie = await signInThroughUts(admin);
     requestWith(cookie);
@@ -868,8 +875,35 @@ describe('staff authority', () => {
     expect(issuerReads()).toBe(1);
   });
 
+  test('a warm cached context recovers a UTS passkey step-up and still refuses an ended session for both staff paths', async () => {
+    for (const path of ['adminProcedure', 'requireStaffAuthority'] as const) {
+      setStepUpEnabled(true);
+      const admin = await insertTestUser({ is_admin: true });
+      const cookie = await signInThroughUts(admin);
+      requestWith(cookie);
+      // The context read predates the passkey step-up; its cached session has no
+      // passkey timestamp, while the issuer now holds a fresh one.
+      const caller = await staffRequest(cookie);
+      for (const session of uts.sessions.values()) {
+        if (session.subject !== admin.id) continue;
+        session.amr = [...session.amr, 'passkey'];
+        session.auth_time = Math.floor(Date.now() / 1000);
+      }
+      const response =
+        path === 'adminProcedure' ? await caller.ping() : await caller.organization();
+      expect(response).toBe(path === 'adminProcedure' ? 'ok' : admin.id);
+
+      setStepUpEnabled(false);
+      endSessions();
+      const ended = await staffRequest(cookie);
+      const call = path === 'adminProcedure' ? ended.ping() : ended.organization();
+      await expect(call).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    }
+  });
+
   test('a direct admin step-up refusal reads the issuer once', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setStepUpEnabled(true);
+
     const admin = await insertTestUser({ is_admin: true });
     requestWith(await signInThroughUts(admin));
     fetchSpy.mockClear();
@@ -880,7 +914,7 @@ describe('staff authority', () => {
   });
 
   test('a failed fresh read is not shared with the next procedure of the same request', async () => {
-    delete process.env.ADMIN_STEP_UP_ENABLED;
+    setStepUpEnabled(false);
     const admin = await insertTestUser({ is_admin: true });
     const cookie = await signInThroughUts(admin);
     requestWith(cookie);
@@ -892,7 +926,8 @@ describe('staff authority', () => {
   });
 
   test('step-up accepts only a proof bound to this UTS session', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setStepUpEnabled(true);
+
     const admin = await insertTestUser({ is_admin: true });
     const cookie = await signInThroughUts(admin);
     requestWith(cookie);

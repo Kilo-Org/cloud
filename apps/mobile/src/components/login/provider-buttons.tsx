@@ -9,6 +9,13 @@ import { type BusyAction } from '@/lib/auth/use-native-auth';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 
 /**
+ * The shared border treatment for the provider rows: a concrete hairline that
+ * stays legible in both schemes without the heavier `--input` control border,
+ * applied identically to Apple, Google and passkey.
+ */
+const PROVIDER_BUTTON_CLASS = 'w-full border-neutral-300 dark:border-neutral-700';
+
+/**
  * The Apple, Google and passkey rows, shared by the sign-in landing and the
  * pending-link screen.
  *
@@ -53,7 +60,7 @@ export function ProviderButtons({
         <Button
           variant="outline"
           size="lg"
-          className="w-full"
+          className={PROVIDER_BUTTON_CLASS}
           loading={busy === 'apple'}
           disabled={disabled}
           onPress={onApple}
@@ -68,7 +75,7 @@ export function ProviderButtons({
         <Button
           variant="outline"
           size="lg"
-          className="w-full"
+          className={PROVIDER_BUTTON_CLASS}
           loading={busy === 'google'}
           disabled={disabled}
           onPress={onGoogle}
@@ -83,7 +90,7 @@ export function ProviderButtons({
         <Button
           variant="outline"
           size="lg"
-          className="w-full"
+          className={PROVIDER_BUTTON_CLASS}
           loading={busy === 'passkey'}
           disabled={disabled}
           onPress={onPasskey}

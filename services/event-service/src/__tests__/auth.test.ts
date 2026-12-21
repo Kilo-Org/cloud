@@ -6,6 +6,7 @@ import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {
   FIXTURE_CLIENT,
   FIXTURE_REVOKED_SUBJECT,
+  FIXTURE_SESSION,
   createUtsFixture,
   fixtureScopeRegistry,
   type FixtureClaims,
@@ -46,6 +47,7 @@ const STS_DENIED = {
  */
 function makeEnv(): AuthEnv {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: stsServing(TEST_JWT_SECRET),
     NEXTAUTH_SECRET: { get: async () => 'legacy-signer-production-never-reads' },
     HYPERDRIVE: { connectionString: 'postgres://test' },
@@ -382,11 +384,16 @@ describe('authenticateBearer', () => {
       ...claims,
     });
 
-  it('admits a UTS token for the subscribe scope', async () => {
-    await expect(authenticate(await mint())).resolves.toEqual({
-      outcome: 'user',
-      userId: 'user-uts-1',
+  it('admits a UTS token for the subscribe scope with its session metadata', async () => {
+    const result = await authenticate(await mint({ sid: FIXTURE_SESSION }));
+    expect(result).toMatchObject({ outcome: 'user', userId: 'user-uts-1' });
+    if (result.outcome !== 'user') throw new Error('expected a user result');
+    expect(result.utsSession).toMatchObject({
+      sub: 'user-uts-1',
+      sid: FIXTURE_SESSION,
     });
+    expect(result.utsSession?.expiresAt).toBeGreaterThan(result.utsSession?.issuedAt ?? 0);
+    expect(result.utsSession?.kid).toMatch(/^uts-token-/);
   });
 
   it('keeps the legacy token on the legacy path', async () => {
@@ -413,7 +420,7 @@ describe('authenticateBearer', () => {
     ['a revoked subject', { sub: FIXTURE_REVOKED_SUBJECT }, 401],
     ['an expired token', { iat: 1_000, exp: 1_600 }, 401],
     ['a token for another environment', { env: 'development' }, 401],
-    ['an STS issuer', { iss: 'https://sts.kiloapps.io' }, 401],
+    ['an STS issuer', { iss: 'https://sts.kilo-sts.dev' }, 401],
     ['a delegated actor', { act: { sub: 'fixture-actor' } }, 403],
     ['a token without a session', { sid: undefined }, 401],
   ])('refuses %s with the verifier response', async (_name, claims, status) => {
@@ -426,7 +433,10 @@ describe('authenticateBearer', () => {
   it('refuses a bad signature from a known key without reading the account', async () => {
     const lookup = vi.fn(getUserPepper);
     const valid = await mint();
-    await expect(authenticate(valid)).resolves.toEqual({ outcome: 'user', userId: 'user-uts-1' });
+    await expect(authenticate(valid)).resolves.toMatchObject({
+      outcome: 'user',
+      userId: 'user-uts-1',
+    });
     const signatureStart = valid.lastIndexOf('.') + 1;
     const replacement = valid[signatureStart] === 'A' ? 'B' : 'A';
     const token = valid.slice(0, signatureStart) + replacement + valid.slice(signatureStart + 1);
@@ -508,7 +518,11 @@ describe('authenticateToken signer-read labels', () => {
 
   it.each<[string, Partial<AuthEnv>, string | RegExp]>([
     ['binding_missing', { STS: undefined }, /STS service binding is missing/],
-    ['empty', { STS: stsServing('') }, /not configured/],
+    [
+      'empty',
+      { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: stsServing('') },
+      /not configured/,
+    ],
   ])('labels a %s signer read and keeps its error', async (reason, override, error) => {
     const logs = captureLabels();
     const { token } = await signEventServiceToken({ pepper: 'pepper-current', env: 'production' });

@@ -9,7 +9,7 @@
     "queueIfOffline": "Zařadit zadání do fronty, pokud je hostitel offline",
     "prompt": "Zadání nebo /command",
     "localClear": "Vymazat místní zobrazení",
-    "abort": "Přerušit tah",
+    "abort": "Přerušit kolo",
     "failed": "Nativní vzdálená akce se nezdařila",
     "creationUnknown": "Výsledek vytvoření není znám. Před dalším pokusem obnovte seznam relací.",
     "commandFailed": "Příkaz procesu CLI se nezdařil",
@@ -123,7 +123,7 @@
     "connect": "Připojit",
     "connectBitbucket": "Připojit Bitbucket",
     "connectGitlab": "Připojit GitLab",
-    "connectProvider": "Připojení poskytovatele",
+    "connectProvider": "Připojit poskytovatele",
     "contentTruncated": "Obsah zkrácen",
     "copyLink": "Kopírovat odkaz",
     "couldNotLoad": "Načtení se nezdařilo.",
@@ -181,7 +181,7 @@
     "yourOwnRepositories": "Tvoje vlastní repozitáře",
     "organizationRepositories": "Repozitáře organizace",
     "dismissed": "Zamítnuto",
-    "agent": "Činidlo",
+    "agent": "Agent",
     "durationMinuteShort": "min",
     "durationHourShort": "h",
     "changes": "Změny",
@@ -228,8 +228,8 @@
   },
   "login": {
     "welcome": "Vítejte",
+    "subtitle": "Přihlaste se pro pokračování do Kilo.",
     "logo": "Logo Kilo",
-    "openSignInPageInBrowser": "Otevřít přihlašovací stránku v prohlížeči",
     "organizationUsesSso": "Vaše organizace používá jednotné přihlášení.",
     "continueWithSso": "Pokračovat přes SSO",
     "useDifferentEmail": "Použít jiný e-mail",
@@ -243,16 +243,11 @@
     "codeArrivalHint": "Pokud lze tuto adresu použít k přihlášení, kód dorazí do minuty.",
     "verifyCode": "Ověřit kód",
     "resendCode": "Odeslat kód znovu",
-    "termsPrefix": "Pokračováním souhlasíte s našimi ",
-    "termsInSentence": "Podmínkami služby",
-    "terms": "Podmínkami",
-    "termsConnector": " a ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Další možnosti přihlášení",
     "passkeyCancelled": "Přihlášení přístupovým klíčem bylo zrušeno. Zkuste to znovu.",
     "passkeyNotFound": "Pro toto zařízení není uložen žádný přístupový klíč. Přihlaste se místo toho přes Apple, Google nebo svým e-mailem.",
     "passkeyUnsupported": "Přístupové klíče nejsou na tomto zařízení dostupné. Přihlaste se místo toho přes Apple, Google nebo svým e-mailem.",
-    "passkeyFailed": "Přihlášení přístupovým klíčem se nezdařilo. Zkuste to znovu.",
+    "passkeyFailed": "Tímto přístupovým klíčem se nepodařilo přihlásit. Přihlaste se místo toho přes Apple, Google nebo svým e-mailem.",
     "couldNotCompleteSignIn": "Přihlášení se nepodařilo dokončit. Zkuste to prosím znovu.",
     "sessionEnded": "Vaše relace skončila. Přihlaste se prosím znovu.",
     "signInCodeExpired": "Platnost vašeho přihlašovacího kódu vypršela. Zkuste to prosím znovu.",
@@ -260,7 +255,8 @@
     "codeSent": "Kód odeslán",
     "pleaseEnterEmail": "Zadejte prosím svou e-mailovou adresu.",
     "signInCodeField": "Přihlašovací kód",
-    "or": "nebo"
+    "or": "nebo",
+    "termsLeadIn": "Pokračováním souhlasíte s:"
   },
   "pendingLink": {
     "description": "Účet s e-mailem {{email}} už existuje. Pro přidání {{provider}} se přihlaste některou z jeho metod.",
@@ -379,13 +375,6 @@
     },
     "signInMethods": {
       "title": "Způsoby přihlášení",
-      "unlink": "Odpojit",
-      "unlinkProvider": "Odpojit {{provider}}",
-      "unlinkTitle": "Odpojit {{provider}}?",
-      "unlinkMessage": "Přes {{provider}} se už nebudete moct přihlásit. Ostatní způsoby přihlášení zůstanou beze změny.",
-      "unlinked": "Odpojeno: {{provider}}",
-      "lastMethod": "Svůj jediný způsob přihlášení nemůžete odpojit. Nejdřív propojte další způsob přihlášení.",
-      "notLinked": "{{provider}} už není propojen s vaším účtem.",
       "linkAnother": "Propojit dalšího poskytovatele",
       "linkAnotherSubtitle": "Otevře stránku propojených účtů na kilo.ai",
       "emptyTitle": "Žádné způsoby přihlášení",
@@ -433,7 +422,6 @@
       "testIncomplete": "Poskytovatel ukončil test před jeho dokončením. Zkuste to znovu.",
       "testUnsupportedProvider": "Tento poskytovatel už není podporován. Odeberte klíč.",
       "testUnreadableKey": "Uložený klíč se nepodařilo přečíst. Zkuste to znovu později.",
-      "testDeprecatedProvider": "Tento poskytovatel je zastaralý, takže jeho klíč nelze otestovat.",
       "keyManagedByCodingPlan": "Klíč tohoto poskytovatele spravuje programovací tarif a je jen pro čtení. Chcete-li přidat vlastní klíč, zrušte programovací tarif.",
       "providerUnavailable": "Tento poskytovatel zatím není dostupný, proto pro něj nelze přidat klíč.",
       "testFailed": "Test klíče selhal. Zkuste to znovu.",
@@ -450,7 +438,6 @@
       "privateKeyBlockRequired": "Vložte celý blok klíče, od řádku BEGIN po řádek END.",
       "privateKeyEncrypted": "Tento blok klíče je chráněný přístupovou frází. Vložte klíč účtu služby, který nemá přístupovou frázi.",
       "names": {
-        "codestral": "Pouze starší Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Přihlásit se přes ChatGPT)",
         "xiaomi": "Xiaomi (platba podle spotřeby)",
@@ -789,7 +776,7 @@
         "behindDetailUpdatable": "Před sloučením aktualizuj větev podle cílové větve nebo ji na cílovou větev přesaď.",
         "behindDetail": "Zdrojové větvi chybí změny z cílové větve. Před sloučením ji aktualizuj nebo přesaď na cílovou větev.",
         "notMergeableTitle": "Tento PR zatím nelze sloučit",
-        "notMergeableDetail": "GitHub nahlásil stav sloučení {{state}}."
+        "notMergeableDetail": "GitHub nahlásil stav možnosti sloučení: {{state}}."
       },
       "restrictions": {
         "title": "Omezení slučování",
@@ -1066,7 +1053,7 @@
       "submitCountOfTotal_few": "Odeslat {{displayFreshCount}} z {{displayTotalCount}} komentářů",
       "submitCountOfTotal_many": "Odeslat {{displayFreshCount}} z {{displayTotalCount}} komentářů",
       "submitCountOfTotal_other": "Odeslat {{displayFreshCount}} z {{displayTotalCount}} komentářů",
-      "submitReview": "Odeslat výsledek kontroly",
+      "submitReview": "Odeslat revizi",
       "partialPostedFresh": "Počet odeslaných komentářů: {{displayFreshCount}}. ",
       "partialPostedFresh_one": "Počet odeslaných komentářů: {{displayFreshCount}}. ",
       "partialPostedFresh_few": "Počet odeslaných komentářů: {{displayFreshCount}}. ",
@@ -1359,7 +1346,7 @@
       "bitbucketNoRepositoriesDescription": "V tomto pracovním prostoru služby Bitbucket nejsou k dispozici žádné repozitáře.",
       "gitlabNoRepositoriesDescription": "Možná bude nutné udělit přístup k dalším skupinám nebo projektům na GitLabu.",
       "githubNoRepositoriesDescription": "Zkontrolujte přístup aplikace Kilo k repozitářům ve službě GitHub a obnovte seznam.",
-      "installGithubApp": "Instalace aplikace GitHub pro repozitáře",
+      "installGithubApp": "Nainstalovat aplikaci GitHub",
       "installGithubAppDescription": "Udělte aplikaci Kilo na GitHubu přístup k repozitářům, které chcete nechat zkontrolovat.",
       "repositoryAccess": "přístup k repozitářům",
       "allModePersonal": "Každý repozitář, ke kterému má Kilo přístup přes vaše připojení ke GitHubu, se automaticky kontroluje.",
@@ -1424,7 +1411,7 @@
       "toolNameError": "V nástroji {{name}} došlo k chybě.",
       "cancelReasonSuperseded": "Byl odeslán novější commit, takže tato kontrola byla nahrazena.",
       "cancelReasonIntegrationDisconnected": "{{platform}} je odpojen, takže tato kontrola byla zrušena. Znovu jej připojte a kontrolu zopakujte.",
-      "cancelReasonBitbucketReviewerDisabled": "Code Reviewer byl pro Bitbucket vypnut, takže tato kontrola byla zrušena. Znovu jej zapněte a kontrolu zopakujte.",
+      "cancelReasonBitbucketReviewerDisabled": "Kontrola kódu byla pro Bitbucket vypnuta, takže tato kontrola byla zrušena. Znovu ji zapněte a kontrolu zopakujte.",
       "cancelReasonBitbucketPullRequestChanged": "Pull request v Bitbucketu se změnil, takže tato kontrola byla nahrazena.",
       "cancelReasonCancelled": "Tato kontrola byla zrušena.",
       "cancelReasonInterrupted": "Tato kontrola byla přerušena."
@@ -1492,7 +1479,7 @@
       "start": "Zahájit kontrolu",
       "startNotFound": "Nepodařilo se přečíst {{requestNoun}} z {{provider}}. Zkontrolujte URL adresu a to, zda je repozitář přístupný.",
       "startRateLimited": "Služba {{provider}} právě omezuje požadavky. Zkuste to znovu za pár minut.",
-      "startNotAllowed": "Nemáte přístup ke spuštění kontroly {{requestNoun}}. Zkontrolujte svá oprávnění a plán vaší organizace.",
+      "startNotAllowed": "Nemáte přístup ke spuštění kontroly pro daný {{requestNoun}}. Zkontrolujte svá oprávnění a plán vaší organizace.",
       "startProviderNeedsAttention": "Ruční kontrola vyžaduje standardní připojení {{provider}}. Připojte ho a zkuste to znovu.",
       "startAlreadyRunning": "Kontrola pro daný {{requestNoun}} už běží.",
       "startRejected": "Daný {{requestNoun}} nelze zkontrolovat. Ujistěte se, že je otevřený, není draft, a že URL adresa je správná.",
@@ -2261,8 +2248,8 @@
       "pastSessions": "Předchozí relace",
       "sectionAccessibility_one": "{{title}}: {{displayCount}} relace",
       "sectionAccessibility_few": "{{title}}: {{displayCount}} relace",
-      "sectionAccessibility_many": "{{title}}: {{displayCount}} relací",
-      "sectionAccessibility_other": "{{title}}: {{displayCount}} relace",
+      "sectionAccessibility_many": "{{title}}: {{displayCount}} relace",
+      "sectionAccessibility_other": "{{title}}: {{displayCount}} relací",
       "sectionAccessibility": "{{title}}: {{displayCount}} relace",
       "live": "ŽIVĚ",
       "updating": "Aktualizace",
@@ -2397,8 +2384,8 @@
     },
     "tasks": {
       "progress": "{{completed}}/{{total}}",
-      "progressAccessibility": "Cíle, dokončeno {{completed}} z {{total}}",
-      "rowAccessibility": "Cíle, dokončeno {{completed}} z {{total}}. Aktuální cíl: {{task}}"
+      "progressAccessibility": "Úkoly, dokončeno {{completed}} z {{total}}",
+      "rowAccessibility": "Úkoly, dokončeno {{completed}} z {{total}}. Aktuální úkol: {{task}}"
     },
     "newSession": {
       "recentlyUsed": "Nedávno použité",
@@ -2460,7 +2447,7 @@
       "discardDraftMessage": "Vaše zadání se smaže.",
       "discardWithUploadsMessage": "Vaše zadání a všechny nahrané soubory nepřipojené k odeslaným zprávám se smažou.",
       "discardFailed": "Koncept se nepodařilo zahodit. Zkuste to znovu.",
-      "remoteHint": "Pokud chcete relaci spustit na svém počítači, spusťte tam Kilo a nechte jej spuštěné.",
+      "remoteHint": "Pokud chcete relaci spustit na svém počítači, spusťte tam Kilo a nechte ho běžet.",
       "continueFrom": "Pokračujete v relaci „{{title}}“.",
       "importingSession": "Import relace",
       "cliCannotContinue": "Toto CLI nepodporuje pokračování v relaci. Vyberte službu Cloud Agent nebo jiné CLI.",
@@ -2484,14 +2471,14 @@
       "yourProfiles": "Vaše profily",
       "nameTooLong": "Název profilu je příliš dlouhý",
       "descriptionTooLong": "Popis je příliš dlouhý",
-      "secretsEncrypted": "Tajemství jsou před uložením zašifrována.",
+      "secretsEncrypted": "Tajné údaje jsou před uložením zašifrovány.",
       "profileActive": "Profil je aktivní",
       "profilesActive": "Profily aktivní",
       "customConfigActive": "Vlastní konfigurace je aktivní",
       "configNeedsAttention": "Konfigurace vyžaduje pozornost",
       "repoProfile": "Repo profil",
       "selectedProfile": "Vybraný profil",
-      "manualOverrides": "Ruční ovládání",
+      "manualOverrides": "Ruční přepsání",
       "openSettingsToReview": "Pro kontrolu otevřete Nastavení",
       "profileSelection": "Výběr profilu",
       "profileLayerAccessibility": "{{label}}: {{detail}}"
@@ -2819,8 +2806,8 @@
       "detailPreparingKiloSession": "Příprava relace Kilo",
       "detailWaitingForPreviousSandbox": "Čekání na ukončení předchozího sandboxu",
       "detailRetryingSandboxCreation": "Opakování vytváření sandboxu",
-      "detailPreviousSnapshotFailed": "Spuštění z předchozího snímku selhalo. Opakuji se bez snímku.",
-      "detailSnapshotStartupFailed": "Spuštění ze snímku selhalo. Opakuji se bez snímku.",
+      "detailPreviousSnapshotFailed": "Spuštění z předchozího snímku selhalo. Spouští se znovu bez snímku.",
+      "detailSnapshotStartupFailed": "Spuštění ze snímku selhalo. Spouští se znovu bez snímku.",
       "detailStartingSandboxWithoutSnapshot": "Spouštění sandboxu bez snímku",
       "detailSettingUpWorkspace": "Nastavování pracovního prostoru",
       "detailRestoringSession": "Obnovování relace",
@@ -2832,7 +2819,7 @@
       "detailProgressPercent": "Dokončeno {{percent}} %",
       "detailRestoreIncompleteFiles": "Neobnovené soubory: {{skipped}} z {{total}} ({{reasons}}).",
       "detailRestoreIncompleteMissing": "Chybí: {{paths}}",
-      "detailRestoreIncompleteMore": "{{listed}} a {{omitted}} dalších",
+      "detailRestoreIncompleteMore": "{{listed}} a ještě {{omitted}}",
       "detailReasonPatchFailed": "patch se nepodařilo použít",
       "detailReasonOutsideWorkspace": "cesta je mimo pracovní prostor",
       "detailReasonMissingContent": "snímek neobsahoval obsah souboru",
@@ -2862,7 +2849,7 @@
     "permissionCard": {
       "title": "Požadované oprávnění",
       "allowQuestion": "Povolit {{permission}}?",
-      "subjectExternalDirectory": "adresář mimo projekt",
+      "subjectExternalDirectory": "přístup k externímu adresáři",
       "subjectDoomLoop": "opakování stejného volání nástroje",
       "subjectAgentManager": "řízení podagentů",
       "subjectSandboxEscalation": "spuštění příkazu mimo sandbox",
@@ -3081,8 +3068,8 @@
       "startNewSession": "Spustit novou relaci",
       "exitSession": "Ukončit relaci",
       "clearSession": "Ukončit tuto relaci a spustit novou",
-      "compactDescription": "zhušť kontext aktuální relace",
-      "goalDescription": "Pokračuj v práci na cíli relace. /goal <objective> nebo pause, resume, clear",
+      "compactDescription": "zhusti kontext aktuální relace",
+      "goalDescription": "Pokračuj v práci na cíli relace. /goal <objective> nebo pause, resume, clear. Cíl může čekat na naplánované probuzení, úlohu cron nebo proces na pozadí: čekání pozastaví cíl, dokud se událost nespustí, a cíl se pak sám obnoví; /goal pause a /goal clear zruší jeho nastavené časovače. Pokud je cílem čekat na nasazení, sestavení nebo úlohu CI, naplánuj toto čekání okamžitě; neprozkoumávej předtím repozitář.",
       "initDescription": "řízené nastavení AGENTS.md",
       "resumeClaudeDescription": "importuj transkript relace Claude Code",
       "resumeCodexDescription": "importuj transkript relace OpenAI Codex",
@@ -3184,7 +3171,7 @@
       "loadWithHost": "Načíst {{host}}",
       "httpsOnly": "Pouze obrázky přes HTTPS",
       "trustTitle": "Načíst obrázek z {{host}}?",
-      "trustMessage": "Pokud doméně {{host}} důvěřuješ, její obrázky se načtou bez pokaždé se ptát. Později to můžeš odebrat v Důvěryhodné domény.",
+      "trustMessage": "Pokud doméně {{host}} důvěřujete, její obrázky se budou načítat bez opakovaného potvrzování. Později můžete důvěru zrušit v sekci Důvěryhodné domény.",
       "loadOnce": "Načíst jednou"
     },
     "markdownLink": {
@@ -3322,7 +3309,7 @@
     "busy": "Diktování právě zpracovává jiný požadavek. Zkuste to znovu.",
     "stopped": "Diktování se zastavilo. Klepněte na mikrofon a zkuste to znovu.",
     "unavailableDevice": "Diktování není na tomto zařízení k dispozici.",
-    "unavailableLanguage": "Diktování není pro aktuální jazyk zařízení k dispozici.",
+    "unavailableLanguage": "Diktování není pro aktuální jazyk zařízení k dispozici. Nainstalujte offline soubory řeči pro tento jazyk, nebo použijte jiný jazyk aplikace.",
     "languageNotInstalledTitle": "Diktování pro jazyk {{language}} zatím není připraveno",
     "languageNotInstalledMessage": "Offline soubory řeči pro {{language}} nejsou nainstalované a online přepis je vypnutý. Stáhněte si soubory nebo online přepis znovu zapněte, aby fungovalo hlasové zadávání.",
     "downloadOfflineModel": "Stáhnout",
@@ -3463,11 +3450,9 @@
     "aiProvidersTitle": "Poskytovatelé modelů AI",
     "gatewayTitle": "Kilo Gateway (náš backend)",
     "crashReportingTitle": "Hlášení pádů",
-    "crashReportingNote": "Hlášení pádů neobsahují snímky obrazovky, pokud nezapnete volitelné sdílení (viz níže). Nikdy nezaznamenáváme hierarchii prvků na obrazovce.",
+    "crashReportingNote": "Hlášení pádů nikdy neobsahují snímky obrazovky ani hierarchii prvků na obrazovce.",
     "productAnalyticsTitle": "Analýza používání aplikace",
     "productAnalyticsNote": "K analýze používání aplikace se neodesílá žádný obsah zadání ani konverzací.",
-    "errorScreenshotsTitle": "Snímky obrazovky při chybách a záznamy relací",
-    "errorScreenshotsNote": "Text a obrázky se skryjí přímo ve vašem zařízení, než se cokoli odešle.",
     "installAttributionTitle": "Zdroj instalace",
     "voiceTranscriptionTitle": "Přepis řeči",
     "retentionPrefix": "Podrobné údaje o době uchování, vašich právech a kontaktech jsou součástí",
@@ -3505,12 +3490,6 @@
     "productAnalyticsWhat": "Události aplikace (otevření, zobrazené obrazovky, použití funkcí), typ zařízení, verze aplikace.",
     "productAnalyticsWhy": "Měření výkonu aplikace a zjišťování, jak se její funkce používají.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Snímky obrazovky při chybách a záznamy malého vzorku relací se skrytým obsahem.",
-    "errorScreenshotsWhy": "Zjištění, co aplikace zobrazovala při chybě.",
-    "performanceProfilingTitle": "Profilování výkonu",
-    "performanceProfilingWhat": "Profily CPU z malého vzorku relací, včetně názvů funkcí a zásobníků volání.",
-    "performanceProfilingWhy": "Najít a opravit kód, který aplikaci zpomaluje.",
-    "performanceProfilingNote": "Profily zachycují názvy funkcí a zásobníky volání, nikdy však obsah vašich zadání ani konverzací.",
     "installAttributionWhat": "Zdroj instalace a identifikátory kampaní.",
     "installAttributionWhy": "Zjištění, odkud přicházejí noví uživatelé.",
     "installAttributionWho": "AppsFlyer.",
@@ -3615,7 +3594,7 @@
         "memberParentRemoved": "Odebrán {{email}} z nadřazené organizace {{parent}}",
         "inviteSent": "{{email}} jako {{role}}",
         "inviteRevoked": "Zrušena pozvánka pro {{email}}",
-        "inviteAccepted": "Přijat {{email}}",
+        "inviteAccepted": "Přijata pozvánka pro {{email}}",
         "groupIdentity": "Skupina \"{{name}}\"",
         "groupMembers": "Skupina \"{{name}}\": {{members}}",
         "groupMemberGroups": "{{displayCount}} skupiny",
@@ -3690,7 +3669,7 @@
           "au": "$t(organizationModelAccess.region.au)",
           "jp": "$t(organizationModelAccess.region.jp)"
         },
-        "settingProjectsUi": "Projects UI {{state}}",
+        "settingProjectsUi": "Uživatelské rozhraní projektů {{state}}",
         "settingMinimumBalanceOn": "{{threshold}} pro {{emails}}",
         "settingMinimumBalanceThreshold": "{{threshold}}",
         "settingRecommendationsDigest": "Souhrn doporučení {{state}}",
@@ -4037,7 +4016,8 @@
     "signInTimedOut": "Vypršel časový limit pro přihlášení. Zkus to znovu.",
     "tooManySignInAttempts": "Proběhlo příliš mnoho pokusů o přihlášení. Chvíli počkej a zkus to znovu.",
     "emailLinkSent": "Poslali jsme ti přihlašovací odkaz na e-mail. Otevři ho a přihlas se, nebo použij „$t(login.moreSignInOptions)“.",
-    "emailCodesStopped": "Přihlašovací kódy jsou pro tento e-mail dočasně nedostupné. Použij přihlašovací odkaz ve své schránce nebo „$t(login.moreSignInOptions)“."
+    "emailCodesStopped": "Přihlašovací kódy jsou pro tento e-mail dočasně nedostupné. Použij přihlašovací odkaz ve své schránce nebo „$t(login.moreSignInOptions)“.",
+    "grantLimit": "Příliš mnoho aktivních přihlášení. Odhlas se z některého zařízení na app.kilo.ai/account/sessions a zkus to znovu asi za 20 minut."
   },
   "models": {
     "auto": {
@@ -4116,9 +4096,9 @@
       "scheduled_few": "Naplánováno",
       "scheduled_many": "Naplánováno",
       "idle_one": "Nečinný",
-      "idle_other": "Nečinného",
+      "idle_other": "Nečinných",
       "idle_few": "Nečinní",
-      "idle_many": "Nečinných"
+      "idle_many": "Nečinného"
     },
     "count": {
       "needsInput_one": "{{displayCount}} Čeká na reakci",
@@ -4134,9 +4114,9 @@
       "scheduled_few": "{{displayCount}} Naplánováno",
       "scheduled_many": "{{displayCount}} Naplánováno",
       "idle_one": "{{displayCount}} Nečinný",
-      "idle_other": "{{displayCount}} Nečinného",
+      "idle_other": "{{displayCount}} Nečinných",
       "idle_few": "{{displayCount}} Nečinní",
-      "idle_many": "{{displayCount}} Nečinných"
+      "idle_many": "{{displayCount}} Nečinného"
     },
     "footer": {
       "checked": "Ověřeno {{time}}",
@@ -4451,7 +4431,7 @@
       "loadingModel": "Načítání podrobností o modelu",
       "couldNotLoadModel": "Tento model se nepodařilo načíst",
       "noFiles": "Žádné soubory, které tato aplikace umí spustit",
-      "noFilesDescription": "Tato aplikace spouští modely tvořené jedním souborem GGUF.",
+      "noFilesDescription": "Tato aplikace spouští modely tvořené jedním kompletním souborem GGUF a tento repozitář žádný nenabízí.",
       "tooLargeTitle": "Tento model nemusí fungovat",
       "tooLargeMessage": "{{name}} pravděpodobně potřebuje více paměti, než má toto zařízení. Aplikace se může během odpovídání modelu zavřít. Přesto stáhnout?",
       "downloadAnyway": "Přesto stáhnout"
@@ -4584,7 +4564,7 @@
       "agents_one": "{{count}} agent",
       "agents_few": "{{count}} agenti",
       "agents_many": "{{count}} agentů",
-      "agents_other": "{{count}} agenta"
+      "agents_other": "{{count}} agentů"
     },
     "nameLabel": "Název profilu",
     "namePlaceholder": "např. Ladění backendu",
@@ -4628,14 +4608,14 @@
     },
     "variablesEmpty": "Zatím žádné proměnné",
     "variablesSaveFailed": "Proměnnou se nepodařilo uložit",
-    "commandsTitle": "Nastavení příkazů",
+    "commandsTitle": "Instalační příkazy",
     "addCommand": "Přidat příkaz",
     "commandLabel": "Příkaz",
     "commandLabelPosition": "Příkaz {{position}}",
     "commandPlaceholder": "např. pnpm install",
     "commandAtLimit": "Příkaz je omezen na {{max}} znaků",
     "commandsEmpty": "Zatím žádné příkazy k nastavení",
-    "commandsSaveFailed": "Příkazy nastavení se nepodařilo uložit",
+    "commandsSaveFailed": "Instalační příkazy se nepodařilo uložit",
     "commandLimitReached": "Profil může obsahovat až {{max}} příkazů. Chcete-li přidat další, jeden smažte.",
     "moveCommandUp": "Přesunout příkaz {{position}} nahoru",
     "moveCommandDown": "Přesunout příkaz {{position}} dolů",
@@ -4648,7 +4628,7 @@
     "skillNameTooLong": "Název dovednosti musí mít maximálně {{max}} znaků",
     "skillNameInvalid": "Název dovednosti musí začínat písmenem nebo číslicí a používat pouze malá písmena, číslice a pomlčky",
     "skillContentRequired": "Je vyžadován obsah dovedností",
-    "skillSaveFailed": "Nepodařilo se zachránit dovednost. Zkuste to znovu.",
+    "skillSaveFailed": "Nepodařilo se uložit dovednost. Zkuste to znovu.",
     "skillDeleteFailed": "Nepodařilo se smazat dovednost. Zkuste to znovu.",
     "skillToggleFailed": "Nepodařilo se aktualizovat dovednost. Zkuste to znovu.",
     "skillLimitReached": "Profil může obsahovat až {{max}} dovedností. Chcete-li přidat další, smažte jednu.",
@@ -4699,7 +4679,7 @@
       "command": "Příkazový řádek",
       "url": "URL",
       "environment": "Prostředí (JSON)",
-      "headers": "Záhlaví (JSON)",
+      "headers": "Hlavičky (JSON)",
       "timeout": "Časový limit",
       "secretCount_one": "{{count}} tajemství",
       "secretCount_few": "{{count}} tajemství",
@@ -4755,7 +4735,7 @@
       "toolRule": "Uložené pravidlo: {{rule}}",
       "visibility": "Viditelnost",
       "visibilityPrimary": "Primární — zobrazí se ve výběru",
-      "visibilitySubagent": "Subagent — lze volat pouze od ostatních",
+      "visibilitySubagent": "Subagent — lze volat pouze z ostatních agentů",
       "visibilityAll": "Všichni — oba",
       "modePrimary": "Pouze primární",
       "modeSubagent": "Pouze subagent",
@@ -4821,7 +4801,7 @@
       "pinnedToast": "Připnuto k „{{repo}}“",
       "pinFailed": "Repo se nepodařilo připnout",
       "unboundToast": "Repo odpojeno",
-      "unbindFailed": "Repo se nepodařilo zrušit",
+      "unbindFailed": "Vazbu repozitáře se nepodařilo zrušit",
       "repoValue": "Úložiště: {{name}}",
       "profileValue": "Profil: {{name}}",
       "profileUnavailable": "Tento profil už není dostupný. Vyberte jiný.",
@@ -4929,7 +4909,7 @@
     "buyAgain": "Koupit znovu",
     "checkPurchase": "Zkontrolovat nákup",
     "purchaseOwnedByAnotherAccount": "Kredity na tomto účtu Apple Account patří k jinému účtu Kilo. Chcete-li je použít, přihlaste se k příslušnému účtu Kilo.",
-    "purchaseOwnedByAnotherAccountPlay": "Kredity na tomto účtu Google Play patří jinému účtu Kilo. Přihlaste se k tomuto účtu Kilo pro jejich použití."
+    "purchaseOwnedByAnotherAccountPlay": "Kredity na tomto účtu Google Play patří jinému účtu Kilo. Chcete-li je použít, přihlaste se k příslušnému účtu Kilo."
   },
   "todos": {
     "saveAsTodo": "Uložit jako úkol",
@@ -5166,7 +5146,23 @@
     "historyPartialNotice": "Využití před {{date}} zatím není k dispozici, proto mohou být tyto součty neúplné.",
     "historyNotBuiltNotice": "Historie využití zatím není k dispozici.",
     "viewDetails": "Zobrazit podrobnosti o využití",
-    "orgSelfEntryTitle": "Vaše využití"
+    "orgSelfEntryTitle": "Vaše využití",
+    "viewPicker": "Zobrazení využití",
+    "compute": {
+      "title": "Náklady na výpočet",
+      "groupPicker": "Seskupení nákladů na výpočet",
+      "byDay": "Po dnech",
+      "bySession": "Po relacích",
+      "payerPersonal": "Osobní účet",
+      "payerNotice": "Hradí: {{payer}}. Náklady na modely jsou uvedeny zvlášť. Datumy jsou v UTC.",
+      "emptyTitle": "V tomto období nejsou žádné náklady na výpočet.",
+      "truncated": "K dispozici je více nákladů. Chcete-li je zobrazit, zvolte kratší časové období.",
+      "sharedSession": "Sdílený nebo nepřiřazený výpočet",
+      "unassignedMember": "Nepřiřazeno",
+      "page": "Strana {{page}} · Až 100 řádků",
+      "previous": "Předchozí",
+      "next": "Další"
+    }
   },
   "integrations": {
     "title": "Integrace",
@@ -5366,17 +5362,20 @@
         "description": "Detekuje pokusy přepsat instrukce nebo obejít omezení modelu (jailbreak)."
       },
       "pii": {
-        "label": "Osobní a tajné údaje"
+        "label": "Osobní a tajné údaje",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Klíče API",
+      "contactInformation": "Kontaktní údaje",
       "personalData": {
         "label": "Osobní údaje",
         "description": "Jména, e-mailové adresy, telefonní čísla."
       },
       "secrets": {
         "label": "Tajné údaje",
-        "description": "Klíče API, tokeny, hesla."
+        "description": "Klíče API, tokeny."
       }
     }
   },
@@ -5426,10 +5425,29 @@
     "keywords": {
       "signOut": "odhlášení|odhlásit se",
       "appearance": "motiv|barevné schéma|tmavý režim",
-      "appUnlock": "biometrie|obličej|otisk prstu",
+      "appUnlock": "biometrie|Face ID|obličej|otisk prstu",
       "language": "jazyk|překlad",
       "notifications": "upozornění|oznámení",
       "privacy": "analytika|sledování"
     }
+  },
+  "codingPlans": {
+    "title": "Kódovací plány",
+    "profileSubtitle": "Zobrazit předplatné vašich kódovacích plánů",
+    "intro": "Plány poskytovatelů hrazené pomocí Kilo Credits.",
+    "emptyTitle": "Žádné kódovací plány",
+    "emptyDescription": "Zde se zobrazí kódovací plány, které si předplatíte.",
+    "sectionLive": "Aktivní plány",
+    "sectionEnded": "Ukončené plány",
+    "statusCanceled": "Zrušeno",
+    "priceMonthly": "{{amount}} měsíčně",
+    "priceForDays": "{{amount}} každých {{days}} dní",
+    "billingDateEndedAt": "Ukončeno dne",
+    "billingDateGraceExpires": "Ochranná lhůta vyprší",
+    "billingDateAccessEnds": "Přístup skončí",
+    "billingDateRenewsAt": "Obnoví se dne",
+    "attentionPastDue": "Před {{date}} je nutné obnovit platbu.",
+    "attentionPendingCancellation": "Přístup zůstává aktivní do {{date}}.",
+    "staleRefresh": "Nepodařilo se obnovit vaše kódovací plány."
   }
 }

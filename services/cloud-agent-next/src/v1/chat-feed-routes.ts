@@ -1,5 +1,6 @@
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import { readChatEvents } from '../sandbox-session/session-rpc.js';
+import type { V1Auth } from './auth.js';
 import { requireChat, type ChatHandle } from './chats.js';
 import {
   chatEventsQuerySchema,
@@ -10,8 +11,8 @@ import {
   turnDigestQuerySchema,
   turnDigestSchema,
 } from './chat-feed-schemas.js';
-import { invalid, notFound, parseQuery, unavailable, V1Failure } from './errors.js';
-import { json, requireAuth, type V1Handler } from './http.js';
+import { invalid, notFound, parseQuery, unauthorized, unavailable, V1Failure } from './errors.js';
+import { json, type V1Handler } from './http.js';
 import type { V1RouteId } from './scopes.js';
 
 /**
@@ -33,9 +34,14 @@ const NOT_FOUND_MESSAGES = {
 } as const;
 
 /** A Session DO call that failed in transport, such as an eviction mid-wait, is retryable. */
-async function readSession<T>(route: ChatFeedRouteId, read: () => Promise<T>): Promise<T> {
+async function readSession<T>(
+  route: ChatFeedRouteId,
+  auth: V1Auth,
+  read: () => Promise<T>
+): Promise<T> {
+  let result: T;
   try {
-    return await read();
+    result = await read();
   } catch (error) {
     if (error instanceof V1Failure) throw error;
     logControlDiagnostic(
@@ -45,6 +51,8 @@ async function readSession<T>(route: ChatFeedRouteId, read: () => Promise<T>): P
     );
     throw unavailable('chat_unavailable', 'The chat could not be read; retry the request', 1);
   }
+  if (auth.factory && !(await auth.revalidate())) throw unauthorized('Workflow access expired');
+  return result;
 }
 
 function refused(route: ChatFeedRouteId, reason: keyof typeof NOT_FOUND_MESSAGES): V1Failure {
@@ -52,8 +60,11 @@ function refused(route: ChatFeedRouteId, reason: keyof typeof NOT_FOUND_MESSAGES
   return notFound(NOT_FOUND_MESSAGES[reason]);
 }
 
-async function chatFor(route: ChatFeedRouteId, c: Parameters<V1Handler>[0]): Promise<ChatHandle> {
-  const auth = requireAuth(c);
+async function chatFor(
+  route: ChatFeedRouteId,
+  c: Parameters<V1Handler>[0],
+  auth: V1Auth
+): Promise<ChatHandle> {
   try {
     return await requireChat(c.env, auth, c.req.param('id') ?? '');
   } catch (error) {
@@ -63,15 +74,15 @@ async function chatFor(route: ChatFeedRouteId, c: Parameters<V1Handler>[0]): Pro
 }
 
 export const chatFeedHandlers: Readonly<Record<ChatFeedRouteId, V1Handler>> = {
-  'GET /v1/chats/:id/events': async c => {
+  'GET /v1/chats/:id/events': async (c, auth) => {
     const route = 'GET /v1/chats/:id/events';
     const query = parseQuery(chatEventsQuerySchema, new URL(c.req.url));
     const cursor = query.cursor === undefined ? null : decodeChatCursor(query.cursor);
     if (query.cursor !== undefined && cursor === null) {
       throw invalid('invalid_cursor', 'The cursor is not a cursor from this feed');
     }
-    const chat = await chatFor(route, c);
-    const result = await readSession(route, () =>
+    const chat = await chatFor(route, c, auth);
+    const result = await readSession(route, auth, () =>
       readChatEvents(chat.stub, { cursor, waitMs: query.wait * 1000, limit: query.limit })
     );
     if (result.type === 'not-found') throw refused(route, 'chat_not_found');
@@ -86,13 +97,14 @@ export const chatFeedHandlers: Readonly<Record<ChatFeedRouteId, V1Handler>> = {
     );
   },
 
-  'GET /v1/chats/:id/turns/:messageId/digest': async c => {
+  'GET /v1/chats/:id/turns/:messageId/digest': async (c, auth) => {
     const route = 'GET /v1/chats/:id/turns/:messageId/digest';
     const { max } = parseQuery(turnDigestQuerySchema, new URL(c.req.url));
     const messageId = c.req.param('messageId') ?? '';
-    const chat = await chatFor(route, c);
+    const chat = await chatFor(route, c, auth);
     const digest = await readSession(
       route,
+      auth,
       async () => await chat.stub.readTurnDigest({ messageId, max })
     );
     if (digest.type === 'not-found') throw refused(route, 'turn_not_found');
@@ -101,11 +113,11 @@ export const chatFeedHandlers: Readonly<Record<ChatFeedRouteId, V1Handler>> = {
     );
   },
 
-  'GET /v1/chats/:id/tools/:ref': async c => {
+  'GET /v1/chats/:id/tools/:ref': async (c, auth) => {
     const route = 'GET /v1/chats/:id/tools/:ref';
     const ref = c.req.param('ref') ?? '';
-    const chat = await chatFor(route, c);
-    const read = await readSession(route, async () => await chat.stub.readToolRef(ref));
+    const chat = await chatFor(route, c, auth);
+    const read = await readSession(route, auth, async () => await chat.stub.readToolRef(ref));
     if (read.kind === 'not_found') throw refused(route, 'tool_not_found');
     return json(
       toolRefSchema.parse({

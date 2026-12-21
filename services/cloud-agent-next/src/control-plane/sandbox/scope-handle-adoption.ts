@@ -240,7 +240,7 @@ export class CanonicalHandleMinter<TPeer, TFence> {
     attemptId: string
   ): Promise<CanonicalHandleMint | RuntimeProxyGrantDenial | null> {
     const handle = await this.mint(peer, fence, attemptId);
-    if (typeof handle !== 'string') return handle;
+    if (typeof handle !== 'string') return handle?.type === 'denied' ? handle : null;
     const claims = await this.claimsFor(handle);
     if (claims === null) return null;
     return { handle, exp: claims.exp * 1000, issuerSessionId: claims.sessionId };

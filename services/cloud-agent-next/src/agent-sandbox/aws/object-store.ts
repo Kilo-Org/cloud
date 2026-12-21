@@ -1,10 +1,14 @@
-import { z } from 'zod';
 import {
   createAwsClient,
   AwsRequestError,
   type AwsCredentials,
   type AwsFetch,
 } from '@kilocode/worker-utils/aws-client';
+import {
+  AWS_EC2_LAUNCH_DOCUMENT_MAX_BYTES,
+  awsS3BucketNameRegex,
+  parseAwsEc2HostObjectKey,
+} from '@kilocode/worker-utils/aws-ec2';
 
 export type AwsEc2ObjectStore = {
   putLaunch(key: string, body: string): Promise<void>;
@@ -21,18 +25,11 @@ export function createAwsObjectStore(input: {
   bucket: string;
   fetch?: AwsFetch;
 }): AwsEc2ObjectStore {
-  if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(input.bucket))
-    throw new Error('Invalid AWS artifact bucket');
+  if (!awsS3BucketNameRegex.test(input.bucket)) throw new Error('Invalid AWS artifact bucket');
   const client = createAwsClient({ ...input, service: 's3' });
   function instanceTarget(key: string, prefix: 'launch' | 'stopped'): URL {
-    const instanceKey = key.match(
-      /^kilo\/(launch|stopped)\/arn:aws:ec2:([a-z0-9-]+):\d{12}:instance\/i-(?:[a-f0-9]{8}|[a-f0-9]{17})\/([a-f0-9-]+)\.json$/
-    );
-    if (
-      instanceKey?.[1] !== prefix ||
-      instanceKey[2] !== input.region ||
-      !z.uuid().safeParse(instanceKey[3]).success
-    )
+    const parsed = parseAwsEc2HostObjectKey(key);
+    if (!parsed || parsed.kind !== prefix || parsed.region !== input.region)
       throw new Error('Invalid AWS EC2 object key');
     return new URL(`https://${input.bucket}.s3.${input.region}.amazonaws.com/${key}`);
   }
@@ -55,7 +52,7 @@ export function createAwsObjectStore(input: {
     cleanStopExists: key => exists(instanceTarget(key, 'stopped')),
     deleteCleanStop: key => remove(instanceTarget(key, 'stopped')),
     async putLaunch(key, body) {
-      if (new TextEncoder().encode(body).byteLength > 262_144)
+      if (new TextEncoder().encode(body).byteLength > AWS_EC2_LAUNCH_DOCUMENT_MAX_BYTES)
         throw new Error('AWS launch document exceeds the size limit');
       const response = await client.request(instanceTarget(key, 'launch'), {
         method: 'PUT',

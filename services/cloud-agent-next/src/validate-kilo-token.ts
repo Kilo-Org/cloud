@@ -2,11 +2,45 @@ import { DeviceSessionLookupError } from '@kilocode/worker-utils/device-session-
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { verifyKiloBearerAgainstCurrentPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import {
-  CloudAgentAuthoritySchema,
-  type CloudAgentAuthority,
-} from '@kilocode/worker-utils/cloud-agent-authority';
-import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
+import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import { getWorkerDb } from '@kilocode/db/client';
+import { decodeJwt } from 'jose';
+
+const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export type RuntimeAdmissionSource = 'user' | 'automation';
+
+type LegacyCredentialClaims = {
+  tokenPurpose?: string;
+  internalApiUse?: boolean;
+  tokenSource?: string;
+  runtimeAdmissionSource?: RuntimeAdmissionSource;
+};
+
+function readRuntimeAdmissionSource(value: unknown): RuntimeAdmissionSource | undefined {
+  if (typeof value !== 'object' || value === null || !('source' in value)) return undefined;
+  const { source } = value as { source?: unknown };
+  return source === 'user' || source === 'automation' ? source : undefined;
+}
+
+/**
+ * The verified signature's claims that classify a credential's origin. The authorization
+ * verifier projects only user, organization and authority fields, so the remaining markers are
+ * read from the decoded signed token after verification.
+ */
+function readLegacyCredentialClaims(token: string): LegacyCredentialClaims {
+  const claims = decodeJwt(token);
+  const runtimeAdmissionSource = readRuntimeAdmissionSource(claims.runtimeAdmission);
+  return {
+    ...(typeof claims.tokenPurpose === 'string' ? { tokenPurpose: claims.tokenPurpose } : {}),
+    ...(typeof claims.internalApiUse === 'boolean'
+      ? { internalApiUse: claims.internalApiUse }
+      : {}),
+    ...(typeof claims.tokenSource === 'string' ? { tokenSource: claims.tokenSource } : {}),
+    ...(runtimeAdmissionSource === undefined ? {} : { runtimeAdmissionSource }),
+  };
+}
 
 export async function validateKiloToken(
   authHeader: string | null,
@@ -24,6 +58,10 @@ export async function validateKiloToken(
       botId?: string;
       organizationId?: string;
       cloudAgentAuthority?: CloudAgentAuthority;
+      tokenPurpose?: string;
+      internalApiUse?: boolean;
+      tokenSource?: string;
+      runtimeAdmissionSource?: RuntimeAdmissionSource;
     }
   | { success: false; error: string; unavailable?: true }
 > {
@@ -37,6 +75,7 @@ export async function validateKiloToken(
     return { success: false, error: 'Missing or malformed Authorization header' };
   }
 
+  let preLookupRefusal: 'cloud_agent_authority' | 'malformed_organization_id' | undefined;
   let auth;
   try {
     auth = await verifyKiloBearerAgainstCurrentPepper({
@@ -50,6 +89,20 @@ export async function validateKiloToken(
           console.warn(
             JSON.stringify({ event: reason, receiver: 'cloud-agent-next', stage: 'legacy_auth' })
           );
+      },
+      allowVerifiedPayload: payload => {
+        if (payload.cloudAgentAuthority !== undefined && !params.allowCloudAgentAuthority) {
+          preLookupRefusal = 'cloud_agent_authority';
+          return false;
+        }
+        if (
+          payload.organizationId !== undefined &&
+          !ORGANIZATION_ID_PATTERN.test(payload.organizationId)
+        ) {
+          preLookupRefusal = 'malformed_organization_id';
+          return false;
+        }
+        return true;
       },
     });
   } catch (error) {
@@ -69,28 +122,54 @@ export async function validateKiloToken(
   }
 
   if (!auth) {
+    if (preLookupRefusal === 'cloud_agent_authority') {
+      return { success: false, error: 'Cloud Agent authority only permits internal preparation' };
+    }
     return { success: false, error: 'Invalid or expired token' };
   }
 
-  try {
-    const verified = await verifyKiloTokenForResource(token, secret, {
-      audience: CLOUD_AGENT_NEXT_AUDIENCE,
-      mode: 'allow-legacy',
-    });
-    if (verified.cloudAgentAuthority && !params.allowCloudAgentAuthority) {
-      return { success: false, error: 'Cloud Agent authority only permits internal preparation' };
-    }
-    return {
-      success: true,
-      userId: auth.userId,
-      token,
-      botId: auth.botId,
-      ...(verified.organizationId === undefined ? {} : { organizationId: verified.organizationId }),
-      ...(verified.cloudAgentAuthority
-        ? { cloudAgentAuthority: CloudAgentAuthoritySchema.parse(verified.cloudAgentAuthority) }
-        : {}),
-    };
-  } catch {
-    return { success: false, error: 'Invalid or expired token' };
+  const cloudAgentAuthority = auth.cloudAgentAuthority;
+  if (cloudAgentAuthority && !params.allowCloudAgentAuthority) {
+    return { success: false, error: 'Cloud Agent authority only permits internal preparation' };
   }
+  let organizationId: string | undefined;
+  if (auth.organizationId !== undefined) {
+    organizationId = auth.organizationId.toLowerCase();
+    let member: boolean;
+    try {
+      const db = getWorkerDb(connectionString, {
+        connectionTimeoutMillis: 2_000,
+        query_timeout: 2_000,
+      });
+      member = await hasEffectiveOrganizationAccess(db, {
+        kiloUserId: auth.userId,
+        organizationId,
+      });
+    } catch {
+      console.error(
+        JSON.stringify({
+          event: 'organization_membership_check_failed',
+          receiver: 'cloud-agent-next',
+          stage: 'legacy_auth',
+        })
+      );
+      return {
+        success: false,
+        unavailable: true,
+        error: 'Authentication is temporarily unavailable',
+      };
+    }
+    if (!member) {
+      return { success: false, error: 'Invalid or expired token' };
+    }
+  }
+  return {
+    success: true,
+    userId: auth.userId,
+    token,
+    botId: auth.botId,
+    ...(organizationId === undefined ? {} : { organizationId }),
+    ...(cloudAgentAuthority === undefined ? {} : { cloudAgentAuthority }),
+    ...readLegacyCredentialClaims(token),
+  };
 }

@@ -3,13 +3,19 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 
 import { saveUsageRelatedDataLocally } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
-import { UsageRecordRequestSchema, type UsageRecordResponse } from '@kilocode/usage-contracts';
+import {
+  USAGE_WRITER_OVERLOADED_ERROR,
+  UsageRecordRequestSchema,
+  type UsageRecordResponse,
+} from '@kilocode/usage-contracts';
 import { queueWriterAdmission } from '@kilocode/web-shared/lib/ai-gateway/usage-writer-admission';
 import {
   createPhaseTimer,
   emitUsageRecordTiming,
+  isDependencyUnavailableError,
   readPoolGauges,
   shouldEmitUsageRecordTiming,
+  type UsageRecordTiming,
 } from '@kilocode/web-shared/lib/ai-gateway/usage-record-diagnostics';
 
 /**
@@ -35,6 +41,7 @@ export const maxDuration = 150;
 
 const POOL_WAITING_SAMPLE_INTERVAL_MS = 100;
 const QUEUE_ADMISSION_MAX_WAIT_MS = 250;
+const DEPENDENCY_UNAVAILABLE_RETRY_AFTER_SECONDS = 30;
 
 export async function POST(request: NextRequest): Promise<Response> {
   const unauthorized = await authorizeUsageRecordRequest(request, '/api/internal/usage/record');
@@ -52,7 +59,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     poolWaitingPeak = Math.max(poolWaitingPeak, gauges.waiting);
     return gauges;
   };
-  const reportTiming = (usageId: string, outcome: UsageRecordResponse['status']) => {
+  const reportTiming = (usageId: string, outcome: UsageRecordTiming['outcome']) => {
     const totalMs = timer.totalMs();
     if (!shouldEmitUsageRecordTiming(totalMs)) return;
     try {
@@ -111,7 +118,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       : null;
   if (admission && !admission.admitted) {
     return NextResponse.json(
-      { error: 'Usage writer overloaded', reason: admission.reason },
+      { error: USAGE_WRITER_OVERLOADED_ERROR, reason: admission.reason },
       { status: 429 }
     );
   }
@@ -133,6 +140,26 @@ export async function POST(request: NextRequest): Promise<Response> {
         writer_caller: source === 'queue' || source === 'region_handoff' ? source : 'unknown',
       }
     );
+  } catch (error) {
+    if (isDependencyUnavailableError(error)) {
+      timer.mark('write');
+      reportTiming(core.id, 'unavailable');
+      console.error('usage record write failed: dependency unavailable', {
+        usageId: core.id,
+        error_name: error instanceof Error ? error.name : typeof error,
+      });
+      return NextResponse.json(
+        { error: 'TEMPORARILY_UNAVAILABLE' },
+        {
+          status: 503,
+          headers: {
+            'Cache-Control': 'no-store',
+            'Retry-After': String(DEPENDENCY_UNAVAILABLE_RETRY_AFTER_SECONDS),
+          },
+        }
+      );
+    }
+    throw error;
   } finally {
     clearInterval(poolSampler);
     // Keep the slot through actual completion, including awaited post-commit work.

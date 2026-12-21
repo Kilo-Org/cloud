@@ -124,6 +124,14 @@ describe('extractReasoningSetting', () => {
       },
       expected: 'effort:low',
     },
+    {
+      name: 'chat effort alias precedence',
+      body: {
+        reasoning_effort: 'medium',
+        reasoning: { effort: 'high' },
+      },
+      expected: 'effort:medium',
+    },
     ...[
       { thinking: { type: 'client-supplied', budget_tokens: 32_000 } },
       { thinking: 'enabled', reasoning: 'high', output_config: 'high' },
@@ -265,12 +273,6 @@ describe('lastUserPromptText', () => {
       })
     ).toBeNull();
     expect(lastUserPromptText({ kind: 'generate_content', body: {} })).toBeNull();
-  });
-
-  it('reads a FIM prompt', () => {
-    expect(lastUserPromptText({ kind: 'fim_completions', body: { prompt: 'fn main() {' } })).toBe(
-      'fn main() {'
-    );
   });
 
   it('returns null when the request has no user turn', () => {

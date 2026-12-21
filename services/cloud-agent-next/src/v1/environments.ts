@@ -6,6 +6,7 @@ import {
   createEnvironment,
   deleteEnvironment,
   getEnvironment,
+  getEnvironmentAllocation,
   listEnvironmentsForOwner,
   networkSecretWrites,
   readEnvironmentReference,
@@ -15,7 +16,6 @@ import {
   type EnvironmentOwner,
   type EnvironmentReference,
   type EnvironmentRepositoryEntry,
-  type EnvironmentResponse,
   type EnvironmentUpdateInput,
 } from '@kilocode/cloud-agent-profile';
 import type { WorkerDb } from '@kilocode/db/client';
@@ -33,10 +33,7 @@ import {
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { canonicalGitLabCloneUrl } from '@kilocode/worker-utils/git-url';
 import { getSandboxSelectionCapabilities } from '../sandbox-selection.js';
-import {
-  environmentActorAccess,
-  type EnvironmentActorAccess,
-} from '../environment-build/access.js';
+import { environmentActorAccess } from '../environment-build/access.js';
 import { awsAccountAccess } from '../byoc/aws-account-access.js';
 import {
   fetchAwsByocConnection,
@@ -49,7 +46,7 @@ import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import {
-  agentPublicKeyForWrite,
+  agentSecretEncryptionForWrite,
   isTrpcNotFound,
   isUuid,
   mapConfigServiceFailure,
@@ -75,7 +72,7 @@ import {
   readJsonBody,
 } from './errors.js';
 import { environmentSecretPins } from './environment-secret-pins.js';
-import { json, requireAuth, type V1Handler } from './http.js';
+import { json, type V1Handler } from './http.js';
 
 /** A create or update may carry 50 secrets of up to 8 KiB; JSON keeps it under this bound. */
 export const ENVIRONMENT_BODY_BYTES = 1_024 * 1_024;
@@ -116,12 +113,20 @@ export async function requireEnvironmentAccess(
   environmentId: string,
   required: 'read' | 'manage'
 ): Promise<EnvironmentReference> {
-  const reference = await requireEnvironmentReference(env, auth, environmentId);
-  const access: EnvironmentActorAccess = await environmentActorAccess(
-    getPgDb(env),
-    reference.owner,
-    auth.principal.userId
-  );
+  if (!isUuid(environmentId)) throw notFound('No such environment');
+  const owner = environmentOwner(auth);
+  if (owner.type === 'user') {
+    return await requireEnvironmentReference(env, auth, environmentId);
+  }
+  // The environment read and membership lookup are independent. Each client owns a max-1
+  // pool, so giving each its own client keeps them concurrent.
+  const [reference, access] = await Promise.all([
+    readEnvironmentReference(getPgDb(env), environmentId),
+    environmentActorAccess(getPgDb(env), owner, auth.principal.userId),
+  ]);
+  if (reference === null || !sameOwner(reference.owner, owner)) {
+    throw notFound('No such environment');
+  }
   if (access === 'none') throw notFound('No such environment');
   if (required === 'manage' && access !== 'manage') {
     throw forbidden(
@@ -167,16 +172,15 @@ function gitLabCloneUrl(projectPath: string, instanceUrl: string): string {
 }
 
 async function repositoryEntry(
-  db: WorkerDb,
-  owner: EnvironmentOwner,
-  selection: RepositorySelection
+  selection: RepositorySelection,
+  ownerGitLabInstanceUrl: () => Promise<string>
 ): Promise<EnvironmentRepositoryEntry> {
   switch (selection.platform) {
     case 'github':
       return { platform: 'github', repoFullName: selection.fullName };
     case 'gitlab': {
       const cloneUrl = canonicalGitLabCloneUrl(
-        gitLabCloneUrl(selection.projectPath, await gitLabInstanceUrl(db, owner))
+        gitLabCloneUrl(selection.projectPath, await ownerGitLabInstanceUrl())
       );
       if (!cloneUrl) throw invalid('invalid_repository', 'Invalid GitLab project path');
       return {
@@ -200,13 +204,24 @@ async function repositoryEntries(
   owner: EnvironmentOwner,
   selections: readonly RepositorySelection[]
 ): Promise<EnvironmentRepositoryEntry[]> {
-  return await Promise.all(selections.map(selection => repositoryEntry(db, owner, selection)));
+  let instance: Promise<string> | undefined;
+  const ownerGitLabInstanceUrl = () => (instance ??= gitLabInstanceUrl(db, owner));
+  return await Promise.all(
+    selections.map(selection => repositoryEntry(selection, ownerGitLabInstanceUrl))
+  );
 }
 
-function environmentPlatforms(environment: EnvironmentResponse): RepositoryPlatform[] {
-  const repositories = 'repositories' in environment ? environment.repositories : undefined;
-  if (repositories !== undefined) return repositories.map(entry => entry.platform);
-  return environment.platform === undefined ? [] : [environment.platform];
+/** `getEnvironment` checks ownership and reports another owner's environment as missing. */
+function mapEnvironmentReadFailure(error: unknown): never {
+  if (isTrpcNotFound(error)) throw notFound('No such environment');
+  mapConfigServiceFailure(error);
+}
+
+function referencePlatforms(reference: EnvironmentReference): RepositoryPlatform[] {
+  if (reference.repositories !== undefined) {
+    return reference.repositories.map(repository => repository.identity.platform);
+  }
+  return reference.repository === undefined ? [] : [reference.repository.platform];
 }
 
 /** An absent saved allocation defers the shared-sandbox check to the session. */
@@ -230,7 +245,7 @@ function allocationOfferedReason(
     item => getSandboxAllocation(item.allocation) === allocation
   );
   if (option === undefined) return 'This sandbox allocation is no longer offered';
-  return option.repositoryUnavailableReason ?? option.unavailableReason;
+  return option.unavailableReason;
 }
 
 /**
@@ -247,18 +262,17 @@ async function assertEnvironmentAllocationOffered(
   if (!sandboxAllocationSchema.safeParse(allocation).success) {
     throw invalid('invalid_allocation', 'Unknown sandbox allocation');
   }
-  for (const platform of new Set(platforms)) {
-    const capabilities = await getSandboxSelectionCapabilities(
-      env,
-      {
-        userId: auth.principal.userId,
-        ...(auth.principal.orgId === null ? {} : { orgId: auth.principal.orgId }),
-      },
-      { repositoryType: platform, ctx: requestContext(ctx) }
-    );
-    const reason = allocationOfferedReason(capabilities, allocation);
-    if (reason !== undefined) throw invalid('allocation_not_offered', reason);
-  }
+  if (platforms.length === 0) return;
+  const capabilities = await getSandboxSelectionCapabilities(
+    env,
+    {
+      userId: auth.principal.userId,
+      ...(auth.principal.orgId === null ? {} : { orgId: auth.principal.orgId }),
+    },
+    { ctx: requestContext(ctx) }
+  );
+  const reason = allocationOfferedReason(capabilities, allocation);
+  if (reason !== undefined) throw invalid('allocation_not_offered', reason);
 }
 
 /**
@@ -376,16 +390,14 @@ function v1Identity(
  * Postgres commit.
  */
 export const environmentHandlers = {
-  'GET /v1/environments': async c => {
-    const auth = requireAuth(c);
+  'GET /v1/environments': async (c, auth) => {
     const items = await listEnvironmentsForOwner(getPgDb(c.env), environmentOwner(auth)).catch(
       mapConfigServiceFailure
     );
     return json(environmentListResponseSchema.parse({ items }));
   },
 
-  'POST /v1/environments': async c => {
-    const auth = requireAuth(c);
+  'POST /v1/environments': async (c, auth) => {
     const body = parseBody(
       createEnvironmentBodySchema,
       await readJsonBody(c.req.raw, ENVIRONMENT_BODY_BYTES)
@@ -412,28 +424,27 @@ export const environmentHandlers = {
     if (claim.kind === 'replay') {
       if (claim.status !== 201 || claim.resourceId === null) return replayResponse(claim);
       // A create replay must not advertise a resource that was deleted in between.
-      const existing = await getEnvironment(
-        getPgDb(c.env),
-        claim.resourceId,
-        environmentOwner(auth)
-      ).catch(error => {
-        if (isTrpcNotFound(error)) return null;
-        throw error;
-      });
-      if (existing == null) throw notFound('No such environment');
+      const existing = await readEnvironmentReference(getPgDb(c.env), claim.resourceId);
+      if (existing === null || !sameOwner(existing.owner, environmentOwner(auth))) {
+        throw notFound('No such environment');
+      }
       return replayResponse(claim, `/v1/environments/${claim.resourceId}`);
     }
     try {
       const database = getPgDb(c.env);
-      // A lost acknowledgement leaves the claimed id behind; the same request recovers it.
-      const existing = await getEnvironment(database, claim.resourceId, owner).catch(error => {
-        if (isTrpcNotFound(error)) return null;
-        throw error;
-      });
-      if (existing != null) {
-        const createdBody = { id: existing.id };
-        await claim.complete({ status: 201, body: createdBody, resourceId: existing.id });
-        return json(createdBody, 201, { location: `/v1/environments/${existing.id}` });
+      if (!claim.isNew) {
+        // A lost acknowledgement or takeover leaves the claimed id behind; only a claim that
+        // admitted this request may have already created the row. A generated UUID cannot.
+        const existing = await readEnvironmentReference(database, claim.resourceId);
+        if (existing !== null && sameOwner(existing.owner, owner)) {
+          const createdBody = { id: existing.environmentId };
+          await claim.complete({
+            status: 201,
+            body: createdBody,
+            resourceId: existing.environmentId,
+          });
+          return json(createdBody, 201, { location: `/v1/environments/${existing.environmentId}` });
+        }
       }
       const selections = body.repositories ?? (body.repository ? [body.repository] : []);
       if (body.repositories !== undefined) {
@@ -471,15 +482,14 @@ export const environmentHandlers = {
               return v1Identity(base, entry);
             })();
       const writes = networkSecretWrites(awsNetworkSecretStore(c.env, owner));
-      const publicKey = await agentPublicKeyForWrite(
+      const encryption = await agentSecretEncryptionForWrite(
         c.env,
-        requestContext(c),
         Object.keys(body.secrets ?? {}).length > 0 || (body.networkSecrets ?? []).length > 0
       );
       const created = await writes
         .settle(database, () =>
           database.transaction(tx =>
-            createEnvironment(tx, publicKey, { ...input, id: claim.resourceId }, writes)
+            createEnvironment(tx, encryption, { ...input, id: claim.resourceId }, writes)
           )
         )
         .catch(error => {
@@ -498,20 +508,44 @@ export const environmentHandlers = {
     }
   },
 
-  'GET /v1/environments/:id': async c => {
-    const auth = requireAuth(c);
+  'GET /v1/environments/:id': async (c, auth) => {
     const id = c.req.param('id') ?? '';
-    await requireEnvironmentAccess(c.env, auth, id, 'read');
-    const environment = await getEnvironment(getPgDb(c.env), id, environmentOwner(auth)).catch(
-      mapConfigServiceFailure
-    );
+    if (!isUuid(id)) throw notFound('No such environment');
+    const owner = environmentOwner(auth);
+    let environment: Awaited<ReturnType<typeof getEnvironment>>;
+    if (owner.type === 'organization') {
+      // getEnvironment checks ownership itself, so membership runs alongside it.
+      // Each client owns a max-1 pool, so sharing one would serialize the reads.
+      const [accessResult, environmentResult] = await Promise.all([
+        environmentActorAccess(
+          getPgDb(c.env),
+          { type: 'organization', id: owner.id },
+          auth.principal.userId
+        ).then(
+          value => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error })
+        ),
+        getEnvironment(getPgDb(c.env), id, owner).then(
+          value => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error })
+        ),
+      ]);
+      if (!accessResult.ok) throw accessResult.error;
+      if (accessResult.value === 'none') throw notFound('No such environment');
+      if (!environmentResult.ok) mapEnvironmentReadFailure(environmentResult.error);
+      environment = environmentResult.value;
+    } else {
+      environment = await getEnvironment(getPgDb(c.env), id, owner).catch(
+        mapEnvironmentReadFailure
+      );
+    }
+    if (environment.isDraft) throw notFound('No such environment');
     return json(environmentResponseSchema.parse(environment));
   },
 
-  'PATCH /v1/environments/:id': async c => {
-    const auth = requireAuth(c);
+  'PATCH /v1/environments/:id': async (c, auth) => {
     const id = c.req.param('id') ?? '';
-    await requireEnvironmentAccess(c.env, auth, id, 'manage');
+    const reference = await requireEnvironmentAccess(c.env, auth, id, 'manage');
     const body = parseBody(
       updateEnvironmentBodySchema,
       await readJsonBody(c.req.raw, ENVIRONMENT_BODY_BYTES)
@@ -522,21 +556,21 @@ export const environmentHandlers = {
       body.repositories === undefined
         ? undefined
         : await repositoryEntries(database, owner, body.repositories);
-    const saved =
+    const savedAllocation =
       body.repositories === undefined && body.sandboxAllocation === undefined
         ? undefined
-        : await getEnvironment(database, id, owner).catch(mapConfigServiceFailure);
+        : await getEnvironmentAllocation(database, id, owner).catch(mapConfigServiceFailure);
     if (body.repositories !== undefined) {
       assertMultiRepositoryAllocation(
-        body.sandboxAllocation === undefined ? saved?.sandboxAllocation : body.sandboxAllocation
+        body.sandboxAllocation === undefined ? savedAllocation : body.sandboxAllocation
       );
     }
     if (body.sandboxAllocation) {
-      if (body.sandboxAllocation !== saved?.sandboxAllocation) {
+      if (body.sandboxAllocation !== savedAllocation) {
         const platforms =
-          repositories === undefined && saved !== undefined
-            ? environmentPlatforms(saved)
-            : (repositories ?? []).map(entry => entry.platform);
+          repositories === undefined
+            ? referencePlatforms(reference)
+            : repositories.map(entry => entry.platform);
         await assertEnvironmentAllocationOffered(c.env, auth, platforms, body.sandboxAllocation, c);
       }
     }
@@ -559,15 +593,14 @@ export const environmentHandlers = {
       awsNetworkSecretStore(c.env, owner),
       environmentSecretPins(c.env, database, owner, id)
     );
-    const publicKey = await agentPublicKeyForWrite(
+    const encryption = await agentSecretEncryptionForWrite(
       c.env,
-      requestContext(c),
       (body.secrets ?? []).some(change => !('delete' in change)) ||
         (body.networkSecrets ?? []).some(change => !('delete' in change))
     );
     const result = await writes
       .settle(database, () =>
-        database.transaction(tx => updateEnvironment(tx, publicKey, input, writes))
+        database.transaction(tx => updateEnvironment(tx, encryption, input, writes))
       )
       .catch(mapConfigServiceFailure);
     return json(
@@ -578,8 +611,7 @@ export const environmentHandlers = {
     );
   },
 
-  'DELETE /v1/environments/:id': async c => {
-    const auth = requireAuth(c);
+  'DELETE /v1/environments/:id': async (c, auth) => {
     const id = c.req.param('id') ?? '';
     // PostgreSQL matches a UUID regardless of case; the build coordinator is named by the
     // stored canonical id, the same one every build route uses.

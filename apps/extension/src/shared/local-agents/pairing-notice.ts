@@ -1,5 +1,7 @@
 /* eslint-disable typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type over interface */
 import { z } from 'zod';
+import { localAgentRedeemFailureSchema } from './redeem';
+import type { LocalAgentRedeemFailure } from './redeem';
 import type { LocalAgentStorageArea } from './storage';
 
 /*
@@ -9,11 +11,11 @@ import type { LocalAgentStorageArea } from './storage';
 
 export const LOCAL_AGENT_PAIRING_NOTICE_STORAGE_KEY = 'session:kiloLocalAgentPairingNotice';
 
-export type LocalAgentPairingNotice = 'expired' | 'invalid' | 'not_allowed' | 'unreachable';
+export type LocalAgentPairingNotice = LocalAgentRedeemFailure;
 
 export const pairingNoticeSchema = z
   .object({
-    notice: z.enum(['expired', 'invalid', 'not_allowed', 'unreachable']).nullable().default(null),
+    notice: localAgentRedeemFailureSchema.nullable().default(null),
   })
   .strip();
 

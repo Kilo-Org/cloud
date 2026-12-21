@@ -1,158 +1,189 @@
-import type { RemoteMcpServer } from './server.js';
+import { makeDeadline, type Deadline, type RemoteMcpAbort } from './deadline.js';
+import {
+  destinationPolicyFor,
+  discard,
+  redirected,
+  validatedDestinationUrl,
+  type RemoteMcpFetch,
+  type RemoteMcpFetchHost,
+  type RemoteMcpRequest,
+} from './request.js';
+import type { DestinationPolicy } from './url.js';
 
 /**
- * The runtime seam of the remote MCP plugin: the deadline, the request, and the
- * headers it carries.
- *
- * Everything here exists because the plugin runs where a platform's own types
- * are not available. `tsconfig.json` sets `"lib": ["esnext"]` and `"types": []`,
- * so the parts of the runtime this file uses are declared, exactly as
- * `plugins/fetch/web.ts` declares its own. The `fetch` is never read off a
- * global — it is handed in, so the same plugin runs in a browser, on Node, in a
- * Worker and in a mobile app.
+ * The `fetch` the transport is given, and the response body wrapper that
+ * releases a request deadline. Request shapes, destination checks and headers
+ * live in `request.ts`; the shared deadline lives in `deadline.ts`.
  */
 
-/**
- * The part of a runtime's `AbortSignal` this plugin uses.
- *
- * React Native's is `abort-controller`, which has neither
- * `AbortSignal.timeout` nor `AbortSignal.any`, so the deadline is built by hand
- * below. The two methods are optional because a runtime without them still
- * gets a bounded request; it simply cannot be cancelled early.
- */
-interface RemoteMcpAbort {
-  readonly aborted: boolean;
-  addEventListener?(type: 'abort', listener: () => void): void;
-  removeEventListener?(type: 'abort', listener: () => void): void;
-}
-
-interface RemoteMcpAbortController {
-  readonly signal: RemoteMcpAbort;
-  abort(): void;
+/** The part of a response body a runtime may expose without a typed stream. */
+interface StreamReader {
+  read(): Promise<
+    | { readonly done: false; readonly value: Uint8Array }
+    | { readonly done: true; readonly value?: Uint8Array }
+  >;
+  cancel(reason?: unknown): Promise<void>;
 }
 
 /**
- * The members of a request this plugin writes.
- *
- * A reply is never read here: the client library reads it. That is why the
- * reply type is the library's own and not something declared here.
+ * Releases a reply's body wrapper once it ends, cancelling or failing, and
+ * releases a request deadline whose response carried no body.
  */
-interface RemoteMcpRequest {
-  readonly method?: string;
-  readonly headers?: unknown;
-  readonly body?: unknown;
-  readonly signal?: RemoteMcpAbort | null;
-}
-
-declare const AbortController: new () => RemoteMcpAbortController;
-declare const setTimeout: (handler: () => void, timeoutMs: number) => unknown;
-declare const clearTimeout: (handle: unknown) => void;
-
-/** A runtime's `fetch`, as the caller hands it over. */
-type RemoteMcpFetch = (url: string | URL, init?: RemoteMcpRequest) => Promise<Response>;
-
-/**
- * The caller of that `fetch`.
- *
- * The whole object is passed to `bounded` rather than the method, because a
- * method taken off its receiver is unbound: the runtime would receive it with
- * no object behind it.
- */
-interface RemoteMcpFetchHost {
-  fetch(url: string | URL, init?: RemoteMcpRequest): Promise<Response>;
-}
-
-/** How long discovery may take when the caller names no deadline. */
-const defaultTimeoutMs = 15_000;
-
-/**
- * How long one call may take when the caller names no deadline. It must stay
- * above the 15 seconds a remote tool is waited on inline (`tools.ts`): the
- * session backgrounds a call at that point, and a deadline that ends at the
- * same moment would fail the call instead of letting it answer.
- */
-const defaultCallTimeoutMs = 60_000;
-
-/** One deadline, and the ways it ends. */
-interface Deadline {
-  readonly signal: RemoteMcpAbort;
-  abort: () => void;
-  /** Joins a signal to the deadline until `stop`. A signal joined twice is joined once. */
-  link: (signal: RemoteMcpAbort) => void;
-  stop: () => void;
-}
-
-/**
- * The deadline every request of one operation shares.
- *
- * `AbortSignal.timeout` and `AbortSignal.any` are not on React Native's
- * `AbortSignal`, so the timer and the joined signals are linked by hand. The
- * release clears the timer and takes every listener back off, so a finished
- * operation leaves nothing running and nothing listening.
- */
-const makeDeadline = (timeoutMs: number, caller: RemoteMcpAbort | undefined): Deadline => {
-  const controller = new AbortController();
-  const timer = setTimeout(() => {
-    controller.abort();
-  }, timeoutMs);
-  const abort = (): void => {
-    controller.abort();
-  };
-  const linked = new Set<RemoteMcpAbort>();
-  const link = (signal: RemoteMcpAbort): void => {
-    if (linked.has(signal)) {
+const releaseAfterBody = (response: Response, release: () => void): Response => {
+  const { body } = response;
+  if (
+    body === null ||
+    body === undefined ||
+    typeof body.getReader !== 'function' ||
+    typeof ReadableStream !== 'function'
+  ) {
+    release();
+    return response;
+  }
+  const reader: StreamReader = body.getReader();
+  let released = false;
+  const finish = (): void => {
+    if (released) {
       return;
     }
-    linked.add(signal);
-    signal.addEventListener?.('abort', abort);
+    released = true;
+    release();
   };
-  if (caller !== undefined) {
-    link(caller);
-  }
-  return {
-    signal: controller.signal,
-    abort,
-    link,
-    stop: () => {
-      clearTimeout(timer);
-      for (const signal of linked) {
-        signal.removeEventListener?.('abort', abort);
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const chunk = await reader.read();
+        if (chunk.done) {
+          finish();
+          controller.close();
+          return;
+        }
+        controller.enqueue(chunk.value);
+      } catch (error) {
+        finish();
+        controller.error(error);
       }
-      linked.clear();
     },
+    async cancel(reason) {
+      finish();
+      await reader.cancel(reason);
+    },
+  });
+  return new Response(stream, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+};
+
+/** A per-request child deadline, when the caller signal can be linked. */
+const childDeadline = (
+  upstream: RemoteMcpAbort | undefined,
+  deadline: Deadline
+): Deadline | undefined => {
+  if (
+    upstream === undefined ||
+    upstream === deadline.signal ||
+    typeof deadline.signal.addEventListener !== 'function'
+  ) {
+    return undefined;
+  }
+  const child = makeDeadline(undefined, deadline.signal);
+  child.link(upstream);
+  return child;
+};
+
+interface RequestContext {
+  readonly signal: RemoteMcpAbort;
+  readonly policy: DestinationPolicy;
+  readonly release: () => void;
+  readonly wrap: (response: Response) => Response;
+}
+
+const requestContextFor = (
+  upstream: RemoteMcpAbort | undefined,
+  deadline: Deadline,
+  policy: DestinationPolicy
+): RequestContext => {
+  const child = childDeadline(upstream, deadline);
+  const signal = child?.signal ?? deadline.signal;
+  const release = (): void => {
+    child?.stop();
   };
+  return {
+    signal,
+    policy: child === undefined ? policy : { ...policy, signal },
+    release,
+    wrap: response => (child === undefined ? response : releaseAfterBody(response, release)),
+  };
+};
+
+interface RequestTarget {
+  readonly url: string | URL;
+  readonly init: RemoteMcpRequest | undefined;
+}
+
+const checkedFetch = async (
+  host: RemoteMcpFetchHost,
+  target: RequestTarget,
+  context: RequestContext
+): Promise<Response> => {
+  const { policy, signal } = context;
+  const { init, url } = target;
+  const asked = await validatedDestinationUrl(url, policy);
+  const response = await host.fetch(asked.href, {
+    ...init,
+    signal,
+    redirect: 'manual',
+    credentials: 'omit',
+  });
+  if (redirected(response, asked.href)) {
+    discard(response);
+    throw new Error(`remote MCP request was redirected (${String(response.status)})`);
+  }
+  return response;
 };
 
 /**
  * The `fetch` the transport is given: the caller's, under the deadline.
  *
- * The library's own signal is joined to the deadline, which is the signal the
- * request carries. That signal is how `close()` stops a stream that is still
- * open, and `fetch` resolves when the headers arrive, before the body is read.
- * So the link stays until the operation ends (`stop`), not until the request
- * resolves: removing it earlier would leave the server sending into nothing.
+ * A request that carries its own signal gets a child deadline joined to both
+ * the shared deadline and that signal, so cancelling one request cannot cancel
+ * the shared deadline (and a pooled connection cannot be poisoned by a stale
+ * request signal). The child stays linked while a response body streams and is
+ * released when the body ends or the request fails, so per-request signals do
+ * not accumulate for the shared deadline's whole life. Requests without their
+ * own signal use the shared signal directly. Requests must use HTTP(S).
+ * Redirects are not followed: `manual` returns the 3xx or opaque redirect
+ * uniformly across runtimes, and the reply is refused before the transport
+ * reads it.
  */
-const bounded =
-  (host: RemoteMcpFetchHost, deadline: Deadline): RemoteMcpFetch =>
-  async (url, init) => {
-    const upstream = init?.signal;
-    if (upstream !== undefined && upstream !== null) {
-      deadline.link(upstream);
+const bounded = (
+  host: RemoteMcpFetchHost,
+  deadline: Deadline,
+  serverUrl?: string
+): RemoteMcpFetch => {
+  const policy = destinationPolicyFor(host, deadline, serverUrl);
+  return async (url, init) => {
+    const context = requestContextFor(init?.signal ?? undefined, deadline, policy);
+    try {
+      const response = await checkedFetch(host, { url, init }, context);
+      return context.wrap(response);
+    } catch (error) {
+      context.release();
+      throw error;
     }
-    return host.fetch(url, { ...init, signal: deadline.signal });
   };
-
-/**
- * What one request carries.
- *
- * The credential arrives already formatted, so the token itself is never a
- * value this file holds, compares or writes down: it is read from the accessor,
- * rendered into the header, and gone.
- */
-const headersFor = (
-  server: RemoteMcpServer,
-  credential: Readonly<Record<string, string>>
-): Readonly<Record<string, string>> => ({ ...server.headers, ...credential });
+};
 
 export type { Deadline, RemoteMcpAbort, RemoteMcpFetch, RemoteMcpFetchHost, RemoteMcpRequest };
-export { bounded, defaultCallTimeoutMs, defaultTimeoutMs, headersFor, makeDeadline };
+export type { RemoteMcpHostResolver } from './request.js';
+export { defaultCallTimeoutMs, defaultTimeoutMs, headersFor } from './request.js';
+export {
+  bounded,
+  destinationPolicyFor,
+  discard,
+  makeDeadline,
+  redirected,
+  validatedDestinationUrl,
+};

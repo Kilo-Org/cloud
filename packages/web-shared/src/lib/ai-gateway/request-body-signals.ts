@@ -2,6 +2,7 @@ import { isReasoningEffort } from '@kilocode/app-shared/model-variants';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { getReasoningEffortFromBody } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-effort';
 
 /** An input item with a role, as both the chat and the responses APIs use. */
 function isRoleMessage(value: unknown): value is { role?: unknown; content?: unknown } {
@@ -119,8 +120,8 @@ export function extractInferenceRegion(body: GatewayRequest['body']): string | n
 /**
  * Bounded labels for requested thinking, effort, and reasoning (in that order).
  * Never persist client-provided strings. When effort aliases coexist, prefer
- * Anthropic output_config, then Chat Completions, then the reasoning object,
- * then `generateContent`'s thinking level.
+ * Anthropic output_config, then Chat Completions `reasoning_effort` before the
+ * reasoning object, then `generateContent`'s thinking level.
  */
 export function extractReasoningSetting(body: unknown): string | null {
   if (!isRecord(body)) return null;
@@ -146,15 +147,9 @@ export function extractReasoningSetting(body: unknown): string | null {
     );
   }
 
-  const outputConfig = isRecord(body.output_config) ? body.output_config : undefined;
   const reasoning = isRecord(body.reasoning) ? body.reasoning : undefined;
-  const thinkingLevel =
-    typeof thinkingConfig?.thinkingLevel === 'string'
-      ? thinkingConfig.thinkingLevel.toLowerCase()
-      : undefined;
-  const effort =
-    outputConfig?.effort ?? body.reasoning_effort ?? reasoning?.effort ?? thinkingLevel;
-  if (typeof effort === 'string') {
+  const effort = getReasoningEffortFromBody(body);
+  if (effort !== null) {
     labels.push(isReasoningEffort(effort) ? `effort:${effort}` : 'effort:other');
   }
 

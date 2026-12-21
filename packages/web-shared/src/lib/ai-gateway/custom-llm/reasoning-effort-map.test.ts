@@ -61,6 +61,48 @@ describe('applyReasoningEffortMap for generate_content', () => {
     expect(request.body.generationConfig?.thinkingConfig?.thinkingLevel).toBe('HIGH');
   });
 
+  test('maps both Chat Completions effort aliases', () => {
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: {
+        model: 'm',
+        messages: [],
+        reasoning: { effort: 'high' },
+        reasoning_effort: 'low',
+      },
+    };
+
+    applyReasoningEffortMap(request, { high: 'medium', low: 'max' });
+
+    expect(request.body).toMatchObject({
+      reasoning: { effort: 'medium' },
+      reasoning_effort: 'max',
+    });
+  });
+
+  test('maps a Chat Completions copy without changing the request', () => {
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: {
+        model: 'm',
+        messages: [],
+        reasoning: { effort: 'high' },
+        reasoning_effort: 'low',
+      },
+    };
+
+    const mapped = withReasoningEffortMap(request, { high: 'medium', low: 'max' });
+
+    expect(mapped.body).toMatchObject({
+      reasoning: { effort: 'medium' },
+      reasoning_effort: 'max',
+    });
+    expect(request.body).toMatchObject({
+      reasoning: { effort: 'high' },
+      reasoning_effort: 'low',
+    });
+  });
+
   test('uses the @google/genai 3.9.0 thinking level types', () => {
     expect(packageJson.dependencies['@google/genai']).toBe('3.9.0');
     const level: GeminiThinkingLevel = 'XHIGH';

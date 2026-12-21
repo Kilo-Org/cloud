@@ -124,6 +124,14 @@ describe('extractReasoningSetting', () => {
       },
       expected: 'effort:low',
     },
+    {
+      name: 'chat effort alias precedence',
+      body: {
+        reasoning_effort: 'medium',
+        reasoning: { effort: 'high' },
+      },
+      expected: 'effort:medium',
+    },
     ...[
       { thinking: { type: 'client-supplied', budget_tokens: 32_000 } },
       { thinking: 'enabled', reasoning: 'high', output_config: 'high' },

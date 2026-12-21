@@ -78,7 +78,10 @@ import { checkClaudeBilling } from '@kilocode/web-shared/lib/ai-gateway/claude-b
 import { isKiloCatalogModelId } from '@kilocode/web-shared/lib/ai-gateway/byok/servable-catalog-model';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import * as z from 'zod';
-import { getReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
+import {
+  getChatReasoningEffort,
+  getReasoningEffort,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-effort';
 import { isReasoningExplicitlyDisabled } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import { getSupportedReasoningEfforts } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-variants';
 import {
@@ -554,7 +557,7 @@ function getUpstreamReasoningEffort(
     transform === ReasoningDetailsTransform.ReasoningContent ||
     transform === ReasoningDetailsTransform.Reasoning;
   if (replacesReasoningObject && request.kind === 'chat_completions') {
-    const effort = request.body.reasoning_effort ?? request.body.reasoning?.effort;
+    const effort = getChatReasoningEffort(request.body);
     if (effort) return effort;
     // The transform drops the reasoning object, so a disable inside it never reaches the upstream.
     const disabledOutsideReasoningObject =

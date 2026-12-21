@@ -3,12 +3,20 @@ import { createRoot } from 'react-dom/client';
 import { notifyManager, QueryClient, QueryClientProvider, skipToken } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
 import { parseHTML } from 'linkedom';
-import { useWorkspaceSummaryLookup, type WorkspaceSummary } from './useWorkspaceSummaries';
+import {
+  useWorkspaceSummaries,
+  useWorkspaceSummaryLookup,
+  type WorkspaceSummary,
+} from './useWorkspaceSummaries';
 import { useWorkspaceChats } from './useWorkspaceChats';
+import { sidebarUserQueryKey } from './sidebar-queries';
 import { workspaceChatFixture, workspaceSummaryFixture } from './workspace-summary-test-fixtures';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 
+const USER_ID = 'synthetic-user-a';
+const OTHER_USER_ID = 'synthetic-user-b';
 const mockSummaries = jest.fn<Promise<{ workspaces: WorkspaceSummary[] }>, [unknown]>();
+const mockListWorkspaces = jest.fn<Promise<{ workspaces: WorkspaceSummary[] }>, [unknown]>();
 const mockChats = jest.fn<
   Promise<{
     chats: (ReturnType<typeof workspaceChatFixture> & { tabClosed: boolean })[];
@@ -24,7 +32,15 @@ function key(name: string, input?: unknown) {
 }
 const mockTrpc = {
   cliSessionsV2: {
-    listWorkspaces: { pathFilter: () => ({ queryKey: [['cliSessionsV2', 'listWorkspaces']] }) },
+    listWorkspaces: {
+      pathFilter: () => ({ queryKey: [['cliSessionsV2', 'listWorkspaces']] }),
+      infiniteQueryOptions: (input: unknown, options: object) => ({
+        queryKey: key('listWorkspaces', input),
+        initialPageParam: undefined,
+        queryFn: () => mockListWorkspaces(input),
+        ...options,
+      }),
+    },
     workspaceSummaries: {
       pathFilter: () => ({ queryKey: [['cliSessionsV2', 'workspaceSummaries']] }),
       queryOptions: (input: unknown) => ({
@@ -95,6 +111,7 @@ async function settleQueries(client: QueryClient) {
 beforeEach(() => {
   mockSummaries.mockReset();
   mockChats.mockReset();
+  mockListWorkspaces.mockReset();
 });
 
 it('reuses cached stack summaries across filtered lists without another request', async () => {
@@ -156,6 +173,91 @@ it('requests missing ancestor chains in one batched summary query', async () => 
       worktreeIds: [parent.worktreeId],
       includeAncestors: true,
     });
+  } finally {
+    await cleanup();
+  }
+});
+
+it('does not reuse a summary or workspace list cached for another user in the same organization', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  const summary = workspaceSummaryFixture({ name: 'Other user workspace' });
+  client.setQueryData(
+    sidebarUserQueryKey(key('workspaceSummaries', { organizationId: null }), OTHER_USER_ID),
+    { workspaces: [summary] }
+  );
+  client.setQueryData(
+    sidebarUserQueryKey(key('listWorkspaces', { organizationId: null }), OTHER_USER_ID),
+    { pages: [{ workspaces: [summary] }] }
+  );
+  mockSummaries.mockResolvedValue({ workspaces: [] });
+  let received: WorkspaceSummary[] = [];
+  const cleanup = await mount(client, function Probe() {
+    received = useWorkspaceSummaryLookup({
+      organizationId: null,
+      userId: USER_ID,
+      worktreeIds: [summary.worktreeId],
+    }).workspaces;
+    return null;
+  });
+  try {
+    await settleQueries(client);
+    expect(received.some(row => row.worktreeId === summary.worktreeId)).toBe(false);
+    expect(mockSummaries).toHaveBeenCalledWith({
+      organizationId: null,
+      worktreeIds: [summary.worktreeId],
+      includeAncestors: true,
+    });
+  } finally {
+    await cleanup();
+  }
+});
+
+it('does not reuse placeholder data when the signed-in user changes in the same organization', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  const input = {
+    organizationId: null,
+    createdOnPlatform: undefined,
+    gitUrl: undefined,
+    search: undefined,
+    limit: 200,
+  };
+  const first = workspaceSummaryFixture({ name: 'First user workspace' });
+  const second = workspaceSummaryFixture({
+    worktreeId: 'worktree_22222222-2222-4222-8222-222222222222',
+    name: 'Second user workspace',
+  });
+  const pending = Promise.withResolvers<{ workspaces: WorkspaceSummary[] }>();
+  mockListWorkspaces
+    .mockResolvedValueOnce({ workspaces: [first] })
+    .mockReturnValueOnce(pending.promise);
+  let result: ReturnType<typeof useWorkspaceSummaries> | undefined;
+  let setUser: (userId: string) => void = () => undefined;
+  const cleanup = await mount(client, function Probe() {
+    const [userId, setUserId] = useState(USER_ID);
+    setUser = setUserId;
+    result = useWorkspaceSummaries(input, userId);
+    return null;
+  });
+  try {
+    await settleQueries(client);
+    expect(result?.workspaces.map(workspace => workspace.name)).toEqual(['First user workspace']);
+
+    await act(async () => {
+      setUser(OTHER_USER_ID);
+    });
+    expect(result?.workspaces).toEqual([]);
+    expect(result?.isPlaceholderData).toBe(false);
+
+    await act(async () => {
+      pending.resolve({ workspaces: [second] });
+    });
+    await settleQueries(client);
+    expect(result?.workspaces.map(workspace => workspace.name)).toEqual(['Second user workspace']);
+    expect(mockListWorkspaces).toHaveBeenCalledTimes(2);
   } finally {
     await cleanup();
   }

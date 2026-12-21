@@ -231,11 +231,13 @@ type ActiveSessionsQueryData = {
 export function useActiveSessions({
   organizationId,
   tenant,
+  userId,
   scoped,
   paused,
 }: {
   organizationId?: string;
   tenant?: string | null;
+  userId?: string;
   scoped: boolean;
   paused: boolean;
 }): {
@@ -248,8 +250,8 @@ export function useActiveSessions({
   const queryClient = useQueryClient();
   const sharedConnection = useUserWebConnection();
   const queryOptions = useMemo(
-    () => activeSessionsListOptions(trpc, { organizationId, tenant }),
-    [organizationId, tenant, trpc]
+    () => activeSessionsListOptions(trpc, { organizationId, tenant, userId }),
+    [organizationId, tenant, trpc, userId]
   );
   const suspended = paused || queryOptions.queryFn === skipToken;
   // The roster reads a tenant-keyed cache entry; a push must invalidate that
@@ -419,7 +421,7 @@ export function useActiveSessions({
       unsubscribe();
       offConnection();
     };
-  }, [organizationId, queryClient, scoped, sharedConnection, suspended, tenant]);
+  }, [organizationId, queryClient, scoped, sharedConnection, suspended, tenant, userId]);
 
   return {
     activeSessions,

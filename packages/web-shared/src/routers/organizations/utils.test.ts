@@ -24,6 +24,7 @@ import {
   organizationMemberMutationProcedure,
   organizationMemberOnlyMutationProcedure,
   organizationMemberProcedure,
+  organizationRestAccessContext,
   requireLiveOrganizationForPlatformAdmin,
   resolveOrganizationAccess,
   StaffRequestRefusal,
@@ -2782,5 +2783,140 @@ describe('organization builders staff elevation audit', () => {
 
     await expect(run(createCaller(ctxFor(member)), organization.id)).resolves.toBe(member.id);
     expect(await auditRowsFor(member.id, organization.id)).toHaveLength(0);
+  });
+});
+
+describe('organizationRestAccessContext browser SSO provenance', () => {
+  type RestAuthInput = Parameters<typeof organizationRestAccessContext>[0];
+  const request = { headers: new Headers(), method: 'GET' };
+
+  afterEach(async () => {
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organization_memberships);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organizations);
+  });
+
+  function restAuth(user: User, extra: Record<string, unknown>): RestAuthInput {
+    return {
+      user,
+      authFailedResponse: null,
+      ...extra,
+    } as unknown as RestAuthInput;
+  }
+
+  async function ownedOrganization(userId: string) {
+    return createTestOrganization(`rest-sso-${crypto.randomUUID()}`, userId, 0);
+  }
+
+  async function requireSso(organizationId: string) {
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain: `sso-${crypto.randomUUID()}.example.test`,
+    });
+  }
+
+  test('refuses a legacy NextAuth session without webSessionId on an SSO-required organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    const ctx = organizationRestAccessContext(restAuth(user, { credential: 'session' }), request);
+    expect(ctx.browserSso).toEqual({});
+    await expect(ensureOrganizationAccess(ctx, organization.id)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  test('admits a legacy NextAuth session whose SSO provenance matches the organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    const ctx = organizationRestAccessContext(
+      restAuth(user, { credential: 'session', ssoSourceOrganizationId: organization.id }),
+      request
+    );
+    expect(ctx.browserSso).toEqual({ ssoOrganizationId: organization.id });
+    await expect(ensureOrganizationAccess(ctx, organization.id)).resolves.toBe('owner');
+  });
+
+  test('refuses a legacy NextAuth session whose SSO provenance names another organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    const ctx = organizationRestAccessContext(
+      restAuth(user, {
+        credential: 'session',
+        ssoSourceOrganizationId: crypto.randomUUID(),
+      }),
+      request
+    );
+    await expect(ensureOrganizationAccess(ctx, organization.id)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  test('admits a legacy NextAuth session to an organization without an SSO policy', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+
+    const ctx = organizationRestAccessContext(restAuth(user, { credential: 'session' }), request);
+    await expect(ensureOrganizationAccess(ctx, organization.id)).resolves.toBe('owner');
+  });
+
+  test('keeps bearer credentials without browserSso', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    for (const extra of [
+      {
+        credential: 'human_bearer',
+        webSessionId: 'legacy-session',
+        ssoSourceOrganizationId: organization.id,
+      },
+      {
+        credential: 'delegated_workload',
+        browserSessionFamily: 'uts',
+        ssoSourceOrganizationId: organization.id,
+      },
+      {
+        credential: 'service_assertion',
+        browserSessionSsoOrganization: organization.id,
+      },
+    ]) {
+      const ctx = organizationRestAccessContext(restAuth(user, extra), request);
+      expect(ctx.browserSso).toBeUndefined();
+    }
+  });
+
+  test('derives browserSso from browser-session provenance when credential is omitted', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+
+    expect(
+      organizationRestAccessContext(restAuth(user, { webSessionId: 'legacy-session' }), request)
+        .browserSso
+    ).toEqual({});
+    expect(
+      organizationRestAccessContext(
+        restAuth(user, { browserSessionFamily: 'uts', ssoSourceOrganizationId: organization.id }),
+        request
+      ).browserSso
+    ).toEqual({ ssoOrganizationId: organization.id });
+    expect(
+      organizationRestAccessContext(
+        restAuth(user, { browserSessionSsoOrganization: 'org_workos' }),
+        request
+      ).browserSso
+    ).toEqual({ workosOrganizationId: 'org_workos' });
+    expect(
+      organizationRestAccessContext(
+        restAuth(user, { userBearerFamily: 'uts', webSessionId: 'legacy-session' }),
+        request
+      ).browserSso
+    ).toBeUndefined();
   });
 });

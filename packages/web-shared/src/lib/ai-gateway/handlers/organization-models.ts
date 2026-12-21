@@ -10,17 +10,14 @@ import {
   KILO_API_UTS_SCOPES,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
 } from '@kilocode/uts-contracts';
-import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
-import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import { decodeJwt } from 'jose';
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { handleOrganizationCatalogRequest } from '@kilocode/web-shared/lib/organizations/organization-settings-route-handler';
 import { addAutoRoutingModels } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-models';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { loadAvailableModelsForOrganization } from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
-import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import { getUserFromRuntimeUtsBearer } from '@kilocode/web-shared/lib/user/server';
 import { CATALOG_CACHE_HEADERS } from './catalog-cache-headers';
+import { matchAuthorizationBearer } from './catalog-bearer-attempt';
 import { authorizeBotCatalog } from './bot-catalog-auth';
 import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
 
@@ -29,60 +26,40 @@ const AudienceSchema = z.enum(ORGANIZATION_MODEL_AUDIENCES).optional();
 const RUNTIME_ACTOR = 'cloud-agent-next';
 
 function isRuntimeCatalogAttempt(authorization: string | null): boolean {
-  return (
-    authorization
-      ?.slice(0, MAX_AUTHORIZATION_LENGTH)
-      .split(',')
-      .some(value => {
-        const token = extractBearerToken(value);
-        if (token === null || kiloApiBearerFamily(token) !== 'uts') return false;
-        try {
-          const { scope, client_id: clientId, req } = decodeJwt(token);
-          return (
-            scope === KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE ||
-            clientId === RUNTIME_ACTOR ||
-            req === RUNTIME_ACTOR
-          );
-        } catch {
-          return false;
-        }
-      }) ?? false
+  return Boolean(
+    matchAuthorizationBearer(
+      authorization,
+      ({ scope, client_id: clientId, req }) =>
+        scope === KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE ||
+        clientId === RUNTIME_ACTOR ||
+        req === RUNTIME_ACTOR,
+      { utsOnly: true }
+    )
   );
 }
 
 // Unverified hint only: whether the presented UTS token names an organization at
 // all. It selects the bound policy below; the verifier proves the claim.
 function namesSignedOrganization(authorization: string | null): boolean {
-  if (authorization === null || authorization.length > MAX_AUTHORIZATION_LENGTH) return false;
-  const token = extractBearerToken(authorization);
-  if (token === null || kiloApiBearerFamily(token) !== 'uts') return false;
-  try {
-    return z.uuid().safeParse(decodeJwt(token).org).success;
-  } catch {
-    return false;
-  }
+  return Boolean(
+    matchAuthorizationBearer(authorization, ({ org }) => z.uuid().safeParse(org).success, {
+      utsOnly: true,
+      fragments: false,
+    })
+  );
 }
 
 // Unverified claims only select the CI bot verifier path, never admit a request.
 function isCiBotCatalogAttempt(authorization: string | null): boolean {
-  return (
-    authorization
-      ?.slice(0, MAX_AUTHORIZATION_LENGTH)
-      .split(',')
-      .some(value => {
-        const token = extractBearerToken(value);
-        if (token === null || kiloApiBearerFamily(token) !== 'uts') return false;
-        try {
-          const { sub, client_id: clientId, req } = decodeJwt(token);
-          return (
-            (typeof clientId === 'string' && isGatewayCiBotWorkload(clientId)) ||
-            (typeof req === 'string' && isGatewayCiBotWorkload(req)) ||
-            (typeof sub === 'string' && isGatewayCiBotAccountId(sub))
-          );
-        } catch {
-          return false;
-        }
-      }) ?? false
+  return Boolean(
+    matchAuthorizationBearer(
+      authorization,
+      ({ sub, client_id: clientId, req }) =>
+        (typeof clientId === 'string' && isGatewayCiBotWorkload(clientId)) ||
+        (typeof req === 'string' && isGatewayCiBotWorkload(req)) ||
+        (typeof sub === 'string' && isGatewayCiBotAccountId(sub)),
+      { utsOnly: true }
+    )
   );
 }
 

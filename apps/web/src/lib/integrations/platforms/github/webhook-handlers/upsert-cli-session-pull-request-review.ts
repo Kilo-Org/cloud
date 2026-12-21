@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { github_branch_pull_requests } from '@kilocode/db/schema';
@@ -7,8 +7,8 @@ import type { PullRequestReviewPayload } from '@/lib/integrations/platforms/gith
 import {
   isPullRequestEligibleForCache,
   resolveSameRepoPullRequest,
-  type WebhookInstallationOwner,
 } from './upsert-cli-session-pull-requests';
+import { tenantCachePredicate, type WebhookInstallationOwner } from './tenant-predicates';
 
 /**
  * Side-effect: when a pull_request_review webhook arrives and at least one
@@ -71,17 +71,6 @@ export async function upsertCliSessionPullRequestReviewFromWebhook(
       return 0;
     }
 
-    const tenantPredicate =
-      owner.kind === 'organization'
-        ? and(
-            eq(github_branch_pull_requests.owned_by_organization_id, owner.organizationId),
-            isNull(github_branch_pull_requests.owned_by_user_id)
-          )
-        : and(
-            isNull(github_branch_pull_requests.owned_by_organization_id),
-            eq(github_branch_pull_requests.owned_by_user_id, owner.userId)
-          );
-
     const result = await db
       .update(github_branch_pull_requests)
       .set({
@@ -93,7 +82,7 @@ export async function upsertCliSessionPullRequestReviewFromWebhook(
         and(
           eq(github_branch_pull_requests.git_url, gitUrl),
           eq(github_branch_pull_requests.pr_number, pull_request.number),
-          tenantPredicate
+          tenantCachePredicate(owner)
         )
       )
       .returning({ git_url: github_branch_pull_requests.git_url });

@@ -18,15 +18,11 @@ import {
   createEmptyPrObservations,
   prMergeabilitySchema,
 } from '@/lib/integrations/platforms/github/pr-observations';
-
-/**
- * Identity of the GitHub installation that delivered a webhook. The cache
- * row is written under this owner so a webhook from one tenant can never
- * populate PR metadata read by another tenant.
- */
-export type WebhookInstallationOwner =
-  | { kind: 'organization'; organizationId: string }
-  | { kind: 'user'; userId: string };
+import {
+  tenantSessionPredicate,
+  tenantWorktreePredicate,
+  type WebhookInstallationOwner,
+} from './tenant-predicates';
 
 /**
  * Result of the per-session verified gate check.
@@ -74,12 +70,6 @@ function derivePrState(pr: PullRequestPayload['pull_request'], action: string): 
   }
   if (pr.state === 'closed') return 'closed';
   return pr.draft === true ? 'draft' : 'open';
-}
-
-function tenantPredicateForOwner(owner: WebhookInstallationOwner) {
-  return owner.kind === 'organization'
-    ? eq(cli_sessions_v2.organization_id, owner.organizationId)
-    : and(isNull(cli_sessions_v2.organization_id), eq(cli_sessions_v2.kilo_user_id, owner.userId));
 }
 
 /**
@@ -183,7 +173,7 @@ export async function markSessionsVerifyingPullRequest(
     eq(cli_sessions_v2.git_url, evidence.gitUrl),
     eq(cli_sessions_v2.pr_number, evidence.prNumber),
     isNotNull(cli_sessions_v2.pr_url),
-    tenantPredicateForOwner(owner),
+    tenantSessionPredicate(owner),
     headEvidence,
     matchingHeadRef
   );
@@ -243,12 +233,7 @@ export async function hasCloudAgentWorkspaceOnBranch(
         eq(cloud_agent_worktrees.git_url, branch.gitUrl),
         eq(cloud_agent_worktrees.git_branch, branch.headRef),
         isNull(cloud_agent_worktrees.deletion_started_at),
-        owner.kind === 'organization'
-          ? eq(cloud_agent_worktrees.organization_id, owner.organizationId)
-          : and(
-              isNull(cloud_agent_worktrees.organization_id),
-              eq(cloud_agent_worktrees.kilo_user_id, owner.userId)
-            )
+        tenantWorktreePredicate(owner)
       )
     )
     .limit(1);

@@ -1,28 +1,27 @@
-import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { app_min_versions } from '@kilocode/db/schema';
+import { TRPCError } from '@trpc/server';
+import { getMinimumVersions } from '@kilocode/web-shared/lib/trpc/min-version';
 import { captureException } from '@sentry/nextjs';
 import { NextResponse } from 'next/server';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 
 export const GET = withRestTiming('/api/app/min-version', async (_request: Request) => {
   try {
-    const row = await readDb
-      .select({
-        ios: app_min_versions.ios_min_version,
-        android: app_min_versions.android_min_version,
-      })
-      .from(app_min_versions)
-      .limit(1);
+    const versions = await getMinimumVersions();
 
-    if (row.length === 0) {
+    if (versions === null) {
       return NextResponse.json({ error: 'No min version configured' }, { status: 500 });
     }
 
-    return NextResponse.json(row[0], {
-      headers: { 'Cache-Control': 'public, max-age=300' },
+    return NextResponse.json(versions, {
+      headers: { 'Cache-Control': 'public, max-age=300, s-maxage=300' },
     });
   } catch (error) {
-    captureException(error);
+    // getMinimumVersions() already reports the underlying read failure to
+    // Sentry once per backoff window; reporting the wrapped TRPCError here
+    // would duplicate it.
+    if (!(error instanceof TRPCError && error.code === 'SERVICE_UNAVAILABLE')) {
+      captureException(error);
+    }
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 });

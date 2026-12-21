@@ -1,4 +1,6 @@
 import { describe, expect, it, jest } from '@jest/globals';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { security_findings } from '@kilocode/db/schema';
 import type { NewSecurityFinding } from '@kilocode/db/schema';
@@ -197,6 +199,110 @@ describe('getDashboardStats', () => {
     } finally {
       executeSpy.mockRestore();
     }
+  });
+
+  it('extracts finding analysis JSONB once and aggregates statuses directly', async () => {
+    const user = await insertTestUser();
+    await db.insert(security_findings).values(
+      finding(user.id, 'dashboard-jsonb-single-pass', {
+        analysis_status: 'completed',
+        analysis: analysis({ isExploitable: true, suggestedAction: 'open_pr' }),
+      })
+    );
+
+    const executeSpy = jest.spyOn(readDb, 'execute');
+    try {
+      await getDashboardStats({
+        owner: { userId: user.id },
+        slaEnabled: true,
+        slaConfig,
+      });
+
+      const statement = executeSpy.mock.calls[0]?.[0];
+      if (!statement) throw new Error('expected a SQL statement');
+      const { sql: text } = new PgDialect().sqlToQuery(statement as SQL);
+
+      expect(text).toContain('CROSS JOIN LATERAL');
+      expect((text.match(/->'sandboxAnalysis'->>'isExploitable'/g) ?? []).length).toBe(1);
+      expect((text.match(/->'triage'->>'suggestedAction'/g) ?? []).length).toBe(2);
+      expect(text).not.toContain('base_status');
+      expect(text).toContain('status_agg AS');
+      expect(text).not.toMatch(/\bHAVING\b/);
+    } finally {
+      executeSpy.mockRestore();
+    }
+  });
+
+  it('preserves triage and sandbox suggested-action precedence', async () => {
+    const user = await insertTestUser();
+    const now = new Date().toISOString();
+
+    const triage = (suggestedAction: 'dismiss' | 'analyze_codebase' | 'manual_review') => ({
+      needsSandboxAnalysis: true,
+      needsSandboxReasoning: 'Test reasoning',
+      suggestedAction,
+      confidence: 'high' as const,
+      triageAt: now,
+    });
+    const sandbox = (
+      isExploitable: boolean | 'unknown',
+      suggestedAction?: 'dismiss' | 'open_pr' | 'manual_review' | 'monitor'
+    ) => ({
+      isExploitable,
+      exploitabilityReasoning: 'Test reasoning',
+      usageLocations: [],
+      suggestedFix: 'Update dependency',
+      ...(suggestedAction ? { suggestedAction } : {}),
+      summary: 'Test analysis',
+      rawMarkdown: 'Test analysis',
+      analysisAt: now,
+    });
+    const findingAnalysis = (
+      triageAction: 'dismiss' | 'analyze_codebase' | 'manual_review',
+      sandboxAnalysis: ReturnType<typeof sandbox>
+    ): SecurityFindingAnalysis => ({
+      analyzedAt: now,
+      triage: triage(triageAction),
+      sandboxAnalysis: sandboxAnalysis as SecurityFindingAnalysis['sandboxAnalysis'],
+    });
+
+    await db.insert(security_findings).values([
+      finding(user.id, 'dashboard-precedence-triage-complete', {
+        analysis_status: 'completed',
+        analysis: findingAnalysis('analyze_codebase', sandbox('unknown', 'open_pr')),
+      }),
+      finding(user.id, 'dashboard-precedence-sandbox-dismiss', {
+        analysis_status: 'completed',
+        analysis: findingAnalysis('manual_review', sandbox('unknown', 'dismiss')),
+      }),
+      finding(user.id, 'dashboard-precedence-triage-dismiss', {
+        analysis_status: 'completed',
+        analysis: findingAnalysis('dismiss', sandbox('unknown')),
+      }),
+      finding(user.id, 'dashboard-precedence-fallback-review', {
+        analysis_status: 'completed',
+        analysis: findingAnalysis('manual_review', sandbox('unknown')),
+      }),
+    ]);
+
+    const result = await getDashboardStats({
+      owner: { userId: user.id },
+      slaEnabled: true,
+      slaConfig,
+    });
+
+    expect(result.analysis).toMatchObject({
+      total: 4,
+      analyzed: 4,
+      triageComplete: 1,
+      safeToDismiss: 1,
+      needsReview: 1,
+    });
+    expect(result.repoHealth[0]?.needsAction).toBe(1);
+    expect(result.priorityFinding).toMatchObject({
+      isExploitable: 'unknown',
+      suggestedAction: 'manual_review',
+    });
   });
 
   it('returns the same aggregates for a repository filter as the owner-wide view restricted to that repository', async () => {

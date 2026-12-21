@@ -1,5 +1,6 @@
 import { type IdentityStore, IdentityStoreError } from '../db/client';
 import {
+  PARTITION_RUNWAY_DAYS,
   type RowMaintenance,
   endLongTransactions,
   maintainAuditPartitions,
@@ -8,6 +9,8 @@ import {
   unrelayedAges,
 } from './outbox';
 
+export { PARTITION_RUNWAY_DAYS };
+
 /**
  * The identity-store work of the minute cron (`src/scheduled.ts`) and its alert log lines
  * (README, "Audit outbox"). Each step logs its own failure and the next step runs regardless.
@@ -15,8 +18,6 @@ import {
 
 /** Alert threshold for the oldest unrelayed audit row (design 8.1). */
 export const UNRELAYED_ALERT_SECONDS = 60;
-/** Today's partition and the next 7 days' exist after every successful maintenance pass. */
-export const PARTITION_RUNWAY_DAYS = 8;
 /**
  * The TypeScript row-maintenance steps (`maintainRows` and its per-kind deleters in
  * `src/audit/outbox.ts`, run by this module) each delete at most this many rows of each kind

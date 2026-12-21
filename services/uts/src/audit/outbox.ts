@@ -143,9 +143,12 @@ export const UNRELAYED_AGE = `SELECT watermark.shard,
 const MAINTAIN_AUDIT_PARTITIONS =
   'SELECT action, partition_name FROM uts.maintain_audit_partitions()';
 
-/** How many of the partitions for today and the next 7 UTC days exist. */
-const PARTITION_RUNWAY = `SELECT count(*)::integer AS days
-  FROM generate_series(0, 7) AS ahead
+/** Today's partition and the following UTC days maintenance keeps ready. */
+export const PARTITION_RUNWAY_DAYS = 8;
+
+/** How many of the partitions for today and the following `PARTITION_RUNWAY_DAYS - 1` UTC days exist. */
+export const PARTITION_RUNWAY = `SELECT count(*)::integer AS days
+  FROM generate_series(0, ${PARTITION_RUNWAY_DAYS - 1}) AS ahead
   WHERE to_regclass(format(
     'uts.%I',
     'audit_events_' || to_char((now() AT TIME ZONE 'UTC')::date + ahead, 'YYYYMMDD')

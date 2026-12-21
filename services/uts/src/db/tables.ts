@@ -1,3 +1,8 @@
+import {
+  firstPartyClient,
+  KILO_API_HOME_WIDGET_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
+} from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import {
   bigint,
@@ -60,6 +65,12 @@ export const authMethod = uts.enum('auth_method', [
   'legacy_session',
 ]);
 export const botKeyStatus = uts.enum('bot_key_status', ['active', 'flagged', 'kept', 'revoked']);
+const mobileCatalogClient = firstPartyClient(KILO_MOBILE_CLIENT_ID);
+if (mobileCatalogClient?.kind !== 'public_native') {
+  throw new Error(`first-party client ${KILO_MOBILE_CLIENT_ID} is not in the contracts catalog`);
+}
+/** The client class of the mobile app's first-party client, derived from `@kilocode/uts-contracts`. */
+export const KILO_MOBILE_CLIENT_CLASS = mobileCatalogClient.clientClass;
 export const clientClass = uts.enum('client_class', ['desktop', 'mobile']);
 export const clientKind = uts.enum('client_kind', ['first_party', 'third_party']);
 export const clientStatus = uts.enum('client_status', ['active', 'blocked']);
@@ -886,7 +897,7 @@ END)))`
     ),
     check(
       'refresh_grants_widget_shape',
-      sql`(((parent_grant_id IS NULL) = (audit_environment IS NULL)) AND ((parent_grant_id IS NULL) OR ((parent_grant_id <> id) AND (client_class = 'mobile'::uts.client_class) AND ((allowed_scopes)::text[] = ARRAY['kilo-api:home-widget.use'::text]))))`
+      sql`(((parent_grant_id IS NULL) = (audit_environment IS NULL)) AND ((parent_grant_id IS NULL) OR ((parent_grant_id <> id) AND (client_class = ${sql.raw(`'${KILO_MOBILE_CLIENT_CLASS}'`)}::uts.client_class) AND ((allowed_scopes)::text[] = ARRAY[${sql.raw(`'${KILO_API_HOME_WIDGET_SCOPE}'`)}::text]))))`
     ),
     check(
       'refresh_grants_selected_sso_shape',

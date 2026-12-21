@@ -1,6 +1,7 @@
 import {
   GrantsLiveHeldAnswerSchema,
   GrantsLiveHeldRequestSchema,
+  KILO_MOBILE_CLIENT_ID,
   UTS_GRANTS_LIVE_PATH,
   UTS_GRANTS_LIVE_SCOPE,
   UTS_GRANTS_LIVE_WORKLOADS,
@@ -95,7 +96,7 @@ export function identityStoreGrantsLive(
             .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
             .where(
               and(
-                eq(refreshGrants.clientId, 'kilo-mobile'),
+                eq(refreshGrants.clientId, KILO_MOBILE_CLIENT_ID),
                 eq(refreshGrants.status, 'active'),
                 eq(deviceSessions.status, 'active'),
                 sql`(${accounts.status} = 'active' OR ${accountHeld})`,

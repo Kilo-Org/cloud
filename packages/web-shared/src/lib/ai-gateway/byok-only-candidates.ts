@@ -1,12 +1,13 @@
 import { isVirtualAutoModelId } from '@kilocode/auto-routing-contracts';
 import { kiloRoutesExhaustedFor } from './kilo-routes-exhausted';
 import { tagClaudeBillingByokModels } from './claude-billing/byok-models';
-import { claudeBillingSupportsApiKind } from './claude-billing/routing';
+import { claudeBillingSupportsApiKind, isClaudeBillingModel } from './claude-billing/routing';
 import {
   catalogKeyServes,
   chatGptCandidateIds,
   type GatewaySettingsRouting,
 } from './gateway-settings-candidates';
+import { isOpenAiChatGptModel } from './openai-chatgpt/routing';
 import { autoProviderPreferences, resolveModelProviderAccess } from './model-provider-access';
 import { byokOnlyProvidersForModel } from './providers/byok-only-providers';
 import { getByokOnlyProvidersConfig } from './providers/byok-only-providers-config';
@@ -139,18 +140,31 @@ export async function byokOnlyIneligibleCandidates(
   const ineligible = ids.filter((_, index) => denied[index]);
   // Auto Free and anonymous requests never use the caller's keys or connections.
   if (!ineligible.length || !caller || !routing.loadStoredByokKeys) return ineligible;
+  const targetById = new Map(ids.map((id, index) => [id, targets[index]]));
+  const chatGptApiKind = routing.apiKind;
+  const chatGptCandidates =
+    chatGptApiKind === null || chatGptApiKind === 'responses'
+      ? ineligible.filter(id => isOpenAiChatGptModel(targetById.get(id) ?? id))
+      : [];
+  const claudeCandidates =
+    chatGptApiKind === null || claudeBillingSupportsApiKind(chatGptApiKind)
+      ? ineligible.filter(id => isClaudeBillingModel(targetById.get(id) ?? id))
+      : [];
   const [chatGpt, claude] = await Promise.all([
-    chatGptCandidateIds(caller, routing.apiKind, ineligible),
-    routing.apiKind === null || claudeBillingSupportsApiKind(routing.apiKind)
+    chatGptCandidates.length
+      ? chatGptCandidateIds(caller, chatGptApiKind, chatGptCandidates)
+      : Promise.resolve([]),
+    claudeCandidates.length
       ? tagClaudeBillingByokModels(
           organizationId
             ? { kind: 'organization', organizationId }
             : { kind: 'personal', kiloUserId: caller.userId },
-          ineligible.map(id => ({ id, hasUserByokAvailable: false }))
+          claudeCandidates.map(id => ({ id, hasUserByokAvailable: false }))
         )
-      : null,
+      : Promise.resolve(null),
   ]);
-  return ineligible.filter(
-    (id, index) => !chatGpt.includes(id) && !claude?.[index].hasUserByokAvailable
+  const claudeServed = new Set(
+    claudeCandidates.filter((_, index) => claude?.[index].hasUserByokAvailable)
   );
+  return ineligible.filter(id => !chatGpt.includes(id) && !claudeServed.has(id));
 }

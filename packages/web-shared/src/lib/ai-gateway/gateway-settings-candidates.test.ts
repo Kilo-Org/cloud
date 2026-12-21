@@ -402,6 +402,47 @@ describe('BYOK-only candidates with OpenRouter enabled', () => {
     }
   );
 
+  it('does not consult connections for candidates of another provider', async () => {
+    const other = 'vendor/gpt-compatible';
+    jest.mocked(getProviderSlugsForModels).mockResolvedValue(
+      new Map([
+        [GPT, new Set(['amazon-bedrock', 'virtual'])],
+        [CLAUDE, new Set(['anthropic'])],
+        [other, new Set(['amazon-bedrock'])],
+      ])
+    );
+
+    await expect(
+      byokOnlyIneligibleCandidates({ ...personal, apiKind: null }, async () => [CLAUDE])
+    ).resolves.toEqual([CLAUDE]);
+    expect(getOpenAiChatGptByokModelIds).not.toHaveBeenCalled();
+    expect(jest.mocked(tagClaudeBillingByokModels).mock.calls[0][1]).toEqual([
+      { id: CLAUDE, hasUserByokAvailable: false },
+    ]);
+
+    jest.mocked(tagClaudeBillingByokModels).mockClear();
+    await expect(
+      byokOnlyIneligibleCandidates({ ...personal, apiKind: 'messages' }, async () => [GPT])
+    ).resolves.toEqual([GPT]);
+    expect(tagClaudeBillingByokModels).not.toHaveBeenCalled();
+    expect(getOpenAiChatGptByokModelIds).not.toHaveBeenCalled();
+
+    await expect(
+      byokOnlyIneligibleCandidates({ ...personal, apiKind: null }, async () => [other])
+    ).resolves.toEqual([other]);
+    expect(getOpenAiChatGptByokModelIds).not.toHaveBeenCalled();
+    expect(tagClaudeBillingByokModels).not.toHaveBeenCalled();
+  });
+
+  it('passes only the matching provider candidates to each connection lookup', async () => {
+    await byokOnlyIneligibleCandidates({ ...personal, apiKind: null }, async () => [GPT, CLAUDE]);
+
+    expect(getOpenAiChatGptByokModelIds).toHaveBeenCalledWith(expect.anything(), [GPT]);
+    expect(jest.mocked(tagClaudeBillingByokModels).mock.calls[0][1]).toEqual([
+      { id: CLAUDE, hasUserByokAvailable: false },
+    ]);
+  });
+
   it('applies organization privacy to a preview gateway key without a request provider', async () => {
     useKeys({ providerId: 'vercel-ai-gateway' });
     jest.mocked(getModelGatewayUserByokProviders).mockResolvedValue(['vercel-ai-gateway']);

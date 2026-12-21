@@ -24,6 +24,12 @@ import { resolveConnectionConnector } from '../connector';
 import { getClaudeBillingPayerState, type ClaudeBillingPayerState } from './payer-state';
 import { getClaudeOperatorToken, isClaudeOperatorConfigured } from './operator';
 import { CLAUDE_BILLING_PROVIDER_ID } from './provider-id';
+import { claudeBillingOwnerKey } from './owner';
+import {
+  claudeBillingByokEligibilityCacheGeneration,
+  readClaudeBillingByokEligibilityCache,
+  writeClaudeBillingByokEligibilityCache,
+} from './byok-eligibility-cache';
 
 export { CLAUDE_BILLING_PROVIDER_ID } from './provider-id';
 
@@ -122,6 +128,12 @@ export function claudeBillingSupportsApiKind(kind: GatewayChatApiKind): boolean 
   return CLAUDE_BILLING_SUPPORTED_CHAT_APIS.some(served => served === kind);
 }
 
+/** Whether a resolved gateway model id is an Anthropic Claude billing model. */
+export function isClaudeBillingModel(model: string): boolean {
+  const trimmed = model.trim();
+  return ANTHROPIC_MODEL_PREFIX.test(trimmed) && isClaudeModel(trimmed);
+}
+
 /**
  * Whether a request takes this route: its API kind must be one the provider serves, and the guard
  * narrows to that kind so the request transform cannot touch a request the route rejected.
@@ -139,7 +151,7 @@ function servesApiKind(
  */
 export async function resolveClaudeBillingModel(requestedModel: string): Promise<string | null> {
   const model = (await resolveOpenRouterModelAlias(requestedModel.trim())).trim();
-  if (!ANTHROPIC_MODEL_PREFIX.test(model) || !isClaudeModel(model)) return null;
+  if (!isClaudeBillingModel(model)) return null;
   return model.replace(ANTHROPIC_MODEL_PREFIX, '').replace(/(\d)\.(\d)/g, '$1-$2');
 }
 
@@ -153,9 +165,17 @@ export async function claudeBillingLinkTakesRequests(
 ): Promise<boolean> {
   const owner = ownerCandidates(input);
   if (!owner) return false;
-  const granted = await getGrantedClaudeBillingConnection(owner, readDb);
-  if (!granted) return false;
-  const { status } = claudeBillingEffectiveConnection(granted);
+  const ownerKey = claudeBillingOwnerKey(owner);
+  const cached = readClaudeBillingByokEligibilityCache(ownerKey);
+  let status: ClaudeBillingConnectionStatus | null;
+  if (cached) {
+    status = cached.connectionStatus;
+  } else {
+    const generation = claudeBillingByokEligibilityCacheGeneration();
+    const granted = await getGrantedClaudeBillingConnection(owner, readDb);
+    status = granted ? claudeBillingEffectiveConnection(granted).status : null;
+    writeClaudeBillingByokEligibilityCache(ownerKey, status, generation);
+  }
   return (
     status === ClaudeBillingConnectionStatus.Connected ||
     status === ClaudeBillingConnectionStatus.BillingUnavailable

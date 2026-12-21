@@ -2,13 +2,16 @@ import 'server-only';
 import { ClaudeBillingConnectionStatus } from '@kilocode/db/schema-types';
 import { markByokAvailable } from '@kilocode/web-shared/lib/ai-gateway/byok/available-model';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/claude-model';
 import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { isClaudeOperatorConfigured } from './operator';
-import { resolveClaudeBillingModel } from './routing';
+import { isClaudeBillingModel, resolveClaudeBillingModel } from './routing';
 import { getGrantedClaudeBillingConnection, type ClaudeBillingOwner } from './store';
-
-const ANTHROPIC_MODEL_PREFIX = /^anthropic\//i;
+import { claudeBillingOwnerKey } from './owner';
+import {
+  claudeBillingByokEligibilityCacheGeneration,
+  readClaudeBillingByokEligibilityCache,
+  writeClaudeBillingByokEligibilityCache,
+} from './byok-eligibility-cache';
 
 type ByokTagModel = { id: string; hasUserByokAvailable?: boolean; isFree?: boolean };
 
@@ -24,13 +27,26 @@ export type ClaudeBillingByokEligibility =
       tagModels<T extends ByokTagModel>(models: T[]): Promise<T[]>;
     };
 
+/** Whether any entry can be tagged or normalized by the Claude billing pass. */
+function needsClaudeBillingTagging(models: readonly ByokTagModel[]): boolean {
+  for (const model of models) {
+    if (model.hasUserByokAvailable === true) {
+      if (model.isFree !== false) return true;
+      continue;
+    }
+    const id = model.id.trim();
+    if (isLatestAliasId(id) || isClaudeBillingModel(id)) return true;
+  }
+  return false;
+}
+
 async function tagConnectedClaudeBillingModels<T extends ByokTagModel>(models: T[]): Promise<T[]> {
   const candidates: number[] = [];
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
     if (model.hasUserByokAvailable === true) continue;
     const id = model.id.trim();
-    if (isLatestAliasId(id) || (ANTHROPIC_MODEL_PREFIX.test(id) && isClaudeModel(id))) {
+    if (isLatestAliasId(id) || isClaudeBillingModel(id)) {
       candidates.push(i);
     }
   }
@@ -60,9 +76,19 @@ export async function prepareClaudeBillingByokEligibility(
   owner: ClaudeBillingOwner
 ): Promise<ClaudeBillingByokEligibility> {
   if (!isClaudeOperatorConfigured()) return { kind: 'inactive' };
-  // A lagging replica only delays the badge, which later page loads recompute.
-  const granted = await getGrantedClaudeBillingConnection(owner, readDb);
-  if (granted?.connection.status !== ClaudeBillingConnectionStatus.Connected) {
+  const ownerKey = claudeBillingOwnerKey(owner);
+  const cached = readClaudeBillingByokEligibilityCache(ownerKey);
+  let status: ClaudeBillingConnectionStatus | null;
+  if (cached) {
+    status = cached.connectionStatus;
+  } else {
+    const generation = claudeBillingByokEligibilityCacheGeneration();
+    // A lagging replica only delays the badge, which later page loads recompute.
+    const granted = await getGrantedClaudeBillingConnection(owner, readDb);
+    status = granted?.connection.status ?? null;
+    writeClaudeBillingByokEligibilityCache(ownerKey, status, generation);
+  }
+  if (status !== ClaudeBillingConnectionStatus.Connected) {
     return { kind: 'inactive' };
   }
   return { kind: 'active', tagModels: tagConnectedClaudeBillingModels };
@@ -79,6 +105,7 @@ export async function prepareClaudeBillingByokEligibility(
 export async function tagClaudeBillingByokModels<
   T extends { id: string; hasUserByokAvailable?: boolean; isFree?: boolean },
 >(owner: ClaudeBillingOwner, models: T[]): Promise<T[]> {
+  if (!needsClaudeBillingTagging(models)) return models;
   const eligibility = await prepareClaudeBillingByokEligibility(owner);
   return eligibility.kind === 'active' ? eligibility.tagModels(models) : models;
 }

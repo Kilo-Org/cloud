@@ -9,6 +9,16 @@ export type ClaudeBillingOwner =
   | { kind: 'personal'; kiloUserId: string }
   | { kind: 'organization'; organizationId: string };
 
+/** Stable identity for per-owner locks and eligibility cache keys. */
+export function claudeBillingOwnerKey(owner: ClaudeBillingOwner): string {
+  switch (owner.kind) {
+    case 'personal':
+      return `user:${owner.kiloUserId}`;
+    case 'organization':
+      return `org:${owner.organizationId}`;
+  }
+}
+
 /**
  * The owner columns of a connection: a personal connection names the user id,
  * an organization connection the organization id, and neither names both.

@@ -30,6 +30,11 @@ import {
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { claudeBillingOwnerKey } from './owner';
+import {
+  invalidateClaudeBillingByokEligibility,
+  resetClaudeBillingByokEligibilityCacheForTest,
+} from './byok-eligibility-cache';
 
 const row: ClaudeBillingConnectionRow = {
   id: 'row',
@@ -75,6 +80,7 @@ function granted(
 }
 
 beforeEach(() => {
+  resetClaudeBillingByokEligibilityCacheForTest();
   jest.mocked(getGrantedClaudeBillingConnection).mockReset().mockResolvedValue(granted(row));
   jest.mocked(getClaudeOperatorToken).mockReset().mockResolvedValue('operator-token');
   jest.mocked(isClaudeOperatorConfigured).mockReset().mockReturnValue(true);
@@ -624,5 +630,21 @@ describe('claudeBillingLinkTakesRequests', () => {
 
     expect(getClaudeOperatorToken).not.toHaveBeenCalled();
     expect(findUserById).not.toHaveBeenCalled();
+  });
+
+  it('reuses the cached connection status until invalidated', async () => {
+    const input = { userId: 'user', organizationId: undefined };
+    await expect(claudeBillingLinkTakesRequests(input)).resolves.toBe(true);
+    await expect(claudeBillingLinkTakesRequests(input)).resolves.toBe(true);
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(1);
+
+    invalidateClaudeBillingByokEligibility(
+      claudeBillingOwnerKey({ kind: 'personal', kiloUserId: 'user' })
+    );
+    jest
+      .mocked(getGrantedClaudeBillingConnection)
+      .mockResolvedValue(granted({ ...row, status: 'removed' }));
+    await expect(claudeBillingLinkTakesRequests(input)).resolves.toBe(false);
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(2);
   });
 });

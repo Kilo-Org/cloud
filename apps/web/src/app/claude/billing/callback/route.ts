@@ -13,8 +13,10 @@ import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/orga
 import { claude_billing_connections } from '@kilocode/db/schema';
 import {
   activateClaudeBillingGrant,
+  claudeBillingOwnerKey,
   type ClaudeBillingOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import { invalidateClaudeBillingByokEligibility } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-eligibility-cache';
 import { consumeClaudeBillingPending } from '@/lib/claude-billing/pending';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
 import {
@@ -185,6 +187,7 @@ export async function GET(request: NextRequest) {
   } catch {
     return outcomeRedirect(returnPath, owner, 'failed');
   }
+  invalidateClaudeBillingByokEligibility(claudeBillingOwnerKey(owner));
 
   return outcomeRedirect(returnPath, owner, 'connected');
 }

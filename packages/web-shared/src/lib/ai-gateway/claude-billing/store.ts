@@ -30,13 +30,19 @@ import {
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
 import {
+  claudeBillingOwnerKey,
   claudeBillingOwnerMatches,
   type ClaudeBillingOwner,
   type ClaudeBillingOwnerColumns,
 } from './owner';
+import {
+  invalidateAllClaudeBillingByokEligibility,
+  invalidateClaudeBillingByokEligibility,
+} from './byok-eligibility-cache';
 import { specificRefusalCodesFor } from './refusal';
 import { classifyConnectionConnectorColumns, type ConnectionConnector } from '../connector';
 
+export { claudeBillingOwnerKey } from './owner';
 export type { ClaudeBillingOwner } from './owner';
 
 export type ClaudeBillingOwnerInput = {
@@ -95,16 +101,6 @@ function claudeBillingVisibleWhere(
   const ownRows = eq(kiloUserId, userId);
   if (organizationIds.length === 0) return ownRows;
   return or(ownRows, and(isNull(kiloUserId), inArray(organizationId, organizationIds)));
-}
-
-/** Stable identity for per-owner locks. */
-export function claudeBillingOwnerKey(owner: ClaudeBillingOwner): string {
-  switch (owner.kind) {
-    case 'personal':
-      return `user:${owner.kiloUserId}`;
-    case 'organization':
-      return `org:${owner.organizationId}`;
-  }
 }
 
 export async function getClaudeBillingConnection(
@@ -202,6 +198,7 @@ export async function activateClaudeBillingGrant(
     .update(claude_billing_connection_grants)
     .set({ payer_connection_id: payerConnectionId, created_by: createdBy, removed_at: null })
     .where(claudeBillingGrantOwnerWhere(owner));
+  invalidateClaudeBillingByokEligibility(claudeBillingOwnerKey(owner));
 }
 
 /**
@@ -509,6 +506,7 @@ export async function insertClaudeBillingProfile(
     }
   }
   await activateClaudeBillingGrant(owner, row.id, createdBy, onDb);
+  invalidateClaudeBillingByokEligibility(claudeBillingOwnerKey(owner));
   return row;
 }
 
@@ -530,7 +528,7 @@ export async function shareClaudeBillingConnection(
   createdBy: string,
   onDb: DrizzleConnection = db
 ): Promise<ClaudeBillingConnectionRow> {
-  return await withClaudeBillingPayerLock(
+  const shared = await withClaudeBillingPayerLock(
     sourceOwner,
     async (tx, source) => {
       if (!source || source.connection.status !== ClaudeBillingConnectionStatus.Connected) {
@@ -615,6 +613,9 @@ export async function shareClaudeBillingConnection(
     },
     onDb
   );
+  invalidateClaudeBillingByokEligibility(claudeBillingOwnerKey(sourceOwner));
+  invalidateClaudeBillingByokEligibility(claudeBillingOwnerKey(targetOwner));
+  return shared;
 }
 
 async function deletePersonalAnthropicByokKey(
@@ -688,7 +689,7 @@ export async function removeClaudeBillingGrant(
   owner: ClaudeBillingOwner,
   onDb: DrizzleConnection = db
 ): Promise<UnreferencedClaudeBillingPayer | null> {
-  return await withClaudeBillingPayerLock(
+  const removed = await withClaudeBillingPayerLock(
     owner,
     async (tx, connection) => {
       if (!connection) return null;
@@ -726,6 +727,8 @@ export async function removeClaudeBillingGrant(
     },
     onDb
   );
+  invalidateClaudeBillingByokEligibility(claudeBillingOwnerKey(owner));
+  return removed;
 }
 
 function ownerToInput(owner: ClaudeBillingOwner): ClaudeBillingOwnerInput {
@@ -1036,6 +1039,7 @@ export async function removeUserClaudeBillingGrants(
       }
     }
   });
+  invalidateAllClaudeBillingByokEligibility();
 }
 
 /**
@@ -1071,6 +1075,9 @@ async function updateConnectedClaudeBillingConnection(
         extraWhere
       )
     );
+  // Only a status change alters the cached derived eligibility; refusal
+  // bookkeeping keeps the status and leaves the cache valid.
+  if (change.status !== undefined) invalidateAllClaudeBillingByokEligibility();
 }
 
 /**

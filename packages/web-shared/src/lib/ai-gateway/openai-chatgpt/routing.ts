@@ -203,7 +203,8 @@ function reportedReason(
     : next;
 }
 
-function isOpenAiChatGptModel(requestedModel: string): boolean {
+/** Whether a resolved gateway model id can take the delegated ChatGPT route. */
+export function isOpenAiChatGptModel(requestedModel: string): boolean {
   const model = requestedModel.trim().toLowerCase();
   return OPENAI_MODEL_PREFIX.test(model) && !isGptOssModel(model);
 }

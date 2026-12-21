@@ -1,13 +1,20 @@
 jest.mock('./store', () => ({ getGrantedClaudeBillingConnection: jest.fn() }));
 jest.mock('./operator', () => ({ isClaudeOperatorConfigured: jest.fn() }));
-jest.mock('./routing', () => ({
-  resolveClaudeBillingModel: jest.fn(async (id: string) => {
+jest.mock('./routing', () => {
+  const isClaudeBillingModel = (id: string) => {
     const trimmed = id.trim();
-    const isClaudeCandidate =
-      (trimmed.startsWith('~') || /^anthropic\//i.test(trimmed)) && trimmed.includes('claude');
-    return isClaudeCandidate && !trimmed.startsWith('~openai/') ? trimmed : null;
-  }),
-}));
+    return /^anthropic\//i.test(trimmed) && trimmed.includes('claude');
+  };
+  return {
+    isClaudeBillingModel,
+    resolveClaudeBillingModel: jest.fn(async (id: string) => {
+      const trimmed = id.trim();
+      const isClaudeCandidate =
+        (trimmed.startsWith('~') || isClaudeBillingModel(trimmed)) && trimmed.includes('claude');
+      return isClaudeCandidate && !trimmed.startsWith('~openai/') ? trimmed : null;
+    }),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ readDb: {} }));
 
 import { beforeEach, describe, expect, it } from '@jest/globals';
@@ -18,6 +25,11 @@ import { isClaudeOperatorConfigured } from './operator';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { resolveClaudeBillingModel } from './routing';
 import { prepareClaudeBillingByokEligibility, tagClaudeBillingByokModels } from './byok-models';
+import { claudeBillingOwnerKey } from './owner';
+import {
+  invalidateClaudeBillingByokEligibility,
+  resetClaudeBillingByokEligibilityCacheForTest,
+} from './byok-eligibility-cache';
 
 const owner = { kind: 'personal', kiloUserId: 'user-1' } as const;
 const models = [
@@ -46,6 +58,7 @@ function granted(row: ClaudeBillingConnectionRow | null): ClaudeBillingGrantedCo
 
 describe('prepareClaudeBillingByokEligibility', () => {
   beforeEach(() => {
+    resetClaudeBillingByokEligibilityCacheForTest();
     jest.mocked(isClaudeOperatorConfigured).mockReset().mockReturnValue(true);
     jest.mocked(resolveClaudeBillingModel).mockClear();
     jest
@@ -68,6 +81,30 @@ describe('prepareClaudeBillingByokEligibility', () => {
     });
   });
 
+  it('caches eligibility and re-reads after invalidation', async () => {
+    await expect(prepareClaudeBillingByokEligibility(owner)).resolves.toMatchObject({
+      kind: 'active',
+    });
+    await expect(prepareClaudeBillingByokEligibility(owner)).resolves.toMatchObject({
+      kind: 'active',
+    });
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(1);
+
+    invalidateClaudeBillingByokEligibility(claudeBillingOwnerKey(owner));
+    jest.mocked(getGrantedClaudeBillingConnection).mockResolvedValue(null);
+    await expect(prepareClaudeBillingByokEligibility(owner)).resolves.toEqual({ kind: 'inactive' });
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache a failed connection read', async () => {
+    jest.mocked(getGrantedClaudeBillingConnection).mockRejectedValueOnce(new Error('db down'));
+    await expect(prepareClaudeBillingByokEligibility(owner)).rejects.toThrow('db down');
+    await expect(prepareClaudeBillingByokEligibility(owner)).resolves.toMatchObject({
+      kind: 'active',
+    });
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(2);
+  });
+
   it('tags served models from one prepared connection read', async () => {
     const eligibility = await prepareClaudeBillingByokEligibility(owner);
     expect(eligibility.kind).toBe('active');
@@ -85,6 +122,7 @@ describe('prepareClaudeBillingByokEligibility', () => {
 
 describe('tagClaudeBillingByokModels', () => {
   beforeEach(() => {
+    resetClaudeBillingByokEligibilityCacheForTest();
     jest.mocked(isClaudeOperatorConfigured).mockReset().mockReturnValue(true);
     jest.mocked(resolveClaudeBillingModel).mockClear();
     jest
@@ -180,5 +218,16 @@ describe('tagClaudeBillingByokModels', () => {
     expect(jest.mocked(resolveClaudeBillingModel).mock.calls.map(([id]) => id)).toEqual([
       '~openai/gpt-5',
     ]);
+  });
+
+  it('skips the connection read when no model can be tagged or normalized', async () => {
+    const catalog = [
+      { id: 'openai/gpt-5', isFree: true },
+      { id: 'anthropic/claude-already', hasUserByokAvailable: true, isFree: false },
+    ];
+
+    await expect(tagClaudeBillingByokModels(owner, catalog)).resolves.toBe(catalog);
+    expect(getGrantedClaudeBillingConnection).not.toHaveBeenCalled();
+    expect(resolveClaudeBillingModel).not.toHaveBeenCalled();
   });
 });

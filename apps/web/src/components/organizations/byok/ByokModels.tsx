@@ -56,7 +56,7 @@ export function ByokModelsTable({
   return (
     <div className="min-w-0 space-y-2">
       {compact && <p className="text-muted-foreground text-xs">{disclaimer}</p>}
-      {models.length > 8 && (
+      {(models.length > 8 || search.length > 0) && (
         <Input
           type="search"
           aria-label="Filter models"

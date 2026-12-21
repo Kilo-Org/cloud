@@ -19,7 +19,8 @@ export async function connectionModels(
           return (await resolveClaudeBillingModel(id)) ? row : null;
         }
         const model = await getOpenAiChatGptCandidateModel('responses', id);
-        return { ...row, available: model ? await lookupOpenAiModelSupport(model) : false };
+        const available = model ? await lookupOpenAiModelSupport(model).catch(() => null) : false;
+        return { ...row, available };
       })
   );
   return rows.filter(row => row !== null);

@@ -3,6 +3,7 @@ import { connectionModels } from './connection-models';
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/served-models', () => ({
   lookupOpenAiModelSupport: async (id: string) => {
+    if (id === 'gpt-lookup-error') throw new Error('Partner key unavailable');
     if (id === 'gpt-unknown') return null;
     return id !== 'gpt-unserved-pro';
   },
@@ -27,6 +28,17 @@ describe('connection model availability', () => {
       ['openai/gpt-served-pro', true],
       ['openai/gpt-unknown', null],
       ['openai/gpt-unserved-pro', false],
+    ]);
+  });
+
+  it('keeps the other models visible when one ChatGPT availability lookup rejects', async () => {
+    const rows = await connectionModels('chatgpt', [
+      { id: 'openai/gpt-lookup-error', name: 'First' },
+      { id: 'openai/gpt-served-pro', name: 'Second' },
+    ]);
+    expect(rows.map(row => [row.id, row.available])).toEqual([
+      ['openai/gpt-lookup-error', null],
+      ['openai/gpt-served-pro', true],
     ]);
   });
 

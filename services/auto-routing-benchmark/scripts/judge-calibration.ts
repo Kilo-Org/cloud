@@ -2,7 +2,11 @@ import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import * as z from 'zod';
 import { createDeciderJudge } from '../src/decider-judge';
-import { runDeciderCheck } from '../src/grading';
+import {
+  MechanicalDeciderCheckSchema,
+  mechanicalCheckRubric,
+  runDeciderCheck,
+} from '../src/grading';
 
 const LabeledRowSchema = z.object({
   userPrompt: z.string(),
@@ -14,12 +18,7 @@ const LabeledRowSchema = z.object({
 const MechanicalRowSchema = z.object({
   userPrompt: z.string(),
   output: z.string(),
-  check: z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('exact'), value: z.string() }),
-    z.object({ kind: z.literal('contains_all'), values: z.array(z.string()) }),
-    z.object({ kind: z.literal('regex'), pattern: z.string(), flags: z.string().optional() }),
-    z.object({ kind: z.literal('json_equal'), value: z.unknown() }),
-  ]),
+  check: MechanicalDeciderCheckSchema,
 });
 
 async function main() {
@@ -42,24 +41,12 @@ async function main() {
     rows = z
       .array(MechanicalRowSchema)
       .parse(source)
-      .map(({ userPrompt, output, check }) => {
-        let rubric: string;
-        switch (check.kind) {
-          case 'exact':
-            rubric = `The final answer equals ${JSON.stringify(check.value)} after removing markdown fences, trimming whitespace and ignoring case. Accept a matching last non-empty line even if preceded by prose.`;
-            break;
-          case 'json_equal':
-            rubric = `The final answer equals ${JSON.stringify(check.value)} as JSON, preserving array and object key order. Ignore surrounding prose and markdown fences.`;
-            break;
-          case 'contains_all':
-            rubric = `The final answer contains every string in ${JSON.stringify(check.values)}, ignoring case and markdown fences.`;
-            break;
-          case 'regex':
-            rubric = `The final answer matches the JavaScript regular expression ${JSON.stringify(check.pattern)} with flags ${JSON.stringify(check.flags ?? '')}.`;
-            break;
-        }
-        return { userPrompt, output, rubric, label: runDeciderCheck(check, output) };
-      });
+      .map(({ userPrompt, output, check }) => ({
+        userPrompt,
+        output,
+        rubric: mechanicalCheckRubric(check),
+        label: runDeciderCheck(check, output),
+      }));
   } else if (input) {
     rows = (await readFile(input, 'utf8'))
       .split('\n')

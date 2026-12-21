@@ -1567,6 +1567,16 @@ export async function claimCodeReviewAttemptPublicationOutcome(params: {
 }): Promise<RecordPublicationOutcomeResult> {
   try {
     return await db.transaction(async tx => {
+      // Lock the parent first: every other transactional writer updates
+      // `cloud_agent_code_reviews` before its attempts, so taking the attempt
+      // lock first here would invert the lock order and allow AB-BA deadlocks.
+      await tx
+        .select({ id: cloud_agent_code_reviews.id })
+        .from(cloud_agent_code_reviews)
+        .where(eq(cloud_agent_code_reviews.id, params.reviewId))
+        .for('update')
+        .limit(1);
+
       const claimed = await tx
         .update(cloud_agent_code_review_attempts)
         .set({

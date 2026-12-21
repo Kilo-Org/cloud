@@ -3581,6 +3581,62 @@ describe('claimCodeReviewAttemptPublicationOutcome', () => {
     ).resolves.toBe('write_failed');
     await expect(getCodeReviewAttemptPublicationStatus(attemptId)).resolves.toBeNull();
   });
+
+  it('locks the review before the attempt, matching the other transactional writers', async () => {
+    const { reviewId, attemptId } = await createAttempt();
+    const locked = Promise.withResolvers<number>();
+    const release = Promise.withResolvers<void>();
+    const holder = db.transaction(async tx => {
+      // Hold the attempt row while leaving the review row free: a claim that
+      // updated the attempt first would block here without locking the review.
+      await tx
+        .select({ id: cloud_agent_code_review_attempts.id })
+        .from(cloud_agent_code_review_attempts)
+        .where(eq(cloud_agent_code_review_attempts.id, attemptId))
+        .for('update');
+      const {
+        rows: [{ pid }],
+      } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      locked.resolve(pid);
+      await release.promise;
+    });
+    const holderPid = await locked.promise;
+
+    const claim = claimCodeReviewAttemptPublicationOutcome({
+      attemptId,
+      reviewId,
+      status: CodeReviewPublicationStatus.Missing,
+      sentence: 'not published',
+    });
+
+    try {
+      let blocked = false;
+      for (let poll = 0; poll < 2_000 && !blocked; poll++) {
+        const { rows } = await db.execute(sql`
+          SELECT 1 FROM pg_stat_activity
+          WHERE datname = current_database() AND ${holderPid} = ANY(pg_blocking_pids(pid))
+        `);
+        blocked = rows.length > 0;
+      }
+      expect(blocked).toBe(true);
+
+      // The blocked claim already owns the review row, so a NOWAIT writer on
+      // the review must fail instead of bypassing the lock order.
+      await expect(
+        db
+          .select({ id: cloud_agent_code_reviews.id })
+          .from(cloud_agent_code_reviews)
+          .where(eq(cloud_agent_code_reviews.id, reviewId))
+          .for('update', { noWait: true })
+      ).rejects.toThrow();
+    } finally {
+      release.resolve();
+      await holder;
+      await claim;
+    }
+
+    await expect(claim).resolves.toBe('recorded');
+  });
 });
 
 describe('failCodeReviewAttemptAndParentForMissingPublication', () => {

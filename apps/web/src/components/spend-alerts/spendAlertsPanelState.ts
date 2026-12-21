@@ -17,14 +17,16 @@
  * in [100, 5000].
  */
 import {
+  SPEND_ALERT_RULE_KINDS,
   canManageOrganizationBilling,
   type OrganizationRole,
+  type SpendAlertRuleKind,
 } from '@kilocode/app-shared/organizations';
 import { effectivePushFor } from '../../lib/spend-alerts/push';
 
 export { effectivePushFor };
 
-export type SpendAlertRuleKind = 'threshold' | 'anomaly';
+export type { SpendAlertRuleKind };
 
 /** Rolling-window choices, in hours. Mirrors `SpendAlertWindowHoursSchema`. */
 export const SPEND_ALERT_WINDOW_HOURS = [24, 168, 720] as const;
@@ -239,7 +241,7 @@ export type SpendAlertsDraft = {
 };
 
 /** The rule kinds the panel always renders, in a stable order. */
-const RULE_KINDS: SpendAlertRuleKind[] = ['threshold', 'anomaly'];
+const RULE_KINDS: readonly SpendAlertRuleKind[] = SPEND_ALERT_RULE_KINDS;
 const DEFAULT_WINDOW_HOURS: SpendAlertWindowHours = 24;
 
 /** Wire rule → editable draft. `null` wire values become empty inputs. */

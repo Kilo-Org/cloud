@@ -7,11 +7,11 @@ import {
   spend_alert_rules,
   spend_alert_settings,
 } from '@kilocode/db/schema';
+import type { SpendAlertRuleKind } from '@kilocode/app-shared/organizations';
 import {
   authorizedBillingContacts,
   parseSpendAlertScopeKey,
   type SpendAlertRecipients,
-  type SpendAlertRuleKind,
   type SpendAlertRuleView,
 } from './settings';
 import { readSpendTotals } from './spend';

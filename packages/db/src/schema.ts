@@ -244,7 +244,7 @@ import type {
 } from './schema-types';
 import type { GatewayApiKind, RoutingCandidate } from '@kilocode/usage-contracts';
 import type { CodeReviewThreadResolutionBinding } from './schema-types';
-import type { AuditDetail } from '@kilocode/app-shared/organizations';
+import type { AuditDetail, SpendAlertRuleKind } from '@kilocode/app-shared/organizations';
 import type { AnyPgColumn as DrizzleAnyPgColumn } from 'drizzle-orm/pg-core';
 import { INSTANCE_TYPE_VALUES } from '@kilocode/kiloclaw-instance-tiers';
 
@@ -13227,7 +13227,7 @@ export const spend_alert_rules = pgTable(
     settings_id: uuid()
       .notNull()
       .references(() => spend_alert_settings.id, { onDelete: 'cascade' }),
-    kind: text().$type<'threshold' | 'anomaly'>().notNull(),
+    kind: text().$type<SpendAlertRuleKind>().notNull(),
     enabled: boolean().default(true).notNull(),
     threshold_microdollars: bigint({ mode: 'number' }),
     window_hours: integer(),
@@ -13278,7 +13278,7 @@ export const spend_alert_deliveries = pgTable(
     dedupe_key: text().notNull(),
     scope_key: text().notNull(),
     rule_id: uuid().references(() => spend_alert_rules.id, { onDelete: 'set null' }),
-    kind: text(),
+    kind: text().$type<SpendAlertRuleKind>(),
     channel: text().$type<'email' | 'push'>(),
     fired_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     recipients: jsonb(),

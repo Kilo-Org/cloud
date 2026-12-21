@@ -36,14 +36,46 @@ const TokenHashSchema = z
   .instanceof(Uint8Array)
   .refine(value => value.byteLength === 32, 'expected a 32-byte SHA-256 hash');
 
+/**
+ * Target filter shared by {@link lookupPat} and {@link lookupBotKey}.
+ *
+ * The two lookups interpret the fields incompatibly:
+ * - `lookupPat` ignores `audience` (it derives its audience filter from the stored scope) and
+ *   accepts either `scope` or `scopes` (where any overlap with the stored scopes matches);
+ *   `scopes` takes precedence if both are provided.
+ * - `lookupBotKey` matches `audience` and `scope` exactly and ignores `scopes` entirely. A
+ *   scopes-only target binds a missing `scope` and silently returns `null`.
+ *
+ * Callers of {@link lookupBotKey} must always pass both `audience` and `scope`.
+ */
 export type PatLookupTarget = {
   audience: string;
-  /** The one scope the credential must carry, when the route names a single target. */
+  /**
+   * For {@link lookupPat}: the one scope the credential must carry. For {@link lookupBotKey}:
+   * required for an exact match; omitting it causes the lookup to silently return `null`.
+   */
   scope?: string;
-  /** The scopes a route accepts; the statement matches any one. At most one of these is set. */
+  /**
+   * For {@link lookupPat}: the scopes a route accepts; any overlap with the stored scopes
+   * matches, and this takes precedence over `scope`. Ignored by {@link lookupBotKey}.
+   */
   scopes?: readonly string[];
 };
 
+/**
+ * Look up a PAT by hash, optionally filtered by a target.
+ *
+ * With a target, the audience filter is derived from the matched stored scope (`split_part(scope,
+ * ':', 1)`), and the row must match `target.scopes` (any overlap) when present or `target.scope`
+ * otherwise; `scopes` takes precedence if both are set. The returned `scope` and `audience` are
+ * re-resolved from the first matched stored scope, and the stored `scopes` are narrowed to the
+ * matching ones. Expiry is checked with a one-second rounding guard.
+ *
+ * Without a target, the stored function `uts.lookup_pat_v3` still filters by active status,
+ * token expiry, and active account, and the row must still satisfy the stored audience filter
+ * (`audience = split_part(scope, ':', 1)`). Only the target-derived scope filter and the
+ * one-second expiry guard are skipped.
+ */
 export async function lookupPat(
   store: IdentityStore,
   tokenHash: Uint8Array,
@@ -88,13 +120,25 @@ export async function lookupPat(
   };
 }
 
+/**
+ * Look up an org bot key by hash, optionally filtered by a target.
+ *
+ * With a target, `audience` and `scope` must match the row exactly; `target.scopes` is ignored,
+ * so a scopes-only target binds a missing `scope` and silently returns `null`. Expiry is checked
+ * with a one-second rounding guard.
+ *
+ * Without a target, the stored function `uts.lookup_bot_key_v2` still filters by key expiry and
+ * rejects flagged keys past their cutoff. Only the wrapper's exact `audience`/`scope` match and
+ * the one-second expiry guard are skipped.
+ */
 export function lookupBotKey(
   store: IdentityStore,
   tokenHash: Uint8Array,
   target?: PatLookupTarget
 ) {
   const hash = TokenHashSchema.parse(tokenHash);
-  // The HTTPS record must name the one inference target, exactly as the PAT lookup does.
+  // The HTTPS record must name the one inference target: audience and scope match exactly, and
+  // unlike the PAT lookup, target.scopes is not consulted. A missing scope silently binds NULL.
   return store.maybeOne(
     target === undefined
       ? { text: 'SELECT * FROM uts.lookup_bot_key_v2($1)', values: [hash] }

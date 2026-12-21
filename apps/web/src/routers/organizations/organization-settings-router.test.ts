@@ -268,10 +268,20 @@ describe('organizations settings trpc router', () => {
           true
         );
         try {
-          await db.update(organizations).set({ plan }).where(eq(organizations.id, organizationId));
+          await db
+            .update(organizations)
+            .set({
+              plan,
+              settings: sql`${organizations.settings} || '{"future_setting":true}'::jsonb`,
+            })
+            .where(eq(organizations.id, organizationId));
           await addUserToOrganization(organizationId, member.id, 'admin');
           const caller = (await createCallerForUser(member.id)).organizations;
-          await caller.settings.updateMemberSpendLimits({ organizationId, enabled: true });
+          await caller.settings.updateMemberSpendLimits({
+            organizationId,
+            enabled: true,
+            includeByok: true,
+          });
           await caller.members.update({
             organizationId,
             memberId: owner.id,
@@ -283,6 +293,7 @@ describe('organizations settings trpc router', () => {
             expect(org.require_seats).toBe(true);
             expect(org.settings).toMatchObject({
               enable_usage_limits: enabled,
+              include_byok_in_usage_limits: true,
               data_collection: 'deny',
             });
             expect(
@@ -295,6 +306,19 @@ describe('organizations settings trpc router', () => {
               balanceLimitedByUserAllowance: enabled,
             });
           }
+          await caller.settings.updateMemberSpendLimits({
+            organizationId,
+            enabled: true,
+            includeByok: false,
+          });
+          await expect(caller.withMembers({ organizationId })).resolves.toMatchObject({
+            settings: {
+              enable_usage_limits: true,
+              include_byok_in_usage_limits: false,
+              data_collection: 'deny',
+              future_setting: true,
+            },
+          });
         } finally {
           await db.delete(organizations).where(eq(organizations.id, organizationId));
         }
@@ -308,6 +332,7 @@ describe('organizations settings trpc router', () => {
           caller.organizations.settings.updateMemberSpendLimits({
             organizationId: testOrganization.id,
             enabled: false,
+            includeByok: true,
           })
         ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
       }
@@ -319,6 +344,7 @@ describe('organizations settings trpc router', () => {
         caller.organizations.settings.updateMemberSpendLimits({
           organizationId: testOrganization.id,
           enabled: false,
+          includeByok: true,
         })
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     });

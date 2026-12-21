@@ -4,7 +4,8 @@ import {
   mutateOrganizationSettings,
   setOrganizationRecommendationsDigestEnabled,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import type { Organization } from '@kilocode/db/schema';
+import { organizations, type Organization } from '@kilocode/db/schema';
+import { eq } from 'drizzle-orm';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
@@ -1550,37 +1551,62 @@ export const organizationsSettingsRouter = createTRPCRouter({
     }),
 
   updateMemberSpendLimits: organizationAdminMutationProcedure
-    .input(OrganizationIdInputSchema.extend({ enabled: z.boolean() }))
-    .mutation(async ({ input: { organizationId, enabled }, ctx }) => {
+    .input(
+      OrganizationIdInputSchema.extend({
+        enabled: z.boolean(),
+        includeByok: z.boolean().optional(),
+      })
+    )
+    .mutation(async ({ input: { organizationId, enabled, includeByok }, ctx }) => {
       await db.transaction(async tx => {
-        await mutateOrganizationSettings(
-          organizationId,
-          async organization => {
-            if (organization.deleted_at) {
-              throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-            }
-            if (!organization.require_seats) {
-              throw new TRPCError({
-                code: 'BAD_REQUEST',
-                message: 'This organization always enforces configured member limits.',
-              });
-            }
-            if ((organization.settings.enable_usage_limits ?? false) === enabled) {
-              return organization.settings;
-            }
-            await createAuditLog({
-              action: 'organization.settings.change',
-              actor_email: ctx.user.google_user_email,
-              actor_id: ctx.user.id,
-              actor_name: ctx.user.google_user_name,
-              message: `Daily member spending limits: ${enabled ? 'enabled' : 'disabled'}`,
-              organization_id: organizationId,
-              tx,
-            });
-            return { ...organization.settings, enable_usage_limits: enabled };
-          },
-          tx
-        );
+        const [organization] = await tx
+          .select({
+            deletedAt: organizations.deleted_at,
+            requireSeats: organizations.require_seats,
+            settings: organizations.settings,
+          })
+          .from(organizations)
+          .where(eq(organizations.id, organizationId))
+          .for('update');
+        if (!organization || organization.deletedAt) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+        }
+        if (!organization.requireSeats) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'This organization always enforces configured member limits.',
+          });
+        }
+        const { settings } = organization;
+        const changes: string[] = [];
+        if ((settings.enable_usage_limits === true) !== enabled) {
+          changes.push(`Member spending limits: ${enabled ? 'enabled' : 'disabled'}`);
+        }
+        if (includeByok !== undefined && settings.include_byok_in_usage_limits !== includeByok) {
+          changes.push(`Count estimated BYOK usage: ${includeByok ? 'enabled' : 'disabled'}`);
+        }
+        if (changes.length === 0) return;
+
+        // Keep unrelated keys from the locked JSONB value, including settings from newer builds.
+        await tx
+          .update(organizations)
+          .set({
+            settings: {
+              ...settings,
+              enable_usage_limits: enabled,
+              ...(includeByok !== undefined && { include_byok_in_usage_limits: includeByok }),
+            },
+          })
+          .where(eq(organizations.id, organizationId));
+        await createAuditLog({
+          action: 'organization.settings.change',
+          actor_email: ctx.user.google_user_email,
+          actor_id: ctx.user.id,
+          actor_name: ctx.user.google_user_name,
+          message: changes.join('; '),
+          organization_id: organizationId,
+          tx,
+        });
       });
       return { enabled };
     }),

@@ -37987,7 +37987,7 @@
   "organizations.members.update": {
     "path": "organizations.members.update",
     "kind": "mutation",
-    "summary": "Change an organization member's role or set their daily usage spending limit. Use to promote, demote, or cap a member.",
+    "summary": "Change a member's role or set daily and monthly USD spending guardrails (null removes, omitted keeps). These are not hard caps: usage can overshoot, and only cost-tracked BYOK models count when opted in.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -38014,7 +38014,21 @@
             {
               "type": "number",
               "minimum": 0,
-              "maximum": 2000
+              "maximum": 2000,
+              "multipleOf": 0.01
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monthlyUsageLimitUsd": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100000,
+              "multipleOf": 0.01
             },
             {
               "type": "null"
@@ -38034,9 +38048,10 @@
       "organizationid",
       "memberid",
       "role",
-      "dailyusagelimitusd"
+      "dailyusagelimitusd",
+      "monthlyusagelimitusd"
     ],
-    "searchBlob": "organizations.members.update Change an organization member's role or set their daily usage spending limit. Use to promote, demote, or cap a member. organizations members update organizationid memberid role dailyusagelimitusd organizationId memberId role dailyUsageLimitUsd"
+    "searchBlob": "organizations.members.update Change a member's role or set daily and monthly USD spending guardrails (null removes, omitted keeps). These are not hard caps: usage can overshoot, and only cost-tracked BYOK models count when opted in. organizations members update organizationid memberid role dailyusagelimitusd monthlyusagelimitusd organizationId memberId role dailyUsageLimitUsd monthlyUsageLimitUsd"
   },
   "organizations.modes.create": {
     "path": "organizations.modes.create",

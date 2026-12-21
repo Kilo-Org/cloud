@@ -164,11 +164,16 @@ export function ServiceAccountsManager({
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
+        <div className="max-w-2xl space-y-1">
           <h1 className="text-2xl font-semibold tracking-tight">Service Accounts</h1>
           <p className="text-sm text-muted-foreground">
             Organization-owned, inference-only bot identities with independent daily and monthly
             spend limits. Service accounts do not consume paid seats.
+          </p>
+          <p className="text-sm text-muted-foreground">
+            Spend limits are best-effort guardrails. Requests can exceed an allowance once started,
+            especially when they run concurrently or usage reporting is delayed. Usage resets at
+            midnight UTC each day and on the first of each month.
           </p>
         </div>
         <Button onClick={() => setCreateOpen(open => !open)}>

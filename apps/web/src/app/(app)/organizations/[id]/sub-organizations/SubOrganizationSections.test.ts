@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-import { OverviewSection, PeopleSection } from './SubOrganizationSections';
+import { OverviewSection, PeopleSection, PermissionsSection } from './SubOrganizationSections';
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ replace: jest.fn() }),
@@ -205,5 +205,54 @@ describe('OverviewSection usage data states', () => {
 
     expect(html).toContain('$1.50');
     expect(html).not.toContain('temporarily unavailable');
+  });
+});
+
+describe('PermissionsSection member spending limits', () => {
+  it('reports daily and monthly limits separately with their enforcement status', () => {
+    const id = 'd69f3c69-2fe8-4752-bd91-8a493b8581b3';
+    const member = {
+      kiloUserId: 'member',
+      name: 'Alice',
+      email: 'alice@example.com',
+      role: 'member' as const,
+      enforcedForRole: true,
+      enforcedForSeatMode: false,
+    };
+    const data: React.ComponentProps<typeof PermissionsSection>['data'] = {
+      children: [
+        {
+          id,
+          name: 'Child organization',
+          roleBreakdown: { owner: 1, admin: 0, billing_manager: 0, member: 1 },
+          hasIndependentOwner: true,
+          ssoDomains: [],
+          companyDomain: null,
+          effectiveSsoPolicy: { status: 'not_required', organizationId: id },
+          featureSettings: {
+            enableUsageLimits: false,
+            codeIndexingEnabled: null,
+            projectsUiEnabled: null,
+            dataCollection: null,
+          },
+          dailyUserLimits: [{ ...member, limitMicrodollars: 1_500_000 }],
+          monthlyUserLimits: [{ ...member, limitMicrodollars: 10_000_000 }],
+        },
+      ],
+      inheritedAccess: {
+        sourceOrganizationId: 'parent',
+        appliesToOrganizationIds: [id],
+        users: [],
+      },
+    };
+
+    const html = renderToStaticMarkup(React.createElement(PermissionsSection, { data }));
+    const row = html.split('</tr>').find(candidate => candidate.includes('Child organization'));
+    expect(html).toContain('Daily member limits');
+    expect(html).toContain('Monthly member limits');
+    expect(row?.split('</td>').slice(-3, -1)).toEqual([
+      expect.stringContaining('Alice: $1.50 (inactive: limits paused)'),
+      expect.stringContaining('Alice: $10.00 (inactive: limits paused)'),
+    ]);
   });
 });

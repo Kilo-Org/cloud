@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -14,7 +14,7 @@ import Link from 'next/link';
 import { AddMemberDialog } from '../../app/admin/components/OrganizationAdmin/AddMemberDialog';
 import { InviteMemberDialog } from './members/InviteMemberDialog';
 import { MemberRoleDropdown } from './members/MemberRoleDropdown';
-import { EditDailyUsageLimitUsdDialog } from './members/EditDailyUsageLimitUsdDialog';
+import { EditMemberSpendLimitsDialog } from './members/EditMemberSpendLimitsDialog';
 import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirmation';
 import {
   useOrganizationWithMembers,
@@ -53,29 +53,26 @@ const formatDate = (dateString: string) => {
   });
 };
 
-type DailyUsageLimitDisplayProps = {
-  member: OrganizationMemberResponse;
-  isSalesDemo: boolean;
-};
+const formatUsd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 
-function DailyUsageLimitDisplay({ member, isSalesDemo }: DailyUsageLimitDisplayProps) {
-  if (
-    isSalesDemo &&
-    member.dailyUsageLimitUsd !== null &&
-    'currentDailyUsageUsd' in member &&
-    member.currentDailyUsageUsd !== null
-  ) {
-    return (
-      <span className="tabular-nums">
-        ${member.currentDailyUsageUsd.toFixed(2)} / ${member.dailyUsageLimitUsd.toFixed(2)}
-      </span>
-    );
-  }
+function UsageLimitDisplay({
+  period,
+  limit,
+  usage,
+}: {
+  period: 'Daily' | 'Monthly';
+  limit?: number | null;
+  usage?: number | null;
+}) {
+  if (limit == null) return null;
 
-  if (member.dailyUsageLimitUsd !== null) {
-    return <span>Daily limit: ${member.dailyUsageLimitUsd.toFixed(2)}</span>;
-  }
-  return null;
+  return (
+    <span className="whitespace-nowrap tabular-nums">
+      {usage == null
+        ? `${period} limit: ${formatUsd.format(limit)}`
+        : `${period}: ${formatUsd.format(usage)} / ${formatUsd.format(limit)}`}
+    </span>
+  );
 }
 
 const canManageMembers = (role: OrganizationRole, isKiloAdmin: boolean): boolean =>
@@ -469,6 +466,8 @@ export function OrganizationAdminMembers({
   const [isInviteMemberDialogOpen, setIsInviteMemberDialogOpen] = useState(false);
   const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
   const [limitMemberId, setLimitMemberId] = useState<string | null>(null);
+  const limitsDescriptionId = useId();
+  const byokDescriptionId = useId();
 
   const isKiloAdmin = useIsKiloAdmin();
   const currentUserRole = useUserOrganizationRole();
@@ -528,7 +527,8 @@ export function OrganizationAdminMembers({
     );
   }
 
-  const members = (organizationData.members || []).sort((a, b) => {
+  const members: OrganizationMemberResponse[] = [...organizationData.members];
+  members.sort((a, b) => {
     // Extract first name (everything before the first space, or the full name if no space)
     const getFirstName = (member: typeof a) => {
       const name = (member.status === 'active' ? member.name : '') || member.email || '';
@@ -550,6 +550,8 @@ export function OrganizationAdminMembers({
     organizationData.require_seats,
     organizationData.settings.enable_usage_limits
   );
+  const includeByok = organizationData.settings.include_byok_in_usage_limits === true;
+  const showRecordedSpend = limitsEnabled && organizationData.settings.is_sales_demo === true;
   const limitMember =
     limitMemberId && members.find(m => m.status === 'active' && m.id === limitMemberId);
 
@@ -592,21 +594,57 @@ export function OrganizationAdminMembers({
             </div>
           </div>
           {canManageLimits && organizationData.require_seats && (
-            <div className="mt-3 flex items-center justify-between gap-4 border-t pt-4">
-              <div>
-                <p className="text-sm font-medium">Daily spending limits</p>
-                <p className="text-muted-foreground text-sm">
-                  {limitsEnabled
-                    ? 'Set a limit per member. Usage resets at midnight UTC.'
-                    : 'Turn on to apply saved limits and set new ones. Other members stay unlimited.'}
-                </p>
+            <div className="mt-3 space-y-4 border-t pt-4">
+              <div className="flex items-start justify-between gap-4">
+                <div className="max-w-2xl space-y-1">
+                  <p className="text-sm font-medium">Member spending limits</p>
+                  <p id={limitsDescriptionId} className="text-muted-foreground text-sm">
+                    {limitsEnabled
+                      ? 'Set daily or monthly limits, or both. Turning this off keeps saved limits.'
+                      : 'Turn on to set or resume daily and monthly guardrails. Spending can exceed these limits.'}
+                  </p>
+                </div>
+                <Switch
+                  aria-label="Member spending limits"
+                  aria-describedby={limitsDescriptionId}
+                  checked={limitsEnabled}
+                  disabled={isReadOnly || updateLimits.isPending}
+                  onCheckedChange={enabled => updateLimits.mutate({ organizationId, enabled })}
+                />
               </div>
-              <Switch
-                aria-label="Daily spending limits"
-                checked={limitsEnabled}
-                disabled={isReadOnly || updateLimits.isPending}
-                onCheckedChange={enabled => updateLimits.mutate({ organizationId, enabled })}
-              />
+              {limitsEnabled && (
+                <>
+                  <p className="text-muted-foreground max-w-2xl text-sm">
+                    These are guardrails, not hard caps. A paid request can start while the credit
+                    balance and each remaining allowance are above $0. A single request, concurrent
+                    requests or delayed usage reports can push spending past those amounts.
+                  </p>
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="max-w-2xl space-y-1">
+                      <p className="text-sm font-medium">Include estimated BYOK costs</p>
+                      <p id={byokDescriptionId} className="text-muted-foreground text-sm">
+                        Only models with a cost-tracking checkmark in the{' '}
+                        <Link
+                          href={`/organizations/${encodeURIComponent(organizationId)}/byok`}
+                          className="underline underline-offset-4"
+                        >
+                          BYOK model list
+                        </Link>{' '}
+                        count. Estimates may differ from provider bills and never use Kilo credits.
+                      </p>
+                    </div>
+                    <Switch
+                      aria-label="Include estimated BYOK costs"
+                      aria-describedby={byokDescriptionId}
+                      checked={includeByok}
+                      disabled={isReadOnly || updateLimits.isPending}
+                      onCheckedChange={includeByok =>
+                        updateLimits.mutate({ organizationId, enabled: true, includeByok })
+                      }
+                    />
+                  </div>
+                </>
+              )}
             </div>
           )}
         </CardHeader>
@@ -632,11 +670,19 @@ export function OrganizationAdminMembers({
                     (!isCurrentUser || isKiloAdmin);
                   // Admins may set an owner's limit. Billing managers cannot spend credits.
                   const canEditLimit =
+                    !identityPending &&
+                    !isCurrentUser &&
                     limitsEnabled &&
                     canManageLimits &&
                     !isReadOnly &&
                     member.status === 'active' &&
                     member.role !== 'billing_manager';
+                  const hasSpendLimits =
+                    member.status === 'active' &&
+                    member.role !== 'billing_manager' &&
+                    (member.dailyUsageLimitUsd != null ||
+                      (organizationData.require_seats && member.monthlyUsageLimitUsd != null));
+                  const limitAction = hasSpendLimits ? 'Edit limits' : 'Set limits';
                   const canDelete =
                     !identityPending &&
                     (member.status === 'active'
@@ -651,11 +697,11 @@ export function OrganizationAdminMembers({
                   return (
                     <div
                       key={memberId}
-                      className="flex items-center justify-between border-b pb-4 last:border-b-0"
+                      className="flex flex-col items-start gap-3 border-b pb-4 last:border-b-0 sm:flex-row sm:items-center sm:justify-between"
                     >
-                      <div className="flex flex-1 items-center justify-between gap-4">
+                      <div className="flex w-full min-w-0 flex-1 items-center gap-4 sm:w-auto">
                         {member.status === 'active' && (
-                          <Avatar className="h-8 w-8">
+                          <Avatar className="size-8 shrink-0">
                             <AvatarImage src={member.imageUrl ?? undefined} alt={member.name} />
                             <AvatarFallback>{getInitialsFromName(member.name)}</AvatarFallback>
                           </Avatar>
@@ -699,19 +745,34 @@ export function OrganizationAdminMembers({
                                 ))}
                             </div>
                           )}
-                          <div className="text-muted-foreground flex items-center gap-4 text-xs">
-                            <span>
-                              Joined: {member.inviteDate ? formatDate(member.inviteDate) : 'N/A'}
-                            </span>
-                            {limitsEnabled &&
-                              member.role !== 'billing_manager' &&
-                              (!canEditLimit || organizationData.settings.is_sales_demo) && (
-                                <DailyUsageLimitDisplay
-                                  member={member}
-                                  isSalesDemo={organizationData.settings.is_sales_demo === true}
+                          <p className="text-muted-foreground text-xs">
+                            Joined: {member.inviteDate ? formatDate(member.inviteDate) : 'N/A'}
+                          </p>
+                          {hasSpendLimits && (limitsEnabled || canManageLimits) && (
+                            <div className="text-muted-foreground flex flex-wrap gap-x-3 gap-y-1 text-xs">
+                              {!limitsEnabled && <span>Limits paused</span>}
+                              <UsageLimitDisplay
+                                period="Daily"
+                                limit={member.dailyUsageLimitUsd}
+                                usage={
+                                  showRecordedSpend && 'currentDailyUsageUsd' in member
+                                    ? member.currentDailyUsageUsd
+                                    : undefined
+                                }
+                              />
+                              {organizationData.require_seats && (
+                                <UsageLimitDisplay
+                                  period="Monthly"
+                                  limit={member.monthlyUsageLimitUsd}
+                                  usage={
+                                    showRecordedSpend && 'currentMonthlyUsageUsd' in member
+                                      ? member.currentMonthlyUsageUsd
+                                      : undefined
+                                  }
                                 />
                               )}
-                          </div>
+                            </div>
+                          )}
                           <ChildTeamsControl
                             organization={organizationData}
                             member={member}
@@ -721,7 +782,7 @@ export function OrganizationAdminMembers({
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-end gap-2">
+                      <div className="flex flex-wrap items-center gap-2 sm:justify-end">
                         {!isEditing ? (
                           // Non-editing mode: show role badge and edit button
                           <>
@@ -730,13 +791,11 @@ export function OrganizationAdminMembers({
                                 variant="ghost"
                                 size="sm"
                                 onClick={() => setLimitMemberId(member.id)}
-                                className="h-8 gap-1.5 px-2 tabular-nums"
-                                aria-label={`Edit daily spending limit for ${member.name || member.email}`}
+                                className="h-8 gap-1.5 px-2"
+                                aria-label={`${limitAction} for ${member.name || member.email}`}
                               >
                                 <Gauge className="size-4" />
-                                {member.dailyUsageLimitUsd === null
-                                  ? 'Set limit'
-                                  : `$${member.dailyUsageLimitUsd.toFixed(2)}/day`}
+                                {limitAction}
                               </Button>
                             )}
                             <MemberRoleDropdown
@@ -804,10 +863,12 @@ export function OrganizationAdminMembers({
         limitsEnabled &&
         canManageLimits &&
         !isReadOnly && (
-          <EditDailyUsageLimitUsdDialog
+          <EditMemberSpendLimitsDialog
+            key={limitMember.id}
             onClose={() => setLimitMemberId(null)}
             organizationId={organizationId}
             member={limitMember}
+            allowMonthlyLimit={organizationData.require_seats}
           />
         )}
 

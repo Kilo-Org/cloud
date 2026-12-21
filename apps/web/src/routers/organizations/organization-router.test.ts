@@ -8,9 +8,10 @@ import {
   organization_audit_logs,
   organization_invitations,
   organization_memberships,
+  organization_user_usage,
   organizations,
 } from '@kilocode/db/schema';
-import { and, count, desc, eq, inArray } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   createOrganization,
@@ -464,6 +465,95 @@ describe('organizations trpc router', () => {
         }
       });
     });
+
+    it('includes recorded BYOK spend in both UTC periods only for human seat members when enabled', async () => {
+      const org = await createOrganization('Spend reporting', regularUser.id);
+      const caller = await createCallerForUser(regularUser.id);
+      const [billingManager, bot] = await Promise.all([
+        insertTestUser(),
+        insertTestUser({ is_bot: true }),
+      ]);
+      await addUserToOrganization(org.id, billingManager.id, 'billing_manager');
+      await addUserToOrganization(org.id, bot.id, 'member');
+      const today = sql`(now() AT TIME ZONE 'UTC')::date`;
+      const month = sql`date_trunc('month', now() AT TIME ZONE 'UTC')::date`;
+
+      try {
+        await db.insert(organization_user_usage).values(
+          [regularUser.id, billingManager.id, bot.id].flatMap(kilo_user_id => [
+            {
+              organization_id: org.id,
+              kilo_user_id,
+              limit_type: 'daily' as const,
+              usage_date: today,
+              microdollar_usage: 1_000_000,
+              byok_microdollar_usage: 2_000_000,
+            },
+            {
+              organization_id: org.id,
+              kilo_user_id,
+              limit_type: 'monthly' as const,
+              usage_date: month,
+              microdollar_usage: kilo_user_id === regularUser.id ? 0 : 6_000_000,
+              byok_microdollar_usage: 4_000_000,
+            },
+            {
+              organization_id: org.id,
+              kilo_user_id,
+              limit_type: 'daily' as const,
+              usage_date: sql`${today} - 1`,
+              microdollar_usage: 90_000_000,
+              byok_microdollar_usage: 90_000_000,
+            },
+            {
+              organization_id: org.id,
+              kilo_user_id,
+              limit_type: 'monthly' as const,
+              usage_date: sql`(${month} - interval '1 month')::date`,
+              microdollar_usage: 90_000_000,
+              byok_microdollar_usage: 90_000_000,
+            },
+          ])
+        );
+        for (const [requireSeats, includeByok] of [
+          [true, true],
+          [true, false],
+          [true, undefined],
+          [false, true],
+        ] as const) {
+          await db
+            .update(organizations)
+            .set({
+              require_seats: requireSeats,
+              settings: { include_byok_in_usage_limits: includeByok },
+            })
+            .where(eq(organizations.id, org.id));
+          const result = await caller.organizations.withMembers({ organizationId: org.id });
+          const findMember = (id: string) =>
+            result.members.find(member => member.status === 'active' && member.id === id);
+          expect(findMember(bot.id)).toBeUndefined();
+          const ownerResult = findMember(regularUser.id);
+          const billingResult = findMember(billingManager.id);
+          expect(ownerResult).toHaveProperty(
+            'currentDailyUsageUsd',
+            requireSeats && includeByok ? 3 : 1
+          );
+          expect(billingResult).toHaveProperty('currentDailyUsageUsd', 1);
+          if (requireSeats) {
+            expect(ownerResult).toHaveProperty('currentMonthlyUsageUsd', includeByok ? 4 : 0);
+            expect(billingResult).toHaveProperty('currentMonthlyUsageUsd', 6);
+          } else {
+            expect(ownerResult).not.toHaveProperty('currentMonthlyUsageUsd');
+            expect(ownerResult).not.toHaveProperty('monthlyUsageLimitUsd');
+          }
+        }
+      } finally {
+        await db
+          .delete(organization_user_usage)
+          .where(eq(organization_user_usage.organization_id, org.id));
+        await db.delete(organizations).where(eq(organizations.id, org.id));
+      }
+    });
   });
 
   describe('withMembers role-gated DTO', () => {
@@ -590,6 +680,7 @@ describe('organizations trpc router', () => {
             'status',
             'inviteDate',
             'dailyUsageLimitUsd',
+            'monthlyUsageLimitUsd',
             'imageUrl',
             'childOrganizationMemberships',
           ].sort()
@@ -605,11 +696,13 @@ describe('organizations trpc router', () => {
             'inviteId',
             'emailStatus',
             'dailyUsageLimitUsd',
+            'monthlyUsageLimitUsd',
           ].sort()
         );
         expect(memberInvited).not.toHaveProperty('inviteToken');
         expect(memberInvited).not.toHaveProperty('inviteUrl');
         expect(memberInvited).not.toHaveProperty('currentDailyUsageUsd');
+        expect(memberInvited).not.toHaveProperty('currentMonthlyUsageUsd');
 
         const ownerCaller = await createCallerForUser(owner.id);
         const ownerResult = await ownerCaller.organizations.withMembers({
@@ -665,6 +758,8 @@ describe('organizations trpc router', () => {
             'inviteDate',
             'dailyUsageLimitUsd',
             'currentDailyUsageUsd',
+            'monthlyUsageLimitUsd',
+            'currentMonthlyUsageUsd',
             'imageUrl',
             'childOrganizationMemberships',
           ].sort()
@@ -683,6 +778,8 @@ describe('organizations trpc router', () => {
             'emailStatus',
             'dailyUsageLimitUsd',
             'currentDailyUsageUsd',
+            'monthlyUsageLimitUsd',
+            'currentMonthlyUsageUsd',
           ].sort()
         );
         expect(ownerInvited).toHaveProperty('inviteToken', 'dto-invite-token');

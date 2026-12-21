@@ -164,6 +164,8 @@ export const InvitedOrganizationMemberSchema = z.object({
   emailStatus: z.enum(['pending', 'sending', 'delivered', 'failed']).nullable(),
   dailyUsageLimitUsd: z.number().nullable(),
   currentDailyUsageUsd: z.number().nullable(),
+  monthlyUsageLimitUsd: z.number().nullable().optional(),
+  currentMonthlyUsageUsd: z.number().nullable().optional(),
 });
 
 type InvitedMember = z.infer<typeof InvitedOrganizationMemberSchema>;
@@ -187,6 +189,8 @@ export const ActiveOrganizationMemberSchema = z.object({
   imageUrl: z.string().nullable().optional(),
   dailyUsageLimitUsd: z.number().nullable(),
   currentDailyUsageUsd: z.number().nullable(),
+  monthlyUsageLimitUsd: z.number().nullable().optional(),
+  currentMonthlyUsageUsd: z.number().nullable().optional(),
   childOrganizationMemberships: z.array(ChildOrganizationMembershipSchema).optional(),
 });
 
@@ -205,11 +209,15 @@ export const PublicInvitedOrganizationMemberSchema = InvitedOrganizationMemberSc
   inviteUrl: true,
   dailyUsageLimitUsd: true,
   currentDailyUsageUsd: true,
+  monthlyUsageLimitUsd: true,
+  currentMonthlyUsageUsd: true,
 });
 
 export const PublicActiveOrganizationMemberSchema = ActiveOrganizationMemberSchema.omit({
   dailyUsageLimitUsd: true,
   currentDailyUsageUsd: true,
+  monthlyUsageLimitUsd: true,
+  currentMonthlyUsageUsd: true,
   childOrganizationMemberships: true,
 });
 
@@ -224,7 +232,7 @@ export type PublicOrganizationMember = z.infer<typeof PublicOrganizationMemberSc
 
 // Member-visible variants returned by `organizations.withMembers` for `member`
 // callers. The member response omits the Stripe customer id, the invite
-// secret, and per-member daily usage, so the type reflects the stripped shape
+// secret, and per-member usage, so the type reflects the stripped shape
 // instead of casting back to the admin superset.
 export const MemberOrganizationSchema = OrganizationSchema.omit({
   stripe_customer_id: true,
@@ -234,10 +242,12 @@ export const MemberInvitedOrganizationMemberSchema = InvitedOrganizationMemberSc
   inviteToken: true,
   inviteUrl: true,
   currentDailyUsageUsd: true,
+  currentMonthlyUsageUsd: true,
 });
 
 export const MemberActiveOrganizationMemberSchema = ActiveOrganizationMemberSchema.omit({
   currentDailyUsageUsd: true,
+  currentMonthlyUsageUsd: true,
 });
 
 export const MemberOrganizationMemberSchema = z.discriminatedUnion('status', [

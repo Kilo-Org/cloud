@@ -39,7 +39,11 @@ import {
   lockOrganizationGroupPolicies,
 } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { OrganizationSsoDomainMismatchError } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { updateOrganizationUserLimit } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import {
+  MAX_DAILY_LIMIT_USD,
+  MAX_MONTHLY_LIMIT_USD,
+  updateOrganizationUserLimit,
+} from '@kilocode/web-shared/lib/organizations/organization-usage';
 import {
   organization_memberships,
   organization_invitations,
@@ -106,12 +110,23 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 
-const MAX_DAILY_LIMIT_USD = 2000;
-
 const UpdateMemberSchema = OrganizationIdInputSchema.extend({
   memberId: z.string(),
   role: OrganizationRoleSchema.optional(),
-  dailyUsageLimitUsd: z.number().min(0).max(MAX_DAILY_LIMIT_USD).nullable().optional(),
+  dailyUsageLimitUsd: z
+    .number()
+    .min(0)
+    .max(MAX_DAILY_LIMIT_USD)
+    .multipleOf(0.01)
+    .nullable()
+    .optional(),
+  monthlyUsageLimitUsd: z
+    .number()
+    .min(0)
+    .max(MAX_MONTHLY_LIMIT_USD)
+    .multipleOf(0.01)
+    .nullable()
+    .optional(),
 });
 
 const RemoveMemberSchema = OrganizationIdInputSchema.extend({
@@ -345,24 +360,28 @@ async function readOrgMemberRole(
   return member;
 }
 
-/** The target membership plus the service-account flag used by the removal guard. */
+/** The target membership and eligibility information used by member administration. */
 async function readOrgMemberWithBotFlag(
   organizationId: string,
-  memberId: string
-): Promise<{ role: OrganizationRole; isBot: boolean } | undefined> {
-  const [member] = await db
+  memberId: string,
+  tx?: DrizzleTransaction
+): Promise<{ role: OrganizationRole; isBot: boolean; requireSeats: boolean } | undefined> {
+  const query = (tx ?? db)
     .select({
       role: organization_memberships.role,
       isBot: kilocode_users.is_bot,
+      requireSeats: organizations.require_seats,
     })
     .from(organization_memberships)
     .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
     .where(
       and(
         eq(organization_memberships.organization_id, organizationId),
         eq(organization_memberships.kilo_user_id, memberId)
       )
     );
+  const [member] = await (tx ? query.for('update', { of: organization_memberships }) : query);
   return member;
 }
 
@@ -402,7 +421,7 @@ export const organizationsMembersRouter = createTRPCRouter({
     .input(UpdateMemberSchema)
     .mutation(async ({ input, ctx }) => {
       const { user } = ctx;
-      const { organizationId, memberId, role, dailyUsageLimitUsd } = input;
+      const { organizationId, memberId, role, dailyUsageLimitUsd, monthlyUsageLimitUsd } = input;
 
       // Prevent users from changing their own role.
       if (role !== undefined && user.id === memberId) {
@@ -412,27 +431,62 @@ export const organizationsMembersRouter = createTRPCRouter({
         });
       }
 
-      // Prevent users from modifying or removing their own daily usage limit.
-      if (dailyUsageLimitUsd !== undefined && user.id === memberId) {
+      const updatesLimits = dailyUsageLimitUsd !== undefined || monthlyUsageLimitUsd !== undefined;
+      if (updatesLimits && user.id === memberId) {
         throw new TRPCError({
           code: 'FORBIDDEN',
-          message: 'You cannot change your own daily usage limit',
+          message:
+            dailyUsageLimitUsd !== undefined
+              ? 'You cannot change your own daily usage limit'
+              : 'You cannot change your own monthly usage limit',
         });
+      }
+
+      async function updateLimits(tx: DrizzleTransaction) {
+        const targetMember = await readOrgMemberWithBotFlag(organizationId, memberId, tx);
+        if (!targetMember) {
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: 'User is not a member of this organization',
+          });
+        }
+        if (monthlyUsageLimitUsd !== undefined) {
+          if (targetMember.isBot) {
+            throw new TRPCError({
+              code: 'BAD_REQUEST',
+              message: 'Use service account settings to edit monthly limits for bot users',
+            });
+          }
+          if (!targetMember.requireSeats) {
+            throw new TRPCError({
+              code: 'BAD_REQUEST',
+              message: 'Monthly member limits are only available for seat-based organizations',
+            });
+          }
+        }
+        if (dailyUsageLimitUsd !== undefined) {
+          await updateOrganizationUserLimit(
+            organizationId,
+            memberId,
+            dailyUsageLimitUsd,
+            'daily',
+            tx
+          );
+        }
+        if (monthlyUsageLimitUsd !== undefined) {
+          await updateOrganizationUserLimit(
+            organizationId,
+            memberId,
+            monthlyUsageLimitUsd,
+            'monthly',
+            tx
+          );
+        }
       }
 
       // Limit-only update.
       if (role === undefined) {
-        if (dailyUsageLimitUsd !== undefined) {
-          const targetMember = await readOrgMemberRole(organizationId, memberId);
-          if (!targetMember) {
-            throw new TRPCError({
-              code: 'NOT_FOUND',
-              message: 'User is not a member of this organization',
-            });
-          }
-
-          await updateOrganizationUserLimit(organizationId, memberId, dailyUsageLimitUsd);
-        }
+        if (updatesLimits) await db.transaction(updateLimits);
         return successResult({ updated: 'limit' });
       }
 
@@ -520,6 +574,7 @@ export const organizationsMembersRouter = createTRPCRouter({
               },
             },
             async afterUpdate(tx) {
+              if (updatesLimits) await updateLimits(tx);
               await createAuditLog({
                 action: 'organization.member.change_role',
                 actor_email: user.google_user_email,
@@ -564,10 +619,6 @@ export const organizationsMembersRouter = createTRPCRouter({
             await runAfterResponse(async () => {
               await cleanupRemovedClaudeProfilesForUser(memberId).catch(() => undefined);
             });
-          }
-
-          if (dailyUsageLimitUsd !== undefined) {
-            await updateOrganizationUserLimit(organizationId, memberId, dailyUsageLimitUsd);
           }
 
           return successResult({ updated: 'role and limit' });

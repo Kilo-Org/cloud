@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type {
   ChildOrganizationMembership,
+  OrganizationMember,
   OrganizationMemberResponse,
   OrganizationRole,
   OrganizationWithMembersResponse,
@@ -12,24 +13,34 @@ import type {
 import { OrganizationContextProvider } from './OrganizationContext';
 import type { OrganizationAdminMembers as OrganizationAdminMembersComponent } from './OrganizationMembersCard';
 
+const mockUpdateSettings = jest.fn();
+const mockUpdateMemberLimits = jest.fn();
+
 jest.mock('@/app/api/organizations/hooks', () => ({
   useOrganizationWithMembers: () => ({ data: mockOrganizationData, isLoading: false }),
   useSetChildMemberships: () => ({ mutate: jest.fn(), isPending: false }),
   useDeleteOrganizationInvitation: () => ({ mutateAsync: jest.fn(), isPending: false }),
   useRemoveMember: () => ({ mutateAsync: jest.fn(), isPending: false }),
+  useUpdateMemberSpendLimits: () => ({ mutate: mockUpdateMemberLimits, isPending: false }),
 }));
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: () => ({ data: undefined }),
   useQueryClient: () => ({ invalidateQueries: jest.fn() }),
-  useMutation: () => ({ mutateAsync: jest.fn(), isPending: false }),
+  useMutation: ({ mutate }: { mutate?: typeof mockUpdateSettings }) => ({
+    mutate,
+    mutateAsync: jest.fn(),
+    isPending: false,
+  }),
 }));
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     organizations: {
       groups: { list: { queryOptions: () => ({}) } },
-      settings: { updateMemberSpendLimits: { mutationOptions: () => ({}) } },
+      settings: {
+        updateMemberSpendLimits: { mutationOptions: () => ({ mutate: mockUpdateSettings }) },
+      },
       members: { resendInvite: { mutationOptions: () => ({}) } },
     },
   }),
@@ -48,8 +59,19 @@ jest.mock('../../app/admin/components/OrganizationAdmin/AddMemberDialog', () => 
 }));
 jest.mock('./members/InviteMemberDialog', () => ({ InviteMemberDialog: () => null }));
 jest.mock('./members/MemberRoleDropdown', () => ({ MemberRoleDropdown: () => null }));
-jest.mock('./members/EditDailyUsageLimitUsdDialog', () => ({
-  EditDailyUsageLimitUsdDialog: () => null,
+jest.mock('@/components/ui/dialog', () => ({
+  Dialog: ({ children }: { children: React.ReactNode }) => children,
+  DialogContent: ({ children }: { children: React.ReactNode }) =>
+    createElement('div', { role: 'dialog' }, children),
+  DialogDescription: 'p',
+  DialogFooter: 'div',
+  DialogHeader: 'header',
+  DialogTitle: 'h2',
+}));
+jest.mock('@/components/ui/input', () => ({
+  // Linkedom does not support React's synthetic change event for text inputs.
+  Input: ({ onChange, ...props }: React.ComponentProps<'input'>) =>
+    createElement('input', { ...props, onInput: onChange }),
 }));
 
 jest.mock('@/components/ui/popover', () => {
@@ -139,10 +161,20 @@ type LinkedomModule = {
 const { parseHTML } = createRequire(__filename)('linkedom') as LinkedomModule;
 const previousReact = Reflect.get(globalThis, 'React');
 let OrganizationAdminMembers: typeof OrganizationAdminMembersComponent;
+let root: Root | undefined;
+let cleanup: (() => void) | undefined;
 
 beforeAll(async () => {
   Object.assign(globalThis, { React });
   ({ OrganizationAdminMembers } = await import('./OrganizationMembersCard'));
+});
+afterEach(() => {
+  if (root) act(() => root?.unmount());
+  root = undefined;
+  cleanup?.();
+  cleanup = undefined;
+  mockOrganizationData = mockOrganization;
+  jest.clearAllMocks();
 });
 afterAll(() => {
   if (previousReact === undefined) Reflect.deleteProperty(globalThis, 'React');
@@ -201,18 +233,23 @@ function installDom() {
   };
 }
 
-describe('daily spending limits', () => {
-  afterEach(() => {
-    mockOrganizationData = mockOrganization;
-  });
+function mountCard(role: OrganizationRole) {
+  const dom = installDom();
+  cleanup = dom.cleanup;
+  root = createRoot(dom.container);
+  act(() => root?.render(card(role)));
+  return dom.container;
+}
 
+describe('member spending limits', () => {
   it.each(['teams', 'enterprise'] as const)(
     'shows the %s editor only when opted in and authorized',
     plan => {
       mockOrganizationData = { ...mockOrganization, plan, require_seats: true };
-      const edit = 'Edit daily spending limit for Parent member';
+      const edit = 'Set limits for Parent member';
       const disabled = renderToStaticMarkup(card('admin'));
-      expect(disabled).toContain('Daily spending limits');
+      expect(disabled).toContain('Member spending limits');
+      expect(disabled).not.toContain('Include estimated BYOK costs');
       expect(disabled).not.toContain(edit);
 
       mockOrganizationData = { ...mockOrganizationData, settings: { enable_usage_limits: true } };
@@ -220,30 +257,162 @@ describe('daily spending limits', () => {
       expect(renderToStaticMarkup(card('admin'))).toContain(edit);
       for (const role of ['member', 'billing_manager'] as const) {
         const html = renderToStaticMarkup(card(role));
-        expect(html).not.toContain('Daily spending limits');
+        expect(html).not.toContain('Member spending limits');
         expect(html).not.toContain(edit);
       }
     }
   );
 
-  it('allows non-seat limits without offering to pause enforcement', () => {
+  it('allows non-seat daily limits without offering monthly limits or pausing', () => {
+    const container = mountCard('admin');
+    expect(container.querySelector('[aria-label="Member spending limits"]')).toBeNull();
+    const form = openLimitsForm(container);
+    expect(Array.from(form.querySelectorAll('label'), label => label.textContent)).toEqual([
+      'Daily limit (USD)',
+    ]);
+  });
+
+  it('shows saved limits while paused but hides the editor and BYOK switch', () => {
+    mockOrganizationData = {
+      ...mockOrganization,
+      require_seats: true,
+      settings: { enable_usage_limits: false, include_byok_in_usage_limits: true },
+      members: [{ ...mockMember, dailyUsageLimitUsd: 0, monthlyUsageLimitUsd: 100 }],
+    };
     const html = renderToStaticMarkup(card('admin'));
-    expect(html).toContain('Edit daily spending limit for Parent member');
-    expect(html).not.toContain('Daily spending limits');
+    expect(html).toContain('Limits paused');
+    expect(html).toContain('Daily limit: $0.00');
+    expect(html).toContain('Monthly limit: $100.00');
+    expect(html).not.toContain('Edit limits for Parent member');
+    expect(html).not.toContain('Include estimated BYOK costs');
+  });
+
+  it('defaults estimated BYOK costs off and only changes that setting when requested', () => {
+    mockOrganizationData = {
+      ...mockOrganization,
+      require_seats: true,
+      settings: { enable_usage_limits: true },
+    };
+    const container = mountCard('admin');
+    const byok = container.querySelector<HTMLButtonElement>(
+      '[role="switch"][aria-label="Include estimated BYOK costs"]'
+    );
+    const limits = container.querySelector<HTMLButtonElement>(
+      '[role="switch"][aria-label="Member spending limits"]'
+    );
+    if (!byok || !limits) throw new Error('Spending limit settings missing');
+
+    expect(byok.getAttribute('aria-checked')).toBe('false');
+    expect(container.textContent).toContain('guardrails, not hard caps');
+    expect(container.textContent).toContain('Only models with a cost-tracking checkmark');
+    expect(container.querySelector('a[href$="/byok"]')?.textContent).toBe('BYOK model list');
+    act(() => byok.click());
+    act(() => limits.click());
+    expect(mockUpdateSettings.mock.calls).toEqual([
+      [{ organizationId: mockOrganization.id, enabled: true, includeByok: true }],
+      [{ organizationId: mockOrganization.id, enabled: false }],
+    ]);
+  });
+
+  it.each([
+    {
+      savedDaily: 50,
+      savedMonthly: null,
+      daily: '0',
+      monthly: '100000',
+      expected: { dailyUsageLimitUsd: 0, monthlyUsageLimitUsd: 100_000 },
+    },
+    {
+      savedDaily: 50,
+      savedMonthly: 250,
+      daily: '',
+      monthly: '250',
+      expected: { dailyUsageLimitUsd: null },
+    },
+    {
+      savedDaily: 19.999,
+      savedMonthly: undefined,
+      daily: '19.999',
+      monthly: '12.34',
+      expected: { monthlyUsageLimitUsd: 12.34 },
+    },
+  ])(
+    'edits both periods independently ($savedDaily daily, $savedMonthly monthly)',
+    ({ savedDaily, savedMonthly, daily, monthly, expected }) => {
+      const { inputs, save, form } = openLimitsEditor({
+        ...mockMember,
+        dailyUsageLimitUsd: savedDaily,
+        monthlyUsageLimitUsd: savedMonthly,
+      });
+      expect(save.disabled).toBe(true);
+      setInputValue(inputs.daily, daily);
+      setInputValue(inputs.monthly, monthly);
+      expect(save.disabled).toBe(false);
+      act(() => {
+        form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      });
+
+      expect(mockUpdateMemberLimits).toHaveBeenCalledWith(
+        { organizationId: mockOrganization.id, memberId: mockMember.id, ...expected },
+        expect.any(Object)
+      );
+    }
+  );
+
+  it('rejects sub-cent values and amounts over either maximum', () => {
+    const { inputs, save } = openLimitsEditor(mockMember);
+    setInputValue(inputs.daily, '2000.01');
+    setInputValue(inputs.monthly, '12.345');
+    expect(inputs.daily.getAttribute('aria-invalid')).toBe('true');
+    expect(inputs.monthly.getAttribute('aria-invalid')).toBe('true');
+    expect(save.disabled).toBe(true);
+
+    setInputValue(inputs.daily, '2000');
+    setInputValue(inputs.monthly, '100000.01');
+    expect(inputs.daily.getAttribute('aria-invalid')).toBe('false');
+    expect(inputs.monthly.getAttribute('aria-invalid')).toBe('true');
+    expect(save.disabled).toBe(true);
   });
 });
 
-describe('OrganizationMembersCard child team roles', () => {
-  let root: Root | undefined;
-  let cleanup: (() => void) | undefined;
+function openLimitsEditor(member: Extract<OrganizationMember, { status: 'active' }>) {
+  mockOrganizationData = {
+    ...mockOrganization,
+    require_seats: true,
+    settings: { enable_usage_limits: true },
+    members: [member],
+  };
+  const form = openLimitsForm(mountCard('admin'));
+  const [daily, monthly] = form.querySelectorAll('input');
+  const save = form.querySelector<HTMLButtonElement>('button[type="submit"]');
+  if (!daily || !monthly || !save) throw new Error('Member spending limits editor missing');
+  expect(Array.from(form.querySelectorAll('label'), label => label.textContent)).toEqual([
+    'Daily limit (USD)',
+    'Monthly limit (USD)',
+  ]);
+  return { inputs: { daily, monthly }, save, form };
+}
 
-  afterEach(() => {
-    if (root) act(() => root?.unmount());
-    root = undefined;
-    cleanup?.();
-    cleanup = undefined;
+function openLimitsForm(container: HTMLElement) {
+  const edit = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Edit limits for Parent member"], button[aria-label="Set limits for Parent member"]'
+  );
+  if (!edit) throw new Error('Member spending limits button missing');
+  act(() => edit.click());
+
+  const form = container.querySelector('[role="dialog"] form');
+  if (!form) throw new Error('Member spending limits form missing');
+  return form;
+}
+
+function setInputValue(input: HTMLInputElement, value: string) {
+  act(() => {
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
   });
+}
 
+describe('OrganizationMembersCard child team roles', () => {
   it.each([
     { viewerRole: 'owner', tag: 'A' },
     { viewerRole: 'member', tag: 'SPAN' },
@@ -267,20 +436,15 @@ describe('OrganizationMembersCard child team roles', () => {
   });
 
   it('shows the correct locked role details while leaving member assignments editable', () => {
-    const dom = installDom();
-    cleanup = dom.cleanup;
-    root = createRoot(dom.container);
-    act(() => root?.render(card('owner')));
+    const container = mountCard('owner');
 
-    const editButton = dom.container.querySelector<HTMLButtonElement>(
-      'button[title="Edit member"]'
-    );
+    const editButton = container.querySelector<HTMLButtonElement>('button[title="Edit member"]');
     if (!editButton) throw new Error('Edit member button missing');
     act(() => {
       editButton.dispatchEvent(new Event('click', { bubbles: true }));
     });
 
-    const childTeamsButton = Array.from(dom.container.querySelectorAll('button')).find(
+    const childTeamsButton = Array.from(container.querySelectorAll('button')).find(
       button => button.textContent?.trim() === 'Child teams'
     );
     if (!childTeamsButton) throw new Error('Child teams button missing');
@@ -288,7 +452,7 @@ describe('OrganizationMembersCard child team roles', () => {
       childTeamsButton.dispatchEvent(new Event('click', { bubbles: true }));
     });
 
-    const rows = Array.from(dom.container.querySelectorAll('label'));
+    const rows = Array.from(container.querySelectorAll('label'));
     const expectedRows = [
       { name: 'Owner team', detail: 'Owner in child team', checked: true, disabled: true },
       { name: 'Admin team', detail: 'Admin in child team', checked: true, disabled: true },

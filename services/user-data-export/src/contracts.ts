@@ -1,40 +1,18 @@
-import * as z from 'zod';
-
 /**
- * The queue and download message contract, not the export file's format.
- *
- * Pinned with `z.literal` below, so raising it makes every in-flight message fail
- * validation and be acknowledged and dropped by `consumeExportBatch` (`export_queue_message_invalid`),
- * not dead-lettered. It changes only when the message shape does.
+ * The export wire contract lives in `@kilocode/db` so the Worker, web router, outbox
+ * writer, and database schema cannot disagree about the queue and download payloads.
+ * The file schema version is re-exported alongside it for existing Worker callers.
  */
-export const EXPORT_SCHEMA_VERSION = 1;
-
-/**
- * Re-exported from `@kilocode/db` so the Worker and the web router cannot disagree about
- * the format of a file one writes and the other records. See that module for what the
- * versions mean and why this one is safe to raise while `EXPORT_SCHEMA_VERSION` is not.
- */
-export { EXPORT_FILE_SCHEMA_VERSION } from '@kilocode/db/user-data-export-file';
-
-export const ExportQueueMessageSchema = z
-  .object({
-    version: z.literal(EXPORT_SCHEMA_VERSION),
-    operation: z.literal('generate'),
-    exportId: z.string().uuid(),
-    generation: z.number().int().nonnegative(),
-  })
-  .strict();
-
-export type ExportQueueMessage = z.infer<typeof ExportQueueMessageSchema>;
-
-export const AdmitExportSchema = ExportQueueMessageSchema;
-
-export const DownloadRequestSchema = z
-  .object({
-    version: z.literal(EXPORT_SCHEMA_VERSION),
-    exportId: z.string().uuid(),
-  })
-  .strict();
+export {
+  AdmitExportSchema,
+  DownloadRequestSchema,
+  EXPORT_FILE_SCHEMA_VERSION,
+  EXPORT_QUEUE_OPERATION,
+  EXPORT_SCHEMA_VERSION,
+  ExportQueueMessageSchema,
+  type ExportQueueMessage,
+  type ExportQueueOperation,
+} from '@kilocode/db/user-data-export-file';
 
 /**
  * Ordinal cursor for the warehouse sources, which have no `created_at` column.

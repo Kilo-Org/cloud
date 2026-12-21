@@ -125,3 +125,13 @@
  * is visibly stale rather than quietly wrong.
  */
 export const EXPORT_FILE_SCHEMA_VERSION = 9;
+
+export {
+  AdmitExportSchema,
+  DownloadRequestSchema,
+  EXPORT_QUEUE_OPERATION,
+  EXPORT_SCHEMA_VERSION,
+  ExportQueueMessageSchema,
+  type ExportQueueMessage,
+  type ExportQueueOperation,
+} from './user-data-export-wire';

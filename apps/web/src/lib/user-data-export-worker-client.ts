@@ -2,6 +2,7 @@ import 'server-only';
 
 import { z } from 'zod';
 import { resourceOriginOf } from '@kilocode/uts-contracts';
+import { EXPORT_QUEUE_OPERATION, EXPORT_SCHEMA_VERSION } from '@kilocode/db/user-data-export-file';
 import { USER_DATA_EXPORT_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
@@ -219,7 +220,12 @@ export async function dispatchUserDataExport(input: {
   const response = await postExportWorker(
     '/internal/exports/dispatch',
     input.kiloUserId,
-    { version: 1, operation: 'generate', exportId: input.exportId, generation: input.generation },
+    {
+      version: EXPORT_SCHEMA_VERSION,
+      operation: EXPORT_QUEUE_OPERATION,
+      exportId: input.exportId,
+      generation: input.generation,
+    },
     undefined,
     input.browserSession,
     { exportId: input.exportId, generation: input.generation }
@@ -240,7 +246,7 @@ export async function requestUserDataExportDownload(input: {
   const response = await postExportWorker(
     '/internal/exports/download',
     input.kiloUserId,
-    { version: 1, exportId: input.exportId },
+    { version: EXPORT_SCHEMA_VERSION, exportId: input.exportId },
     undefined,
     input.browserSession
   );

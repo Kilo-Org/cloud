@@ -28,7 +28,10 @@ import {
   ORGANIZATION_EXPORT_ROLES,
   organizationExportAccess,
 } from '@kilocode/db/organization-export-access';
-import { EXPORT_FILE_SCHEMA_VERSION } from '@kilocode/db/user-data-export-file';
+import {
+  EXPORT_FILE_SCHEMA_VERSION,
+  EXPORT_QUEUE_OPERATION,
+} from '@kilocode/db/user-data-export-file';
 import {
   dispatchUserDataExport,
   requestUserDataExportDownload,
@@ -392,7 +395,7 @@ async function createExportRequest(
           expires_at, size_bytes, row_count, last_error_redacted AS failure_message, dispatch_generation
       ), outbox AS (
         INSERT INTO user_data_export_outbox (export_id, generation, operation, available_at)
-        SELECT id, dispatch_generation, 'generate', now() FROM created
+        SELECT id, dispatch_generation, ${sql.raw(`'${EXPORT_QUEUE_OPERATION}'`)}, now() FROM created
         ON CONFLICT (export_id, generation, operation) DO NOTHING
       )
       SELECT created.*, orgs.name AS organization_name

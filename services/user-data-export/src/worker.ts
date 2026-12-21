@@ -1,5 +1,7 @@
 import {
   EXPORT_FILE_SCHEMA_VERSION,
+  EXPORT_QUEUE_OPERATION,
+  EXPORT_SCHEMA_VERSION,
   ExportQueueMessageSchema,
   type ExportCursor,
   type ExportQueueMessage,
@@ -1099,8 +1101,8 @@ export async function processScheduledExportWork(
   const claimed = await state.claimPendingOutbox();
   if (claimed.length === 0) return;
   const messages: ExportQueueMessage[] = claimed.map(item => ({
-    version: 1,
-    operation: 'generate',
+    version: EXPORT_SCHEMA_VERSION,
+    operation: EXPORT_QUEUE_OPERATION,
     exportId: item.export_id,
     generation: item.generation,
   }));

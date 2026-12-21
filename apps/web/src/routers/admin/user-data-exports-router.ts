@@ -2,7 +2,11 @@ import { TRPCError } from '@trpc/server';
 import { sql } from 'drizzle-orm';
 import * as z from 'zod';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
-import { EXPORT_FILE_SCHEMA_VERSION } from '@kilocode/db/user-data-export-file';
+import {
+  EXPORT_FILE_SCHEMA_VERSION,
+  EXPORT_QUEUE_OPERATION,
+  type ExportQueueOperation,
+} from '@kilocode/db/user-data-export-file';
 import { dispatchUserDataExport } from '@/lib/user-data-export-worker-client';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
@@ -100,7 +104,7 @@ type DetailRow = ExportRow & {
 type OutboxRow = {
   id: string;
   generation: number;
-  operation: 'generate';
+  operation: ExportQueueOperation;
   available_at: string;
   attempt_count: number;
   sent_at: string | null;
@@ -398,7 +402,7 @@ const baseSelect = sql`
   LEFT JOIN user_data_export_outbox o
     ON o.export_id = e.id
     AND o.generation = e.dispatch_generation
-    AND o.operation = 'generate'
+    AND o.operation = ${sql.raw(`'${EXPORT_QUEUE_OPERATION}'`)}
 `;
 
 export const adminUserDataExportsRouter = createTRPCRouter({
@@ -453,7 +457,7 @@ export const adminUserDataExportsRouter = createTRPCRouter({
       LEFT JOIN user_data_export_outbox o
         ON o.export_id = e.id
         AND o.generation = e.dispatch_generation
-        AND o.operation = 'generate'
+        AND o.operation = ${sql.raw(`'${EXPORT_QUEUE_OPERATION}'`)}
     `);
     const row = result.rows[0];
     const deletionResult = await readDb.execute<{ due: number | string }>(sql`
@@ -488,7 +492,7 @@ export const adminUserDataExportsRouter = createTRPCRouter({
         LEFT JOIN user_data_export_outbox o
           ON o.export_id = e.id
           AND o.generation = e.dispatch_generation
-          AND o.operation = 'generate'
+          AND o.operation = ${sql.raw(`'${EXPORT_QUEUE_OPERATION}'`)}
         ${where}
       `),
     ]);
@@ -679,7 +683,7 @@ export const adminUserDataExportsRouter = createTRPCRouter({
         await tx.execute(sql`DELETE FROM user_data_export_parts WHERE export_id = ${target.id}`);
         await tx.execute(sql`
         INSERT INTO user_data_export_outbox (export_id, generation, operation, available_at)
-        VALUES (${target.id}, ${nextGeneration}, 'generate', now())
+        VALUES (${target.id}, ${nextGeneration}, ${sql.raw(`'${EXPORT_QUEUE_OPERATION}'`)}, now())
       `);
         return { exportId: target.id, kiloUserId: target.kilo_user_id, generation: nextGeneration };
       });
@@ -808,7 +812,7 @@ export const adminUserDataExportsRouter = createTRPCRouter({
         if (!row) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Retry failed' });
         await tx.execute(sql`
         INSERT INTO user_data_export_outbox (export_id, generation, operation, available_at)
-        VALUES (${row.id}, ${row.dispatch_generation}, 'generate', now())
+        VALUES (${row.id}, ${row.dispatch_generation}, ${sql.raw(`'${EXPORT_QUEUE_OPERATION}'`)}, now())
       `);
         return {
           exportId: row.id,

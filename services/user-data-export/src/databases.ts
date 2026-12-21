@@ -1,5 +1,9 @@
 import { databaseTypeParsers, getWorkerDb, pg } from '@kilocode/db/client';
 import { organizationExportAccess } from '@kilocode/db/organization-export-access';
+import {
+  EXPORT_QUEUE_OPERATION,
+  type ExportQueueOperation,
+} from '@kilocode/db/user-data-export-file';
 import { sql } from 'drizzle-orm';
 import { logExportEvent, safeError, setSpanFields, withSpan } from './observability';
 import type { ReplicaQuery } from './source-adapters';
@@ -284,7 +288,7 @@ export function createStateDb(binding: HyperdriveBinding) {
     async claimOutboxGeneration(input: {
       exportId: string;
       generation: number;
-      operation: 'generate';
+      operation: ExportQueueOperation;
       caller: DispatchCaller;
     }): Promise<OutboxClaim | null> {
       const owner =
@@ -399,7 +403,7 @@ export function createStateDb(binding: HyperdriveBinding) {
         FROM stale
         WHERE outbox.export_id = stale.id
           AND outbox.generation = stale.dispatch_generation
-          AND outbox.operation = 'generate'
+          AND outbox.operation = ${sql.raw(`'${EXPORT_QUEUE_OPERATION}'`)}
           AND outbox.sent_at IS NOT NULL
       `);
     },

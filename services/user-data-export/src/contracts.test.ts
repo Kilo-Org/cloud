@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { ORGANIZATION_EXPORT_ROLES } from '@kilocode/db/organization-export-access';
 import {
+  DownloadRequestSchema as SharedDownloadRequestSchema,
+  ExportQueueMessageSchema as SharedExportQueueMessageSchema,
+} from '@kilocode/db/user-data-export-file';
+import {
   DownloadRequestSchema,
   EXPORT_FILE_SCHEMA_VERSION,
+  EXPORT_QUEUE_OPERATION,
   EXPORT_SCHEMA_VERSION,
   ExportQueueMessageSchema,
 } from './contracts';
@@ -49,6 +54,7 @@ describe('schema versions', () => {
 
   it('keeps the message contract at the version in-flight messages carry', () => {
     expect(EXPORT_SCHEMA_VERSION).toBe(1);
+    expect(EXPORT_QUEUE_OPERATION).toBe('generate');
     expect(
       ExportQueueMessageSchema.safeParse({
         version: 1,
@@ -61,6 +67,22 @@ describe('schema versions', () => {
 });
 
 describe('ExportQueueMessageSchema', () => {
+  it('re-exports the single shared wire schemas', () => {
+    expect(ExportQueueMessageSchema).toBe(SharedExportQueueMessageSchema);
+    expect(DownloadRequestSchema).toBe(SharedDownloadRequestSchema);
+  });
+
+  it('rejects a message with a different operation', () => {
+    expect(
+      ExportQueueMessageSchema.safeParse({
+        version: 1,
+        operation: 'export',
+        exportId: 'f6ba5ce5-9061-4f7f-9ec6-76f047573f1c',
+        generation: 0,
+      }).success
+    ).toBe(false);
+  });
+
   it('accepts only a versioned durable generation reference', () => {
     expect(
       ExportQueueMessageSchema.safeParse({

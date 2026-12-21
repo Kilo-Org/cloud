@@ -98,4 +98,8 @@ export {
   selectSessionAssociatedPrRefreshColumns,
   type SessionAssociatedPrQueryOptions,
 } from './session-associated-pr';
+export {
+  pushRegistrationVersionMatchesSql,
+  pushRegistrationVersionSql,
+} from './push-registration-version';
 export { and, eq, inArray, like, lt, ne, or, sql } from 'drizzle-orm';

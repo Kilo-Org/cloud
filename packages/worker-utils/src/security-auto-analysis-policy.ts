@@ -35,6 +35,20 @@ export type {
 };
 export type AutoAnalysisSeverityRank = SecuritySeverityRank;
 
+export {
+  SUBMIT_TRIAGE_TOOL,
+  TRIAGE_SERVICE_USER_AGENT,
+  TRIAGE_SERVICE_VERSION,
+  TRIAGE_SYSTEM_PROMPT,
+  TRIAGE_TOOL_NAME,
+  buildTriagePrompt,
+  createFallbackTriage,
+  enforceTriageGuardrails,
+  extractJsonContent,
+  parseTriageResult,
+} from './security-triage';
+export type { SecurityTriageFinding, TriageToolDefinition, TriagedResult } from './security-triage';
+
 export type AutoAnalysisEligibilityParams = {
   findingCreatedAt: string;
   findingStatus: string;

@@ -130,6 +130,10 @@ import {
 import { workSources } from '../workflow-grants/work-source-store';
 import { classifyFailure, temporarilyUnavailable } from './errors';
 import { type AuthorizationHandoff, handleAuthorize } from './authorize';
+import {
+  type BackchannelLogoutOutboxAccess,
+  backchannelLogoutOutboxAccess,
+} from './backchannel-logout-outbox';
 import { handleEndSession } from './end-session';
 import { handleIntrospect } from './introspect';
 import { handlePushedAuthorization } from './par';
@@ -187,6 +191,8 @@ export type OAuthDeps = {
   signIdToken?: IdTokenSignerAccess;
   /** Signs OIDC Back-Channel Logout Tokens (`logout+jwt`) on session end. */
   signLogoutToken?: LogoutTokenSignerAccess;
+  /** Durable outbox access for immediate post-logout delivery kicks. */
+  backchannelOutbox?: BackchannelLogoutOutboxAccess;
   waitUntil?: (promise: Promise<unknown>) => void;
   /** The signer key set, which checks the `id_token_hint` of `/logout` (src/oauth/end-session). */
   signerKeys: AccessTokenKeys;
@@ -446,6 +452,7 @@ export function oauthService(
       sign: signer,
       signIdToken: idTokenSignerAccess(env, config, ctx),
       signLogoutToken: logoutTokenSignerAccess(env, config, ctx),
+      backchannelOutbox: backchannelLogoutOutboxAccess(binding.connectionString, ctx),
       waitUntil: promise => ctx.waitUntil(promise),
       signerKeys: shardAccessTokenKeys(env, config),
       scopes,
@@ -715,6 +722,9 @@ async function handleOtherOAuthRequest(
       signInStore: deps.signInStore,
       publish: deps.publish,
       ...(deps.signLogoutToken !== undefined ? { signLogoutToken: deps.signLogoutToken } : {}),
+      ...(deps.backchannelOutbox !== undefined
+        ? { backchannelOutbox: deps.backchannelOutbox }
+        : {}),
       ...(deps.waitUntil !== undefined ? { waitUntil: deps.waitUntil } : {}),
     });
   }

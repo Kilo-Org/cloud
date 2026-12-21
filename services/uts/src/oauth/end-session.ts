@@ -21,6 +21,10 @@ import {
   dispatchBackchannelLogouts,
 } from './backchannel-logout-dispatch';
 import {
+  type BackchannelLogoutOutboxAccess,
+  sweepBackchannelLogouts,
+} from './backchannel-logout-outbox';
+import {
   identifyClient,
   isPreregisteredThirdPartyRedirect,
   isRegisteredRedirect,
@@ -65,6 +69,7 @@ export type EndSessionDeps = {
   publish: FeedPublish;
   /** Optional Logout Token signer + waitUntil hook for OIDC Back-Channel Logout 1.0 delivery. */
   signLogoutToken?: LogoutTokenSignerAccess;
+  backchannelOutbox?: BackchannelLogoutOutboxAccess;
   waitUntil?: (promise: Promise<unknown>) => void;
   fetchImpl?: typeof fetch;
 };
@@ -297,14 +302,32 @@ export async function handleEndSession(request: Request, deps: EndSessionDeps): 
     if (classifyFailure(error, 'end_session') === 'retryable') return confirmation(binding, true);
     return refusal('Signing out could not complete because of a server error.', 500);
   }
-  // Dispatch back-channel Logout Tokens as soon as the session/family revocation commits, even if
-  // revocation-feed publishing needs a retry, so notifications are never lost across a retry.
+  // Trigger an immediate best-effort sweep of the durable outbox right after commit so reachable
+  // RPs receive Logout Tokens immediately (marking outbox rows `sent` to avoid duplicate cron
+  // sends), while transient failures or Worker eviction are retried by the minute cron.
   if (deps.signLogoutToken !== undefined && logoutTargets.length > 0) {
-    const work = dispatchBackchannelLogouts(logoutTargets, {
-      config: deps.config,
-      signLogoutToken: deps.signLogoutToken,
-      ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
-    });
+    const work =
+      deps.backchannelOutbox !== undefined
+        ? sweepBackchannelLogouts({
+            outbox: deps.backchannelOutbox,
+            config: deps.config,
+            signLogoutToken: deps.signLogoutToken,
+            ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
+            maxRounds: 1,
+            prune: false,
+          }).catch(error => {
+            console.error(
+              JSON.stringify({
+                event: 'uts.op_backchannel_logout.kick_failed',
+                error: error instanceof Error ? error.name : 'unknown',
+              })
+            );
+          })
+        : dispatchBackchannelLogouts(logoutTargets, {
+            config: deps.config,
+            signLogoutToken: deps.signLogoutToken,
+            ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
+          });
     if (deps.waitUntil !== undefined) deps.waitUntil(work);
     else await work;
   }

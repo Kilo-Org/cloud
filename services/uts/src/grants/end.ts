@@ -2,6 +2,7 @@ import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { auditClientId, writeAuditEvents } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { deviceSessions, refreshGrants, revocations, thirdPartyGrantFamilies } from '../db/schema';
+import { enqueueBackchannelLogoutsForFamilies } from '../oauth/backchannel-logout-outbox';
 import { grantFeedExpiry } from '../revocation/entries';
 import { grantFeedCutoff, thirdPartyFamilyFeedEligible } from './limits';
 
@@ -211,6 +212,11 @@ export async function revokeThirdPartyFamilies(
   if (feedMode === 'credential') {
     // Update first so an in-flight redemption that held a family lock is visible to this read.
     await recordThirdPartyFamilyRevocations(tx, ids, feedOut);
+    // Atomically enqueue durable OP Back-Channel Logout notifications for every revoked OIDC
+    // family whose client publishes a valid `backchannel_logout_uri`.
+    if (ids.length > 0) {
+      await enqueueBackchannelLogoutsForFamilies(tx, ids);
+    }
   } else if (feedOut) {
     feedOut.push(...ids);
   } else if (ids.length > 0) {

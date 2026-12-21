@@ -92,10 +92,18 @@ export async function endWebSession(tx: UtsDb, input: HandleInput): Promise<EndR
     };
   await tx.update(browserSessions).set(endedAt).where(eq(browserSessions.id, named.id));
   await auditEnd(tx, input.environment, named, 'current_session', 1, true);
+  const sessionEntries = await liveFeedEntries(tx, 'session', named.id);
+  const revokedFamilies = await revokeBackchannelOidcFamiliesForSessions(tx, named.accountId, [
+    named.id,
+  ]);
+  const familyEntries =
+    revokedFamilies.length === 0
+      ? []
+      : await liveFeedEntries(tx, 'third_party_family', revokedFamilies);
   return {
     outcome: 'ended',
     sessionId: named.id,
-    feedEntries: await liveFeedEntries(tx, 'session', named.id),
+    feedEntries: [...sessionEntries, ...familyEntries],
   };
 }
 
@@ -122,14 +130,21 @@ export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<
       throw new Error('End-all did not revoke the initiating session');
     }
     await auditEnd(tx, input.environment, named, 'all_browser_sessions', rows.length, true);
+    const endedIds = rows.map(row => row.id);
+    const sessionEntries = await liveFeedEntries(tx, 'session', endedIds);
+    const revokedFamilies = await revokeBackchannelOidcFamiliesForSessions(
+      tx,
+      named.accountId,
+      endedIds
+    );
+    const familyEntries =
+      revokedFamilies.length === 0
+        ? []
+        : await liveFeedEntries(tx, 'third_party_family', revokedFamilies);
     return {
       outcome: 'ended',
       ended: rows.length,
-      feedEntries: await liveFeedEntries(
-        tx,
-        'session',
-        rows.map(row => row.id)
-      ),
+      feedEntries: [...sessionEntries, ...familyEntries],
     };
   }
   const { revokeReason, revokedAt } = named;
@@ -171,6 +186,53 @@ export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<
       rows.map(row => row.id)
     ),
   };
+}
+
+/**
+ * Atomically revokes active OIDC third-party grant families minted by `sessionIds` whose active
+ * client publishes a valid `backchannel_logout_uri`. `revokeThirdPartyFamilies` records their
+ * revocation feed entries and enqueues durable rows into `uts.backchannel_logout_outbox`.
+ */
+async function revokeBackchannelOidcFamiliesForSessions(
+  tx: UtsDb,
+  accountId: string,
+  sessionIds: readonly string[]
+): Promise<string[]> {
+  if (sessionIds.length === 0) return [];
+  const rows = await tx
+    .select({
+      sid: thirdPartyGrantFamilies.id,
+      document: thirdPartyClients.document,
+    })
+    .from(thirdPartyGrantFamilies)
+    .innerJoin(
+      thirdPartyClients,
+      and(
+        eq(thirdPartyClients.clientId, thirdPartyGrantFamilies.clientId),
+        eq(thirdPartyClients.status, 'active')
+      )
+    )
+    .where(
+      and(
+        eq(thirdPartyGrantFamilies.accountId, accountId),
+        sql`${thirdPartyGrantFamilies.issuerBrowserSessionId} = ANY(${sql.param(sessionIds)}::uuid[])`,
+        isNull(thirdPartyGrantFamilies.serviceAccountId),
+        eq(thirdPartyGrantFamilies.status, 'active'),
+        gt(thirdPartyGrantFamilies.expiresAt, sql`now()`),
+        sql`${thirdPartyGrantFamilies.scopes} && ARRAY['uts:openid', 'uts:openid.email']::text[]`,
+        sql`${thirdPartyClients.document} ? 'backchannel_logout_uri'`
+      )
+    );
+  const revokeIds = rows
+    .filter(row => backchannelLogoutUriOfDocument(row.document) !== null)
+    .map(row => row.sid);
+  if (revokeIds.length === 0) return [];
+  const revoked = await revokeThirdPartyFamilies(
+    tx,
+    sql`${thirdPartyGrantFamilies.id} = ANY(${sql.param(revokeIds)}::uuid[])`,
+    'user_revoke'
+  );
+  return revoked.map(row => row.id);
 }
 
 export async function endIssuerBrowserSession(

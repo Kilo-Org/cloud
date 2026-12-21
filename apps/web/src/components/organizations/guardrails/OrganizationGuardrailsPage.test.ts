@@ -298,7 +298,7 @@ describe('OrganizationGuardrailsPage', () => {
       })
     ).toEqual(['Prompt injection', 'Personal data and credentials']);
     expect(container.textContent).toContain(
-      'If Enkrypt is unavailable, requests are sent unscanned rather than rejected.'
+      'If Enkrypt is temporarily unavailable, requests are sent unscanned rather than rejected.'
     );
     expect(container.textContent).toContain('MCP and skill guardrails');
     expect(mockUpdate).not.toHaveBeenCalled();

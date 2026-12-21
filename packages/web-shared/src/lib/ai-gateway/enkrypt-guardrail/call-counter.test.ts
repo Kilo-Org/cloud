@@ -118,6 +118,24 @@ describe('Enkrypt call counter', () => {
     expect(pipelines()).toBe(1);
   });
 
+  it('uses the lowercase organization id for its buckets', async () => {
+    const { store, counts } = memoryStore();
+    const organizationId = '00000000-0000-4000-8000-00000000000a';
+
+    await expect(
+      recordEnkryptCalls(new Map([[MINUTE_OF_NOW, 2]]), store, organizationId.toUpperCase())
+    ).resolves.toEqual(new Map([[MINUTE_OF_NOW, 2]]));
+
+    expect(counts.get(enkryptOrganizationCallsMinuteRedisKey(organizationId, MINUTE_OF_NOW))).toBe(
+      2
+    );
+    expect(
+      counts.has(
+        enkryptOrganizationCallsMinuteRedisKey(organizationId.toUpperCase(), MINUTE_OF_NOW)
+      )
+    ).toBe(false);
+  });
+
   it('writes nothing without calls', async () => {
     const { store, pipelines } = memoryStore();
     await expect(recordEnkryptCalls(new Map(), store)).resolves.toBeNull();
@@ -318,6 +336,20 @@ describe('Enkrypt call rate limiter', () => {
     expect(get).toHaveBeenCalledWith(organizationBKey);
     expect(limiter.tryAcquire(2, 'org-b')).toBe(true);
     expect(limiter.tryAcquire(2, 'org-b')).toBe(false);
+  });
+
+  it('shares one limit state and key across casings of an organization id', async () => {
+    const now = NOW;
+    const organizationId = '00000000-0000-4000-8000-00000000000a';
+    const key = enkryptOrganizationCallsMinuteRedisKey(organizationId, MINUTE_OF_NOW);
+    const { store, get } = rateStore();
+    const limiter = createEnkryptCallRateLimiter(store, () => now);
+
+    expect(limiter.tryAcquire(2, organizationId)).toBe(true);
+    expect(limiter.tryAcquire(2, organizationId.toUpperCase())).toBe(true);
+    expect(limiter.tryAcquire(2, organizationId)).toBe(false);
+    await flushPromises();
+    expect(get).toHaveBeenCalledWith(key);
   });
 
   it('admits calls up to the limit within a minute, counting its own', async () => {

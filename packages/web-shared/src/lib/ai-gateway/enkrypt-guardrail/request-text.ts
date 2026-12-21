@@ -4,6 +4,7 @@ import {
   ReasoningDetailType,
   type ReasoningDetailUnion,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-details';
+import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import type {
   GatewayGenerateContentRequest,
   GatewayMessagesRequest,
@@ -14,7 +15,6 @@ import type {
   GatewayResponsesRequest,
   MessageWithReasoning,
   OpenRouterChatCompletionRequest,
-  OpenRouterPlugin,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
 type Text = string | null | undefined;
@@ -91,6 +91,14 @@ function jsonType(value: JsonValue): string {
     : 'content';
 }
 
+function unknownList(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function stringList(value: unknown): string[] {
+  return unknownList(value).flatMap(each => (typeof each === 'string' ? [each] : []));
+}
+
 function jsonTexts(value: JsonValue | undefined): Text[] {
   if (typeof value === 'string') return [value];
   if (Array.isArray(value)) return value.flatMap(jsonTexts);
@@ -133,26 +141,40 @@ type ChatContentPart =
 function chatPartPieces(role: string, part: ChatContentPart): Piece[] {
   switch (part.type) {
     case 'text':
-      return [piece(role, [part.text])];
+      return [piece(role, [typeof part.text === 'string' ? part.text : jsonText(part.text)])];
     case 'refusal':
-      return [piece(`${role} refusal`, [part.refusal])];
+      return [
+        piece(`${role} refusal`, [
+          typeof part.refusal === 'string' ? part.refusal : jsonText(part.refusal),
+        ]),
+      ];
     case 'image_url':
       return [omitted(`${role} image`)];
     case 'input_audio':
       return [omitted(`${role} audio`)];
-    case 'file':
-      return [namedFile(`${role} file`, part.file.filename)];
+    case 'file': {
+      const file: unknown = part.file;
+      const filename =
+        isRecord(file) && typeof file.filename === 'string' ? file.filename : undefined;
+      return [namedFile(`${role} file`, filename)];
+    }
     default:
       return unrecognized(role, part);
   }
 }
 
-function chatContentPieces(
-  role: string,
-  content: string | ChatContentPart[] | null | undefined
-): Piece[] {
+function chatContentPieces(role: string, content: unknown): Piece[] {
   if (typeof content === 'string') return [piece(role, [content])];
-  return content ? content.flatMap(part => chatPartPieces(role, part)) : [];
+  if (content == null) return [];
+  if (!Array.isArray(content)) {
+    const text = jsonText(content);
+    return text === undefined ? [] : [piece(role, [text])];
+  }
+  return content.flatMap(part => {
+    if (typeof part === 'string') return [piece(`${role} content`, [part])];
+    if (!isRecord(part)) return [];
+    return chatPartPieces(role, part as unknown as ChatContentPart);
+  });
 }
 
 /** Summaries restate the raw reasoning, and encrypted reasoning cannot be read. */
@@ -269,9 +291,7 @@ function chatCompletionsParts(body: OpenRouterChatCompletionRequest): ScanPieces
     system: body.messages.slice(0, instructions).flatMap(chatMessageItems),
     conversation: [
       ...body.messages.slice(instructions).flatMap(chatMessageItems),
-      ...(body.prediction
-        ? [chatContentPieces('prediction', body.prediction.content as string | ChatContentPart[])]
-        : []),
+      ...(body.prediction ? [chatContentPieces('prediction', body.prediction.content)] : []),
     ],
   };
 }
@@ -610,22 +630,36 @@ function responsesPartPieces(header: string, part: ResponsesMessagePart): Piece[
   switch (part.type) {
     case 'input_text':
     case 'output_text':
-      return [piece(header, [part.text])];
+      return [piece(header, [typeof part.text === 'string' ? part.text : jsonText(part.text)])];
     case 'refusal':
-      return [piece(`${header} refusal`, [part.refusal])];
+      return [
+        piece(`${header} refusal`, [
+          typeof part.refusal === 'string' ? part.refusal : jsonText(part.refusal),
+        ]),
+      ];
     case 'input_image':
       return [omitted(`${header} image`)];
     case 'input_file':
-      return [namedFile(`${header} file`, part.filename)];
+      return [
+        namedFile(`${header} file`, typeof part.filename === 'string' ? part.filename : undefined),
+      ];
     default:
       return unrecognized(header, part);
   }
 }
 
-function responsesContentPieces(header: string, content: string | ResponsesMessagePart[]): Piece[] {
-  return typeof content === 'string'
-    ? [piece(header, [content])]
-    : content.flatMap(part => responsesPartPieces(header, part));
+function responsesContentPieces(header: string, content: unknown): Piece[] {
+  if (typeof content === 'string') return [piece(header, [content])];
+  if (content == null) return [];
+  if (!Array.isArray(content)) {
+    const text = jsonText(content);
+    return text === undefined ? [] : [piece(header, [text])];
+  }
+  return content.flatMap(part => {
+    if (typeof part === 'string') return [piece(`${header} content`, [part])];
+    if (!isRecord(part)) return [];
+    return responsesPartPieces(header, part as unknown as ResponsesMessagePart);
+  });
 }
 
 type ComputerAction = NonNullable<OpenAI.Responses.ResponseComputerToolCall['action']>;
@@ -671,23 +705,34 @@ function responsesItemPieces(item: OpenAI.Responses.ResponseInputItem): Piece[] 
         ),
       ];
     case 'web_search_call': {
-      const action = item.action as {
-        type: string;
-        query?: string;
-        queries?: string[];
-        url?: string;
-        pattern?: string;
-      };
+      const action: unknown = item.action;
+      if (!isRecord(action)) return [toolCall('assistant', 'web_search', jsonText(action))];
       if (action.type === 'search') {
+        const query = typeof action.query === 'string' ? action.query : undefined;
         return [
-          toolCall('assistant', 'web_search', [action.query, ...(action.queries ?? [])].join('\n')),
+          toolCall('assistant', 'web_search', [query, ...stringList(action.queries)].join('\n')),
         ];
       }
       if (action.type === 'open_page') {
-        return [toolCall('assistant', 'web_search', action.url)];
+        return [
+          toolCall(
+            'assistant',
+            'web_search',
+            typeof action.url === 'string' ? action.url : jsonText(action)
+          ),
+        ];
       }
       if (action.type === 'find_in_page') {
-        return [toolCall('assistant', 'web_search', [action.url, action.pattern].join('\n'))];
+        return [
+          toolCall(
+            'assistant',
+            'web_search',
+            [
+              typeof action.url === 'string' ? action.url : undefined,
+              typeof action.pattern === 'string' ? action.pattern : undefined,
+            ].join('\n')
+          ),
+        ];
       }
       return [toolCall('assistant', 'web_search', jsonText(action))];
     }
@@ -710,15 +755,18 @@ function responsesItemPieces(item: OpenAI.Responses.ResponseInputItem): Piece[] 
         ),
       ];
     case 'local_shell_call': {
-      const action = item.action as typeof item.action & {
-        env?: Record<string, string>;
-        working_directory?: string;
-      };
+      const action: unknown = item.action;
+      if (!isRecord(action)) {
+        return [piece('assistant tool call: local_shell', [jsonText(action)])];
+      }
+      const command = Array.isArray(action.command)
+        ? stringList(action.command).join(' ')
+        : jsonText(action.command);
       return [
         piece('assistant tool call: local_shell', [
-          action.command.join(' '),
+          command,
           jsonText(action.env),
-          action.working_directory,
+          typeof action.working_directory === 'string' ? action.working_directory : undefined,
         ]),
       ];
     }
@@ -787,11 +835,15 @@ function responsesPromptVariableItems(name: string, value: unknown): Item[] {
   const partPieces = (part: unknown): Piece[] => {
     if (typeof part === 'string') return [piece(header, [part])];
     if (part === null || typeof part !== 'object') return [];
-    const pieces = responsesPartPieces(header, part as ResponsesMessagePart);
-    return pieces.length > 0 ? pieces : [piece(header, [jsonText(part)])];
+    if (!isRecord(part)) return [piece(header, [jsonText(part)])];
+    const pieces = responsesPartPieces(header, part as unknown as ResponsesMessagePart);
+    const carriesText = pieces.some(
+      ({ texts }) => texts === null || texts.some(text => text?.trim())
+    );
+    return carriesText ? pieces : [piece(header, [jsonText(part)])];
   };
   if (typeof value === 'string') return [[piece(header, [value])]];
-  if (Array.isArray(value)) return [value.flatMap(partPieces)];
+  if (Array.isArray(value)) return [unknownList(value).flatMap(partPieces)];
   if (value !== null && typeof value === 'object') return [partPieces(value)];
   return [];
 }
@@ -800,7 +852,9 @@ function responsesParts(body: GatewayResponsesRequest): ScanPieces {
   const { input } = body;
   const items = typeof input === 'string' ? [] : (input ?? []);
   const instructions = leadingInstructionCount(items, isInstructionItem);
-  const prompt = (body as { prompt?: { variables?: Record<string, unknown> } | null }).prompt;
+  const prompt: unknown = 'prompt' in body ? body.prompt : undefined;
+  const variables: Record<string, unknown> =
+    isRecord(prompt) && isRecord(prompt.variables) ? prompt.variables : {};
   return {
     tools: [
       ...(body.tools ?? []).flatMap(responsesToolDefinitionItems),
@@ -808,7 +862,7 @@ function responsesParts(body: GatewayResponsesRequest): ScanPieces {
     ],
     system: [
       [piece('instructions', [body.instructions])],
-      ...Object.entries(prompt?.variables ?? {}).flatMap(([name, value]) =>
+      ...Object.entries(variables).flatMap(([name, value]) =>
         responsesPromptVariableItems(name, value)
       ),
       ...items.slice(0, instructions).map(responsesItemPieces),
@@ -933,10 +987,18 @@ type Item = Piece[];
 /** Pieces grouped by the tool definition or item they came from. */
 type ScanPieces = { tools: ToolPieces[]; system: Item[]; conversation: Item[] };
 
-function pluginItems(plugins: OpenRouterPlugin[] | undefined): Item[] {
-  return (plugins ?? []).map(plugin => [
-    piece(plugin.id ? `plugin: ${plugin.id}` : 'plugin', [jsonText(plugin)]),
-  ]);
+function pluginItems(plugins: unknown): Item[] {
+  const list: unknown[] =
+    plugins === undefined || plugins === null
+      ? []
+      : Array.isArray(plugins)
+        ? unknownList(plugins)
+        : [plugins];
+  return list.flatMap(plugin => {
+    if (!isRecord(plugin)) return [];
+    const id = typeof plugin.id === 'string' ? plugin.id : '';
+    return [[piece(id ? `plugin: ${id}` : 'plugin', [jsonText(plugin)])]];
+  });
 }
 
 function scanPieces(request: GatewayRequest): ScanPieces {

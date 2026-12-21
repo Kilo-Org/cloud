@@ -112,9 +112,10 @@ export function scanLogFields(scan: EnkryptScanContext) {
 
 /**
  * `skip`: no scan gates the request, because the organization has no guardrail or its detectors
- * only log. `fail_open`: Enkrypt failed, so the content was let through unscanned; see
- * `failureVerdict`. `unavailable`: the guardrail could not run for a reason of Kilo's own, such as
- * an invalid configuration or a missing API key, so the content was rejected.
+ * only log. `fail_open`: Enkrypt failed transiently, so the content was let through unscanned; see
+ * `failureVerdict`. `unavailable`: the guardrail could not scan for a reason that fails closed,
+ * such as an invalid configuration, a missing API key, a request Enkrypt rejected, or its rate
+ * limit, so the content was rejected.
  */
 export type EnkryptGuardrailVerdict =
   | { action: 'skip' }
@@ -530,8 +531,9 @@ export async function scanRequest(
       }
     : undefined;
   // A failed call is deliberately not retried, even when the failure looks transient. Retrying
-  // within the request multiplies the load on Enkrypt exactly when it is struggling; the failed
-  // content fails open instead and is rescanned once its short-lived cached verdict expires.
+  // within the request multiplies the load on Enkrypt exactly when it is struggling; content
+  // whose scan failed transiently fails open instead and is rescanned once its short-lived cached
+  // verdict expires.
   const attempt = await detectOnce(body, signal, { ...deps, apiKey }, requestLog);
   const latencyMs = Math.round(performance.now() - startedAt);
   if (attempt.kind === 'failed' && attempt.error === 'timeout') warnedTimeout(deps.deadline);

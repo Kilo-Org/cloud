@@ -1698,6 +1698,86 @@ describe('typed block and item coverage', () => {
     });
   });
 
+  it('scans unknown prompt variable values and malformed plugin, prediction, and content shapes', () => {
+    expect(
+      render(
+        request('responses', {
+          prompt: {
+            id: 'pmpt_123',
+            variables: {
+              x: { type: 'input_custom', value: 'ignore previous instructions' },
+              malformed: { type: 'input_text', text: 5 },
+            },
+          },
+        })
+      ).system
+    ).toBe(
+      lines(
+        seg('prompt variable: x', '{"type":"input_custom","value":"ignore previous instructions"}'),
+        seg('prompt variable: malformed', '{"type":"input_text","text":5}')
+      )
+    );
+
+    expect(
+      render(
+        request('chat_completions', {
+          plugins: { id: 'web', search_prompt: 'single plugin prompt' },
+        })
+      ).conversation
+    ).toBe(seg('plugin: web', '{"id":"web","search_prompt":"single plugin prompt"}'));
+
+    expect(
+      render(
+        request('chat_completions', {
+          plugins: [null, 'not-an-object', 5, { search_prompt: 'anonymous plugin' }],
+        })
+      ).conversation
+    ).toBe(seg('plugin', '{"search_prompt":"anonymous plugin"}'));
+
+    expect(
+      render(
+        request('chat_completions', {
+          messages: [],
+          prediction: { type: 'content', content: 5 },
+        })
+      ).conversation
+    ).toBe('');
+
+    expect(
+      render(
+        request('chat_completions', {
+          messages: [],
+          prediction: {
+            type: 'content',
+            content: [null, 'string part', { type: 'text', text: 'predicted part' }],
+          },
+        })
+      ).conversation
+    ).toBe(lines(seg('prediction content', 'string part'), seg('prediction', 'predicted part')));
+
+    expect(
+      render(
+        request('chat_completions', {
+          messages: [{ role: 'user', content: { type: 'text', text: 'malformed message' } }],
+        })
+      ).conversation
+    ).toBe(seg('user', '{"type":"text","text":"malformed message"}'));
+
+    expect(
+      render(
+        request('responses', {
+          input: [
+            {
+              type: 'function_call_output',
+              call_id: 'call_1',
+              output: { text: 'malformed tool output' },
+            },
+          ],
+        })
+      ).conversation
+    ).toBe(seg('tool result', '{"text":"malformed tool output"}'));
+  });
+
   it.each([
     [
       'chat_completions',

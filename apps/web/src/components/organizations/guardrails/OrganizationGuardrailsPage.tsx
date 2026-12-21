@@ -358,7 +358,7 @@ function InputGuardrailSection({
   return (
     <GuardrailSection
       title="Input guardrails"
-      description="Check every input with Enkrypt AI, including tool results such as file reads and command output. If Enkrypt is unavailable, requests are sent unscanned rather than rejected."
+      description="Check every input with Enkrypt AI, including tool results such as file reads and command output. If Enkrypt is temporarily unavailable, requests are sent unscanned rather than rejected."
       enabled={draft.enabled}
       onEnabledChange={enabled => onChange(current => ({ ...current, enabled }))}
     >

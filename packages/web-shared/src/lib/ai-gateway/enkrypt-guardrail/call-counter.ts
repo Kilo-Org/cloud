@@ -28,6 +28,14 @@ export function enkryptCallMinute(at: number): number {
   return Math.floor(at / MINUTE_MS);
 }
 
+/**
+ * Organization ids are UUIDs and can arrive in any casing; one spelling keeps every request of an
+ * organization in one bucket and one limiter state.
+ */
+function canonicalOrganizationId(organizationId: string | undefined): string | undefined {
+  return organizationId?.toLowerCase();
+}
+
 type EnkryptCallBatch = {
   organizationId?: string;
   callsByMinute: ReadonlyMap<number, number>;
@@ -44,8 +52,9 @@ async function writeEnkryptCalls(
     const pipeline = target.pipeline();
     const replyIndexes: { organizationId?: string; minute: number; index: number }[] = [];
     let index = 0;
-    for (const { organizationId, callsByMinute } of nonEmpty) {
-      for (const [minute, calls] of callsByMinute) {
+    for (const batch of nonEmpty) {
+      const organizationId = canonicalOrganizationId(batch.organizationId);
+      for (const [minute, calls] of batch.callsByMinute) {
         const globalKey = enkryptCallsMinuteRedisKey(minute);
         pipeline.incrby(globalKey, calls);
         pipeline.expire(globalKey, ENKRYPT_CALL_COUNT_TTL_SECONDS);
@@ -103,9 +112,10 @@ export async function recordEnkryptCalls(
   organizationId?: string
 ): Promise<Map<number, number> | null> {
   if (callsByMinute.size === 0) return null;
-  const counts = await writeEnkryptCalls([{ organizationId, callsByMinute }], store);
+  const canonical = canonicalOrganizationId(organizationId);
+  const counts = await writeEnkryptCalls([{ organizationId: canonical, callsByMinute }], store);
   if (!counts) return null;
-  return counts.get(organizationId) ?? new Map();
+  return counts.get(canonical) ?? new Map();
 }
 
 function replyCount(reply: unknown): number | null {
@@ -160,9 +170,10 @@ export function createEnkryptCallRecorder(
 
   return {
     add(minute, organizationId) {
-      const calls = pending.get(organizationId) ?? new Map<number, number>();
+      const canonical = canonicalOrganizationId(organizationId);
+      const calls = pending.get(canonical) ?? new Map<number, number>();
       calls.set(minute, (calls.get(minute) ?? 0) + 1);
-      pending.set(organizationId, calls);
+      pending.set(canonical, calls);
       if (!next) {
         // Never rejects, so a failed write cannot stop the writes after it.
         next = previous.then(write).catch(() => {});
@@ -286,11 +297,21 @@ export function createEnkryptCallRateLimiter(
   now: () => number = Date.now
 ): EnkryptCallRateLimiter {
   const states = new Map<string | undefined, EnkryptRateLimitState>();
+  let prunedMinute: number | null = null;
 
-  const stateFor = (organizationId: string | undefined): EnkryptRateLimitState => {
+  /** Drops states from earlier minutes, so a long-lived instance holds only this minute's. */
+  const prune = (current: number) => {
+    if (prunedMinute === current) return;
+    prunedMinute = current;
+    for (const [organizationId, state] of states) {
+      if (state.minute !== current) states.delete(organizationId);
+    }
+  };
+
+  const stateFor = (organizationId: string | undefined, current: number): EnkryptRateLimitState => {
     const existing = states.get(organizationId);
     if (existing) return existing;
-    const state = newRateLimitState(enkryptCallMinute(now()));
+    const state = newRateLimitState(current);
     states.set(organizationId, state);
     return state;
   };
@@ -345,14 +366,16 @@ export function createEnkryptCallRateLimiter(
     tryAcquire(callsPerMinute, organizationId) {
       const at = now();
       const current = enkryptCallMinute(at);
-      const state = stateFor(organizationId);
+      prune(current);
+      const canonical = canonicalOrganizationId(organizationId);
+      const state = stateFor(canonical, current);
       if (current !== state.minute) {
         state.minute = current;
         state.admitted = 0;
         state.written = 0;
         state.lastReadAt = Number.NEGATIVE_INFINITY;
       }
-      refresh(state, organizationId, at);
+      refresh(state, canonical, at);
       const counted =
         state.admitted + (state.others?.minute === state.minute ? state.others.calls : 0);
       if (counted >= callsPerMinute) {
@@ -372,7 +395,9 @@ export function createEnkryptCallRateLimiter(
       return true;
     },
     recorded(callsByMinute, countsByMinute, organizationId) {
-      const state = stateFor(organizationId);
+      const current = enkryptCallMinute(now());
+      prune(current);
+      const state = stateFor(canonicalOrganizationId(organizationId), current);
       state.written += callsByMinute.get(state.minute) ?? 0;
       const count = countsByMinute.get(state.minute);
       if (count !== undefined) learn(state, state.minute, count, state.written);

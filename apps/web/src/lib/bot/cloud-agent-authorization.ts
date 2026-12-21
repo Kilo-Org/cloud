@@ -1,6 +1,7 @@
 import 'server-only';
 import { decodeJwt } from 'jose';
 import {
+  botSessionScopeForPlatform,
   OAuthErrorSchema,
   resourceOriginOf,
   TokenExchangeResponseSchema,
@@ -10,10 +11,11 @@ import {
   UTS_TOKEN_PATH,
   UTS_WORK_GRANT_TOKEN_TYPE,
   UtsAccessTokenClaimsSchema,
+  UtsInstallationTargetSchema,
 } from '@kilocode/uts-contracts';
 import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { utsDeploymentEnvironment } from '@kilocode/web-shared/lib/user/uts-environment-transport';
-import { lookupBotGrant, type BotPlatform } from '@/lib/bot-grants';
+import { lookupBotGrant } from '@/lib/bot-grants';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
   readTextWithinBudget,
@@ -21,20 +23,6 @@ import {
 } from '@/lib/bounded-service-fetch';
 
 const audience = 'cloud-agent-next';
-const sessions = {
-  slack: {
-    launch: 'cloud-agent-next:slack.session.launch',
-    continue: 'cloud-agent-next:slack.session.continue',
-  },
-  github: {
-    launch: 'cloud-agent-next:github-bot.session.launch',
-    continue: 'cloud-agent-next:github-bot.session.continue',
-  },
-  discord: {
-    launch: 'cloud-agent-next:discord.session.launch',
-    continue: 'cloud-agent-next:discord.session.continue',
-  },
-} as const satisfies Record<BotPlatform, { launch: string; continue: string }>;
 const exchangeRequest = { audience: 'uts', scope: UTS_TOKEN_EXCHANGE_STS_SCOPE } as const;
 const refreshMarginSeconds = 15;
 
@@ -82,7 +70,8 @@ export async function botCloudAgentToken(input: {
 }): Promise<string | null> {
   const { platform, integrationId, providerAccountId, subject, organizationId, operation } = input;
   if (platform !== 'slack' && platform !== 'github' && platform !== 'discord') return null;
-  const config = sessions[platform];
+  const scope = botSessionScopeForPlatform(platform, operation);
+  if (scope === null) return null;
   if ((process.env.KILO_STS_WORKLOAD ?? 'web') !== 'web') {
     throw unavailable();
   }
@@ -92,8 +81,9 @@ export async function botCloudAgentToken(input: {
   if (!resource) throw unavailable();
   const { issuer } = UTS_ENDPOINTS[environment];
   if (!providerAccountId) throw new BotCloudAgentReconnectRequired();
-  const scope = config[operation];
-  const target = `installation:${integrationId}`;
+  const parsedTarget = UtsInstallationTargetSchema.safeParse(`installation:${integrationId}`);
+  if (!parsedTarget.success) throw new BotCloudAgentReconnectRequired();
+  const target = parsedTarget.data;
   const signal = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
   try {
     const grantId = await untilAborted(

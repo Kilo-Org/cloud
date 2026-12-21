@@ -2,7 +2,9 @@ import 'server-only';
 import { decodeJwt } from 'jose';
 import { z } from 'zod';
 import {
+  botInferenceScopeForPlatform,
   KILO_GATEWAY_AUDIENCE,
+  parseBotInferenceScope,
   OAuthErrorSchema,
   resourceOriginOf,
   TokenExchangeResponseSchema,
@@ -12,6 +14,7 @@ import {
   UTS_TOKEN_PATH,
   UTS_WORK_GRANT_TOKEN_TYPE,
   UtsAccessTokenClaimsSchema,
+  UtsInstallationTargetSchema,
 } from '@kilocode/uts-contracts';
 import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { utsDeploymentEnvironment } from '@kilocode/web-shared/lib/user/uts-environment-transport';
@@ -22,10 +25,6 @@ import {
   untilAborted,
 } from '@/lib/bounded-service-fetch';
 
-const inference = {
-  slack: 'kilo-gateway:slack.inference',
-  github: 'kilo-gateway:github-bot.inference',
-} as const;
 const exchangeRequest = { audience: 'uts', scope: UTS_TOKEN_EXCHANGE_STS_SCOPE } as const;
 /**
  * The Gateway's refusal body. `access_denied` is the refusal a bot grant gets once its link is no
@@ -57,8 +56,11 @@ export async function botInferenceAuthorization(input: {
   organizationId: string | null;
 }): Promise<{ baseURL: string; fetch: typeof fetch } | null> {
   const { platform, adapter, integrationId, providerAccountId, subject, organizationId } = input;
-  if (platform !== 'slack' && platform !== 'github') return null;
-  const scope = inference[platform];
+  const inferenceScope = botInferenceScopeForPlatform(platform);
+  if (inferenceScope === null) return null;
+  const botScope = parseBotInferenceScope(inferenceScope);
+  if (botScope === null) return null;
+  const scope: string = inferenceScope;
   if (adapter !== platform || (process.env.KILO_STS_WORKLOAD ?? 'web') !== 'web') {
     throw unavailable();
   }
@@ -69,8 +71,16 @@ export async function botInferenceAuthorization(input: {
   if (!resource) throw unavailable();
   const { issuer } = UTS_ENDPOINTS[environment];
   if (!providerAccountId) throw new BotInferenceReconnectRequired();
-  const binding = { platform, integrationId, providerAccountId, subject, organizationId } as const;
-  const target = `installation:${integrationId}`;
+  const parsedTarget = UtsInstallationTargetSchema.safeParse(`installation:${integrationId}`);
+  if (!parsedTarget.success) throw new BotInferenceReconnectRequired();
+  const binding = {
+    platform: botScope.platform,
+    integrationId,
+    providerAccountId,
+    subject,
+    organizationId,
+  } as const;
+  const target = parsedTarget.data;
   const baseURL = `${resource}${gatewayPath}`;
 
   async function exchange() {

@@ -1,5 +1,10 @@
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
 import { STS_WEB_BOT_LINK_VALIDATE } from '@kilocode/sts-contracts';
+import {
+  BOT_RUNTIME_PROVIDER_BY_PURPOSE,
+  BotRuntimePurposeSchema,
+  UtsInstallationTargetSchema,
+} from '@kilocode/uts-contracts';
 import { validateBotGrant } from '@/lib/bot-grants';
 import { z } from 'zod';
 
@@ -10,15 +15,10 @@ const grants = ['ai-gateway', 'cloud-agent-next', 'uts'].map(workload => ({
   caller: workload,
 }));
 const headers = { 'Cache-Control': 'no-store' };
-const platforms = {
-  'slack-bot': 'slack',
-  'github-bot': 'github',
-  'discord-bot': 'discord',
-} as const;
 const inputSchema = z.strictObject({
   subject: z.string().min(1).max(255),
-  purpose: z.enum(['slack-bot', 'github-bot', 'discord-bot']),
-  target: z.templateLiteral(['installation:', z.uuid()]),
+  purpose: BotRuntimePurposeSchema,
+  target: UtsInstallationTargetSchema,
   organizationId: z.uuid().nullable(),
   grantId: z.uuid(),
 });
@@ -39,7 +39,7 @@ export async function POST(request: Request): Promise<Response> {
   const { subject, purpose, target, organizationId, grantId } = input.data;
   const valid = await validateBotGrant({
     subject,
-    platform: platforms[purpose],
+    platform: BOT_RUNTIME_PROVIDER_BY_PURPOSE[purpose],
     integrationId: target.slice('installation:'.length),
     organizationId,
     grantId,

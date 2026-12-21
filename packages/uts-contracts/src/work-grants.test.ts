@@ -1,12 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { UTS_EXCHANGE_POLICY, UTS_SCOPE_REGISTRY } from './scopes';
 import {
+  BOT_INFERENCE_SCOPES,
   BOT_LAUNCH_PURPOSES,
   BOT_RUNTIME_PROVIDER_BY_PURPOSE,
   BOT_SESSION_APPLICATIONS,
   BOT_SESSION_SCOPES,
+  botInferenceScopeForPlatform,
+  botSessionGrantConsent,
+  botSessionScopeForPlatform,
+  BotRuntimePurposePairSchema,
   BotRuntimePurposeSchema,
+  BotRuntimeSessionIdSchema,
   isBotSessionScope,
+  parseBotInferenceScope,
   parseBotSessionScope,
   UtsInstallationTargetSchema,
   WebWorkGrantRevokeSchema,
@@ -40,8 +47,18 @@ describe('WebWorkGrantRevokeSchema', () => {
 
 describe('bot work-grant canonical contract', () => {
   const expected = [
-    { application: 'slack', platform: 'slack', purpose: 'slack-bot' },
-    { application: 'github-bot', platform: 'github', purpose: 'github-bot' },
+    {
+      application: 'slack',
+      platform: 'slack',
+      purpose: 'slack-bot',
+      inferenceScope: 'kilo-gateway:slack.inference',
+    },
+    {
+      application: 'github-bot',
+      platform: 'github',
+      purpose: 'github-bot',
+      inferenceScope: 'kilo-gateway:github-bot.inference',
+    },
     { application: 'discord', platform: 'discord', purpose: 'discord-bot' },
   ] as const;
   const scopes = expected.flatMap(({ application }) =>
@@ -53,7 +70,10 @@ describe('bot work-grant canonical contract', () => {
   it('keeps the application, provider, and purpose mapping canonical', () => {
     expect(BOT_SESSION_APPLICATIONS).toEqual(
       Object.fromEntries(
-        expected.map(({ application, platform, purpose }) => [application, { platform, purpose }])
+        expected.map(entry => {
+          const { application, ...rest } = entry;
+          return [application, rest];
+        })
       )
     );
     expect(BOT_RUNTIME_PROVIDER_BY_PURPOSE).toEqual(
@@ -64,13 +84,52 @@ describe('bot work-grant canonical contract', () => {
     }
   });
 
+  it('derives inference scopes, consent, and purpose pairs from the canonical table', () => {
+    expect(
+      BOT_INFERENCE_SCOPES.map(({ scope, platform, purpose }) => ({ scope, platform, purpose }))
+    ).toEqual([
+      { scope: 'kilo-gateway:slack.inference', platform: 'slack', purpose: 'slack-bot' },
+      {
+        scope: 'kilo-gateway:github-bot.inference',
+        platform: 'github',
+        purpose: 'github-bot',
+      },
+    ]);
+    expect(botInferenceScopeForPlatform('slack')).toBe('kilo-gateway:slack.inference');
+    expect(botInferenceScopeForPlatform('github')).toBe('kilo-gateway:github-bot.inference');
+    expect(botInferenceScopeForPlatform('discord')).toBeNull();
+    expect(parseBotInferenceScope('kilo-gateway:github-bot.inference')).toEqual({
+      application: 'github-bot',
+      platform: 'github',
+      purpose: 'github-bot',
+    });
+    expect(botSessionScopeForPlatform('github', 'continue')).toBe(
+      'cloud-agent-next:github-bot.session.continue'
+    );
+    expect(botSessionGrantConsent('slack')).toEqual({
+      purpose: 'slack-bot',
+      scopes: [
+        'kilo-gateway:slack.inference',
+        'cloud-agent-next:slack.session.launch',
+        'cloud-agent-next:slack.session.continue',
+      ],
+    });
+    expect(
+      BotRuntimePurposePairSchema.safeParse({ purpose: 'discord-bot', provider: 'slack' }).success
+    ).toBe(false);
+    expect(
+      BotRuntimePurposePairSchema.safeParse({ purpose: 'discord-bot', provider: 'discord' })
+    ).toMatchObject({ success: true, data: 'discord-bot' });
+    expect(BotRuntimePurposePairSchema.safeParse({}).success).toBe(true);
+  });
+
   it('derives accepted scopes, parsing, registry entries, and launch purposes', () => {
     expect(BOT_SESSION_SCOPES.map(entry => entry.scope)).toEqual(scopes);
-    for (const expectedEntry of expected) {
+    for (const { application, platform, purpose } of expected) {
       for (const operation of ['session.launch', 'session.continue'] as const) {
-        const scope = `cloud-agent-next:${expectedEntry.application}.${operation}`;
+        const scope = `cloud-agent-next:${application}.${operation}`;
         expect(isBotSessionScope(scope)).toBe(true);
-        expect(parseBotSessionScope(scope)).toEqual({ ...expectedEntry, operation });
+        expect(parseBotSessionScope(scope)).toEqual({ application, platform, purpose, operation });
         expect(UTS_SCOPE_REGISTRY[scope]).toBeDefined();
       }
     }
@@ -105,12 +164,15 @@ describe('bot work-grant canonical contract', () => {
     }
   });
 
-  it('validates installation targets with the canonical lowercase schema', () => {
+  it('validates installation targets and bot-runtime sessions with lowercase schemas', () => {
     const target = `installation:${uuid(4)}`;
     expect(UtsInstallationTargetSchema.safeParse(target).success).toBe(true);
     expect(
       UtsInstallationTargetSchema.safeParse(target.replace('4b1d2c3e', '4B1D2C3E')).success
     ).toBe(false);
+    const session = `workspace_${uuid(4)}`;
+    expect(BotRuntimeSessionIdSchema.safeParse(session).success).toBe(true);
+    expect(BotRuntimeSessionIdSchema.safeParse(session.toUpperCase()).success).toBe(false);
   });
 });
 

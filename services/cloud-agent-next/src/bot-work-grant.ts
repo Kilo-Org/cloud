@@ -1,6 +1,5 @@
 import { stsBrokerProof } from './secrets.js';
 import { STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION } from '@kilocode/sts-contracts';
-import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { CONTROL_PLANE_SESSION_PREFIX } from '@kilocode/session-ingest-contracts';
 import { TRPCError } from '@trpc/server';
 import { decodeJwt } from 'jose';
@@ -16,7 +15,9 @@ import {
   UTS_BOT_RUNTIME_ISSUE_PATH,
   UTS_BOT_RUNTIME_ISSUE_SCOPE,
   BOT_WORK_GRANT_AUDIENCE,
+  type BotRuntimePlatform,
   BotRuntimePurposeSchema,
+  BotRuntimeSessionIdSchema,
   isBotSessionScope,
   parseBotSessionScope,
   UtsInstallationTargetSchema,
@@ -73,13 +74,18 @@ const grantBindingSchema = z.strictObject({
 });
 type InstallationGrantBinding = z.infer<typeof grantBindingSchema>;
 export type BotGrantBinding = InstallationGrantBinding | AutomationRuntimeSource;
+export type BotWorkGrantPlatform =
+  | BotRuntimePlatform
+  | 'security-agent'
+  | 'code-review'
+  | 'webhook';
 export type BotWorkGrant = {
   binding: BotGrantBinding;
-  platform: 'slack' | 'github' | 'discord' | 'security-agent' | 'code-review' | 'webhook';
+  platform: BotWorkGrantPlatform;
   token: string;
   launch?: { sessionId: z.infer<typeof BOT_SESSION_ID>; deadline: number };
 };
-export const BOT_SESSION_ID = cloudAgentSessionIdSchema;
+export const BOT_SESSION_ID = BotRuntimeSessionIdSchema;
 export const botReservationSchema = z.strictObject({
   binding: z.union([grantBindingSchema, AutomationRuntimeSourceSchema]),
   sessionId: BOT_SESSION_ID,

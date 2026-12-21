@@ -11,10 +11,13 @@ import {
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import {
+  BotRuntimePlatformSchema,
+  botSessionGrantConsent,
   UTS_ENDPOINTS,
   UTS_WORK_GRANT_REVOKE_PATH,
   UTS_WORK_GRANT_REVOKE_SCOPE,
-  type WorkflowGrantRequest,
+  UtsInstallationTargetSchema,
+  type BotRuntimePlatform,
 } from '@kilocode/uts-contracts';
 import { matchesUtsEnvironment } from '@kilocode/web-shared/lib/sts-deployment';
 import {
@@ -35,7 +38,7 @@ import {
 import { and, eq, exists, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { webStsDeployment } from '@/lib/internal-api-auth';
 
-export type BotPlatform = 'slack' | 'github' | 'discord';
+export type BotPlatform = BotRuntimePlatform;
 
 type Installation = {
   platform: BotPlatform;
@@ -171,31 +174,9 @@ export function lookupBotGrant(
   return activeGrant(input);
 }
 
-const consent = {
-  slack: {
-    purpose: 'slack-bot',
-    scopes: [
-      'kilo-gateway:slack.inference',
-      'cloud-agent-next:slack.session.launch',
-      'cloud-agent-next:slack.session.continue',
-    ],
-  },
-  github: {
-    purpose: 'github-bot',
-    scopes: [
-      'kilo-gateway:github-bot.inference',
-      'cloud-agent-next:github-bot.session.launch',
-      'cloud-agent-next:github-bot.session.continue',
-    ],
-  },
-  discord: {
-    purpose: 'discord-bot',
-    scopes: [
-      'cloud-agent-next:discord.session.launch',
-      'cloud-agent-next:discord.session.continue',
-    ],
-  },
-} satisfies Record<BotPlatform, Pick<WorkflowGrantRequest, 'purpose' | 'scopes'>>;
+const consent = Object.fromEntries(
+  BotRuntimePlatformSchema.options.map(platform => [platform, botSessionGrantConsent(platform)])
+) as Record<BotPlatform, ReturnType<typeof botSessionGrantConsent>>;
 
 type BotGrantRow = Pick<
   typeof platform_bot_grants.$inferSelect,
@@ -215,6 +196,10 @@ async function flushRevocations(
     });
     const results = await Promise.allSettled(
       rows.map(async row => {
+        const target = UtsInstallationTargetSchema.safeParse(
+          `installation:${row.platform_integration_id}`
+        );
+        if (!target.success) return false;
         const response = await fetch(`${issuer}${UTS_WORK_GRANT_REVOKE_PATH}`, {
           method: 'POST',
           redirect: 'error',
@@ -223,7 +208,7 @@ async function flushRevocations(
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             grant_id: row.grant_id,
-            target: `installation:${row.platform_integration_id}`,
+            target: target.data,
           }),
         });
         await response.body?.cancel();
@@ -345,9 +330,11 @@ export async function enrollBotGrant(
   if (!(await enrollmentEligible(db, input, setup.environment, credential.binding, false))) {
     return 'denied';
   }
+  const target = UtsInstallationTargetSchema.safeParse(`installation:${input.integrationId}`);
+  if (!target.success) return 'denied';
   const answer = await setup.client.createWorkflowGrant(credential.handle, {
     ...consent[input.platform],
-    target: `installation:${input.integrationId}`,
+    target: target.data,
     ...(input.organizationId === null ? {} : { org: input.organizationId }),
   });
   if (answer.kind !== 'ok') {

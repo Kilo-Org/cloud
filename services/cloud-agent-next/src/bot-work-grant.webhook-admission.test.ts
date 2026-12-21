@@ -1,5 +1,5 @@
 import { STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION } from '@kilocode/sts-contracts';
-import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
+import { BotRuntimeSessionIdSchema } from '@kilocode/uts-contracts';
 import { WEB_PRODUCTION_ORIGINS } from '@kilocode/worker-utils/web-internal-credential';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from './types.js';
@@ -49,8 +49,14 @@ beforeEach(() => readStsToken.mockReset());
 afterEach(() => vi.unstubAllGlobals());
 
 describe('bot session id contract', () => {
-  it('reuses the canonical cloud agent session id schema', () => {
-    expect(BOT_SESSION_ID).toBe(cloudAgentSessionIdSchema);
+  it('reuses the canonical lowercase bot runtime session id schema', () => {
+    expect(BOT_SESSION_ID).toBe(BotRuntimeSessionIdSchema);
+    expect(BOT_SESSION_ID.safeParse('workspace_33333333-3333-4333-8333-333333333333').success).toBe(
+      true
+    );
+    expect(BOT_SESSION_ID.safeParse('workspace_33333333-3333-4333-8333-33333333333A').success).toBe(
+      false
+    );
   });
 });
 

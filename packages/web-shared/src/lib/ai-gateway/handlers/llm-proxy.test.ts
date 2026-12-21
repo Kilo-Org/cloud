@@ -1595,6 +1595,9 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
           expect((await infer({ aud: 'kilo-api' })).status).toBe(403);
           expect((await infer({ scope: 'kilo-gateway:inference' })).status).toBe(403);
           expect((await infer({ target: 'installation:not-a-uuid' })).status).toBe(403);
+          expect(
+            (await infer({ target: 'installation:4B1D2C3E-5F6A-4B7C-8D9E-000000000001' })).status
+          ).toBe(403);
           expect((await infer({ client_id: 'kilo-cli' })).status).toBe(403);
           expect((await infer({ exp: Math.floor(Date.now() / 1000) + 301 })).status).toBe(403);
           expect((await infer({ sid: revokedGrantId })).status).toBe(401);

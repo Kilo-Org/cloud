@@ -1,8 +1,13 @@
 import { validateBotGrantPayer } from '@/lib/bot-grants';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
-import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { STS_WEB_CLOUD_AGENT_BOT_AUTHORIZE } from '@kilocode/sts-contracts';
+import {
+  BOT_RUNTIME_PROVIDER_BY_PURPOSE,
+  BotRuntimePurposeSchema,
+  BotRuntimeSessionIdSchema,
+  UtsInstallationTargetSchema,
+} from '@kilocode/uts-contracts';
 import { isGatewayModelAvailable } from '@kilocode/web-shared/lib/ai-gateway/handlers/model-validation';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
@@ -17,20 +22,15 @@ const grants = [
     caller: 'cloud-agent-next',
   },
 ];
-const platformByPurpose = {
-  'slack-bot': 'slack',
-  'github-bot': 'github',
-  'discord-bot': 'discord',
-} as const;
 const admission = z
   .strictObject({
     grantId: z.uuid(),
     subject: z.string().min(1).max(255),
-    purpose: z.enum(['slack-bot', 'github-bot', 'discord-bot']),
-    target: z.templateLiteral(['installation:', z.uuid()]),
+    purpose: BotRuntimePurposeSchema,
+    target: UtsInstallationTargetSchema,
     organizationId: z.uuid().nullable(),
     phase: z.enum(['prepare', 'initiate', 'continue']),
-    cloudAgentSessionId: cloudAgentSessionIdSchema,
+    cloudAgentSessionId: BotRuntimeSessionIdSchema,
     modelId: z.string().min(1).max(255).optional(),
   })
   .refine(input => input.phase === 'continue' || input.modelId !== undefined);
@@ -68,7 +68,7 @@ export async function POST(request: Request): Promise<Response> {
       cloudAgentSessionId,
       modelId,
     } = parsed.data;
-    const platform = platformByPurpose[purpose];
+    const platform = BOT_RUNTIME_PROVIDER_BY_PURPOSE[purpose];
     const [grantResult, sessionResult, modelResult, eligibilityResult] = await Promise.allSettled([
       validateBotGrantPayer({
         platform,

@@ -1,4 +1,6 @@
 import {
+  BOT_RUNTIME_PROVIDER_BY_PURPOSE,
+  UtsInstallationTargetSchema,
   type UtsEnvironment,
   type WorkGrantExchangeRule,
   utsScopeEntry,
@@ -591,14 +593,12 @@ export function workSources(
                       )
                     )
                   ),
-                  /^installation:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(
-                    target
-                  )
+                  UtsInstallationTargetSchema.safeParse(target).success
                     ? and(
                         eq(s.kind, 'installation'),
                         eq(g.requestingWorkload, 'web'),
                         isNull(s.parentGrantId),
-                        inArray(g.purpose, ['slack-bot', 'github-bot', 'discord-bot'])
+                        inArray(g.purpose, Object.keys(BOT_RUNTIME_PROVIDER_BY_PURPOSE))
                       )
                     : undefined
                 )

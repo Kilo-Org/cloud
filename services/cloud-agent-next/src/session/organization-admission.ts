@@ -8,6 +8,7 @@ import {
   latestBillingOrganizationSeatPurchaseStatus,
 } from '@kilocode/db/organization-entitlement';
 import { classifyOrganizationEntitlement } from '@kilocode/organization-entitlement';
+import type { BotRuntimePlatform } from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
 import { and, eq, isNull } from 'drizzle-orm';
 
@@ -43,7 +44,7 @@ export type AutomationAdmissionOrigin =
  */
 export function automationAdmissionOrigin(input: {
   internalServiceWorkload?: string;
-  botGrantPlatform?: 'slack' | 'github' | 'discord' | 'security-agent' | 'code-review' | 'webhook';
+  botGrantPlatform?: BotRuntimePlatform | 'security-agent' | 'code-review' | 'webhook';
   /** The session's creation label, which also names a legacy caller with no STS workload. */
   createdOnPlatform?: string;
 }): AutomationAdmissionOrigin | null {

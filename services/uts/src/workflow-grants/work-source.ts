@@ -1,4 +1,5 @@
 import {
+  isBotRuntimePurpose,
   KILO_WEB_CLIENT_ID,
   SecurityPrincipalRequestSchema,
   type TokenExchangeResponse,
@@ -53,10 +54,7 @@ export function workSourceEnrollment(input: {
       UtsSecurityConfigTargetSchema.safeParse(target).success) ||
     (purpose === 'code-review' && UtsReviewInstallationTargetSchema.safeParse(target).success);
   if (!root && (purpose === 'security-auto-analysis' || purpose === 'code-review')) return null;
-  if (
-    (purpose === 'slack-bot' || purpose === 'github-bot' || purpose === 'discord-bot') &&
-    !UtsInstallationTargetSchema.safeParse(target).success
-  ) {
+  if (isBotRuntimePurpose(purpose) && !UtsInstallationTargetSchema.safeParse(target).success) {
     return null;
   }
   for (const [actor, rules] of actorRules) {

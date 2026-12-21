@@ -64,11 +64,112 @@ export type BotSessionOperation = (typeof BOT_SESSION_OPERATIONS)[number];
  * The scope registry, exchange policy, and Cloud Agent runtime all derive from this table.
  */
 export const BOT_SESSION_APPLICATIONS = {
-  slack: { platform: 'slack', purpose: 'slack-bot' },
-  'github-bot': { platform: 'github', purpose: 'github-bot' },
+  slack: {
+    platform: 'slack',
+    purpose: 'slack-bot',
+    inferenceScope: 'kilo-gateway:slack.inference',
+  },
+  'github-bot': {
+    platform: 'github',
+    purpose: 'github-bot',
+    inferenceScope: 'kilo-gateway:github-bot.inference',
+  },
   discord: { platform: 'discord', purpose: 'discord-bot' },
-} as const satisfies Record<string, { platform: BotRuntimePlatform; purpose: BotRuntimePurpose }>;
+} as const satisfies Record<
+  string,
+  { platform: BotRuntimePlatform; purpose: BotRuntimePurpose; inferenceScope?: string }
+>;
 export type BotSessionApplication = keyof typeof BOT_SESSION_APPLICATIONS;
+export const BOT_SESSION_APPLICATION_KEYS = Object.keys(
+  BOT_SESSION_APPLICATIONS
+) as BotSessionApplication[];
+
+function inferenceScopeOf(application: BotSessionApplication): string | undefined {
+  const entry = BOT_SESSION_APPLICATIONS[application];
+  return 'inferenceScope' in entry ? entry.inferenceScope : undefined;
+}
+
+export const BOT_APPLICATION_BY_PLATFORM = Object.fromEntries(
+  BOT_SESSION_APPLICATION_KEYS.map(application => [
+    BOT_SESSION_APPLICATIONS[application].platform,
+    application,
+  ])
+) as Record<BotRuntimePlatform, BotSessionApplication>;
+
+type BotInferenceApplication = {
+  [A in BotSessionApplication]: (typeof BOT_SESSION_APPLICATIONS)[A] extends {
+    inferenceScope: string;
+  }
+    ? A
+    : never;
+}[BotSessionApplication];
+
+function hasInferenceScope(
+  application: BotSessionApplication
+): application is BotInferenceApplication {
+  return inferenceScopeOf(application) !== undefined;
+}
+
+export const BOT_INFERENCE_SCOPES = BOT_SESSION_APPLICATION_KEYS.flatMap(application => {
+  const scope = inferenceScopeOf(application);
+  if (scope === undefined || !hasInferenceScope(application)) return [];
+  const entry = BOT_SESSION_APPLICATIONS[application];
+  return [{ scope, application, platform: entry.platform, purpose: entry.purpose }];
+});
+type BotInferenceScopeEntry = (typeof BOT_INFERENCE_SCOPES)[number];
+
+export function botSessionApplicationForPlatform(platform: string): BotSessionApplication | null {
+  const parsed = BotRuntimePlatformSchema.safeParse(platform);
+  return parsed.success ? BOT_APPLICATION_BY_PLATFORM[parsed.data] : null;
+}
+
+export function botSessionScopeForPlatform(
+  platform: string,
+  operation: 'launch' | 'continue'
+): string | null {
+  const application = botSessionApplicationForPlatform(platform);
+  return application === null
+    ? null
+    : botSessionScope(application, operation === 'launch' ? 'session.launch' : 'session.continue');
+}
+
+export function botInferenceScopeForPlatform(platform: string): string | null {
+  const parsed = BotRuntimePlatformSchema.safeParse(platform);
+  if (!parsed.success) return null;
+  return BOT_INFERENCE_SCOPES.find(entry => entry.platform === parsed.data)?.scope ?? null;
+}
+
+export function parseBotInferenceScope(scope: string): {
+  application: BotInferenceScopeEntry['application'];
+  platform: BotInferenceScopeEntry['platform'];
+  purpose: BotInferenceScopeEntry['purpose'];
+} | null {
+  const entry = BOT_INFERENCE_SCOPES.find(candidate => candidate.scope === scope);
+  return entry === undefined
+    ? null
+    : { application: entry.application, platform: entry.platform, purpose: entry.purpose };
+}
+
+export function botSessionGrantConsent(platform: BotRuntimePlatform): {
+  purpose: BotRuntimePurpose;
+  scopes: string[];
+} {
+  const application = BOT_APPLICATION_BY_PLATFORM[platform];
+  const inferenceScope = inferenceScopeOf(application);
+  return {
+    purpose: BOT_SESSION_APPLICATIONS[application].purpose,
+    scopes: [
+      ...(inferenceScope === undefined ? [] : [inferenceScope]),
+      ...BOT_SESSION_SCOPES.filter(entry => entry.application === application).map(
+        entry => entry.scope
+      ),
+    ],
+  };
+}
+
+export function isBotRuntimePurpose(purpose: string): purpose is BotRuntimePurpose {
+  return BotRuntimePurposeSchema.safeParse(purpose).success;
+}
 
 export function botSessionScope(
   application: BotSessionApplication,
@@ -77,14 +178,13 @@ export function botSessionScope(
   return `${BOT_WORK_GRANT_AUDIENCE}:${application}.${operation}`;
 }
 
-export const BOT_SESSION_SCOPES = (
-  Object.keys(BOT_SESSION_APPLICATIONS) as BotSessionApplication[]
-).flatMap(application =>
+export const BOT_SESSION_SCOPES = BOT_SESSION_APPLICATION_KEYS.flatMap(application =>
   BOT_SESSION_OPERATIONS.map(operation => ({
     scope: botSessionScope(application, operation),
     application,
     operation,
-    ...BOT_SESSION_APPLICATIONS[application],
+    platform: BOT_SESSION_APPLICATIONS[application].platform,
+    purpose: BOT_SESSION_APPLICATIONS[application].purpose,
   }))
 );
 
@@ -118,17 +218,28 @@ type BotLaunchPurposes = {
   [A in BotSessionApplication as BotLaunchScope<A>]: BotApplicationPurpose<A>;
 };
 export const BOT_LAUNCH_PURPOSES = Object.fromEntries(
-  (Object.keys(BOT_SESSION_APPLICATIONS) as BotSessionApplication[]).map(application => [
+  BOT_SESSION_APPLICATION_KEYS.map(application => [
     botSessionScope(application, 'session.launch'),
     BOT_SESSION_APPLICATIONS[application].purpose,
   ])
 ) as BotLaunchPurposes;
 export const BOT_RUNTIME_PROVIDER_BY_PURPOSE = Object.fromEntries(
-  (Object.keys(BOT_SESSION_APPLICATIONS) as BotSessionApplication[]).map(application => [
+  BOT_SESSION_APPLICATION_KEYS.map(application => [
     BOT_SESSION_APPLICATIONS[application].purpose,
     BOT_SESSION_APPLICATIONS[application].platform,
   ])
 ) as Record<BotRuntimePurpose, BotRuntimePlatform>;
+export const BotRuntimePurposePairSchema = z.union([
+  z
+    .strictObject({ purpose: z.undefined().optional(), provider: z.undefined().optional() })
+    .transform((): undefined => undefined),
+  ...Object.entries(BOT_RUNTIME_PROVIDER_BY_PURPOSE).map(([purpose, provider]) =>
+    z
+      .strictObject({ purpose: z.literal(purpose), provider: z.literal(provider) })
+      .transform((): BotRuntimePurpose => purpose as BotRuntimePurpose)
+  ),
+]);
+export type BotRuntimePurposePair = z.infer<typeof BotRuntimePurposePairSchema>;
 export const BotRuntimeClaimFields = {
   bot_purpose: BotRuntimePurposeSchema.optional(),
   bot_provider: BotRuntimePlatformSchema.optional(),

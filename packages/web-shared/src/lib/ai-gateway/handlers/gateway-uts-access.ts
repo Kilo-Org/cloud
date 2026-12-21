@@ -7,6 +7,8 @@ import {
 } from '@kilocode/verify';
 import {
   BOUNCER_WATCH_BOT,
+  BotRuntimePurposePairSchema,
+  BotRuntimeSessionIdSchema,
   GATEWAY_CI_BOTS,
   type InternalBotGrant,
   isInteractiveUserUtsGrant,
@@ -17,10 +19,12 @@ import {
   KWF_INFERENCE_GRANTS,
   isServiceAccountUserId,
   matchesInternalBotGrant,
+  parseBotInferenceScope,
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_RUNTIME_DELEGATION_ACTOR,
   THIRD_PARTY_CLIENTS,
   utsScopeEntry,
+  UtsInstallationTargetSchema,
 } from '@kilocode/uts-contracts';
 import { BENCHMARK_BOT_GRANT } from '../../user/benchmark-bot-grant';
 import { WORKSPACE_SESSION_ID_PREFIX } from '@kilocode/worker-utils/cloud-agent-authority';
@@ -31,25 +35,8 @@ const SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 const scopeEntry = utsScopeEntry(SCOPE);
 const PROFILE_SCOPE_ENTRY = utsScopeEntry(KILO_GATEWAY_PROFILE_READ_SCOPE);
 const GATEWAY_INFERENCE_ACTORS: readonly string[] = [UTS_RUNTIME_DELEGATION_ACTOR];
-const SLACK_SCOPE = 'kilo-gateway:slack.inference';
-const GITHUB_SCOPE = 'kilo-gateway:github-bot.inference';
 const BOT_ROUTE = { actorWorkloads: ['web'] } as const;
-const installationTarget = z.templateLiteral(['installation:', z.uuid()]);
-const botPurposePair = z.union([
-  z
-    .strictObject({ purpose: z.undefined(), provider: z.undefined() })
-    .transform((): undefined => undefined),
-  z
-    .strictObject({ purpose: z.literal('slack-bot'), provider: z.literal('slack') })
-    .transform(pair => pair.purpose),
-  z
-    .strictObject({ purpose: z.literal('github-bot'), provider: z.literal('github') })
-    .transform(pair => pair.purpose),
-  z
-    .strictObject({ purpose: z.literal('discord-bot'), provider: z.literal('discord') })
-    .transform(pair => pair.purpose),
-]);
-export type GatewayBotPurpose = Exclude<z.infer<typeof botPurposePair>, undefined>;
+export type GatewayBotPurpose = Exclude<z.infer<typeof BotRuntimePurposePairSchema>, undefined>;
 
 /** A UUID in one spelling, so a token's organization and a request header compare equal. */
 function canonicalUuid(value: string): string | null {
@@ -156,7 +143,10 @@ export function gatewayUtsRequest(
 ): { scope: string; inspection: BearerInspection | null } {
   const inspection = chat?.allowBot ? inspectBearerScope(authorization) : null;
   const hint = inspection?.scopeHint;
-  const scope = hint === SLACK_SCOPE || hint === GITHUB_SCOPE ? hint : SCOPE;
+  let scope: string = SCOPE;
+  if (typeof hint === 'string' && parseBotInferenceScope(hint) !== null) {
+    scope = hint;
+  }
   return { scope, inspection };
 }
 
@@ -371,9 +361,11 @@ export async function decideGatewayUtsAccess(
     }
   }
   if (scope !== SCOPE) {
-    const target = installationTarget.safeParse(claims.target);
+    const target = UtsInstallationTargetSchema.safeParse(claims.target);
+    const botScope = parseBotInferenceScope(scope);
     if (
       !ci?.allowBot ||
+      !botScope ||
       clientId !== KILO_WEB_CLIENT_ID ||
       !actor ||
       !BOT_ROUTE.actorWorkloads.some(workload => workload === actor.sub) ||
@@ -403,7 +395,7 @@ export async function decideGatewayUtsAccess(
       organizationId: org,
       target: target.data,
       grantId: claims.sid,
-      purpose: scope === SLACK_SCOPE ? 'slack-bot' : 'github-bot',
+      purpose: botScope.purpose,
     } as const;
   }
   // The bot runtime lease UTS mints for a Cloud Agent session: the linked user stays the
@@ -425,6 +417,7 @@ export async function decideGatewayUtsAccess(
       !claims.sid ||
       !z.uuid().safeParse(claims.workflow_root).success ||
       claims.workflow_root === claims.sid ||
+      !BotRuntimeSessionIdSchema.safeParse(claims.target).success ||
       claims.target !== `${WORKSPACE_SESSION_ID_PREFIX}${claims.sid}`
     ) {
       return insufficientScope('bot_runtime_shape');
@@ -432,7 +425,7 @@ export async function decideGatewayUtsAccess(
     // The issuer signs the bot purpose/provider pair from the validated link. Both
     // absent if a lease predates the pair; a partial or mismatched pair is not a
     // lease this branch serves.
-    const purpose = botPurposePair.safeParse({
+    const purpose = BotRuntimePurposePairSchema.safeParse({
       purpose: claims.bot_purpose,
       provider: claims.bot_provider,
     });

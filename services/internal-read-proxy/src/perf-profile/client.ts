@@ -78,6 +78,7 @@ const SENTRY_TIMEOUT_MS = 15_000;
 const MAX_CONCURRENT_CAPTURES = 4;
 const SENTRY_SPAN_FIELDS = [
   'id',
+  'parent_span',
   'trace',
   'span.description',
   'span.op',
@@ -85,7 +86,6 @@ const SENTRY_SPAN_FIELDS = [
   'span.duration',
   'project',
   'transaction',
-  'transaction.span_id',
   'timestamp',
   'code.filepath',
   'code.lineno',

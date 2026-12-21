@@ -123,11 +123,10 @@ function projectSpan(
   const service = normalizeText(rawService, redact, PERF_PROFILE_MAX_SERVICE_CHARS) || 'unknown';
 
   const rawParent = readScalar(row, [
+    'parent_span',
     'parent_span_id',
     'parentSpanId',
     'parent_span.id',
-    'parent_span',
-    'transaction.span_id',
   ]);
   let parentSpanId: string | undefined;
   if (rawParent !== undefined) {

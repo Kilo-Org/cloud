@@ -245,6 +245,7 @@ function sentrySpansPayload(project: string): unknown {
         {
           trace: 'trace-1',
           id: 'span-a',
+          parent_span: 'parent-0',
           'transaction.span_id': 'parent-0',
           'span.description': `db.query ${SENTRY_TOKEN} a@b.co`,
           'span.op': 'db.sql',
@@ -256,7 +257,7 @@ function sentrySpansPayload(project: string): unknown {
         {
           trace: 'trace-1',
           id: 'span-b',
-          'transaction.span_id': 'span-b',
+          'transaction.span_id': 'parent-0',
           'span.description': 'db.query',
           'span.duration': 30,
           project: 'kilocode-web',
@@ -269,7 +270,8 @@ function sentrySpansPayload(project: string): unknown {
       {
         trace: 'trace-1',
         id: 'span-c',
-        'transaction.span_id': 'span-a',
+        parent_span: 'span-a',
+        'transaction.span_id': 'parent-0',
         'span.description': 'llm.call',
         'span.duration': 100,
         project: 'kilo-cloud-agent',
@@ -438,10 +440,14 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       'db.query [secret] [email]',
     ]);
     const first = trace?.spans.find(span => span.spanId === 'span-a');
+    const second = trace?.spans.find(span => span.spanId === 'span-b');
+    const grandchild = trace?.spans.find(span => span.spanId === 'span-c');
     expect(first?.name).toBe('db.query [secret] [email]');
     expect(first?.file).toBe('apps/example/src/[email]/route.ts');
     expect(first?.line).toBe(42);
     expect(first?.parentSpanId).toBe('parent-0');
+    expect(second?.parentSpanId).toBeUndefined();
+    expect(grandchild?.parentSpanId).toBe('span-a');
     expect(result.text).not.toContain(SENTRY_TOKEN);
     expect(result.text).not.toContain('a@b.co');
     expect(result.text).not.toContain('must be dropped');

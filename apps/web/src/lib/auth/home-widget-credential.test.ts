@@ -1,3 +1,4 @@
+import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
 import { device_refresh_tokens, device_sessions, type User } from '@kilocode/db/schema';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import jwt from 'jsonwebtoken';
@@ -64,13 +65,16 @@ const principalRow: WidgetPrincipalRow = {
 let principalRows: WidgetPrincipalRow[] = [];
 let joinedTables: unknown[] = [];
 let joinedSql: string[] = [];
+let joinedParams: unknown[][] = [];
 
 function createSelectChain() {
   const chain: Record<string, jest.Mock> = {};
   chain.from = jest.fn(() => chain);
   chain.innerJoin = jest.fn((table: unknown, condition: unknown) => {
     joinedTables.push(table);
-    joinedSql.push(new PgDialect().sqlToQuery(condition as never).sql);
+    const query = new PgDialect().sqlToQuery(condition as never);
+    joinedSql.push(query.sql);
+    joinedParams.push(query.params);
     return chain;
   });
   chain.where = jest.fn(() => chain);
@@ -88,6 +92,7 @@ beforeEach(() => {
   principalRows = [{ ...principalRow }];
   joinedTables = [];
   joinedSql = [];
+  joinedParams = [];
   selectPrincipal.mockImplementation(() => createSelectChain() as never);
   effectiveMembership.mockResolvedValue([{ role: 'owner', organizationId }]);
   mockSsoPolicy.mockResolvedValue({ status: 'not_required', organizationId });
@@ -192,6 +197,7 @@ describe('dedicated Home widget credential', () => {
     const issued = await issueHomeWidgetCredential(user, organizationId);
     joinedTables = [];
     joinedSql = [];
+    joinedParams = [];
     selectPrincipal.mockClear();
     await expect(authenticateHomeWidget(headers(issued.token))).resolves.toMatchObject({
       userId: user.id,
@@ -200,8 +206,13 @@ describe('dedicated Home widget credential', () => {
     expect(selectPrincipal).toHaveBeenCalledTimes(1);
     expect(joinedTables).toEqual([device_sessions, device_refresh_tokens]);
     expect(joinedSql).toHaveLength(2);
-    expect(joinedSql[0]).toMatch(/revoked_at.+is null/);
-    expect(joinedSql[0]).toMatch(/device_sessions.+kilo_user_id.+kilocode_users/);
+    const expectedSessionQuery = new PgDialect().sqlToQuery(
+      liveDeviceSessionCondition({ deviceSessionId, userId: user.id })
+    );
+    expect(joinedSql[0]).toBe(expectedSessionQuery.sql);
+    expect(joinedParams[0]).toEqual(expectedSessionQuery.params);
+    expect(joinedSql[0]).toMatch(/revoked_at.+is null/i);
+    expect(joinedSql[0]).toMatch(/device_sessions.+kilo_user_id/);
     expect(joinedSql[1]).toMatch(/consumed_at.+is null/);
     expect(joinedSql[1]).toMatch(/expires_at.+>/);
     expect(joinedSql[1]).toMatch(/device_refresh_tokens.+device_session_id.+device_sessions/);

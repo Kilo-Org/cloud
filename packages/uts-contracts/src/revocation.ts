@@ -92,6 +92,14 @@ export const UTS_FEED_HTTPS_WORKLOADS: Readonly<Record<UtsEnvironment, readonly 
 export const UTS_FEED_HEAD_AGE_HEADER = 'Kilo-Feed-Head-Age';
 
 /**
+ * The oldest head the feed Worker serves, in milliseconds since its `iat`. A head's `iat` is the
+ * start of its object's last good backfill (every 5 seconds, given up after 10) and the data
+ * center cache adds 5 seconds. A verifier refuses heads over 30 seconds old, keeping 10 seconds
+ * of margin.
+ */
+export const UTS_FEED_HEAD_MAX_SERVED_AGE_MS = 20 * 1000;
+
+/**
  * The two ages of a UTS key set in whole seconds, measured at the feed Worker when it answers:
  * `newest` is its `Age` (since the newest signer keys were read), `oldest` its
  * `Kilo-Key-Set-Oldest-Age` (since the oldest held keys were read). A verifier counts the

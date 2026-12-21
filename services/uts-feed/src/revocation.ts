@@ -5,6 +5,7 @@ import {
   FeedReadsListSchema,
   FeedReadsListsSchema,
   UTS_FEED_COUNT,
+  UTS_FEED_HEAD_MAX_SERVED_AGE_MS,
   UTS_FEED_LIST_BODY_LIMIT,
   encodeBase64Url,
   feedListHash,
@@ -49,15 +50,6 @@ export const FEED_FAILED_OBJECT_MS = 30 * 1000;
 
 /** How long the isolate's L1 cache keeps the head. */
 export const FEED_HEAD_CACHE_SECONDS = 5;
-
-/**
- * The oldest head this Worker serves. A head's `iat` is the start of its object's last good
- * backfill, which runs every 5 seconds and is given up after 10; the cache adds 5 seconds. A head
- * an object answers older than this counts as that object failing, so a stalled object hands over
- * to the other one, and a verifier (which refuses heads over 30 seconds old) keeps 10 seconds of
- * margin.
- */
-export const FEED_HEAD_MAX_SERVED_AGE_MS = 20 * 1000;
 
 /** A head more than this far ahead of this Worker's clock counts as a failed read (design 5.6). */
 const FEED_HEAD_MAX_FUTURE_MS = 5 * 1000;
@@ -157,7 +149,9 @@ function readOrder(state: FeedFailures, now: number): number[] {
 /** Whether a head signed at `issuedAt` (seconds) may be served at `now`. */
 function servable(issuedAt: number, now: number): boolean {
   const signedAt = issuedAt * 1000;
-  return now - signedAt <= FEED_HEAD_MAX_SERVED_AGE_MS && signedAt - now <= FEED_HEAD_MAX_FUTURE_MS;
+  return (
+    now - signedAt <= UTS_FEED_HEAD_MAX_SERVED_AGE_MS && signedAt - now <= FEED_HEAD_MAX_FUTURE_MS
+  );
 }
 
 const encoder = new TextEncoder();

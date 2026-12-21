@@ -138,6 +138,7 @@ import {
   UTS_BOOTSTRAP_PATH,
   UTS_FEED_AUDIENCE,
   UTS_FEED_HEAD_AGE_HEADER,
+  UTS_FEED_HEAD_MAX_SERVED_AGE_MS,
   UTS_FEED_HEAD_PATH,
   UTS_FEED_HTTPS_WORKLOADS,
   UTS_FEED_LISTS_PATH,
@@ -1737,6 +1738,7 @@ describe('revocation feed shapes', () => {
       development: ['web', 'ai-gateway'],
     });
     expect(UTS_FEED_HEAD_AGE_HEADER).toBe('Kilo-Feed-Head-Age');
+    expect(UTS_FEED_HEAD_MAX_SERVED_AGE_MS).toBe(20 * 1000);
   });
 });
 

@@ -21,6 +21,7 @@ import {
   FeedHeadPayloadSchema,
   RevocationListWireSchema,
   UTS_ENDPOINTS,
+  UTS_FEED_HEAD_MAX_SERVED_AGE_MS,
   UTS_FEED_KID_PREFIX,
   UtsBootstrapWireSchema,
   UtsJwksSchema,
@@ -44,10 +45,10 @@ const issuer = UTS_ENDPOINTS.development.issuer;
 const ACCOUNT = 'dev:uts-local';
 const CALLBACK = 'http://127.0.0.1:4100/callback';
 /**
- * The feed Worker serves no head over 20 s old: its `iat` is the object's last good backfill (every
- * 5 s, given up after 10 s) and the data center's cache adds 5 s.
+ * The feed Worker serves no head older than the shared bound: its `iat` is the object's last good
+ * backfill (every 5 s, given up after 10 s) and the data center's cache adds 5 s.
  */
-const HEAD_AGE_BOUND_S = 20;
+const HEAD_AGE_BOUND_S = UTS_FEED_HEAD_MAX_SERVED_AGE_MS / 1000;
 // The HTTPS feed answers only an admitted STS workload; the run reads it as the web app.
 const sts = await startFakeSts(z.coerce.number().int().parse(process.env.UTS_E2E_STS_PORT));
 const sources = httpsFeedSources(feedUrl, sts.fetcher('web'));

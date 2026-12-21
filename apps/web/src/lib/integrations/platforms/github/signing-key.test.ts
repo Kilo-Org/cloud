@@ -719,26 +719,34 @@ describe('GitHub user KMS signing key storage (simulated KMS manager)', () => {
   it('serializes concurrent generations so only one KMS key is created', async () => {
     const user = await insertTestUser();
     const row = await insertAuthorization(user.id);
-    mockKms.createKey.mockImplementation(async () => {
-      await new Promise(resolve => setTimeout(resolve, 50));
+    const createStarted = Promise.withResolvers<void>();
+    const releaseCreate = Promise.withResolvers<void>();
+    mockKms.createKey.mockImplementationOnce(async () => {
+      createStarted.resolve();
+      await releaseCreate.promise;
       return { keyArn: KEY_ARN_1, publicKey: generatedKey.publicKey };
     });
 
-    const results = await Promise.allSettled([
-      generateGitHubUserSigningKey(user.id, {
-        expected: { authorizationId: row.id, signingKeyVersion: 0 },
-      }),
-      generateGitHubUserSigningKey(user.id, {
-        expected: { authorizationId: row.id, signingKeyVersion: 0 },
-      }),
-    ]);
+    const first = generateGitHubUserSigningKey(user.id, {
+      expected: { authorizationId: row.id, signingKeyVersion: 0 },
+    });
+    await createStarted.promise;
+    const second = generateGitHubUserSigningKey(user.id, {
+      expected: { authorizationId: row.id, signingKeyVersion: 0 },
+    });
+    let secondRejection: unknown;
+    try {
+      secondRejection = await second.then(
+        () => undefined,
+        (error: unknown) => error
+      );
+    } finally {
+      releaseCreate.resolve();
+    }
+    await expect(first).resolves.toMatchObject({ signingKeyVersion: 1 });
+    expect(secondRejection).toMatchObject({ reason: 'generation_in_progress' });
 
     expect(mockKms.createKey).toHaveBeenCalledTimes(1);
-    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
-    const rejected = results.find(result => result.status === 'rejected');
-    expect(rejected?.status === 'rejected' && rejected.reason).toMatchObject({
-      reason: 'generation_in_progress',
-    });
     expect(mockRedis.multi).toHaveBeenCalledTimes(1);
     expect((await readAuthorization(row.id)).signing_key_version).toBe(1);
   });

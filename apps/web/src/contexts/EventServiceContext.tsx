@@ -35,9 +35,10 @@ export function EventServiceProvider({ children }: EventServiceProviderProps) {
       new EventServiceClient({
         url: EVENT_SERVICE_URL,
         getToken: getKiloChatEventServiceToken,
-        // Event Service rejected our token as 401/403. Drop only the Event
-        // credential so the bounded reconnect path refetches a fresh one and
-        // the Chat client keeps its own token.
+        // Event Service rejected our token, or the mint refused us, as 401/403.
+        // Drop only the Event credential so the single bounded recovery
+        // refetches a fresh one and the Chat client keeps its own token; a
+        // second refusal stops the client instead of reconnecting forever.
         onUnauthorized: () => {
           invalidateKiloChatEventServiceToken();
           return 'retry';

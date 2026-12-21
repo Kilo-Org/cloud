@@ -22,6 +22,7 @@ import {
 } from './endpoint';
 import { listActiveOidcPoliciesForBot } from './store';
 import {
+  OIDC_JWT_CLOCK_SKEW_SECONDS,
   decodeUnverifiedJwtPayload,
   decodeUnverifiedJwtType,
   decodeUnverifiedOidcIssuer,
@@ -29,13 +30,11 @@ import {
 
 /** Maximum lifetime of a `private_key_jwt` client assertion (5 minutes). */
 const MAX_CLIENT_ASSERTION_LIFETIME_SECONDS = 300;
-/** Maximum allowed clock skew for `iat` relative to `now` (matches jose `clockTolerance`). */
-const MAX_CLIENT_ASSERTION_CLOCK_SKEW_SECONDS = 30;
 /**
- * Ledger retention buffer past `exp` (jose `clockTolerance` is 30 s, plus 5 s margin so the
- * every-minute `dpop_proofs` prune never deletes a row while the assertion is still verifiable).
+ * Replay-ledger retention past `exp`: shared clock tolerance plus 5 s for the every-minute
+ * `dpop_proofs` prune, so a row never expires while the assertion is still verifiable.
  */
-const ASSERTION_REPLAY_CLOCK_MARGIN_SECONDS = 35;
+const ASSERTION_REPLAY_CLOCK_MARGIN_SECONDS = OIDC_JWT_CLOCK_SKEW_SECONDS + 5;
 
 /**
  * OAuth 2.0 Client Credentials grant authenticated with a `private_key_jwt` assertion (RFC 6749
@@ -89,7 +88,7 @@ function clientAssertionLifetimeRefusal(
   claims: { iat: number; exp: number },
   nowSeconds: number
 ): WorkloadOidcMintError | null {
-  if (claims.iat > nowSeconds + MAX_CLIENT_ASSERTION_CLOCK_SKEW_SECONDS) {
+  if (claims.iat > nowSeconds + OIDC_JWT_CLOCK_SKEW_SECONDS) {
     return refusal(
       401,
       'invalid_client',
@@ -99,8 +98,7 @@ function clientAssertionLifetimeRefusal(
   if (
     claims.exp <= claims.iat ||
     claims.exp - claims.iat > MAX_CLIENT_ASSERTION_LIFETIME_SECONDS ||
-    claims.exp >
-      nowSeconds + MAX_CLIENT_ASSERTION_LIFETIME_SECONDS + MAX_CLIENT_ASSERTION_CLOCK_SKEW_SECONDS
+    claims.exp > nowSeconds + MAX_CLIENT_ASSERTION_LIFETIME_SECONDS + OIDC_JWT_CLOCK_SKEW_SECONDS
   ) {
     return refusal(
       401,

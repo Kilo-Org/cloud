@@ -19,12 +19,7 @@ export type {
   SecurityFindingSandboxAnalysis,
   SecurityFindingAnalysis,
 } from '@kilocode/db/schema-types';
-import { DependabotAlertState } from '@kilocode/db/schema-types';
-import type {
-  DependabotAlertRaw,
-  DependabotAlertState as DependabotAlertStateType,
-  SecuritySeverity,
-} from '@kilocode/db/schema-types';
+import type { DependabotAlertRaw, SecuritySeverity } from '@kilocode/db/schema-types';
 
 export const SecurityFindingSource = {
   DEPENDABOT: 'dependabot',
@@ -55,20 +50,6 @@ export type SecurityFindingAnalysisStatus =
   (typeof SecurityFindingAnalysisStatus)[keyof typeof SecurityFindingAnalysisStatus];
 
 export type DependabotAlertsAvailability = 'enabled' | 'disabled' | 'unknown';
-
-export function mapDependabotStateToStatus(state: DependabotAlertStateType): SecurityFindingStatus {
-  switch (state) {
-    case DependabotAlertState.OPEN:
-      return SecurityFindingStatus.OPEN;
-    case DependabotAlertState.FIXED:
-      return SecurityFindingStatus.FIXED;
-    case DependabotAlertState.DISMISSED:
-    case DependabotAlertState.AUTO_DISMISSED:
-      return SecurityFindingStatus.IGNORED;
-    default:
-      return SecurityFindingStatus.OPEN;
-  }
-}
 
 export function calculateSlaDueAt(firstDetectedAt: Date | string, slaDays: number): Date {
   const date = typeof firstDetectedAt === 'string' ? new Date(firstDetectedAt) : firstDetectedAt;

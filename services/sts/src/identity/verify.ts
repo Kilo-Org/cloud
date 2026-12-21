@@ -85,38 +85,150 @@ function hasUsableRsaModulus(n: string): boolean {
   return false;
 }
 
-// Check every RSA entry before JOSE caches the response or looks up a caller's kid.
+const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k'] as const;
+const Base64Url32 = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+
+const ProviderKeySchema = z
+  .looseObject({
+    kty: z.string().min(1),
+    kid: z.string().min(1).optional(),
+    alg: z.string().min(1).optional(),
+    use: z.string().min(1).optional(),
+    n: z.unknown().optional(),
+    e: z.unknown().optional(),
+    crv: z.unknown().optional(),
+    x: z.unknown().optional(),
+    y: z.unknown().optional(),
+  })
+  .refine(
+    key => PRIVATE_JWK_MEMBERS.every(member => !(member in key)),
+    'JWKS must not contain private or symmetric key material'
+  );
+
+function isUsableProviderKey(key: z.infer<typeof ProviderKeySchema>): boolean {
+  if (key.use !== undefined && key.use !== 'sig') return false;
+  if (key.alg !== undefined && !ALGORITHMS.includes(key.alg)) return false;
+  if (key.kty === 'RSA') {
+    return (
+      (key.alg === undefined || key.alg === 'RS256') &&
+      typeof key.n === 'string' &&
+      RsaPublicParameterSchema.safeParse(key.n).success &&
+      typeof key.e === 'string' &&
+      RsaPublicParameterSchema.safeParse(key.e).success &&
+      hasUsableRsaModulus(key.n)
+    );
+  }
+  if (key.kty === 'EC') {
+    return (
+      (key.alg === undefined || key.alg === 'ES256') &&
+      key.crv === 'P-256' &&
+      typeof key.x === 'string' &&
+      Base64Url32.safeParse(key.x).success &&
+      typeof key.y === 'string' &&
+      Base64Url32.safeParse(key.y).success
+    );
+  }
+  if (key.kty === 'OKP') {
+    return (
+      (key.alg === undefined || key.alg === 'EdDSA') &&
+      key.crv === 'Ed25519' &&
+      typeof key.x === 'string' &&
+      Base64Url32.safeParse(key.x).success
+    );
+  }
+  return false;
+}
+
+// Validate every provider's JWKS before JOSE caches it: refuse private/symmetric members, weak RSA
+// moduli (< 2048 bits), duplicate kids among usable signing keys, or sets with zero usable keys.
+const ProviderJwksSchema = z.object({
+  keys: z
+    .array(ProviderKeySchema)
+    .min(1)
+    .refine(keys => {
+      const kids = new Set<string>();
+      let usable = 0;
+      for (const key of keys) {
+        if (key.use !== undefined && key.use !== 'sig') continue;
+        if (key.alg !== undefined && !ALGORITHMS.includes(key.alg)) continue;
+        if (key.kty === 'RSA') {
+          if (
+            typeof key.n !== 'string' ||
+            !RsaPublicParameterSchema.safeParse(key.n).success ||
+            !hasUsableRsaModulus(key.n)
+          ) {
+            return false;
+          }
+        }
+        if (!isUsableProviderKey(key)) continue;
+        if (key.kid !== undefined) {
+          if (kids.has(key.kid)) return false;
+          kids.add(key.kid);
+        }
+        usable += 1;
+      }
+      return usable > 0;
+    }, 'Expected usable signing keys with unique key IDs and >=2048-bit RSA moduli'),
+});
+
+// Google's pinned key set additionally requires every key to carry a non-empty kid and clean shape.
 const GoogleJwksSchema = z.object({
   keys: z
     .array(
-      z.object({
-        kty: z.literal('RSA'),
-        kid: z.string().min(1),
-        n: RsaPublicParameterSchema,
-        e: RsaPublicParameterSchema,
-        alg: z.string().min(1).optional(),
-        use: z.literal('sig').optional(),
-        key_ops: z.tuple([z.literal('verify')]).optional(),
-        ext: z.literal(true).optional(),
-        d: z.never().optional(),
-        p: z.never().optional(),
-        q: z.never().optional(),
-        dp: z.never().optional(),
-        dq: z.never().optional(),
-        qi: z.never().optional(),
-        oth: z.never().optional(),
-      })
+      z.union([
+        z.object({
+          kty: z.literal('RSA'),
+          kid: z.string().min(1),
+          n: RsaPublicParameterSchema,
+          e: RsaPublicParameterSchema,
+          alg: z.string().min(1).optional(),
+          use: z.literal('sig').optional(),
+          key_ops: z.tuple([z.literal('verify')]).optional(),
+          ext: z.literal(true).optional(),
+          d: z.never().optional(),
+          p: z.never().optional(),
+          q: z.never().optional(),
+          dp: z.never().optional(),
+          dq: z.never().optional(),
+          qi: z.never().optional(),
+          oth: z.never().optional(),
+        }),
+        z.object({
+          kty: z.literal('EC'),
+          crv: z.literal('P-256'),
+          kid: z.string().min(1),
+          x: Base64Url32,
+          y: Base64Url32,
+          alg: z.literal('ES256').optional(),
+          use: z.literal('sig').optional(),
+          key_ops: z.tuple([z.literal('verify')]).optional(),
+          ext: z.literal(true).optional(),
+          d: z.never().optional(),
+        }),
+        z.object({
+          kty: z.literal('OKP'),
+          crv: z.literal('Ed25519'),
+          kid: z.string().min(1),
+          x: Base64Url32,
+          alg: z.literal('EdDSA').optional(),
+          use: z.literal('sig').optional(),
+          key_ops: z.tuple([z.literal('verify')]).optional(),
+          ext: z.literal(true).optional(),
+          d: z.never().optional(),
+        }),
+      ])
     )
     .min(1)
     .refine(keys => {
       const kids = new Set<string>();
-      for (const { alg, kid, n } of keys) {
-        if (alg !== undefined && !ALGORITHMS.includes(alg)) continue;
-        if (kids.has(kid) || !hasUsableRsaModulus(n)) return false;
-        kids.add(kid);
+      for (const key of keys) {
+        if (key.alg !== undefined && !ALGORITHMS.includes(key.alg)) continue;
+        if (key.kty === 'RSA' && !hasUsableRsaModulus(key.n)) return false;
+        if (kids.has(key.kid)) return false;
+        kids.add(key.kid);
       }
       return kids.size > 0;
-    }, 'Expected usable RSA signing keys with unique key IDs'),
+    }, 'Expected usable signing keys with unique key IDs'),
 });
 
 export type IdentityProvider = 'fly' | 'github' | 'vercel' | 'gcp';
@@ -141,6 +253,8 @@ export type VerifyOutcome =
       /** The provider token's own `exp` and `iat`, in seconds; a minted token never outlives it. */
       attestationExp: number;
       attestationIat: number;
+      /** The provider token's `jti` when present (used for single-use CI mint replay checks). */
+      attestationJti?: string;
       /** A GitHub token's `job_workflow_ref`, `run_id` and `run_attempt`, for the delivery row only; refusals omit them. */
       run: GithubRun | null;
     }
@@ -148,8 +262,10 @@ export type VerifyOutcome =
   /** A provider's discovery document or key set could not be fetched; the caller retries. */
   | { status: 'unavailable'; stage: 'discovery' | 'jwks'; outcome: 'timeout' | 'unavailable' };
 
-/** Every supported provider signs workload tokens with RS256. */
-const ALGORITHMS = ['RS256'];
+/** Asymmetric signing algorithms accepted from OIDC workload providers. */
+const ALGORITHMS = ['RS256', 'ES256', 'EdDSA'];
+/** Maximum lifetime of a cached OIDC discovery -> JWKS resolver before re-discovering `jwks_uri`. */
+const DISCOVERY_JWKS_CACHE_MS = 60 * 60 * 1000;
 const CLOCK_TOLERANCE_SECONDS = 60;
 
 /** Google requires `exp > now`; the other providers keep the verifier's clock tolerance. */
@@ -386,7 +502,7 @@ function isDependencyFailure(error: unknown): boolean {
 const UNTRUSTED_JWKS_URI_CACHE_MS = 30_000;
 
 export class IdentityVerifier {
-  private readonly jwks = new Map<string, JWTVerifyGetKey>();
+  private readonly jwks = new Map<string, { resolver: JWTVerifyGetKey; expiresAt: number }>();
   private readonly untrustedJwksUntil = new Map<string, number>();
   private readonly policiesByIssuer = new Map<string, Policy[]>();
   private readonly policiesForIssuer: ((issuer: string) => Policy[]) | null;
@@ -478,7 +594,7 @@ export class IdentityVerifier {
     } catch {
       throw new ProviderUnavailableError(init.signal?.aborted ? 'timeout' : 'unavailable', true);
     }
-    return providerJsonResponse(text);
+    return providerJsonResponse(text, ProviderJwksSchema);
   }
 
   private async vercelJwksAttempt(
@@ -537,7 +653,8 @@ export class IdentityVerifier {
 
   private async jwksFor(issuer: string, provider: IdentityProvider): Promise<JWTVerifyGetKey> {
     const existing = this.jwks.get(issuer);
-    if (existing) return existing;
+    if (existing !== undefined && existing.expiresAt > Date.now()) return existing.resolver;
+    if (existing !== undefined) this.jwks.delete(issuer);
     const untrustedUntil = this.untrustedJwksUntil.get(issuer);
     if (untrustedUntil !== undefined) {
       if (untrustedUntil > Date.now()) throw new UntrustedJwksUriError();
@@ -569,30 +686,31 @@ export class IdentityVerifier {
       [customFetch]: (url, init) =>
         vercel
           ? this.vercelJwksFetch(url, init)
-          : this.providerFetch(url, init, provider === 'gcp' ? GoogleJwksSchema : undefined),
+          : this.providerFetch(
+              url,
+              init,
+              provider === 'gcp' ? GoogleJwksSchema : ProviderJwksSchema
+            ),
     });
     // Only the resolver (not signature verification) sees key-import failures from the JWKS.
-    const created: JWTVerifyGetKey =
-      provider === 'gcp'
-        ? async (header, token) => {
-            try {
-              return await remote(header, token);
-            } catch (error) {
-              if (
-                error instanceof ProviderUnavailableError ||
-                error instanceof errors.JWKSTimeout ||
-                error instanceof errors.JWKSNoMatchingKey ||
-                error instanceof errors.JWKSMultipleMatchingKeys
-              ) {
-                throw error;
-              }
-              // Do not keep a downloaded set with an unusable matching key.
-              if (this.jwks.get(issuer) === created) this.jwks.delete(issuer);
-              throw new ProviderUnavailableError();
-            }
-          }
-        : remote;
-    this.jwks.set(issuer, created);
+    const created: JWTVerifyGetKey = async (header, token) => {
+      try {
+        return await remote(header, token);
+      } catch (error) {
+        if (
+          error instanceof ProviderUnavailableError ||
+          error instanceof errors.JWKSTimeout ||
+          error instanceof errors.JWKSNoMatchingKey ||
+          error instanceof errors.JWKSMultipleMatchingKeys
+        ) {
+          throw error;
+        }
+        // Do not keep a downloaded set with an unusable matching key.
+        if (this.jwks.get(issuer)?.resolver === created) this.jwks.delete(issuer);
+        throw new ProviderUnavailableError();
+      }
+    };
+    this.jwks.set(issuer, { resolver: created, expiresAt: Date.now() + DISCOVERY_JWKS_CACHE_MS });
     return created;
   }
 
@@ -665,11 +783,9 @@ export class IdentityVerifier {
     if (iat > now + CLOCK_TOLERANCE_SECONDS) {
       return { status: 'denied', reason: 'identity_rejected' };
     }
-    // Both profiles bind to this STS issuer as a single string, not an audience list.
-    if (
-      (provider === 'vercel' || provider === 'gcp') &&
-      !(typeof payload.aud === 'string' && payload.aud === this.options.audience)
-    ) {
+    // RFC 8725 §3.9 / RFC 10070: every workload provider binds to this STS issuer as a single
+    // string, never a multi-audience array.
+    if (!(typeof payload.aud === 'string' && payload.aud === this.options.audience)) {
       return { status: 'denied', reason: 'identity_rejected' };
     }
     if (
@@ -682,12 +798,16 @@ export class IdentityVerifier {
     ) {
       return { status: 'denied', reason: 'identity_rejected' };
     }
+    const rawJti = claim(payload, 'jti');
+    const attestationJti =
+      rawJti !== null && rawJti.length > 0 && rawJti.length <= 256 ? rawJti : undefined;
     const verified = (workload: WorkloadName): Extract<VerifyOutcome, { status: 'verified' }> => ({
       status: 'verified',
       workload,
       provider,
       attestationExp: exp,
       attestationIat: iat,
+      ...(attestationJti === undefined ? {} : { attestationJti }),
       run: null,
     });
     const rejected = (

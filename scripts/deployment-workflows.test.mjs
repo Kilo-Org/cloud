@@ -1806,6 +1806,19 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
   // Verify reusable-workflow caller/callee input contracts match declarations.
   const validateWf = workflow('validate-env-vars');
   const reconcileWf = workflow('reconcile-env-vars');
+  for (const [name, steps] of [
+    ['validate-env-vars', validateWf.jobs.validate.steps],
+    ['reconcile-env-vars', reconcileWf.jobs['prepare-engine'].steps],
+  ]) {
+    assert.equal(
+      steps.some(step => (step.uses ?? '').startsWith('pnpm/action-setup@')),
+      false,
+      `${name} must avoid third-party pnpm/action-setup so strict-allowlist sibling repos can call it`
+    );
+    const setupPnpmStep = steps.find(step => step.name === 'Setup pnpm');
+    assert.ok(setupPnpmStep?.run, `${name} must bootstrap pnpm via shell step`);
+    assert.match(setupPnpmStep.run, /"\$pkg_mgr" != pnpm@\*/);
+  }
   const declaredValidateInputs = new Set(Object.keys(validateWf.on.workflow_call.inputs));
   for (const key of Object.keys(syncWf.jobs.validate.with)) {
     assert.ok(

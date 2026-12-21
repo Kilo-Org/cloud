@@ -12,6 +12,7 @@ import {
   CommandList,
   CommandSeparator,
 } from '@/components/ui/command';
+import type { BuiltinAgentMode } from '@kilocode/app-shared/agent-profile';
 import { ChevronsUpDown, Check } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -41,7 +42,7 @@ export const LEGACY_MODE_OPTIONS: ModeOption<
 /**
  * New mode options for cloud-agent-next.
  */
-export const NEXT_MODE_OPTIONS: ModeOption<'code' | 'plan' | 'debug' | 'orchestrator' | 'ask'>[] = [
+export const NEXT_MODE_OPTIONS: ModeOption<BuiltinAgentMode>[] = [
   { value: 'code', label: 'Code', description: 'Write and modify code' },
   { value: 'plan', label: 'Plan', description: 'Plan and design solutions' },
   { value: 'debug', label: 'Debug', description: 'Find and fix issues' },

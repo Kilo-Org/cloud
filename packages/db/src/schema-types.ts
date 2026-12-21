@@ -2356,20 +2356,7 @@ export type ByocUpgradeStatus = 'pending' | 'building' | 'failed';
 
 // --- AuthProviderId ---
 
-export type AuthProviderId =
-  | 'apple'
-  | 'email'
-  | 'google'
-  | 'passkey'
-  | 'anaconda'
-  | 'github'
-  | 'gitlab'
-  | 'linkedin'
-  | 'discord'
-  | 'openai'
-  | 'claude'
-  | 'fake-login'
-  | 'workos';
+export type { AuthProviderId } from '@kilocode/app-shared/auth';
 
 // --- Integration types ---
 

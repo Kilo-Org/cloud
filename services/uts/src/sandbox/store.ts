@@ -14,6 +14,7 @@ import {
 import { sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import { auditEventJson } from '../audit/write';
+import { advisoryLockSql } from '../db/advisory-locks';
 import {
   IdentityStoreError,
   type IdentityStore,
@@ -36,6 +37,7 @@ import {
   orgAuthorityIsMember,
   orgAuthorityRole,
   orgAuthorityUnavailable,
+  preparedHoldSql,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
 
@@ -202,8 +204,8 @@ function sandboxGrantStore(
       return store.transaction<SandboxGrantResult>(async tx => {
         await tx.execute(sql`
           SELECT
-            pg_advisory_xact_lock(hashtextextended('uts.sandbox_session:' || ${input.sessionId}, 0)),
-            pg_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${input.accountId}::text, 0))
+            ${advisoryLockSql('sandboxSession', sql`${input.sessionId}`, 'exclusive')},
+            ${advisoryLockSql('subject', sql`${input.accountId}::text`, 'shared')}
         `);
         const {
           rows: [row],
@@ -215,10 +217,7 @@ function sandboxGrantStore(
           WITH precheck AS MATERIALIZED (
             SELECT
               r.sandbox_session_id IS NOT NULL AS retired,
-              EXISTS (
-                SELECT 1 FROM uts.authority_holds
-                WHERE subject = ${input.accountId} AND state = 'prepared'
-              ) AS held,
+              ${preparedHoldSql(input.accountId)} AS held,
               ${stale} AS stale,
               a.status::text AS account_status,
               coalesce(
@@ -333,13 +332,11 @@ function sandboxGrantStore(
       return store.transaction<SandboxTokenResult>(async tx => {
         if (binding !== null) {
           await tx.execute(
-            sql`select pg_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${binding.accountId}::text, 0))`
+            sql`select ${advisoryLockSql('subject', sql`${binding.accountId}::text`, 'shared')}`
           );
         } else {
           const { rows: located } = await tx.execute<{ locked: boolean }>(sql`
-            SELECT pg_advisory_xact_lock_shared(
-              hashtextextended('uts.subject:' || g.account_id::text, 0)
-            ) AS locked
+            SELECT ${advisoryLockSql('subject', sql`g.account_id::text`, 'shared')} AS locked
             FROM uts.sandbox_grants AS g
             WHERE g.id = ${input.grantId}
           `);
@@ -401,10 +398,7 @@ function sandboxGrantStore(
               g.expires_at <= timing.now_ts AS expired,
               ${input.scope}::text = ANY(g.allowed_scopes::text[]) AS scope_granted,
               a.status::text AS account_status,
-              EXISTS (
-                SELECT 1 FROM uts.authority_holds
-                WHERE subject = g.account_id AND state = 'prepared'
-              ) AS held,
+              ${preparedHoldSql(sql`g.account_id`)} AS held,
               ${stale} AS stale,
               coalesce(
                 to_timestamp(floor(extract(epoch from timing.now_ts))::integer) <= a.revoked_before::timestamptz,
@@ -488,9 +482,7 @@ function sandboxGrantStore(
     end(input) {
       return store.transaction<FeedEntry[] | null>(async tx => {
         await tx.execute(sql`
-          SELECT pg_advisory_xact_lock(
-            hashtextextended('uts.sandbox_session:' || ${input.sessionId}, 0)
-          )
+          SELECT ${advisoryLockSql('sandboxSession', sql`${input.sessionId}`, 'exclusive')}
         `);
         const eventId = crypto.randomUUID();
         const eventJson = auditEventJson(

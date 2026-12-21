@@ -43,6 +43,7 @@ export const AuthorizationServerMetadataSchema = z.looseObject({
   /** RFC 9449, section 5.1. */
   dpop_signing_alg_values_supported: z.array(z.string().min(1)).optional(),
   /** draft-ietf-oauth-attestation-based-client-auth-11, section 8. */
+  challenge_endpoint: z.url().optional(),
   client_attestation_signing_alg_values_supported: z.array(z.string().min(1)).optional(),
   client_attestation_pop_signing_alg_values_supported: z.array(z.string().min(1)).optional(),
   /** RFC 9207, section 3. */
@@ -86,11 +87,16 @@ export type OpenIdProviderMetadata = z.infer<typeof OpenIdProviderMetadataSchema
 
 /** RFC 9728 protected-resource metadata, the members a Kilo resource publishes. */
 export const ProtectedResourceMetadataSchema = z.looseObject({
+  /** RFC 9728 section 2: the only required member, an absolute URI without a fragment. */
   resource: z.url(),
-  authorization_servers: z.array(z.url()).min(1),
-  scopes_supported: z.array(z.string().min(1)),
-  bearer_methods_supported: z.array(z.literal('header')),
-  resource_name: z.string().min(1),
+  /** RFC 9728 section 2: authorization server issuer identifiers. */
+  authorization_servers: z.array(z.url()).min(1).optional(),
+  /** RFC 9728 section 2: scopes the resource understands. */
+  scopes_supported: z.array(z.string().min(1)).optional(),
+  /** RFC 9728 section 2: how a client presents its bearer token. */
+  bearer_methods_supported: z.array(z.literal('header')).optional(),
+  /** RFC 9728 section 2: human-readable resource name. */
+  resource_name: z.string().min(1).optional(),
   /** RFC 9728, section 2: human-readable developer documentation URL. */
   resource_documentation: z.url().optional(),
 });

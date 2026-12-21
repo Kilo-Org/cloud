@@ -13,7 +13,7 @@ import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encrypti
 import { CredentialKmsError } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-credential';
 import { Client, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { codingPlanCredentialFingerprint } from '@/lib/coding-plans/credential-fingerprint';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
+import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
 import {
   TEST_BYOK_DATA_KEY,
   testByokEnvelope,

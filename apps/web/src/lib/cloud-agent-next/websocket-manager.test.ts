@@ -401,6 +401,27 @@ describe('cloud-agent-next websocket-manager', () => {
     expect(onStateChange).toHaveBeenCalledWith({ status: 'connected', executionId: 'exec-123' });
   });
 
+  it('catches synchronous onEvent errors and continues delivering subsequent frames', () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const onEvent = jest
+      .fn()
+      .mockImplementationOnce(() => {
+        throw new TypeError('malformed event');
+      })
+      .mockImplementation(() => {});
+    const manager = createWebSocketManager(createConfig({ onEvent }));
+
+    manager.connect();
+    const ws = socketAt(0);
+
+    expect(() => ws.simulateMessage(eventMessage(1))).not.toThrow();
+    expect(() => ws.simulateMessage(eventMessage(2))).not.toThrow();
+
+    expect(onEvent).toHaveBeenCalledTimes(2);
+    expect(consoleError).toHaveBeenCalled();
+    consoleError.mockRestore();
+  });
+
   it('escalates the reconnect delay on repeated closes', async () => {
     const { onStateChange, reconnectAttempts } = recordStates();
     const manager = createWebSocketManager(createConfig({ onStateChange }));

@@ -68,12 +68,14 @@ Worker.
   Infisical request has an 8-second timeout, so a fill fits the secrets client's 25-second
   first-load window.
 
-Routes: `POST /v1/bundle`, `POST /v1/token` (service tokens),
-`POST /v1/ci/cloudflare-deploy-token` and its `/revoke`
-(Cloudflare deploy tokens), `POST /v1/ci/github-app-token` (GitHub App installation tokens),
+Routes: `POST /v1/bundle`, `POST /v1/token` (batch service tokens), `POST /oauth/token` (RFC 8693
+token-exchange facade), `POST /v1/ci/cloudflare-deploy-token` and its `/revoke` (Cloudflare deploy
+tokens), `POST /v1/ci/github-app-token` (GitHub App installation tokens),
 `POST /v1/ci/db-migration-lease` and its `/revoke` (CI database migration leases),
-`GET /.well-known/jwks.json` (the service-token key
-set), `GET /manager-auth/.well-known/jwks.json` (the manager login key set), `POST /manager-webhook`
+`GET /.well-known/jwks.json` (the service-token key set), `GET /.well-known/jwks-snapshot` (the
+signed key-set snapshot), `GET /.well-known/oauth-authorization-server` (RFC 8414 metadata),
+`GET /.well-known/oauth-protected-resource` (RFC 9728 metadata),
+`GET /manager-auth/.well-known/jwks.json` (the manager login key set), `POST /manager-webhook`
 (Infisical `secrets.modified`). Production is `https://sts.kilo-sts.dev`; a local run is
 `http://localhost:8825`.
 
@@ -1001,7 +1003,8 @@ no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 |---|---|---|---|---|---|
 | `ci-vercel-promote` | production | `production` | `promote-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `AXIOM_ANNOTATION_TOKEN` |
 | `ci-cloud-agent-sentry` | production | `production` | `cloud-agent-sentry-sourcemaps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `SENTRY_AUTH_TOKEN` |
-| `ci-kilo-app-release` | production | `release` | `kilo-app-release.yml` | `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
+| `ci-kilo-app-release` | production | `release` | `kilo-app-release.yml` | `schedule`, `workflow_dispatch` | `EXPO_TOKEN`, `AXIOM_ANNOTATION_TOKEN` |
+| `ci-cloud-extension-release` | production | `release` | `extension-store-release.yml` | `workflow_dispatch` | `AXIOM_ANNOTATION_TOKEN` (plus a `github-app-token` grant) |
 | `ci-kilo-app-release-preflight` | production | `release-expo-preflight` | `kilo-app-release.yml` | `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
 | `ci-kilo-mcp-release` | production | `release-kilo-mcp` | `kilo-mcp-release.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | none (`github-app-token` grant only) |
 | `ci-meta-janitor-approve` | production | `meta-janitor-approve` | `meta-janitor-approve.yml` | `issue_comment` | none (`github-app-token` grant only) |

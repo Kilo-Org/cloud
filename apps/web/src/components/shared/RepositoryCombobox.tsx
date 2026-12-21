@@ -1,5 +1,6 @@
 'use client';
 
+import { type CodeReviewPlatform } from '@kilocode/app-shared/code-review';
 import { useRef, useState } from 'react';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -18,7 +19,7 @@ import { cn } from '@/lib/utils';
 import { GitLabLogo } from '@/components/auth/GitLabLogo';
 import { BitbucketLogo } from '@/components/auth/BitbucketLogo';
 
-export type RepositoryPlatform = 'github' | 'gitlab' | 'bitbucket';
+export type RepositoryPlatform = CodeReviewPlatform;
 
 export type RepositoryOption = {
   id: string | number;

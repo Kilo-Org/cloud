@@ -6,7 +6,7 @@
 
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
-import { type ProviderReviewEventOption } from '@/lib/pr-review/use-pr-review-mutations';
+import { type ProviderReviewEvent } from '@kilocode/app-shared/provider-review';
 
 /**
  * The review events to offer on a GitHub pull request. GitHub rejects an
@@ -17,7 +17,7 @@ import { type ProviderReviewEventOption } from '@/lib/pr-review/use-pr-review-mu
 export function selectGitHubReviewEvents(args: {
   authorLogin: string | undefined;
   viewerLogin: string | null;
-}): readonly ProviderReviewEventOption[] | undefined {
+}): readonly ProviderReviewEvent[] | undefined {
   const { authorLogin, viewerLogin } = args;
   if (authorLogin === undefined || viewerLogin === null) {
     return undefined;

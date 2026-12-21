@@ -166,7 +166,7 @@ accepts the token, `sts` accepts only the token).
 - `SENTRY_ORG` - Sentry organization slug for source map uploads; used in `apps/web/next.config.mjs` and `apps/ai-gateway/next.config.mjs`. `[SECRET]`
 - `SENTRY_PROJECT` - Sentry project slug for source map uploads; used in `apps/web/next.config.mjs` and `apps/ai-gateway/next.config.mjs`. `[SECRET]`
 - `SENTRY_AUTH_TOKEN` - Sentry auth token for source map uploads; used in `apps/web/next.config.mjs`, `apps/ai-gateway/next.config.mjs`, and Cloud Agent deployment CI. Cloud Agent uploads target `kilo-code/kilo-cloud-agent`; the token must never enter sandbox environments or image build arguments. `[SECRET]`
-- `NEXT_PUBLIC_SENTRY_DSN` - Sentry DSN for server and Edge runtime error reporting; used in `apps/web/sentry.edge.config.ts` and `packages/web-shared/src/lib/observability/sentry-server.ts`. `[PUBLIC]`
+- `NEXT_PUBLIC_SENTRY_DSN` - Sentry DSN for server, Edge runtime and browser error reporting; used in `apps/web/sentry.edge.config.ts`, `packages/web-shared/src/lib/observability/sentry-server.ts` and `apps/web/src/instrumentation-client.ts` (browser, exceptions only, skipped in development). `[PUBLIC]`
 
 ### Marketing Tags
 
@@ -390,7 +390,7 @@ The connection-role migration preserves a sole eligible connection, prefers an u
 - `FACTORY_DATABASE_URL` - Optional pooled TLS connection to the dedicated `factory` PostgreSQL database as `factory_app`. Production Web STS only, no shared DB fallback. See the [Factory operator runbook](docs/factory-operations.md). `[SECRET]`
 - `FACTORY_MIGRATION_DATABASE_URL` - Direct owner connection to the dedicated `factory` database for migrations only. Operator shell only, never deployed. `[SECRET]`
 - `FACTORY_BLOB_STORE_ID` - The dedicated Private Vercel Blob store ID for Factory on `kilocode-app` Production only. Blob requests use Vercel-managed OIDC, not a static read-write token.
-- `FACTORY_ENABLED` - Off by default. `true` allows browser access only for active platform admins with **Factory access** set in `/admin/admins` > **Manage**. Vercel requires both Production labels. This does not enable dispatch.
+- `FACTORY_ENABLED` - Off by default. `true` allows browser and owner-scoped personal API access to Factory only for active platform admins with **Factory access** set in `/admin/admins` > **Manage**. Vercel requires both Production labels. This does not enable dispatch.
 - `DATA_EXPORT_DATABASE_CA` - Optional CA certificate content (PEM) for the data export database, for when it does not share the primary's CA. Falls back to `DATABASE_CA`; remote connections require TLS either way. [SERVER]
 
 ### Redis & Queue
@@ -1086,6 +1086,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `O11Y_ENVIRONMENT` | `worker:o11y-local` | — | `local` | Cloudflare Worker Wrangler non-secret variable `O11Y_ENVIRONMENT`. |
 | `O11Y_SERVICE_URL_AI_GATEWAY` | `vercel:kilocode-ai-gateway` (`O11Y_SERVICE_URL`) | — | `https://o11y.kiloapps.io` | Production non-secret Vercel config for O11Y_SERVICE_URL (kilocode-ai-gateway). |
 | `O11Y_SERVICE_URL_APP` | `vercel:kilocode-app` (`O11Y_SERVICE_URL`) | — | `https://o11y.kiloapps.io` | Production non-secret Vercel config for O11Y_SERVICE_URL (kilocode-app). |
+| `O11Y_SIGNALS_ENABLED` | `worker:o11y`, `worker:o11y-local` | — | `false` | Cloudflare Worker Wrangler non-secret variable `O11Y_SIGNALS_ENABLED`. |
 | `OIDC_AUDIENCE_BASE` | `worker:gmail-push` | — | `https://kiloclaw-gmail.kiloapps.io` | Cloudflare Worker Wrangler non-secret variable `OIDC_AUDIENCE_BASE`. |
 | `OPENAI_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `oaiapp_Abz1xcqSQAvvIwtxyemZbXBJ` | Production OpenAI OAuth client identifier. |
 | `OPENCLAW_ALLOWED_ORIGINS` | `worker:kiloclaw` | — | `https://claw.kilosessions.ai,https://kilo.ai,https://www.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `OPENCLAW_ALLOWED_ORIGINS`. |
@@ -1166,6 +1167,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `SESSION_INGEST_WS_URL` | `eas:shared` | — | `wss://ingest.kilosessions.ai` | Session ingest WebSocket URL for the mobile app. |
 | `SESSION_SHARE_TOKEN_MIN_IAT` | `worker:session-ingest` | — | `0` | Cloudflare Worker Wrangler non-secret variable `SESSION_SHARE_TOKEN_MIN_IAT`. |
 | `SESSION_SYNC_LOCAL_SECRET_BINDINGS` | `worker:session-sync-local` | — | `true` | Cloudflare Worker Wrangler non-secret variable `SESSION_SYNC_LOCAL_SECRET_BINDINGS`. |
+| `SIGNALS_DISPATCH_MODE` | `worker:o11y`, `worker:o11y-local` | — | `shadow` | Cloudflare Worker Wrangler non-secret variable `SIGNALS_DISPATCH_MODE`. |
 | `SIGNIN_ANACONDA_CLIENT_ID` | `worker:uts` | — | `e71c4d81-129a-483b-aacc-706bfa923035` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_ANACONDA_CLIENT_ID`. |
 | `SIGNIN_ANTHROPIC_ASSERTION_AUDIENCE` | `worker:uts` | — | `https://auth.claude.com` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_ANTHROPIC_ASSERTION_AUDIENCE`. |
 | `SIGNIN_ANTHROPIC_ASSERTION_ISSUER` | `worker:uts` | — | `https://app.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_ANTHROPIC_ASSERTION_ISSUER`. |

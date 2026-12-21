@@ -39,6 +39,9 @@ jobs:
       wiring: ${{ steps.filters.outputs.wiring }}
       test_scripts: ${{ steps.filters.outputs.test_scripts }}
       test_scripts_db: ${{ steps.filters.outputs.test_scripts_db }}
+      # The Rust core of the local SSH module: the cargo checks read no other
+      # tree, and a mobile JavaScript change must not pay for them.
+      mobile_ssh_rust: ${{ steps.filters.outputs.mobile_ssh_rust }}
       data_meter: ${{ steps.affected.outputs.full != 'true' && contains(fromJSON(steps.affected.outputs.affected).packages, 'container-usage-meter') }}
       data_session_ingest: ${{ steps.affected.outputs.full != 'true' && contains(fromJSON(steps.affected.outputs.affected).packages, 'cloudflare-session-ingest') }}
       resources: ${{ steps.filters.outputs.resources }}
@@ -331,6 +334,7 @@ jobs:
           scripts/deploy-bundle.test.mjs
           scripts/deploy-prebuilt-worker.test.mjs
           scripts/deployment-workflows.test.mjs
+          scripts/axiom-deploy-annotations.test.mjs
           scripts/sync-eas-secrets.test.mjs
           scripts/preserve-kiloclaw-image.test.mjs
           scripts/vercel-live-commit.test.mjs
@@ -1234,6 +1238,8 @@ jobs:
       - harness-sdk
       - mobile-diagram-host
       - session-sync-postgres
+      - mobile-ssh-rust
+      - mobile-ssh-rust-integration
       - webhook-execution-callbacks
       - uts-postgres
       - sts-db-lease-postgres
@@ -1742,6 +1748,134 @@ jobs:
       # suffix that computeDatabaseUrl adds whenever NODE_ENV=test.
       - name: Run session-sync account database tests
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-sync test:postgres
+
+  # The Rust core of the local SSH module. Its own filter gates it, so a mobile
+  # JavaScript change pays neither job, and the required `test` job needs both
+  # so a Rust failure blocks the merge.
+  #
+  # No install: cargo reads the module's workspace and its Cargo.lock, and
+  # rust-toolchain.toml pins the channel, its components and, once a caller
+  # asks for one, its targets. The runner image ships the rustup proxies.
+  mobile-ssh-rust:
+    needs: changes
+    if: needs.changes.outputs.mobile_ssh_rust == 'true'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/mobile/modules/kilo-ssh/rust
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup show
+
+      # Registry and git checkouts only: the compiled target tree is large and
+      # rotates with every source change, so a restored one would rarely match.
+      - name: Cache the cargo registry
+        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-registry-${{ hashFiles('apps/mobile/modules/kilo-ssh/rust/Cargo.lock', 'apps/mobile/modules/kilo-ssh/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-cargo-registry-
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Lint
+        run: cargo clippy --all-targets -- -D warnings
+
+      # The integration suites in tests/ skip themselves without SSH_TEST_HOST,
+      # so this runs the unit tests and proves the other suites compile.
+      - name: Test
+        run: cargo test
+
+  # The suites that run against the Docker SSH fixtures. Each test self-skips
+  # unless its SSH_TEST_* variable is set, so this job is the only place they
+  # execute. One network for the whole fixture: the bastion reaches the target
+  # only over it, and `ssh-core-http` has no published port at all.
+  mobile-ssh-rust-integration:
+    needs: changes
+    if: needs.changes.outputs.mobile_ssh_rust == 'true'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/mobile/modules/kilo-ssh/rust
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup show
+
+      - name: Cache the cargo registry
+        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-registry-${{ hashFiles('apps/mobile/modules/kilo-ssh/rust/Cargo.lock', 'apps/mobile/modules/kilo-ssh/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-cargo-registry-
+
+      - name: Build the SSH test server
+        run: docker build -t ssh-core-test -f ssh-core/tests/docker/Dockerfile ssh-core/tests
+
+      # Port 9000 is published so a remote forward bound inside the container
+      # is reachable; 2222-2226 carry password, two-factor, silent and bastion.
+      # Every published port binds to the loopback interface only: the fixtures
+      # accept the repository's test password and 2FA code, so a runner sharing
+      # a network must not be able to reach them.
+      - name: Start the SSH test servers
+        run: |
+          set -euo pipefail
+          docker network create ssh-core-net
+          docker run -d --name ssh-core-password --network ssh-core-net -p 127.0.0.1:2222:2222 -p 127.0.0.1:9000:9000 ssh-core-test password
+          docker run -d --name ssh-core-twofactor --network ssh-core-net -p 127.0.0.1:2223:2222 ssh-core-test two-factor
+          docker run -d --name ssh-core-silent --network ssh-core-net -p 127.0.0.1:2224:2222 ssh-core-test silent
+          docker run -d --name ssh-core-http --network ssh-core-net ssh-core-test http
+          docker run -d --name ssh-core-bastion --network ssh-core-net -p 127.0.0.1:2226:2222 ssh-core-test password
+          docker run -d --name ssh-core-target --network ssh-core-net ssh-core-test password
+          for port in 2222 2223 2224 2226; do
+            for attempt in $(seq 1 30); do
+              if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then break; fi
+              sleep 1
+            done
+          done
+
+      - name: Run the integration suites
+        env:
+          SSH_TEST_HOST: 127.0.0.1
+          SSH_TEST_REMOTE_FORWARD_PORT: '9000'
+          SSH_TEST_HTTP_HOST: ssh-core-http
+          SSH_TEST_HTTP_PORT: '8080'
+          SSH_TEST_BASTION_PORT: '2226'
+          SSH_TEST_TARGET_HOST: ssh-core-target
+          SSH_TEST_TARGET_PORT: '2222'
+          SSH_TEST_THIRD_HOP_HOST: ssh-core-password
+          SSH_TEST_THIRD_HOP_PORT: '2222'
+        run: cargo test --test integration --test transfers
+
+      - name: Show the server logs on failure
+        if: failure()
+        run: |
+          for name in ssh-core-password ssh-core-twofactor ssh-core-silent ssh-core-http ssh-core-bastion ssh-core-target; do
+            echo "== $name"
+            docker logs "$name" || true
+          done
+
+      - name: Stop the SSH test servers
+        if: always()
+        run: |
+          docker rm -f ssh-core-password ssh-core-twofactor ssh-core-silent ssh-core-http ssh-core-bastion ssh-core-target || true
+          docker network rm ssh-core-net || true
 
   # Applies every pending UTS identity-store migration on each push to main, before CI can report
   # success. The production deploy starts only from a successful main CI run, so a Worker or web

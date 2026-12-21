@@ -1,3 +1,4 @@
+import { BUILTIN_AGENT_MODES, normalizeLegacyAgentMode } from '@kilocode/app-shared/agent-profile';
 import type { SessionConfig as CloudAgentSessionConfig } from '@kilocode/cloud-agent-sdk';
 import type { SessionConfig, ResumeConfig, AgentMode } from './types';
 
@@ -111,9 +112,7 @@ export function isValidSessionConfig(config: SessionConfig | null): config is Se
  * non-empty slug passes through unchanged.
  */
 export function normalizeAlias(mode: string | null | undefined): string {
-  if (mode === 'build') return 'code';
-  if (mode === 'architect') return 'plan';
-  return mode ?? '';
+  return normalizeLegacyAgentMode(mode);
 }
 
 /**
@@ -125,14 +124,8 @@ export function modeControlValue(mode: string | null | undefined): string | unde
   return normalizeAlias(mode) || undefined;
 }
 
-/** The five built-in agent mode slugs. */
-const BUILTIN_MODE_SET: ReadonlySet<string> = new Set([
-  'code',
-  'plan',
-  'debug',
-  'orchestrator',
-  'ask',
-]);
+/** The built-in agent mode slugs. */
+const BUILTIN_MODE_SET: ReadonlySet<string> = new Set(BUILTIN_AGENT_MODES);
 
 /** True when `value` is one of the five built-in slugs. */
 export function isBuiltinAgentMode(value: string): boolean {

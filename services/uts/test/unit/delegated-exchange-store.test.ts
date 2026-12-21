@@ -160,8 +160,8 @@ describe('delegated exchange statements', () => {
     expect(select.match(/for update of ([^ ]+)\s*$/)?.[1]).toBe('"grant_row"');
     expect(select.match(/for update/g)).toHaveLength(1);
     expect(select).not.toMatch(/for share/g);
-    expect(select).toContain('from "uts"."authority_holds"');
-    expect(select).toContain('from "uts"."subject_operations"');
+    expect(select).toContain('uts.authority_holds');
+    expect(select).toContain('uts.subject_operations');
     expect(select).not.toContain('from "uts"."revocations"');
     expect(queries[2].text).toContain("date_trunc('second'");
   });
@@ -252,8 +252,8 @@ describe('delegated exchange statements', () => {
     ).resolves.toMatchObject({ outcome: 'issued' });
     expect(queries).toHaveLength(4);
     const select = queries[1].text;
-    expect(select).not.toContain('from "uts"."authority_holds"');
-    expect(select).not.toContain('from "uts"."subject_operations"');
+    expect(select).not.toContain('uts.authority_holds');
+    expect(select).not.toContain('uts.subject_operations');
     expect(select).not.toContain('from "uts"."revocations"');
     expect(isRevocations(queries[2])).toBe(true);
   });

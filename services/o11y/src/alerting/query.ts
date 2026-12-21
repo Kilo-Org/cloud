@@ -92,17 +92,49 @@ async function queryAnalyticsEngine(
   return data;
 }
 
+const MAX_REPORTED_ROW_ISSUES = 10;
+
+type RowValidationIssue = { path: string; code: string };
+
 async function queryWeightedRows<T>(
   sql: string,
+  queryName: string,
   schema: z.ZodType<T>,
   env: AeQueryEnv,
   ctx?: SecretsExecutionContext
 ): Promise<T[]> {
   const rows = await queryAnalyticsEngine(sql, env, ctx);
   const result: T[] = [];
+  const issues: RowValidationIssue[] = [];
+  const seenIssues = new Set<string>();
+  let droppedRows = 0;
   for (const row of rows) {
     const sample = schema.safeParse(row);
-    if (sample.success) result.push(sample.data);
+    if (sample.success) {
+      result.push(sample.data);
+      continue;
+    }
+    droppedRows++;
+    for (const issue of sample.error.issues) {
+      if (issues.length >= MAX_REPORTED_ROW_ISSUES) break;
+      const path = issue.path.map(segment => String(segment)).join('.');
+      const key = `${path}:${issue.code}`;
+      if (seenIssues.has(key)) continue;
+      seenIssues.add(key);
+      issues.push({ path, code: issue.code });
+    }
+  }
+  if (droppedRows > 0) {
+    console.warn(
+      JSON.stringify({
+        event: 'o11y_ae_query_rows_dropped',
+        query: queryName,
+        totalRows: rows.length,
+        validRows: result.length,
+        droppedRows,
+        issues,
+      })
+    );
   }
   return result;
 }
@@ -154,7 +186,7 @@ export async function queryErrorRates(
 		HAVING weighted_total >= ${minRequests}
 		FORMAT JSON
 	`;
-  return queryWeightedRows(sql, ErrorRateRowSchema, env, ctx);
+  return queryWeightedRows(sql, 'error_rates', ErrorRateRowSchema, env, ctx);
 }
 
 const MODEL_ID_PATTERN = /^[A-Za-z0-9._:/@~-]+$/;
@@ -209,7 +241,13 @@ export async function queryErrorRateBaseline(
 		FORMAT JSON
 	`;
 
-  const rows = await queryWeightedRows(sql, ErrorRateBaselineRowSchema, env, ctx);
+  const rows = await queryWeightedRows(
+    sql,
+    'error_rate_baseline',
+    ErrorRateBaselineRowSchema,
+    env,
+    ctx
+  );
   return rows[0] ?? null;
 }
 
@@ -289,7 +327,7 @@ export async function queryTtfbExceedRatesByThresholds(
 		HAVING weighted_total >= ${minRequests}
 		FORMAT JSON
 	`;
-  return queryWeightedRows(sql, TtfbExceedRowSchema, env, ctx);
+  return queryWeightedRows(sql, 'ttfb_exceed_rates', TtfbExceedRowSchema, env, ctx);
 }
 
 export type TtfbBaselineRow = {
@@ -322,7 +360,7 @@ export async function queryTtfbBaseline(
 		FORMAT JSON
 	`;
 
-  const rows = await queryWeightedRows(sql, TtfbBaseline3dRowSchema, env, ctx);
+  const rows = await queryWeightedRows(sql, 'ttfb_baseline', TtfbBaseline3dRowSchema, env, ctx);
   const row = rows[0];
 
   return {

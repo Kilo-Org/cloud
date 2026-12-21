@@ -1,13 +1,12 @@
 import 'server-only';
 import { LOCAL_STS_ISSUER, STS_UTS_SIGNUP_JA4_WRITE } from '@kilocode/sts-contracts';
 import {
-  KILO_WEB_CLIENT_ID,
   UTS_AUTHORIZE_PATH,
   UTS_SIGNUP_JA4_DIGEST_RE,
   UTS_SIGNUP_JA4_PATH,
-  UTS_SIGNUP_JA4_TRANSACTION_VALUE_RE,
   UtsSignupJa4RequestSchema,
-  firstPartyClient,
+  kiloWebSignupJa4Callback,
+  signupJa4TransactionOf,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
@@ -50,12 +49,6 @@ export type SignupJa4Dependencies = {
   deadlineMs?: number;
 };
 
-/** The one value of a query parameter; absent and repeated are both null. */
-function single(params: URLSearchParams, name: string): string | null {
-  const values = params.getAll(name);
-  return values.length === 1 ? values[0] : null;
-}
-
 /**
  * The canonical JA4 of the admitted browser request: its one `x-vercel-ja4-digest` header,
  * trimmed and lowercased. A missing, duplicated (comma-joined) or malformed value answers null;
@@ -91,29 +84,13 @@ function signupJa4Body(
   if (authorize.origin !== issuer.origin) return null;
   const issuerPath = issuer.pathname.replace(/\/+$/, '');
   if (authorize.pathname !== `${issuerPath}${UTS_AUTHORIZE_PATH}`) return null;
-  const webClient = firstPartyClient(KILO_WEB_CLIENT_ID);
-  const registeredCallback =
-    webClient?.kind === 'confidential_web' && webClient.redirectUris[setup.environment].length === 1
-      ? webClient.redirectUris[setup.environment][0]
-      : undefined;
+  const registeredCallback = kiloWebSignupJa4Callback(setup.environment);
   if (registeredCallback === undefined || setup.redirectUri !== registeredCallback) return null;
-  const params = authorize.searchParams;
-  if (single(params, 'client_id') !== KILO_WEB_CLIENT_ID) return null;
-  if (single(params, 'redirect_uri') !== setup.redirectUri) return null;
-  if (single(params, 'code_challenge_method') !== 'S256') return null;
-  const state = single(params, 'state');
-  const codeChallenge = single(params, 'code_challenge');
-  if (
-    state === null ||
-    codeChallenge === null ||
-    !UTS_SIGNUP_JA4_TRANSACTION_VALUE_RE.test(state) ||
-    !UTS_SIGNUP_JA4_TRANSACTION_VALUE_RE.test(codeChallenge)
-  ) {
-    return null;
-  }
+  const transaction = signupJa4TransactionOf(authorize.searchParams, setup.redirectUri);
+  if (transaction === null) return null;
   const parsed = UtsSignupJa4RequestSchema.safeParse({
-    state,
-    code_challenge: codeChallenge,
+    state: transaction.state,
+    code_challenge: transaction.codeChallenge,
     ja4,
   });
   return parsed.success ? { origin: authorize.origin, body: JSON.stringify(parsed.data) } : null;

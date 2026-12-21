@@ -14,6 +14,7 @@ import 'server-only';
 import { z } from 'zod';
 import type {
   ProviderReviewCapabilities,
+  ProviderReviewEvent,
   ProviderReviewInlineAnchor,
   ProviderReviewInlineComment,
 } from '@kilocode/app-shared/provider-review';
@@ -197,7 +198,7 @@ const BITBUCKET_INLINE_PARTIAL_APPLY_REASON =
  */
 export async function submitReview(
   target: BitbucketPrTarget & {
-    event: 'approve' | 'request_changes' | 'comment';
+    event: ProviderReviewEvent;
     body?: string;
     comments?: ProviderReviewInlineComment[];
   } & BitbucketMutationInput

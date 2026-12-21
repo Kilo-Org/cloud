@@ -19,6 +19,7 @@ import { createThirdPartyFamily } from '../../grants/third-party-family';
 import { identifyClient } from '../../oauth/clients';
 import { accountOnlyRefusal, clientScopeRefusal, orgScopeRefusal } from '../../scopes/policy';
 import { grantConsent } from '../../third-party/consent-store';
+import { hasEmailAmr } from '../../subjects/email-amr';
 import { type GrantConsentResult, declaresDeviceGrant } from '../../third-party/store';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../../sso-authority/ports';
 import {
@@ -299,11 +300,7 @@ export async function decideDeviceCode(
     .for('no key update');
   const live = await liveBrowserSession(tx, sessionTokenHash, effectiveSso);
   if (!live || live.id !== initial.id || live.accountId !== initial.accountId) {
-    if (
-      approve &&
-      locked?.reason === 'scim_mailbox_move' &&
-      initial.amr.some(m => m === 'email_code' || m === 'email_link')
-    ) {
+    if (approve && locked?.reason === 'scim_mailbox_move' && hasEmailAmr(initial.amr)) {
       const denied = await tx
         .update(c)
         .set({ status: 'denied', accountId: initial.accountId, deniedAt: now })

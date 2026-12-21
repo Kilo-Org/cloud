@@ -85,6 +85,7 @@ import {
   type CloudflareDeployGrant,
 } from '../policy/schema';
 import {
+  consumeGithubOidcJti,
   ensureSchemaVersion,
   GithubHttpCallerSchema,
   errorName,
@@ -109,6 +110,10 @@ export type DeployTokenMintRequest = {
   grant: CloudflareDeployGrant;
   /** The one Worker this job deploys, when it asks for a per-Worker scoped token. */
   script?: string;
+  /** Single-use OIDC `jti` from the verified GitHub token, when present. */
+  attestationJti?: string;
+  /** Verified OIDC token `exp` (epoch seconds), used to bound the replay tombstone lifetime. */
+  attestationExp?: number;
   /** When STS called this object (epoch milliseconds): the creation budget runs from here. */
   requestedAt: number;
 };
@@ -119,6 +124,8 @@ const DeployTokenMintRequestSchema = z.strictObject({
   caller: GithubHttpCallerSchema,
   grant: CloudflareDeployGrantSchema,
   script: CloudflareDeployScriptSchema.optional(),
+  attestationJti: z.string().min(1).max(256).optional(),
+  attestationExp: z.number().positive().optional(),
   requestedAt: z.number().int().positive(),
 });
 
@@ -128,10 +135,13 @@ export type DeployTokenMintResult =
   | { status: 'limited'; reason: DeployTokenLimitedReason; retryAfterSeconds: number }
   /**
    * Not retryable: this STS's setup is incomplete (setup step 3 did not pin the forbidden ids),
-   * the workload holds no compiled deploy grant in this object's own policy index, or the
-   * request names a Worker its grant does not map to a script tag.
+   * the workload holds no compiled deploy grant in this object's own policy index, the
+   * request names a Worker its grant does not map to a script tag, or the OIDC `jti` was replayed.
    */
-  | { status: 'refused'; reason: 'not_configured' | 'grant_not_allowed' | 'script_not_allowed' }
+  | {
+      status: 'refused';
+      reason: 'not_configured' | 'grant_not_allowed' | 'script_not_allowed' | 'identity_rejected';
+    }
   | { status: 'unavailable'; retryAfterSeconds: number };
 
 export type DeployTokenRevokeRequest = {
@@ -665,6 +675,17 @@ export class DeployTokenDO extends DurableObject<Env> {
       return { status: 'refused', reason: selection.reason };
     }
     const { selectedTags } = selection;
+    if (
+      input.attestationJti !== undefined &&
+      !consumeGithubOidcJti(
+        this.ctx.storage,
+        input.attestationJti,
+        input.attestationExp,
+        Date.now()
+      )
+    ) {
+      return { status: 'refused', reason: 'identity_rejected' };
+    }
     // Defense in depth past the loader: a reserved tag may only be minted by its dedicated
     // workload under its own script name, and account-wide Scripts Write only by the sole
     // allowlisted exceptions, whatever a (stale or direct) grant maps. This runs before any

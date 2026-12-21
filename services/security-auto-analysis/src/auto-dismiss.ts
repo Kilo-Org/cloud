@@ -14,6 +14,8 @@ import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
+  securityFindingAuditOwnerKeyPart,
+  toSecurityFindingAuditOwner,
   type SecurityFindingAuditOwner,
 } from '@kilocode/worker-utils/security-finding-audit';
 import { and, eq, isNull } from 'drizzle-orm';
@@ -34,13 +36,9 @@ function findingOwner(finding: SecurityFindingRecord): QueueOwner | null {
 }
 
 function toAuditOwner(owner: QueueOwner): SecurityFindingAuditOwner {
-  return owner.type === 'org'
-    ? { type: 'organization', organizationId: owner.id }
-    : { type: 'user', userId: owner.id };
-}
-
-function ownerAuditKeyPart(owner: QueueOwner): string {
-  return owner.type === 'org' ? `organization:${owner.id}` : `user:${owner.id}`;
+  return toSecurityFindingAuditOwner(
+    owner.type === 'org' ? { organizationId: owner.id } : { userId: owner.id }
+  );
 }
 
 function ownerFindingCondition(owner: QueueOwner) {
@@ -239,7 +237,7 @@ async function dismissFindingWithAuditEvent(params: {
       action: SecurityAuditLogAction.FindingAutoDismissed,
       occurredAt,
       eventKey: deriveSecurityFindingAuditEventKey([
-        ownerAuditKeyPart(params.owner),
+        securityFindingAuditOwnerKeyPart(toAuditOwner(params.owner)),
         updatedFinding.id,
         SecurityAuditLogAction.FindingAutoDismissed,
         params.dismissSource,

@@ -9,8 +9,9 @@ import {
 import type { FeedEntry } from '../../src/revocation/entries';
 import { type SsfTransmitter, ssfTransmitters } from '../../src/ssf/config';
 import {
+  SSF_RECEIVER_METADATA_PATH,
   handleSsfEvents,
-  ssfConfiguration,
+  ssfReceiverMetadata,
   type SsfDeps,
   type SubjectLookup,
 } from '../../src/ssf/receiver';
@@ -19,6 +20,12 @@ import {
   CAEP_CREDENTIAL_CHANGE,
   CAEP_DEVICE_COMPLIANCE_CHANGE,
   CAEP_SESSION_REVOKED,
+  CAEP_TOKEN_CLAIMS_CHANGE,
+  RISC_ACCOUNT_CREDENTIAL_CHANGE_REQUIRED,
+  RISC_ACCOUNT_DISABLED,
+  RISC_ACCOUNT_PURGED,
+  RISC_IDENTIFIER_CHANGED,
+  RISC_SESSIONS_REVOKED,
   SSF_VERIFICATION,
 } from '../../src/ssf/set';
 import type { OperationInput, OperationRow } from '../../src/subjects/store';
@@ -281,7 +288,7 @@ describe('SSF push receiver: CAEP events end sessions through the subject operat
   it('accepts and ignores an event type it does not act on', async () => {
     const h = harness();
     const token = await signSet({
-      events: { 'https://schemas.openid.net/secevent/caep/event-type/token-claims-change': {} },
+      events: { 'https://schemas.openid.net/secevent/risc/event-type/account-enabled': {} },
     });
     expect((await handleSsfEvents(post(token), h.deps)).status).toBe(202);
     expect(h.applied).toEqual([]);
@@ -513,13 +520,85 @@ describe('SSF transmitter configuration and discovery', () => {
     ]);
   });
 
-  it('publishes the push endpoint and the supported events', () => {
-    expect(ssfConfiguration(AUDIENCE)).toMatchObject({
+  it('ends sessions for CAEP token-claims-change and all 5 RISC 1.0 session/account events, and rejects malformed payloads', async () => {
+    for (const [eventType, payload] of [
+      [CAEP_TOKEN_CLAIMS_CHANGE, { claims: { role: 'member' } }],
+      [RISC_ACCOUNT_DISABLED, { reason: 'hijacking' }],
+      [RISC_ACCOUNT_PURGED, {}],
+      [RISC_ACCOUNT_CREDENTIAL_CHANGE_REQUIRED, {}],
+      [RISC_SESSIONS_REVOKED, {}],
+      [RISC_IDENTIFIER_CHANGED, { 'new-value': 'new@example.com' }],
+    ] as const) {
+      const h = harness({ accounts: ['acc-risc'] });
+      const token = await signSet({
+        sub_id: { format: 'opaque', id: 'ext-1' },
+        events: { [eventType]: payload },
+      });
+      const res = await handleSsfEvents(post(token), h.deps);
+      expect(res.status).toBe(202);
+      expect(h.applied.map(op => op.operation)).toEqual([
+        'end-browser-sessions',
+        'end-device-sessions',
+      ]);
+    }
+
+    // Empty claims object on token-claims-change is rejected as 400 invalid_request.
+    const badClaims = harness({ accounts: ['acc-risc'] });
+    const badClaimsToken = await signSet({
+      sub_id: { format: 'opaque', id: 'ext-1' },
+      events: { [CAEP_TOKEN_CLAIMS_CHANGE]: { claims: {} } },
+    });
+    const badClaimsRes = await handleSsfEvents(post(badClaimsToken), badClaims.deps);
+    expect(badClaimsRes.status).toBe(400);
+    expect(await badClaimsRes.json()).toMatchObject({ err: 'invalid_request' });
+    expect(badClaims.applied).toHaveLength(0);
+
+    // Malformed RISC payload (non-string reason) is rejected as 400 invalid_request.
+    const badRisc = harness({ accounts: ['acc-risc'] });
+    const badRiscToken = await signSet({
+      sub_id: { format: 'opaque', id: 'ext-1' },
+      events: { [RISC_ACCOUNT_DISABLED]: { reason: 123 } },
+    });
+    const badRiscRes = await handleSsfEvents(post(badRiscToken), badRisc.deps);
+    expect(badRiscRes.status).toBe(400);
+    expect(await badRiscRes.json()).toMatchObject({ err: 'invalid_request' });
+    expect(badRisc.applied).toHaveLength(0);
+
+    // RISC 1.0 §2.5 phone_number subjects (top-level or complex.user) on identifier-changed are ignored (202).
+    for (const subId of [
+      { format: 'phone_number', phone_number: '+12065550100' },
+      { format: 'complex', user: { format: 'phone_number', phone_number: '+12065550100' } },
+    ]) {
+      const phone = harness({ accounts: ['acc-risc'] });
+      const phoneToken = await signSet({
+        sub_id: subId,
+        events: { [RISC_IDENTIFIER_CHANGED]: { 'new-value': '+12065550199' } },
+      });
+      const phoneRes = await handleSsfEvents(post(phoneToken), phone.deps);
+      expect(phoneRes.status).toBe(202);
+      expect(phone.applied).toHaveLength(0);
+    }
+  });
+
+  it('publishes receiver metadata at /ssf/receiver (not transmitter /.well-known/ssf-configuration) with CAEP + RISC events', () => {
+    expect(SSF_RECEIVER_METADATA_PATH).toBe('/ssf/receiver');
+    const meta = ssfReceiverMetadata(AUDIENCE);
+    expect(meta).toMatchObject({
       spec_version: '1_0',
-      issuer: AUDIENCE,
+      audience: AUDIENCE,
       delivery_methods_supported: ['urn:ietf:rfc:8935'],
       delivery: { method: 'urn:ietf:rfc:8935', endpoint_url: `${AUDIENCE}/ssf/events` },
-      events_supported: expect.arrayContaining([CAEP_SESSION_REVOKED, SSF_VERIFICATION]),
+      events_supported: expect.arrayContaining([
+        CAEP_SESSION_REVOKED,
+        CAEP_TOKEN_CLAIMS_CHANGE,
+        RISC_ACCOUNT_DISABLED,
+        RISC_ACCOUNT_PURGED,
+        RISC_ACCOUNT_CREDENTIAL_CHANGE_REQUIRED,
+        RISC_IDENTIFIER_CHANGED,
+        SSF_VERIFICATION,
+      ]),
     });
+    expect(meta.events_supported).not.toContain(RISC_SESSIONS_REVOKED);
+    expect('issuer' in meta).toBe(false);
   });
 });

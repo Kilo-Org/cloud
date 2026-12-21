@@ -14,6 +14,7 @@ import {
   type UtsAccessTokenClaims,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { attestationChallengeIsValid } from '../attest/challenge';
 import { type ClientAttesters, verifyClientAttestation } from '../attest/client-attestation';
 import { type AttestationService, attestCodeExchange } from '../attest/gate';
 import type { UtsConfig } from '../env';
@@ -486,7 +487,8 @@ export async function clientAttestationRefusal(
   request: Request,
   params: Params,
   issuer: string,
-  readAttesters: (() => ClientAttesters) | undefined
+  readAttesters: (() => ClientAttesters) | undefined,
+  options?: { grants?: GrantsAccess; dpopNonce?: DpopNonceRead; endpoint?: string }
 ): Promise<Response | null> {
   if (!carriesClientAttestation(request)) return null;
   const attesters = readAttesters?.();
@@ -497,13 +499,29 @@ export async function clientAttestationRefusal(
   if (clientId.status !== 'present') {
     return attestationRefused('client attestation requires client_id');
   }
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const nonceState = options?.dpopNonce === undefined ? null : await options.dpopNonce();
   const outcome = await verifyClientAttestation({
     headers: request.headers,
     clientId: clientId.value,
     issuer,
     attesterKey: attesters.keyOf,
+    ...(nonceState?.status === 'on'
+      ? {
+          verifyChallenge: challenge =>
+            attestationChallengeIsValid(nonceState.key, challenge, nowSeconds),
+        }
+      : {}),
   });
-  return outcome.status === 'valid' ? null : attestationRefused('client attestation failed');
+  if (outcome.status !== 'valid') return attestationRefused('client attestation failed');
+  if (options?.grants === undefined) return temporarilyUnavailable();
+  try {
+    const fresh = await options.grants(grants => grants.consumeJti(outcome.jtiUse));
+    if (!fresh) return attestationRefused('client attestation PoP jti was used before');
+  } catch (error) {
+    return failureResponse(error, options.endpoint ?? 'token');
+  }
+  return null;
 }
 
 function mintClient(identity: Exclude<ClientIdentity, { kind: 'unknown' }>): MintClient {
@@ -1061,7 +1079,8 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
             request,
             form.params,
             deps.config.endpoints.issuer,
-            deps.clientAttesters
+            deps.clientAttesters,
+            { grants: deps.grants, dpopNonce: deps.dpopNonce }
           )))
         : null;
     if (web !== null) {

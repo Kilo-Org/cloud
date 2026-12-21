@@ -1,6 +1,7 @@
 import * as z from 'zod';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
+  BenchmarkPairSchema,
   benchmarkPairKey,
   resolveBenchmarkIdentity,
   resolveEffectivePolicy,
@@ -17,12 +18,11 @@ import { platformCoverageStatements } from './paid-case-store';
 import { variantToStorage } from './reasoning-effort';
 import { computeEngineIdentity } from './run';
 
-const PairSchema = z.object({ model: z.string().min(1), variant: z.string().nullable() });
 const SnapshotSchema = z.array(
   z.object({
     model: z.string().min(1),
-    pairs: z.array(PairSchema),
-    servingPairs: z.array(PairSchema),
+    pairs: z.array(BenchmarkPairSchema),
+    servingPairs: z.array(BenchmarkPairSchema),
     resolutionError: z.string().nullable(),
   })
 );

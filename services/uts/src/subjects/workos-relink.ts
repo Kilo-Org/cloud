@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { UTS_AUTHORITY_KIND_WORKOS_RELINK } from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
@@ -24,7 +25,7 @@ import { revokeEverything } from './revoke-store';
 import type { SyncRow, WorkosRelinkInput } from './store';
 
 const operation = 'workos_relink_sync';
-const effectKind = 'workos-relink';
+const effectKind = UTS_AUTHORITY_KIND_WORKOS_RELINK;
 const m = signInMethods;
 const k = passkeyCredentials;
 

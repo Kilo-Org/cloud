@@ -19,6 +19,20 @@ export const KILOCLAW_KILO_PROVIDER_PREFIX = 'kilocode/';
 /** The namespace reserved for models the platform routes itself. */
 export const KILO_AUTO_MODEL_NAMESPACE_PREFIX = 'kilo-auto/';
 
+/**
+ * Canonical Auto-model tier ids and display names. The gateway catalog, the
+ * organization auto id, and client-side translation metadata derive from this
+ * table so a tier id only ever changes here.
+ */
+export const KILO_AUTO_MODEL_TIERS = {
+  frontier: { id: `${KILO_AUTO_MODEL_NAMESPACE_PREFIX}frontier`, name: 'Auto Frontier' },
+  balanced: { id: `${KILO_AUTO_MODEL_NAMESPACE_PREFIX}balanced`, name: 'Auto Balanced' },
+  efficient: { id: `${KILO_AUTO_MODEL_NAMESPACE_PREFIX}efficient`, name: 'Auto Efficient' },
+  free: { id: `${KILO_AUTO_MODEL_NAMESPACE_PREFIX}free`, name: 'Auto Free' },
+  small: { id: `${KILO_AUTO_MODEL_NAMESPACE_PREFIX}small`, name: 'Auto Small' },
+  organization: { id: `${KILO_AUTO_MODEL_NAMESPACE_PREFIX}org`, name: 'Organization Auto' },
+} as const;
+
 /** Alias kept for the web-shared model utilities export. */
 export const KILO_AUTO_MODEL_PREFIX = KILO_AUTO_MODEL_NAMESPACE_PREFIX;
 

@@ -2,20 +2,28 @@ import * as SecureStore from '@/lib/auth/secure-store';
 import { deleteAccountMetadata, setAccountMetadata } from '@/lib/auth/account-metadata-write';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { awaitSaveChain, chainSave } from '@/lib/hooks/save-chain';
+import {
+  decodeOrganizationSelection,
+  PERSONAL_ORGANIZATION_SELECTION_MARKER,
+  type StoredOrganizationSelection,
+} from '@/lib/organization-selection-value';
 import { ORGANIZATION_PERSONAL_STORAGE_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
+export type { StoredOrganizationSelection } from '@/lib/organization-selection-value';
+
 /**
- * The one owner of the organization-selection key pair. Writes and clears
- * share one queue slot so a restore never observes half a pair; a read waits
- * for scheduled writes without occupying the slot, and retries if a write is
- * scheduled while it reads.
+ * The one owner of the organization-selection key. The whole tri-state lives
+ * in `ORGANIZATION_STORAGE_KEY` (organization id, Personal sentinel, or absent
+ * for unset), so a transition is one atomic set or delete. Writes and clears
+ * share one queue slot; a read waits for scheduled writes without occupying the
+ * slot, and retries if a write is scheduled while it reads.
  */
-const PERSONAL_MARKER = 'personal';
 const SELECTION_QUEUE_KEY = 'organization-selection';
 
 /**
- * Incremented whenever a queued write/clear starts mutating the pair, so an
- * unqueued read can detect a write that ran between its two key reads.
+ * Incremented whenever a queued write/clear starts mutating the stored
+ * selection, so an unqueued read can detect a write that ran between its key
+ * reads.
  */
 let selectionWriteVersion = 0;
 
@@ -24,17 +32,15 @@ function selectionWritesFenced(): boolean {
   return isSignOutActive();
 }
 
-export type StoredOrganizationSelection =
-  | { readonly kind: 'organization'; readonly organizationId: string }
-  | { readonly kind: 'personal' }
-  | { readonly kind: 'unset' };
-
-/** A stored organization stands alone; the marker is read only when its key is null. */
+/**
+ * Reads the canonical key, falling back to the legacy Personal marker only when
+ * the canonical key is absent.
+ */
 export async function readOrganizationSelection(): Promise<StoredOrganizationSelection> {
   // Wait for writes/clears already scheduled, but do not occupy the queue:
   // a slow or failed read must not block later writes or reads. A write
   // scheduled while the read is in flight bumps the version; retry so the
-  // pair is never observed half written.
+  // selection is never observed half written.
   const version = selectionWriteVersion;
   await awaitSaveChain(SELECTION_QUEUE_KEY);
   if (selectionWriteVersion !== version) {
@@ -44,25 +50,27 @@ export async function readOrganizationSelection(): Promise<StoredOrganizationSel
   if (selectionWriteVersion !== version) {
     return readOrganizationSelection();
   }
-  const marker =
+  const legacyMarker =
     stored === null ? await SecureStore.getItemAsync(ORGANIZATION_PERSONAL_STORAGE_KEY) : null;
   if (selectionWriteVersion !== version) {
     return readOrganizationSelection();
   }
-  if (stored) {
-    return { kind: 'organization', organizationId: stored };
-  }
-  return marker === PERSONAL_MARKER ? { kind: 'personal' } : { kind: 'unset' };
+  return decodeOrganizationSelection(stored, legacyMarker);
 }
 
-/** Writes the pair in order, stopping between keys when the selection is superseded. */
+/**
+ * Writes the single canonical key, then removes the legacy marker. The
+ * canonical transition is atomic; the legacy cleanup is skipped when the
+ * selection is superseded or fenced because the next write or clear also owns
+ * that cleanup.
+ */
 export function writeOrganizationSelection(
   organizationId: string | null,
   isCurrent: () => boolean
 ): Promise<void> {
-  // A sign-out/account switch clears the pair while its teardown flag is set;
-  // a save scheduled during that window belongs to the prior account and must
-  // not repopulate the keys after the clear.
+  // A sign-out/account switch clears the selection while its teardown flag is
+  // set; a save scheduled during that window belongs to the prior account and
+  // must not repopulate the key after the clear.
   if (selectionWritesFenced()) {
     return Promise.resolve();
   }
@@ -71,15 +79,14 @@ export function writeOrganizationSelection(
       return;
     }
     selectionWriteVersion += 1;
-    await (organizationId
-      ? setAccountMetadata(ORGANIZATION_STORAGE_KEY, organizationId)
-      : deleteAccountMetadata(ORGANIZATION_STORAGE_KEY));
+    await setAccountMetadata(
+      ORGANIZATION_STORAGE_KEY,
+      organizationId ?? PERSONAL_ORGANIZATION_SELECTION_MARKER
+    );
     if (selectionWritesFenced() || !isCurrent()) {
       return;
     }
-    await (organizationId
-      ? deleteAccountMetadata(ORGANIZATION_PERSONAL_STORAGE_KEY)
-      : setAccountMetadata(ORGANIZATION_PERSONAL_STORAGE_KEY, PERSONAL_MARKER));
+    await deleteAccountMetadata(ORGANIZATION_PERSONAL_STORAGE_KEY);
   });
 }
 

@@ -1,4 +1,7 @@
-import { type SessionShareDuration } from '@kilocode/session-ingest-contracts';
+import {
+  SESSION_SHARE_DURATIONS,
+  type SessionShareDuration,
+} from '@kilocode/session-ingest-contracts';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -15,9 +18,6 @@ import {
   type ShareDistribution,
 } from './session-share-active-link';
 import { type SharePanel } from './session-share-state';
-
-/** The share durations the worker accepts, in the order the row shows them. */
-const SHARE_DURATIONS: readonly SessionShareDuration[] = ['1h', '1d', '7d', '30d', 'forever'];
 
 /** The choice a link is created with: how long it lives, and whether later messages join it. */
 type ShareChoice = Readonly<{
@@ -36,7 +36,7 @@ type ShareChoice = Readonly<{
  */
 function ShareConfiguration({ choice, busy }: Readonly<{ choice: ShareChoice; busy: boolean }>) {
   const { t } = useTranslation();
-  const durationLabels = SHARE_DURATIONS.map(value => ({
+  const durationLabels = SESSION_SHARE_DURATIONS.map(value => ({
     value,
     label: t(DURATION_LABEL_KEYS[value]),
   }));

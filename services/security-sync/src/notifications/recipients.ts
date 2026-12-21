@@ -26,36 +26,8 @@ export async function resolveNotificationRecipientUserIds(
   db: WorkerDb,
   owner: SecurityNotificationOwner
 ): Promise<string[]> {
-  if (!isOrganizationNotificationOwner(owner)) {
-    const rows = await db
-      .select({ id: kilocode_users.id })
-      .from(kilocode_users)
-      .where(
-        and(
-          eq(kilocode_users.id, owner.userId),
-          isNull(kilocode_users.blocked_at),
-          isNull(kilocode_users.blocked_reason)
-        )
-      );
-    return rows.length > 0 ? [owner.userId] : [];
-  }
-
-  const rows = await db
-    .select({ userId: organization_memberships.kilo_user_id })
-    .from(organization_memberships)
-    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
-    .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
-    .where(
-      and(
-        eq(organization_memberships.organization_id, owner.organizationId),
-        eq(organization_memberships.role, 'owner'),
-        isNull(organizations.deleted_at),
-        isNull(kilocode_users.blocked_at),
-        isNull(kilocode_users.blocked_reason)
-      )
-    );
-
-  return [...new Set(rows.map(row => row.userId))];
+  const recipients = await resolveNotificationRecipientUserIdsForOwners(db, [owner]);
+  return [...(recipients.get(securityNotificationOwnerKey(owner)) ?? [])];
 }
 
 /**

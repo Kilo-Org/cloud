@@ -10,6 +10,7 @@
   "generation_time": null,
   "streamed": true,
   "cancelled": null,
+  "wasAborted": false,
   "status_code": 402,
   "inputTokens": 0,
   "cacheHitTokens": 0,

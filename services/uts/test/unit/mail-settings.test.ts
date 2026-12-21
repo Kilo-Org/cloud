@@ -1,5 +1,5 @@
-import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
-import { describe, expect, it } from 'vitest';
+import { UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import { describe, expect, it, vi } from 'vitest';
 import type { UtsConfig } from '../../src/env';
 import { signInEmail } from '../../src/signin/email/delivery';
 import { readSignInConfig, recipientAllowed } from '../../src/signin/providers/config';
@@ -15,6 +15,14 @@ const config: UtsConfig = {
   managerBaseUrl: null,
   loginRotation: { status: 'off' },
 };
+
+// A distinct lifetime proves the sign-in email expiry copy derives from the contract constant.
+vi.mock('@kilocode/uts-contracts', async importOriginal => {
+  const actual = await importOriginal<typeof import('@kilocode/uts-contracts')>();
+  return { ...actual, UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS: 900 };
+});
+
+const challengeMinutes = UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS / 60;
 
 const vars = {
   UTS_MAILGUN_SENDING_KEY: 'synthetic-key',
@@ -84,7 +92,7 @@ describe('sign-in email', () => {
         '',
         'Or enter this code on the sign-in page: 012345',
         '',
-        'The link and the code work for 10 minutes, until 09:05 UTC.',
+        `The link and the code work for ${challengeMinutes} minutes, until 09:05 UTC.`,
         '',
         'If you did not ask to sign in, ignore this email. Do not forward it to anyone.',
       ].join('\n')
@@ -93,9 +101,9 @@ describe('sign-in email', () => {
 
   it('names only the link while codes are stopped, and never the address', () => {
     const { text, html } = signInEmail({ to: 'a@example.com', link, code: null, expiresAt });
-    expect(text).toContain('The link works for 10 minutes, until 09:05 UTC.');
+    expect(text).toContain(`The link works for ${challengeMinutes} minutes, until 09:05 UTC.`);
     expect(text).not.toContain('code');
-    expect(html).toContain('The link works for 10 minutes, until 09:05 UTC.');
+    expect(html).toContain(`The link works for ${challengeMinutes} minutes, until 09:05 UTC.`);
     expect(html).not.toContain('code');
     for (const part of [text, html]) expect(part).not.toContain('a@example.com');
   });
@@ -107,7 +115,10 @@ describe('sign-in email', () => {
     expect(html).toContain(`<a href="${link}" class="kc-btn"`);
     expect(html).toContain(`>${link}</p>`);
     expect(html).toMatch(/class="kc-box kc-strong"[^>]*>012345<\/span>/);
-    expect(html).toContain('The link and the code work for 10 minutes, until 09:05 UTC.');
+    expect(html).toContain(
+      `The link and the code work for ${challengeMinutes} minutes, until 09:05 UTC.`
+    );
+
     expect(html).toContain('prefers-color-scheme: dark');
     expect(html).toContain('2026 Kilo Code, Inc');
     expect(html).not.toMatch(/<script|<img|<link|@import|url\(/i);

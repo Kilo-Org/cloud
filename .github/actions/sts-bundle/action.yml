@@ -20,7 +20,7 @@ inputs:
 # 0600 file under RUNNER_TEMP and sets the path.
 outputs:
   AXIOM_ANNOTATION_TOKEN:
-    description: 'Axiom token that writes deployment annotations (ci-vercel-promote)'
+    description: 'Axiom token that writes deployment annotations (ci-vercel-promote, ci-kilo-app-release, ci-cloud-extension-release)'
     value: ${{ steps.bundle.outputs.AXIOM_ANNOTATION_TOKEN }}
   SENTRY_AUTH_TOKEN:
     description: 'Source-map upload token (ci-cloud-agent-sentry and ci-eas-env-sync)'

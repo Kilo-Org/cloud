@@ -1,3 +1,7 @@
+import {
+  UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED,
+  type AuthorityHoldEffectKind,
+} from '@kilocode/uts-contracts';
 import type { UtsDb } from '../db/client';
 import type { FeedEntry } from '../revocation/entries';
 import { lockSubject } from './authority-locks';
@@ -21,7 +25,7 @@ export async function beginCredentialOperation(
     subject: string;
     operationId: string;
     workload: string;
-    kind: string;
+    kind: AuthorityHoldEffectKind;
     body: Record<string, unknown>;
     mirrorReconciliation?: boolean;
     operation: SubjectOperation;
@@ -66,7 +70,12 @@ export async function settleSyncResult<
   Result extends { outcome: SettledOutcome; feedEntries: FeedEntry[] },
 >(
   tx: UtsDb,
-  input: { subject: string; operationId: string; effectKind: string; effect: AuthorityEffect },
+  input: {
+    subject: string;
+    operationId: string;
+    effectKind: AuthorityHoldEffectKind;
+    effect: AuthorityEffect;
+  },
   result: Result
 ): Promise<Result> {
   if (input.effect.kind === 'held')
@@ -83,13 +92,18 @@ export async function settleSyncResult<
 /** Maps a recovery-required credential outcome to the shared refusal and settles the effect. */
 export async function settleCredentialResult(
   tx: UtsDb,
-  input: { subject: string; operationId: string; effectKind: string; effect: AuthorityEffect },
+  input: {
+    subject: string;
+    operationId: string;
+    effectKind: AuthorityHoldEffectKind;
+    effect: AuthorityEffect;
+  },
   result: { recoveryRequired: boolean; outcome: CredentialOutcome; feedEntries: FeedEntry[] }
 ): Promise<CredentialReplay> {
   const settled: CredentialReplay = result.recoveryRequired
     ? {
         outcome: 'refused',
-        error: 'credential_recovery_required',
+        error: UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED,
         feedEntries: result.feedEntries,
       }
     : { outcome: result.outcome, feedEntries: result.feedEntries };

@@ -47,7 +47,11 @@ import { dbFailureFields, isRetryableTransportFailure } from '../util/db-failure
 import { errorClass } from '../util/error-class';
 import { checkUtsSession } from '../uts-user-gate';
 import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
-import { VIEWER_PING_FRAME, VIEWER_PONG_FRAME } from '@kilocode/session-ingest-contracts';
+import {
+  SESSION_OWNER_NOT_FOUND_ERROR,
+  VIEWER_PING_FRAME,
+  VIEWER_PONG_FRAME,
+} from '@kilocode/session-ingest-contracts';
 
 type CliRelayFrame = Extract<CLIOutboundMessage, { type: 'event' }>;
 const MAX_RELAY_BATCH_FRAMES = 64;
@@ -2765,7 +2769,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       this.sendToWeb(ws, {
         type: 'response',
         id: msg.id,
-        error: 'Session owner not found',
+        error: SESSION_OWNER_NOT_FOUND_ERROR,
       });
       return;
     }

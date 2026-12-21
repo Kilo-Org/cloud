@@ -1,12 +1,14 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
 import {
+  UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_ENDPOINTS,
   UTS_GRANT_TYPES,
   UTS_KEYS_REVOKE_KID_SCOPE,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -14,7 +16,7 @@ import { maintainRows } from '../../src/audit/outbox';
 import { IdentityStore } from '../../src/db/client';
 import type { UtsConfig } from '../../src/env';
 import { type DeviceContext, type GrantStore, identityStoreGrants } from '../../src/grants/store';
-import { organizationEligibility } from '../../src/signin/device/store';
+import { freshGateStepUp, organizationEligibility } from '../../src/signin/device/store';
 import { openBrowserTierAGatePass } from '../../src/signin/gates-store';
 import { checkUserCode, clientNetwork } from '../../src/signin/rate-store';
 import {
@@ -1604,6 +1606,32 @@ describe('device grant', () => {
     );
     expect(await read(stale)).toMatchObject({ hasFreshStepUp: true });
     expect(await read(other)).toMatchObject({ hasFreshStepUp: false });
+    // The freshness window is the shared Tier B re-authentication interval, not a copied literal.
+    const predicate = new PgDialect().sqlToQuery(freshGateStepUp(accountId, stale.id));
+    expect(predicate.sql).toMatch(/completed_at" > now\(\) - make_interval\(secs => \$\d+\)/);
+    expect(predicate.params).toContain(UTS_BROWSER_REAUTH_MAX_AGE_SECONDS);
+    // A step-up completed outside the shared Tier B re-authentication window is not fresh,
+    // even while its own expiry is still in the future. The table's ten-minute lifetime check
+    // would otherwise require it to be expired already, hiding the freshness boundary.
+    await owner.query('ALTER TABLE uts.step_ups DROP CONSTRAINT step_ups_lifetime');
+    try {
+      await owner.query(
+        `UPDATE uts.step_ups SET completed_at = now() - interval '11 minutes'
+         WHERE browser_session_id = $1 AND purpose = 'gate'`,
+        [stale.id]
+      );
+      expect(await read(stale)).toMatchObject({ hasFreshStepUp: false });
+    } finally {
+      await owner.query(
+        `DELETE FROM uts.step_ups WHERE browser_session_id = $1 AND purpose = 'gate'`,
+        [stale.id]
+      );
+      await owner.query(
+        `ALTER TABLE uts.step_ups ADD CONSTRAINT step_ups_lifetime CHECK (
+           expires_at > completed_at AND expires_at <= completed_at + interval '10 minutes'
+         )`
+      );
+    }
   });
 
   it('reads the entry page’s live session and the state its SSO start checks', async () => {

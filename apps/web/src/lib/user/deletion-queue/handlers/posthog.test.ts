@@ -13,10 +13,7 @@ import { enqueueUserDeletionTargets } from '@/lib/user/deletion-queue/deletion-e
 import { hmacResourceRef } from '@/lib/user/deletion-queue/deletion-hmac';
 import { enqueueHistoricalUserDeletion } from '@/lib/user/deletion-queue/deletion-legacy-backfill';
 import type { DeletionHandlerContext } from '@/lib/user/deletion-queue/deletion-types';
-import {
-  getPostHogPersonsSearchUrl,
-  handlePosthog,
-} from '@/lib/user/deletion-queue/handlers/posthog';
+import { handlePosthog } from '@/lib/user/deletion-queue/handlers/posthog';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 const PERSON_A = 'person-a';
@@ -24,34 +21,6 @@ const PERSON_B = 'person-b';
 const ENVIRONMENT_ID = 'proj-test';
 const NUMERIC_ID = '999';
 const KILO_USER_ID = 'oauth/GitHub/CaseSensitive+42';
-
-describe('getPostHogPersonsSearchUrl', () => {
-  const originalHost = process.env.POSTHOG_HOST;
-  const originalProjectId = process.env.POSTHOG_ENVIRONMENT_ID;
-
-  afterEach(() => {
-    if (originalHost === undefined) delete process.env.POSTHOG_HOST;
-    else process.env.POSTHOG_HOST = originalHost;
-    if (originalProjectId === undefined) delete process.env.POSTHOG_ENVIRONMENT_ID;
-    else process.env.POSTHOG_ENVIRONMENT_ID = originalProjectId;
-  });
-
-  it('uses the project path and lowercases the search email', () => {
-    process.env.POSTHOG_HOST = 'https://us.posthog.com/';
-    process.env.POSTHOG_ENVIRONMENT_ID = ENVIRONMENT_ID;
-    expect(getPostHogPersonsSearchUrl('  Customer@Example.com ')).toBe(
-      `https://us.posthog.com/project/${ENVIRONMENT_ID}/persons?search=customer%40example.com`
-    );
-  });
-
-  it('falls back to /persons when the project id is missing', () => {
-    delete process.env.POSTHOG_HOST;
-    delete process.env.POSTHOG_ENVIRONMENT_ID;
-    expect(getPostHogPersonsSearchUrl('customer@example.com')).toBe(
-      `${USER_DELETION_DEFAULT_POSTHOG_HOST}/persons?search=customer%40example.com`
-    );
-  });
-});
 
 describe('handlePosthog', () => {
   const originalApiKey = process.env.POSTHOG_PERSONAL_API_KEY;

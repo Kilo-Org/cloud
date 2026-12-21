@@ -1,3 +1,4 @@
+import { ORGANIZATION_ROLES } from '@kilocode/app-shared/organizations';
 import { describe, expect, it } from 'vitest';
 import {
   OrgRoleSchema,
@@ -168,7 +169,8 @@ describe('the organization display name', () => {
 });
 
 describe('the organization role contract', () => {
-  it('defines the roles once and derives the schema from them', () => {
+  it('uses the canonical organization role list and derives the schema from it', () => {
+    expect(UTS_ORG_ROLES).toBe(ORGANIZATION_ROLES);
     expect(UTS_ORG_ROLES).toEqual(['owner', 'admin', 'member', 'billing_manager']);
     expect(OrgRoleSchema.options).toEqual([...UTS_ORG_ROLES]);
   });

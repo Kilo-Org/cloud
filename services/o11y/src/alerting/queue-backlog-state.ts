@@ -2,7 +2,9 @@ import { z } from 'zod';
 import type { AlertSeverity } from './slo-config';
 import { QUEUE_BACKLOG_THRESHOLDS } from './queue-backlog';
 import {
-  CONSECUTIVE_BELOW_TO_RESOLVE,
+  ActiveEpisodeStateSchema,
+  EpisodeStateSchema,
+  InactiveEpisodeStateSchema,
   transitionAlertEpisode,
   type AlertEpisodeState,
 } from './alert-episode';
@@ -16,28 +18,11 @@ import {
  */
 const LEGACY_PAGE_ESCALATION_INTERVAL = 100_000;
 
-const InactiveTierStateSchema = z.object({
-  active: z.literal(false),
-  consecutiveBelowCount: z.literal(0),
-});
-
-const ActiveTierStateSchema = z.object({
-  active: z.literal(true),
-  consecutiveBelowCount: z
-    .number()
-    .int()
-    .min(0)
-    .max(CONSECUTIVE_BELOW_TO_RESOLVE - 1),
-});
-
-const TierStateSchema = z.discriminatedUnion('active', [
-  InactiveTierStateSchema,
-  ActiveTierStateSchema,
-]);
+const TierStateSchema = EpisodeStateSchema;
 
 const PageStateSchema = z.discriminatedUnion('active', [
-  InactiveTierStateSchema,
-  ActiveTierStateSchema.extend({
+  InactiveEpisodeStateSchema,
+  ActiveEpisodeStateSchema.extend({
     nextThresholdCount: z.number().int().optional(),
   }),
 ]);

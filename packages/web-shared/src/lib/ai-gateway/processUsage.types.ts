@@ -85,6 +85,10 @@ export type NotYetCostedUsageStats = {
   generation_time: number | null;
   streamed: boolean | null;
   cancelled: boolean | null;
+  /** Streamed parses only: the stream read failed or the client went away before EOF
+   *  (`drainSseStream` observed an abort). Absent on non-streamed parses. `cancelled`
+   *  stays the persisted-record field and is not set from this signal. */
+  wasAborted?: boolean;
   /** Effective HTTP status code for this usage record. Starts from the upstream
    *  response status and is overwritten by a numeric `error.code` encountered
    *  in-stream (e.g. a 200 response that ends up carrying a 502 error event). */

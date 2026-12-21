@@ -180,6 +180,18 @@ function sourceSelect(selectLogs: SelectRecord[]) {
   return record!;
 }
 
+function expectEffectiveSsoBinding(record: SelectRecord) {
+  const fields = record.fields as Record<string, unknown>;
+  const connection = dialect.sqlToQuery(fields.ssoConnectionId as SQL);
+  const organization = dialect.sqlToQuery(fields.ssoOrganizationId as SQL);
+  expect(connection.sql).toBe(
+    'COALESCE("uts"."work_sources"."sso_connection_id", "grant_row"."sso_connection_id")'
+  );
+  expect(organization.sql).toBe(
+    'COALESCE("uts"."work_sources"."sso_organization_id", "grant_row"."sso_organization_id")'
+  );
+}
+
 function expectFoldedCutoff(record: SelectRecord, cutoff: 'issuedAt' | 'lease') {
   expect(record.sql.match(/least\(/g)).toHaveLength(2);
   if (cutoff === 'issuedAt') {
@@ -205,6 +217,7 @@ describe('botRuntimeSource query shape and authority fencing', () => {
     expect(joined.joins).toBe(2);
     expect(joined.lock).toBe('share');
     expect(joined.sql).toContain('revocations');
+    expectEffectiveSsoBinding(joined);
   });
 
   it('folds the issuedAt revocation cutoff into both accounts and revocations checks', async () => {
@@ -294,6 +307,7 @@ describe('liveBotRuntimeLease query shape', () => {
     );
     expectFoldedCutoff(joined, 'lease');
     expect(joined.sql).toContain('revocations');
+    expectEffectiveSsoBinding(joined);
     expect(joined.params).toContain('slack-bot');
     const lockStatement = executeLogs.find(record =>
       record.sql.includes('pg_try_advisory_xact_lock_shared')

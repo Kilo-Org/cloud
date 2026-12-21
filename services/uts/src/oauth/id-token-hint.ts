@@ -3,6 +3,7 @@ import { compactVerify, decodeProtectedHeader } from 'jose';
 import { z } from 'zod';
 import { type AccessTokenKeys, importKeyCached } from '../account/bearer';
 import type { UtsConfig } from '../env';
+import { isUtsSigningAlg } from '../keys/ed25519';
 
 /**
  * The `id_token_hint` of an end-session request (OIDC RP-Initiated Logout 1.0 section 2): the OP
@@ -43,11 +44,7 @@ export async function verifyIdTokenHint(
     return { status: 'invalid' };
   }
   const kid = UtsTokenKidSchema.safeParse(header.kid);
-  if (
-    (header.alg !== 'EdDSA' && header.alg !== 'ML-DSA-87') ||
-    header.typ !== UTS_ID_TOKEN_JWT_TYPE ||
-    !kid.success
-  ) {
+  if (!isUtsSigningAlg(header.alg) || header.typ !== UTS_ID_TOKEN_JWT_TYPE || !kid.success) {
     return { status: 'invalid' };
   }
   const found = await keys(kid.data);

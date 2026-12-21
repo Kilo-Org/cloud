@@ -19,7 +19,10 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { experimental_readRawConfig } from 'wrangler';
 import { webAuthnRelatedOrigins } from '../../../../apps/web/src/lib/auth/webauthn-related-origins';
-import { importContinuityFor } from '../../src/subjects/import-continuity';
+import {
+  BUNDLED_PRODUCTION_CONTINUITY_SELECTOR,
+  importContinuityFor,
+} from '../../src/subjects/import-continuity';
 import {
   FEED_CONFIG,
   FEED_MAX_LOG_SAMPLING_RATE,
@@ -1119,6 +1122,12 @@ describe('the UTS configs themselves', () => {
           readFileSync(join(repoRoot, 'services/uts/import-continuity-evidence.json'), 'utf8')
         )
       );
+    expect(vars.UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS).toBe(
+      BUNDLED_PRODUCTION_CONTINUITY_SELECTOR
+    );
+    expect(vars.UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS).toBe(
+      BUNDLED_PRODUCTION_CONTINUITY_SELECTOR
+    );
     const continuity = importContinuityFor(
       vars,
       {

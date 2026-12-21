@@ -32,26 +32,16 @@ import type { Params } from './params';
  * `form-action 'self'` stays strict), and a fixed path. Mobile uses a private-use scheme; the
  * browser extension uses a browser-owned HTTPS URL enrolled exactly for the environment.
  */
-export type RedirectRule =
-  | { kind: 'loopback'; path: string }
-  | { kind: 'private_use_scheme'; uri: string }
-  | { kind: 'https' };
+type UtsPublicNativeClient = Extract<UtsFirstPartyClient, { kind: 'public_native' }>;
 
-export type FirstPartyClient = {
-  clientId: string;
-  name: string;
-  clientClass: 'desktop' | 'mobile';
-  redirect: RedirectRule;
-  /** Whether the client may sign in with the RFC 8628 device grant (design 5.5). */
-  deviceGrant: boolean;
-  /**
-   * `required`: design 5.5 asks the client for device attestation (App Attest, Play Integrity) at
-   * each code exchange (src/attest/gate.ts), so the authorization endpoint serves the client only
-   * where the environment's attestation policy allows it (`clientServedIn`). `none`: no
-   * attestation.
-   */
-  attestation: 'required' | 'none';
-};
+export type RedirectRule = UtsPublicNativeClient['redirect'];
+
+/**
+ * An enrolled public native client (design 5.5): the contracts catalog owns its fields, including
+ * `clientClass`, `deviceGrant` and `attestation`; this type is the map entry without the contract's
+ * discriminant.
+ */
+export type FirstPartyClient = Omit<UtsPublicNativeClient, 'kind'>;
 
 /**
  * The first-party clients (design 5.5): the CLI, which the VS Code and JetBrains extensions drive,
@@ -77,14 +67,7 @@ export const FIRST_PARTY_CLIENTS: ReadonlyMap<string, FirstPartyClient> = new Ma
     if (catalog?.kind !== 'public_native') {
       throw new Error(`enrolled first-party client ${clientId} is not in the contracts catalog`);
     }
-    const client: FirstPartyClient = {
-      clientId: catalog.clientId,
-      name: catalog.name,
-      clientClass: catalog.clientClass,
-      redirect: catalog.redirect,
-      deviceGrant: catalog.deviceGrant,
-      attestation: catalog.attestation,
-    };
+    const { kind: _kind, ...client } = catalog;
     return [clientId, client] as const;
   })
 );

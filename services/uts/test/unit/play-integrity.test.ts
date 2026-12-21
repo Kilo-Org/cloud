@@ -1,10 +1,14 @@
+import {
+  GOOGLE_PLAY_INTEGRITY_ENDPOINTS,
+  GOOGLE_PLAY_INTEGRITY_SCOPE,
+  type PlayIntegrityEndpoints,
+  type ServiceAccountKey,
+} from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { exportPKCS8, exportSPKI, generateKeyPair, importSPKI, jwtVerify } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  type PlayIntegrityEndpoints,
   type PlayVerdict,
-  type ServiceAccountKey,
   checkPlayVerdict,
   clearAccessTokens,
   parseCertificateDigest,
@@ -52,6 +56,18 @@ function verdict(overrides: Partial<PlayVerdictInput> = {}): PlayVerdict {
     },
   };
 }
+
+describe('shared Google Play Integrity configuration', () => {
+  it('uses the canonical Google endpoints and OAuth scope', () => {
+    expect(GOOGLE_PLAY_INTEGRITY_ENDPOINTS.tokenUri).toBe(
+      new URL('/token', 'https://oauth2.googleapis.com').href
+    );
+    expect(GOOGLE_PLAY_INTEGRITY_ENDPOINTS.apiBase).toBe(
+      new URL('/v1', 'https://playintegrity.googleapis.com').href
+    );
+    expect(GOOGLE_PLAY_INTEGRITY_SCOPE).toBe('https://www.googleapis.com/auth/playintegrity');
+  });
+});
 
 describe('checkPlayVerdict', () => {
   it('passes a recent Play-recognized verdict for the package, signer and request hash', () => {

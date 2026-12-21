@@ -93,14 +93,21 @@ export class VerifierDO extends DurableObject<Env> {
     return this.summarizeHoleCustody();
   }
 
-  /** Atomically persists the scan state and legacy-floor checkpoint and retires the old flag. */
+  /**
+   * Atomically persists the scan state or pre-state legacy-floor checkpoint and retires the
+   * old flag. Once scan state exists, its `legacyFloor` is the single canonical floor.
+   */
   private commitCheckpoint(state: HoleScanState | undefined, legacyFloor: number): void {
     this.ctx.storage.transactionSync(() => {
       const kv = this.ctx.storage.kv;
       kv.delete(RETIRED_SCAN_COMPLETE);
-      if (state === undefined) kv.delete(STATE);
-      else kv.put(STATE, state);
-      kv.put(LEGACY_FLOOR, legacyFloor);
+      if (state === undefined) {
+        kv.delete(STATE);
+        kv.put(LEGACY_FLOOR, legacyFloor);
+      } else {
+        kv.put(STATE, state);
+        kv.delete(LEGACY_FLOOR);
+      }
     });
   }
 
@@ -116,8 +123,9 @@ export class VerifierDO extends DurableObject<Env> {
         ? stored
         : reconcileHolesToFloor(stored, floor, stored.legacyFloorUnfinished === true);
     let legacyFloor = floor;
-    const previouslyInitialized = stored !== undefined || savedFloor !== undefined;
-    if (previouslyInitialized && (savedFloor !== floor || state !== stored)) {
+    // Skip the pre-commit once state is canonical: only a lingering legacy checkpoint or a
+    // reconciliation change needs an atomic rewrite before scanning.
+    if (state !== stored || (savedFloor !== undefined && savedFloor !== floor)) {
       this.commitCheckpoint(state, floor);
     }
     if (state === undefined) {

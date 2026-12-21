@@ -1,6 +1,7 @@
 import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE, utsScopeEntry } from '@kilocode/uts-contracts';
 import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import { auditClientId } from '../../audit/write';
+import { recentSignInInterval } from '../../bff/session-queries';
 import type { UtsDb } from '../../db/client';
 import {
   accounts,
@@ -95,14 +96,15 @@ function pendingUserCode(hash: Uint8Array) {
 }
 
 /**
- * The gate step-up a device approval accepts: this session's, completed within 10 minutes and
- * unexpired. The approval page and the decision read the same predicate, so the page never
- * offers an approval, or a recovery that is not needed, for a session the decision disagrees with.
+ * The gate step-up a device approval accepts: this session's, completed within the shared Tier B
+ * re-authentication interval and unexpired. The approval page and the decision read the same
+ * predicate, so the page never offers an approval, or a recovery that is not needed, for a
+ * session the decision disagrees with.
  */
-function freshGateStepUp(accountId: string, browserSessionId: string) {
+export function freshGateStepUp(accountId: string, browserSessionId: string) {
   const s = stepUps;
   return sql`${s.accountId} = ${accountId} and ${s.browserSessionId} = ${browserSessionId}
-    and ${s.purpose} = 'gate' and ${s.completedAt} > now() - interval '10 minutes'
+    and ${s.purpose} = 'gate' and ${s.completedAt} > now() - ${recentSignInInterval}
     and ${s.expiresAt} > now()`;
 }
 

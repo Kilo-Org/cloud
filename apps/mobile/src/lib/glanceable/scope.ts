@@ -3,6 +3,7 @@ import {
   readGatedValueForUpdate,
   widgetSecureStore,
 } from '@/lib/auth/secure-store-gated';
+import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 /**
@@ -53,8 +54,8 @@ export function _setScopeStoreForTests(next: GatedReadStore | null): void {
  * A missing hint only matches a personal scope; it cannot revive an org scope.
  */
 export async function getSelectedOrganizationId(): Promise<string | null> {
-  const organizationId = await readHint(ORGANIZATION_STORAGE_KEY);
-  return organizationId;
+  const stored = await readHint(ORGANIZATION_STORAGE_KEY);
+  return organizationIdFromStoredSelection(stored);
 }
 
 /**
@@ -109,5 +110,9 @@ export async function readSignedInScope(keychain: ScopeKeychain): Promise<Signed
   if (organizationId.status === 'unreadable') {
     return { status: 'unavailable' };
   }
-  return { status: 'known', userId: userId.value, organizationId: organizationId.value };
+  return {
+    status: 'known',
+    userId: userId.value,
+    organizationId: organizationIdFromStoredSelection(organizationId.value),
+  };
 }

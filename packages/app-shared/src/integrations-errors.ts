@@ -1,3 +1,71 @@
+import { z } from 'zod';
+
+/** Every status a Bitbucket repository listing can answer with. */
+export const BITBUCKET_REPOSITORY_LIST_STATUSES = [
+  'available',
+  'not_connected',
+  'workspace_selection_required',
+  'reconnect_required',
+  'insufficient_permissions',
+  'temporarily_unavailable',
+  'invalid_request',
+] as const;
+
+export type BitbucketRepositoryListStatus = (typeof BITBUCKET_REPOSITORY_LIST_STATUSES)[number];
+
+/** Statuses that mean retrying the repository refresh may succeed. */
+export const BITBUCKET_REPOSITORY_FAILURE_STATUSES = [
+  'temporarily_unavailable',
+  'invalid_request',
+] as const;
+
+export type BitbucketRepositoryFailureStatus =
+  (typeof BITBUCKET_REPOSITORY_FAILURE_STATUSES)[number];
+
+/** Statuses that leave repositories unlisted behind a connection fix. */
+export const BITBUCKET_REPOSITORY_UNLISTED_STATUSES = [
+  'workspace_selection_required',
+  'reconnect_required',
+  'insufficient_permissions',
+] as const;
+
+export type BitbucketRepositoryUnlistedStatus =
+  (typeof BITBUCKET_REPOSITORY_UNLISTED_STATUSES)[number];
+
+export function isBitbucketRepositoryFailureStatus(
+  status: string | undefined
+): status is BitbucketRepositoryFailureStatus {
+  return (
+    status !== undefined &&
+    (BITBUCKET_REPOSITORY_FAILURE_STATUSES as readonly string[]).includes(status)
+  );
+}
+
+export function isBitbucketRepositoryUnlistedStatus(
+  status: string | undefined
+): status is BitbucketRepositoryUnlistedStatus {
+  return (
+    status !== undefined &&
+    (BITBUCKET_REPOSITORY_UNLISTED_STATUSES as readonly string[]).includes(status)
+  );
+}
+
+const bitbucketRepositoryStatusResultSchema = <const T extends BitbucketRepositoryListStatus>(
+  status: T
+) => z.object({ status: z.literal(status) }).strict();
+
+/** Status-only result arms shared by every server repository-list schema. */
+export const BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS = {
+  not_connected: bitbucketRepositoryStatusResultSchema('not_connected'),
+  workspace_selection_required: bitbucketRepositoryStatusResultSchema(
+    'workspace_selection_required'
+  ),
+  reconnect_required: bitbucketRepositoryStatusResultSchema('reconnect_required'),
+  insufficient_permissions: bitbucketRepositoryStatusResultSchema('insufficient_permissions'),
+  temporarily_unavailable: bitbucketRepositoryStatusResultSchema('temporarily_unavailable'),
+  invalid_request: bitbucketRepositoryStatusResultSchema('invalid_request'),
+} as const;
+
 /**
  * The message the server puts on a Slack disconnect it could not confirm
  * (`apps/web/src/lib/integrations/slack-service.ts` `uninstallApp`).

@@ -4,6 +4,7 @@ import { mkdtemp, readFile, readlink, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { decodeCanonicalBase64 } from './proxy-release.js';
 import {
   canonicalProxyReleasePayload,
   runProxyUpdate,
@@ -77,6 +78,55 @@ function makeModernManifest(
 
 function corrupt(signature: string) {
   return (signature.startsWith('A') ? 'B' : 'A') + signature.slice(1);
+}
+
+const base64Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function nonCanonicalBase64Variants(signature: string) {
+  const bytes = Buffer.from(signature, 'base64');
+  expect(signature).toBe(bytes.toString('base64'));
+  expect(signature.endsWith('==')).toBe(true);
+  const data = signature.slice(0, -2);
+  const lastIndex = base64Alphabet.indexOf(data.slice(-1));
+  expect(lastIndex % 16).toBe(0);
+  const nonZeroTrailingBits =
+    data.slice(0, -1) + base64Alphabet[lastIndex + 1] + signature.slice(-2);
+  const base64url = signature.replaceAll('+', '-').replaceAll('/', '_');
+  expect(base64url).not.toBe(signature);
+  const variants = {
+    'missing padding': data,
+    'extra padding': `${signature}=`,
+    'leading whitespace': ` ${signature}`,
+    'trailing whitespace': `${signature}\n`,
+    'embedded whitespace': `${data.slice(0, 8)} ${data.slice(8)}${signature.slice(-2)}`,
+    'trailing non-base64 character': `${signature}!`,
+    'base64url alphabet': base64url,
+    'non-zero unused trailing bits': nonZeroTrailingBits,
+  };
+  for (const [kind, variant] of Object.entries(variants)) {
+    expect(variant, kind).not.toBe(signature);
+    expect(Buffer.from(variant, 'base64').equals(bytes), kind).toBe(true);
+  }
+  return variants;
+}
+
+function legacyManifestWithBase64UrlSignature(bytes: Uint8Array) {
+  for (let i = 0; ; i += 1) {
+    const manifest = makeSignedManifest(bytes, { version: `2026.12.08-${i}` });
+    if (/[+/]/.test(manifest.signature)) return manifest;
+  }
+}
+
+function modernManifestWithBase64UrlSignatures(dual = false) {
+  for (let i = 0; ; i += 1) {
+    const manifest = makeModernManifest(Buffer.from(`console.log("proxy");${i}\n`), { dual });
+    if (
+      /[+/]/.test(manifest.mlDsa87Signature) &&
+      (!dual || (manifest.ed25519 && /[+/]/.test(manifest.ed25519.signature)))
+    ) {
+      return manifest;
+    }
+  }
 }
 
 afterEach(async () => {
@@ -617,5 +667,89 @@ describe('Ed25519-signed SSM proxy updater', () => {
       })
     ).rejects.toThrow('SHA-256 mismatch');
     expect(existsSync(join(stateDir, 'current'))).toBe(false);
+  });
+});
+
+describe('non-canonical base64 signatures', () => {
+  const bytes = Buffer.from('console.log("proxy");\n');
+
+  it('decodes only canonical base64 signatures', () => {
+    const manifest = legacyManifestWithBase64UrlSignature(bytes);
+    const decoded = decodeCanonicalBase64(manifest.signature);
+    expect(decoded?.equals(Buffer.from(manifest.signature, 'base64'))).toBe(true);
+    for (const [kind, variant] of Object.entries(nonCanonicalBase64Variants(manifest.signature))) {
+      expect(decodeCanonicalBase64(variant), kind).toBeUndefined();
+    }
+  });
+
+  it('rejects non-canonical base64 for format 1 Ed25519 signatures', () => {
+    const manifest = legacyManifestWithBase64UrlSignature(bytes);
+    expect(verifyProxyReleaseSignature(manifest, keys)).toBe(true);
+    const variants = nonCanonicalBase64Variants(manifest.signature);
+    for (const [kind, signature] of Object.entries(variants)) {
+      expect(verifyProxyReleaseSignature({ ...manifest, signature }, keys), kind).toBe(false);
+    }
+  });
+
+  it('rejects non-canonical base64 for format 2 ML-DSA-87 signatures', () => {
+    const manifest = modernManifestWithBase64UrlSignatures();
+    expect(verifyProxyReleaseSignature(manifest, { pq: trustedKeys.pq })).toBe(true);
+    const variants = nonCanonicalBase64Variants(manifest.mlDsa87Signature);
+    for (const [kind, mlDsa87Signature] of Object.entries(variants)) {
+      expect(
+        verifyProxyReleaseSignature({ ...manifest, mlDsa87Signature }, { pq: trustedKeys.pq }),
+        kind
+      ).toBe(false);
+    }
+  });
+
+  it('rejects non-canonical base64 for format 2 Ed25519 co-signer signatures', () => {
+    const manifest = modernManifestWithBase64UrlSignatures(true);
+    const ed25519 = manifest.ed25519;
+    if (!ed25519) throw new Error('Dual release needs a co-signer');
+    expect(verifyProxyReleaseSignature(manifest, trustedKeys)).toBe(true);
+    const variants = nonCanonicalBase64Variants(ed25519.signature);
+    for (const [kind, signature] of Object.entries(variants)) {
+      expect(
+        verifyProxyReleaseSignature(
+          { ...manifest, ed25519: { ...ed25519, signature } },
+          trustedKeys
+        ),
+        kind
+      ).toBe(false);
+    }
+  });
+
+  it('rejects schema-valid non-canonical signatures before downloading or restarting', async () => {
+    const legacy = legacyManifestWithBase64UrlSignature(bytes);
+    const modern = modernManifestWithBase64UrlSignatures(true);
+    const ed25519 = modern.ed25519;
+    if (!ed25519) throw new Error('Dual release needs a co-signer');
+    const legacyVariants = nonCanonicalBase64Variants(legacy.signature);
+    const modernVariants = nonCanonicalBase64Variants(modern.mlDsa87Signature);
+    const coSignerVariants = nonCanonicalBase64Variants(ed25519.signature);
+    for (const manifest of [
+      { ...legacy, signature: legacyVariants['missing padding'] },
+      { ...legacy, signature: legacyVariants['trailing whitespace'] },
+      { ...modern, mlDsa87Signature: modernVariants['non-zero unused trailing bits'] },
+      { ...modern, ed25519: { ...ed25519, signature: coSignerVariants['missing padding'] } },
+    ]) {
+      const stateDir = await makeTempDir();
+      const downloadBytes = vi.fn(async () => bytes);
+      const restartProxy = vi.fn(async () => {});
+      await expect(
+        runProxyUpdate({
+          stateDir,
+          readyFile: join(stateDir, 'ready'),
+          keys: trustedKeys,
+          readReleaseParameter: async () => JSON.stringify(manifest),
+          downloadBytes,
+          checkSyntax: vi.fn(async () => {}),
+          restartProxy,
+        })
+      ).rejects.toThrow('Invalid signature');
+      expect(downloadBytes).not.toHaveBeenCalled();
+      expect(restartProxy).not.toHaveBeenCalled();
+    }
   });
 });

@@ -1,3 +1,8 @@
+import {
+  firstPartyClient,
+  KILO_API_HOME_WIDGET_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
+} from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import {
   bigint,
@@ -18,6 +23,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
+import { UTS_NOTICE_ATTEMPT_OUTCOMES, UTS_NOTICE_KINDS } from '@kilocode/uts-contracts';
 import {
   accountId,
   audience,
@@ -33,6 +39,7 @@ import {
   xid8,
 } from './column-types';
 import type { FeedEntry } from '../revocation/entries';
+import * as clientLimits from '../third-party/limits';
 
 export const uts = pgSchema('uts');
 export const accountStatus = uts.enum('account_status', ['active', 'blocked']);
@@ -60,6 +67,12 @@ export const authMethod = uts.enum('auth_method', [
   'legacy_session',
 ]);
 export const botKeyStatus = uts.enum('bot_key_status', ['active', 'flagged', 'kept', 'revoked']);
+const mobileCatalogClient = firstPartyClient(KILO_MOBILE_CLIENT_ID);
+if (mobileCatalogClient?.kind !== 'public_native') {
+  throw new Error(`first-party client ${KILO_MOBILE_CLIENT_ID} is not in the contracts catalog`);
+}
+/** The client class of the mobile app's first-party client, derived from `@kilocode/uts-contracts`. */
+export const KILO_MOBILE_CLIENT_CLASS = mobileCatalogClient.clientClass;
 export const clientClass = uts.enum('client_class', ['desktop', 'mobile']);
 export const clientKind = uts.enum('client_kind', ['first_party', 'third_party']);
 export const clientStatus = uts.enum('client_status', ['active', 'blocked']);
@@ -103,13 +116,7 @@ export const gatedAction = uts.enum('gated_action', [
   'oidc_policy_create',
 ]);
 export const grantStatus = uts.enum('grant_status', ['active', 'revoked']);
-export const noticeAttemptOutcome = uts.enum('notice_attempt_outcome', [
-  'sent',
-  'no_target',
-  'not_configured',
-  'retryable_failure',
-  'permanent_failure',
-]);
+export const noticeAttemptOutcome = uts.enum('notice_attempt_outcome', UTS_NOTICE_ATTEMPT_OUTCOMES);
 export const noticeChannel = uts.enum('notice_channel', ['push', 'email', 'in_app']);
 export const noticeDelivery = uts.enum('notice_delivery', [
   'pending',
@@ -117,20 +124,7 @@ export const noticeDelivery = uts.enum('notice_delivery', [
   'delivered',
   'failed',
 ]);
-export const noticeKind = uts.enum('notice_kind', [
-  'new_device_network',
-  'sign_in_method_changed',
-  'primary_email_changed',
-  'credential_created',
-  'device_sign_in_approved',
-  'ci_trust_policy_changed',
-  'third_party_client_approved',
-  'sessions_revoked',
-  'suspicious_sign_in',
-  'sign_in_code_stopped',
-  'bot_key_flagged',
-  'credential_leaked',
-]);
+export const noticeKind = uts.enum('notice_kind', UTS_NOTICE_KINDS);
 export const revocationKind = uts.enum('revocation_kind', [
   'subject',
   'session',
@@ -693,25 +687,28 @@ export const thirdPartyClients = uts.table(
       .where(sql`(status = 'active'::uts.client_status)`),
     check(
       'third_party_clients_client_id_check',
-      sql`((client_id)::text ~ '^https://[^/?#]+/[^?#]+$'::text)`
+      sql`((client_id)::text ~ ${sql.raw(`'${clientLimits.THIRD_PARTY_CLIENT_ID_PATTERN_SOURCE}'`)}::text)`
     ),
     check(
       'third_party_clients_client_name_check',
-      sql`((length(client_name) >= 1) AND (length(client_name) <= 200))`
+      sql`((length(client_name) >= 1) AND (length(client_name) <= ${sql.raw(String(clientLimits.THIRD_PARTY_CLIENT_NAME_MAX_LENGTH))}))`
     ),
     check(
       'third_party_clients_redirect_uris_check',
-      sql`((cardinality(redirect_uris) <= 32) AND (array_position(redirect_uris, NULL::text) IS NULL) AND ((cardinality(redirect_uris) >= 1) OR ((document @> '{"grant_types": ["urn:ietf:params:oauth:grant-type:device_code"]}'::jsonb) AND (NOT (document @> '{"grant_types": ["authorization_code"]}'::jsonb)))))`
+      sql`((cardinality(redirect_uris) <= ${sql.raw(String(clientLimits.THIRD_PARTY_REDIRECT_URIS_MAX_COUNT))}) AND (array_position(redirect_uris, NULL::text) IS NULL) AND ((cardinality(redirect_uris) >= 1) OR ((document @> '{"grant_types": ["urn:ietf:params:oauth:grant-type:device_code"]}'::jsonb) AND (NOT (document @> '{"grant_types": ["authorization_code"]}'::jsonb)))))`
     ),
     check(
       'third_party_clients_document_check',
-      sql`((jsonb_typeof(document) = 'object'::text) AND (octet_length((document)::text) <= 16384))`
+      sql`((jsonb_typeof(document) = 'object'::text) AND (octet_length((document)::text) <= ${sql.raw(String(clientLimits.THIRD_PARTY_CLIENT_DOCUMENT_MAX_BYTES))}))`
     ),
-    check('third_party_clients_etag_check', sql`(length(etag) <= 256)`),
+    check(
+      'third_party_clients_etag_check',
+      sql`(length(etag) <= ${sql.raw(String(clientLimits.ETAG_MAX))})`
+    ),
     check('third_party_clients_cache_window', sql`(cache_expires_at >= fetched_at)`),
     check(
       'third_party_clients_cache_seconds_check',
-      sql`((cache_seconds >= 300) AND (cache_seconds <= 86400))`
+      sql`((cache_seconds >= ${sql.raw(String(clientLimits.CACHE_MIN))}) AND (cache_seconds <= ${sql.raw(String(clientLimits.CACHE_MAX))}))`
     ),
   ]
 );
@@ -886,7 +883,7 @@ END)))`
     ),
     check(
       'refresh_grants_widget_shape',
-      sql`(((parent_grant_id IS NULL) = (audit_environment IS NULL)) AND ((parent_grant_id IS NULL) OR ((parent_grant_id <> id) AND (client_class = 'mobile'::uts.client_class) AND ((allowed_scopes)::text[] = ARRAY['kilo-api:home-widget.use'::text]))))`
+      sql`(((parent_grant_id IS NULL) = (audit_environment IS NULL)) AND ((parent_grant_id IS NULL) OR ((parent_grant_id <> id) AND (client_class = ${sql.raw(`'${KILO_MOBILE_CLIENT_CLASS}'`)}::uts.client_class) AND ((allowed_scopes)::text[] = ARRAY[${sql.raw(`'${KILO_API_HOME_WIDGET_SCOPE}'`)}::text]))))`
     ),
     check(
       'refresh_grants_selected_sso_shape',

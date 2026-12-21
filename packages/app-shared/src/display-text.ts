@@ -7,9 +7,9 @@ import { BLANK_FILLER_CODE_POINTS, isBlankFiller, isUnpairedSurrogate } from './
  * same do not print the same:
  *
  * - `\n`, `\r` and `\t` for those three, `\xNN` for another control
- *   character, and `\uNNNN` for a line or paragraph separator;
- * - `\uNNNN` for a format character in the Basic Multilingual Plane, and
- *   `\UNNNNNNNN` for one above it;
+ *   character, and `\uNNNN` for a non-ASCII space separator such as U+00A0;
+ * - `\uNNNN` for a format character or default-ignorable code point in the
+ *   Basic Multilingual Plane, and `\UNNNNNNNN` for one above it;
  * - `\uNNNN` for the fillers U+115F, U+1160, U+2800, U+3164 and U+FFA0, which
  *   are letters or symbols by category and still draw a blank;
  * - `\uNNNN` for an unpaired surrogate, which is half a code point and has no
@@ -17,9 +17,10 @@ import { BLANK_FILLER_CODE_POINTS, isBlankFiller, isUnpairedSurrogate } from './
  *
  * A backslash in the value prints as two backslashes, so a printed `\uNNNN`
  * always names the character it spells and never text that happens to spell
- * it. A combining mark and the joiners U+200C and U+200D stay as they are:
- * they draw through the letter they belong to, and spelling them out would
- * change the shape of the joined script.
+ * it. A visible combining mark (one that is not default-ignorable) and the
+ * joiners U+200C and U+200D stay as they are: they draw through the letter
+ * they belong to, and spelling them out would change the shape of the joined
+ * script.
  *
  * Every other code point prints unchanged.
  */
@@ -33,7 +34,7 @@ export function displaySafeText(raw: string): string {
 const BLANK_FILLER_CLASS = [...BLANK_FILLER_CODE_POINTS]
   .map(codePoint => `\\u{${codePoint.toString(16)}}`)
   .join('');
-const ESCAPABLE_SOURCE = `[\\p{Cc}\\p{Cf}\\p{Cs}\\\\\\u2028\\u2029${BLANK_FILLER_CLASS}]`;
+const ESCAPABLE_SOURCE = `(?:(?! )\\p{Z}|[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Default_Ignorable_Code_Point}\\\\\\u2028\\u2029${BLANK_FILLER_CLASS}])`;
 
 /**
  * Whether the value contains any code point that {@link escapeChar} changes.
@@ -118,7 +119,12 @@ function escapeChar(char: string, code: number): string {
     return `\\u${code.toString(16).padStart(4, '0')}`;
   }
   const drawsNothing =
-    isBlankFiller(code) || code === 0x2028 || code === 0x2029 || FORMAT_CHARACTER.test(char);
+    isBlankFiller(code) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    NOT_DRAWN.test(char) ||
+    DEFAULT_IGNORABLE.test(char) ||
+    FORMAT_CHARACTER.test(char);
   if (!drawsNothing) return char;
   // The joiners shape the letters around them instead of drawing a glyph, so
   // they stay: spelling them out would misdraw the joined script.

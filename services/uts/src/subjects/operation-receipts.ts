@@ -1,3 +1,8 @@
+import {
+  UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED,
+  UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED,
+  type AuthorityHoldEffectKind,
+} from '@kilocode/uts-contracts';
 import { eq, sql } from 'drizzle-orm';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { accounts, subjectOperations } from '../db/schema';
@@ -9,7 +14,7 @@ import type { SyncRow } from './store';
 
 export type SubjectOperation = (typeof subjectOperations.$inferSelect)['operation'];
 type CredentialReplay = Exclude<SyncRow, { outcome: 'retry_later' }>;
-const recoveryError = 'credential_recovery_required';
+const recoveryError = UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED;
 
 /**
  * Drops stale blocked_account candidates from a replayed feed when the account is currently
@@ -29,6 +34,21 @@ export async function replayFeedEntries(
 }
 
 /**
+ * A membership removal for an account UTS does not hold returns `no_subject` and leaves its
+ * prepared hold effect unsettled. A held membership-removed receipt with no settled result can
+ * only come from that delivery, so a replay keeps `no_subject` instead of mapping to
+ * `already_applied` and settling the effect, even if the account now exists.
+ */
+function receiptReplayOutcome(
+  effect: Awaited<ReturnType<typeof beginAuthorityEffect>>,
+  effectKind: AuthorityHoldEffectKind
+): 'already_applied' | 'no_subject' {
+  return effect.kind === 'held' && effectKind === UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED
+    ? 'no_subject'
+    : 'already_applied';
+}
+
+/**
  * Replays a credential operation: answers an already-settled authority effect, validates the
  * repeated receipt's target/digest, filters stale blocked_account entries for an active account,
  * maps recovery-required receipts to a refusal, and settles held effects with that result.
@@ -41,7 +61,7 @@ export async function replayCredentialOperation(
   sourceVersion: number,
   input: {
     effect: Awaited<ReturnType<typeof beginAuthorityEffect>>;
-    effectKind: string;
+    effectKind: AuthorityHoldEffectKind;
     ref: Buffer;
     digest?: Buffer;
     status?: string;
@@ -79,7 +99,7 @@ export async function replayCredentialOperation(
   if (receipt.recovery && rejectRefusedReplay) rejectAuthorityEffect('22023');
   const result: CredentialReplay = receipt.recovery
     ? { outcome: 'refused', error: recoveryError, feedEntries }
-    : { outcome: 'already_applied', feedEntries };
+    : { outcome: receiptReplayOutcome(effect, effectKind), feedEntries };
   if (settle !== false && effect.kind === 'held')
     await settleAuthorityEffect(tx, {
       subject: target,

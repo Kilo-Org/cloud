@@ -48,7 +48,11 @@ export const MANAGER_IDENTITIES: Readonly<Record<UtsEnvironment, ManagerIdentity
 };
 
 /** The login claims of this environment's identity, derived from the issuer origin. */
-export function managerLoginClaims(config: UtsConfig): ManagerLoginClaims {
+export function managerLoginClaims(
+  config: Pick<UtsConfig, 'environment'> & {
+    endpoints: Pick<UtsConfig['endpoints'], 'issuer'>;
+  }
+): ManagerLoginClaims {
   const { identityId } = MANAGER_IDENTITIES[config.environment];
   return buildManagerLoginClaims({
     issuerOrigin: config.endpoints.issuer,

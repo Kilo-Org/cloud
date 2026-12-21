@@ -21,6 +21,12 @@ export function canonicalProxyReleasePayload(manifest: UnsignedRelease): Buffer 
   );
 }
 
+export function decodeCanonicalBase64(signature: string): Buffer | undefined {
+  const bytes = Buffer.from(signature, 'base64');
+  // Reject non-canonical Base64 that Node permissively decodes to valid signature bytes.
+  return bytes.toString('base64') === signature ? bytes : undefined;
+}
+
 export function verifyProxyReleaseSignature(
   manifest: ProxyReleaseManifest,
   keys: ReleaseKeySet
@@ -29,13 +35,10 @@ export function verifyProxyReleaseSignature(
   function valid(keyId: string, algorithm: 'ed25519' | 'ml-dsa-87', signature: string) {
     if (!Object.hasOwn(keys, keyId)) return false;
     try {
+      const bytes = decodeCanonicalBase64(signature);
+      if (bytes === undefined) return false;
       const key = createPublicKey(keys[keyId]);
-      const bytes = Buffer.from(signature, 'base64');
-      return (
-        key.asymmetricKeyType === algorithm &&
-        bytes.toString('base64') === signature &&
-        verify(null, payload, key, bytes)
-      );
+      return key.asymmetricKeyType === algorithm && verify(null, payload, key, bytes);
     } catch {
       return false;
     }

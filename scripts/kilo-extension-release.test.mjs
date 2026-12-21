@@ -83,12 +83,14 @@ test('store builds use public config and release tags use the scoped App key', (
   // The STS App token reaches only the jobs that run no repository code: the
   // release that tags and publishes, and the job that opens the bump PR. The
   // token cannot cross jobs: the action masks it and the runner drops a masked
-  // job output, so open-pr mints its own.
+  // job output, so open-pr mints its own. annotate-release also holds OIDC, but
+  // only to read the Axiom annotation token from its STS bundle; it mints no
+  // App token and runs no repository code.
   const minting = Object.entries(workflow.jobs)
     .filter(([, job]) => job.permissions?.['id-token'] !== undefined)
     .map(([id]) => id)
     .sort();
-  assert.deepEqual(minting, ['open-pr', 'release']);
+  assert.deepEqual(minting, ['annotate-release', 'open-pr', 'release']);
   assert.equal(workflow.jobs.release.outputs.pr_token, undefined);
   assert.equal(workflow.jobs['bump-version'].outputs.pr_token, undefined);
   const open = workflow.jobs['open-pr'];

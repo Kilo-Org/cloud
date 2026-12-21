@@ -15,7 +15,7 @@ import {
   withRpcResult,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { classifyFailure, failureResponse } from '../oauth/errors';
+import { RETRY_AFTER_SECONDS, classifyFailure, failureResponse } from '../oauth/errors';
 import { jsonResponse } from '../responses';
 import type { WebBrokerProof } from '../web-internal';
 import type { SignInDeps } from './deps';
@@ -316,7 +316,9 @@ export async function handleSecretCrudConfirmStart(
   if (limited !== null) return limited;
   const lookup = await canonicalOf(deps, body);
   if (lookup.status === 'unavailable') {
-    return jsonResponse({ error: 'temporarily_unavailable' }, 503, { 'Retry-After': '2' });
+    return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
+      'Retry-After': String(RETRY_AFTER_SECONDS),
+    });
   }
   const canonical = lookup.change;
   if (canonical === null) return jsonResponse({ error: 'unknown_challenge' }, 400);

@@ -6,7 +6,10 @@ import { kvReadThrough, type KvReadThroughMetadata } from './kv-read-through';
 import { getRoutingTable } from './routing-table';
 import {
   DEFAULT_AUTO_ROUTER,
+  MODEL_CAPABILITIES_KV_KEY,
+  ModelCapabilitiesCacheRowSchema,
   type AutoRouter,
+  type ModelCapabilitiesCacheRow,
   type RoutingTable,
 } from '@kilocode/auto-routing-contracts';
 
@@ -73,7 +76,6 @@ function foldModalities(raw: ReadonlyArray<string> | null | undefined): Set<stri
 // id is missing from the union forever and every request pays a Postgres
 // round trip inside the 500ms budget. Tombstones expire with the KV TTL, so
 // an id that later gains a row is picked up within the hour.
-const MODEL_CAPABILITIES_KV_KEY = 'model_capabilities_v2';
 const MODEL_CAPABILITIES_IN_MEMORY_TTL_MS = 60_000;
 const MODEL_CAPABILITIES_KV_TTL_SECONDS = 3_600;
 
@@ -85,13 +87,6 @@ const MODEL_CAPABILITIES_KV_TTL_SECONDS = 3_600;
 const MODEL_CAPABILITIES_LOOKUP_BUDGET_MS = 500;
 
 type ModelCapabilitiesEnv = Pick<Env, 'AUTO_ROUTING_CONFIG' | 'HYPERDRIVE' | 'BENCHMARK_SERVICE'>;
-
-type ModelCapabilitiesCacheRow = {
-  inputModalities: string[];
-  contextLength: number | null;
-  isActive: boolean | null;
-  absent?: boolean;
-};
 
 type ModelCapabilitiesCacheValue = Record<string, ModelCapabilitiesCacheRow>;
 
@@ -111,23 +106,10 @@ const TOMBSTONE: ModelCapabilitiesCacheRow = {
 };
 
 function isCacheValue(value: unknown): value is ModelCapabilitiesCacheValue {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (typeof key !== 'string' || key.length === 0) return false;
-    if (typeof entry !== 'object' || entry === null) return false;
-    const row = entry as {
-      inputModalities?: unknown;
-      contextLength?: unknown;
-      isActive?: unknown;
-      absent?: unknown;
-    };
-    if (!Array.isArray(row.inputModalities)) return false;
-    if (row.contextLength !== null && typeof row.contextLength !== 'number') return false;
-    // Accept boolean, null, or absent (absent → null on merge).
-    if (row.isActive !== undefined && row.isActive !== null && typeof row.isActive !== 'boolean') {
-      return false;
-    }
-    if (row.absent !== undefined && typeof row.absent !== 'boolean') return false;
+    if (key.length === 0) return false;
+    if (!ModelCapabilitiesCacheRowSchema.safeParse(entry).success) return false;
   }
   return true;
 }

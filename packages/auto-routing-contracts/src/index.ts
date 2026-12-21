@@ -60,6 +60,12 @@ export type RoutingConstraints = z.infer<typeof RoutingConstraintsSchema>;
 
 export { isVirtualAutoModelId } from './virtual-auto-model';
 export {
+  AUTO_ROUTING_BILLING_MODEL_PREFIX,
+  AUTO_ROUTING_CLASSIFIER_MODEL,
+  AUTO_ROUTING_GRADER_MODEL,
+  isAutoRoutingBillingModelId,
+} from './billing-models';
+export {
   AutoRoutingPreviewComparisonContextSchema,
   AutoRoutingPreviewComparisonsSchema,
   AutoRoutingPreviewComparisonUnavailableReasonSchema,
@@ -403,6 +409,7 @@ export * from './reasoning-variants';
 export * from './routing-record';
 export * from './taxonomy';
 export * from './routing-table';
+export * from './model-capabilities';
 export * from './policy-settings';
 export * from './benchmark';
 export * from './custom-router';

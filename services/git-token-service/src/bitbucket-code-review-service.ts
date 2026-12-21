@@ -1,6 +1,7 @@
 import {
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
   isBitbucketCodeReviewSummaryBody,
+  parseBitbucketCodeReviewWebhookCallbackPath,
 } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import {
@@ -96,7 +97,6 @@ const BitbucketWebhookCallbackUrlSchema = z
       context.addIssue({ code: 'custom', message: 'Invalid Bitbucket callback URL' });
       return;
     }
-    const pathSegments = url.pathname.split('/').filter(Boolean);
     if (
       url.protocol !== 'https:' ||
       url.username !== '' ||
@@ -105,12 +105,7 @@ const BitbucketWebhookCallbackUrlSchema = z
       url.search !== '' ||
       url.hash !== '' ||
       url.href !== value ||
-      pathSegments.length !== 4 ||
-      pathSegments[0] !== 'api' ||
-      pathSegments[1] !== 'webhooks' ||
-      pathSegments[2] !== 'bitbucket' ||
-      !z.string().uuid().safeParse(pathSegments[3]).success ||
-      url.pathname !== `/api/webhooks/bitbucket/${pathSegments[3]}`
+      parseBitbucketCodeReviewWebhookCallbackPath(url.pathname) === null
     ) {
       context.addIssue({ code: 'custom', message: 'Invalid Bitbucket callback URL' });
     }
@@ -379,7 +374,9 @@ function hasExactWebhookEvents(events: readonly string[]): boolean {
 }
 
 function callbackMatchesIntegration(callbackUrl: string, integrationId: string): boolean {
-  return new URL(callbackUrl).pathname === `/api/webhooks/bitbucket/${integrationId}`;
+  return (
+    parseBitbucketCodeReviewWebhookCallbackPath(new URL(callbackUrl).pathname) === integrationId
+  );
 }
 
 async function readBoundedJson(response: Response, maxBytes: number): Promise<unknown> {

@@ -9,6 +9,7 @@ import type { SessionMetricsParamsInput } from './session-metrics-schema';
 import { writeSessionMetricsDataPoint } from './session-metrics-analytics';
 import { summarizeInternalAuthCounter } from './internal-auth-counter';
 import { runScheduledJobs } from './scheduled';
+import { runScheduledSignalShadow } from './signals/shadow-runner';
 
 export { AlertConfigDO } from './alerting/AlertConfigDO';
 
@@ -29,6 +30,13 @@ export default class extends WorkerEntrypoint<Env> {
       () => evaluateAlerts(this.env, this.ctx),
       () => summarizeInternalAuthCounter(this.env, this.ctx, controller.scheduledTime)
     );
+    // Shadow-mode product signals: disabled unless O11Y_SIGNALS_ENABLED is
+    // exactly "true", and non-throwing, so this cannot affect alerting.
+    await runScheduledSignalShadow({
+      O11Y_SIGNALS_ENABLED: this.env.O11Y_SIGNALS_ENABLED,
+      SIGNALS_DISPATCH_MODE: this.env.SIGNALS_DISPATCH_MODE,
+      SIGNALS_WEBHOOK_URL: this.env.SIGNALS_WEBHOOK_URL,
+    });
   }
 
   /** RPC method called by session-ingest via service binding. */

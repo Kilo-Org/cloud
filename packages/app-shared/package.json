@@ -23,6 +23,7 @@
     "./images-schema": "./src/images-schema.ts",
     "./cloud-agent": "./src/cloud-agent.ts",
     "./analytics": "./src/analytics/index.ts",
+    "./observability": "./src/observability/index.ts",
     "./feature-flags": "./src/feature-flags.ts",
     "./app-version": "./src/app-version.ts",
     "./control-plane": "./src/control-plane.ts",

@@ -3949,6 +3949,9 @@ importers:
 
   services/o11y:
     dependencies:
+      '@kilocode/app-shared':
+        specifier: workspace:*
+        version: link:../../packages/app-shared
       '@kilocode/encryption':
         specifier: workspace:*
         version: link:../../packages/encryption

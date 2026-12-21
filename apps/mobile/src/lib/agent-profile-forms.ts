@@ -310,14 +310,6 @@ export const MAX_PROFILE_AGENTS = 20;
 export const MAX_PROFILE_MCP_SERVERS = 20;
 
 /**
- * Server cap: `contracts/kilo-commands.ts`'s `MAX_PROFILE_KILO_COMMANDS`. The
- * server counts every slash command row of a profile, enabled or not, so the
- * slash commands screen compares the loaded list's length against it before a
- * create goes out.
- */
-export const MAX_PROFILE_KILO_COMMANDS = 50;
-
-/**
  * Append a blank setup command for the user to type into. The server caps the
  * list at `MAX_SETUP_COMMANDS` (`CommandsSchema`'s
  * `z.array(z.string().max(500)).max(20)`), so at the cap the list is returned

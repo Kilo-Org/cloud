@@ -13,34 +13,12 @@
  * update" optional-field rule.
  */
 
+import {
+  BUILTIN_COMMAND_NAMES,
+  KILO_COMMAND_NAME_PATTERN,
+} from '@kilocode/app-shared/agent-profile';
+
 import { moveCommand } from '@/lib/agent-profile-forms';
-
-/**
- * Built-in command names reserved by the CLI. Mirrors `BUILTIN_COMMAND_NAMES`
- * in `@kilocode/cloud-agent-profile`; the mobile app does not depend on that
- * server package, so the set is repeated here. The server refuses a create or
- * rename that collides, so the form refuses it first.
- */
-const BUILTIN_COMMAND_NAMES = new Set([
-  'init',
-  'review',
-  'local-review',
-  'local-review-uncommitted',
-]);
-
-const COMMAND_NAME_PATTERN = /^[a-z][a-z0-9-]*$/;
-
-/**
- * Server bounds, mirrored so the form can refuse an over-long value before it
- * reaches the API: `kiloCommandNameSchema` caps the name at 50,
- * `kiloCommandCreateInputSchema` caps the description at 2000 and the template
- * at 100,000 (`packages/cloud-agent-profile/src/profile-kilo-commands-service.ts`).
- * The form passes these to the fields' `maxLength`, matching web's
- * `KiloCommandsTab` maxLength inputs, so the over-long value is never typed.
- */
-export const MAX_KILO_COMMAND_NAME_LENGTH = 50;
-export const MAX_KILO_COMMAND_DESCRIPTION_LENGTH = 2000;
-export const MAX_KILO_COMMAND_TEMPLATE_LENGTH = 100_000;
 
 /** The fields of a kilo command the screen reads. Structural, so tests are easy. */
 export type KiloCommandSource = Readonly<{
@@ -137,8 +115,8 @@ export type KiloCommandFormError =
  * non-empty name that starts with a lowercase letter, stays in `[a-z0-9-]`,
  * does not collide with a built-in command, and a non-empty template. The
  * server's name/template/description length bounds are enforced by the form
- * fields' `maxLength` (see the `MAX_KILO_COMMAND_*` constants), so an over-long
- * value cannot be typed in the first place.
+ * fields' `maxLength` (from `@kilocode/app-shared/agent-profile`), so an
+ * over-long value cannot be typed in the first place.
  *
  * `otherNames` are the profile's other commands, so a name the unique index on
  * `(profile_id, name)` would refuse fails here instead of on the wire. The
@@ -153,7 +131,7 @@ export function validateKiloCommandForm(
   if (name.length === 0) {
     return 'name-required';
   }
-  if (!COMMAND_NAME_PATTERN.test(name)) {
+  if (!KILO_COMMAND_NAME_PATTERN.test(name)) {
     return 'name-invalid';
   }
   if (BUILTIN_COMMAND_NAMES.has(name)) {

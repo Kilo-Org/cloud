@@ -2,10 +2,16 @@ import { describe, expect, it } from 'vitest';
 
 import {
   AGENT_SLUG_PATTERN,
+  BUILTIN_COMMAND_NAMES,
   isRedundantAgentSlug,
+  KILO_COMMAND_NAME_PATTERN,
   MAX_AGENT_DESCRIPTION_LENGTH,
   MAX_AGENT_NAME_LENGTH,
   MAX_AGENT_SLUG_LENGTH,
+  MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
+  MAX_KILO_COMMAND_NAME_LENGTH,
+  MAX_KILO_COMMAND_TEMPLATE_LENGTH,
+  MAX_PROFILE_KILO_COMMANDS,
   mergePermissions,
   PERMISSION_TOOLS,
   readDisabledTools,
@@ -145,5 +151,16 @@ describe('agent validation bounds', () => {
     expect(MAX_AGENT_SLUG_LENGTH).toBe(50);
     expect(MAX_AGENT_NAME_LENGTH).toBe(100);
     expect(MAX_AGENT_DESCRIPTION_LENGTH).toBe(2000);
+  });
+
+  it('shares the slash command caps, reserved names, and name pattern', () => {
+    expect(MAX_PROFILE_KILO_COMMANDS).toBe(50);
+    expect(MAX_KILO_COMMAND_NAME_LENGTH).toBe(50);
+    expect(MAX_KILO_COMMAND_TEMPLATE_LENGTH).toBe(100_000);
+    expect(MAX_KILO_COMMAND_DESCRIPTION_LENGTH).toBe(2000);
+    expect(KILO_COMMAND_NAME_PATTERN.test('local-review')).toBe(true);
+    expect(KILO_COMMAND_NAME_PATTERN.test('Bad Name')).toBe(false);
+    expect(BUILTIN_COMMAND_NAMES.has('review')).toBe(true);
+    expect(BUILTIN_COMMAND_NAMES.has('custom-review')).toBe(false);
   });
 });

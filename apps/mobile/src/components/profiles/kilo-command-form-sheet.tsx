@@ -3,6 +3,13 @@ import { useTranslation } from 'react-i18next';
 import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import {
+  MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
+  MAX_KILO_COMMAND_NAME_LENGTH,
+  MAX_KILO_COMMAND_TEMPLATE_LENGTH,
+  MAX_PROFILE_KILO_COMMANDS,
+} from '@kilocode/app-shared/agent-profile';
+
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
 import {
   buildKiloCommandCreatePayload,
@@ -13,9 +20,6 @@ import {
   type KiloCommandFormState,
   type KiloCommandSource,
   type KiloCommandUpdatePayload,
-  MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
-  MAX_KILO_COMMAND_NAME_LENGTH,
-  MAX_KILO_COMMAND_TEMPLATE_LENGTH,
   validateKiloCommandForm,
 } from '@/components/profiles/profile-kilo-commands-model';
 import { SheetHeader } from '@/components/sheet-header';
@@ -24,7 +28,6 @@ import { FormField } from '@/components/ui/form-field';
 import { PreferenceRow } from '@/components/ui/preference-row';
 import { RowGroup } from '@/components/ui/row-group';
 import { useSheetDismissGuard } from '@/components/ui/use-sheet-dismiss-guard';
-import { MAX_PROFILE_KILO_COMMANDS } from '@/lib/agent-profile-forms';
 import { useFormDraftRef, useFormDraftState } from '@/lib/form-draft';
 import { useFormFieldScroll } from '@/lib/hooks/use-form-field-scroll';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';

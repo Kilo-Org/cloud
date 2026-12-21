@@ -8,7 +8,7 @@ import {
   type KiloCommandSaveFailure,
 } from '@/components/profiles/kilo-command-form-sheet';
 import { type KiloCommandSource } from '@/components/profiles/profile-kilo-commands-model';
-import { MAX_PROFILE_KILO_COMMANDS } from '@/lib/agent-profile-forms';
+import { MAX_PROFILE_KILO_COMMANDS } from '@kilocode/app-shared/agent-profile';
 import { resetFormDraftsForTests } from '@/lib/form-draft';
 import { act, type ReactTestInstance, TestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';

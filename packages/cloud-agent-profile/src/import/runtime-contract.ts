@@ -1,4 +1,10 @@
 import * as z from 'zod';
+import {
+  KILO_COMMAND_NAME_PATTERN,
+  MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
+  MAX_KILO_COMMAND_TEMPLATE_LENGTH,
+  MAX_PROFILE_KILO_COMMANDS,
+} from '@kilocode/app-shared/agent-profile';
 import { BUILTIN_AGENT_SLUGS } from '../contracts/agents';
 import { overLimitMessage, overTotalMessage } from '../contracts/limit-copy';
 import { skillCompanionFileIssues } from '../contracts/skill-companion-files';
@@ -29,10 +35,10 @@ export const RUNTIME_LIMITS = {
   MAX_RUNTIME_AGENT_PROMPT: 50_000,
   MAX_RUNTIME_AGENT_DESCRIPTION: 2_000,
   MAX_RUNTIME_AGENT_MODEL_LENGTH: 200,
-  MAX_RUNTIME_KILO_COMMANDS: 50,
+  MAX_RUNTIME_KILO_COMMANDS: MAX_PROFILE_KILO_COMMANDS,
   MAX_RUNTIME_KILO_COMMAND_NAME_LENGTH: 100,
-  MAX_RUNTIME_KILO_COMMAND_TEMPLATE: 100_000,
-  MAX_RUNTIME_KILO_COMMAND_DESCRIPTION: 2_000,
+  MAX_RUNTIME_KILO_COMMAND_TEMPLATE: MAX_KILO_COMMAND_TEMPLATE_LENGTH,
+  MAX_RUNTIME_KILO_COMMAND_DESCRIPTION: MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
 } as const;
 
 /** Built-in mode slugs recognized by the CLI; the same reserved set as the profile contract. */
@@ -138,7 +144,7 @@ const RUNTIME_KILO_COMMAND_SHAPE = {
     .string()
     .min(1)
     .max(RUNTIME_LIMITS.MAX_RUNTIME_KILO_COMMAND_NAME_LENGTH)
-    .regex(/^[a-z][a-z0-9-]*$/, 'Command name must start with a letter and be a slug'),
+    .regex(KILO_COMMAND_NAME_PATTERN, 'Command name must start with a letter and be a slug'),
   template: z
     .string()
     .min(1)

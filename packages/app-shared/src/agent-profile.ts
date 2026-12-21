@@ -71,6 +71,24 @@ export const MAX_AGENT_SLUG_LENGTH = 50;
 export const MAX_AGENT_NAME_LENGTH = 100;
 export const MAX_AGENT_DESCRIPTION_LENGTH = 2000;
 
+/**
+ * Profile slash-command validation bounds shared by the server contracts, the
+ * import runtime contract, and the web and mobile editors.
+ */
+export const MAX_PROFILE_KILO_COMMANDS = 50;
+export const MAX_KILO_COMMAND_NAME_LENGTH = 50;
+export const MAX_KILO_COMMAND_TEMPLATE_LENGTH = 100_000;
+export const MAX_KILO_COMMAND_DESCRIPTION_LENGTH = 2000;
+export const KILO_COMMAND_NAME_PATTERN = /^[a-z][a-z0-9-]*$/;
+
+/** Built-in command names the CLI owns; profiles may not reuse them. */
+export const BUILTIN_COMMAND_NAMES = new Set<string>([
+  'init',
+  'review',
+  'local-review',
+  'local-review-uncommitted',
+]);
+
 /** Tools the editors expose as disableable per agent. */
 export const PERMISSION_TOOLS = [
   'read',

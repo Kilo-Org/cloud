@@ -9,7 +9,7 @@ import { ProfileKiloCommandsScreen } from '@/components/profiles/profile-kilo-co
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 import { COMPACT_CONTROL_HIT_SLOP_DP } from '@/lib/a11y/tap-target';
-import { MAX_PROFILE_KILO_COMMANDS } from '@/lib/agent-profile-forms';
+import { MAX_PROFILE_KILO_COMMANDS } from '@kilocode/app-shared/agent-profile';
 import { isolateLtrBidiText } from '@/lib/bidi';
 import { resetFormDraftsForTests } from '@/lib/form-draft';
 

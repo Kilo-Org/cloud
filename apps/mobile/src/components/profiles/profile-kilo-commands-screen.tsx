@@ -30,7 +30,7 @@ import {
   useAgentProfileKiloCommands,
   useAgentProfileSectionMutations,
 } from '@/lib/hooks/use-agent-profiles';
-import { MAX_PROFILE_KILO_COMMANDS } from '@/lib/agent-profile-forms';
+import { MAX_PROFILE_KILO_COMMANDS } from '@kilocode/app-shared/agent-profile';
 import { isolateLtrBidiText } from '@/lib/bidi';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useSheetRowTapGuard } from '@/lib/hooks/use-sheet-row-tap-guard';

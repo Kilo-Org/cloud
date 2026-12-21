@@ -17,12 +17,11 @@ import { useProfileMutations, type ProfileKiloCommand } from '@/hooks/useCloudAg
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import {
+  KILO_COMMAND_NAME_PATTERN,
   MAX_KILO_COMMAND_NAME_LENGTH,
   MAX_KILO_COMMAND_TEMPLATE_LENGTH,
   MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
-} from '@kilocode/cloud-agent-profile';
-
-const COMMAND_NAME_PATTERN = /^[a-z][a-z0-9-]*$/;
+} from '@kilocode/app-shared/agent-profile';
 
 type Props = {
   profileId: string;
@@ -227,7 +226,7 @@ function KiloCommandForm(props: KiloCommandFormProps) {
   );
   const [saving, setSaving] = useState(false);
 
-  const nameValid = COMMAND_NAME_PATTERN.test(form.name);
+  const nameValid = KILO_COMMAND_NAME_PATTERN.test(form.name);
 
   const handleSave = async () => {
     if (!form.name.trim()) {

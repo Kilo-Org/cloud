@@ -1,3 +1,11 @@
+import {
+  CLI_SESSIONS_V2_EXPORT_FIELDS,
+  SESSION_CLOSED_TURN_EXPORT_FIELDS,
+  type CliSessionsV2ExportPage,
+  type SessionClosedTurnExportPage,
+  type SessionTranscriptExportPage,
+  type UserDataExportPageParams,
+} from './session-ingest-types';
 import { keyCursorValues, type ExportCursor, type KeyCursor } from './contracts';
 import { TerminalExportError } from './errors';
 
@@ -1413,13 +1421,70 @@ function jsonValue(value: unknown): string | null {
  * columns the warehouse did not carry; those columns are no longer returned, so the
  * primary is not read at all and every field in a file is as of the same snapshot.
  */
+export type SessionIngestExportClient = {
+  listCliSessionsV2Page(params: UserDataExportPageParams): Promise<CliSessionsV2ExportPage>;
+  listSessionClosedTurnsPage(
+    params: UserDataExportPageParams
+  ): Promise<SessionClosedTurnExportPage>;
+  readSessionTranscriptsPage(
+    params: UserDataExportPageParams
+  ): Promise<SessionTranscriptExportPage>;
+};
+
 export type SourceAdapterQueries = {
   /** Export warehouse. Read only, frozen at its load cutoff. */
   warehouseQuery: ReplicaQuery;
+  /** The live session store RPC, owned by session-ingest. */
+  sessionIngest?: SessionIngestExportClient;
 };
+
+function sessionIngestClient(queries: SourceAdapterQueries): SessionIngestExportClient {
+  if (queries.sessionIngest) return queries.sessionIngest;
+  const unavailable = async () => {
+    throw new Error('Session ingest export client is unavailable');
+  };
+  return {
+    listCliSessionsV2Page: unavailable,
+    listSessionClosedTurnsPage: unavailable,
+    readSessionTranscriptsPage: unavailable,
+  };
+}
+
+function exportScalar(value: unknown): string | number | boolean | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return value;
+  }
+  if (typeof value === 'bigint') return value.toString();
+  if (value instanceof Date) return value.toISOString();
+  return JSON.stringify(value);
+}
+
+function mappedPageRecords(
+  page: unknown,
+  mapper: (row: Record<string, unknown>) => ExportRecord[]
+): SourcePage {
+  const value = page as {
+    records?: ExportRecord[];
+    nextCursor?: ExportCursor | null;
+    rows?: unknown[];
+    items?: unknown[];
+  };
+  if (Array.isArray(value.records)) {
+    return { records: value.records, nextCursor: value.nextCursor ?? null };
+  }
+  const rows = value.rows ?? value.items ?? [];
+  return {
+    records: rows.flatMap(row =>
+      row && typeof row === 'object' ? mapper(row as Record<string, unknown>) : []
+    ),
+    nextCursor: value.nextCursor ?? null,
+  };
+}
 
 export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapter[] {
   const { warehouseQuery } = queries;
+  const sessionIngest = sessionIngestClient(queries);
 
   return [
     {
@@ -2289,6 +2354,100 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             row.provider_account_id,
           ]),
         };
+      },
+    },
+    {
+      name: 'cli_sessions_v2',
+      async readPage(input): Promise<SourcePage> {
+        const page = await sessionIngest.listCliSessionsV2Page({
+          subject: input.subject,
+          cursor: input.cursor,
+          limit: input.limit,
+        });
+        return mappedPageRecords(page, row => {
+          const owner = requiredString(row.kilo_user_id, 'kilo_user_id');
+          const sessionId = requiredString(row.session_id, 'session_id');
+          const id = `${owner}:${sessionId}`;
+          return CLI_SESSIONS_V2_EXPORT_FIELDS.map(field => ({
+            source: 'cli_sessions_v2',
+            id,
+            field,
+            value: exportScalar(row[field]),
+          }));
+        });
+      },
+    },
+    {
+      name: 'session_closed_turns',
+      async readPage(input): Promise<SourcePage> {
+        const page = await sessionIngest.listSessionClosedTurnsPage({
+          subject: input.subject,
+          cursor: input.cursor,
+          limit: input.limit,
+        });
+        return mappedPageRecords(page, row => {
+          const owner = requiredString(row.kilo_user_id, 'kilo_user_id');
+          const sessionId = requiredString(row.session_id, 'session_id');
+          const turnId = requiredString(row.turn_message_id, 'turn_message_id');
+          const id = `${owner}:${sessionId}:${turnId}`;
+          return SESSION_CLOSED_TURN_EXPORT_FIELDS.map(field => ({
+            source: 'session_closed_turns',
+            id,
+            field,
+            value: exportScalar(row[field]),
+          }));
+        });
+      },
+    },
+    {
+      name: 'session_transcripts',
+      async readPage(input): Promise<SourcePage> {
+        const page = await sessionIngest.readSessionTranscriptsPage({
+          subject: input.subject,
+          cursor: input.cursor,
+          limit: input.limit,
+        });
+        return mappedPageRecords(page, row => {
+          const owner = requiredString(row.kiloUserId ?? row.kilo_user_id, 'kiloUserId');
+          const sessionId = requiredString(row.sessionId ?? row.session_id, 'sessionId');
+          const itemId = requiredString(row.itemId ?? row.item_id, 'itemId');
+          const itemType = requiredString(row.itemType ?? row.item_type, 'itemType');
+          const itemData = requiredString(row.itemData ?? row.item_data, 'itemData');
+          const ingestedAt = row.ingestedAt ?? row.ingested_at ?? null;
+          const id = `${owner}:${sessionId}:${itemId}`;
+          return [
+            {
+              source: 'session_transcripts',
+              id,
+              field: 'session_id',
+              value: sessionId,
+            },
+            {
+              source: 'session_transcripts',
+              id,
+              field: 'item_id',
+              value: itemId,
+            },
+            {
+              source: 'session_transcripts',
+              id,
+              field: 'item_type',
+              value: itemType,
+            },
+            {
+              source: 'session_transcripts',
+              id,
+              field: 'item_data',
+              value: itemData,
+            },
+            {
+              source: 'session_transcripts',
+              id,
+              field: 'ingested_at',
+              value: exportScalar(ingestedAt),
+            },
+          ];
+        });
       },
     },
   ];

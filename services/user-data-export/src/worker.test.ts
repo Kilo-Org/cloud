@@ -1,4 +1,9 @@
-import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
+import {
+  LOCAL_STS_ISSUER,
+  STS_SESSION_INGEST_RPC_USER_DATA_EXPORT,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
 import { testSts } from './sts-test-fixture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -27,7 +32,12 @@ import {
 import { SourceReadError, TerminalExportError } from './errors';
 import type { ExportJob } from './databases';
 import type { ExportCursor } from './contracts';
-import type { SourceAdapter } from './source-adapters';
+import { createSourceAdapters, type SourceAdapter } from './source-adapters';
+import {
+  createSessionIngestExportClient,
+  type SessionIngestBinding,
+  type SessionIngestClientEnv,
+} from './session-ingest-client';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -1688,5 +1698,178 @@ describe('writeExportRecords', () => {
     const writer = { write: vi.fn().mockRejectedValue(failure) };
 
     await expect(writeExportRecords(records, writer)).rejects.toBe(failure);
+  });
+});
+
+describe('session-ingest export client', () => {
+  const TOKEN = 'session-ingest-test-token';
+  const BROKER_KEY = 'user-data-export-test-broker-key-0123456789';
+  const PARAMS = {
+    subject: { type: 'user' as const, kiloUserId: 'owner-user' },
+    cursor: null,
+    limit: 10,
+  };
+
+  function liveEnv(binding: SessionIngestBinding) {
+    const sts = testSts({});
+    const mintTokens = vi.fn(async (request: MintRequest): Promise<MintResult> => ({
+      status: 'ok',
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: TOKEN,
+        jti: 'jti-session-ingest-test',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    }));
+    return {
+      env: {
+        WORKER_ENV: 'production',
+        STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
+        STS: { ...sts, mintTokens },
+        SESSION_INGEST: binding,
+      } as SessionIngestClientEnv,
+      mintTokens,
+    };
+  }
+
+  function binding(): SessionIngestBinding {
+    return {
+      listCliSessionsV2Page: vi.fn(async () => ({ rows: [], nextCursor: null })),
+      listSessionClosedTurnsPage: vi.fn(async () => ({ rows: [], nextCursor: null })),
+      readSessionTranscriptsPage: vi.fn(async () => ({ items: [], nextCursor: null })),
+    };
+  }
+
+  it('mints the dedicated scope token and passes it to every live session RPC', async () => {
+    const rpc = binding();
+    const { env, mintTokens } = liveEnv(rpc);
+    const client = createSessionIngestExportClient(env);
+
+    await client.listCliSessionsV2Page(PARAMS);
+    await client.listSessionClosedTurnsPage(PARAMS);
+    await client.readSessionTranscriptsPage(PARAMS);
+
+    expect(rpc.listCliSessionsV2Page).toHaveBeenCalledWith(PARAMS, TOKEN);
+    expect(rpc.listSessionClosedTurnsPage).toHaveBeenCalledWith(PARAMS, TOKEN);
+    expect(rpc.readSessionTranscriptsPage).toHaveBeenCalledWith(PARAMS, TOKEN);
+    expect(mintTokens).toHaveBeenCalledWith(
+      {
+        tokens: [
+          {
+            audience: STS_SESSION_INGEST_RPC_USER_DATA_EXPORT.audience,
+            scope: STS_SESSION_INGEST_RPC_USER_DATA_EXPORT.scope,
+          },
+        ],
+      },
+      expect.any(String)
+    );
+  });
+
+  it('surfaces STS unavailability instead of making an unauthenticated RPC call', async () => {
+    const rpc = binding();
+    const sts = testSts({});
+    const env = {
+      WORKER_ENV: 'production',
+      STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
+      STS: {
+        ...sts,
+        mintTokens: vi.fn(async (request: MintRequest): Promise<MintResult> => ({
+          status: 'ok',
+          tokens: request.tokens.map(({ audience, scope }) => ({
+            status: 'denied' as const,
+            audience,
+            scope,
+            reason: 'unknown_scope' as const,
+          })),
+        })),
+      },
+      SESSION_INGEST: rpc,
+    } as SessionIngestClientEnv;
+
+    await expect(
+      createSessionIngestExportClient(env).listCliSessionsV2Page(PARAMS)
+    ).rejects.toThrow('Session ingest STS token unavailable');
+    expect(rpc.listCliSessionsV2Page).not.toHaveBeenCalled();
+  });
+
+  it('surfaces a missing STS binding and a missing session-ingest binding', async () => {
+    const rpc = binding();
+    const withoutSts = {
+      WORKER_ENV: 'production',
+      STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
+      SESSION_INGEST: rpc,
+    } as SessionIngestClientEnv;
+
+    await expect(
+      createSessionIngestExportClient(withoutSts).listCliSessionsV2Page(PARAMS)
+    ).rejects.toThrow('Session ingest STS token unavailable');
+    expect(rpc.listCliSessionsV2Page).not.toHaveBeenCalled();
+
+    const withoutBinding = {
+      WORKER_ENV: 'production',
+      STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
+      STS: testSts({}),
+    } as SessionIngestClientEnv;
+
+    await expect(
+      createSessionIngestExportClient(withoutBinding).listCliSessionsV2Page(PARAMS)
+    ).rejects.toThrow('Session ingest export binding is unavailable');
+  });
+
+  it('wires the live session adapters through the authenticated client', async () => {
+    const rpc: SessionIngestBinding = {
+      listCliSessionsV2Page: vi.fn(async () => ({
+        rows: [
+          {
+            session_id: 'ses_1',
+            kilo_user_id: 'owner-user',
+            organization_id: 'org-1',
+            title: 'Session title',
+          },
+        ],
+        nextCursor: { key: ['ses_1', 'owner-user'] },
+      })),
+      listSessionClosedTurnsPage: vi.fn(async () => ({ rows: [], nextCursor: null })),
+      readSessionTranscriptsPage: vi.fn(async () => ({ items: [], nextCursor: null })),
+    };
+    const { env } = liveEnv(rpc);
+    const warehouseQuery = vi.fn(async () => {
+      throw new Error('warehouse should not be read by a live session source');
+    });
+    const adapters = createSourceAdapters({
+      warehouseQuery,
+      sessionIngest: createSessionIngestExportClient(env),
+    });
+    const adapter = adapters.find(candidate => candidate.name === 'cli_sessions_v2');
+    if (!adapter?.readPage) throw new Error('Missing cli_sessions_v2 adapter');
+
+    const page = await adapter.readPage({
+      subject: { type: 'user', kiloUserId: 'owner-user' },
+      snapshotAt: '2026-01-01T00:00:00.000000Z',
+      cursor: null,
+      limit: 10,
+    });
+
+    expect(rpc.listCliSessionsV2Page).toHaveBeenCalledWith(
+      {
+        subject: { type: 'user', kiloUserId: 'owner-user' },
+        cursor: null,
+        limit: 10,
+      },
+      TOKEN
+    );
+    expect(warehouseQuery).not.toHaveBeenCalled();
+    expect(page.records).toEqual(
+      expect.arrayContaining([
+        {
+          source: 'cli_sessions_v2',
+          id: 'owner-user:ses_1',
+          field: 'title',
+          value: 'Session title',
+        },
+      ])
+    );
   });
 });

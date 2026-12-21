@@ -9,6 +9,7 @@ interface __BaseEnv_Env {
 	R2_BUCKET_NAME: "user-data-export";
 	USER_DATA_EXPORT_WEB_URL: "https://api.kilo.ai";
 	STS: Service /* entrypoint SecretsBroker from sts */;
+	SESSION_INGEST: Service /* entrypoint UserDataExportRPC from session-ingest */;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {

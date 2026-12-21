@@ -3531,7 +3531,8 @@
     ],
     "scopes": [
       "web:user-data-exports.ready",
-      "uts-feed:revocation.read"
+      "uts-feed:revocation.read",
+      "session-ingest:rpc.user-data-export"
     ]
   },
   "uts.yaml": {

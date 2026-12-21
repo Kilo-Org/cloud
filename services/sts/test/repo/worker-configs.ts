@@ -771,7 +771,10 @@ const BINDING_PROP_RECEIVERS: Readonly<Record<string, BindingCallersByEntrypoint
     WebhookRuntimeAdmission: ['cloud-agent-next', 'uts'],
   },
   'security-auto-analysis': { '': ['cloud-agent-next'] },
-  'session-ingest': { SessionIngestRPC: ['cloud-agent-next'] },
+  'session-ingest': {
+    SessionIngestRPC: ['cloud-agent-next'],
+    UserDataExportRPC: ['user-data-export'],
+  },
   'cloud-agent-next': {
     '': ['cloudflare-webhook-agent-ingest', 'security-auto-analysis'],
   },
@@ -812,6 +815,13 @@ const BINDING_EDGES: readonly BindingEdge[] = [
     service: 'session-ingest',
     entrypoint: 'SessionIngestRPC',
     envs: [null, 'dev'],
+  },
+  {
+    caller: 'user-data-export',
+    binding: 'SESSION_INGEST',
+    service: 'session-ingest',
+    entrypoint: 'UserDataExportRPC',
+    envs: [null],
   },
 ];
 

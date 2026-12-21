@@ -614,6 +614,19 @@ export type ExportCloneBatchResult = {
   done: boolean;
 };
 
+/** One transcript item with its body materialized for a user data export. */
+export type SessionTranscriptExportItemRow = {
+  itemId: string;
+  itemType: string;
+  itemData: string;
+  ingestedAt: number | null;
+};
+
+export type SessionTranscriptExportPageResult = {
+  items: SessionTranscriptExportItemRow[];
+  nextCursor: IngestOrderCursor | null;
+};
+
 /**
  * A clone stage is identified by source, destination, and the optional
  * inclusive message cut. Absent `upToMessageId` means the full transcript.
@@ -758,6 +771,7 @@ export class SessionIngestDO extends DurableObject<Env> {
       this.prototype.hasMessageItem,
       this.prototype.inspectCloneStage,
       this.prototype.exportCloneBatch,
+      this.prototype.exportTranscriptPage,
       this.prototype.readKiloSdkSessionSnapshot,
       this.prototype.readKiloSdkMessages,
       this.prototype.readLatestAssistantResult,
@@ -3249,6 +3263,52 @@ export class SessionIngestDO extends DurableObject<Env> {
     return { rows: window, nextCursor, done };
   }
 
+  /**
+   * Page the full transcript for a user data export in `(ingested_at, id)` order.
+   *
+   * R2-offloaded bodies are materialized here rather than returned by key: a missing or
+   * unreadable body throws so the export source fails and the file trailer marks it
+   * incomplete, instead of silently omitting part of the transcript. Error messages carry
+   * neither the key nor any item body.
+   */
+  async exportTranscriptPage(
+    cursor: IngestOrderCursor | null,
+    limit: number
+  ): Promise<SessionTranscriptExportPageResult> {
+    const bounded = Math.max(1, Math.min(Math.floor(limit), 1_000));
+    const rows = this.db
+      .select({
+        id: ingestItems.id,
+        item_id: ingestItems.item_id,
+        item_type: ingestItems.item_type,
+        item_data: ingestItems.item_data,
+        item_data_r2_key: ingestItems.item_data_r2_key,
+        ingested_at: ingestItems.ingested_at,
+      })
+      .from(ingestItems)
+      .where(cursor ? afterIngestOrderCursor(cursor) : undefined)
+      .orderBy(ingestItems.ingested_at, ingestItems.id)
+      .limit(bounded)
+      .all();
+
+    const items: SessionTranscriptExportItemRow[] = [];
+    for (const row of rows) {
+      items.push({
+        itemId: row.item_id,
+        itemType: row.item_type,
+        itemData: await readRequiredItemData(row, this.env.SESSION_INGEST_R2),
+        ingestedAt: row.ingested_at,
+      });
+    }
+
+    const lastRow = rows.at(-1);
+    return {
+      items,
+      nextCursor:
+        rows.length < bounded || lastRow === undefined ? null : ingestOrderCursor(lastRow),
+    };
+  }
+
   /** True when this session holds a `message` row with exactly this message ID. */
   hasMessageItem(messageId: string): boolean {
     const row = this.db
@@ -3529,6 +3589,36 @@ export class SessionIngestDO extends DurableObject<Env> {
 }
 
 type ItemDataRef = Pick<typeof ingestItems.$inferSelect, 'item_data' | 'item_data_r2_key'>;
+
+async function readRequiredItemData(
+  ref: Pick<typeof ingestItems.$inferSelect, 'item_data' | 'item_data_r2_key'>,
+  r2: R2Bucket
+): Promise<string> {
+  if (!ref.item_data_r2_key) return ref.item_data;
+  let object: R2ObjectBody | null;
+  try {
+    object = await r2.get(ref.item_data_r2_key);
+  } catch {
+    throw new Error('Session transcript body could not be read');
+  }
+  if (object === null) {
+    throw new Error('Session transcript body is missing');
+  }
+  try {
+    if (typeof object.text === 'function') return await object.text();
+    const reader = object.body.getReader();
+    const decoder = new TextDecoder();
+    let text = '';
+    while (true) {
+      const result: ReadableStreamReadResult<Uint8Array> = await reader.read();
+      if (result.done) break;
+      text += decoder.decode(result.value, { stream: true });
+    }
+    return text + decoder.decode();
+  } catch {
+    throw new Error('Session transcript body could not be read');
+  }
+}
 
 async function enqueueItemData(
   controller: ReadableStreamDefaultController<Uint8Array>,

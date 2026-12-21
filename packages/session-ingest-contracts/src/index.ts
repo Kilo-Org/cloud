@@ -30,5 +30,6 @@ export * from './cloud-agent-billing';
 export * from './kilo2-conversation';
 export * from './background-activity';
 export * from './agent-board';
+export * from './user-data-export';
 
 export const ACTIVE_SESSIONS_REFUSAL_ID_HEADER = 'x-kilo-active-sessions-refusal-id';

@@ -4491,3 +4491,105 @@ describe('SessionIngestDO clone primitives', () => {
     expect([...harness.meta.keys()]).toEqual(['deleted']);
   });
 });
+
+describe('SessionIngestDO user data export transcripts', () => {
+  function transcriptHarness(rows: Record<string, unknown>[], r2: Record<string, unknown>) {
+    const selectQuery = {
+      from: vi.fn(() => selectQuery),
+      where: vi.fn(() => selectQuery),
+      orderBy: vi.fn(() => selectQuery),
+      limit: vi.fn(() => selectQuery),
+      all: vi.fn(() => rows),
+    };
+    drizzleMocks.db = { select: vi.fn(() => selectQuery) };
+    const state = {
+      storage: { setAlarm: vi.fn(), transactionSync: (fn: () => unknown) => fn() },
+      blockConcurrencyWhile: vi.fn((fn: () => void) => fn()),
+    } as unknown as DurableObjectState;
+    return new SessionIngestDO(state, {
+      SESSION_INGEST_R2: { get: vi.fn(async () => null), ...r2 },
+    } as never);
+  }
+
+  it('materializes inline and R2-offloaded transcript bodies', async () => {
+    const durableObject = transcriptHarness(
+      [
+        {
+          id: 1,
+          item_id: 'message/m1',
+          item_type: 'message',
+          item_data: '{"inline":true}',
+          item_data_r2_key: null,
+          ingested_at: 10,
+        },
+        {
+          id: 2,
+          item_id: 'message/m2',
+          item_type: 'message',
+          item_data: '',
+          item_data_r2_key: 'items/key',
+          ingested_at: 11,
+        },
+      ],
+      {
+        get: vi.fn(async (key: string) =>
+          key === 'items/key'
+            ? { text: async () => '{"canary":"synthetic-transcript-canary"}' }
+            : null
+        ),
+      }
+    );
+
+    const page = await durableObject.exportTranscriptPage(null, 10);
+
+    expect(page).toEqual({
+      items: [
+        {
+          itemId: 'message/m1',
+          itemType: 'message',
+          itemData: '{"inline":true}',
+          ingestedAt: 10,
+        },
+        {
+          itemId: 'message/m2',
+          itemType: 'message',
+          itemData: '{"canary":"synthetic-transcript-canary"}',
+          ingestedAt: 11,
+        },
+      ],
+      nextCursor: null,
+    });
+  });
+
+  it('fails rather than omitting a transcript body missing from R2', async () => {
+    const durableObject = transcriptHarness(
+      [
+        {
+          id: 1,
+          item_id: 'message/m1',
+          item_type: 'message',
+          item_data: '{"canary":"synthetic-transcript-canary"}',
+          item_data_r2_key: 'items/missing',
+          ingested_at: 10,
+        },
+      ],
+      {}
+    );
+
+    const error = await durableObject.exportTranscriptPage(null, 10).catch(caught => caught);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe('Session transcript body is missing');
+    expect((error as Error).message).not.toContain('items/missing');
+    expect((error as Error).message).not.toContain('synthetic-transcript-canary');
+  });
+
+  it('exposes only the registered exportTranscriptPage method', () => {
+    const durableObject = transcriptHarness([], {});
+
+    expect(typeof durableObject.exportTranscriptPage).toBe('function');
+    expect('exportUserDataExportTranscriptPage' in durableObject).toBe(false);
+    expect('exportSessionTranscriptPage' in durableObject).toBe(false);
+    expect('readSessionTranscriptExportPage' in durableObject).toBe(false);
+  });
+});

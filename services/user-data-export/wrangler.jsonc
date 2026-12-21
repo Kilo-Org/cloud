@@ -66,6 +66,15 @@
       "entrypoint": "FeedReader",
       "props": { "caller": "user-data-export" },
     },
+    // The live session stores (cli_sessions_v2 metadata, closed turns and transcripts) are
+    // owned by session-ingest. This workload reads them through its dedicated RPC entrypoint;
+    // services/sts/policy/user-data-export.yaml grants session-ingest:rpc.user-data-export.
+    {
+      "binding": "SESSION_INGEST",
+      "service": "session-ingest",
+      "entrypoint": "UserDataExportRPC",
+      "props": { "caller": "user-data-export" },
+    },
   ],
   "triggers": {
     "crons": ["*/5 * * * *"],

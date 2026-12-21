@@ -50,6 +50,7 @@ import {
   STS_SECURITY_SYNC_MANUAL_SYNC,
   STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
   STS_SESSION_INGEST_RPC_CLOUD_AGENT,
+  STS_SESSION_INGEST_RPC_USER_DATA_EXPORT,
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
@@ -432,6 +433,7 @@ describe('STS scope registry', () => {
           'session-ingest:workspace-updates.notify',
           'session-ingest:security-analysis.result.read',
           'session-ingest:rpc.cloud-agent',
+          'session-ingest:rpc.user-data-export',
         ],
       },
       'model-eval-ingest': { scopes: ['model-eval-ingest:internal.call'] },
@@ -558,6 +560,11 @@ describe('STS scope registry', () => {
       STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT,
     ],
     ['session-ingest:rpc.cloud-agent', 'session-ingest', STS_SESSION_INGEST_RPC_CLOUD_AGENT],
+    [
+      'session-ingest:rpc.user-data-export',
+      'session-ingest',
+      STS_SESSION_INGEST_RPC_USER_DATA_EXPORT,
+    ],
     ['uts:tickets.redeem', 'uts', STS_UTS_TICKETS_REDEEM],
     [
       'webhook-agent-ingest:runtime-admission.authorize',

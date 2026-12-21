@@ -21,3 +21,6 @@ localOnlySecrets: [R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY]
 scopes:
   - web:user-data-exports.ready
   - uts-feed:revocation.read
+  # Live session metadata, closed turns and transcripts are read from session-ingest's
+  # dedicated RPC; the binding alone carries no authority.
+  - session-ingest:rpc.user-data-export

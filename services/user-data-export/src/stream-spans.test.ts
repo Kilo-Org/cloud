@@ -1,10 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import type { UserDataExportPageParams } from './session-ingest-types';
 import { withSpan } from './observability';
 import type * as ObservabilityModule from './observability';
 import type { ExportCursor } from './contracts';
 import type { ExportSpan } from './observability';
-import type { SourceAdapter, SourcePage } from './source-adapters';
-import { streamExportSources } from './worker';
+import { createSourceAdapters, type SourceAdapter, type SourcePage } from './source-adapters';
+import {
+  createSessionIngestExportClient,
+  type SessionIngestBinding,
+  type SessionIngestClientEnv,
+} from './session-ingest-client';
+import { testSts } from './sts-test-fixture';
+import { logSourceFailure, streamExportSources } from './worker';
 
 type RecordedSpan = {
   name: string;
@@ -67,7 +75,94 @@ afterEach(() => {
 const subject = { type: 'user' as const, kiloUserId: 'user-1' };
 const snapshotAt = '2026-01-01T00:00:00.000000Z';
 
+function liveTranscriptEnv(binding: SessionIngestBinding): SessionIngestClientEnv {
+  const sts = testSts({});
+  return {
+    WORKER_ENV: 'production',
+    STS_BROKER_CALLER_HMAC_KEY: 'user-data-export-test-broker-key-0123456789',
+    STS: {
+      ...sts,
+      mintTokens: vi.fn(async (request: MintRequest): Promise<MintResult> => ({
+        status: 'ok',
+        tokens: request.tokens.map(({ audience, scope }) => ({
+          status: 'issued' as const,
+          audience,
+          scope,
+          token: 'session-ingest-test-token',
+          jti: 'jti-stream-spans-test',
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
+      })),
+    },
+    SESSION_INGEST: binding,
+  } as SessionIngestClientEnv;
+}
+
 describe('streamExportSources spans', () => {
+  it('keeps synthetic transcript canary content out of span fields and failure logs', async () => {
+    const canary = 'synthetic-transcript-canary';
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const written: string[] = [];
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const rpc: SessionIngestBinding = {
+      listCliSessionsV2Page: vi.fn(async () => ({ rows: [], nextCursor: null })),
+      listSessionClosedTurnsPage: vi.fn(async () => ({ rows: [], nextCursor: null })),
+      readSessionTranscriptsPage: vi.fn(async (params: UserDataExportPageParams) => {
+        if (!params.cursor) {
+          return {
+            items: [
+              {
+                kiloUserId: 'user-1',
+                sessionId: 'ses_1',
+                itemId: 'message/m1',
+                itemType: 'message',
+                itemData: `{"canary":"${canary}"}`,
+                ingestedAt: 10,
+              },
+            ],
+            nextCursor: { key: ['ses_1', 'user-1', '10', '1'] },
+          };
+        }
+        throw new Error(`Session transcript body ${canary} could not be read`);
+      }),
+    };
+    const adapters = createSourceAdapters({
+      warehouseQuery: vi.fn(async () => {
+        throw new Error('warehouse should not be read by a live session source');
+      }),
+      sessionIngest: createSessionIngestExportClient(liveTranscriptEnv(rpc)),
+    });
+    const adapter = adapters.find(candidate => candidate.name === 'session_transcripts');
+    if (!adapter?.readPage) throw new Error('Missing session_transcripts adapter');
+
+    const result = await streamExportSources({
+      adapters: [adapter],
+      initialAdapter: adapter,
+      subject,
+      snapshotAt,
+      writer: {
+        write: vi.fn(async (chunk: Uint8Array) => {
+          written.push(decoder.decode(chunk));
+        }),
+      },
+      encoder,
+      processingStartedAt: Date.now(),
+      onSourceFailed: logSourceFailure,
+    });
+
+    expect(result.failedSources).toEqual(['session_transcripts']);
+    expect(rpc.readSessionTranscriptsPage).toHaveBeenCalledTimes(2);
+    expect(written.join('')).toContain(canary);
+    expect(JSON.stringify(recordedSpans.all)).not.toContain(canary);
+    expect(
+      JSON.stringify([...warn.mock.calls, ...log.mock.calls, ...error.mock.calls])
+    ).not.toContain(canary);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('"event":"export_source_failed"'));
+  });
+
   it('keeps page spans sequential while the next page read runs in lookahead', async () => {
     const cursors: (ExportCursor | null)[] = [];
     const adapter: SourceAdapter = {

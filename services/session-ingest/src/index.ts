@@ -4,6 +4,7 @@ export { UserConnectionDO } from './dos/UserConnectionDO';
 export { TenantConnectionDO } from './dos/TenantConnectionDO';
 export { ConnectionTicketDO } from './dos/connection-ticket-do';
 export { SessionIngestRPC } from './session-ingest-rpc';
+export { UserDataExportRPC } from './user-data-export-rpc';
 export { app } from './app';
 
 import { app } from './app';

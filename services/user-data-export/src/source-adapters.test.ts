@@ -11,13 +11,18 @@ import {
   WAREHOUSE_SOURCE_COLUMNS,
   warehouseQueries,
   type ReplicaQuery,
+  type SessionIngestExportClient,
   type SourceAdapter,
 } from './source-adapters';
 import { TerminalExportError } from './errors';
 
 type Call = { text: string; values: unknown[] };
 
-function harness(rows: Record<string, unknown>[] = [], profileRows?: Record<string, unknown>[]) {
+function harness(
+  rows: Record<string, unknown>[] = [],
+  profileRows?: Record<string, unknown>[],
+  sessionIngest?: SessionIngestExportClient
+) {
   const warehouseCalls: Call[] = [];
   const warehouseQuery: ReplicaQuery = async (text, values) => {
     warehouseCalls.push({ text, values });
@@ -25,9 +30,20 @@ function harness(rows: Record<string, unknown>[] = [], profileRows?: Record<stri
     // source reads it for its own rows, which is what `rows` stands in for.
     return profileRows ?? rows;
   };
+  const emptyClient: SessionIngestExportClient = {
+    listCliSessionsV2Page: async () => ({ rows: [], nextCursor: null }),
+    listSessionClosedTurnsPage: async () => ({ rows: [], nextCursor: null }),
+    readSessionTranscriptsPage: async () => ({ items: [], nextCursor: null }),
+  };
   // One query function, because the warehouse is the only database a source reads. That
   // the primary cannot be reached is now a property of this type rather than an assertion.
-  return { warehouseCalls, adapters: createSourceAdapters({ warehouseQuery }) };
+  return {
+    warehouseCalls,
+    adapters: createSourceAdapters({
+      warehouseQuery,
+      sessionIngest: sessionIngest ?? emptyClient,
+    }),
+  };
 }
 
 function requireAdapter(adapters: SourceAdapter[], name: string): SourceAdapter {
@@ -443,6 +459,9 @@ describe('source adapters', () => {
       'audiences',
       'enrichment_data',
       'user_auth_provider',
+      'cli_sessions_v2',
+      'session_closed_turns',
+      'session_transcripts',
     ]);
   });
 
@@ -2426,6 +2445,182 @@ describe('usage daily', () => {
     expect(warehouseCalls[1].text).toContain("COALESCE(kilo_user_id, '-')");
     expect(fields).not.toContain('kilo_user_id');
     expect(fields).not.toContain('organization_id');
+  });
+});
+
+describe('live session sources', () => {
+  it('pages cli_sessions_v2 metadata for the subject with a composite cursor', async () => {
+    const calls: unknown[] = [];
+    const client: SessionIngestExportClient = {
+      listCliSessionsV2Page: async params => {
+        calls.push(params);
+        return {
+          rows: [
+            {
+              session_id: 'ses_1',
+              kilo_user_id: 'owner-user',
+              organization_id: 'org-1',
+              title: 'Session title',
+              version: 2,
+            },
+          ],
+          nextCursor: { key: ['ses_1', 'owner-user'] },
+        };
+      },
+      listSessionClosedTurnsPage: async () => ({ rows: [], nextCursor: null }),
+      readSessionTranscriptsPage: async () => ({ items: [], nextCursor: null }),
+    };
+    const { adapters, warehouseCalls } = harness([], undefined, client);
+
+    const page = await requireAdapter(adapters, 'cli_sessions_v2').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['ses_0', 'owner-user'] },
+      limit: 1,
+    });
+
+    expect(calls).toEqual([
+      {
+        subject: READ_PAGE_INPUT.subject,
+        cursor: { key: ['ses_0', 'owner-user'] },
+        limit: 1,
+      },
+    ]);
+    expect(warehouseCalls).toEqual([]);
+    expect(page?.nextCursor).toEqual({ key: ['ses_1', 'owner-user'] });
+    expect(page?.records).toEqual(
+      expect.arrayContaining([
+        {
+          source: 'cli_sessions_v2',
+          id: 'owner-user:ses_1',
+          field: 'title',
+          value: 'Session title',
+        },
+        {
+          source: 'cli_sessions_v2',
+          id: 'owner-user:ses_1',
+          field: 'version',
+          value: 2,
+        },
+      ])
+    );
+    const fields = page?.records.map(record => record.field) ?? [];
+    expect(fields).not.toContain('kilo_user_id');
+    expect(fields).not.toContain('organization_id');
+  });
+
+  it('pages closed turns with all turn fields for an organization subject', async () => {
+    const calls: unknown[] = [];
+    const client: SessionIngestExportClient = {
+      listCliSessionsV2Page: async () => ({ rows: [], nextCursor: null }),
+      listSessionClosedTurnsPage: async params => {
+        calls.push(params);
+        return {
+          rows: [
+            {
+              session_id: 'ses_1',
+              kilo_user_id: 'owner-user',
+              organization_id: 'org-1',
+              turn_message_id: 'msg_1',
+              reason: 'completed',
+              auto: true,
+            },
+          ],
+          nextCursor: null,
+        };
+      },
+      readSessionTranscriptsPage: async () => ({ items: [], nextCursor: null }),
+    };
+    const { adapters } = harness([], undefined, client);
+
+    const page = await requireAdapter(adapters, 'session_closed_turns').readPage?.(
+      ORG_READ_PAGE_INPUT
+    );
+
+    expect(calls).toEqual([{ subject: ORG_READ_PAGE_INPUT.subject, cursor: null, limit: 100 }]);
+    expect(page?.records).toEqual(
+      expect.arrayContaining([
+        {
+          source: 'session_closed_turns',
+          id: 'owner-user:ses_1:msg_1',
+          field: 'reason',
+          value: 'completed',
+        },
+      ])
+    );
+    expect(page?.records.map(record => record.field)).not.toContain('kilo_user_id');
+  });
+
+  it('exports transcript items with their materialized body', async () => {
+    const client: SessionIngestExportClient = {
+      listCliSessionsV2Page: async () => ({ rows: [], nextCursor: null }),
+      listSessionClosedTurnsPage: async () => ({ rows: [], nextCursor: null }),
+      readSessionTranscriptsPage: async () => ({
+        items: [
+          {
+            kiloUserId: 'owner-user',
+            sessionId: 'ses_1',
+            itemId: 'message/msg_1',
+            itemType: 'message',
+            itemData: '{"canary":"synthetic-transcript-canary"}',
+            ingestedAt: 10,
+          },
+        ],
+        nextCursor: { key: ['ses_1', 'owner-user', '10', '1'] },
+      }),
+    };
+    const { adapters } = harness([], undefined, client);
+
+    const page = await requireAdapter(adapters, 'session_transcripts').readPage?.(READ_PAGE_INPUT);
+
+    expect(page?.nextCursor).toEqual({ key: ['ses_1', 'owner-user', '10', '1'] });
+    expect(page?.records).toEqual([
+      {
+        source: 'session_transcripts',
+        id: 'owner-user:ses_1:message/msg_1',
+        field: 'session_id',
+        value: 'ses_1',
+      },
+      {
+        source: 'session_transcripts',
+        id: 'owner-user:ses_1:message/msg_1',
+        field: 'item_id',
+        value: 'message/msg_1',
+      },
+      {
+        source: 'session_transcripts',
+        id: 'owner-user:ses_1:message/msg_1',
+        field: 'item_type',
+        value: 'message',
+      },
+      {
+        source: 'session_transcripts',
+        id: 'owner-user:ses_1:message/msg_1',
+        field: 'item_data',
+        value: '{"canary":"synthetic-transcript-canary"}',
+      },
+      {
+        source: 'session_transcripts',
+        id: 'owner-user:ses_1:message/msg_1',
+        field: 'ingested_at',
+        value: 10,
+      },
+    ]);
+    expect(page?.records.map(record => record.field)).not.toContain('kilo_user_id');
+  });
+
+  it('fails the transcript source when the RPC rejects a missing body', async () => {
+    const client: SessionIngestExportClient = {
+      listCliSessionsV2Page: async () => ({ rows: [], nextCursor: null }),
+      listSessionClosedTurnsPage: async () => ({ rows: [], nextCursor: null }),
+      readSessionTranscriptsPage: async () => {
+        throw new Error('Session transcript body is missing');
+      },
+    };
+    const { adapters } = harness([], undefined, client);
+
+    await expect(
+      requireAdapter(adapters, 'session_transcripts').readPage?.(READ_PAGE_INPUT)
+    ).rejects.toThrow('Session transcript body is missing');
   });
 });
 

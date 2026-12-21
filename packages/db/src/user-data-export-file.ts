@@ -120,8 +120,19 @@
  *      than the account's own column names. The export no longer reads the primary at all,
  *      so every field in the file is as of the same snapshot.
  *
+ *   10 three more sources read from the live session stores rather than the warehouse:
+ *        `cli_sessions_v2`        the current session metadata row (title, repository,
+ *                                 organization workspace, status, activity and cost)
+ *        `session_closed_turns`   one record per turn a client closed, with the closing
+ *                                 reason, time and continuation message ids
+ *        `session_transcripts`    the stored transcript items with R2-offloaded bodies
+ *                                 materialized into `item_data`
+ *
+ *      One entry because they ship together, and the existing source names, fields and
+ *      headers are unchanged.
+ *
  * The column's database default stays at 1 deliberately. Every insert sets this value
  * explicitly, so bumping the format never needs a migration, and a row written without it
  * is visibly stale rather than quietly wrong.
  */
-export const EXPORT_FILE_SCHEMA_VERSION = 9;
+export const EXPORT_FILE_SCHEMA_VERSION = 10;

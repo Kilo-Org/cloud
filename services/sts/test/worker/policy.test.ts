@@ -2370,6 +2370,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'git-token-service:rpc.tokens.read': 'Worker RPC authentication',
     'git-token-service:rpc.cloud-agent': 'Worker RPC authentication',
     'session-ingest:rpc.cloud-agent': 'Worker RPC authentication',
+    'session-ingest:rpc.user-data-export': 'Worker RPC authentication',
     'uts:tickets.redeem': 'Worker RPC authentication',
     'webhook-agent-ingest:runtime-admission.authorize': 'Worker RPC authentication',
     'kilo-chat:sandbox.destroy': 'Worker RPC authentication',
@@ -2571,6 +2572,9 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       }
       if (workload === 'auto-routing' || workload === 'user-data-export') {
         own.push('uts-feed:revocation.read');
+      }
+      if (workload === 'user-data-export') {
+        own.push('session-ingest:rpc.user-data-export');
       }
       if (workload === 'cloudflare-security-sync' || workload === 'security-auto-analysis') {
         own.push('git-token-service:rpc.tokens.read');

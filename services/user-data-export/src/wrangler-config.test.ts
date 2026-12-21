@@ -40,6 +40,13 @@ describe('wrangler config', () => {
     expect(config).toContain('"logs"');
   });
 
+  it('binds session-ingest through its dedicated user-data-export RPC entrypoint', () => {
+    expect(config).toContain('"binding": "SESSION_INGEST"');
+    expect(config).toContain('"service": "session-ingest"');
+    expect(config).toContain('"entrypoint": "UserDataExportRPC"');
+    expect(config).toContain('"caller": "user-data-export"');
+  });
+
   it('points local development at the warehouse database, not the primary', () => {
     const warehouseSection = config.slice(config.indexOf('"EXPORT_WAREHOUSE_DB"'));
     const localConnection = /"localConnectionString":\s*"([^"]+)"/.exec(warehouseSection)?.[1];

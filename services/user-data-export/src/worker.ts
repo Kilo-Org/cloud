@@ -31,6 +31,10 @@ import {
   type SourcePage,
 } from './source-adapters';
 import type { SourceAdapter } from './source-adapters';
+import {
+  createSessionIngestExportClient,
+  type SessionIngestBinding,
+} from './session-ingest-client';
 import { uploadGzipStream } from './gzip';
 import { classifyFetchFailure, logExportEvent, safeError, withSpan } from './observability';
 import {
@@ -168,6 +172,8 @@ export type ExportEnv = UserDataExportSecretsEnv & {
   USER_DATA_EXPORT_WEB_URL?: string;
   /** The UTS feed Worker's `FeedReader` entrypoint; absent until that Worker is deployed. */
   UTS_FEED?: UtsFeedBinding;
+  /** session-ingest's dedicated RPC for the live session stores; absent in warehouse-only rigs. */
+  SESSION_INGEST?: SessionIngestBinding;
   /** Keys the privacy-safe client network hash in the unauthorized log; absent omits the hash. */
   CLIENT_GEO_HASH_KEY?: string;
 } & WebInternalAuthEnv &
@@ -461,6 +467,22 @@ export function exportTrailer(failedSources: string[]): string {
   })}\n`;
 }
 
+/**
+ * Log a source failure without carrying row content or error messages into logs.
+ * Shared with the redaction tests so they exercise the same fields the Worker emits.
+ */
+export function logSourceFailure(
+  source: string,
+  cause: unknown,
+  context?: { exportId: string; generation: number }
+): void {
+  logExportEvent('warn', 'export_source_failed', {
+    ...(context ? { exportId: context.exportId, generation: context.generation } : {}),
+    source,
+    ...safeError(cause),
+  });
+}
+
 export type StreamExportSourcesInput = {
   adapters: SourceAdapter[];
   initialAdapter: SourceAdapter;
@@ -730,7 +752,10 @@ export async function processGenerateMessage(
     const subject = exportSubject(job);
     warehouse = createReplicaDatabase(env.EXPORT_WAREHOUSE_DB, 'warehouse');
     const activeWarehouse = warehouse;
-    const allAdapters = createSourceAdapters({ warehouseQuery: activeWarehouse.query });
+    const allAdapters = createSourceAdapters({
+      warehouseQuery: activeWarehouse.query,
+      sessionIngest: createSessionIngestExportClient(env),
+    });
 
     // Before anything is written, because the header names what is missing and cannot
     // be amended once the first part has been uploaded. One query, not one per source.
@@ -842,12 +867,9 @@ export async function processGenerateMessage(
         activeSource = source;
       },
       onSourceFailed: (source, cause) => {
-        logExportEvent('warn', 'export_source_failed', {
+        logSourceFailure(source, cause, {
           exportId: job.id,
           generation: job.dispatch_generation,
-          source,
-          // The error itself never reaches the file; it is recorded here instead.
-          ...safeError(cause),
         });
       },
     });

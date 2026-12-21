@@ -190,6 +190,11 @@ export const STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT = stsScope(
   'rpc.cloud-agent'
 );
 export const STS_SESSION_INGEST_RPC_CLOUD_AGENT = stsScope('session-ingest', 'rpc.cloud-agent');
+/** The user-data-export Worker reads the live session stores through Session Ingest's RPC. */
+export const STS_SESSION_INGEST_RPC_USER_DATA_EXPORT = stsScope(
+  'session-ingest',
+  'rpc.user-data-export'
+);
 export const STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION = stsScope(
   'webhook-agent-ingest',
   'runtime-admission.authorize'

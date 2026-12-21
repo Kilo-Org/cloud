@@ -16,6 +16,7 @@ import {
   UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_RECOVERY_CLEAR_SCOPE,
+  UTS_WORKFLOW_GRANTS_PATH,
   resourceOriginOf,
   type UtsScopeEntry,
   PERSONAL_RUNTIME_CONTROL_SCOPES,
@@ -40,12 +41,17 @@ import { clientAttesters } from '../../src/attest/client-attestation';
 import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
 import { handleRequest } from '../../src/http';
 import { deployedStsCallers } from '../../src/sts-callers';
-import { handleOAuthRequest } from '../../src/oauth/routes';
+import { handleOAuthRequest, oauthService } from '../../src/oauth/routes';
 import { s256Challenge } from '../../src/oauth/pkce';
 import { signInHandoff } from '../../src/signin/handoff';
 import { openLinkHandoff } from '../../src/signin/link-handoff';
 import { signupJa4HashOfReturn } from '../../src/signin/signup/ja4';
-import { browserSessionHandleOfExchange, randomCredential } from '../../src/token/credentials';
+import {
+  browserSessionHandleOfExchange,
+  randomCredential,
+  sha256,
+} from '../../src/token/credentials';
+import { CALLS_PER_MINUTE_PER_HANDLE, browserSessionWindows } from '../../src/bff/limits';
 import {
   errorOf,
   fakeGrants,
@@ -1703,6 +1709,75 @@ describe('browser-session API', () => {
       (await call(formRequest(path('read'), await fields('read', {}, handle)), web)).status
     ).toBe(200);
     expect(sessions.calls).toHaveLength(62);
+  });
+
+  it('shares one per-handle window across browser-session, workflow-grant consent, and OAuth web deps', async () => {
+    const handle = randomCredential();
+    const handleKey = Buffer.from(await sha256(handle)).toString('base64url');
+    browserSessionWindows.set(handleKey, {
+      startedAt: Date.now(),
+      count: CALLS_PER_MINUTE_PER_HANDLE,
+    });
+    try {
+      const callers = deployedStsCallers(config, createExecutionContext());
+      const options = {
+        authorizationHandoff: null,
+        signer: async () => ({ status: 'unavailable' as const }),
+        scopes: utsScopeEntry,
+        recordingMailer: null,
+        serviceTokens: callers.serviceTokens,
+        botTokenCallers: callers.botTokenCallers,
+        runtimeDelegationCallers: callers.runtimeDelegationCallers,
+        metadataFetcher: async () => {
+          throw new Error('unexpected metadata fetch');
+        },
+        stsCallers: null,
+      };
+      const requestEnv = {
+        ...env,
+        KILO_WEB_CLIENT_JWKS: KEY.jwks,
+        WORKFLOW_TOKEN_POLICIES: JSON.stringify([
+          { workload: 'web', purpose: 'code-review', scopes: ['cloud-agent-next:sessions.read'] },
+        ]),
+      };
+      const browserSession = await handleRequest(
+        formRequest(path('read'), await fields('read', {}, handle)),
+        requestEnv,
+        createExecutionContext(),
+        options
+      );
+      expect(browserSession.status).toBe(429);
+      expect(await errorOf(browserSession)).toBe('slow_down');
+      const grant = await handleRequest(
+        formRequest(UTS_WORKFLOW_GRANTS_PATH, {
+          ...(await assertionFields(ISSUER)),
+          session_handle: handle,
+        }),
+        requestEnv,
+        createExecutionContext(),
+        options
+      );
+      expect(grant.status).toBe(429);
+      expect(await errorOf(grant)).toBe('slow_down');
+      const service = oauthService(
+        requestEnv,
+        createExecutionContext(),
+        config,
+        options,
+        async () => ({ status: 'read' as const, values: {} })
+      );
+      if (service.kind !== 'ready') throw new Error('expected ready oauth service');
+      const oauth = await handleOAuthRequest(
+        formRequest(path('read'), await fields('read', {}, handle)),
+        path('read'),
+        service.deps
+      );
+      if (oauth === null) throw new Error('expected a browser-session route');
+      expect(oauth.status).toBe(429);
+      expect(await errorOf(oauth)).toBe('slow_down');
+    } finally {
+      browserSessionWindows.delete(handleKey);
+    }
   });
 });
 

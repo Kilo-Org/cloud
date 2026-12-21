@@ -25,6 +25,10 @@ import {
   BOT_INFERENCE_SCOPES,
   BOT_SESSION_APPLICATIONS,
   BOT_SESSION_SCOPES,
+  UTS_REVIEW_SESSION_RESUME_SCOPE,
+  UTS_REVIEW_SESSION_START_SCOPE,
+  UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
+  UTS_SECURITY_ANALYSIS_INFERENCE_SCOPE,
   type BotSessionApplication,
 } from './work-grants';
 
@@ -247,9 +251,14 @@ export function oidcClaimsOf(scope: string): { email: boolean } {
   return { email: scope === UTS_OPENID_EMAIL_SCOPE };
 }
 
+export const KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE = 'kilo-api:cloud-agent.sessions.read';
+/** The browser-session ticket scopes for one Cloud Agent session's stream and terminal. */
+export const CLOUD_AGENT_STREAM_TICKET_SCOPE = 'cloud-agent-next:stream';
+export const CLOUD_AGENT_TERMINAL_TICKET_SCOPE = 'cloud-agent-next:terminal';
+
 /** The exact scope pair of an extension grant for one selected organization's Cloud Agents. */
 export const KILO_EXTENSION_ORG_AGENT_SCOPES = [
-  'kilo-api:cloud-agent.sessions.read',
+  KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE,
   'kilo-api:cloud-agent.sessions.write',
 ] as const;
 
@@ -396,6 +405,9 @@ export const KILO_MCP_CATALOG_CONSENT_TEXT =
 export const KILO_MCP_CATALOG_INVOKE_CONSENT_TEXT =
   'Let this app use the full Kilo API through Kilo MCP to read data and take actions. ' +
   'Admin and debug actions are excluded.';
+
+export const AI_ATTRIBUTION_IDENTITY_READ_SCOPE = 'ai-attribution:identity.read';
+export const AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE = 'ai-attribution:attributions.write';
 
 /** The audience of the AI gateway (`apps/ai-gateway`), the one gateway user resource. */
 export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
@@ -903,7 +915,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   }),
   // The browser extension's and the mobile app's web-search tool, `POST /api/exa/search`.
   'kilo-api:exa.search': kiloApiSessionScope(EXTENSION, MOBILE),
-  'kilo-api:cloud-agent.sessions.read': firstPartyScope(
+  [KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE]: firstPartyScope(
     KILO_API_AUDIENCE,
     [EXTENSION, MOBILE, CLI],
     {
@@ -1238,13 +1250,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [BITBUCKET_CODE_REVIEW_SCOPES.webhookDelete]: bitbucketCodeReviewScope(),
   // Phase 4 Batch A (2026-11-26). The attribution Worker rechecks the exact role itself. The BFF
   // mints both for a signed-in organization member, as above.
-  'ai-attribution:identity.read': firstPartyScope('ai-attribution', [CLI, BFF], {
+  [AI_ATTRIBUTION_IDENTITY_READ_SCOPE]: firstPartyScope('ai-attribution', [CLI, BFF], {
     requiresSession: true,
     orgRoles: ['owner', 'member'],
     browserSessionMint: true,
     browserSessionCoalescable: true,
   }),
-  'ai-attribution:attributions.write': firstPartyScope('ai-attribution', [CLI, BFF], {
+  [AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE]: firstPartyScope('ai-attribution', [CLI, BFF], {
     requiresSession: true,
     orgRoles: ['owner', 'member'],
     browserSessionMint: true,
@@ -1420,16 +1432,10 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     delegable: true,
     issuance: 'token_exchange',
   },
-  'cloud-agent-next:review-session.start': workGrantScope('cloud-agent-next:review-session.start'),
-  'cloud-agent-next:review-session.resume': workGrantScope(
-    'cloud-agent-next:review-session.resume'
-  ),
-  'cloud-agent-next:security-analysis.control': workGrantScope(
-    'cloud-agent-next:security-analysis.control'
-  ),
-  'kilo-gateway:security-analysis.inference': workGrantScope(
-    'kilo-gateway:security-analysis.inference'
-  ),
+  [UTS_REVIEW_SESSION_START_SCOPE]: workGrantScope(UTS_REVIEW_SESSION_START_SCOPE),
+  [UTS_REVIEW_SESSION_RESUME_SCOPE]: workGrantScope(UTS_REVIEW_SESSION_RESUME_SCOPE),
+  [UTS_SECURITY_ANALYSIS_CONTROL_SCOPE]: workGrantScope(UTS_SECURITY_ANALYSIS_CONTROL_SCOPE),
+  [UTS_SECURITY_ANALYSIS_INFERENCE_SCOPE]: workGrantScope(UTS_SECURITY_ANALYSIS_INFERENCE_SCOPE),
   'cloud-agent-next:webhook.creator.execute': workGrantScope(
     'cloud-agent-next:webhook.creator.execute',
     true
@@ -1525,8 +1531,8 @@ export const UTS_EXCHANGE_POLICY: Readonly<Partial<Record<string, readonly Excha
       principal: 'session',
       organization: 'optional',
     },
-    'cloud-agent-next:review-session.start',
-    'cloud-agent-next:review-session.resume'
+    UTS_REVIEW_SESSION_START_SCOPE,
+    UTS_REVIEW_SESSION_RESUME_SCOPE
   ),
   'security-auto-analysis': workGrantRules(
     {
@@ -1536,8 +1542,8 @@ export const UTS_EXCHANGE_POLICY: Readonly<Partial<Record<string, readonly Excha
       principal: 'security_actor',
       organization: 'optional',
     },
-    'cloud-agent-next:security-analysis.control',
-    'kilo-gateway:security-analysis.inference'
+    UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
+    UTS_SECURITY_ANALYSIS_INFERENCE_SCOPE
   ),
   'cloudflare-webhook-agent-ingest': [
     ...workGrantRules(
@@ -1630,16 +1636,12 @@ export const BROWSER_SESSION_COALESCABLE_SCOPES: ReadonlySet<string> = new Set(
  */
 export const BFF_ORG_RESOURCE_SCOPES = [
   KILO_GATEWAY_INFERENCE_SCOPE,
-  'kilo-api:organizations.read',
-  'kilo-api:organizations.write',
-  'kilo-api:organizations.mcp-guardrails.write',
+  KILO_API_UTS_SCOPES.organizationsRead,
+  KILO_API_UTS_SCOPES.organizationsWrite,
+  KILO_API_UTS_SCOPES.organizationsMcpGuardrailsWrite,
   // Managed code indexing: the receiver verifies each exact operation scope and binds the
   // signed org before any index read or write.
-  'kilo-api:indexing.enabled',
-  'kilo-api:indexing.manifest',
-  'kilo-api:indexing.search',
-  'kilo-api:indexing.upsert',
-  'kilo-api:indexing.delete',
+  ...Object.values(KILO_API_INDEXING_SCOPES),
 ] as const;
 
 /**
@@ -1647,25 +1649,21 @@ export const BFF_ORG_RESOURCE_SCOPES = [
  * receiving Attribution Worker's origin.
  */
 export const BFF_ATTRIBUTION_RESOURCE_SCOPES = [
-  'ai-attribution:identity.read',
-  'ai-attribution:attributions.write',
+  AI_ATTRIBUTION_IDENTITY_READ_SCOPE,
+  AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE,
 ] as const;
 
 /** The exact personal scopes the same BFF mint offers (G4-07b); never an organization claim. */
 export const BFF_PERSONAL_RESOURCE_SCOPES = [
-  'kilo-api:notifications.read',
-  'kilo-api:organizations.read',
-  'kilo-api:auto-routing.read',
-  'kilo-api:auto-routing.write',
-  'kilo-api:sessions.write',
-  'kilo-api:shell-security.analyze',
-  'kilo-api:feedback.write',
-  'kilo-api:credits.redeem',
-  'kilo-api:indexing.enabled',
-  'kilo-api:indexing.manifest',
-  'kilo-api:indexing.search',
-  'kilo-api:indexing.upsert',
-  'kilo-api:indexing.delete',
+  KILO_API_UTS_SCOPES.notificationsRead,
+  KILO_API_UTS_SCOPES.organizationsRead,
+  KILO_API_AUTO_ROUTING_READ_SCOPE,
+  KILO_API_AUTO_ROUTING_WRITE_SCOPE,
+  KILO_API_UTS_SCOPES.sessionsWrite,
+  KILO_API_UTS_SCOPES.shellSecurityAnalyze,
+  KILO_API_UTS_SCOPES.feedbackWrite,
+  KILO_API_UTS_SCOPES.creditsRedeem,
+  ...Object.values(KILO_API_INDEXING_SCOPES),
   KILO_GATEWAY_INFERENCE_SCOPE,
 ] as const;
 

@@ -30,7 +30,7 @@ import { attestationAccess } from '../attest/store';
 import { type ClientAttesters, clientAttesters } from '../attest/client-attestation';
 import { webClientKeys } from '../bff/client-auth';
 import type { WebClientDeps } from '../bff/deps';
-import type { HandleWindows } from '../bff/limits';
+import { browserSessionWindows } from '../bff/limits';
 import { handleBrowserSessionRequest, isBrowserSessionPath } from '../bff/routes';
 import { webSessionAccess } from '../bff/store';
 import { handleWebClientToken } from '../bff/token';
@@ -229,9 +229,6 @@ export type OAuthDeps = {
 
 /** The OAuth endpoints are served only where the identity store is bound. */
 export type OAuthService = { kind: 'unprovisioned' } | { kind: 'ready'; deps: OAuthDeps };
-
-/** The browser-session API's per-handle call windows, per isolate (src/bff/limits.ts). */
-const handleWindows: HandleWindows = new Map();
 
 /**
  * Turns the sign-in pages' hand-off into the one the authorization endpoint uses. The deployed
@@ -457,7 +454,7 @@ export function oauthService(
         sign: signer,
         scopes,
         publish,
-        windows: handleWindows,
+        windows: browserSessionWindows,
         now: Date.now,
         // Only `method-add` reads it, so every other browser-session call never waits for STS.
         sealKey: async () => sealKeyOf((await service.deps.secretDeps()).signIn.methods),

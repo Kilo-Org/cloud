@@ -38,6 +38,7 @@ import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { base64url } from '../token/credentials';
 import { lockSubject } from './authority-locks';
+import { writeSubjectRevocationCutoff } from './revocation-cutoff';
 import {
   beginAuthorityEffect,
   rejectAuthorityEffect,
@@ -489,25 +490,7 @@ export async function revokeEverything(
     .update(s)
     .set({ status: 'ended', endedAt: now })
     .where(and(eq(s.accountId, subject), eq(s.status, 'active')));
-  const r = revocations;
-  // The deferred account fence guard compares every accounts update of this transaction with the
-  // final subject row, so a second revocation in the same transaction keeps the first cutoff.
-  const {
-    rows: [{ cutoff }],
-  } = await tx.execute<{ cutoff: string }>(sql`
-    INSERT INTO ${r} (kind, subject_id, revoked_before, feed_expires_at)
-    VALUES ('subject', ${subject}, clock_timestamp(), now() + make_interval(mins => ${keepMinutes}))
-    ON CONFLICT (kind, subject_id) DO UPDATE SET
-      revoked_before = CASE WHEN ${r.revokedAt} = now() THEN ${r.revokedBefore}
-        ELSE greatest(${r.revokedBefore}, excluded.revoked_before) END,
-      revoked_at = now(),
-      feed_expires_at = greatest(${r.feedExpiresAt}, excluded.feed_expires_at)
-    RETURNING revoked_before::text AS cutoff
-  `);
-  await tx
-    .update(accounts)
-    .set({ revokedBefore: cutoff, updatedAt: now })
-    .where(eq(accounts.id, subject));
+  await writeSubjectRevocationCutoff(tx, subject, keepMinutes);
   return {
     browserSessions,
     ...devices,

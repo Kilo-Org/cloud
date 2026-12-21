@@ -16,7 +16,7 @@ import {
   THIRD_PARTY_CLIENT_ID_PATTERN,
 } from '../third-party/metadata';
 import { oauthError } from './errors';
-import type { Params } from './params';
+import type { Param, Params } from './params';
 
 /**
  * OAuth clients (design 5.9). A first-party client is pre-registered here with a fixed client id,
@@ -204,4 +204,32 @@ export function isRegisteredWebRedirect(
 ): boolean {
   if (client.redirectUris[environment].includes(redirectUri)) return true;
   return environment === 'development' && isKiloWebLoopbackRedirect(redirectUri);
+}
+
+export type WebRedirectResolution =
+  | { status: 'resolved'; redirectUri: string }
+  | { status: 'required' }
+  | { status: 'unregistered' };
+
+/**
+ * Resolves the authorization redirect of the confidential web client `client` for `environment`.
+ * An explicit `redirect_uri` must be registered for the environment (`isRegisteredWebRedirect`),
+ * while an omitted one resolves to the sole registered URI (OAuth 2.1 section 4.1.1). A repeated
+ * value or a client without exactly one registered URI on omission is refused.
+ */
+export function resolveWebRedirect(
+  client: Extract<UtsFirstPartyClient, { kind: 'confidential_web' }>,
+  environment: UtsEnvironment,
+  redirectParam: Param
+): WebRedirectResolution {
+  if (redirectParam.status === 'repeated') return { status: 'required' };
+  if (redirectParam.status === 'absent') {
+    const registered = client.redirectUris[environment];
+    if (registered.length !== 1) return { status: 'required' };
+    return { status: 'resolved', redirectUri: registered[0] };
+  }
+  if (!isRegisteredWebRedirect(client, environment, redirectParam.value)) {
+    return { status: 'unregistered' };
+  }
+  return { status: 'resolved', redirectUri: redirectParam.value };
 }

@@ -124,6 +124,8 @@ import {
   UTS_GRANTS_LIVE_MAX_PAIRS,
   UTS_SUBJECT_OPERATIONS,
   WebMirrorImportRequestSchema,
+  type EndBrowserSessionsReason,
+  webEndBrowserSessionsActorAllowed,
 } from './subjects';
 import { AuthorityHoldPrepareSchema } from './authority-holds';
 import { UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema } from './token';
@@ -2092,6 +2094,25 @@ describe('subject operation contracts', () => {
     expect(reasonAllowed('end-device-sessions', 'staff_signout')).toBe(false);
     expect(reasonAllowed('revoke-api-credentials', 'staff_api_reset')).toBe(true);
     expect(UTS_SUBJECT_OPERATIONS.unblock.scope).toBe(UTS_SUBJECT_OPERATIONS.revoke.scope);
+  });
+
+  it('give every end-browser-sessions reason a Web actor policy', () => {
+    const samples: Record<EndBrowserSessionsReason, [string, string]> = {
+      sign_out: ['user-1', 'user:user-1'],
+      staff_signout: ['user-1', 'admin:staff-1'],
+      workos_relink: ['user-1', 'admin:staff-1'],
+      scim_mailbox_move: ['user-1', 'system:scim-mailbox-move'],
+      apple_consent_revoked: ['user-1', 'system:apple-notification'],
+    };
+    for (const reason of UTS_SUBJECT_OPERATIONS['end-browser-sessions'].reasons) {
+      const [subject, actor] = samples[reason];
+      expect(webEndBrowserSessionsActorAllowed(reason, subject, actor)).toBe(true);
+    }
+    expect(webEndBrowserSessionsActorAllowed('sign_out', 'user-1', 'user:user-2')).toBe(false);
+    expect(webEndBrowserSessionsActorAllowed('staff_signout', 'user-1', 'admin:')).toBe(false);
+    expect(webEndBrowserSessionsActorAllowed('scim_mailbox_move', 'user-1', 'system:scim')).toBe(
+      false
+    );
   });
 
   it('refuse an import of a uts_ id, a repeated identity or a repeated passkey', () => {

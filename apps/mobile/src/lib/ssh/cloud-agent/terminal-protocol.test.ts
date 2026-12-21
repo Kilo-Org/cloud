@@ -144,14 +144,21 @@ describe('classifyTerminalFailure', () => {
     }
   );
 
-  it('stops when this build has no signer for the ticket proof', () => {
-    expect(classifyTerminalFailure(new MobileUtsError('widget_signer_unavailable'))).toEqual({
+  it.each([
+    'widget_signer_unavailable',
+    'invalid_dpop_proof',
+    'invalid_request',
+    'invalid_client',
+    'unauthorized_client',
+    'server_error',
+  ])('stops on a permanent UTS ticket refusal (%s)', code => {
+    expect(classifyTerminalFailure(new MobileUtsError(code))).toEqual({
       kind: 'final',
       reason: 'unavailable',
     });
   });
 
-  it.each(['temporarily_unavailable', 'server_error', 'use_dpop_nonce', 'invalid_response'])(
+  it.each(['temporarily_unavailable', 'use_dpop_nonce', 'invalid_response'])(
     'retries a transient UTS ticket refusal (%s)',
     code => {
       expect(classifyTerminalFailure(new MobileUtsError(code))).toEqual({

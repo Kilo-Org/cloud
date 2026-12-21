@@ -30,7 +30,7 @@ import { cn } from '@/lib/utils';
 
 const SortableHandle = styled(Sortable.Handle, { className: 'style' });
 
-const ROW_CLASS = 'flex-row items-center gap-1 py-1 pl-1 pr-2';
+const ROW_CLASS = 'flex-row items-center gap-1 px-2 py-1';
 
 /** The tallest the list may grow before it scrolls, as a share of the window. */
 const LIST_MAX_WINDOW_FRACTION = 0.5;
@@ -62,44 +62,46 @@ function KeyBarRow({
   const { t } = useTranslation();
   const colors = useThemeColors();
   return (
-    <Card padding="none" className={ROW_CLASS}>
-      <SortableHandle className={COMPACT_CONTROL_BOX_CLASS}>
-        <GripVertical size={18} color={colors.mutedForeground} />
-      </SortableHandle>
-      <Text variant="mono" className="min-w-0 flex-1 text-sm text-foreground" numberOfLines={1}>
-        {terminalKey.label}
-      </Text>
-      <Pressable
-        disabled={first}
-        accessibilityRole="button"
-        accessibilityLabel={t('ssh.keyBar.moveUp', { label: terminalKey.label })}
-        accessibilityState={{ disabled: first }}
-        hitSlop={COMPACT_CONTROL_HIT_SLOP_DP}
-        className={cn(COMPACT_CONTROL_BOX_CLASS, 'active:opacity-70', first && 'opacity-40')}
-        onPress={onMoveUp}
-      >
-        <ChevronUp size={18} color={colors.mutedForeground} />
-      </Pressable>
-      <Pressable
-        disabled={last}
-        accessibilityRole="button"
-        accessibilityLabel={t('ssh.keyBar.moveDown', { label: terminalKey.label })}
-        accessibilityState={{ disabled: last }}
-        hitSlop={COMPACT_CONTROL_HIT_SLOP_DP}
-        className={cn(COMPACT_CONTROL_BOX_CLASS, 'active:opacity-70', last && 'opacity-40')}
-        onPress={onMoveDown}
-      >
-        <ChevronDown size={18} color={colors.mutedForeground} />
-      </Pressable>
-      <Switch
-        value={!hidden}
-        disabled={!hideAllowed}
-        accessibilityLabel={t('ssh.keyBar.show', { label: terminalKey.label })}
-        accessibilityHint={hideAllowed ? undefined : t('ssh.keyBar.keepOne')}
-        onValueChange={visible => {
-          onHiddenChange(!visible);
-        }}
-      />
+    <Card padding="none">
+      <View className={ROW_CLASS}>
+        <SortableHandle className={COMPACT_CONTROL_BOX_CLASS}>
+          <GripVertical size={18} color={colors.mutedForeground} />
+        </SortableHandle>
+        <Text variant="mono" className="min-w-0 flex-1 text-sm text-foreground" numberOfLines={1}>
+          {terminalKey.label}
+        </Text>
+        <Pressable
+          disabled={first}
+          accessibilityRole="button"
+          accessibilityLabel={t('ssh.keyBar.moveUp', { label: terminalKey.label })}
+          accessibilityState={{ disabled: first }}
+          hitSlop={COMPACT_CONTROL_HIT_SLOP_DP}
+          className={cn(COMPACT_CONTROL_BOX_CLASS, 'active:opacity-70', first && 'opacity-40')}
+          onPress={onMoveUp}
+        >
+          <ChevronUp size={18} color={colors.mutedForeground} />
+        </Pressable>
+        <Pressable
+          disabled={last}
+          accessibilityRole="button"
+          accessibilityLabel={t('ssh.keyBar.moveDown', { label: terminalKey.label })}
+          accessibilityState={{ disabled: last }}
+          hitSlop={COMPACT_CONTROL_HIT_SLOP_DP}
+          className={cn(COMPACT_CONTROL_BOX_CLASS, 'active:opacity-70', last && 'opacity-40')}
+          onPress={onMoveDown}
+        >
+          <ChevronDown size={18} color={colors.mutedForeground} />
+        </Pressable>
+        <Switch
+          value={!hidden}
+          disabled={!hideAllowed}
+          accessibilityLabel={t('ssh.keyBar.show', { label: terminalKey.label })}
+          accessibilityHint={hideAllowed ? undefined : t('ssh.keyBar.keepOne')}
+          onValueChange={visible => {
+            onHiddenChange(!visible);
+          }}
+        />
+      </View>
     </Card>
   );
 }

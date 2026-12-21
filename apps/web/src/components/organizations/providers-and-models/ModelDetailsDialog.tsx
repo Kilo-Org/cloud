@@ -61,7 +61,7 @@ export function ModelDetailsDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={nextOpen => (nextOpen ? null : onClose())}>
-      <DialogContent className="flex max-h-[85vh] max-w-4xl flex-col max-lg:p-4">
+      <DialogContent className="flex max-h-[85vh] max-w-3xl flex-col max-lg:p-4">
         <DialogHeader className="text-left wrap-anywhere">
           <div className="flex flex-wrap items-center gap-3 pr-9">
             <DialogTitle className="leading-none">
@@ -119,7 +119,7 @@ export function ModelDetailsDialog({
           <DataPrivacyLegend />
 
           <div className="relative overflow-x-auto">
-            <Table className="[&_td]:p-2 [&_th]:h-10 [&_th]:px-2 [&_tr]:h-10">
+            <Table className="[&_td]:px-1.5 [&_td]:py-2 [&_th]:h-10 [&_th]:px-1.5 [&_tr]:h-10">
               <TableHeader>
                 <TableRow>
                   <TableHead>Enabled</TableHead>

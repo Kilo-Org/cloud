@@ -17,9 +17,9 @@ export const ZDR_DESCRIPTION =
 export function DataPrivacyLegend() {
   return (
     <p className="text-muted-foreground text-xs">
-      <strong>Data privacy:</strong> ✓ = no training or zero data retention (ZDR) reported across
-      all routes. — = unknown or not guaranteed. “Safety only” allows retention for abuse
-      monitoring. Legal exceptions may apply. Based on public sources. Not verified by Anaconda.
+      <strong>Data privacy:</strong> ✓ means all routes report no training or zero data retention
+      (ZDR). A dash means unknown or not guaranteed. “Safety only” means abuse monitoring. Legal
+      exceptions may apply. Based on public sources. Not verified by Anaconda.
     </p>
   );
 }

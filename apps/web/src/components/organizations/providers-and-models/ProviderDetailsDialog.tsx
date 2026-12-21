@@ -79,7 +79,7 @@ export function ProviderDetailsDialog({
   return (
     <Dialog open={open} onOpenChange={nextOpen => (nextOpen ? null : onClose())}>
       <DialogContent
-        className={`flex max-h-[85vh] flex-col ${showGatewayAvailability ? 'max-w-4xl' : 'max-w-3xl'}`}
+        className={`flex max-h-[85vh] flex-col max-lg:p-4 ${showGatewayAvailability ? 'max-w-[52rem]' : 'max-w-3xl'}`}
       >
         <DialogHeader>
           <div className="flex items-center gap-3">
@@ -179,7 +179,7 @@ export function ProviderDetailsDialog({
           <DataPrivacyLegend />
 
           <div className="relative overflow-x-auto">
-            <Table className="[&_td]:p-2 [&_th]:h-10 [&_th]:px-2 [&_tr]:h-10">
+            <Table className="[&_td]:px-1.5 [&_td]:py-2 [&_th]:h-10 [&_th]:px-1.5 [&_tr]:h-10">
               <TableHeader>
                 <TableRow>
                   <TableHead>Enabled</TableHead>

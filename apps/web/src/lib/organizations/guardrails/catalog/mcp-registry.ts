@@ -2,7 +2,7 @@ import * as z from 'zod';
 import { mcpIdentityKey, normalizePackageIdentifier, normalizeRemoteMcpUrl } from '../mcp-identity';
 import { packageVersionSpecHint } from '../package-version-hint';
 import type { McpCatalogItem, McpCatalogPage, McpCatalogVariant } from './types';
-import { MCP_CATALOG_PAGE_SIZE } from './types';
+import { MCP_CATALOG_PAGE_SIZE, normalizeHomepageUrl } from './types';
 
 export const MCP_REGISTRY_BASE_URL = 'https://registry.modelcontextprotocol.io/v0.1';
 
@@ -114,7 +114,8 @@ function adaptEntry(entry: RegistryEntry): McpCatalogItem {
     name: server.title ?? server.name,
     description: server.description ?? '',
     author: null,
-    homepageUrl: server.websiteUrl ?? server.repository?.url ?? null,
+    homepageUrl:
+      normalizeHomepageUrl(server.websiteUrl) ?? normalizeHomepageUrl(server.repository?.url),
     variants: dedupeVariants([
       ...(server.remotes ?? []).map(adaptRemote),
       ...(server.packages ?? []).map(adaptPackage),

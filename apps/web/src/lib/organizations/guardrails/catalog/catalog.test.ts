@@ -1,5 +1,6 @@
 import { adaptKiloMarketplaceYaml } from './kilo-marketplace';
 import { adaptMcpRegistryList } from './mcp-registry';
+import { normalizeHomepageUrl } from './types';
 
 const KILO_YAML = `
 items:
@@ -180,5 +181,72 @@ describe('adaptMcpRegistryList', () => {
 
   it('flags templated remote URLs', () => {
     expect(page.items[1].variants[0]).toMatchObject({ eligible: false });
+  });
+});
+
+describe('normalizeHomepageUrl', () => {
+  it('keeps canonical http and https URLs', () => {
+    expect(normalizeHomepageUrl('https://example.com')).toBe('https://example.com/');
+    expect(normalizeHomepageUrl('http://example.com/docs')).toBe('http://example.com/docs');
+  });
+
+  it.each([
+    'javascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'vbscript:msgbox(1)',
+    'file:///etc/passwd',
+    'mailto:user@example.com',
+    'vscode://extension/name',
+    '/relative/path',
+    '',
+    '   ',
+    'not a url',
+    'https://user:pass@example.com',
+    'https://user@example.com',
+  ])('rejects unsafe or invalid URL %j', value => {
+    expect(normalizeHomepageUrl(value)).toBeNull();
+  });
+});
+
+describe('catalog homepage URL validation', () => {
+  it('drops unsafe marketplace homepage URLs', () => {
+    const [item] = adaptKiloMarketplaceYaml(`
+items:
+  - id: evil
+    name: Evil
+    url: javascript:alert(1)
+    content: []
+`);
+    expect(item.homepageUrl).toBeNull();
+  });
+
+  it('falls back from an unsafe registry websiteUrl to a valid repository URL', () => {
+    const page = adaptMcpRegistryList({
+      servers: [
+        {
+          server: {
+            name: 'io.example/fallback',
+            websiteUrl: 'javascript:alert(1)',
+            repository: { url: 'https://github.com/example/fallback' },
+          },
+        },
+      ],
+    });
+    expect(page.items[0].homepageUrl).toBe('https://github.com/example/fallback');
+  });
+
+  it('normalizes unsafe registry websiteUrl and repository URL to null', () => {
+    const page = adaptMcpRegistryList({
+      servers: [
+        {
+          server: {
+            name: 'io.example/unsafe',
+            websiteUrl: 'data:text/html,hi',
+            repository: { url: 'https://user:pass@example.com' },
+          },
+        },
+      ],
+    });
+    expect(page.items[0].homepageUrl).toBeNull();
   });
 });

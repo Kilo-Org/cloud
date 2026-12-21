@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { isolatedWorkerConfig, workerBindingsFromConfig } from './router-runtime';
+import { test } from 'vitest';
+import { isolatedWorkerConfig, workerBindingsFromConfig } from './router-worker-config';
 
 function productionConfig() {
   return {
@@ -44,16 +45,10 @@ function rejectsNonSqliteDurableObjects() {
   );
 }
 
-// This suite runs under both `tsx --test` (scripts) and Vitest (package suite).
-const register = (globalThis as unknown as { test?: (name: string, fn: () => void) => void }).test;
-if (process.env.VITEST && register) {
-  register('isolated worker config preserves production-derived bindings and datasets', () =>
-    preservesProductionBindings()
-  );
-  register('isolated worker config rejects Durable Object classes without a SQLite migration', () =>
-    rejectsNonSqliteDurableObjects()
-  );
-} else {
+test('isolated worker config preserves production-derived bindings and datasets', () => {
   preservesProductionBindings();
+});
+
+test('isolated worker config rejects Durable Object classes without a SQLite migration', () => {
   rejectsNonSqliteDurableObjects();
-}
+});

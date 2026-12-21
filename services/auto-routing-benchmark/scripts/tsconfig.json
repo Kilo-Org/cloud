@@ -12,6 +12,8 @@
   "include": [
     "../src/bindings.d.ts",
     "router-runtime.ts",
+    "router-worker-config.ts",
+    "router-runtime.test.ts",
     "router-isolated-worker.ts",
     "render-deployed-custom-table.ts",
     "screen-candidates.ts"

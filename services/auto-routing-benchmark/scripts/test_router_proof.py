@@ -91,6 +91,7 @@ class PreparedExecutionTests(unittest.TestCase):
         put(root / "services/auto-routing/src/index.ts", "export default {};\n")
         json_put(root / "services/auto-routing/wrangler.jsonc", {"compatibility_date": "2026-05-15"})
         put(root / "services/auto-routing-benchmark/scripts/router-runtime.ts", "export {};\n")
+        put(root / "services/auto-routing-benchmark/scripts/router-worker-config.ts", "export {};\n")
         put(root / "services/auto-routing-benchmark/scripts/router-isolated-worker.ts", "export {};\n")
         for package in ("wrangler", "fixture-worker", "miniflare", "workerd", "tsx", "zod", "jsonc-parser",
                         "@kilocode/auto-routing-contracts"):

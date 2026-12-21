@@ -18,6 +18,7 @@ REQUIRED_SOURCE = ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", SCRI
                    "services/auto-routing-benchmark/package.json",
                    "services/auto-routing-benchmark/tsconfig.json",
                    "services/auto-routing-benchmark/scripts/tsconfig.json",
+                   "services/auto-routing-benchmark/scripts/router-worker-config.ts",
                    WRAPPER, "services/auto-routing/src/index.ts",
                    "services/auto-routing/wrangler.jsonc")
 HOST_PACKAGES = ("miniflare", "tsx", "zod", "jsonc-parser", "@kilocode/auto-routing-contracts")

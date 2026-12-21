@@ -1209,6 +1209,57 @@ describe('event-service WebSocket connection tickets', () => {
     }
   });
 
+  it('answers 503 with Retry-After and a canonical reset reason when the mint sees a code update', async () => {
+    const namespace = ticketNamespace();
+    const realGet = namespace.get.bind(namespace);
+    const get = vi.spyOn(namespace, 'get').mockImplementation((id, options) =>
+      id.name === undefined
+        ? ({
+            mint: async () => {
+              throw new Error(
+                "The Durable Object's code has been updated, this version can no longer access storage."
+              );
+            },
+          } as unknown as DurableObjectStub<ConnectionTicketDO>)
+        : realGet(id, options)
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const token = await chatToken('user-ticket-code-updated');
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+      expect(res.status).toBe(503);
+      expect(res.headers.get('Retry-After')).toBe('5');
+      await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+      const durations = log.mock.calls
+        .map(call => call[0])
+        .filter((line): line is string => typeof line === 'string')
+        .flatMap(line => {
+          try {
+            return [JSON.parse(line) as Record<string, unknown>];
+          } catch {
+            return [];
+          }
+        })
+        .filter(line => line.route === '/connect-ticket');
+      expect(durations).toEqual([
+        expect.objectContaining({
+          status: 503,
+          outcome: 'mint_unavailable',
+          stage: 'do_mint',
+          reason: 'do_reset',
+        }),
+      ]);
+      expect(JSON.stringify(log.mock.calls)).not.toContain('code has been updated');
+    } finally {
+      get.mockRestore();
+      log.mockRestore();
+    }
+  });
+
   it('answers 503 with Retry-After when ticket consume throws an internal reference error', async () => {
     const { ticket } = await storeTicket({
       userId: 'user-ticket-consume-internal-error',

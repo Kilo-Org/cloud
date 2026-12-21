@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  classifyTransientDurableObjectFailure,
   isTransientDurableObjectFailure,
   isTransientR2Failure,
   isDurableObjectRetryDeadline,
@@ -96,6 +97,45 @@ describe('isTransientDurableObjectFailure', () => {
     expect(
       isTransientDurableObjectFailure('Durable Object is overloaded. Too much data queued.')
     ).toBe(false);
+  });
+});
+
+describe('classifyTransientDurableObjectFailure', () => {
+  it('assigns every transient platform family its canonical reason', () => {
+    expect(
+      classifyTransientDurableObjectFailure(new Error('internal error; reference = abc123'))
+    ).toBe('do_internal_error');
+    expect(
+      classifyTransientDurableObjectFailure(new Error('Durable Object is overloaded. Too busy'))
+    ).toBe('do_overloaded');
+    expect(
+      classifyTransientDurableObjectFailure(
+        Object.assign(new Error('Unknown overload text'), { overloaded: true })
+      )
+    ).toBe('do_overloaded');
+    expect(classifyTransientDurableObjectFailure(new Error('Network connection lost.'))).toBe(
+      'do_connection_lost'
+    );
+    expect(
+      classifyTransientDurableObjectFailure(
+        new Error(
+          "The Durable Object's code has been updated, this version can no longer access storage."
+        )
+      )
+    ).toBe('do_reset');
+    expect(
+      classifyTransientDurableObjectFailure(
+        Object.assign(new Error('anything'), { retryable: true })
+      )
+    ).toBe('do_retryable');
+  });
+
+  it('returns null for failures the transient predicate rejects', () => {
+    expect(classifyTransientDurableObjectFailure(new Error('Ticket already consumed'))).toBeNull();
+    expect(classifyTransientDurableObjectFailure(null)).toBeNull();
+    expect(
+      classifyTransientDurableObjectFailure('Durable Object is overloaded. Too much data queued.')
+    ).toBeNull();
   });
 });
 

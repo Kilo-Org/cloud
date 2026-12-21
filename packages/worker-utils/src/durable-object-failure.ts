@@ -17,25 +17,11 @@
 
 const NETWORK_CONNECTION_LOST_MESSAGE = 'Network connection lost.';
 
-const TRANSIENT_PLATFORM_MESSAGES: readonly string[] = [
-  'Your account is generating too much load on Durable Objects. Please back off and try again later.',
-  "Durable Object's isolate exceeded its memory limit and was reset.",
-  'Internal error while starting up Durable Object storage caused object to be reset',
-  'Internal error in Durable Object storage caused object to be reset',
-  'Internal error in Durable Object storage read caused object to be reset',
-  'Internal error in Durable Object storage write caused object to be reset',
-  'Internal error in Durable Object storage deleteAll() caused object to be reset',
-  'Durable Object storage operation exceeded timeout which caused object to be reset',
-  'Durable Object exceeded its CPU time limit and was reset.',
-  'A call to blockConcurrencyWhile() in a Durable Object waited for too long. The call was canceled and the Durable Object was reset.',
-  'internal error; reference = ',
-  'Durable Object reset because its code was updated.',
-  'Durable Object reset because its code was updated',
-  "The Durable Object's code has been updated",
-  NETWORK_CONNECTION_LOST_MESSAGE,
-];
-
+const INTERNAL_ERROR_PREFIX = 'internal error; reference = ';
 const OVERLOADED_PREFIX = 'Durable Object is overloaded.';
+const ACCOUNT_OVERLOAD_MESSAGE =
+  'Your account is generating too much load on Durable Objects. Please back off and try again later.';
+const ACCOUNT_OVERLOAD_PREFIX = 'Your account is generating too much load on Durable Objects.';
 
 const BROKEN_PLATFORM_MESSAGE = /^(?:(?:The )?Durable Object (?:is )?)?broken(?:[.:]|$)/;
 
@@ -43,25 +29,144 @@ const TRANSIENT_R2_ERROR_CODE = 10001;
 const R2_ERROR_CODE_SUFFIX = /\((\d{3,6})\)$/;
 
 /**
+ * Canonical failure families: both the transient predicate and the telemetry
+ * reason label are derived from this table. `accepts` is exactly the set of
+ * platform inputs a retry can clear; `classifies` preserves the existing
+ * log/wire label families, which are sometimes slightly broader when the
+ * caller already knows the failure is transient (for example a flagged
+ * platform error carrying a shortened overload or storage prefix).
+ */
+type TransientFailureRule = {
+  readonly reason: TransientDurableObjectFailureReason;
+  readonly accepts: (error: Record<string, unknown>, message: string | undefined) => boolean;
+  readonly classifies: (error: Record<string, unknown>, message: string | undefined) => boolean;
+};
+
+type ResetFailureFamily = {
+  readonly accepts: readonly string[];
+  readonly classifies: readonly string[];
+};
+
+const RESET_FAILURE_FAMILIES: readonly ResetFailureFamily[] = [
+  {
+    accepts: ['Durable Object reset because its code was updated'],
+    classifies: ['Durable Object reset because its code was updated'],
+  },
+  {
+    accepts: ['Internal error while starting up Durable Object storage caused object to be reset'],
+    classifies: [
+      'Internal error while starting up Durable Object storage caused object to be reset',
+    ],
+  },
+  {
+    accepts: [
+      'Internal error in Durable Object storage caused object to be reset',
+      'Internal error in Durable Object storage read caused object to be reset',
+      'Internal error in Durable Object storage write caused object to be reset',
+      'Internal error in Durable Object storage deleteAll() caused object to be reset',
+    ],
+    classifies: ['Internal error in Durable Object storage'],
+  },
+  {
+    accepts: ['Durable Object storage operation exceeded timeout which caused object to be reset'],
+    classifies: [
+      'Durable Object storage operation exceeded timeout which caused object to be reset',
+    ],
+  },
+  {
+    accepts: ['Durable Object exceeded its CPU time limit and was reset.'],
+    classifies: ['Durable Object exceeded its CPU time limit and was reset.'],
+  },
+  {
+    accepts: ["Durable Object's isolate exceeded its memory limit and was reset."],
+    classifies: ["Durable Object's isolate exceeded its memory limit"],
+  },
+  {
+    accepts: [
+      'A call to blockConcurrencyWhile() in a Durable Object waited for too long. The call was canceled and the Durable Object was reset.',
+    ],
+    classifies: ['A call to blockConcurrencyWhile() in a Durable Object waited for too long.'],
+  },
+  {
+    accepts: ["The Durable Object's code has been updated"],
+    classifies: ["The Durable Object's code has been updated"],
+  },
+];
+
+function startsWithAny(message: string | undefined, prefixes: readonly string[]): boolean {
+  return message !== undefined && prefixes.some(prefix => message.startsWith(prefix));
+}
+
+const TRANSIENT_FAILURE_RULES: readonly TransientFailureRule[] = [
+  {
+    reason: 'do_internal_error',
+    accepts: (_error, message) =>
+      message !== undefined && message.startsWith(INTERNAL_ERROR_PREFIX),
+    classifies: (_error, message) =>
+      message !== undefined && message.startsWith(INTERNAL_ERROR_PREFIX),
+  },
+  {
+    reason: 'do_overloaded',
+    accepts: (error, message) =>
+      error.overloaded === true ||
+      (message !== undefined &&
+        (message.startsWith(OVERLOADED_PREFIX) || message.startsWith(ACCOUNT_OVERLOAD_MESSAGE))),
+    classifies: (error, message) =>
+      error.overloaded === true ||
+      (message !== undefined &&
+        (message.startsWith(OVERLOADED_PREFIX) || message.startsWith(ACCOUNT_OVERLOAD_PREFIX))),
+  },
+  {
+    reason: 'do_connection_lost',
+    accepts: (_error, message) =>
+      message !== undefined && message.startsWith(NETWORK_CONNECTION_LOST_MESSAGE),
+    classifies: (_error, message) => message === NETWORK_CONNECTION_LOST_MESSAGE,
+  },
+  {
+    reason: 'do_reset',
+    accepts: (_error, message) =>
+      RESET_FAILURE_FAMILIES.some(family => startsWithAny(message, family.accepts)),
+    classifies: (_error, message) =>
+      RESET_FAILURE_FAMILIES.some(family => startsWithAny(message, family.classifies)),
+  },
+  {
+    reason: 'do_retryable',
+    accepts: (error, message) =>
+      error.retryable === true || (message !== undefined && BROKEN_PLATFORM_MESSAGE.test(message)),
+    classifies: (error, message) =>
+      error.retryable === true || (message !== undefined && BROKEN_PLATFORM_MESSAGE.test(message)),
+  },
+];
+
+export type TransientDurableObjectFailureReason =
+  | 'do_overloaded'
+  | 'do_internal_error'
+  | 'do_connection_lost'
+  | 'do_reset'
+  | 'do_retryable';
+
+/**
+ * Canonical category for a transient Durable Object / platform failure, or
+ * `null` when `error` is not transient. The transient predicate and the
+ * telemetry label both read this single classification.
+ */
+export function classifyTransientDurableObjectFailure(
+  error: unknown
+): TransientDurableObjectFailureReason | null {
+  if (error === null || typeof error !== 'object') return null;
+  const record = error as Record<string, unknown>;
+  const message = typeof record.message === 'string' ? record.message : undefined;
+  if (!TRANSIENT_FAILURE_RULES.some(rule => rule.accepts(record, message))) return null;
+  const rule = TRANSIENT_FAILURE_RULES.find(candidate => candidate.classifies(record, message));
+  return rule?.reason ?? 'do_retryable';
+}
+
+/**
  * True when `error` is a Durable Object / platform failure that a retry can
  * clear, false for everything else (including an operation that rejected).
  */
 export function isTransientDurableObjectFailure(error: unknown): boolean {
-  if (error === null || typeof error !== 'object') return false;
-  if ('retryable' in error && error.retryable === true) return true;
-  // Cloudflare marks an infrastructure overload with `overloaded` rather than
-  // `retryable` (an overload must not be retried immediately), and it may drop
-  // either flag when the exception crosses an RPC boundary. The caller's answer
-  // is still "come back later", so it belongs here; the immediate retry loop
-  // requires `retryable` and excludes `overloaded`.
-  if ('overloaded' in error && error.overloaded === true) return true;
-  if (!('message' in error) || typeof error.message !== 'string') return false;
-  const message = error.message;
-  return (
-    message.startsWith(OVERLOADED_PREFIX) ||
-    BROKEN_PLATFORM_MESSAGE.test(message) ||
-    TRANSIENT_PLATFORM_MESSAGES.some(candidate => message.startsWith(candidate))
-  );
+  return classifyTransientDurableObjectFailure(error) !== null;
 }
 
 /**

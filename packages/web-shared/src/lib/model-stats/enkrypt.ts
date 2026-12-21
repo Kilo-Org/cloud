@@ -1,11 +1,11 @@
 import { KILO_AUTO_MODEL_PREFIX } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { isEnkryptPublicModel } from './enkrypt-publication';
 import {
-  getModelStatsSnapshot,
+  getCatalogModelStatsSnapshot,
   isModelStatsSnapshotFresh,
-  type ModelStatsCacheEntry,
+  type ModelStatsCatalogEntry,
+  type ModelStatsCatalogSnapshot,
   type ModelStatsLoadClient,
-  type ModelStatsSnapshot,
 } from './model-stats-cache';
 import {
   ENKRYPT_STALE_AFTER_MS,
@@ -18,7 +18,7 @@ import { lookupModelWithKiloGatewayFallback } from './model-id-lookup';
 
 export { ENKRYPT_STALE_AFTER_MS };
 
-export type EnkryptBenchmarks = ModelStatsSnapshot | null;
+export type EnkryptBenchmarks = ModelStatsCatalogSnapshot | null;
 
 type PreparedEnkryptEntry = Readonly<{
   benchmark: ReturnType<typeof EnkryptBenchmarkSchema.parse>;
@@ -29,11 +29,11 @@ type PreparedEnkryptEntry = Readonly<{
 type IndexedSnapshotEntry = PreparedEnkryptEntry | null;
 
 const INDEXED_SNAPSHOTS = new WeakMap<
-  ModelStatsSnapshot,
+  ModelStatsCatalogSnapshot,
   ReadonlyMap<string, IndexedSnapshotEntry>
 >();
 
-const SNAPSHOT_REVISION_BOUNDARIES = new WeakMap<ModelStatsSnapshot, readonly number[]>();
+const SNAPSHOT_REVISION_BOUNDARIES = new WeakMap<ModelStatsCatalogSnapshot, readonly number[]>();
 
 /**
  * Parses the stored benchmark and verification once per snapshot entry. The
@@ -41,7 +41,7 @@ const SNAPSHOT_REVISION_BOUNDARIES = new WeakMap<ModelStatsSnapshot, readonly nu
  * freshness) still run at serialization time, so kill switches and cache
  * invalidation stay observable immediately.
  */
-function prepareEntry(entry: ModelStatsCacheEntry): PreparedEnkryptEntry | null {
+function prepareEntry(entry: ModelStatsCatalogEntry): PreparedEnkryptEntry | null {
   const parsed = EnkryptBenchmarkSchema.safeParse(entry.stat.benchmarks?.enkrypt);
   if (!parsed.success) return null;
   const ingestedAtMs = Date.parse(parsed.data.ingestedAt);
@@ -61,7 +61,9 @@ function prepareEntry(entry: ModelStatsCacheEntry): PreparedEnkryptEntry | null 
   return { benchmark: parsed.data, ingestedAtMs, checkedAtMs };
 }
 
-function indexSnapshot(snapshot: ModelStatsSnapshot): ReadonlyMap<string, IndexedSnapshotEntry> {
+function indexSnapshot(
+  snapshot: ModelStatsCatalogSnapshot
+): ReadonlyMap<string, IndexedSnapshotEntry> {
   const cached = INDEXED_SNAPSHOTS.get(snapshot);
   if (cached) return cached;
 
@@ -126,7 +128,7 @@ export function publishEnkryptModels<T extends { id: string; enkrypt?: unknown }
   });
 }
 
-function snapshotRevisionBoundaries(snapshot: ModelStatsSnapshot): readonly number[] {
+function snapshotRevisionBoundaries(snapshot: ModelStatsCatalogSnapshot): readonly number[] {
   const cached = SNAPSHOT_REVISION_BOUNDARIES.get(snapshot);
   if (cached) return cached;
 
@@ -179,5 +181,5 @@ export function enkryptSnapshotRevision(snapshot: EnkryptBenchmarks): string {
 export async function getEnkryptBenchmarks(
   options: { fromDb?: ModelStatsLoadClient } = {}
 ): Promise<EnkryptBenchmarks> {
-  return getModelStatsSnapshot(options).catch(() => null);
+  return getCatalogModelStatsSnapshot(options).catch(() => null);
 }

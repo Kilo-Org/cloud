@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
-import type { ModelStats, Organization } from '@kilocode/db/schema';
+import type { Organization } from '@kilocode/db/schema';
 import type { EnkryptBenchmark } from '@kilocode/db/schema-types';
 import type {
   OpenRouterCatalogModel,
@@ -25,8 +25,16 @@ import { fingerprintEnkryptScore } from '@kilocode/web-shared/lib/model-stats/en
 let mockAutoEnabled = false;
 let mockContext: OrganizationGroupPolicyContext;
 let mockCatalog: OpenRouterModelsResponse & { fixtureCatalogMarker: string };
-const mockReadRows = jest.fn<Promise<Cache.ModelStatsCacheEntry[]>, []>();
-const mockReplicaRows = jest.fn<Promise<Cache.ModelStatsCacheEntry[]>, []>();
+type CatalogRow = {
+  openrouterId: string;
+  isActive: boolean | null;
+  isStealth: boolean;
+  enkrypt: unknown;
+  terminalBench: unknown;
+  verification: unknown;
+};
+const mockReadRows = jest.fn<Promise<CatalogRow[]>, []>();
+const mockReplicaRows = jest.fn<Promise<CatalogRow[]>, []>();
 const mockReplicaSelect = jest.fn(() => ({
   from: () => ({ orderBy: mockReplicaRows, leftJoin: () => ({ orderBy: mockReplicaRows }) }),
 }));
@@ -266,15 +274,13 @@ function entry(
   score = benchmark,
   check: unknown = verification,
   isStealth = false
-): Cache.ModelStatsCacheEntry {
+): CatalogRow {
   return {
-    stat: {
-      openrouterId: id,
-      isActive: true,
-      isStealth,
-      benchmarks: { enkrypt: score },
-      openrouterData: {},
-    } as ModelStats,
+    openrouterId: id,
+    isActive: true,
+    isStealth,
+    enkrypt: score,
+    terminalBench: undefined,
     verification: check,
   };
 }

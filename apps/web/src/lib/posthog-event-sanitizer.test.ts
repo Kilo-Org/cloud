@@ -230,6 +230,54 @@ describe('sanitizePostHogEvent', () => {
     expect(event.properties.$elements[0].attr__href).toBe('https://app.kilo.ai/cloud/sessions');
   });
 
+  it('sanitizes URLs embedded in element text, chain, and unenumerated attributes', () => {
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `Open ${SHARE_URL}?token=hidden-token&utm_source=copy`,
+        $elements_chain:
+          'a:attr__href="https://app.kilo.ai/cloud/sessions?email=user%40example.com&tab=recent" b:attr__data-href="/users/sign_in?callbackPath=%2Fworkspace%3Fstate%3Dhidden-state%26tab%3D1"',
+        $elements: [
+          {
+            tag_name: 'a',
+            href: 'https://app.kilo.ai/x?token=hidden-token',
+            attr__data_url: 'https://app.kilo.ai/y?token=hidden-token&foo=bar',
+            attr__title: 'Visit https://app.kilo.ai/z#confirm_code=hidden-code&request_id=req_1',
+            attr__class: 'inline-flex items-center gap-2',
+            attributes: {
+              attr__formaction: '/auth/verify-magic-link?token=hidden-token&foo=bar',
+              attr__data_href: 'https://app.kilo.ai/q?email=user%40example.com&tab=1',
+              attr__class: 'inline-flex items-center gap-2',
+            },
+          },
+        ],
+        attr__title: 'Go to https://app.kilo.ai/page?state=hidden-state&tab=2',
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain('hidden-');
+    expect(JSON.stringify(event)).not.toContain('user%40example.com');
+    expect(event.properties.$el_text).toBe(
+      'Open https://app.kilo.ai/s/:share_token?utm_source=copy'
+    );
+    expect(event.properties.$elements_chain).toBe(
+      'a:attr__href="https://app.kilo.ai/cloud/sessions?tab=recent" b:attr__data-href="/users/sign_in?callbackPath=%2Fworkspace%3Ftab%3D1"'
+    );
+    expect(event.properties.$elements[0]).toMatchObject({
+      href: 'https://app.kilo.ai/x',
+      attr__data_url: 'https://app.kilo.ai/y?foo=bar',
+      attr__title: 'Visit https://app.kilo.ai/z#request_id=req_1',
+      attr__class: 'inline-flex items-center gap-2',
+      attributes: {
+        attr__formaction: '/auth/verify-magic-link',
+        attr__data_href: 'https://app.kilo.ai/q?tab=1',
+        attr__class: 'inline-flex items-center gap-2',
+      },
+    });
+    expect(event.properties.attr__title).toBe('Go to https://app.kilo.ai/page?tab=2');
+  });
+
   it('passes through missing events', () => {
     expect(sanitizePostHogEvent(null)).toBeNull();
   });

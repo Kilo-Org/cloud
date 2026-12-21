@@ -2,6 +2,7 @@ import {
   isSharedSessionPath,
   sanitizeAnalyticsPathname,
   sanitizeAnalyticsText,
+  sanitizeAnalyticsUrlsInText,
   sanitizeAnalyticsUrl,
   sanitizeAnalyticsUrlValue,
 } from '@kilocode/web-shared/lib/sanitize-analytics-url';
@@ -278,6 +279,56 @@ describe('sanitizeAnalyticsUrl', () => {
     expect(sanitizeAnalyticsPathname('/s/token')).toBe('/s/:share_token');
     expect(sanitizeAnalyticsPathname('/share/abc')).toBe('/share/:share_id');
     expect(sanitizeAnalyticsPathname('/cloud/sessions')).toBe('/cloud/sessions');
+  });
+
+  it('sanitizes URLs and capability paths embedded in free text', () => {
+    expect(
+      sanitizeAnalyticsUrlsInText(
+        'Click https://app.kilo.ai/admin/secrets?token=secret&tab=1#confirm_code=code&request_id=req_1 now'
+      )
+    ).toBe('Click https://app.kilo.ai/admin/secrets?tab=1#request_id=req_1 now');
+    expect(
+      sanitizeAnalyticsUrlsInText(
+        'GET //app.kilo.ai/auth/verify-magic-link?token=secret&foo=bar and /s/share-secret'
+      )
+    ).toBe('GET //app.kilo.ai/auth/verify-magic-link and /s/:share_token');
+    expect(
+      sanitizeAnalyticsUrlsInText(
+        'next=/users/sign_in?callbackPath=%2Fworkspace%3Fstate%3Dsecret%26tab%3D1&utm_source=copy.'
+      )
+    ).toBe('next=/users/sign_in?callbackPath=%2Fworkspace%3Ftab%3D1&utm_source=copy.');
+    expect(sanitizeAnalyticsUrlsInText('plain text #confirm_code not a url')).toBe(
+      'plain text #confirm_code not a url'
+    );
+  });
+
+  it('preserves non-url slashes, punctuation, and comma-separated urls in text', () => {
+    expect(sanitizeAnalyticsUrlsInText('Is it yes/no?')).toBe('Is it yes/no?');
+    expect(sanitizeAnalyticsUrlsInText('foo/../bar')).toBe('foo/../bar');
+    expect(sanitizeAnalyticsUrlsInText('Open (https://app.kilo.ai/x?token=secret).')).toBe(
+      'Open (https://app.kilo.ai/x).'
+    );
+    expect(
+      sanitizeAnalyticsUrlsInText('https://a.com/x?a=1,https://b.com/y?token=secret,token=secret')
+    ).toBe('https://a.com/x?a=1,https://b.com/y');
+    expect(
+      sanitizeAnalyticsUrlsInText(
+        'next=/users/sign_in?callbackPath=%2Fworkspace%3Fstate%3Dsecret%26tab%3D1&utm_source=copy.'
+      )
+    ).toBe('next=/users/sign_in?callbackPath=%2Fworkspace%3Ftab%3D1&utm_source=copy.');
+  });
+
+  it('scans long non-url runs in linear time', () => {
+    const text = `${'a'.repeat(50_000)}/`;
+    expect(sanitizeAnalyticsUrlsInText(text)).toBe(text);
+  });
+
+  it('drops the query of a sensitive path in a custom-scheme URL value', () => {
+    expect(
+      sanitizeAnalyticsUrlValue(
+        'vscode://kilocode.kilo-code/auth/verify-magic-link?token=secret&foo=bar#confirm_code=code&request_id=req_1'
+      )
+    ).toBe('vscode://kilocode.kilo-code/auth/verify-magic-link#request_id=req_1');
   });
 
   it('redacts the device-auth user code from the legacy poll path', () => {

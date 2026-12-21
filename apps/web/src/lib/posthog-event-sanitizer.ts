@@ -1,7 +1,7 @@
 import type { CaptureResult, Properties } from 'posthog-js';
 import {
   sanitizeAnalyticsPathname,
-  sanitizeAnalyticsText,
+  sanitizeAnalyticsUrlsInText,
   sanitizeAnalyticsUrlValue,
 } from '@kilocode/web-shared/lib/sanitize-analytics-url';
 
@@ -27,7 +27,9 @@ const PATH_PROPERTY_KEYS = new Set([
 
 const TEXT_PROPERTY_KEYS = new Set(['$elements_chain', '$el_text']);
 
-const ELEMENT_URL_ATTRIBUTE_KEYS = new Set(['attr__href', 'attr__src', 'attr__action']);
+function isElementUrlAttributeKey(key: string): boolean {
+  return key === 'href' || key.startsWith('attr__');
+}
 
 const INITIAL_PERSON_INFO_URL_KEYS = new Set(['r', 'u']);
 
@@ -36,17 +38,17 @@ function isRecord(value: unknown): value is Properties {
 }
 
 function sanitizeTextValue(value: unknown): unknown {
-  return typeof value === 'string' ? sanitizeAnalyticsText(value) : value;
+  return typeof value === 'string' ? sanitizeAnalyticsUrlsInText(value) : value;
 }
 
 function sanitizeAttributes(attributes: Properties): Properties {
   let changed = false;
   const sanitized: Properties = { ...attributes };
 
-  for (const key of ELEMENT_URL_ATTRIBUTE_KEYS) {
-    if (!(key in attributes)) continue;
-    const value = sanitizeAnalyticsUrlValue(attributes[key]);
-    if (value !== attributes[key]) {
+  for (const [key, attributeValue] of Object.entries(attributes)) {
+    if (!isElementUrlAttributeKey(key)) continue;
+    const value = sanitizeTextValue(attributeValue);
+    if (value !== attributeValue) {
       sanitized[key] = value;
       changed = true;
     }
@@ -65,10 +67,10 @@ function sanitizeElement(element: unknown): unknown {
   let changed = attributes !== element.attributes;
   const sanitized: Properties = { ...element, attributes };
 
-  for (const key of ELEMENT_URL_ATTRIBUTE_KEYS) {
-    if (!(key in element)) continue;
-    const value = sanitizeAnalyticsUrlValue(element[key]);
-    if (value !== element[key]) {
+  for (const [key, elementValue] of Object.entries(element)) {
+    if (!isElementUrlAttributeKey(key)) continue;
+    const value = sanitizeTextValue(elementValue);
+    if (value !== elementValue) {
       sanitized[key] = value;
       changed = true;
     }
@@ -173,8 +175,11 @@ function sanitizePersonProperties(value: unknown): unknown {
 }
 
 function sanitizeProperty(key: string, value: unknown): unknown {
-  if (URL_PROPERTY_KEYS.has(key) || key.startsWith('attr__')) {
+  if (URL_PROPERTY_KEYS.has(key)) {
     return sanitizeAnalyticsUrlValue(value);
+  }
+  if (isElementUrlAttributeKey(key)) {
+    return sanitizeTextValue(value);
   }
   if (PATH_PROPERTY_KEYS.has(key)) {
     return typeof value === 'string' ? sanitizeAnalyticsPathname(value) : value;

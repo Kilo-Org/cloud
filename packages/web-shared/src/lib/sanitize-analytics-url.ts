@@ -70,6 +70,67 @@ export function sanitizeAnalyticsText(value: string): string {
   return redactCapabilityPaths(value);
 }
 
+const EMBEDDED_URL_BASE = 'https://example.test';
+
+// Matches absolute (`scheme://`), protocol-relative (`//`), and root-relative
+// (`/`) URL tokens embedded in free text. A left boundary prevents matching
+// slashes inside words or relative paths (for example `yes/no` or `foo/../bar`),
+// so the scheme scan runs only at token starts. A comma splits adjacent URLs
+// unless it is part of the current URL. The body class consumes each character
+// once, so the scan stays linear.
+const EMBEDDED_URL_PATTERN =
+  /(?<![\w./-])(?:[a-z][a-z0-9+.-]*:\/\/|\/\/|\/)(?:[^\s"'<>`,]|,(?!(?:[a-z][a-z0-9+.-]{0,31}:\/\/|\/\/|\/)))+/gi;
+const TRAILING_URL_PUNCTUATION = /[.,;:!?)\]}]+$/;
+
+function sanitizeEmbeddedUrlToken(raw: string): string {
+  const isRootRelative = raw.startsWith('/') && !raw.startsWith('//');
+  const isProtocolRelative = raw.startsWith('//');
+
+  try {
+    const url = new URL(raw, EMBEDDED_URL_BASE);
+    const sanitizedPathname = redactCapabilityPaths(url.pathname);
+    const rawSearch = url.searchParams.toString();
+    const sanitizedSearch = isSensitivePath(sanitizedPathname)
+      ? ''
+      : sanitizeSearchParams(rawSearch);
+    const rawFragment = url.hash.slice(1);
+    const sanitizedFragment = sanitizeAnalyticsFragment(rawFragment);
+    if (
+      sanitizedPathname === url.pathname &&
+      sanitizedSearch === rawSearch &&
+      sanitizedFragment === rawFragment
+    ) {
+      return raw;
+    }
+    const suffix = `${sanitizedSearch ? `?${sanitizedSearch}` : ''}${
+      sanitizedFragment ? `#${sanitizedFragment}` : ''
+    }`;
+
+    if (isRootRelative) return `${sanitizedPathname}${suffix}`;
+    if (isProtocolRelative) return `//${url.host}${sanitizedPathname}${suffix}`;
+    return `${url.protocol}//${url.host}${sanitizedPathname}${suffix}`;
+  } catch {
+    return raw;
+  }
+}
+
+function sanitizeEmbeddedUrl(raw: string): string {
+  const trailing = TRAILING_URL_PUNCTUATION.exec(raw)?.[0] ?? '';
+  const token = trailing ? raw.slice(0, -trailing.length) : raw;
+  return `${sanitizeEmbeddedUrlToken(token)}${trailing}`;
+}
+
+/**
+ * Sanitizes URLs embedded in free text (event element chains, element text,
+ * attributes) as well as bare capability paths. Unlike `sanitizeAnalyticsText`,
+ * this also strips sensitive query and fragment values and queries on
+ * sensitive paths while preserving the surrounding text.
+ */
+export function sanitizeAnalyticsUrlsInText(value: string): string {
+  const sanitized = value.replace(EMBEDDED_URL_PATTERN, sanitizeEmbeddedUrl);
+  return redactCapabilityPaths(sanitized);
+}
+
 /**
  * A fragment carrying key-value pairs (the UTS confirmation returns its one-time code as
  * `#confirm_code=...`) gets the same sensitive-key policy as a query string. A plain
@@ -154,7 +215,10 @@ export function sanitizeAnalyticsUrlValue(value: unknown): unknown {
     }
 
     const sanitizedPathname = redactCapabilityPaths(url.pathname);
-    const sanitizedSearch = sanitizeSearchParams(url.searchParams.toString());
+    const rawSearch = url.searchParams.toString();
+    const sanitizedSearch = isSensitivePath(sanitizedPathname)
+      ? ''
+      : sanitizeSearchParams(rawSearch);
     const rawFragment = url.hash.slice(1);
     const sanitizedFragment = sanitizeAnalyticsFragment(rawFragment);
     if (

@@ -1,5 +1,7 @@
 import { describe, expect, it } from '@jest/globals';
+import { ENFORCED_INPUT_MODALITIES as CANONICAL_ENFORCED_INPUT_MODALITIES } from '@kilocode/auto-routing-contracts';
 import {
+  ENFORCED_INPUT_MODALITIES,
   computePoolModalityCoverage,
   formatModalityList,
   poolModalityUnknownMessage,
@@ -90,6 +92,10 @@ describe('computePoolModalityCoverage', () => {
 });
 
 describe('poolModalityWarningMessage', () => {
+  it('re-exports the canonical enforced modality list', () => {
+    expect(ENFORCED_INPUT_MODALITIES).toBe(CANONICAL_ENFORCED_INPUT_MODALITIES);
+  });
+
   it('names the enforced modalities and the default-model fallback', () => {
     expect(poolModalityWarningMessage(['image'])).toBe(
       'No model in this pool accepts image input. Requests with image input fall back to the default model.'

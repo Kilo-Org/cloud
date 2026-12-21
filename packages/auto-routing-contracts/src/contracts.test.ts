@@ -9,12 +9,15 @@ import {
   AutoRoutingModeResponseSchema,
   ClassifierSubtaskTypeSchema,
   ClassifierTaskTypeSchema,
+  ENFORCED_INPUT_MODALITIES,
+  INPUT_MODALITY_VOCABULARY,
   MirrorPayloadSchema,
   RoutingConstraintsSchema,
   UpdateClassifierModelRequestSchema,
   UpdateAutoRoutingModeRequestSchema,
   detectRequiredInputModalities,
   estimateRoutingTokens,
+  isEnforcedInputModality,
 } from './index';
 import type { RoutingConstraints } from './index';
 import {
@@ -44,6 +47,15 @@ import {
   MAX_CUSTOM_ROUTER_ENTRIES,
   poolAliasTargets,
 } from './custom-router';
+
+describe('canonical input modalities', () => {
+  it('keeps the enforced modalities inside the vocabulary and guards membership', () => {
+    expect(INPUT_MODALITY_VOCABULARY).toEqual(['text', 'image', 'file', 'audio', 'video']);
+    expect(ENFORCED_INPUT_MODALITIES).toEqual(['image', 'file']);
+    expect(ENFORCED_INPUT_MODALITIES.every(isEnforcedInputModality)).toBe(true);
+    expect(isEnforcedInputModality('audio')).toBe(false);
+  });
+});
 
 describe('platform routing mode contracts', () => {
   it.each(['user', 'org'] as const)(

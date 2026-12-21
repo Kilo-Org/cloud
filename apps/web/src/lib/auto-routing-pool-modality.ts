@@ -1,14 +1,10 @@
-export const INPUT_MODALITY_VOCABULARY = ['text', 'image', 'file', 'audio', 'video'] as const;
-
-export type InputModality = (typeof INPUT_MODALITY_VOCABULARY)[number];
-
-// The auto-routing worker fails closed on these only
-// (services/auto-routing/src/decision-engine.ts ENFORCED_MODALITIES). A request
-// that needs one of them and finds no supporting pool model gets no decision
-// and the gateway falls back to the default model. Required modalities outside
-// this set are ignored by the router, so a gap there means the pool cannot
-// serve the input but does not by itself change routing.
-export const ENFORCED_INPUT_MODALITIES: ReadonlyArray<InputModality> = ['image', 'file'];
+import {
+  ENFORCED_INPUT_MODALITIES,
+  INPUT_MODALITY_VOCABULARY,
+  isEnforcedInputModality,
+  type InputModality,
+} from '@kilocode/auto-routing-contracts';
+export { ENFORCED_INPUT_MODALITIES, INPUT_MODALITY_VOCABULARY, type InputModality };
 
 export type ModalityCatalogModel = {
   id: string;
@@ -77,7 +73,7 @@ export function formatModalityList(modalities: readonly InputModality[]): string
 export function poolModalityWarningMessage(missing: readonly InputModality[]): string {
   if (missing.length === 0) return '';
   const base = `No model in this pool accepts ${formatModalityList(missing)} input.`;
-  const enforcedMissing = missing.filter(modality => ENFORCED_INPUT_MODALITIES.includes(modality));
+  const enforcedMissing = missing.filter(isEnforcedInputModality);
   if (enforcedMissing.length === 0) return base;
   const enforcedList = formatModalityList(enforcedMissing);
   return `${base} Requests with ${enforcedList} input fall back to the default model.`;

@@ -4,6 +4,7 @@ import {
   DEFAULT_AUTO_ROUTING_MODE,
   MAX_ROUTING_RECORD_CANDIDATES,
   isVirtualAutoModelId,
+  isEnforcedInputModality,
   type AutoRoutingDecision,
   type AutoRoutingMode,
   type BenchmarkPair,
@@ -15,15 +16,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import type { ModelCapabilities, ModelCapabilitiesMap } from './model-capabilities';
 
-// Modalities the worker actively enforces against `model_stats.input_modalities`.
-// Required modalities outside this set are intentionally ignored: they pass
-// the filter today even though we have no way to confirm candidate support.
-// Vocabulary evidence: `image` is folded from `image` / `image_url` per the
-// existing web-side `modelSupportsImages` helper, and `file` is a confirmed
-// OpenRouter `architecture.input_modalities` value (documented enum:
-// `text | image | file | audio | video`), mirrored verbatim into
-// `model_stats.inputModalities` (`apps/web/src/lib/model-stats/sync-openrouter.ts:77,95,124`).
-export const ENFORCED_MODALITIES: ReadonlyArray<string> = ['image', 'file'];
+export { ENFORCED_INPUT_MODALITIES as ENFORCED_MODALITIES } from '@kilocode/auto-routing-contracts';
 
 export type DecisionIncumbent = BenchmarkPair;
 
@@ -33,9 +26,8 @@ export function satisfiesRequiredModalities(
   caps: ModelCapabilities | undefined,
   constraints: RoutingConstraints
 ): boolean {
-  const enforcedAndRequired = (constraints.requiredInputModalities ?? []).filter(m =>
-    ENFORCED_MODALITIES.includes(m)
-  );
+  const required = constraints.requiredInputModalities ?? [];
+  const enforcedAndRequired = required.filter(isEnforcedInputModality);
   if (enforcedAndRequired.length === 0) return true;
   if (!caps) return false;
   return enforcedAndRequired.every(modality => caps.inputModalities.has(modality));

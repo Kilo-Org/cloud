@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   AutoRoutingRecordSchema,
+  ENFORCED_INPUT_MODALITIES,
   MAX_ROUTING_RECORD_CANDIDATES,
   rankCandidates,
 } from '@kilocode/auto-routing-contracts';
@@ -11,6 +12,7 @@ import type {
   RoutingTable,
 } from '@kilocode/auto-routing-contracts';
 import {
+  ENFORCED_MODALITIES,
   computeDecision,
   computeShadowDecision,
   type DecisionIncumbent,
@@ -1750,6 +1752,10 @@ describe('computeDecision', () => {
         }
       );
       expect(decision).toMatchObject({ model: 'vision/chat', sticky: false });
+    });
+
+    it('aliases the canonical enforced modalities', () => {
+      expect(ENFORCED_MODALITIES).toBe(ENFORCED_INPUT_MODALITIES);
     });
 
     it('ignores a required modality outside ENFORCED_MODALITIES instead of failing closed', () => {

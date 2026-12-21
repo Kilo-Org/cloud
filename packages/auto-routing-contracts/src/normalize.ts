@@ -1,6 +1,7 @@
 import { isCredentialKeyName } from '@kilocode/app-shared/credential-keys';
 import * as z from 'zod';
 import type { JsonValue, NormalizedClassifierInput } from './input';
+import type { EnforcedInputModality } from './modality';
 
 // Reduces a full gateway request body to the compact classifier input. Lives
 // in the shared contracts package so the Next.js gateway can normalize before
@@ -577,7 +578,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 // ---------- Capability-aware routing helpers ----------
 
-export type MediaPartModality = 'image' | 'file';
+export type MediaPartModality = EnforcedInputModality;
 
 // Walks OpenAI chat completions, OpenAI Responses, Anthropic Messages, and Gemini generateContent
 // bodies looking for multimodal content parts. Returns the deduped, sorted

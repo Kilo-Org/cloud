@@ -386,7 +386,7 @@ export const AutoRoutingClassifierAnalyticsResponseSchema = z.object({
 export type AutoRoutingClassifierAnalyticsResponse = z.infer<
   typeof AutoRoutingClassifierAnalyticsResponseSchema
 >;
-
+export * from './modality';
 export {
   normalizeClassifierInput,
   redactProviderHints,

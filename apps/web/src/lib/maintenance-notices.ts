@@ -153,12 +153,15 @@ async function releaseClaim(claimId: string): Promise<void> {
   `);
 }
 
+const enterpriseAudienceSql = (window: MaintenanceWindow) =>
+  window.audience === 'enterprise' ? sql`AND o.plan = 'enterprise'` : sql``;
+
 async function noticeRecipients(
   window: MaintenanceWindow,
   limit: number,
   nowIso: string
 ): Promise<MaintenanceRecipient[]> {
-  const audience = window.audience === 'enterprise' ? sql`AND o.plan = 'enterprise'` : sql``;
+  const audience = enterpriseAudienceSql(window);
   const result = await db.execute<{ recipient: string; organization_id: string | null }>(sql`
     SELECT DISTINCT ON (u.google_user_email)
       u.google_user_email AS recipient,
@@ -194,7 +197,7 @@ async function noticeRecipients(
 }
 
 async function noticeRecipientsRemain(window: MaintenanceWindow): Promise<boolean> {
-  const audience = window.audience === 'enterprise' ? sql`AND o.plan = 'enterprise'` : sql``;
+  const audience = enterpriseAudienceSql(window);
   const result = await db.execute<{ remaining: boolean }>(sql`
     SELECT EXISTS (
       SELECT 1
@@ -302,18 +305,24 @@ async function firstNameByEmail(emails: string[]): Promise<Map<string, string>> 
   return new Map(result.rows.map(row => [row.email, firstNameFromName(row.name)]));
 }
 
-const BATCH_COUNTERS = {
+const DISPATCH_CONFIG = {
   notice: {
-    windows: 'noticeWindows',
-    sent: 'noticesSent',
-    skipped: 'noticesSkipped',
-    failed: 'noticesFailed',
+    recipients: noticeRecipients,
+    recipientsRemain: (window: MaintenanceWindow, _nowIso: string) =>
+      noticeRecipientsRemain(window),
+    counters: ['noticeWindows', 'noticesSent', 'noticesSkipped', 'noticesFailed'],
+    completedUpdate: { notices_completed_at: sql`now()` },
   },
   cancellation: {
-    windows: 'cancellationWindows',
-    sent: 'cancellationsSent',
-    skipped: 'cancellationsSkipped',
-    failed: 'cancellationsFailed',
+    recipients: cancellationRecipients,
+    recipientsRemain: cancellationRecipientsRemain,
+    counters: [
+      'cancellationWindows',
+      'cancellationsSent',
+      'cancellationsSkipped',
+      'cancellationsFailed',
+    ],
+    completedUpdate: { cancellations_completed_at: sql`now()` },
   },
 } as const;
 
@@ -352,18 +361,16 @@ export async function dispatchMaintenanceNotices(
     kind: MaintenanceWindowNotificationKind,
     windows: MaintenanceWindow[]
   ): Promise<void> {
-    const counters = BATCH_COUNTERS[kind];
+    const config = DISPATCH_CONFIG[kind];
+    const [windowsKey, sentKey, skippedKey, failedKey] = config.counters;
 
     for (const window of windows) {
       if (budget <= 0) {
         summary.batchLimitReached = true;
         break;
       }
-      summary[counters.windows]++;
-      const recipients =
-        kind === 'notice'
-          ? await noticeRecipients(window, budget, nowIso)
-          : await cancellationRecipients(window, budget, nowIso);
+      summary[windowsKey]++;
+      const recipients = await config.recipients(window, budget, nowIso);
       const names = await firstNameByEmail(recipients.map(row => row.recipient));
       let failed = 0;
       let claimed = 0;
@@ -381,10 +388,10 @@ export async function dispatchMaintenanceNotices(
               firstName: names.get(recipient.recipient) ?? 'there',
               sender,
             });
-            if (outcome === 'sent') summary[counters.sent]++;
-            else if (outcome === 'skipped') summary[counters.skipped]++;
+            if (outcome === 'sent') summary[sentKey]++;
+            else if (outcome === 'skipped') summary[skippedKey]++;
             else {
-              summary[counters.failed]++;
+              summary[failedKey]++;
               failed++;
             }
           })
@@ -393,20 +400,11 @@ export async function dispatchMaintenanceNotices(
 
       budget -= claimed;
 
-      const hasRemaining =
-        failed === 0
-          ? kind === 'notice'
-            ? await noticeRecipientsRemain(window)
-            : await cancellationRecipientsRemain(window, nowIso)
-          : true;
+      const hasRemaining = failed === 0 ? await config.recipientsRemain(window, nowIso) : true;
       if (failed === 0 && !hasRemaining) {
         await db
           .update(maintenance_windows)
-          .set(
-            kind === 'notice'
-              ? { notices_completed_at: sql`now()` }
-              : { cancellations_completed_at: sql`now()` }
-          )
+          .set(config.completedUpdate)
           .where(eq(maintenance_windows.id, window.id));
       }
       if (budget <= 0 && hasRemaining) {

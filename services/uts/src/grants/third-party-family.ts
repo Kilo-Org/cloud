@@ -1,5 +1,7 @@
 import {
   UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+  UTS_THIRD_PARTY_GRANT_FAMILY_LIFETIME_DAYS,
+  UTS_THIRD_PARTY_REFRESH_IDLE_DAYS,
   type UtsAuthorizationDetails,
   UtsAuthorizationDetailsSchema,
 } from '@kilocode/uts-contracts';
@@ -11,12 +13,10 @@ export const BEARER_FAMILY_LIFETIME_SECONDS = UTS_ACCESS_TOKEN_LIFETIME_SECONDS 
 
 /**
  * The idle window one third-party refresh token lives: family creation stamps it, renewal
- * slides it, always clamped to the family's absolute deadline. The
- * `third_party_refresh_tokens_lifetime` check repeats the bound as an independent storage
- * boundary; changing it here must move that check too.
+ * slides it, always clamped to the family's absolute deadline. Both the storage check and SQL
+ * derive from the shared domain constant.
  */
-export const THIRD_PARTY_REFRESH_IDLE_DAYS = 30;
-export const THIRD_PARTY_REFRESH_IDLE_INTERVAL = sql`make_interval(days => ${THIRD_PARTY_REFRESH_IDLE_DAYS})`;
+export const THIRD_PARTY_REFRESH_IDLE_INTERVAL = sql`make_interval(days => ${UTS_THIRD_PARTY_REFRESH_IDLE_DAYS})`;
 
 type NewFamily = Pick<
   typeof thirdPartyGrantFamilies.$inferInsert,
@@ -55,7 +55,7 @@ export function storedAuthorizationDetails(value: unknown): {
 export async function createThirdPartyFamily(tx: UtsDb, family: NewFamily) {
   // Signing starts after commit. Leave one minute before the family itself becomes unusable.
   const lifetime = family.refreshable
-    ? sql`interval '90 days'`
+    ? sql`make_interval(days => ${UTS_THIRD_PARTY_GRANT_FAMILY_LIFETIME_DAYS})`
     : sql`make_interval(secs => ${BEARER_FAMILY_LIFETIME_SECONDS})`;
   await tx.execute(sql`
     INSERT INTO ${thirdPartyGrantFamilies} (

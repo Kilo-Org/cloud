@@ -43,6 +43,12 @@ export const UTS_ID_TOKEN_JWT_TYPE = 'JWT';
 /** Maximum scopes a registered public first-party client can authorize in one grant. */
 export const UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES = 48;
 
+/** Maximum lifetime of a third-party grant family that can refresh: 90 days. */
+export const UTS_THIRD_PARTY_GRANT_FAMILY_LIFETIME_DAYS = 90;
+
+/** Idle window of a third-party refresh token, clamped to its family lifetime: 30 days. */
+export const UTS_THIRD_PARTY_REFRESH_IDLE_DAYS = 30;
+
 export const UTS_GRANT_TYPES = {
   authorizationCode: 'authorization_code',
   refreshToken: 'refresh_token',

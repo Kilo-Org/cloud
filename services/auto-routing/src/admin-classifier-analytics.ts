@@ -7,6 +7,13 @@ import type { Handler } from 'hono';
 import * as z from 'zod';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
 import type { HonoEnv } from './hono-env';
+import {
+  CLASSIFIER_ANALYTICS_BLOBS,
+  CLASSIFIER_ANALYTICS_DATASET,
+  CLASSIFIER_ANALYTICS_DECISION_ROWS_PREDICATE,
+  CLASSIFIER_ANALYTICS_DOUBLES,
+  CLASSIFIER_ANALYTICS_STATUS,
+} from './classifier-analytics';
 import { readAutoRoutingSecret, requestContext } from './secrets';
 
 // The v2 dataset starts at the 2026-06-11 slim-mirror cutover (PR #3975).
@@ -14,7 +21,7 @@ import { readAutoRoutingSecret, requestContext } from './secrets';
 // (mirrored full bodies, invalid_body statuses) that cannot be deleted from
 // Analytics Engine; it stops receiving writes and ages out of retention by
 // ~September 2026.
-const ANALYTICS_DATASET = 'auto_routing_classifier_metrics_v2';
+const ANALYTICS_DATASET = CLASSIFIER_ANALYTICS_DATASET;
 
 const PERIODS = {
   '1h': { interval: "INTERVAL '1' HOUR" },
@@ -95,17 +102,8 @@ function numberValue(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 
-// Every admin aggregate describes the /decide population only. Manual
-// classify-only rows (blob10 = 'classify_only') stay in the dataset, with their
-// failure subtype and cost, for direct queries. Historic rows never wrote blob10
-// and are decision rows, so the filter excludes classify-only rather than
-// matching 'decision'. `blob10 != 'classify_only'` would also drop historic rows
-// if the missing blob ever reads as NULL; if() returns its else branch whenever
-// the condition is not true, so '' and NULL both stay counted.
-const DECISION_ROWS_PREDICATE = "if(blob10 = 'classify_only', 0, 1) = 1";
-
 function buildDecisionRowsClause(period: AnalyticsPeriod): string {
-  return `timestamp > NOW() - ${PERIODS[period].interval} AND ${DECISION_ROWS_PREDICATE}`;
+  return `timestamp > NOW() - ${PERIODS[period].interval} AND ${CLASSIFIER_ANALYTICS_DECISION_ROWS_PREDICATE}`;
 }
 
 async function queryAnalyticsEngine<RowSchema extends z.ZodType>(
@@ -133,16 +131,18 @@ async function queryAnalyticsEngine<RowSchema extends z.ZodType>(
 }
 
 function buildSummaryQuery(period: AnalyticsPeriod): string {
+  const statusColumn = CLASSIFIER_ANALYTICS_BLOBS.status;
+  const { durationMs, costCredits, cacheHit } = CLASSIFIER_ANALYTICS_DOUBLES;
   return `
     SELECT
       SUM(_sample_interval) AS total_requests,
-      SUM(_sample_interval * IF(blob3 = 'classified', 1, 0)) AS classified_requests,
-      SUM(_sample_interval * IF(double4 = 1, 1, 0)) AS cached_requests,
-      SUM(_sample_interval * IF(startsWith(blob3, 'classifier_error:'), 1, 0)) AS classifier_errors,
-      SUM(_sample_interval * IF(blob3 IN ('invalid_json', 'invalid_envelope'), 1, 0)) AS invalid_requests,
-      SUM(_sample_interval * double2) AS total_cost_credits,
-      avgIf(double1, double1 > 0) AS avg_duration_ms,
-      quantileExactWeighted(0.95)(double1, _sample_interval * IF(double1 > 0, 1, 0)) AS p95_duration_ms
+      SUM(_sample_interval * IF(${statusColumn} = '${CLASSIFIER_ANALYTICS_STATUS.classified}', 1, 0)) AS classified_requests,
+      SUM(_sample_interval * IF(${cacheHit} = 1, 1, 0)) AS cached_requests,
+      SUM(_sample_interval * IF(startsWith(${statusColumn}, '${CLASSIFIER_ANALYTICS_STATUS.errorPrefix}'), 1, 0)) AS classifier_errors,
+      SUM(_sample_interval * IF(${statusColumn} IN ('${CLASSIFIER_ANALYTICS_STATUS.invalidJson}', '${CLASSIFIER_ANALYTICS_STATUS.invalidEnvelope}'), 1, 0)) AS invalid_requests,
+      SUM(_sample_interval * ${costCredits}) AS total_cost_credits,
+      avgIf(${durationMs}, ${durationMs} > 0) AS avg_duration_ms,
+      quantileExactWeighted(0.95)(${durationMs}, _sample_interval * IF(${durationMs} > 0, 1, 0)) AS p95_duration_ms
     FROM ${ANALYTICS_DATASET}
     WHERE ${buildDecisionRowsClause(period)}
     FORMAT JSON
@@ -152,7 +152,7 @@ function buildSummaryQuery(period: AnalyticsPeriod): string {
 function buildStatusBreakdownQuery(period: AnalyticsPeriod): string {
   return `
     SELECT
-      blob3 AS status,
+      ${CLASSIFIER_ANALYTICS_BLOBS.status} AS status,
       SUM(_sample_interval) AS requests
     FROM ${ANALYTICS_DATASET}
     WHERE ${buildDecisionRowsClause(period)}
@@ -166,11 +166,11 @@ function buildStatusBreakdownQuery(period: AnalyticsPeriod): string {
 function buildTaskTypeBreakdownQuery(period: AnalyticsPeriod): string {
   return `
     SELECT
-      blob4 AS task_type,
+      ${CLASSIFIER_ANALYTICS_BLOBS.taskType} AS task_type,
       SUM(_sample_interval) AS requests,
-      avgIf(double3, double3 >= 0) AS avg_confidence
+      avgIf(${CLASSIFIER_ANALYTICS_DOUBLES.confidence}, ${CLASSIFIER_ANALYTICS_DOUBLES.confidence} >= 0) AS avg_confidence
     FROM ${ANALYTICS_DATASET}
-    WHERE ${buildDecisionRowsClause(period)} AND blob4 != ''
+    WHERE ${buildDecisionRowsClause(period)} AND ${CLASSIFIER_ANALYTICS_BLOBS.taskType} != ''
     GROUP BY task_type
     ORDER BY requests DESC
     LIMIT 20
@@ -181,12 +181,12 @@ function buildTaskTypeBreakdownQuery(period: AnalyticsPeriod): string {
 function buildTaskSubtypeBreakdownQuery(period: AnalyticsPeriod): string {
   return `
     SELECT
-      blob4 AS task_type,
-      blob5 AS subtask_type,
+      ${CLASSIFIER_ANALYTICS_BLOBS.taskType} AS task_type,
+      ${CLASSIFIER_ANALYTICS_BLOBS.subtaskType} AS subtask_type,
       SUM(_sample_interval) AS requests,
-      avgIf(double3, double3 >= 0) AS avg_confidence
+      avgIf(${CLASSIFIER_ANALYTICS_DOUBLES.confidence}, ${CLASSIFIER_ANALYTICS_DOUBLES.confidence} >= 0) AS avg_confidence
     FROM ${ANALYTICS_DATASET}
-    WHERE ${buildDecisionRowsClause(period)} AND blob4 != '' AND blob5 != ''
+    WHERE ${buildDecisionRowsClause(period)} AND ${CLASSIFIER_ANALYTICS_BLOBS.taskType} != '' AND ${CLASSIFIER_ANALYTICS_BLOBS.subtaskType} != ''
     GROUP BY task_type, subtask_type
     ORDER BY requests DESC
     LIMIT 20
@@ -197,7 +197,7 @@ function buildTaskSubtypeBreakdownQuery(period: AnalyticsPeriod): string {
 function buildClassifierModelBreakdownQuery(period: AnalyticsPeriod): string {
   return `
     SELECT
-      blob1 AS classifier_model,
+      ${CLASSIFIER_ANALYTICS_BLOBS.classifierModel} AS classifier_model,
       SUM(_sample_interval) AS requests
     FROM ${ANALYTICS_DATASET}
     WHERE ${buildDecisionRowsClause(period)}

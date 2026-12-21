@@ -186,20 +186,19 @@ export async function insertPushedAuthorizationRequest(
   if (input.dpopProof !== undefined && !(await consumeJtiUse(tx, input.dpopProof))) {
     return 'dpop_replayed';
   }
-  const rows = await tx
-    .insert(pushedAuthorizationRequests)
-    .values({
-      requestHash: Buffer.from(
-        input.requestHash.buffer,
-        input.requestHash.byteOffset,
-        input.requestHash.byteLength
-      ),
-      clientId: input.clientId,
-      params: input.params,
-      expiresAt: input.expiresAt.toISOString(),
-    })
-    .onConflictDoNothing({ target: [pushedAuthorizationRequests.requestHash] })
-    .returning({ clientId: pushedAuthorizationRequests.clientId });
+  const hash = Buffer.from(
+    input.requestHash.buffer,
+    input.requestHash.byteOffset,
+    input.requestHash.byteLength
+  );
+  // Explicit column list so PostgreSQL checks only the least-privilege column-level INSERT grant
+  // (`request_hash, client_id, params, expires_at`), leaving `created_at` and `consumed_at` to defaults.
+  const { rows } = await tx.execute<{ client_id: string }>(sql`
+    INSERT INTO ${pushedAuthorizationRequests} (request_hash, client_id, params, expires_at)
+    VALUES (${hash}, ${input.clientId}, ${input.params}, ${input.expiresAt.toISOString()})
+    ON CONFLICT (request_hash) DO NOTHING
+    RETURNING client_id
+  `);
   return rows.length !== 0 ? 'stored' : 'collision';
 }
 

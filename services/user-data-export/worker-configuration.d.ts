@@ -8,7 +8,11 @@ interface __BaseEnv_Env {
 	R2_ACCOUNT_ID: "e115e769bcdd4c3d66af59d3332cb394";
 	R2_BUCKET_NAME: "user-data-export";
 	USER_DATA_EXPORT_WEB_URL: "https://api.kilo.ai";
+	WORKER_ENV: "production";
+	STS_ENVIRONMENT: "production";
+	STS_RESOURCE_ORIGIN: "https://user-data-export.kilosessions.ai";
 	STS: Service /* entrypoint SecretsBroker from sts */;
+	UTS_FEED: Service /* entrypoint FeedReader from uts-feed */;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {
@@ -21,5 +25,5 @@ type StringifyValues<EnvType extends Record<string, unknown>> = {
 	[Binding in keyof EnvType]: EnvType[Binding] extends string ? EnvType[Binding] : string;
 };
 declare namespace NodeJS {
-	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "R2_ACCOUNT_ID" | "R2_BUCKET_NAME" | "USER_DATA_EXPORT_WEB_URL">> {}
+	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "R2_ACCOUNT_ID" | "R2_BUCKET_NAME" | "USER_DATA_EXPORT_WEB_URL" | "WORKER_ENV" | "STS_ENVIRONMENT" | "STS_RESOURCE_ORIGIN">> {}
 }

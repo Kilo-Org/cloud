@@ -59,6 +59,8 @@ describe('handleCliV1Blobs', () => {
         created_on_platform: 'vscode',
         api_conversation_history_blob_url: 'sessions/test1/api_conversation_history.json',
         task_metadata_blob_url: 'sessions/test1/task_metadata.json',
+        ui_messages_blob_url: 'sessions/test1/ui_messages.json',
+        git_state_blob_url: 'sessions/test1/git_state.json',
       })
       .returning();
 
@@ -82,6 +84,8 @@ describe('handleCliV1Blobs', () => {
       [
         `sessions/${session.session_id}/api_conversation_history.json`,
         `sessions/${session.session_id}/task_metadata.json`,
+        `sessions/${session.session_id}/ui_messages.json`,
+        `sessions/${session.session_id}/git_state.json`,
       ],
       { signal: expect.any(AbortSignal) }
     );

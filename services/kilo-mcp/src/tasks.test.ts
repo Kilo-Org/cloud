@@ -74,7 +74,7 @@ function realMessageResultPayload(
   status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted',
   opts: {
     assistantText?: string;
-    failure?: { stage: string; code: string; retryable: boolean };
+    failure?: { stage?: string; code?: string; message?: string; retryable: boolean };
   } = {}
 ) {
   return {
@@ -99,6 +99,76 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     expect(mapExecutionStatus('completed')).toBe('completed');
     expect(mapExecutionStatus('failed')).toBe('failed');
     expect(mapExecutionStatus('interrupted')).toBe('cancelled');
+  });
+
+  it('summarizes legacy failures with optional stage/code fields without rendering undefined', async () => {
+    const cases: Array<{
+      failure: { stage?: string; code?: string; message?: string; retryable: boolean };
+      title: string;
+      expected: string | undefined;
+    }> = [
+      {
+        failure: { code: 'workspace_setup_failed', retryable: false },
+        title: 'Child task',
+        expected: 'workspace_setup_failed',
+      },
+      {
+        failure: { stage: 'agent_activity', retryable: false },
+        title: 'Child task',
+        expected: 'agent_activity',
+      },
+      {
+        failure: { message: 'Legacy workspace failure', retryable: false },
+        title: 'Child task',
+        expected: 'Legacy workspace failure',
+      },
+      {
+        failure: { retryable: false },
+        title: 'Child task',
+        expected: 'Child task',
+      },
+    ];
+
+    for (const { failure, title, expected } of cases) {
+      const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        );
+        if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+          return new Response(
+            JSON.stringify({
+              result: {
+                data: realGetSessionPayload(CHILD_ID_1, MSG_ID_1, null, { title }),
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.pathname === '/api/trpc/cloudAgentNext.getMessageResult') {
+          return new Response(
+            JSON.stringify({
+              result: {
+                data: realMessageResultPayload(CHILD_ID_1, MSG_ID_1, 'failed', { failure }),
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response('not found', { status: 404 });
+      }) as unknown as typeof fetch;
+
+      const task = await getMcpTask(
+        {
+          auth: CHILD_AUTH,
+          catalog: CATALOG,
+          webBaseUrl: 'https://app.kilo.ai',
+          fetchImpl,
+        },
+        CHILD_ID_1
+      );
+      expect(task.status).toBe('failed');
+      expect(task.statusMessage).toBe(expected);
+    }
   });
 
   it('rejects getMessageResult payloads whose status is outside the canonical contract', async () => {

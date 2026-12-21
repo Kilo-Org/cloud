@@ -4,7 +4,7 @@ import {
   cloudAgentGetSessionOutputSchema,
   cloudAgentInterruptSessionOutputSchema,
   cloudAgentListChildSessionsOutputSchema,
-} from '@kilocode/session-ingest-contracts';
+} from '../../../packages/session-ingest-contracts/src/cloud-agent-child-sessions';
 import { fetchCatalogCall } from './call';
 import {
   JsonRpcFailure,
@@ -214,13 +214,25 @@ function epochMsToIso(value: number | null | undefined): string | undefined {
   return new Date(value).toISOString();
 }
 
+function summarizeFailure(
+  failure: NonNullable<z.infer<typeof GetMessageResultOutputSchema>['failure']>
+): string | undefined {
+  const parts: string[] = [];
+  if (typeof failure.stage === 'string' && failure.stage.length > 0) parts.push(failure.stage);
+  if (typeof failure.code === 'string' && failure.code.length > 0) parts.push(failure.code);
+  if (parts.length > 0) return parts.join(': ');
+  return typeof failure.message === 'string' && failure.message.length > 0
+    ? failure.message
+    : undefined;
+}
+
 function messageResultToTask(
   taskId: string,
   msg: z.infer<typeof GetMessageResultOutputSchema>,
   title?: string | null
 ): McpTask {
   const status = mapExecutionStatus(msg.status);
-  const failureSummary = msg.failure ? `${msg.failure.stage}: ${msg.failure.code}` : undefined;
+  const failureSummary = msg.failure ? summarizeFailure(msg.failure) : undefined;
   const statusMessage =
     failureSummary ?? (typeof title === 'string' && title.length > 0 ? title : undefined);
   const createdAt = epochMsToIso(msg.createdAt ?? msg.queuedAt ?? msg.acceptedAt);

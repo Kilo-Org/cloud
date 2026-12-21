@@ -397,6 +397,7 @@ export {
   normalizeClassifierInput,
   redactProviderHints,
   detectRequiredInputModalities,
+  ENFORCED_INPUT_MODALITIES,
   estimateRoutingTokens,
   PROMPT_WALK_MAX_DEPTH,
   type ClassifierApiKind,

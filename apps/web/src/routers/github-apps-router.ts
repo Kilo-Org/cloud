@@ -127,7 +127,9 @@ function signingKeyTRPCError(error: unknown): never {
             ? 'FORBIDDEN'
             : error.reason === 'key_service_unavailable'
               ? 'INTERNAL_SERVER_ERROR'
-              : 'BAD_REQUEST',
+              : error.reason === 'rate_limited'
+                ? 'TOO_MANY_REQUESTS'
+                : 'BAD_REQUEST',
       message: error.reason,
     });
   }

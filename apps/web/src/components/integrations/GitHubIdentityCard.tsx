@@ -30,6 +30,7 @@ const SIGNING_KEY_ERRORS: Record<string, string> = {
   connection_conflict: 'Your GitHub connection changed. Reload its status and try again.',
   key_service_unavailable:
     'The signing key service is unavailable. Your existing key is unchanged. Try again.',
+  rate_limited: 'Too many signing key changes. Wait and try again.',
   signing_key_unavailable:
     'The signing key service is unavailable. Your existing key is unchanged. Try again.',
 };

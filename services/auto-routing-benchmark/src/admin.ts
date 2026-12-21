@@ -63,10 +63,11 @@ import {
   type BenchmarkSchedulerConfigResponse,
   type BenchmarkSchedulerSetting,
   type CustomRoutingTableResponse,
+  type PolicySettingSource,
 } from '@kilocode/auto-routing-contracts';
 import { formatError, zodJsonValidator } from '@kilocode/worker-utils';
 import type { Context, Hono } from 'hono';
-import { getBenchmarkConfig, saveBenchmarkConfig } from './config';
+import { getBenchmarkConfig, getBenchmarkConfigPolicy, saveBenchmarkConfig } from './config';
 import { requestContext } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
@@ -1100,7 +1101,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     }),
     async c => {
       const context = c.req.valid('json');
-      const config = await getBenchmarkConfig(c.env.BENCH_DB, context.baseRouter);
+      const config = await getBenchmarkConfigPolicy(c.env.BENCH_DB, context.baseRouter);
       if (!config) {
         return c.json(
           { error: `benchmark config not set for the ${context.baseRouter} router` },
@@ -1123,10 +1124,10 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
       const routers = [...new Set(requests.map(context => context.baseRouter))];
       const loaded = await Promise.all(
         routers.map(
-          async router => [router, await getBenchmarkConfig(c.env.BENCH_DB, router)] as const
+          async router => [router, await getBenchmarkConfigPolicy(c.env.BENCH_DB, router)] as const
         )
       );
-      const configs = new Map<AutoRouter, BenchmarkConfig>();
+      const configs = new Map<AutoRouter, PolicySettingSource>();
       for (const [router, config] of loaded) {
         if (config) configs.set(router, config);
       }

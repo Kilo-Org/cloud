@@ -45,7 +45,10 @@ function createDb(rows: InstallationRow[], updatedRows = [{ id: 'integration-1' 
   return db;
 }
 
-function createService(rows: InstallationRow[], env: Partial<CloudflareEnv> = {}) {
+function createService(
+  rows: InstallationRow[],
+  env: { GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS?: string } = {}
+) {
   vi.mocked(getWorkerDb).mockReturnValue(createDb(rows) as never);
   return new InstallationLookupService({
     HYPERDRIVE: { connectionString: 'postgres://test' },

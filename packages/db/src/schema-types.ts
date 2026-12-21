@@ -12,7 +12,15 @@ import {
   MAX_AGENT_DESCRIPTION_LENGTH,
   RESERVED_AGENT_SLUGS,
 } from '@kilocode/app-shared/agent-profile';
-import { AUDIT_REGION_TAGS, ENKRYPT_PII_GROUPS } from '@kilocode/app-shared/organizations';
+import {
+  AUDIT_REGION_TAGS,
+  ENKRYPT_DETECTOR_ACTIONS,
+  ENKRYPT_PII_GROUPS,
+  EnkryptDetectorActionSchema,
+  EnkryptPiiGroupSchema,
+  type EnkryptDetectorAction,
+  type EnkryptPiiGroup,
+} from '@kilocode/app-shared/organizations';
 import {
   CUSTOM_ROUTER_MODEL_PREFIX,
   KILO_AUTO_MODEL_NAMESPACE_PREFIX,
@@ -1474,9 +1482,13 @@ export const OrganizationAutoModelSettingsSchema = z.object({
 
 export type OrganizationAutoModelSettings = z.infer<typeof OrganizationAutoModelSettingsSchema>;
 
-export { ENKRYPT_PII_GROUPS };
-export const EnkryptPiiGroupSchema = z.enum(ENKRYPT_PII_GROUPS);
-export type EnkryptPiiGroup = z.infer<typeof EnkryptPiiGroupSchema>;
+export {
+  ENKRYPT_DETECTOR_ACTIONS as ENKRYPT_REVISE_DETECTOR_ACTIONS,
+  ENKRYPT_PII_GROUPS,
+  EnkryptDetectorActionSchema,
+  EnkryptPiiGroupSchema,
+};
+export type { EnkryptDetectorAction, EnkryptPiiGroup };
 
 /*
  * Policy violation detection is no longer supported: the gateway never sends it to Enkrypt and
@@ -1515,9 +1527,9 @@ export const ENKRYPT_POLICY_FORMATS = ['policy_text', 'rules'] as const;
 /**
  * What a revise-type input detector or a configurable input detector does when it fires. The
  * gateway decides from Enkrypt's verdict whether a detection blocks, so the organization can choose
- * to only log any of them.
+ * to only log any of them. Re-exported from the shared organization contract; kept for existing
+ * importers of this module.
  */
-export const ENKRYPT_REVISE_DETECTOR_ACTIONS = ['log', 'block'] as const;
 
 export const ENKRYPT_DETECTOR_LIMITS = {
   topics: 50,
@@ -1543,7 +1555,7 @@ const ENKRYPT_SAVED_RULES_LIMIT = 50;
 
 const EnkryptToggleDetectorSchema = z.strictObject({ enabled: z.boolean() });
 
-const EnkryptReviseDetectorActionSchema = z.enum(ENKRYPT_REVISE_DETECTOR_ACTIONS);
+const EnkryptReviseDetectorActionSchema = EnkryptDetectorActionSchema;
 
 /**
  * Prompt injection and policy violation detections always blocked before admins could choose Log

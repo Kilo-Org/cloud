@@ -447,6 +447,22 @@ describe('OrganizationGuardrailsPage', () => {
     expect(container.textContent).toContain('All changes saved.');
   });
 
+  it('saves PII detection Off at Log only, so it resumes at Log only', async () => {
+    render();
+
+    choose('Personal data and credentials', 'Block');
+    await advance();
+    choose('Personal data and credentials', 'Off');
+    await advance();
+
+    expect(mockUpdate).toHaveBeenCalledTimes(2);
+    expect(mockUpdate.mock.calls[1][0].detectors.pii).toEqual({
+      enabled: false,
+      action: 'log',
+      groups: ['api_key', 'credentials'],
+    });
+  });
+
   it('saves PII detection as Log only with independently selected groups', async () => {
     render();
 

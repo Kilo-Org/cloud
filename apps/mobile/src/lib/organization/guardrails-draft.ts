@@ -1,4 +1,10 @@
 import {
+  EnkryptDetectorActionSchema,
+  enkryptDetectorChoice,
+  type EnkryptDetectorChoice,
+  enkryptInputDetectorChoicePatch,
+  EnkryptPiiGroupSchema,
+  hasEnkryptBlockingDetector,
   ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS as SHARED_ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS,
   ENKRYPT_PII_GROUPS as SHARED_ENKRYPT_PII_GROUPS,
 } from '@kilocode/app-shared/organizations';
@@ -62,14 +68,13 @@ export type GuardrailsDraft = {
 
 // The stored draft has the router's field shapes and each selectable PII group can appear once.
 // Allow a draft with PII on and no groups selected: `guardrailsIssues` reports it on Save.
-const formDraftActionSchema = z.enum(['log', 'block']);
 const formDraftToggleDetectorSchema = z.object({ enabled: z.boolean() });
 const formDraftActionDetectorSchema = z.object({
   enabled: z.boolean(),
-  action: formDraftActionSchema,
+  action: EnkryptDetectorActionSchema,
 });
 const formDraftPiiDetectorSchema = formDraftActionDetectorSchema.extend({
-  groups: z.array(z.enum(PII_GROUPS)).refine(groups => new Set(groups).size === groups.length),
+  groups: z.array(EnkryptPiiGroupSchema).refine(groups => new Set(groups).size === groups.length),
 });
 const formDraftKeywordDetectorSchema = formDraftActionDetectorSchema.extend({
   banned_keywords: z.array(z.string()),
@@ -149,41 +154,26 @@ export function fromDraft(draft: GuardrailsDraft): OrgGuardrailsConfig {
   };
 }
 
-export type DetectorChoice = 'off' | DetectorAction;
+export type DetectorChoice = EnkryptDetectorChoice;
 
-export function detectorChoice(detector: {
-  enabled: boolean;
-  action: DetectorAction;
-}): DetectorChoice {
-  return detector.enabled ? detector.action : 'off';
-}
+export const detectorChoice = enkryptDetectorChoice;
 
-/**
- * A detector saved while off carries the action it resumes with: Block for prompt injection, and
- * Log only for PII, because Enkrypt flags many identifiers in source code as personal data or
- * credentials.
- */
 export function withInputDetectorChoice(
   detectors: OrgGuardrailsInputDetectors,
   id: InputDetectorId,
   choice: DetectorChoice
 ): OrgGuardrailsInputDetectors {
-  const detector = detectors[id];
   return {
     ...detectors,
-    [id]:
-      choice === 'off'
-        ? { ...detector, enabled: false, action: id === 'pii' ? 'log' : 'block' }
-        : { ...detector, enabled: true, action: choice },
+    [id]: {
+      ...detectors[id],
+      ...enkryptInputDetectorChoicePatch(id, choice),
+    },
   };
 }
 
-/**
- * Whether a configured detector blocks flagged requests. A blocking scan holds
- * the request until Enkrypt answers, so the screen warns that it can delay them.
- */
 export function hasBlockingDetector(detectors: OrgGuardrailsInputDetectors): boolean {
-  return INPUT_DETECTOR_IDS.some(id => detectorChoice(detectors[id]) === 'block');
+  return hasEnkryptBlockingDetector(detectors);
 }
 
 /** The mutation input a draft saves. It never carries an `output` guardrail. */

@@ -24,7 +24,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import type { DeciderCase } from '../src/datasets/decider-cases';
 import { materializeLongContext } from '../src/datasets/long-context';
-import { createDeciderJudge } from '../src/decider-judge';
+import { createDeciderJudge, DEFAULT_DECIDER_JUDGE_MODEL as JUDGE_ID } from '../src/decider-judge';
 import { gradeDeciderOutput } from '../src/grading';
 import { OPENROUTER_APP_TITLE, OPENROUTER_HTTP_REFERER } from '../src/openrouter';
 import { BenchmarkModelCatalogSchema, catalogCandidatePrices } from '../src/platform-models';
@@ -502,9 +502,7 @@ async function main() {
     'HTTP-Referer': OPENROUTER_HTTP_REFERER,
     'X-Title': OPENROUTER_APP_TITLE,
   };
-  const judgeModel = 'typesafe/jev-1.13';
-  const judgePricing = prices.get(judgeModel);
-  const baseJudge = apiKey ? createDeciderJudge({ apiKey, attributionHeaders }, judgeModel) : null;
+  const baseJudge = apiKey ? createDeciderJudge({ apiKey, attributionHeaders }) : null;
   const measurements: ScreenMeasurement[] = candidates.flatMap(model =>
     screenVariants(model).map(variant => ({
       model: model.id,
@@ -565,7 +563,7 @@ async function main() {
     !report.spendIncomplete && !report.truncated && budget.spentUsd < maxUsd;
   const judge: typeof baseJudge = baseJudge
     ? async input => {
-        const estimate = screenGraderReserveUsd(JSON.stringify(input), judgePricing);
+        const estimate = screenGraderReserveUsd(JSON.stringify(input), prices.get(JUDGE_ID));
         const reservation = await budget.reserve(estimate);
         if (!reservation) {
           report.truncated = true;

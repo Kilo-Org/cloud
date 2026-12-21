@@ -4,36 +4,14 @@ import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-deployment';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { MicrodollarUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
+import { ApiMetricsParamsSchema, type ApiMetricsParamsInput } from '@kilocode/worker-utils';
 import { resolveApiMetricsSender } from './api-metrics-sender';
 import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import type { ApiMetricsTokenRead } from './api-metrics-sts';
 
-export type ApiMetricsTokens = {
-  inputTokens?: number;
-  outputTokens?: number;
-  cacheWriteTokens?: number;
-  cacheHitTokens?: number;
-  totalTokens?: number;
-};
+export type ApiMetricsParams = ApiMetricsParamsInput;
 
-export type ApiMetricsParams = {
-  kiloUserId: string;
-  organizationId?: string;
-  isAnonymous: boolean;
-  isStreaming: boolean;
-  userByok: boolean;
-  mode?: string;
-  provider: string;
-  inferenceProvider?: string;
-  requestedModel: string;
-  resolvedModel: string;
-  toolsAvailable: string[];
-  toolsUsed: string[];
-  ttfbMs: number;
-  completeRequestMs: number;
-  statusCode: number;
-  tokens?: ApiMetricsTokens;
-};
+export type ApiMetricsTokens = NonNullable<ApiMetricsParams['tokens']>;
 
 function trimString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
@@ -280,24 +258,70 @@ async function stsAuthorization(
   return token === null ? null : { authorization: `Bearer ${token}` };
 }
 
+/**
+ * This process's send health. A failed send is reported once per failure episode, and recovery
+ * once with the number of metrics dropped during it, never per metric.
+ */
+type SendHealth = { state: 'healthy' } | { state: 'failing'; since: number; dropped: number };
+
+let sendHealth: SendHealth = { state: 'healthy' };
+
+function reportSendSuccess(): void {
+  if (sendHealth.state === 'healthy') return;
+  console.info('o11y api metrics: sending recovered', {
+    dropped: sendHealth.dropped,
+    failingMs: Date.now() - sendHealth.since,
+  });
+  sendHealth = { state: 'healthy' };
+}
+
+function reportSendFailure(failure: { errorName: string } | { status: number }): void {
+  if (sendHealth.state === 'failing') {
+    sendHealth = { ...sendHealth, dropped: sendHealth.dropped + 1 };
+    return;
+  }
+  console.error('o11y api metrics: send failed; dropping metrics until one succeeds', {
+    ...failure,
+    droppedBefore: 0,
+  });
+  sendHealth = { state: 'failing', since: Date.now(), dropped: 1 };
+}
+
 async function sendApiMetrics(params: ApiMetricsParams): Promise<void> {
   const sender = apiMetricsSender;
   if (sender.kind !== 'sts') return;
+
+  const parsed = ApiMetricsParamsSchema.safeParse(params);
+  if (!parsed.success) {
+    console.error('o11y api metrics: invalid metric; dropping', {
+      paths: parsed.error.issues.map(issue => issue.path.map(String).join('.')),
+    });
+    return;
+  }
+
   const credential = await stsAuthorization(sender.environment);
   if (credential === null) return;
 
-  await fetch(sender.url, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      ...credential,
-    },
-    body: JSON.stringify(params),
-    // The credential is for this origin only; a redirect never carries it elsewhere.
-    redirect: 'error',
-  }).catch(() => {
+  try {
+    const response = await fetch(sender.url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...credential,
+      },
+      body: JSON.stringify(params),
+      // The credential is for this origin only; a redirect never carries it elsewhere.
+      redirect: 'error',
+    });
+    if (!response.ok) {
+      reportSendFailure({ status: response.status });
+      return;
+    }
+    reportSendSuccess();
+  } catch (error) {
     // Best-effort only; never fail the caller request.
-  });
+    reportSendFailure({ errorName: error instanceof Error ? error.name : typeof error });
+  }
 }
 
 export function emitApiMetrics(params: ApiMetricsParams) {

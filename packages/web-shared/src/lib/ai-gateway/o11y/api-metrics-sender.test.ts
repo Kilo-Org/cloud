@@ -476,6 +476,84 @@ describe('api metrics sender, sts', () => {
   );
 });
 
+test('sends the original payload shape without materializing schema defaults', async () => {
+  mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
+  const { sender } = await loadSender({});
+  sender.emitApiMetrics(params);
+  await runDeferred();
+
+  const init = mockFetch.mock.calls[0]?.[1];
+  expect(typeof init?.body).toBe('string');
+  const body = JSON.parse(init?.body as string);
+  expect(body).toEqual(params);
+  expect('inferenceProvider' in body).toBe(false);
+});
+
+test('rejects an invalid metric before acquiring a token or sending', async () => {
+  mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
+  const { sender } = await loadSender({});
+  sender.emitApiMetrics({ ...params, provider: 'OpenRouter' });
+  expect(await runDeferred()).toBe(1);
+
+  expect(mockTokenGetHeld).not.toHaveBeenCalled();
+  expect(mockFetch).not.toHaveBeenCalled();
+  expect(consoleError).toHaveBeenCalledTimes(1);
+  expect(consoleError).toHaveBeenCalledWith('o11y api metrics: invalid metric; dropping', {
+    paths: ['provider'],
+  });
+  const logged = JSON.stringify(consoleError.mock.calls);
+  expect(logged).not.toContain('OpenRouter');
+  expect(logged).not.toContain(SECRET);
+  expect(logged).not.toContain(TOKEN);
+});
+
+test('reports non-success sends once per episode and recovery with the dropped count', async () => {
+  mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
+  const { sender } = await loadSender({});
+  mockFetch.mockResolvedValue(new Response(null, { status: 503 }));
+  sender.emitApiMetrics(params);
+  await runDeferred();
+  sender.emitApiMetrics(params);
+  await runDeferred();
+
+  expect(mockFetch).toHaveBeenCalledTimes(2);
+  expect(consoleError).toHaveBeenCalledTimes(1);
+  expect(consoleError).toHaveBeenCalledWith(
+    'o11y api metrics: send failed; dropping metrics until one succeeds',
+    { status: 503, droppedBefore: 0 }
+  );
+
+  mockFetch.mockResolvedValue(new Response(null, { status: 204 }));
+  sender.emitApiMetrics(params);
+  await runDeferred();
+  expect(consoleInfo).toHaveBeenCalledWith('o11y api metrics: sending recovered', {
+    dropped: 2,
+    failingMs: expect.any(Number),
+  });
+
+  // A later failure starts a new episode.
+  mockFetch.mockResolvedValue(new Response(null, { status: 500 }));
+  sender.emitApiMetrics(params);
+  await runDeferred();
+  expect(consoleError).toHaveBeenCalledTimes(2);
+});
+
+test('reports a transport failure without failing the caller', async () => {
+  mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
+  const { sender } = await loadSender({});
+  mockFetch.mockRejectedValue(new TypeError('fetch failed'));
+
+  sender.emitApiMetrics(params);
+  await expect(runDeferred()).resolves.toBe(1);
+
+  expect(consoleError).toHaveBeenCalledWith(
+    'o11y api metrics: send failed; dropping metrics until one succeeds',
+    { errorName: 'TypeError', droppedBefore: 0 }
+  );
+  const logged = JSON.stringify(consoleError.mock.calls);
+  expect(logged).not.toContain('fetch failed');
+});
+
 describe('api metrics sender, sends nothing', () => {
   test.each([
     ['on staging', { runtime: STAGING }],

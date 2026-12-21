@@ -196,6 +196,9 @@ export type {
 export { SessionMetricsParamsSchema, TerminationReasons } from './session-metrics-schema.js';
 export type { SessionMetricsParams, SessionMetricsParamsInput } from './session-metrics-schema.js';
 
+export { ApiMetricsParamsSchema, ProviderNameSchema } from './api-metrics-schema.js';
+export type { ApiMetricsParams, ApiMetricsParamsInput } from './api-metrics-schema.js';
+
 export { isValidInstanceId, sandboxIdFromInstanceId } from './instance-id.js';
 
 export { redactSensitiveHeaders } from './redact-headers.js';

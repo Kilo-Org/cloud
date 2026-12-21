@@ -1784,6 +1784,7 @@ export async function finishFlow(
           : {
               cliOrgSso: { ...cliOrgSso, sessionTokenHash: await sha256(sessionBeforeSso) },
             }),
+        ...(flow.intent === 'sign_in' && cliOrgSso === null ? { sessionSso: null } : {}),
         network: requestNetwork(request),
       })
     );

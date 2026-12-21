@@ -128,8 +128,10 @@ freshly read feed. `checkUtsPatRecord` takes `ctx = { waitUntil, feed?: 'refresh
 All answer `RecordCheckResult`: `{ ok: true, feedHeadAt? }`, `{ ok: false, status: 401, reason }`,
 or `{ ok: false, status: 503, reason: 'revocation_unavailable', retryAfterSeconds? }`, where
 `retryAfterSeconds` is the retry time the key set, bootstrap or feed reported (the caller's
-`Retry-After`). `feedHeadAt` is the signed head time in ms, reported when a check requires a
-refresh or is a held-only browser session check. The checks run in this order:
+`Retry-After`). `feedHeadAt` is the signed head time in ms: `checkBrowserSession` and
+`checkUtsTokenRecord` report it when `feed: 'refresh'` requires a refresh, a held-only
+`checkBrowserSession` reports it, and `checkUtsPatRecord` never reports it. The checks run in this
+order:
 
 1. Validation, before any fetch: `sub` 1 to 255 characters; `sid` a lowercase UUID; `issuedAt`
    integer Unix seconds, positive and at most `RECORD_FUTURE_SKEW_SECONDS` (60) in the future; for

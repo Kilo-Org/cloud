@@ -149,7 +149,8 @@ async function lockOwnerOrganization(
 async function lockSetupRun(
   tx: EnvironmentTransaction,
   runId: string,
-  owner: EnvironmentOwner
+  owner: EnvironmentOwner,
+  expectedDraftEnvironmentId?: string
 ): Promise<CloudAgentEnvironmentSetupRun> {
   const [run] = await tx
     .select()
@@ -158,6 +159,15 @@ async function lockSetupRun(
     .for('update');
   if (!run) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Setup run not found' });
+  }
+  if (
+    expectedDraftEnvironmentId !== undefined &&
+    run.draft_environment_id !== expectedDraftEnvironmentId
+  ) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Environment setup draft does not match authority',
+    });
   }
   if (isOpenSetupRunStatus(run.status) && run.draft_environment_id === null) {
     throw conflict('Setup run is cancelled');
@@ -592,6 +602,7 @@ export type FailSetupRunInput = {
   owner: EnvironmentOwner;
   reason: EnvironmentSetupStatusReason;
   detail?: string | null;
+  expectedDraftEnvironmentId?: string;
 };
 
 /**
@@ -623,7 +634,7 @@ export async function failSetupRunByAgent(
   input: FailSetupRunInput
 ): Promise<void> {
   await lockOwnerOrganization(tx, input.owner);
-  const run = await lockSetupRun(tx, input.runId, input.owner);
+  const run = await lockSetupRun(tx, input.runId, input.owner, input.expectedDraftEnvironmentId);
   assertAgentWritable(run);
   await markRunFailed(tx, run.id, input.reason, input.detail ?? null);
 }
@@ -683,6 +694,7 @@ export async function listSetupRunsForEnvironment(
 export type UpdateDraftByAgentInput = {
   runId: string;
   owner: EnvironmentOwner;
+  expectedDraftEnvironmentId?: string;
   expectedRevision: number;
   script?: string;
   plainVars?: Record<string, string>;
@@ -714,7 +726,7 @@ export async function updateDraftByAgent(
     }))
   );
   await lockOwnerOrganization(tx, input.owner);
-  const run = await lockSetupRun(tx, input.runId, input.owner);
+  const run = await lockSetupRun(tx, input.runId, input.owner, input.expectedDraftEnvironmentId);
   assertAgentWritable(run);
 
   const draft = await readDraftEnvironment(tx, run.draft_environment_id, input.owner);

@@ -39,14 +39,19 @@ import type { PrepareSessionOutput } from '@/lib/cloud-agent-next/cloud-agent-cl
 
 async function loadAgentDraft(ctx: TRPCContext, runId: string) {
   const scope = await requireAgentScope(ctx, runId);
-  const run = await getSetupRun(db, runId, scope.owner);
+  const [runResult, draftResult] = await Promise.allSettled([
+    getSetupRun(db, runId, scope.owner),
+    getEnvironment(db, scope.claim.environmentId, scope.owner),
+  ]);
+  if (runResult.status === 'rejected') throw runResult.reason;
+  const run = runResult.value;
   if (run.draft_environment_id !== scope.claim.environmentId)
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'Environment setup draft does not match authority',
     });
-  const draft = await getEnvironment(db, scope.claim.environmentId, scope.owner);
-  return { scope, run, draft };
+  if (draftResult.status === 'rejected') throw draftResult.reason;
+  return { scope, run, draft: draftResult.value };
 }
 
 function completionGate(
@@ -117,9 +122,13 @@ export const cloudEnvironmentSetupAgentRouter = createTRPCRouter({
   updateDraft: baseProcedure
     .input(environmentSetupAgentOperations.updateDraft.schema)
     .mutation(async ({ ctx, input }) => {
-      const { scope } = await loadAgentDraft(ctx, input.runId);
+      const scope = await requireAgentScope(ctx, input.runId);
       return db.transaction(tx =>
-        updateDraftByAgent(tx, agentSecretEncryption(), { ...input, owner: scope.owner })
+        updateDraftByAgent(tx, agentSecretEncryption(), {
+          ...input,
+          owner: scope.owner,
+          expectedDraftEnvironmentId: scope.claim.environmentId,
+        })
       );
     }),
   requestSecrets: baseProcedure
@@ -346,11 +355,12 @@ export const cloudEnvironmentSetupAgentRouter = createTRPCRouter({
   fail: baseProcedure
     .input(environmentSetupAgentOperations.fail.schema)
     .mutation(async ({ ctx, input }) => {
-      const { scope } = await loadAgentDraft(ctx, input.runId);
+      const scope = await requireAgentScope(ctx, input.runId);
       await db.transaction(tx =>
         failSetupRunByAgent(tx, {
           runId: input.runId,
           owner: scope.owner,
+          expectedDraftEnvironmentId: scope.claim.environmentId,
           reason: 'agent_failed',
           detail: input.reason,
         })

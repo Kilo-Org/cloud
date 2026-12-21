@@ -18,6 +18,7 @@ import {
   cleanupSetupRuns,
   completeSetupRun,
   createSetupRunWithDraft,
+  failSetupRunByAgent,
   resolveNetworkRequests,
   updateDraftByAgent,
 } from './environment-setup-service';
@@ -616,6 +617,55 @@ describe('environment setup mutation locks', () => {
     });
 
     expect(fake.lockCounts()).toEqual({ orgShare: 1, runUpdate: 1, envUpdate: 1 });
+  });
+
+  test('updateDraftByAgent rejects a draft authority mismatch before mutating', async () => {
+    const run = setupRunRow({ draft_environment_id: DRAFT_ENV_ID });
+    const fake = createLockFakeDatabase({
+      select: ({ table }) => {
+        if (table === cloud_agent_environment_setup_runs) return [run];
+        if (table === cloud_agent_environments) return [draftRow()];
+        return [];
+      },
+    });
+
+    await expect(
+      updateDraftByAgent(fake.db, '', {
+        runId: RUN_ID,
+        owner: OWNER,
+        expectedRevision: 1,
+        expectedDraftEnvironmentId: TARGET_ENV_ID,
+        script: 'npm install',
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Environment setup draft does not match authority',
+    });
+    expect(fake.statements.filter(statement => statement.kind === 'update')).toEqual([]);
+  });
+
+  test('failSetupRunByAgent rejects a draft authority mismatch before mutating', async () => {
+    const run = setupRunRow({ draft_environment_id: DRAFT_ENV_ID });
+    const fake = createLockFakeDatabase({
+      select: ({ table }) => {
+        if (table === cloud_agent_environment_setup_runs) return [run];
+        if (table === cloud_agent_environments) return [draftRow()];
+        return [];
+      },
+    });
+
+    await expect(
+      failSetupRunByAgent(fake.db, {
+        runId: RUN_ID,
+        owner: OWNER,
+        reason: 'agent_failed',
+        expectedDraftEnvironmentId: TARGET_ENV_ID,
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Environment setup draft does not match authority',
+    });
+    expect(fake.statements.filter(statement => statement.kind === 'update')).toEqual([]);
   });
 
   test('resolveNetworkRequests locks the organization, run, and draft once', async () => {

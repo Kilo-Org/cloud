@@ -9,12 +9,17 @@
  * - Caches JWKS per issuer for 5 minutes to prevent amplification against external IdPs.
  */
 
+import {
+  cacheJwks,
+  clearJwksCache,
+  isJwksRefreshCoolingDown,
+  readCachedJwks,
+  recordJwksFailure,
+  recordJwksRefresh,
+} from '../jwks-cache';
+
 const JWKS_FETCH_TIMEOUT_MS = 5_000;
 const JWKS_MAX_BODY_BYTES = 256 * 1024;
-const JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
-const JWKS_NEGATIVE_CACHE_TTL_MS = 30 * 1000;
-const JWKS_FORCE_REFRESH_COOLDOWN_MS = 30 * 1000;
-const JWKS_CACHE_MAX_ENTRIES = 256;
 
 const BLOCKED_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.arpa'] as const;
 
@@ -67,20 +72,8 @@ export type JwksDocument = {
   keys: JwkKey[];
 };
 
-type CacheEntry = {
-  jwks: JwksDocument;
-  expiresAt: number;
-};
-
-// Plain data only in module-level state (never Promises, which wedge in workerd if a request cancels).
-const jwksCache = new Map<string, CacheEntry>();
-const negativeCache = new Map<string, number>();
-const lastForceRefreshAt = new Map<string, number>();
-
 export function clearOidcJwksCache(): void {
-  jwksCache.clear();
-  negativeCache.clear();
-  lastForceRefreshAt.clear();
+  clearJwksCache();
 }
 
 async function fetchBoundedJson(
@@ -177,21 +170,18 @@ export async function fetchIssuerJwks(
 
   const currentNow = now();
   // Every cache is keyed by the discovery URL, so an issuer's two documents never share a slot.
-  const cached = jwksCache.get(discoveryUrl);
   const canForceRefresh =
-    options.forceRefresh === true &&
-    currentNow - (lastForceRefreshAt.get(discoveryUrl) ?? -Infinity) >=
-      JWKS_FORCE_REFRESH_COOLDOWN_MS;
+    options.forceRefresh === true && !isJwksRefreshCoolingDown(discoveryUrl, currentNow);
 
   if (!canForceRefresh) {
-    if (cached && cached.expiresAt > currentNow) {
+    const cached = readCachedJwks<JwkKey[]>(discoveryUrl, currentNow);
+    if (cached.status === 'hit') {
       console.info(
         JSON.stringify({ event: 'oidc_jwks_cache', outcome: 'hit', issuer: normalizedIssuer })
       );
-      return cached.jwks;
+      return { keys: cached.keys };
     }
-    const negativeUntil = negativeCache.get(discoveryUrl);
-    if (negativeUntil !== undefined && negativeUntil > currentNow) {
+    if (cached.status === 'negative') {
       console.info(
         JSON.stringify({
           event: 'oidc_jwks_cache',
@@ -204,6 +194,15 @@ export async function fetchIssuerJwks(
     console.info(
       JSON.stringify({ event: 'oidc_jwks_cache', outcome: 'miss', issuer: normalizedIssuer })
     );
+  } else if (readCachedJwks(discoveryUrl, currentNow).status === 'negative') {
+    console.info(
+      JSON.stringify({
+        event: 'oidc_jwks_cache',
+        outcome: 'negative_hit',
+        issuer: normalizedIssuer,
+      })
+    );
+    throw new Error('OIDC issuer temporarily unavailable (cached failure)');
   } else {
     console.info(
       JSON.stringify({
@@ -212,14 +211,7 @@ export async function fetchIssuerJwks(
         issuer: normalizedIssuer,
       })
     );
-    if (
-      !lastForceRefreshAt.has(discoveryUrl) &&
-      lastForceRefreshAt.size >= JWKS_CACHE_MAX_ENTRIES
-    ) {
-      const oldestKey = lastForceRefreshAt.keys().next().value;
-      if (oldestKey !== undefined) lastForceRefreshAt.delete(oldestKey);
-    }
-    lastForceRefreshAt.set(discoveryUrl, currentNow);
+    recordJwksRefresh(discoveryUrl, currentNow);
   }
 
   try {
@@ -246,19 +238,10 @@ export async function fetchIssuerJwks(
       ),
     };
 
-    if (!jwksCache.has(discoveryUrl) && jwksCache.size >= JWKS_CACHE_MAX_ENTRIES) {
-      const oldestKey = jwksCache.keys().next().value;
-      if (oldestKey !== undefined) jwksCache.delete(oldestKey);
-    }
-    negativeCache.delete(discoveryUrl);
-    jwksCache.set(discoveryUrl, { jwks, expiresAt: currentNow + JWKS_CACHE_TTL_MS });
+    cacheJwks(discoveryUrl, jwks.keys, currentNow);
     return jwks;
   } catch (err) {
-    if (!negativeCache.has(discoveryUrl) && negativeCache.size >= JWKS_CACHE_MAX_ENTRIES) {
-      const oldestKey = negativeCache.keys().next().value;
-      if (oldestKey !== undefined) negativeCache.delete(oldestKey);
-    }
-    negativeCache.set(discoveryUrl, currentNow + JWKS_NEGATIVE_CACHE_TTL_MS);
+    recordJwksFailure(discoveryUrl, currentNow);
     throw err;
   }
 }

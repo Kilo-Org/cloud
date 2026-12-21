@@ -1,16 +1,24 @@
 import { Buffer } from 'node:buffer';
 import { googleEmailIsAuthoritative } from '@kilocode/uts-contracts';
 import {
+  type JWK,
   type JWTPayload,
-  type JWTVerifyGetKey,
   SignJWT,
-  createRemoteJWKSet,
+  createLocalJWKSet,
   errors,
   importPKCS8,
   jwtVerify,
 } from 'jose';
 import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
+import {
+  cacheJwks,
+  isJwksNegativeCached,
+  isJwksRefreshCoolingDown,
+  readCachedJwks,
+  recordJwksFailure,
+  recordJwksRefresh,
+} from '../../jwks-cache';
 import { readBoundedText } from '../../request-body';
 import type { ClientCredentials, SsoConfig } from './config';
 import type { DiscordSpec, GitHubSpec, OidcSpec, ProviderSpec } from './specs';
@@ -26,10 +34,9 @@ import type { ProviderIdentity } from './store';
  * * OpenID Connect: the ID token from the token endpoint is verified against the provider's key
  *   set (signature, `iss`, `aud` = client id, `exp`, `iat`, and `nonce` = the flow's nonce; a
  *   provider whose spec says `idTokenNonce: 'if_present'` may leave `nonce` out, never send another).
- *   `createRemoteJWKSet` keeps each key set in the isolate for 10 minutes (`cacheMaxAge`) and
- *   refetches it on an unknown `kid` at most once per 30 seconds (`cooldownDuration`), so an
- *   isolate fetches a provider's key set at most once per 10 minutes plus those refetches, and
- *   never more than once per callback.
+ *   The key set lives in the shared UTS JWKS cache (5-minute positive TTL, 30-second forced-refresh
+ *   cooldown) and is verified through a local JWK set; an unknown `kid` or signature failure
+ *   retries once with a cooldown-throttled forced refresh, so a callback fetches at most once.
  * * GitHub has no OpenID Connect: the access token reads `/user` and `/user/emails`, and only the
  *   primary address counts.
  * * Discord: the access token reads the user object.
@@ -38,8 +45,6 @@ import type { ProviderIdentity } from './store';
 const CALL_TIMEOUT_MS = 10_000;
 /** A provider's token and identity answers are small documents, never held whole beyond this. */
 const PROVIDER_RESPONSE_MAX_BYTES = 64 * 1024;
-const KEY_SET_CACHE_MS = 10 * 60 * 1000;
-const KEY_SET_COOLDOWN_MS = 30 * 1000;
 /** An Apple client secret or a Claude client assertion covers one request plus clock skew. */
 const CLIENT_JWT_LIFETIME_SECONDS = 300;
 const APPLE_AUDIENCE = 'https://appleid.apple.com';
@@ -366,19 +371,99 @@ export function normalizeEmail(value: string | null | undefined): string | null 
   return email.length <= 320 && EMAIL.test(email) ? email : null;
 }
 
-const keySets = new Map<string, JWTVerifyGetKey>();
+const JwksDocumentSchema = z.object({
+  keys: z.array(z.record(z.string(), z.unknown())),
+});
 
-function keySet(jwksUri: string): JWTVerifyGetKey {
-  let keys = keySets.get(jwksUri);
-  if (keys === undefined) {
-    keys = createRemoteJWKSet(new URL(jwksUri), {
-      timeoutDuration: CALL_TIMEOUT_MS,
-      cacheMaxAge: KEY_SET_CACHE_MS,
-      cooldownDuration: KEY_SET_COOLDOWN_MS,
-    });
-    keySets.set(jwksUri, keys);
+async function fetchProviderJwks(jwksUrl: string): Promise<readonly JWK[]> {
+  let response: Response;
+  try {
+    response = await fetchWithTimeout(
+      fetch,
+      jwksUrl,
+      {
+        method: 'GET',
+        redirect: 'manual',
+        headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
+      },
+      CALL_TIMEOUT_MS
+    );
+  } catch (error) {
+    if (error instanceof Error && error.name === 'TimeoutError') {
+      throw new errors.JWKSTimeout();
+    }
+    throw error;
   }
-  return keys;
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error(`JWKS fetch failed with HTTP ${response.status}`);
+  }
+  let text: string | null;
+  try {
+    text = await readBoundedText(response.body, PROVIDER_RESPONSE_MAX_BYTES);
+  } catch (error) {
+    if (error instanceof Error && error.name === 'TimeoutError') {
+      throw new errors.JWKSTimeout();
+    }
+    throw new errors.JWKSInvalid('JWKS body unreadable');
+  }
+  if (text === null) throw new errors.JWKSInvalid('JWKS response too large');
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(text);
+  } catch {
+    throw new errors.JWKSInvalid('JWKS JSON invalid');
+  }
+  const parsed = JwksDocumentSchema.safeParse(parsedJson);
+  if (!parsed.success) throw new errors.JWKSInvalid('JWKS shape invalid');
+  return parsed.data.keys as JWK[];
+}
+
+async function loadProviderJwks(
+  jwksUrl: string
+): Promise<{ keys: readonly JWK[]; refreshed: boolean }> {
+  const now = Date.now();
+  const cached = readCachedJwks<readonly JWK[]>(jwksUrl, now);
+  if (cached.status === 'hit') return { keys: cached.keys, refreshed: false };
+  if (cached.status === 'negative') throw new Error('JWKS negative cache');
+  try {
+    const keys = await fetchProviderJwks(jwksUrl);
+    cacheJwks(jwksUrl, keys, Date.now());
+    return { keys, refreshed: true };
+  } catch (error) {
+    recordJwksFailure(jwksUrl, Date.now());
+    throw error;
+  }
+}
+
+async function forceRefreshProviderJwks(jwksUrl: string): Promise<readonly JWK[] | null> {
+  const now = Date.now();
+  if (isJwksRefreshCoolingDown(jwksUrl, now)) return null;
+  if (isJwksNegativeCached(jwksUrl, now)) throw new Error('JWKS negative cache');
+  recordJwksRefresh(jwksUrl, now);
+  try {
+    const keys = await fetchProviderJwks(jwksUrl);
+    cacheJwks(jwksUrl, keys, Date.now());
+    return keys;
+  } catch (error) {
+    recordJwksFailure(jwksUrl, Date.now());
+    throw error;
+  }
+}
+
+function providerJwksError(error: unknown): ProviderError {
+  if (error instanceof errors.JWKSTimeout) return new ProviderError('retryable', 'jwks_timeout');
+  if (error instanceof errors.JOSEError) {
+    return new ProviderError('refused', `id_token_${error.code}`);
+  }
+  return new ProviderError('retryable', 'jwks_unreachable');
+}
+
+function isRefreshableKeyError(error: unknown): boolean {
+  return (
+    error instanceof errors.JWKSNoMatchingKey ||
+    error instanceof errors.JWSSignatureVerificationFailed
+  );
 }
 
 export const IdTokenClaimsSchema = z.looseObject({
@@ -442,22 +527,44 @@ export async function verifyIdToken(
   audience: string | readonly string[],
   idToken: string
 ): Promise<JWTPayload> {
-  let payload: JWTPayload;
-  try {
-    ({ payload } = await jwtVerify(idToken, keySet(spec.endpoints.jwks), {
+  const jwksUrl = spec.endpoints.jwks;
+  const verifyWith = async (keys: readonly JWK[]): Promise<JWTPayload> => {
+    const { payload } = await jwtVerify(idToken, createLocalJWKSet({ keys: keys as JWK[] }), {
       issuer: [...spec.endpoints.issuers],
       audience: typeof audience === 'string' ? audience : [...audience],
       algorithms: [...spec.idTokenAlgorithms],
       requiredClaims:
         spec.idTokenNonce === 'required' ? ['sub', 'iat', 'exp', 'nonce'] : ['sub', 'iat', 'exp'],
       clockTolerance: 60,
-    }));
+    });
+    return payload;
+  };
+
+  let loaded: { keys: readonly JWK[]; refreshed: boolean };
+  try {
+    loaded = await loadProviderJwks(jwksUrl);
   } catch (error) {
-    if (error instanceof errors.JWKSTimeout) throw new ProviderError('retryable', 'jwks_timeout');
-    if (error instanceof errors.JOSEError)
-      throw new ProviderError('refused', `id_token_${error.code}`);
-    // createRemoteJWKSet rethrows a failed key-set fetch as it came.
-    throw new ProviderError('retryable', 'jwks_unreachable');
+    throw providerJwksError(error);
+  }
+  let payload: JWTPayload;
+  try {
+    payload = await verifyWith(loaded.keys);
+  } catch (error) {
+    if (loaded.refreshed || !isRefreshableKeyError(error)) {
+      throw providerJwksError(error);
+    }
+    let refreshedKeys: readonly JWK[] | null;
+    try {
+      refreshedKeys = await forceRefreshProviderJwks(jwksUrl);
+    } catch (refreshError) {
+      throw providerJwksError(refreshError);
+    }
+    if (refreshedKeys === null) throw providerJwksError(error);
+    try {
+      payload = await verifyWith(refreshedKeys);
+    } catch (retryError) {
+      throw providerJwksError(retryError);
+    }
   }
   // OIDC Core section 3.1.3.7: an ID token may name several audiences, and the client must be one
   // of them. `jwtVerify` refuses a token that names none of the trusted audiences; this closes the

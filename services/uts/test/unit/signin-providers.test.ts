@@ -20,7 +20,15 @@ import {
 } from '../../src/signin/providers/exchange';
 import { PROVIDER_SPECS, type OidcSpec, type ProviderSpec } from '../../src/signin/providers/specs';
 import { flowSecrets, returnPathOf } from '../../src/signin/flows';
-import { config } from '../runtime/test-env';
+import { readConfig, type Env } from '../../src/env';
+
+const config = readConfig({
+  UTS_ENVIRONMENT: 'production',
+  DO_JURISDICTION: 'eu',
+  PAT_LOOKUP_CONNECTIONS: '10',
+  WEBAUTHN_RP_ID: 'app.example.test',
+  WEBAUTHN_ORIGINS: 'https://app.example.test',
+} as unknown as Env);
 
 /**
  * The provider side of a sign-in: configuration, the authorization request, and the code exchange
@@ -28,7 +36,7 @@ import { config } from '../runtime/test-env';
  * synthetic.
  */
 
-const REDIRECT = 'http://localhost:8800/signin/oauth/google/callback';
+const REDIRECT = 'https://app.example.test/signin/oauth/google/callback';
 const FLOW = { state: 'state-value', challenge: 'challenge-value', nonce: 'nonce-value' };
 const secret: ClientCredentials = { kind: 'secret', clientId: 'client-1', clientSecret: 'shh' };
 
@@ -266,12 +274,13 @@ describe('configuration', () => {
         api: 'http://127.0.0.1:9003/api',
       },
     });
+    const development = { ...config, environment: 'development' as const };
     const env = {
       SIGNIN_GITHUB_CLIENT_ID: 'id',
       SIGNIN_GITHUB_CLIENT_SECRET: 's',
       SIGNIN_DEV_ENDPOINTS,
     };
-    expect(readSignInConfig(signInInput(env), config).providers.github).toMatchObject({
+    expect(readSignInConfig(signInInput(env), development).providers.github).toMatchObject({
       spec: { endpoints: { api: 'http://127.0.0.1:9003/api' } },
     });
     // Outside development, or with a remote endpoint, every provider and SSO is misconfigured;
@@ -283,7 +292,7 @@ describe('configuration', () => {
         SIGNIN_WORKOS_CLIENT_ID: 'client_1',
         SIGNIN_WORKOS_API_KEY: 'sk_test',
       }),
-      { ...config, environment: 'production' }
+      config
     );
     expect(production.providers.github).toEqual(misconfigured);
     expect(production.sso).toEqual(misconfigured);
@@ -295,7 +304,7 @@ describe('configuration', () => {
       },
     });
     expect(
-      readSignInConfig(signInInput({ ...env, SIGNIN_DEV_ENDPOINTS: remote }), config).providers
+      readSignInConfig(signInInput({ ...env, SIGNIN_DEV_ENDPOINTS: remote }), development).providers
         .github
     ).toEqual(misconfigured);
   });

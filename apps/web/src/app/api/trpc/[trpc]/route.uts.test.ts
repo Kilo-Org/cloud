@@ -194,9 +194,11 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type * as WebDb from '@kilocode/web-shared/lib/drizzle';
 import {
+  auto_top_up_configs,
   cli_sessions_v2,
   cliSessions,
   cloud_agent_code_reviews,
+  credit_transactions,
   organization_memberships,
   user_activity_tokens,
   user_push_tokens,
@@ -225,6 +227,10 @@ import { UTS_SCOPE_SAMPLES } from '@/lib/trpc/first-party-uts-procedures.fixture
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { SessionIngestCredentialUnavailableError } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import { invalidatePaymentMethodInfoCache } from '@/lib/stripePaymentMethodInfo';
+import type Stripe from 'stripe';
+import { Client } from 'pg';
 
 let fixture: UtsFixture;
 let policyFixture: UtsFixture;
@@ -799,6 +805,190 @@ describe('/api/trpc with a UTS token', () => {
       { error: 'insufficient_scope' },
       { error: 'insufficient_scope' },
     ]);
+  });
+
+  test('returns the personal billing batch without unrelated ledger or configuration columns', async () => {
+    const user = await insertTestUser({
+      total_microdollars_acquired: 8_000_000,
+      microdollars_used: 4_000_000,
+      auto_top_up_enabled: false,
+    });
+    const otherUser = await insertTestUser();
+    const organization = await createTestOrganization(
+      `billing-batch-${crypto.randomUUID()}`,
+      user.id,
+      0
+    );
+    const principalId = crypto.randomUUID();
+    const refundId = crypto.randomUUID();
+    const paymentMethodId = `pm_billing_batch_${crypto.randomUUID()}`;
+    await db.insert(credit_transactions).values([
+      {
+        id: principalId,
+        kilo_user_id: user.id,
+        amount_microdollars: 10_000_000,
+        expiration_baseline_microdollars_used: 3_000_000,
+        consumed_microdollars: 3_000_000,
+        retired_microdollars: 2_000_000,
+        paid_credit_policy: 'one_year',
+        credit_source: 'stripe',
+        source_transaction_id: crypto.randomUUID(),
+        is_free: false,
+        description: 'Restored credits',
+        expiry_date: '2027-01-01T00:00:00.000Z',
+        created_at: '2026-01-01T10:00:00.000Z',
+      },
+      {
+        id: refundId,
+        kilo_user_id: user.id,
+        amount_microdollars: -2_000_000,
+        expiration_baseline_microdollars_used: 3_000_000,
+        is_free: false,
+        description: 'Refund adjustment',
+        expiry_date: '2027-01-01T00:00:00.000Z',
+        created_at: '2026-01-02T10:00:00.000Z',
+      },
+      {
+        id: crypto.randomUUID(),
+        kilo_user_id: user.id,
+        organization_id: organization.id,
+        amount_microdollars: 99_000_000,
+        is_free: false,
+        description: 'Organization credits',
+        created_at: '2026-01-03T10:00:00.000Z',
+      },
+      {
+        id: crypto.randomUUID(),
+        kilo_user_id: otherUser.id,
+        amount_microdollars: 88_000_000,
+        is_free: false,
+        description: 'Other user credits',
+        created_at: '2026-01-04T10:00:00.000Z',
+      },
+    ]);
+    await db.insert(auto_top_up_configs).values({
+      owned_by_user_id: user.id,
+      stripe_payment_method_id: paymentMethodId,
+      amount_cents: 2000,
+    });
+
+    const client = await getStripeClient();
+    const retrievedPaymentMethod = {
+      id: paymentMethodId,
+      type: 'card',
+      card: { last4: '4242', brand: 'visa' },
+      link: null,
+    } as unknown as Stripe.Response<Stripe.PaymentMethod>;
+    const retrieveSpy = jest
+      .spyOn(client.paymentMethods, 'retrieve')
+      .mockResolvedValue(retrievedPaymentMethod);
+    const queries: string[] = [];
+    const originalQuery = Client.prototype.query as unknown as (
+      this: InstanceType<typeof Client>,
+      ...args: unknown[]
+    ) => unknown;
+    const querySpy = jest.spyOn(Client.prototype, 'query').mockImplementation(function (
+      this: InstanceType<typeof Client>,
+      ...args: unknown[]
+    ) {
+      const [config] = args;
+      if (typeof config === 'string') queries.push(config);
+      else if (config && typeof config === 'object' && 'text' in config) {
+        if (typeof config.text === 'string') queries.push(config.text);
+      }
+      return originalQuery.apply(this, args);
+    } as unknown as typeof Client.prototype.query);
+
+    try {
+      const legacy = await generateApiToken(user, undefined, {
+        expiresIn: TOKEN_EXPIRY.thirtyDays,
+      });
+      const response = await trpcBatch(
+        ['user.getCreditBlocks', 'user.getAutoTopUpPaymentMethod'],
+        legacy,
+        {},
+        { 0: {}, 1: null }
+      );
+      expect(response.status).toBe(200);
+      const items = (await response.json()) as BatchItem[];
+      expect(items.map(item => item.result?.data)).toEqual([
+        {
+          creditBlocks: [
+            {
+              id: principalId,
+              effective_date: '2026-01-01 10:00:00+00',
+              expiry_date: '2027-01-01 00:00:00+00',
+              amount_mUsd: 10_000_000,
+              balance_mUsd: 4_000_000,
+              is_free: false,
+            },
+          ],
+          deductions: [
+            {
+              id: refundId,
+              date: '2026-01-02 10:00:00+00',
+              description: 'Refund adjustment',
+              amount_mUsd: -2_000_000,
+              kind: 'deduction',
+              expiry: null,
+              reason: 'usage',
+              planName: null,
+              purchase: null,
+            },
+          ],
+          totalBalance_mUsd: 4_000_000,
+          isFirstPurchase: true,
+          autoTopUpEnabled: false,
+        },
+        {
+          enabled: false,
+          amountCents: 2000,
+          paymentMethod: {
+            type: 'card',
+            last4: '4242',
+            brand: 'visa',
+            linkEmail: null,
+            stripePaymentMethodId: paymentMethodId,
+          },
+        },
+      ]);
+
+      const ledgerQueries = queries.filter(text => /credit_transactions/.test(text));
+      expect(ledgerQueries.length).toBeGreaterThan(0);
+      for (const text of ledgerQueries) {
+        expect(text).not.toContain('stripe_payment_id');
+        expect(text).not.toContain('coinbase_credit_block_id');
+        expect(text).not.toContain('refund_principal_microdollars');
+        expect(text).not.toContain('original_baseline_microdollars_used');
+        expect(text).not.toContain('check_category_uniqueness');
+      }
+      const configQueries = queries.filter(text => /auto_top_up_configs/.test(text));
+      expect(configQueries.length).toBeGreaterThan(0);
+      for (const text of configQueries) {
+        expect(text).not.toContain('threshold_cents');
+        expect(text).not.toContain('disabled_reason');
+        expect(text).not.toContain('last_auto_top_up_at');
+        expect(text).not.toContain('owned_by_organization_id');
+      }
+
+      const utsToken = await fixture.token({
+        sub: user.id,
+        scope: KILO_API_UTS_SCOPES.billingRead,
+      });
+      const refused = await trpcBatch(
+        ['user.getCreditBlocks', 'user.getAutoTopUpPaymentMethod'],
+        utsToken,
+        {},
+        { 0: {}, 1: null }
+      );
+      expect(refused.status).not.toBe(200);
+      const refusedItems = (await refused.json()) as BatchItem[];
+      expect(refusedItems.every(item => item.result === undefined)).toBe(true);
+    } finally {
+      querySpy.mockRestore();
+      retrieveSpy.mockRestore();
+      invalidatePaymentMethodInfoCache(paymentMethodId);
+    }
   });
 
   test('an organization-bound token on a personal procedure names org_mismatch', async () => {

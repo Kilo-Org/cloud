@@ -185,6 +185,7 @@ import {
   CreditGrantReasonSchema,
   CreditDeductionReasonSchema,
 } from '@/lib/getCreditBlocks';
+import type { CreditTransactionForBlocks } from '@kilocode/web-shared/lib/creditExpiration';
 import { createPromoCreditCategoryDisplayLookup } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
 import { resolveStripeReceiptUrl } from '@kilocode/web-shared/lib/credits';
@@ -717,53 +718,53 @@ async function enrichDeductionsWithInstanceNames(
     }
   }
 
-  // Batch-fetch instance names.
+  // Batch-fetch instance names in one read: direct instances by ID and
+  // settlement instances through their subscription, both restricted to
+  // personal instances the caller owns.
   const nameById = new Map<string, string | null>();
 
-  if (instanceIds.size > 0) {
-    const rows = await db
-      .select({ id: kiloclaw_instances.id, name: kiloclaw_instances.name })
-      .from(kiloclaw_instances)
-      .where(inArray(kiloclaw_instances.id, [...instanceIds]));
-    for (const r of rows) nameById.set(r.id, r.name);
-  }
-
-  // For settlement deductions, resolve Stripe subscription ID → instance ID → name.
-  if (stripeSubIds.size > 0) {
-    const subRows = await db
-      .select({
-        stripe_subscription_id: kiloclaw_subscriptions.stripe_subscription_id,
-        instance_id: kiloclaw_subscriptions.instance_id,
-      })
-      .from(kiloclaw_subscriptions)
-      .where(
-        and(
-          eq(kiloclaw_subscriptions.user_id, userId),
-          inArray(kiloclaw_subscriptions.stripe_subscription_id, [...stripeSubIds])
-        )
-      );
-
-    const missingInstanceIds = new Set<string>();
-    const stripeToInstance = new Map<string, string>();
-    for (const r of subRows) {
-      if (r.stripe_subscription_id && r.instance_id) {
-        stripeToInstance.set(r.stripe_subscription_id, r.instance_id);
-        if (!nameById.has(r.instance_id)) missingInstanceIds.add(r.instance_id);
-      }
-    }
-
-    if (missingInstanceIds.size > 0) {
-      const rows = await db
-        .select({ id: kiloclaw_instances.id, name: kiloclaw_instances.name })
-        .from(kiloclaw_instances)
-        .where(inArray(kiloclaw_instances.id, [...missingInstanceIds]));
-      for (const r of rows) nameById.set(r.id, r.name);
-    }
-
-    // Map stripe sub IDs → instance names
-    for (const [stripeSub, instId] of stripeToInstance) {
-      // Store under the stripe sub key too for easy lookup
-      nameById.set(`stripe:${stripeSub}`, nameById.get(instId) ?? null);
+  if (instanceIds.size > 0 || stripeSubIds.size > 0) {
+    const direct =
+      instanceIds.size > 0
+        ? db
+            .select({
+              lookupKey: sql<string>`${kiloclaw_instances.id}::text`,
+              name: kiloclaw_instances.name,
+            })
+            .from(kiloclaw_instances)
+            .where(
+              and(
+                eq(kiloclaw_instances.user_id, userId),
+                isNull(kiloclaw_instances.organization_id),
+                inArray(kiloclaw_instances.id, [...instanceIds])
+              )
+            )
+        : null;
+    const settlement =
+      stripeSubIds.size > 0
+        ? db
+            .select({
+              lookupKey: sql<string>`'stripe:' || ${kiloclaw_subscriptions.stripe_subscription_id}`,
+              name: kiloclaw_instances.name,
+            })
+            .from(kiloclaw_subscriptions)
+            .innerJoin(
+              kiloclaw_instances,
+              eq(kiloclaw_instances.id, kiloclaw_subscriptions.instance_id)
+            )
+            .where(
+              and(
+                eq(kiloclaw_subscriptions.user_id, userId),
+                eq(kiloclaw_instances.user_id, userId),
+                isNull(kiloclaw_instances.organization_id),
+                inArray(kiloclaw_subscriptions.stripe_subscription_id, [...stripeSubIds])
+              )
+            )
+        : null;
+    const query = direct && settlement ? direct.unionAll(settlement) : (direct ?? settlement);
+    if (query) {
+      const rows = await query;
+      for (const r of rows) nameById.set(r.lookupKey, r.name);
     }
   }
 
@@ -1815,6 +1816,22 @@ export const userRouter = createTRPCRouter({
       const now = new Date();
 
       const transactions = await db.query.credit_transactions.findMany({
+        columns: {
+          id: true,
+          amount_microdollars: true,
+          expiration_baseline_microdollars_used: true,
+          consumed_microdollars: true,
+          retired_microdollars: true,
+          paid_credit_policy: true,
+          credit_source: true,
+          source_transaction_id: true,
+          expiry_date: true,
+          description: true,
+          is_free: true,
+          credit_category: true,
+          original_transaction_id: true,
+          created_at: true,
+        } satisfies Record<keyof CreditTransactionForBlocks, true>,
         where: and(
           eq(credit_transactions.kilo_user_id, ctx.user.id),
           isNull(credit_transactions.organization_id)
@@ -2162,6 +2179,7 @@ export const userRouter = createTRPCRouter({
 
   getAutoTopUpPaymentMethod: baseProcedure.query(async ({ ctx }) => {
     const config = await db.query.auto_top_up_configs.findFirst({
+      columns: { stripe_payment_method_id: true, amount_cents: true },
       where: eq(auto_top_up_configs.owned_by_user_id, ctx.user.id),
     });
     const paymentMethod = await retrievePaymentMethodInfo(config?.stripe_payment_method_id);

@@ -149,7 +149,7 @@ describe('contained runtime organization projection', () => {
           ...input,
           existing: grant,
           sessionId: 'workspace_22222222-2222-4222-8222-222222222222',
-          source: { ...source, kiloSessionId: 'ses_bbbbbbbbbbbbbbbbbbbbbb' },
+          source: { ...source, kiloSessionId: 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb' },
         },
         siblingDiagnostic
       )

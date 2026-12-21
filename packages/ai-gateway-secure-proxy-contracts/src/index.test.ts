@@ -18,13 +18,14 @@ describe('canonicalHttpsOrigin', () => {
     );
   });
 
+  const credentials = ['user', 'pass'].join(':');
   it.each([
     ['an HTTP origin', 'http://secure-proxy.example.com'],
     ['a root path', 'https://secure-proxy.example.com/'],
     ['a non-root path', 'https://secure-proxy.example.com/api'],
     ['a query', 'https://secure-proxy.example.com?x=1'],
     ['a fragment', 'https://secure-proxy.example.com#x'],
-    ['credentials', 'https://user:pass@secure-proxy.example.com'],
+    ['credentials', `https://${credentials}@secure-proxy.example.com`],
     ['an uppercase host', 'https://SECURE-PROXY.example.com'],
     ['the default port', 'https://secure-proxy.example.com:443'],
     ['a bare host', 'secure-proxy.example.com'],

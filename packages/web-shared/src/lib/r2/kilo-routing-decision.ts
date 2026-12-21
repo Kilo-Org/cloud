@@ -79,10 +79,7 @@ export function createAiProviderMetadataCapture(
             const fallbackId = await upstreamIdFallback.read();
             upstreamId ??= fallbackId;
           }
-          const facts = kiloRequestFacts(upstreamId, vercelRequestId, maxTokens);
-          const kilo = routingCandidates
-            ? { ...facts, routing_candidates: routingCandidates }
-            : facts;
+          const kilo = kiloRequestFacts(upstreamId, vercelRequestId, maxTokens, routingCandidates);
           const metadata = vercel.snapshot();
           const [enkrypt, failoverAttempts] = await Promise.all([
             readReport('Enkrypt report', enkryptReport),

@@ -1,5 +1,4 @@
 import * as z from 'zod';
-import { RoutingCandidateListSchema } from '@kilocode/usage-contracts';
 import { ChatGptSharingLimitCodeSchema } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
 import {
   EnkryptGuardrailReportSchema,
@@ -416,10 +415,7 @@ export const KiloRoutingDecisionRecordSchema = ProviderRoutingDecisionSchema.ext
   /** Allowlisted error from the final response. Recovered errors belong only to their attempt. */
   upstream_error_code: ChatGptSharingLimitCodeSchema.optional(),
   /** Kilo's own facts about the request, such as the upstream response id. Absent on older records. */
-  kilo: KiloRequestFactsSchema.extend({
-    /** Auto model ranking in engine order, distinct from BYOK routes. */
-    routing_candidates: RoutingCandidateListSchema.optional(),
-  }).optional(),
+  kilo: KiloRequestFactsSchema.optional(),
 });
 
 export type KiloRoutingDecisionRecord = z.infer<typeof KiloRoutingDecisionRecordSchema>;

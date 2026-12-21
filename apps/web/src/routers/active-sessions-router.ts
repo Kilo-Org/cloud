@@ -901,7 +901,7 @@ export const activeSessionsRouter = createTRPCRouter({
           assertSignedOrganizationTarget(ctx, rosterOrganizationId);
           await assertMemberOrganizationAccessAndSso(ctx, rosterOrganizationId);
         }
-        const [scopedResult, legacyResult] = await Promise.all([
+        const [scopedResult, legacyOutcome] = await Promise.all([
           listScopedRoster(
             ctx,
             rosterOrganizationId,
@@ -913,7 +913,10 @@ export const activeSessionsRouter = createTRPCRouter({
             includeCloudAgentSessions,
             signal,
             ...(deadlineAt === undefined ? {} : { deadlineAt }),
-          }),
+          }).then(
+            value => ({ ok: true as const, value }),
+            error => ({ ok: false as const, error })
+          ),
         ]);
         const scopedSessions: ActiveSession[] = scopedResult.sessions
           .filter(row => row.parentSessionId === null)
@@ -930,11 +933,15 @@ export const activeSessionsRouter = createTRPCRouter({
             createdAt: row.createdAt,
             updatedAt: row.updatedAt,
           }));
+        if (!legacyOutcome.ok) {
+          if (scopedSessions.length > 0) return { sessions: scopedSessions };
+          throw legacyOutcome.error;
+        }
         const scopedIds = new Set(scopedSessions.map(s => s.id));
         return {
           sessions: [
             ...scopedSessions,
-            ...legacyResult.sessions.filter(session => !scopedIds.has(session.id)),
+            ...legacyOutcome.value.sessions.filter(session => !scopedIds.has(session.id)),
           ],
         };
       }

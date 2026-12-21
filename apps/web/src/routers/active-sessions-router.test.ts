@@ -1486,7 +1486,7 @@ describe('active-sessions-router', () => {
         value: { token, sessionDeadline: nowSeconds() + 600 },
       });
       const row = {
-        sessionId: 'ses_scoped',
+        sessionId: `ses_scoped_${randomUUID().slice(0, 8)}`,
         organizationId,
         title: 'Scoped CLI',
         status: 'busy',
@@ -1500,6 +1500,14 @@ describe('active-sessions-router', () => {
         createdOnPlatform: 'cli',
         parentSessionId: null,
       };
+      await db.insert(cli_sessions_v2).values({
+        session_id: row.sessionId,
+        kilo_user_id: regularUser.id,
+        organization_id: organizationId,
+        title: 'Legacy duplicate',
+        status: 'idle',
+        created_on_platform: 'cli',
+      });
       let scopedCall = 0;
       const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async url => {
         const href = String(url);

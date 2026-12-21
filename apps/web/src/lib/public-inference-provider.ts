@@ -1,4 +1,9 @@
-const PROVIDER_ALIASES: Record<string, string> = {
+import {
+  OpenRouterInferenceProviderIdSchema,
+  openRouterToVercelInferenceProviderId,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+
+const LEGACY_PROVIDER_ALIASES: Record<string, string> = {
   ai21labs: 'ai21',
   amazonbedrock: 'bedrock',
   blackboxai: 'blackbox',
@@ -76,6 +81,7 @@ const PROVIDER_NAMES: Record<string, string> = {
   openrouter: 'OpenRouter',
   orcarouter: 'OrcaRouter',
   other: 'Other',
+  pareto: 'Pareto',
   particle: 'Particle AI',
   primeintellect: 'Prime Intellect',
   runinfra: 'RunInfra',
@@ -96,6 +102,38 @@ const PROVIDER_NAMES: Record<string, string> = {
   zai: 'Z.ai',
 };
 
+function compactProviderKey(provider: string): string {
+  return provider.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function buildProviderAliases(): Record<string, string> {
+  const aliases: Record<string, string> = { ...LEGACY_PROVIDER_ALIASES };
+
+  for (const openRouterId of OpenRouterInferenceProviderIdSchema.options) {
+    const openRouterKey = compactProviderKey(openRouterId);
+    const vercelKey = compactProviderKey(openRouterToVercelInferenceProviderId(openRouterId));
+    if (openRouterKey === vercelKey) continue;
+
+    const openRouterTarget = aliases[openRouterKey] ?? openRouterKey;
+    const vercelTarget = aliases[vercelKey] ?? vercelKey;
+    const target =
+      openRouterTarget === vercelTarget
+        ? openRouterTarget
+        : PROVIDER_NAMES[openRouterTarget]
+          ? openRouterTarget
+          : PROVIDER_NAMES[vercelTarget]
+            ? vercelTarget
+            : openRouterTarget;
+
+    aliases[openRouterKey] = target;
+    aliases[vercelKey] = target;
+  }
+
+  return aliases;
+}
+
+const PROVIDER_ALIASES = buildProviderAliases();
+
 export type NormalizedPublicInferenceProvider = {
   key: string;
   name: string;
@@ -104,7 +142,7 @@ export type NormalizedPublicInferenceProvider = {
 export function normalizePublicInferenceProvider(
   provider: string
 ): NormalizedPublicInferenceProvider {
-  const normalizedKey = provider.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const normalizedKey = compactProviderKey(provider);
   const key = PROVIDER_ALIASES[normalizedKey] ?? normalizedKey;
   const fallbackName = provider
     .replace(/[-_]+/g, ' ')

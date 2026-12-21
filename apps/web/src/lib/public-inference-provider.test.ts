@@ -1,4 +1,8 @@
 import { describe, expect, test } from '@jest/globals';
+import {
+  OpenRouterInferenceProviderIdSchema,
+  openRouterToVercelInferenceProviderId,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { normalizePublicInferenceProvider } from './public-inference-provider';
 
 describe('normalizePublicInferenceProvider', () => {
@@ -36,6 +40,7 @@ describe('normalizePublicInferenceProvider', () => {
     ['fireworks', 'fireworks'],
     ['friendli', 'friendli'],
     ['Google AI Studio', 'google'],
+    ['google-vertex', 'google'],
     ['longcat', 'meituan'],
     ['martian', 'stealth'],
     ['novita', 'novita'],
@@ -48,6 +53,9 @@ describe('normalizePublicInferenceProvider', () => {
     ['SpaceXSI', 'xai'],
     ['togetherai', 'together'],
     ['unknown', 'other'],
+    ['pareto-inference', 'pareto'],
+    ['typesafe', 'typesafe'],
+    ['typesafe-ai', 'typesafe'],
     ['vertex', 'google'],
     ['vertexAnthropic', 'google'],
     ['wandb', 'wandb'],
@@ -58,6 +66,17 @@ describe('normalizePublicInferenceProvider', () => {
     expect(normalized.key).toBe(key);
     expect(normalizePublicInferenceProvider(normalized.name)).toEqual(normalized);
   });
+
+  test.each(OpenRouterInferenceProviderIdSchema.options)(
+    'collapses the canonical pair for %s onto one public provider',
+    openRouterId => {
+      const vercelId = openRouterToVercelInferenceProviderId(openRouterId);
+      const normalized = normalizePublicInferenceProvider(openRouterId);
+
+      expect(normalizePublicInferenceProvider(vercelId)).toEqual(normalized);
+      expect(normalizePublicInferenceProvider(normalized.name)).toEqual(normalized);
+    }
+  );
 
   test.each([
     ['ai21', 'AI21 Labs'],
@@ -105,6 +124,7 @@ describe('normalizePublicInferenceProvider', () => {
     ['openinference', 'OpenInference'],
     ['openrouter', 'OpenRouter'],
     ['orcarouter', 'OrcaRouter'],
+    ['pareto', 'Pareto'],
     ['particle', 'Particle AI'],
     ['primeintellect', 'Prime Intellect'],
     ['runinfra', 'RunInfra'],

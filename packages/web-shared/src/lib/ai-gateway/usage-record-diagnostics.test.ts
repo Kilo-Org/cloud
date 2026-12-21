@@ -12,6 +12,11 @@ import {
   SWITCH_REASON_CODES,
 } from '@kilocode/usage-contracts';
 import type { RoutingUsageMetadata } from '@kilocode/usage-contracts';
+import {
+  KILO_AUTO_BALANCED_MODEL,
+  KILO_AUTO_EFFICIENT_MODEL,
+  KILO_AUTO_FRONTIER_MODEL,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 
 import {
   createPhaseTimer,
@@ -92,9 +97,9 @@ describe('shared usage completion observations', () => {
   } satisfies Partial<RoutingUsageMetadata>;
 
   test.each([
-    ['kilo-auto/efficient', 'efficient', 'gateway', 'unknown'],
-    ['kilo-auto/balanced', 'efficient', 'writer_endpoint', 'region_handoff'],
-    ['kilo-auto/frontier', 'frontier', 'writer_endpoint', 'queue'],
+    [KILO_AUTO_EFFICIENT_MODEL.id, 'efficient', 'gateway', 'unknown'],
+    [KILO_AUTO_BALANCED_MODEL.id, 'efficient', 'writer_endpoint', 'region_handoff'],
+    [KILO_AUTO_FRONTIER_MODEL.id, 'frontier', 'writer_endpoint', 'queue'],
   ] as const)(
     'reports expected fields on a first pick for %s',
     async (alias, tier, entrypoint, writer_caller) => {
@@ -235,7 +240,7 @@ describe('shared usage completion observations', () => {
       expect(unavailable).not.toHaveProperty('routing_fields_expected');
       expect(unavailable).not.toHaveProperty('routing_fields_missing');
       expect(fallback).toMatchObject({
-        auto_routing_tier: alias === 'kilo-auto/frontier' ? 'frontier' : 'efficient',
+        auto_routing_tier: alias === KILO_AUTO_FRONTIER_MODEL.id ? 'frontier' : 'efficient',
         routing_fields_missing: [],
       });
       expect(fallback.routing_fields_expected).toEqual(

@@ -1,9 +1,5 @@
 import type { AutoRouter, TaxonomyRouteKey } from '@kilocode/auto-routing-contracts';
-import {
-  KILO_AUTO_BALANCED_MODEL,
-  KILO_AUTO_EFFICIENT_MODEL,
-  KILO_AUTO_FRONTIER_MODEL,
-} from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import { autoModelTier } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import type { SavingsBaseline } from '@/lib/usage-analytics/savings-baseline';
 
 /** Confirmed Auto answers of one UTC day, subtask and alias, from the savings measures. */
@@ -42,16 +38,9 @@ export type SavingsEstimate = {
   notEstimatedCostMicrodollars: number;
 };
 
-// Balanced answers are estimated against the Efficient baseline.
-const ROUTER_BY_AUTO_MODEL: ReadonlyMap<string, AutoRouter> = new Map<string, AutoRouter>([
-  [KILO_AUTO_EFFICIENT_MODEL.id, 'efficient'],
-  [KILO_AUTO_BALANCED_MODEL.id, 'efficient'],
-  [KILO_AUTO_FRONTIER_MODEL.id, 'frontier'],
-]);
-
 /** The router whose baseline estimates an alias; null for Org Auto, custom pools and others. */
 export function savingsRouter(autoModel: string | null): AutoRouter | null {
-  return (autoModel !== null && ROUTER_BY_AUTO_MODEL.get(autoModel)) || null;
+  return autoModelTier(autoModel);
 }
 
 /** Baseline cost of one answer: the default pair's `avgCostUsd`, rounded to whole microdollars. */

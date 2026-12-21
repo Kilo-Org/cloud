@@ -5,9 +5,9 @@
  * `--var STS_URL:<issuer>`, so it verifies these tokens with `@kilocode/verify` exactly as it
  * verifies STS tokens when deployed. Nothing here is a real key or token.
  */
-import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { serviceClaims } from '@kilocode/sts-contracts/testing';
 import { UTS_FEED_AUDIENCE, UTS_FEED_READ_SCOPE, type FeedFetch } from '@kilocode/uts-contracts';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
@@ -62,19 +62,17 @@ export async function startFakeSts(port: number): Promise<FakeSts> {
     const key = options.foreignKey
       ? (await generateKeyPair('EdDSA', { crv: 'Ed25519' })).privateKey
       : privateKey;
-    return await new SignJWT({
-      client_id: workload,
-      req: workload,
+    const claims = serviceClaims({
+      issuer,
+      workload,
+      audience: options.audience ?? UTS_FEED_AUDIENCE,
       scope: options.scope ?? UTS_FEED_READ_SCOPE,
-      env: options.environment ?? 'development',
-    })
+      environment: options.environment ?? 'development',
+      issuedAt,
+      lifetimeSeconds: options.expired ? 180 : 300,
+    });
+    return await new SignJWT(claims)
       .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: KID })
-      .setIssuer(issuer)
-      .setAudience(options.audience ?? UTS_FEED_AUDIENCE)
-      .setSubject(`service:${workload}`)
-      .setJti(randomUUID())
-      .setIssuedAt(issuedAt)
-      .setExpirationTime(options.expired ? now - 120 : issuedAt + 300)
       .sign(key);
   };
 

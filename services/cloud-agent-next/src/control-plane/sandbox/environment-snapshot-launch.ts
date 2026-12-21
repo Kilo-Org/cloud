@@ -8,7 +8,7 @@ import {
   sameEnvironmentScope,
   type SessionEnvironmentReference,
 } from '../../environment-build/reference.js';
-import { isTerminal } from '../../environment-build/store.js';
+import { isEnvironmentBuildActive } from '../../shared/environment-build-status.js';
 import type {
   SnapshotProvider,
   SnapshotRestoreRequest,
@@ -215,7 +215,7 @@ function buildIdOf(resolution: SnapshotResolution): string | null {
 }
 
 function buildIsActive(resolution: SnapshotResolution): boolean {
-  return resolution.build != null && !isTerminal(resolution.build.state);
+  return resolution.build != null && isEnvironmentBuildActive(resolution.build.state);
 }
 
 function blockedEnvironment(

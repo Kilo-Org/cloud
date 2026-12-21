@@ -6,6 +6,10 @@ import {
   text,
   uniqueIndex,
 } from 'drizzle-orm/sqlite-core';
+import {
+  ENVIRONMENT_BUILD_OUTCOMES,
+  ENVIRONMENT_BUILD_PUBLIC_STATES,
+} from '../shared/environment-build-status.js';
 
 /**
  * Durable SQLite of one `EnvironmentBuild` Durable Object (one per environment
@@ -14,20 +18,10 @@ import {
  * snapshot descriptor. Nothing here is mirrored to PostgreSQL.
  */
 
-export const BUILD_STATES = [
-  'queued',
-  'preparing',
-  'capturing',
-  'publishing',
-  'stopping',
-  'succeeded',
-  'failed',
-  'canceled',
-  'obsolete',
-] as const;
+export const BUILD_STATES = ENVIRONMENT_BUILD_PUBLIC_STATES;
 export type BuildState = (typeof BUILD_STATES)[number];
 
-export const BUILD_OUTCOMES = ['succeeded', 'failed', 'canceled', 'obsolete'] as const;
+export const BUILD_OUTCOMES = ENVIRONMENT_BUILD_OUTCOMES;
 export type BuildOutcome = (typeof BUILD_OUTCOMES)[number];
 
 export const BUILD_TRIGGERS = ['manual', 'session'] as const;

@@ -10,11 +10,12 @@ import {
   environmentRecord,
   publishedSnapshot,
   secretReads,
-  BUILD_OUTCOMES,
-  BUILD_STATES,
-  type BuildOutcome,
   type BuildState,
 } from './sqlite-schema.js';
+import {
+  ENVIRONMENT_BUILD_ACTIVE_STATES,
+  ENVIRONMENT_BUILD_OUTCOMES,
+} from '../shared/environment-build-status.js';
 import {
   BUILD_HISTORY_RETENTION_MS,
   MAX_BUILD_LOG_BYTES,
@@ -48,18 +49,14 @@ export function parseBuildBillingAdmission(value: string | null): BuildBillingAd
   }
 }
 
-export const TERMINAL_STATES: readonly BuildState[] = BUILD_OUTCOMES;
-export const ACTIVE_STATES: readonly BuildState[] = BUILD_STATES.filter(
-  state => !isTerminal(state)
-);
+export const TERMINAL_STATES: readonly BuildState[] = ENVIRONMENT_BUILD_OUTCOMES;
+export const ACTIVE_STATES: readonly BuildState[] = ENVIRONMENT_BUILD_ACTIVE_STATES;
 const snapshotCleanupSchema = z.object({
   snapshot: publishedSnapshotSchema,
   nextAt: z.number().int().nonnegative(),
 });
 
-export function isTerminal(state: BuildState): state is BuildOutcome {
-  return (TERMINAL_STATES as readonly string[]).includes(state);
-}
+export { isEnvironmentBuildTerminal as isTerminal } from '../shared/environment-build-status.js';
 
 /**
  * The stored build input JSON. The reference is the environment scope, because a

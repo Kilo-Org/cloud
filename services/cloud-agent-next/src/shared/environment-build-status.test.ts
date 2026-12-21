@@ -222,6 +222,10 @@ describe('environment build status contracts', () => {
 
   it('reuses the canonical sandbox-sdk schemas instead of copying them', () => {
     expect(shared.ENVIRONMENT_BUILD_PUBLIC_STATES).toBe(canonical.ENVIRONMENT_BUILD_PUBLIC_STATES);
+    expect(shared.ENVIRONMENT_BUILD_OUTCOMES).toBe(canonical.ENVIRONMENT_BUILD_OUTCOMES);
+    expect(shared.ENVIRONMENT_BUILD_ACTIVE_STATES).toBe(canonical.ENVIRONMENT_BUILD_ACTIVE_STATES);
+    expect(shared.isEnvironmentBuildTerminal).toBe(canonical.isEnvironmentBuildTerminal);
+    expect(shared.isEnvironmentBuildActive).toBe(canonical.isEnvironmentBuildActive);
     expect(shared.environmentBuildSummarySchema).toBe(canonical.environmentBuildSummarySchema);
     expect(shared.environmentSnapshotSummarySchema).toBe(
       canonical.environmentSnapshotSummarySchema
@@ -231,6 +235,24 @@ describe('environment build status contracts', () => {
     expect(shared.environmentBuildAcceptedSchema).toBe(canonical.environmentBuildAcceptedSchema);
     expect(shared.environmentBuildCancelResultSchema).toBe(
       canonical.environmentBuildCancelResultSchema
+    );
+  });
+
+  it('partitions the canonical public states into active and terminal sets', () => {
+    const active: canonical.EnvironmentBuildState[] =
+      canonical.ENVIRONMENT_BUILD_PUBLIC_STATES.filter(state =>
+        canonical.isEnvironmentBuildActive(state)
+      );
+    const terminal: canonical.EnvironmentBuildState[] =
+      canonical.ENVIRONMENT_BUILD_PUBLIC_STATES.filter(state =>
+        canonical.isEnvironmentBuildTerminal(state)
+      );
+    expect(active).toEqual([...canonical.ENVIRONMENT_BUILD_ACTIVE_STATES]);
+    expect(terminal).toEqual([...canonical.ENVIRONMENT_BUILD_OUTCOMES]);
+    expect(active).toContain('stopping');
+    expect(active.filter(state => terminal.includes(state))).toEqual([]);
+    expect([...active, ...terminal].sort()).toEqual(
+      [...canonical.ENVIRONMENT_BUILD_PUBLIC_STATES].sort()
     );
   });
 

@@ -4,6 +4,7 @@ import {
   buildStageLabel,
   failureText,
   formatAge,
+  isBuildActive,
   setupBudgetWarning,
   stalenessText,
   type EnvironmentBuildStatus,
@@ -61,6 +62,15 @@ const PUBLISHED = {
 };
 
 describe('environment build display', () => {
+  it('derives build activity from the shared contract, keeping stopping active', () => {
+    expect(isBuildActive(summary({ state: 'queued' }))).toBe(true);
+    expect(isBuildActive(summary({ state: 'stopping' }))).toBe(true);
+    expect(isBuildActive(summary({ state: 'succeeded' }))).toBe(false);
+    expect(isBuildActive(summary({ state: 'failed' }))).toBe(false);
+    expect(isBuildActive(null)).toBe(false);
+    expect(isBuildActive(undefined)).toBe(false);
+  });
+
   it('names the active stage from the coordinator state and builder step', () => {
     expect(buildStageLabel(summary({ state: 'queued' }))).toBe('Queued');
     expect(buildStageLabel(summary({ step: 'setup' }))).toBe('Running setup commands');

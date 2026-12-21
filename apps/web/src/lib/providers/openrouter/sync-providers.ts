@@ -253,6 +253,17 @@ function applyOpenRouterPolicies(
   return mixedProvidersByModel;
 }
 
+function removeUnavailableModelVariants(
+  providerModelData: ProviderModelData,
+  unavailableModelIds: ReadonlySet<string>
+): void {
+  for (const data of providerModelData) {
+    data.models = data.models.filter(
+      model => !unavailableModelIds.has(getSnapshotModelVariantId(model))
+    );
+  }
+}
+
 /**
  * The snapshot the given alias targets produce. The injection helpers below rewrite the fan-out in
  * place, so every call works on its own copy: a refused promotion re-renders the snapshot from the
@@ -317,6 +328,10 @@ export async function renderProviders(params: {
   }
 
   injectSupportedFimModels(providerModelData);
+
+  // Remove before virtual model discovery and family deduplication so an unavailable
+  // :free card cannot hide or replace an available standard offering.
+  removeUnavailableModelVariants(providerModelData, unavailableModelIds);
 
   injectVirtualModels({
     providerModelData,

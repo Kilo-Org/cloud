@@ -24,9 +24,10 @@ import { SandboxStatusSessionIdSchema } from '@cloud-agent-shared/sandbox-status
 import { SESSION_ID_RE } from '@cloud-agent-shared/protocol';
 import {
   RuntimeProfileLimits,
+  RuntimeAgentSchema,
   RuntimeSkillsSchema,
-  RuntimeAgentsSchema,
 } from '@cloud-agent-shared/runtime-profile';
+import { PermissionConfigSchema } from '@kilocode/db/schema-types';
 import {
   MAX_ENCRYPTED_DATA_LENGTH,
   MAX_ENCRYPTED_DEK_LENGTH,
@@ -63,10 +64,7 @@ export {
   SandboxStatusSnapshotSchema as baseGetSandboxStatusNextOutputSchema,
   SANDBOX_STATUS_DETAIL_MESSAGES,
 } from '@cloud-agent-shared/sandbox-status';
-export {
-  RuntimeSkillSchema as runtimeSkillInputSchema,
-  RuntimeAgentSchema as runtimeAgentInputSchema,
-} from '@cloud-agent-shared/runtime-profile';
+export { RuntimeSkillSchema as runtimeSkillInputSchema } from '@cloud-agent-shared/runtime-profile';
 export {
   ListPreviewServicesOutputSchema as baseListPreviewServicesNextOutputSchema,
   type ListPreviewServicesOutput,
@@ -246,6 +244,30 @@ const mcpRemoteServerConfigSchema = z
   .strict();
 
 /**
+ * The shared runtime agent schema keeps `permission` flat and permissive so the
+ * persisted `MetadataSchema` inference stays tractable. The web boundary
+ * re-validates it with the authoritative `PermissionConfigSchema` so malformed
+ * permission configs fail at the tRPC boundary instead of reaching session
+ * preparation.
+ */
+export const runtimeAgentInputSchema = RuntimeAgentSchema.superRefine((agent, ctx) => {
+  if (agent.config.permission === undefined) return;
+  const parsed = PermissionConfigSchema.safeParse(agent.config.permission);
+  if (parsed.success) return;
+  for (const issue of parsed.error.issues) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['config', 'permission', ...issue.path],
+      message: issue.message,
+    });
+  }
+});
+
+const runtimeAgentsInputSchema = z
+  .array(runtimeAgentInputSchema)
+  .max(RuntimeProfileLimits.MAX_RUNTIME_AGENTS);
+
+/**
  * Agent mode accepted by every cloud-agent-next call that names one: create,
  * update, and a follow-up send. A mode is a slug, and `custom` is one of them —
  * it selects the session's stored `appendSystemPrompt`, so a session created in
@@ -389,7 +411,7 @@ const PrepareSessionSharedFields = {
   setupCommands: setupCommandsSchema.optional(),
   mcpServers: mcpServersRecordSchema(mcpServerConfigNextSchema).optional(),
   runtimeSkills: RuntimeSkillsSchema.optional(),
-  runtimeAgents: RuntimeAgentsSchema.optional(),
+  runtimeAgents: runtimeAgentsInputSchema.optional(),
   upstreamBranch: z.string().optional(),
   /** Start the new working branch from an existing pushed branch instead of the default. */
   baseBranch: z.string().min(1).max(256).optional(),

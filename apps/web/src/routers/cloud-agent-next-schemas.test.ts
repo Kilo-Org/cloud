@@ -1396,6 +1396,21 @@ describe('basePrepareSessionNextSchema config caps', () => {
     );
   });
 
+  it('validates runtime agent permissions at the web boundary', () => {
+    const withPermission = (permission: unknown) => ({
+      runtimeAgents: [{ slug: 'my-agent', name: 'Custom', config: { permission } }],
+    });
+
+    expect(accepts(withPermission('allow'))).toBe(true);
+    expect(accepts(withPermission({ edit: 'deny', bash: { 'git *': 'ask' } }))).toBe(true);
+    expect(accepts(withPermission({ edit: null }))).toBe(true);
+
+    expect(accepts(withPermission('sometimes'))).toBe(false);
+    expect(accepts(withPermission({ edit: 'sometimes' }))).toBe(false);
+    expect(accepts(withPermission({ bash: { 'git *': true } }))).toBe(false);
+    expect(accepts(withPermission(['allow']))).toBe(false);
+  });
+
   it('caps environment variables at 50 entries', () => {
     expect(accepts({ envVars: entries(50) })).toBe(true);
     expect(accepts({ envVars: entries(51) })).toBe(false);

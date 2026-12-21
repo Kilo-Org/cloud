@@ -73,8 +73,8 @@ export async function sendBackchannelLogout(
         signal,
       })
     );
-    // Drain/cancel body to avoid hanging connections in Workers.
-    await response.body?.cancel();
+    // Cancel body without awaiting outside the fetch timeout so a 2xx cannot turn into network_error.
+    void response.body?.cancel().catch(() => undefined);
     if (response.status >= 200 && response.status < 300) {
       return { clientId: target.clientId, status: 'sent', httpStatus: response.status };
     }

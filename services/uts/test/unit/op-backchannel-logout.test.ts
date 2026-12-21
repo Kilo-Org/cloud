@@ -34,6 +34,8 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
       expect(backchannelLogoutUriOfDocument(valid.data)).toBe(LOGOUT_URI);
     }
 
+    // Non-canonical or unsafe backchannel_logout_uri values never brick the CIMD document itself,
+    // while backchannelLogoutUriOfDocument fails closed (`null`) at outbound dispatch time.
     for (const badUri of [
       'http://rp.example.com/logout',
       'https://127.0.0.1/logout',
@@ -49,7 +51,7 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
         redirect_uris: ['https://rp.example.com/callback'],
         backchannel_logout_uri: badUri,
       });
-      expect(parsed.success).toBe(false);
+      expect(parsed.success).toBe(true);
       expect(backchannelLogoutUriOfDocument({ backchannel_logout_uri: badUri })).toBeNull();
     }
   });

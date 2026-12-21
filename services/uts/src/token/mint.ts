@@ -171,7 +171,8 @@ export async function idTokenClaims(
   clientId: string,
   minted: Minted,
   accessToken: string,
-  nowSeconds: number
+  nowSeconds: number,
+  sid?: string
 ): Promise<SignableIdTokenClaims> {
   const digest = new Uint8Array(
     await crypto.subtle.digest('SHA-512', new TextEncoder().encode(accessToken))
@@ -188,6 +189,7 @@ export async function idTokenClaims(
     ...(amr.length === 0 ? {} : { amr }),
     acr: acrOfAmr(minted.amr),
     ...(oidc?.nonce == null ? {} : { nonce: oidc.nonce }),
+    ...(sid === undefined ? {} : { sid }),
     at_hash: base64url(digest.subarray(0, 32)),
     ...(oidc?.email == null
       ? {}

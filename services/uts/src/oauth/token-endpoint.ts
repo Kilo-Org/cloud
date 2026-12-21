@@ -748,12 +748,15 @@ async function signIdToken(
   signed: SignedMint
 ): Promise<string | Response> {
   if (deps.signIdToken === undefined) return oauthError('server_error', 500);
+  // OIDC Back-Channel Logout 1.0 §2.4: bind `sid` to the grant family id inside `idTokenClaims`
+  // so every ID Token (including re-signs across key rotations) carries it.
   const claims = await idTokenClaims(
     deps.config,
     clientId,
     minted,
     signed.tokens[0],
-    Math.floor(signed.nowMs / 1000)
+    Math.floor(signed.nowMs / 1000),
+    grantId
   ).catch((error: unknown) => {
     console.error(
       JSON.stringify({ event: 'uts.token.id_token_claims_refused', error: String(error) })
@@ -761,7 +764,7 @@ async function signIdToken(
     return null;
   });
   if (claims === null) return oauthError('server_error', 500);
-  const result = await deps.signIdToken(grantId, { ...claims, sid: grantId });
+  const result = await deps.signIdToken(grantId, claims);
   if (result.status === 'unavailable') return temporarilyUnavailable();
   if (result.status === 'misconfigured') return oauthError('server_error', 500);
   return result.token;

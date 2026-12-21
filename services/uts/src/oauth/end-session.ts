@@ -5,6 +5,7 @@ import {
 } from '@kilocode/uts-contracts';
 import type { AccessTokenKeys } from '../account/bearer';
 import type { UtsConfig } from '../env';
+import type { FeedEntry } from '../revocation/entries';
 import type { FeedPublish } from '../revocation/publish';
 import { requestNetwork } from '../signin/network';
 import { ipv6LoopbackRedirectPage, logoutConfirmPage, messagePage } from '../signin/pages';
@@ -278,24 +279,26 @@ export async function handleEndSession(request: Request, deps: EndSessionDeps): 
   if (posted.status !== 'present' || posted.value !== binding) {
     return confirmation(binding, false);
   }
+  let entries: FeedEntry[] = [];
   let logoutTargets: BackchannelLogoutTarget[] = [];
   try {
     const hash = await sha256(cookie);
-    if (deps.signLogoutToken !== undefined) {
-      logoutTargets = await deps.signInStore(async store =>
-        store.listBackchannelLogoutTargets === undefined
-          ? []
-          : await store.listBackchannelLogoutTargets(hash)
-      );
-    }
-    const entries = await deps.signInStore(store =>
-      store.endSession(deps.config.environment, hash)
+    const ended = await deps.signInStore(async store =>
+      deps.signLogoutToken !== undefined && store.endSessionWithBackchannelLogouts !== undefined
+        ? await store.endSessionWithBackchannelLogouts(deps.config.environment, hash)
+        : {
+            feedEntries: await store.endSession(deps.config.environment, hash),
+            targets: [] as BackchannelLogoutTarget[],
+          }
     );
-    if ((await deps.publish(entries)) === 'unpublished') return confirmation(binding, true);
+    entries = ended.feedEntries;
+    logoutTargets = ended.targets;
   } catch (error) {
     if (classifyFailure(error, 'end_session') === 'retryable') return confirmation(binding, true);
     return refusal('Signing out could not complete because of a server error.', 500);
   }
+  // Dispatch back-channel Logout Tokens as soon as the session/family revocation commits, even if
+  // revocation-feed publishing needs a retry, so notifications are never lost across a retry.
   if (deps.signLogoutToken !== undefined && logoutTargets.length > 0) {
     const work = dispatchBackchannelLogouts(logoutTargets, {
       config: deps.config,
@@ -304,6 +307,12 @@ export async function handleEndSession(request: Request, deps: EndSessionDeps): 
     });
     if (deps.waitUntil !== undefined) deps.waitUntil(work);
     else await work;
+  }
+  try {
+    if ((await deps.publish(entries)) === 'unpublished') return confirmation(binding, true);
+  } catch (error) {
+    if (classifyFailure(error, 'end_session') === 'retryable') return confirmation(binding, true);
+    return refusal('Signing out could not complete because of a server error.', 500);
   }
   return finish(request, checked, endSessionCookie());
 }

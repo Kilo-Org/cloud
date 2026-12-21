@@ -2981,4 +2981,98 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
     );
     expect(remaining.rows.map(r => r.client_id)).toEqual([consentedId]);
   });
+
+  it('endSessionWithBackchannelLogouts scopes to the ended browser session, revokes OIDC families atomically, and skips non-OIDC/other-session families', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionATokenHash = await browserSession(accountId);
+    const sessionBTokenHash = await browserSession(accountId);
+
+    const { rows: sessionRows } = await owner.query<{ id: string; token_hash: Buffer }>(
+      `SELECT id, token_hash FROM uts.browser_sessions WHERE account_id = $1`,
+      [accountId]
+    );
+    const sessionAId = sessionRows.find(r => r.token_hash.equals(sessionATokenHash))!.id;
+    const sessionBId = sessionRows.find(r => r.token_hash.equals(sessionBTokenHash))!.id;
+
+    const logoutUri = 'https://rp.example.com/oidc/backchannel-logout';
+    const seedFamily = async (browserSessionId: string, scopes: string[]) => {
+      const clientId = `https://rp-${randomUUID().slice(0, 8)}.example.com/client.json`;
+      await owner.query(
+        `INSERT INTO uts.third_party_clients
+           (client_id, name, redirect_uris, document, cache_expires_at, cache_seconds, status)
+         VALUES ($1, 'OIDC RP', ARRAY['https://rp.example.com/cb']::text[], $2::jsonb, now() + interval '1 hour', 3600, 'active')`,
+        [
+          clientId,
+          JSON.stringify({
+            client_id: clientId,
+            client_name: 'OIDC RP',
+            redirect_uris: ['https://rp.example.com/cb'],
+            backchannel_logout_uri: logoutUri,
+            backchannel_logout_session_supported: true,
+          }),
+        ]
+      );
+      const {
+        rows: [{ id: gatePassId }],
+      } = await owner.query<{ id: string }>(
+        `INSERT INTO uts.gate_passes
+           (account_id, browser_session_id, tier, action, required_by, satisfied_by, status, expires_at, consumed_at)
+         VALUES ($1, $2, 'b', 'third_party_approve', 'policy', 'recent_sign_in', 'consumed', now() + interval '5 minutes', now())
+         RETURNING id`,
+        [accountId, browserSessionId]
+      );
+      const {
+        rows: [{ id: consentId }],
+      } = await owner.query<{ id: string }>(
+        `INSERT INTO uts.third_party_consents
+           (account_id, client_id, scopes, gate_pass_id)
+         VALUES ($1, $2, $3::text[], $4)
+         RETURNING id`,
+        [accountId, clientId, scopes, gatePassId]
+      );
+      const {
+        rows: [{ id: familyId }],
+      } = await owner.query<{ id: string }>(
+        `INSERT INTO uts.third_party_grant_families
+           (account_id, client_id, consent_id, scopes, auth_time, amr, expires_at)
+         VALUES ($1, $2, $3, $4::text[], now(), ARRAY['passkey']::uts.auth_method[], now() + interval '30 days')
+         RETURNING id`,
+        [accountId, clientId, consentId, scopes]
+      );
+      return { clientId, familyId };
+    };
+
+    // Session A has one OIDC family and one non-OIDC family; Session B has another OIDC family.
+    const { clientId: rpClientA, familyId: oidcFamilyA } = await seedFamily(sessionAId, [
+      'uts:openid',
+      'uts:openid.email',
+    ]);
+    const { familyId: nonOidcFamilyA } = await seedFamily(sessionAId, [
+      KILO_GATEWAY_INFERENCE_SCOPE,
+    ]);
+    const { familyId: oidcFamilyB } = await seedFamily(sessionBId, ['uts:openid']);
+
+    const ended = await signIn.endSessionWithBackchannelLogouts!(environment, sessionATokenHash);
+    expect(ended.targets).toEqual([
+      {
+        clientId: rpClientA,
+        subject: accountId,
+        sid: oidcFamilyA,
+        backchannelLogoutUri: logoutUri,
+      },
+    ]);
+    // Only oidcFamilyA was revoked; nonOidcFamilyA and oidcFamilyB stay active.
+    const { rows: statuses } = await owner.query<{ id: string; status: string }>(
+      `SELECT id, status FROM uts.third_party_grant_families WHERE id = ANY($1::uuid[])`,
+      [[oidcFamilyA, nonOidcFamilyA, oidcFamilyB]]
+    );
+    const byId = new Map(statuses.map(r => [r.id, r.status]));
+    expect(byId.get(oidcFamilyA)).toBe('revoked');
+    expect(byId.get(nonOidcFamilyA)).toBe('active');
+    expect(byId.get(oidcFamilyB)).toBe('active');
+
+    // Retrying endSessionWithBackchannelLogouts returns no duplicate targets.
+    const retry = await signIn.endSessionWithBackchannelLogouts!(environment, sessionATokenHash);
+    expect(retry.targets).toEqual([]);
+  });
 });

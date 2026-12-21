@@ -21,7 +21,10 @@ import {
   type OrgAuthorityAnswer,
   type OrgsDirectory,
 } from '../sso-authority/ports';
-import { endIssuerBrowserSession } from '../bff/session-end';
+import {
+  endIssuerBrowserSession,
+  endIssuerBrowserSessionWithBackchannelLogouts,
+} from '../bff/session-end';
 import {
   resolvePersonalGrantSso,
   type PersonalDomainSsoMode,
@@ -36,14 +39,8 @@ import {
   withIdentityStore,
 } from '../db/client';
 import type { authMethod, webauthnCeremony } from '../db/tables';
-import { and, eq, gt, sql } from 'drizzle-orm';
-import { browserSessions, thirdPartyClients, thirdPartyGrantFamilies } from '../db/schema';
 import type { DeviceContext } from '../grants/store';
-import {
-  MAX_BACKCHANNEL_LOGOUT_TARGETS,
-  type BackchannelLogoutTarget,
-} from '../oauth/backchannel-logout-dispatch';
-import { backchannelLogoutUriOfDocument } from '../third-party/metadata';
+import type { BackchannelLogoutTarget } from '../oauth/backchannel-logout-dispatch';
 import type { DpopProof } from '../oauth/dpop';
 import type { FeedEntry } from '../revocation/entries';
 import type { ScopeRegistry } from '../scopes/policy';
@@ -476,7 +473,10 @@ export type SignInStore = {
     options?: Pick<IssuerSessionRead, 'renew'>
   ): Promise<CliOrgPreflight>;
   endSession(environment: UtsEnvironment, sessionTokenHash: Uint8Array): Promise<FeedEntry[]>;
-  listBackchannelLogoutTargets?(sessionTokenHash: Uint8Array): Promise<BackchannelLogoutTarget[]>;
+  endSessionWithBackchannelLogouts?(
+    environment: UtsEnvironment,
+    sessionTokenHash: Uint8Array
+  ): Promise<{ feedEntries: FeedEntry[]; targets: BackchannelLogoutTarget[] }>;
   createChallenge(input: ChallengeInput): Promise<ChallengeResult>;
   /** Stores the single-use challenge of one native email start (design 5.5). */
   createEmailChallenge(input: {
@@ -813,59 +813,15 @@ export function identityStoreSignIn(
         invalidateSessionSso(sessionTokenHash);
       }
     },
-    listBackchannelLogoutTargets: async sessionTokenHash => {
-      const hash = Buffer.from(
-        sessionTokenHash.buffer,
-        sessionTokenHash.byteOffset,
-        sessionTokenHash.byteLength
-      );
-      return await store.drizzle(async db => {
-        const rows = await db
-          .select({
-            clientId: thirdPartyGrantFamilies.clientId,
-            subject: thirdPartyGrantFamilies.accountId,
-            sid: thirdPartyGrantFamilies.id,
-            document: thirdPartyClients.document,
-          })
-          .from(browserSessions)
-          .innerJoin(
-            thirdPartyGrantFamilies,
-            and(
-              eq(thirdPartyGrantFamilies.accountId, browserSessions.accountId),
-              eq(thirdPartyGrantFamilies.status, 'active'),
-              gt(thirdPartyGrantFamilies.expiresAt, sql`now()`)
-            )
-          )
-          .innerJoin(
-            thirdPartyClients,
-            and(
-              eq(thirdPartyClients.clientId, thirdPartyGrantFamilies.clientId),
-              eq(thirdPartyClients.status, 'active')
-            )
-          )
-          .where(
-            and(
-              eq(browserSessions.tokenHash, hash),
-              eq(browserSessions.status, 'active'),
-              gt(browserSessions.expiresAt, sql`now()`),
-              sql`${thirdPartyClients.document} ? 'backchannel_logout_uri'`
-            )
-          )
-          .limit(MAX_BACKCHANNEL_LOGOUT_TARGETS);
-        const targets: BackchannelLogoutTarget[] = [];
-        for (const row of rows) {
-          const uri = backchannelLogoutUriOfDocument(row.document);
-          if (uri !== null) {
-            targets.push({
-              clientId: row.clientId,
-              subject: row.subject,
-              sid: row.sid,
-              backchannelLogoutUri: uri,
-            });
-          }
-        }
-        return targets;
-      });
+    endSessionWithBackchannelLogouts: async (environment, sessionTokenHash) => {
+      invalidateSessionSso(sessionTokenHash);
+      try {
+        return await store.transaction(tx =>
+          endIssuerBrowserSessionWithBackchannelLogouts(tx, environment, sessionTokenHash)
+        );
+      } finally {
+        invalidateSessionSso(sessionTokenHash);
+      }
     },
 
     createChallenge: async input => {

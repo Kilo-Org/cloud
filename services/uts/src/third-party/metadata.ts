@@ -351,15 +351,13 @@ export const ClientMetadataSchema = z
         ),
       })
       .optional(),
-    /** OIDC Back-Channel Logout 1.0 §2.2: public HTTPS URI receiving `logout_token` POSTs. */
-    backchannel_logout_uri: z
-      .string()
-      .refine(
-        uri => clientIdUrlProblem(uri) === null,
-        'backchannel_logout_uri must be a canonical public HTTPS URL without query, fragment, or credentials'
-      )
-      .optional(),
-    backchannel_logout_session_supported: z.boolean().optional(),
+    /**
+     * OIDC Back-Channel Logout 1.0 §2.2: optional RP logout endpoint. Parsed leniently so an
+     * existing CIMD document with a spec-legal query/port URI never fails client registration;
+     * outbound dispatch re-validates strictly through `backchannelLogoutUriOfDocument`.
+     */
+    backchannel_logout_uri: z.string().optional().catch(undefined),
+    backchannel_logout_session_supported: z.boolean().optional().catch(undefined),
     grant_types: z
       .array(z.string())
       .transform(types => types.filter(isSupportedGrantType))

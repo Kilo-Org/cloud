@@ -1,17 +1,30 @@
 import { KILO_WEB_CLIENT_ID, UTS_FIRST_PARTY_CLIENTS } from '@kilocode/uts-contracts';
-import { and, eq, inArray, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
   auditEvents,
   authorizationCodes,
   browserSessions,
   deviceCodes,
+  gatePasses,
   refreshGrants,
   revocations,
+  thirdPartyClients,
+  thirdPartyConsents,
+  thirdPartyGrantFamilies,
   workflowGrants,
 } from '../db/schema';
-import { type FeedMode, revokeFirstPartyGrants } from '../grants/end';
-import { StoredFeedEntrySchema } from '../revocation/entries';
+import {
+  type FeedMode,
+  recordThirdPartyFamilyRevocations,
+  revokeFirstPartyGrants,
+} from '../grants/end';
+import {
+  MAX_BACKCHANNEL_LOGOUT_TARGETS,
+  type BackchannelLogoutTarget,
+} from '../oauth/backchannel-logout-dispatch';
+import { backchannelLogoutUriOfDocument } from '../third-party/metadata';
+import { type FeedEntry, StoredFeedEntrySchema } from '../revocation/entries';
 import {
   feedEntriesOfTransaction,
   feedEntrySelection,
@@ -183,6 +196,130 @@ export async function endIssuerBrowserSession(
   }
   const [named] = await tx.select({ id: browserSessions.id }).from(browserSessions).where(match);
   return named ? liveFeedEntries(tx, 'session', named.id) : [];
+}
+
+/**
+ * Ends the issuer browser session and atomically revokes active OIDC third-party grant families
+ * bound to that browser session (via `third_party_consents.gate_pass_id -> gate_passes.browser_session_id`)
+ * whose clients publish a valid `backchannel_logout_uri`. Returns both the revocation feed entries
+ * (browser session + revoked grant families) and the Logout Token targets to dispatch.
+ */
+export type SessionEndWithBackchannelLogouts = {
+  feedEntries: FeedEntry[];
+  targets: BackchannelLogoutTarget[];
+};
+
+export async function endIssuerBrowserSessionWithBackchannelLogouts(
+  tx: UtsDb,
+  environment: string,
+  tokenHash: Uint8Array
+): Promise<SessionEndWithBackchannelLogouts> {
+  const match = eq(browserSessions.tokenHash, byteaParameter(tokenHash));
+  const [ended] = await tx
+    .update(browserSessions)
+    .set(endedAt)
+    .where(and(match, eq(browserSessions.status, 'active')))
+    .returning({ id: browserSessions.id, accountId: browserSessions.accountId });
+  if (!ended) {
+    const [named] = await tx.select({ id: browserSessions.id }).from(browserSessions).where(match);
+    return {
+      feedEntries: named ? await liveFeedEntries(tx, 'session', named.id) : [],
+      targets: [],
+    };
+  }
+  await auditEnd(tx, environment, ended, 'current_session', 1, false);
+  const sessionEntries = await liveFeedEntries(tx, 'session', ended.id);
+
+  // Scope strictly to active OIDC families authorized through this browser session's gate pass,
+  // ordered newest-first, reading extra candidates so malformed stored URIs cannot starve valid ones.
+  const rows = await tx
+    .select({
+      clientId: thirdPartyGrantFamilies.clientId,
+      subject: sql<string>`coalesce(${thirdPartyGrantFamilies.serviceAccountId}, ${thirdPartyGrantFamilies.accountId})`,
+      sid: thirdPartyGrantFamilies.id,
+      document: thirdPartyClients.document,
+    })
+    .from(thirdPartyGrantFamilies)
+    .innerJoin(thirdPartyConsents, eq(thirdPartyConsents.id, thirdPartyGrantFamilies.consentId))
+    .innerJoin(
+      gatePasses,
+      and(eq(gatePasses.id, thirdPartyConsents.gatePassId), eq(gatePasses.browserSessionId, ended.id))
+    )
+    .innerJoin(
+      thirdPartyClients,
+      and(
+        eq(thirdPartyClients.clientId, thirdPartyGrantFamilies.clientId),
+        eq(thirdPartyClients.status, 'active')
+      )
+    )
+    .where(
+      and(
+        eq(thirdPartyGrantFamilies.accountId, ended.accountId),
+        eq(thirdPartyGrantFamilies.status, 'active'),
+        gt(thirdPartyGrantFamilies.expiresAt, sql`now()`),
+        sql`${thirdPartyGrantFamilies.scopes} && ARRAY['uts:openid', 'uts:openid.email']::text[]`,
+        sql`${thirdPartyClients.document} ? 'backchannel_logout_uri'`
+      )
+    )
+    .orderBy(desc(thirdPartyGrantFamilies.createdAt))
+    .limit(MAX_BACKCHANNEL_LOGOUT_TARGETS * 2);
+
+  const targets: BackchannelLogoutTarget[] = [];
+  let truncated = false;
+  for (const row of rows) {
+    const uri = backchannelLogoutUriOfDocument(row.document);
+    if (uri === null) continue;
+    if (targets.length >= MAX_BACKCHANNEL_LOGOUT_TARGETS) {
+      truncated = true;
+      break;
+    }
+    targets.push({
+      clientId: row.clientId,
+      subject: row.subject,
+      sid: row.sid,
+      backchannelLogoutUri: uri,
+    });
+  }
+  if (truncated) {
+    console.warn(
+      JSON.stringify({
+        event: 'uts.backchannel_logout.truncated',
+        limit: MAX_BACKCHANNEL_LOGOUT_TARGETS,
+      })
+    );
+  }
+  if (targets.length === 0) {
+    return { feedEntries: sessionEntries, targets: [] };
+  }
+
+  // OIDC Back-Channel Logout 1.0 §2.7: revoke the notified grant families atomically with session
+  // end so their refresh tokens cannot continue minting access tokens for a logged-out `sid`.
+  const targetIds = targets.map(target => target.sid);
+  const revoked = await tx
+    .update(thirdPartyGrantFamilies)
+    .set({
+      status: 'revoked',
+      revokedAt: sql`now()`,
+      revokeReason: 'user_revoke',
+    })
+    .where(
+      and(
+        inArray(thirdPartyGrantFamilies.id, targetIds),
+        eq(thirdPartyGrantFamilies.status, 'active')
+      )
+    )
+    .returning({ id: thirdPartyGrantFamilies.id });
+  const revokedSet = new Set(revoked.map(row => row.id));
+  const revokedIds = targetIds.filter(id => revokedSet.has(id));
+  if (revokedIds.length === 0) {
+    return { feedEntries: sessionEntries, targets: [] };
+  }
+  await recordThirdPartyFamilyRevocations(tx, revokedIds);
+  const familyEntries = await liveFeedEntries(tx, 'third_party_family', revokedIds);
+  return {
+    feedEntries: [...sessionEntries, ...familyEntries],
+    targets: targets.filter(target => revokedSet.has(target.sid)),
+  };
 }
 
 export async function revokeWebDevice(

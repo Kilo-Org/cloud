@@ -5,6 +5,7 @@ import { getKnownStripePriceIdsForKiloPass } from '@kilocode/web-shared/lib/kilo
 import { getKnownStripePriceIdsForKiloClaw } from '@kilocode/web-shared/lib/kiloclaw/stripe-price-ids.server';
 import { SEAT_PRODUCT_IDS } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
 import {
+  markServiceFeeAssessmentCharged,
   prepareServiceFeeAssessmentDecision,
   upsertServiceFeeAssessment,
   type ServiceFeeAssessmentRecord,
@@ -18,6 +19,7 @@ import {
   SERVICE_FEE_VERSION,
 } from '@kilocode/web-shared/lib/service-fees/constants';
 import {
+  createServiceFeeInvoiceItemIdempotencyKey,
   handleKiloPassInvoiceCreated,
   SERVICE_FEE_FAILURE_APPLICATION,
   type KiloPassInvoiceCreatedDependencies,
@@ -193,6 +195,111 @@ function deps(
     sendAlert: jest.fn(async () => undefined),
     ...overrides,
   };
+}
+
+function feeInvoiceLine(input: {
+  lineId: string;
+  invoiceItemId: string;
+  amount: number;
+  assessmentKey: string;
+}): Stripe.InvoiceLineItem {
+  return invoiceLine({
+    id: input.lineId,
+    amount: input.amount,
+    parent: {
+      invoice_item_details: { invoice_item: input.invoiceItemId },
+    } as Stripe.InvoiceLineItem['parent'],
+    metadata: {
+      type: SERVICE_FEE_METADATA_TYPE,
+      serviceFeeVersion: SERVICE_FEE_VERSION,
+      serviceFeeAssessmentKey: input.assessmentKey,
+      serviceFeeRateBasisPoints: String(SERVICE_FEE_RATE_BASIS_POINTS),
+    },
+  });
+}
+
+function createFeeAttachmentStripe(
+  options: {
+    initialLines?: Stripe.InvoiceLineItem[];
+    onCreate?: (params: Stripe.InvoiceItemCreateParams) => Promise<void> | void;
+  } = {}
+) {
+  const lines = options.initialLines ?? [pricedLine(KILO_PASS_PRICE_ID, 4_900, { id: 'il_pass' })];
+  const items: Array<Pick<Stripe.InvoiceItem, 'id' | 'amount'>> = [];
+  const idempotent = new Map<string, Promise<Pick<Stripe.InvoiceItem, 'id' | 'amount'>>>();
+  const createCalls: Array<{
+    params: Stripe.InvoiceItemCreateParams;
+    idempotencyKey?: string;
+  }> = [];
+  const listLineItems = jest.fn<KiloPassInvoiceCreatedStripe['invoices']['listLineItems']>(
+    async () => ({ data: [...lines], has_more: false })
+  );
+  const create = jest.fn(
+    async (
+      params: Stripe.InvoiceItemCreateParams,
+      requestOptions?: Stripe.RequestOptions
+    ): Promise<Pick<Stripe.InvoiceItem, 'id' | 'amount'>> => {
+      const idempotencyKey = requestOptions?.idempotencyKey;
+      createCalls.push({ params, idempotencyKey });
+      if (idempotencyKey) {
+        const replay = idempotent.get(idempotencyKey);
+        if (replay) return replay;
+      }
+      const work = (async () => {
+        await options.onCreate?.(params);
+        const item = { id: `ii_fee_${items.length + 1}`, amount: params.amount ?? 0 };
+        items.push(item);
+        const metadata = params.metadata;
+        const assessmentKey =
+          metadata && typeof metadata !== 'string' ? metadata.serviceFeeAssessmentKey : undefined;
+        if (typeof assessmentKey === 'string') {
+          lines.push(
+            feeInvoiceLine({
+              lineId: `il_${item.id}`,
+              invoiceItemId: item.id,
+              amount: item.amount,
+              assessmentKey,
+            })
+          );
+        }
+        return item;
+      })();
+      if (idempotencyKey) idempotent.set(idempotencyKey, work);
+      return work;
+    }
+  );
+  return {
+    stripe: stripeClient({
+      createInvoiceItem: { create },
+      listLineItems,
+    }),
+    items,
+    createCalls,
+    create,
+    listLineItems,
+  };
+}
+
+async function seedPendingInvoiceAssessment(
+  store: ServiceFeeAssessmentStore,
+  invoiceId: string
+): Promise<string> {
+  const assessmentKey = createInvoiceServiceFeeAssessmentKey(invoiceId);
+  const decision = await prepareServiceFeeAssessmentDecision({
+    assessmentKey,
+    flow: 'personal_kilo_pass',
+    currency: 'usd',
+    eligibilityCreatedAt: new Date(ACTIVATION * 1000),
+    eligibleSubtotalMinor: 4_900,
+    kiloUserId: 'user_1',
+    stripeCustomerId: 'cus_1',
+  });
+  await upsertServiceFeeAssessment({
+    store,
+    decision,
+    stripeIds: { stripeInvoiceId: invoiceId, stripeCustomerId: 'cus_1' },
+  });
+  return assessmentKey;
 }
 
 describe('handleKiloPassInvoiceCreated', () => {
@@ -694,6 +801,185 @@ describe('handleKiloPassInvoiceCreated', () => {
     expect(missed.assessment?.outcome).toBe('missed');
     expect(retry.assessment?.outcome).toBe('missed');
     expect(missedCreate).not.toHaveBeenCalled();
+  });
+
+  test('concurrent duplicate invoice.created deliveries attach a single service-fee item', async () => {
+    const store = createMemoryAssessmentStore();
+    const sendAlert = jest.fn(async () => undefined);
+    const fake = createFeeAttachmentStripe();
+    let taxCalls = 0;
+    let releaseTax!: () => void;
+    const taxGate = new Promise<void>(resolve => {
+      releaseTax = resolve;
+    });
+    const resolveTaxInput: NonNullable<
+      KiloPassInvoiceCreatedDependencies['resolveTaxInput']
+    > = async () => {
+      taxCalls += 1;
+      if (taxCalls === 2) releaseTax();
+      await taxGate;
+      return { source: 'inline_inherit' };
+    };
+    const sharedDeps = deps({ resolveTaxInput, sendAlert });
+
+    const [first, second] = await Promise.all([
+      handleKiloPassInvoiceCreated({
+        invoice: draftInvoice(),
+        stripe: fake.stripe,
+        store,
+        deps: sharedDeps,
+      }),
+      handleKiloPassInvoiceCreated({
+        invoice: draftInvoice(),
+        stripe: fake.stripe,
+        store,
+        deps: sharedDeps,
+      }),
+    ]);
+
+    expect(fake.items).toHaveLength(1);
+    expect(first).toMatchObject({
+      status: 'charged',
+      assessment: { outcome: 'charged', stripeInvoiceFeeItemId: 'ii_fee_1' },
+    });
+    expect(second).toMatchObject({
+      status: 'charged',
+      assessment: { outcome: 'charged', stripeInvoiceFeeItemId: 'ii_fee_1' },
+    });
+    const expectedKey = createServiceFeeInvoiceItemIdempotencyKey(
+      createInvoiceServiceFeeAssessmentKey('in_test')
+    );
+    expect(fake.createCalls.map(call => call.idempotencyKey)).toEqual([expectedKey, expectedKey]);
+    expect(sendAlert).not.toHaveBeenCalled();
+  });
+
+  test('retry after idempotency expiry reuses a live fee line on the invoice', async () => {
+    const invoiceId = 'in_retry';
+    const store = createMemoryAssessmentStore();
+    const assessmentKey = await seedPendingInvoiceAssessment(store, invoiceId);
+    const fake = createFeeAttachmentStripe({
+      initialLines: [
+        pricedLine(KILO_PASS_PRICE_ID, 4_900, { id: 'il_pass' }),
+        feeInvoiceLine({
+          lineId: 'il_existing_fee',
+          invoiceItemId: 'ii_existing_fee',
+          amount: 245,
+          assessmentKey,
+        }),
+      ],
+    });
+    const sendAlert = jest.fn(async () => undefined);
+
+    const result = await handleKiloPassInvoiceCreated({
+      invoice: draftInvoice({ id: invoiceId }),
+      stripe: fake.stripe,
+      store,
+      deps: deps({
+        sendAlert,
+        resolveTaxInput: async () => ({ source: 'inline_inherit' }),
+      }),
+    });
+
+    expect(result).toMatchObject({
+      status: 'charged',
+      assessment: {
+        assessmentKey,
+        outcome: 'charged',
+        chargedFeeMinor: 245,
+        stripeInvoiceFeeItemId: 'ii_existing_fee',
+      },
+    });
+    expect(fake.listLineItems).toHaveBeenCalledWith(
+      invoiceId,
+      expect.objectContaining({ limit: expect.any(Number) })
+    );
+    expect(fake.create).not.toHaveBeenCalled();
+    expect(sendAlert).not.toHaveBeenCalled();
+  });
+
+  test('returns committed concurrent charge instead of a missed alert when Stripe create fails', async () => {
+    const invoiceId = 'in_conflict_create';
+    const store = createMemoryAssessmentStore();
+    const assessmentKey = await seedPendingInvoiceAssessment(store, invoiceId);
+    const fake = createFeeAttachmentStripe({
+      onCreate: async () => {
+        await markServiceFeeAssessmentCharged({
+          store,
+          assessmentKey,
+          chargedFeeMinor: 245,
+          stripeIds: {
+            stripeInvoiceId: invoiceId,
+            stripeCustomerId: 'cus_1',
+            stripeInvoiceFeeItemId: 'ii_winner',
+          },
+          now: new Date(ACTIVATION * 1000),
+        });
+        throw new Error('stripe_timeout');
+      },
+    });
+    const sendAlert = jest.fn(async () => undefined);
+
+    const result = await handleKiloPassInvoiceCreated({
+      invoice: draftInvoice({ id: invoiceId }),
+      stripe: fake.stripe,
+      store,
+      deps: deps({
+        sendAlert,
+        resolveTaxInput: async () => ({ source: 'inline_inherit' }),
+      }),
+    });
+
+    expect(result).toMatchObject({
+      status: 'charged',
+      assessment: {
+        assessmentKey,
+        outcome: 'charged',
+        stripeInvoiceFeeItemId: 'ii_winner',
+      },
+    });
+    expect(sendAlert).not.toHaveBeenCalled();
+  });
+
+  test('returns committed concurrent charge instead of a missed alert when recording the charge conflicts', async () => {
+    const invoiceId = 'in_conflict_mark';
+    const store = createMemoryAssessmentStore();
+    const assessmentKey = await seedPendingInvoiceAssessment(store, invoiceId);
+    const fake = createFeeAttachmentStripe({
+      onCreate: async () => {
+        await markServiceFeeAssessmentCharged({
+          store,
+          assessmentKey,
+          chargedFeeMinor: 245,
+          stripeIds: {
+            stripeInvoiceId: invoiceId,
+            stripeCustomerId: 'cus_1',
+            stripeInvoiceFeeItemId: 'ii_winner',
+          },
+          now: new Date(ACTIVATION * 1000),
+        });
+      },
+    });
+    const sendAlert = jest.fn(async () => undefined);
+
+    const result = await handleKiloPassInvoiceCreated({
+      invoice: draftInvoice({ id: invoiceId }),
+      stripe: fake.stripe,
+      store,
+      deps: deps({
+        sendAlert,
+        resolveTaxInput: async () => ({ source: 'inline_inherit' }),
+      }),
+    });
+
+    expect(result).toMatchObject({
+      status: 'charged',
+      assessment: {
+        assessmentKey,
+        outcome: 'charged',
+        stripeInvoiceFeeItemId: 'ii_winner',
+      },
+    });
+    expect(sendAlert).not.toHaveBeenCalled();
   });
 
   test('attach failure and Slack failure both fail open', async () => {

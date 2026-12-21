@@ -502,6 +502,14 @@ describe('personal commit signing key mutations', () => {
       message: 'connection_conflict',
     });
 
+    mockGenerateUserSigningKey.mockRejectedValueOnce(
+      new GitHubSigningKeyError('generation_in_progress')
+    );
+    await expect(caller.generateUserSigningKey({ expected })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'generation_in_progress',
+    });
+
     mockGenerateUserSigningKey.mockRejectedValueOnce(new GitHubSigningKeyError('feature_disabled'));
     await expect(caller.generateUserSigningKey({ expected })).rejects.toMatchObject({
       code: 'FORBIDDEN',

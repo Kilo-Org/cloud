@@ -121,7 +121,7 @@ function signingKeyTRPCError(error: unknown): never {
   if (error instanceof GitHubSigningKeyError) {
     throw new TRPCError({
       code:
-        error.reason === 'connection_conflict'
+        error.reason === 'connection_conflict' || error.reason === 'generation_in_progress'
           ? 'CONFLICT'
           : error.reason === 'feature_disabled'
             ? 'FORBIDDEN'

@@ -45,6 +45,7 @@ export type GitHubSigningKeyFailureReason =
   | 'not_connected'
   | 'reconnect_required'
   | 'connection_conflict'
+  | 'generation_in_progress'
   | 'feature_disabled'
   | 'key_service_unavailable'
   | 'rate_limited';
@@ -53,10 +54,18 @@ export const SIGNING_KEY_GENERATION_RATE_LIMIT = 5;
 export const SIGNING_KEY_GENERATION_RATE_LIMIT_WINDOW_SECONDS = 3600;
 
 const SIGNING_KEY_GENERATION_LEASE_TTL_MS = 60_000;
+const SIGNING_KEY_GENERATION_LEASE_RENEW_MS = 20_000;
 
 const RELEASE_SIGNING_KEY_GENERATION_LEASE_SCRIPT = `
 if redis.call('GET', KEYS[1]) == ARGV[1] then
   return redis.call('DEL', KEYS[1])
+end
+return 0
+`;
+
+const RENEW_SIGNING_KEY_GENERATION_LEASE_SCRIPT = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('PEXPIRE', KEYS[1], ARGV[2])
 end
 return 0
 `;
@@ -119,11 +128,14 @@ async function acquireSigningKeyGenerationLease(kiloUserId: string): Promise<str
       nx: true,
       px: SIGNING_KEY_GENERATION_LEASE_TTL_MS,
     });
-    if (result === null) throw signingKeyDenied('connection_conflict');
+    if (result === null) throw signingKeyDenied('generation_in_progress');
     if (result !== 'OK') throw new Error('invalid redis reply');
     return token;
   } catch (error) {
     if (error instanceof GitHubSigningKeyError) throw error;
+    // A timed-out SET may still have applied with this token; release it only if
+    // this token owns the key so an immediate retry is not blocked by a stale lease.
+    await releaseSigningKeyGenerationLease(kiloUserId, token);
     throw signingKeyDenied('key_service_unavailable');
   }
 }
@@ -138,6 +150,22 @@ async function releaseSigningKeyGenerationLease(kiloUserId: string, token: strin
     );
   } catch {
     logExceptInTest(JSON.stringify({ event: 'github_user_signing_key_lease_release_failed' }));
+  }
+}
+
+async function renewSigningKeyGenerationLease(kiloUserId: string, token: string): Promise<void> {
+  try {
+    const redis = await getRedisClient();
+    const renewed = await redis.eval(
+      RENEW_SIGNING_KEY_GENERATION_LEASE_SCRIPT,
+      [githubUserSigningKeyGenerationLockRedisKey(kiloUserId)],
+      [token, String(SIGNING_KEY_GENERATION_LEASE_TTL_MS)]
+    );
+    if (Number(renewed) !== 1) {
+      logExceptInTest(JSON.stringify({ event: 'github_user_signing_key_lease_lost' }));
+    }
+  } catch {
+    logExceptInTest(JSON.stringify({ event: 'github_user_signing_key_lease_renewal_failed' }));
   }
 }
 
@@ -336,6 +364,9 @@ export async function generateGitHubUserSigningKey(
   };
   try {
     const leaseToken = await acquireSigningKeyGenerationLease(kiloUserId);
+    const renewal = setInterval(() => {
+      void renewSigningKeyGenerationLease(kiloUserId, leaseToken);
+    }, SIGNING_KEY_GENERATION_LEASE_RENEW_MS);
     try {
       await precheckSigningKeyWrite({ kiloUserId, expected: input.expected });
       await claimSigningKeyGenerationQuota(kiloUserId);
@@ -374,6 +405,7 @@ export async function generateGitHubUserSigningKey(
         retiredKmsKeyArn: updated.retiredKmsKeyArn,
       };
     } finally {
+      clearInterval(renewal);
       await releaseSigningKeyGenerationLease(kiloUserId, leaseToken);
     }
   } catch (error) {

@@ -11,6 +11,7 @@ import {
   user_github_app_tokens,
 } from '@kilocode/db/schema';
 import { generateOpenSshEd25519KeyPair } from '@kilocode/encryption';
+import { githubUserSigningKeyGenerationLockRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import {
   SIGNING_KEY_GENERATION_RATE_LIMIT,
   generateGitHubUserSigningKey,
@@ -85,6 +86,7 @@ beforeAll(async () => {
 
 let rateCounts = new Map<string, number>();
 const lockOwners = new Map<string, string>();
+const leaseRenewals: Array<{ key: string; token: string; ttlMs: string }> = [];
 
 function mockNextQuotaExec(exec: () => Promise<unknown>) {
   mockRedis.multi.mockImplementationOnce(() => {
@@ -107,6 +109,7 @@ beforeEach(() => {
   mockKms.scheduleKeyDeletion.mockResolvedValue('scheduled');
   rateCounts = new Map();
   lockOwners.clear();
+  leaseRenewals.length = 0;
   mockRedis.multi.mockReset();
   mockRedis.multi.mockImplementation(() => {
     let key = '';
@@ -136,13 +139,16 @@ beforeEach(() => {
     return 'OK';
   });
   mockRedis.eval.mockReset();
-  mockRedis.eval.mockImplementation(async (_script, keys, args) => {
+  mockRedis.eval.mockImplementation(async (script, keys, args) => {
     const [key] = keys;
-    if (key !== undefined && lockOwners.get(key) === args[0]) {
-      lockOwners.delete(key);
+    const [token, ttlMs] = args;
+    if (key === undefined || token === undefined || lockOwners.get(key) !== token) return 0;
+    if (script.includes('PEXPIRE')) {
+      leaseRenewals.push({ key, token, ttlMs: ttlMs ?? '' });
       return 1;
     }
-    return 0;
+    lockOwners.delete(key);
+    return 1;
   });
   mockGetRedisClient.mockReset();
   mockGetRedisClient.mockImplementation(async () => mockRedis);
@@ -731,9 +737,89 @@ describe('GitHub user KMS signing key storage (simulated KMS manager)', () => {
     expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
     const rejected = results.find(result => result.status === 'rejected');
     expect(rejected?.status === 'rejected' && rejected.reason).toMatchObject({
-      reason: 'connection_conflict',
+      reason: 'generation_in_progress',
     });
+    expect(mockRedis.multi).toHaveBeenCalledTimes(1);
     expect((await readAuthorization(row.id)).signing_key_version).toBe(1);
+  });
+
+  it('renews the generation lease while generation is still in flight', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id);
+    const lockKey = githubUserSigningKeyGenerationLockRedisKey(user.id);
+    const createStarted = Promise.withResolvers<void>();
+    const finishCreate = Promise.withResolvers<void>();
+    mockKms.createKey.mockImplementationOnce(async () => {
+      createStarted.resolve();
+      await finishCreate.promise;
+      return { keyArn: KEY_ARN_1, publicKey: generatedKey.publicKey };
+    });
+
+    jest.useFakeTimers({
+      doNotFake: [
+        'Date',
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'requestAnimationFrame',
+        'cancelAnimationFrame',
+        'requestIdleCallback',
+        'cancelIdleCallback',
+        'setImmediate',
+        'clearImmediate',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+    let pending: ReturnType<typeof generateGitHubUserSigningKey> | undefined;
+    try {
+      pending = generateGitHubUserSigningKey(user.id, {
+        expected: { authorizationId: row.id, signingKeyVersion: 0 },
+      });
+      await createStarted.promise;
+      await jest.advanceTimersByTimeAsync(120_000);
+      expect(leaseRenewals.length).toBeGreaterThanOrEqual(3);
+      expect(
+        leaseRenewals.every(
+          renewal =>
+            renewal.key === lockKey &&
+            lockOwners.get(renewal.key) === renewal.token &&
+            renewal.ttlMs.length > 0
+        )
+      ).toBe(true);
+      expect(lockOwners.has(lockKey)).toBe(true);
+    } finally {
+      finishCreate.resolve();
+      jest.useRealTimers();
+    }
+    await expect(pending!).resolves.toMatchObject({ signingKeyVersion: 1 });
+    expect(lockOwners.has(lockKey)).toBe(false);
+  });
+
+  it('releases the lease when an acquire reply times out after the write applied', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id);
+    const lockKey = githubUserSigningKeyGenerationLockRedisKey(user.id);
+    mockRedis.set.mockImplementationOnce(async (key, token) => {
+      lockOwners.set(key, token);
+      throw new Error('redis timeout');
+    });
+
+    await expect(
+      generateGitHubUserSigningKey(user.id, {
+        expected: { authorizationId: row.id, signingKeyVersion: 0 },
+      })
+    ).rejects.toMatchObject({ reason: 'key_service_unavailable' });
+    expect(lockOwners.has(lockKey)).toBe(false);
+    expect(mockRedis.multi).not.toHaveBeenCalled();
+    expect(mockKms.createKey).not.toHaveBeenCalled();
+
+    await expect(
+      generateGitHubUserSigningKey(user.id, {
+        expected: { authorizationId: row.id, signingKeyVersion: 0 },
+      })
+    ).resolves.toMatchObject({ signingKeyVersion: 1 });
   });
 
   it('bounds sequential generate and remove loops per user before creating another KMS key', async () => {

@@ -162,7 +162,7 @@ const DbMigrationLeaseTargetsSchema = z
 export const JwksSnapshotKeyVersionSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
 
 /** Every plain var STS reads; each deployed block of `wrangler.jsonc` sets all of them (repo check). */
-export const EnvVarsSchema = z.object({
+const RawEnvVarsSchema = z.object({
   STS_ENVIRONMENT: StsEnvironmentSchema,
   STS_ISSUER: z.url().transform(withoutTrailingSlash),
   MANAGER_BASE_URL: z.url().transform(withoutTrailingSlash),
@@ -268,7 +268,9 @@ export const EnvVarsSchema = z.object({
       ),
     ])
     .optional(),
-}).superRefine((vars, ctx) => {
+});
+
+export const EnvVarsSchema = RawEnvVarsSchema.superRefine((vars, ctx) => {
   const next = vars.JWKS_SNAPSHOT_PUBLIC_KEY_NEXT;
   if (next === undefined || next === '') return;
   if (vars.JWKS_SNAPSHOT_PUBLIC_KEY === undefined) {

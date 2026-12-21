@@ -3,6 +3,7 @@ import { type JWK, SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair }
 import { describe, expect, it, vi } from 'vitest';
 import { jktOfParameter, verifyDpopProof } from '../../src/oauth/dpop';
 import { firstPartyProof } from '../../src/oauth/proof';
+import { accessTokenClaims, tokenResponseBody } from '../../src/token/mint';
 
 const TOKEN_URL = 'https://uts.kiloapps.io/token';
 const NOW = 1_800_000_000;
@@ -177,5 +178,51 @@ describe('DPoP proof verification', () => {
   it('decodes a dpop_jkt parameter of 32 bytes only', () => {
     expect(jktOfParameter(Buffer.alloc(32, 1).toString('base64url'))).toEqual(Buffer.alloc(32, 1));
     expect(jktOfParameter('short')).toBeNull();
+  });
+
+  it('emits cnf.jkt and token_type DPoP when bindDpopAccessTokens is on, and Bearer when off', () => {
+    const jktBytes = new Uint8Array(32).fill(9);
+    const expectedJkt = Buffer.from(jktBytes).toString('base64url');
+    const grantId = crypto.randomUUID();
+    const minted = {
+      subjectId: 'user-1',
+      scopes: ['kilo-gateway:inference'],
+      tokenIds: [crypto.randomUUID()],
+      orgId: null,
+      orgRole: null,
+      authTime: new Date('2026-12-20T00:00:00Z'),
+      amr: ['google'],
+    };
+    const now = 1_800_000_000;
+    const baseConfig = {
+      environment: 'production' as const,
+      endpoints: { issuer: 'https://uts.kiloapps.io', jwksUri: 'https://uts.kiloapps.io/jwks' },
+    };
+
+    const unbound = accessTokenClaims(
+      baseConfig as never,
+      'kilo-cli',
+      grantId,
+      minted as never,
+      now,
+      Infinity,
+      jktBytes
+    );
+    expect(unbound[0].cnf).toBeUndefined();
+    expect(tokenResponseBody(unbound, ['tok-1'], null, now * 1000).token_type).toBe('Bearer');
+
+    const bound = accessTokenClaims(
+      { ...baseConfig, bindDpopAccessTokens: true } as never,
+      'kilo-cli',
+      grantId,
+      minted as never,
+      now,
+      Infinity,
+      jktBytes
+    );
+    expect(bound[0].cnf).toEqual({ jkt: expectedJkt });
+    const dpopBody = tokenResponseBody(bound, ['tok-1'], null, now * 1000);
+    expect(dpopBody.token_type).toBe('DPoP');
+    expect(dpopBody.issued_tokens[0].token_type).toBe('DPoP');
   });
 });

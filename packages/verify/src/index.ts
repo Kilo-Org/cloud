@@ -29,6 +29,19 @@ export {
   type FailureReason,
   type VerifyFailure,
 } from './failure';
+export {
+  DPOP_ALGORITHMS,
+  DPOP_HEADER_TYPE,
+  DPOP_MAX_PROOF_LENGTH,
+  computeDpopAth,
+  computeJwkThumbprint,
+  verifyDpopProof,
+  verifyResourceDpopProof,
+  type DpopFailureReason,
+  type DpopProofVerifyResult,
+  type DpopPublicJwk,
+  type DpopRequestInput,
+} from './dpop';
 export type { WaitUntil } from './flight';
 export {
   JWKS_FETCH_TIMEOUT_MS,

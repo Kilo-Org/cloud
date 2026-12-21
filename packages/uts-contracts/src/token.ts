@@ -1,3 +1,4 @@
+import { DpopConfirmationSchema } from '@kilocode/sts-contracts';
 import {
   SECRET_CRUD_APPROVAL_ACTIONS,
   SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
@@ -202,6 +203,8 @@ const UtsAccessTokenClaimShape = {
    * answers a lower or unknown one with the RFC 9470 challenge.
    */
   acr: z.string().min(1).max(255).optional(),
+  /** RFC 9449 section 6.1 sender-constrained DPoP key thumbprint (`cnf.jkt`). */
+  cnf: DpopConfirmationSchema.optional(),
   env: UtsEnvironmentSchema,
   bot_user: z.literal(true).optional(),
   sandbox_grant: z.literal(true).optional(),

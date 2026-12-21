@@ -1,0 +1,267 @@
+import { DpopJktSchema, TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
+import { base64url } from 'jose';
+import { z } from 'zod';
+import { decodeJws, hasJwsExtension } from './jws';
+
+/**
+ * RFC 9449 Demonstrating Proof of Possession (DPoP) proof verification using WebCrypto only, so
+ * Cloudflare Workers, Node, and browsers share one implementation.
+ *
+ * Supports both authorization/token-endpoint proof checks (`verifyDpopProof`, RFC 9449 §4.3) and
+ * resource-server proof checks (`verifyResourceDpopProof`, RFC 9449 §7.1 with `cnf.jkt` + `ath`).
+ */
+
+export const DPOP_HEADER_TYPE = 'dpop+jwt';
+export const DPOP_ALGORITHMS = ['EdDSA', 'ES256', 'ES384'] as const;
+export const DPOP_MAX_PROOF_LENGTH = 4096;
+
+export type DpopFailureReason =
+  | 'dpop_required'
+  | 'dpop_unbound_token'
+  | 'dpop_missing'
+  | 'dpop_invalid'
+  | 'dpop_jkt_mismatch'
+  | 'dpop_ath_mismatch'
+  | 'dpop_htm_mismatch'
+  | 'dpop_htu_mismatch'
+  | 'dpop_iat';
+
+export type DpopRequestInput = {
+  /** Value of the HTTP `DPoP` request header, or null when absent. */
+  proof: string | null;
+  /** HTTP method of the incoming request (e.g. `GET`, `POST`). */
+  method: string;
+  /** Full target URL of the incoming request (query and fragment are stripped per RFC 9449 §4.3). */
+  url: string;
+};
+
+const TEXT_ENCODER = new TextEncoder();
+const Base64Url32 = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+const Base64Url48 = z.string().regex(/^[A-Za-z0-9_-]{64}$/);
+const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth'] as const;
+
+const OkpJwkSchema = z.looseObject({
+  kty: z.literal('OKP'),
+  crv: z.literal('Ed25519'),
+  x: Base64Url32,
+});
+
+const EcP256JwkSchema = z.looseObject({
+  kty: z.literal('EC'),
+  crv: z.literal('P-256'),
+  x: Base64Url32,
+  y: Base64Url32,
+});
+
+const EcP384JwkSchema = z.looseObject({
+  kty: z.literal('EC'),
+  crv: z.literal('P-384'),
+  x: Base64Url48,
+  y: Base64Url48,
+});
+
+export type DpopPublicJwk =
+  | z.infer<typeof OkpJwkSchema>
+  | z.infer<typeof EcP256JwkSchema>
+  | z.infer<typeof EcP384JwkSchema>;
+
+const DpopHeaderSchema = z
+  .discriminatedUnion('alg', [
+    z.looseObject({ typ: z.literal(DPOP_HEADER_TYPE), alg: z.literal('EdDSA'), jwk: OkpJwkSchema }),
+    z.looseObject({
+      typ: z.literal(DPOP_HEADER_TYPE),
+      alg: z.literal('ES256'),
+      jwk: EcP256JwkSchema,
+    }),
+    z.looseObject({
+      typ: z.literal(DPOP_HEADER_TYPE),
+      alg: z.literal('ES384'),
+      jwk: EcP384JwkSchema,
+    }),
+  ])
+  .refine(
+    ({ jwk }) => PRIVATE_JWK_MEMBERS.every(member => !Object.hasOwn(jwk, member)),
+    'private key material is forbidden in DPoP header jwk'
+  );
+
+const DpopClaimsSchema = z.looseObject({
+  jti: z.string().regex(/^[\x21-\x7e]{16,128}$/),
+  htm: z.string().min(1),
+  htu: z.string().min(1),
+  iat: z.number().int(),
+  ath: DpopJktSchema.optional(),
+});
+
+/** Constant-time equality over ASCII base64url strings of equal expected length. */
+function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+/** RFC 3986 §6.2.2.2 percent-encoding normalization for unreserved characters. */
+function normalizePercentEncoding(path: string): string {
+  return path.replace(/%([0-9A-Fa-f]{2})/g, (_triplet, hex: string) => {
+    const char = String.fromCharCode(Number.parseInt(hex, 16));
+    return /^[A-Za-z0-9\-._~]$/.test(char) ? char : `%${hex.toUpperCase()}`;
+  });
+}
+
+function canonicalTargetUrl(url: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  return `${parsed.origin}${normalizePercentEncoding(parsed.pathname)}`;
+}
+
+/** RFC 9449 §4.3 item 9: `htu` must carry no query, fragment, or userinfo. */
+function canonicalProofHtu(htu: string): string | null {
+  if (htu.includes('?') || htu.includes('#')) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(htu);
+  } catch {
+    return null;
+  }
+  if (parsed.search !== '' || parsed.hash !== '') return null;
+  if (parsed.username !== '' || parsed.password !== '') return null;
+  return `${parsed.origin}${normalizePercentEncoding(parsed.pathname)}`;
+}
+
+/** RFC 7638 canonical SHA-256 JWK thumbprint (base64url without padding). */
+export async function computeJwkThumbprint(jwk: DpopPublicJwk): Promise<string> {
+  const canonical =
+    jwk.kty === 'OKP'
+      ? JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x })
+      : JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y });
+  const digest = await crypto.subtle.digest('SHA-256', TEXT_ENCODER.encode(canonical));
+  return base64url.encode(new Uint8Array(digest));
+}
+
+/** RFC 9449 §4.2 access token hash `ath`: base64url(SHA-256(ASCII(accessToken))). */
+export async function computeDpopAth(accessToken: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', TEXT_ENCODER.encode(accessToken));
+  return base64url.encode(new Uint8Array(digest));
+}
+
+async function verifyDpopSignature(
+  header: z.infer<typeof DpopHeaderSchema>,
+  signingInput: Uint8Array<ArrayBuffer>,
+  signature: Uint8Array<ArrayBuffer>
+): Promise<boolean> {
+  try {
+    if (header.alg === 'EdDSA') {
+      if (signature.byteLength !== 64) return false;
+      const key = await crypto.subtle.importKey(
+        'jwk',
+        { kty: 'OKP', crv: 'Ed25519', x: header.jwk.x, ext: true },
+        'Ed25519',
+        false,
+        ['verify']
+      );
+      return await crypto.subtle.verify('Ed25519', key, signature, signingInput);
+    }
+    const isP256 = header.alg === 'ES256';
+    const expectedBytes = isP256 ? 64 : 96;
+    if (signature.byteLength !== expectedBytes) return false;
+    const namedCurve = isP256 ? 'P-256' : 'P-384';
+    const hash = isP256 ? 'SHA-256' : 'SHA-384';
+    const key = await crypto.subtle.importKey(
+      'jwk',
+      { kty: 'EC', crv: namedCurve, x: header.jwk.x, y: header.jwk.y, ext: true },
+      { name: 'ECDSA', namedCurve },
+      false,
+      ['verify']
+    );
+    return await crypto.subtle.verify({ name: 'ECDSA', hash }, key, signature, signingInput);
+  } catch {
+    return false;
+  }
+}
+
+export type DpopProofVerifyResult =
+  | { ok: true; jkt: string; jti: string; iat: number; ath?: string }
+  | { ok: false; reason: DpopFailureReason };
+
+/**
+ * Verifies an RFC 9449 §4.3 DPoP proof against `method` and `url` and returns the embedded key's
+ * RFC 7638 SHA-256 thumbprint (`jkt`).
+ */
+export async function verifyDpopProof(input: {
+  proof: string;
+  method: string;
+  url: string;
+  nowSeconds?: number;
+}): Promise<DpopProofVerifyResult> {
+  const { proof, method, url } = input;
+  if (proof.length === 0 || proof.length > DPOP_MAX_PROOF_LENGTH || proof.includes(',')) {
+    return { ok: false, reason: 'dpop_invalid' };
+  }
+  const jws = decodeJws(proof);
+  if (jws === null || hasJwsExtension(jws.header)) {
+    return { ok: false, reason: 'dpop_invalid' };
+  }
+  const header = DpopHeaderSchema.safeParse(jws.header);
+  if (!header.success) return { ok: false, reason: 'dpop_invalid' };
+
+  const claims = DpopClaimsSchema.safeParse(jws.payload);
+  if (!claims.success) return { ok: false, reason: 'dpop_invalid' };
+
+  if (claims.data.htm.toUpperCase() !== method.toUpperCase()) {
+    return { ok: false, reason: 'dpop_htm_mismatch' };
+  }
+  const expectedHtu = canonicalTargetUrl(url);
+  const actualHtu = canonicalProofHtu(claims.data.htu);
+  if (expectedHtu === null || actualHtu === null || actualHtu !== expectedHtu) {
+    return { ok: false, reason: 'dpop_htu_mismatch' };
+  }
+  const nowSeconds = input.nowSeconds ?? Math.floor(Date.now() / 1000);
+  if (Math.abs(nowSeconds - claims.data.iat) > TOKEN_CLOCK_SKEW_SECONDS) {
+    return { ok: false, reason: 'dpop_iat' };
+  }
+  if (!(await verifyDpopSignature(header.data, jws.signingInput, jws.signature))) {
+    return { ok: false, reason: 'dpop_invalid' };
+  }
+  const jkt = await computeJwkThumbprint(header.data.jwk);
+  return {
+    ok: true,
+    jkt,
+    jti: claims.data.jti,
+    iat: claims.data.iat,
+    ...(claims.data.ath !== undefined ? { ath: claims.data.ath } : {}),
+  };
+}
+
+/**
+ * Verifies an RFC 9449 §7.1 resource-server DPoP proof bound to an access token carrying
+ * `cnf.jkt`: checks `htm`, `htu`, `iat`, signature, `jkt === expectedJkt`, and required
+ * `ath === base64url(SHA-256(accessToken))`.
+ */
+export async function verifyResourceDpopProof(input: {
+  proof: string;
+  method: string;
+  url: string;
+  accessToken: string;
+  expectedJkt: string;
+  nowSeconds?: number;
+}): Promise<{ ok: true; jkt: string; jti: string; iat: number } | { ok: false; reason: DpopFailureReason }> {
+  const checked = await verifyDpopProof(input);
+  if (!checked.ok) return checked;
+  if (!constantTimeEqual(checked.jkt, input.expectedJkt)) {
+    return { ok: false, reason: 'dpop_jkt_mismatch' };
+  }
+  if (checked.ath === undefined) {
+    return { ok: false, reason: 'dpop_ath_mismatch' };
+  }
+  const expectedAth = await computeDpopAth(input.accessToken);
+  if (!constantTimeEqual(checked.ath, expectedAth)) {
+    return { ok: false, reason: 'dpop_ath_mismatch' };
+  }
+  return { ok: true, jkt: checked.jkt, jti: checked.jti, iat: checked.iat };
+}

@@ -51,6 +51,15 @@ export type FailureReason =
   | 'bot_key_lookup_unavailable'
   | 'bot_key_client_address_missing'
   | 'bot_key_rate_limited'
+  | 'dpop_required'
+  | 'dpop_unbound_token'
+  | 'dpop_missing'
+  | 'dpop_invalid'
+  | 'dpop_jkt_mismatch'
+  | 'dpop_ath_mismatch'
+  | 'dpop_htm_mismatch'
+  | 'dpop_htu_mismatch'
+  | 'dpop_iat'
   | 'jwks_unavailable'
   | 'bootstrap_unavailable'
   | 'feed_unavailable'
@@ -80,6 +89,8 @@ export type VerifyFailure = {
 export type Failures = {
   missingCredential(): VerifyFailure;
   invalidToken(reason: FailureReason): VerifyFailure;
+  /** RFC 9449 §7.1 DPoP authentication challenge (`WWW-Authenticate: DPoP ...`). */
+  invalidDpopToken(reason: FailureReason): VerifyFailure;
   insufficientScope(reason: FailureReason, requiredScope: string): VerifyFailure;
   orgMismatch(): VerifyFailure;
   unavailable(reason: FailureReason, retryAfterSeconds: number): VerifyFailure;
@@ -111,6 +122,17 @@ export function createFailures(resourceMetadataUrl?: string): Failures {
       error: 'invalid_token',
       reason,
       headers: { ...NO_STORE, 'www-authenticate': `Bearer error="invalid_token"${metadata}` },
+      body: { error: 'invalid_token' },
+    }),
+    invalidDpopToken: reason => ({
+      ok: false,
+      status: 401,
+      error: 'invalid_token',
+      reason,
+      headers: {
+        ...NO_STORE,
+        'www-authenticate': `DPoP error="invalid_token", algs="EdDSA ES256 ES384"${metadata}`,
+      },
       body: { error: 'invalid_token' },
     }),
     insufficientScope: (reason, requiredScope) => ({

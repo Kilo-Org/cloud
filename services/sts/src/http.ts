@@ -44,6 +44,7 @@ import {
   VERIFIER_RETRY_AFTER_SECONDS,
   WEBHOOK_MAX_BODY_BYTES,
 } from './constants';
+import { verifyDpopProof } from '@kilocode/verify';
 import {
   recordDbMigrationLeaseDenial,
   serveDbMigrationLease,
@@ -587,8 +588,35 @@ async function tokenRequest(
         actor: subject.workload,
         claims: subject.claims,
       }),
-    serve: (caller, body, waitUntil) =>
-      serveMint(env, config, {
+    serve: async (caller, body, waitUntil) => {
+      const dpopHeader = request.headers.get('dpop');
+      let mintBody = body;
+      if (dpopHeader !== null) {
+        const checked = await verifyDpopProof({
+          proof: dpopHeader,
+          method: request.method,
+          url: `${config.issuer}${STS_TOKEN_HTTP_PATH}`,
+        });
+        if (!checked.ok) return { status: 'invalid_request' };
+        if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+          return { status: 'invalid_request' };
+        }
+        const record = body as Record<string, unknown>;
+        if (record['dpopJkt'] !== undefined && record['dpopJkt'] !== checked.jkt) {
+          return { status: 'invalid_request' };
+        }
+        mintBody = { ...record, dpopJkt: checked.jkt };
+      } else if (
+        typeof body === 'object' &&
+        body !== null &&
+        !Array.isArray(body) &&
+        'dpopJkt' in body
+      ) {
+        // HTTP callers must prove possession of the DPoP key via a `DPoP` header; bare `dpopJkt`
+        // in JSON is permitted only on trusted Worker service bindings.
+        return { status: 'invalid_request' };
+      }
+      return await serveMint(env, config, {
         caller: {
           channel: 'http',
           workload: caller.workload,
@@ -596,10 +624,11 @@ async function tokenRequest(
           attestationExp: caller.attestationExp,
           claims: caller.claims,
         },
-        request: body,
+        request: mintBody,
         waitUntil,
         authority,
-      }),
+      });
+    },
     respond: mintRouteResponse,
   });
 }

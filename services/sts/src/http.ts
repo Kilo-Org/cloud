@@ -2,6 +2,7 @@ import {
   BundleRequestSchema,
   JWKS_PATH,
   SECRET_CRUD_MAX_BODY_BYTES,
+  STS_AUTHORIZATION_SERVER_METADATA_PATH,
   STS_BUNDLE_HTTP_PATH,
   STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH,
   STS_CLOUDFLARE_DEPLOY_TOKEN_REVOKE_HTTP_PATH,
@@ -9,6 +10,8 @@ import {
   STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
   STS_FETCHED_AT_HEADER,
   STS_GITHUB_APP_TOKEN_HTTP_PATH,
+  STS_OAUTH_TOKEN_HTTP_PATH,
+  STS_PROTECTED_RESOURCE_METADATA_PATH,
   STS_STALE_HEADER,
   STS_TOKEN_HTTP_PATH,
   bundleResultHttpStatus,
@@ -62,6 +65,8 @@ import type { ManagerJwks } from './dos/SignerDO';
 import type { TokenKeySetRead } from './dos/TokenKeySetDO';
 import { MANAGER_JWKS_PATH, readConfig, type Env, type StsConfig } from './env';
 import { JWKS_SNAPSHOT_PATH } from './jwks-snapshot';
+import { stsAuthorizationServerMetadata, stsProtectedResourceMetadata } from './metadata';
+import { handleOAuthTokenExchange } from './oauth-token-exchange';
 import {
   IdentityVerifier,
   attestationExpired,
@@ -880,6 +885,41 @@ export async function handleRequest(
   }
   if (request.method === 'GET' && pathname === JWKS_SNAPSHOT_PATH) {
     return await jwksSnapshot(env, config);
+  }
+  if (pathname === STS_AUTHORIZATION_SERVER_METADATA_PATH) {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return new Response(null, {
+        status: 405,
+        headers: { allow: 'GET, HEAD', 'cache-control': 'no-store' },
+      });
+    }
+    const response = jsonResponse(stsAuthorizationServerMetadata(config), 200, JWKS_CACHE_CONTROL);
+    return request.method === 'HEAD'
+      ? new Response(null, { status: response.status, headers: response.headers })
+      : response;
+  }
+  if (pathname === STS_PROTECTED_RESOURCE_METADATA_PATH) {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return new Response(null, {
+        status: 405,
+        headers: { allow: 'GET, HEAD', 'cache-control': 'no-store' },
+      });
+    }
+    const response = jsonResponse(stsProtectedResourceMetadata(config), 200, JWKS_CACHE_CONTROL);
+    return request.method === 'HEAD'
+      ? new Response(null, { status: response.status, headers: response.headers })
+      : response;
+  }
+  if (pathname === STS_OAUTH_TOKEN_HTTP_PATH) {
+    return await handleOAuthTokenExchange({
+      request,
+      env,
+      ctx,
+      config,
+      authority,
+      verifier: identityVerifier(config, authority.policies),
+      readBody: (req, limit) => readCappedText(req, limit),
+    });
   }
   if (request.method === 'POST' && pathname === STS_TOKEN_HTTP_PATH) {
     return await tokenRequest(request, env, ctx, config, authority);

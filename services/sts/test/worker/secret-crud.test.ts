@@ -3577,7 +3577,9 @@ describe('secret-crud serve flow', () => {
       waitUntil: () => undefined,
     });
     expect(response.status).toBe(401);
-    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    expect(response.headers.get('www-authenticate')).toContain(
+      `Bearer resource_metadata="${config.issuer}/.well-known/oauth-protected-resource"`
+    );
     expect(response.headers.get('content-type')).toBe('application/json');
     expect(response.headers.get('cache-control')).toBe('no-store');
     await expect(response.json()).resolves.toEqual({ status: 'identity_rejected' });
@@ -3613,7 +3615,9 @@ describe('secret-crud serve flow', () => {
     });
     // No key verifies the workload token, so the route refuses before any body read.
     expect(response.status).toBe(401);
-    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    expect(response.headers.get('www-authenticate')).toContain(
+      `Bearer resource_metadata="${config.issuer}/.well-known/oauth-protected-resource"`
+    );
     expect(loads).toBe(1);
     expect(reads).toBe(0);
   });
@@ -3735,7 +3739,9 @@ describe('secret-crud serve flow', () => {
         waitUntil: () => undefined,
       });
       expect(response.status).toBe(401);
-      expect(response.headers.get('www-authenticate')).toBe('Bearer');
+      expect(response.headers.get('www-authenticate')).toContain(
+      `Bearer resource_metadata="${config.issuer}/.well-known/oauth-protected-resource"`
+    );
       expect(response.headers.get('content-type')).toBe('application/json');
       expect(response.headers.get('cache-control')).toBe('no-store');
       await expect(response.json()).resolves.toEqual({ status: 'identity_rejected' });
@@ -3975,7 +3981,9 @@ describe('secret-crud serve flow', () => {
     for (const typ of [undefined, 'JWT', 'secevent+jwt', 'sts-jwks-snapshot+jws']) {
       const { response, reads } = await callList(await signWorkload(typ));
       expect(response.status).toBe(401);
-      expect(response.headers.get('www-authenticate')).toBe('Bearer');
+      expect(response.headers.get('www-authenticate')).toContain(
+      `Bearer resource_metadata="${config.issuer}/.well-known/oauth-protected-resource"`
+    );
       expect(response.headers.get('content-type')).toBe('application/json');
       expect(response.headers.get('cache-control')).toBe('no-store');
       await expect(response.json()).resolves.toEqual({ status: 'identity_rejected' });

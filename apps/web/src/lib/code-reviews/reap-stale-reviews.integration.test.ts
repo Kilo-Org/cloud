@@ -124,16 +124,34 @@ describe('reapStaleCodeReviews against the database', () => {
     const reviewId = await insertReview({ status: 'queued', hoursOld: 72 });
 
     await reapStaleCodeReviews(500);
+    const [terminalizedRow] = await db
+      .select()
+      .from(cloud_agent_code_reviews)
+      .where(eq(cloud_agent_code_reviews.id, reviewId));
+    expect(terminalizedRow.status).toBe('failed');
+
+    // Age the terminalized row past the staleness threshold so the selection
+    // predicate, not a fresh timestamp, is what keeps it out of a later run.
+    const age = sql.raw(`now() - interval '72 hours'`);
+    await db
+      .update(cloud_agent_code_reviews)
+      .set({ updated_at: age as never, completed_at: age as never })
+      .where(eq(cloud_agent_code_reviews.id, reviewId));
+    const [agedRow] = await db
+      .select()
+      .from(cloud_agent_code_reviews)
+      .where(eq(cloud_agent_code_reviews.id, reviewId));
+
     const secondRun = await reapStaleCodeReviews(500);
+    // Every row the second run selects must be one it actually terminalizes.
+    expect(secondRun.selected).toBe(secondRun.terminalized);
 
     const [row] = await db
       .select()
       .from(cloud_agent_code_reviews)
       .where(eq(cloud_agent_code_reviews.id, reviewId));
     expect(row.status).toBe('failed');
-    // The second run may pick up other suites' fixtures, but not this row: its
-    // status is terminal, so the selection predicate excludes it structurally.
-    expect(secondRun.selected).toBeGreaterThanOrEqual(0);
+    expect(row.completed_at).toBe(agedRow.completed_at);
   });
 
   it('settles the admitted ledger row and emits one code_review_settled outbox row', async () => {

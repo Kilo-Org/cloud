@@ -2560,15 +2560,19 @@ are app (`IDENTITY_STORE`, `uts_app_a/b`), pat (`IDENTITY_STORE_PAT`, `uts_pat_a
   72 hours counts as rejected or expired: the job logs `uts.login_rotation.approval_expired` and
   asks again under a new name with the same password. Only the newest request counts: a secret
   admin approves the newest `<login>_…` request and rejects any older one of the same login, since
-  an older one is never checked again. A retry after a lost create answer describes first, so it
-  never asks twice.
+  an older one is never checked again. Before the create POST the job commits `awaiting_approval`,
+  so a lost answer, timeout, 5xx or crash after the manager opened the request resumes by polling
+  `describeSecret` instead of posting the same name again; a definite pre-mutation failure such as
+  401/403, a failed login, or an explicit 429 rate limit rolls back to `storing` with bounded retry
+  backoff (at least `retryMs` and at most `refusedRetryMs`).
 - **Hyperdrive.** Only from 02:00 to 05:00 UTC and at least 5 minutes after the previous switch, it
   patches the config's user and password through the Cloudflare API, keeping its scheme, host,
   port and database, then reads the config with a GET and refuses the step if the user differs. It
   refuses to patch an origin with fields it does not rebuild (such as an Access client id), which
   the patch would drop.
-- **Failures.** A timeout, 429, 5xx or lost connection waits 1 minute (never less in a deployed
-  environment) and warns (`uts.login_rotation.retry`); a refusal waits 1 hour and logs an error
+- **Failures.** A timeout, 5xx or lost connection waits 1 minute (never less in a deployed
+  environment) and warns (`uts.login_rotation.retry`); a pre-mutation 429 on the manager create
+  respects `Retry-After` between 1 minute and 1 hour, and a refusal waits 1 hour and logs an error
   (`uts.login_rotation.refused`).
 
 When enabling rotation, provision the initial login passwords as `UTS_DB_LOGIN_SEED_APP_A`,

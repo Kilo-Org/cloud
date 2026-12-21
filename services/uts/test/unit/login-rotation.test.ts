@@ -80,6 +80,14 @@ class World {
   switchOverride: HyperdriveSwitch | null = null;
   describeOverride: SecretDescription | null = null;
   createOverride: SecretWrite | null = null;
+  /** Approval requests opened by create calls under the change policy (including duplicates). */
+  approvalRequests: string[] = [];
+  /** A faulting create under the approval policy: opens the request, then loses its answer once. */
+  lostCreateResponse: SecretWrite | null = null;
+  /** Refuse a second create for a name already pending, as Infisical does under a change policy. */
+  rejectDuplicateApproval = false;
+  /** Runs while describe is in flight, e.g. a concurrent writer committing a newer revision. */
+  describeHook: (() => void) | null = null;
   calls: string[] = [];
   counter = 0;
 
@@ -120,7 +128,16 @@ class World {
           this.calls.push(`create:${name}`);
           if (this.createOverride !== null) return this.createOverride;
           if (this.approvalPolicy) {
+            this.approvalRequests.push(name);
+            if (this.rejectDuplicateApproval && this.pendingApprovals.has(name)) {
+              return { status: 'refused', detail: 'manager create failed with status 400' };
+            }
             this.pendingApprovals.set(name, value);
+            if (this.lostCreateResponse !== null) {
+              const lost = this.lostCreateResponse;
+              this.lostCreateResponse = null;
+              return lost;
+            }
             return { status: 'approval_pending' };
           }
           this.secrets.set(name, value);
@@ -128,6 +145,7 @@ class World {
         },
         describeIdentityStoreSecret: async name => {
           this.calls.push(`describe:${name}`);
+          this.describeHook?.();
           if (this.describeOverride !== null) return this.describeOverride;
           return this.secrets.has(name) ? { status: 'present' } : { status: 'missing' };
         },
@@ -394,10 +412,10 @@ describe('approval pending', () => {
 });
 
 describe('describe missing', () => {
-  it('creates the secret when describe finds none, and does not create it twice after a lost answer', async () => {
+  it('keeps awaiting approval after a lost create answer and does not create it twice', async () => {
     world.createOverride = { status: 'unreachable', detail: 'timeout', retryAfterMs: null };
     await run();
-    expect(job()).toMatchObject({ phase: 'storing', nextAttemptAt: START + MINUTE });
+    expect(job()).toMatchObject({ phase: 'awaiting_approval', nextCheckAt: START + MINUTE });
     // The create landed, but its answer was lost.
     world.secrets.set('uts_app_b_20261127_030000', 'new-password-1');
     world.createOverride = null;
@@ -413,6 +431,248 @@ describe('describe missing', () => {
     await run();
     expect(job()).toMatchObject({ phase: 'storing', nextAttemptAt: START + HOUR });
     expect(logged('error', 'refused')).toBe(true);
+  });
+});
+
+describe('approval policy fault injection', () => {
+  const creates = () => world.calls.filter(call => call.startsWith('create:'));
+  const lostResponses: ReadonlyArray<{
+    label: string;
+    response: Extract<SecretWrite, { status: 'unreachable' }>;
+  }> = [
+    {
+      label: '502',
+      response: {
+        status: 'unreachable',
+        detail: 'manager create failed with status 502',
+        retryAfterMs: null,
+      },
+    },
+    {
+      label: 'timeout',
+      response: {
+        status: 'unreachable',
+        detail: 'manager request timed out',
+        retryAfterMs: null,
+      },
+    },
+  ];
+  const duplicateModes = [
+    { label: 'duplicate-allowing', rejectDuplicate: false },
+    { label: '400-on-duplicate', rejectDuplicate: true },
+  ] as const;
+
+  for (const lost of lostResponses) {
+    for (const duplicate of duplicateModes) {
+      it(`completes after a lost ${lost.label} create answer with a ${duplicate.label} approval stub`, async () => {
+        world.approvalPolicy = true;
+        world.rejectDuplicateApproval = duplicate.rejectDuplicate;
+        world.lostCreateResponse = lost.response;
+
+        expect(await run()).toEqual({ status: 'ran', phase: 'awaiting_approval', steps: 3 });
+        expect(job()).toMatchObject({
+          phase: 'awaiting_approval',
+          secretName: 'uts_app_b_20261127_030000',
+          requestedAt: START,
+          nextCheckAt: START + MINUTE,
+        });
+        expect(creates()).toEqual(['create:uts_app_b_20261127_030000']);
+        expect(world.approvalRequests).toEqual(['uts_app_b_20261127_030000']);
+        expect(world.pendingApprovals.size).toBe(1);
+        expect(logged('error', 'refused')).toBe(false);
+
+        // The next run polls describe instead of creating the same name again.
+        world.now += MINUTE;
+        await run();
+        expect(creates()).toHaveLength(1);
+        expect(world.approvalRequests).toHaveLength(1);
+        expect(world.pendingApprovals.size).toBe(1);
+        expect(job()).toMatchObject({
+          phase: 'awaiting_approval',
+          nextCheckAt: START + MINUTE + HOUR,
+        });
+        expect(logged('error', 'refused')).toBe(false);
+
+        world.approve();
+        world.now = START + MINUTE + HOUR;
+        await run();
+        expect(job().phase).toBe('idle');
+        expect(world.configs.app.user).toBe('uts_app_b');
+        expect(world.secrets.get('uts_app_b_20261127_030000')).toBe('new-password-1');
+        expect(creates()).toHaveLength(1);
+      });
+    }
+  }
+
+  it('recovers on expiry under a 400-on-duplicate stub without deadlocking, then completes', async () => {
+    world.approvalPolicy = true;
+    world.rejectDuplicateApproval = true;
+    world.lostCreateResponse = {
+      status: 'unreachable',
+      detail: 'manager request timed out',
+      retryAfterMs: null,
+    };
+    await run();
+    const first = 'uts_app_b_20261127_030000';
+    expect(creates()).toEqual([`create:${first}`]);
+    expect(world.pendingApprovals.has(first)).toBe(true);
+
+    world.now = START + 3 * DAY;
+    await run();
+    const second = 'uts_app_b_20261130_030000';
+    expect(logged('error', 'approval_expired')).toBe(true);
+    expect(creates()).toEqual([`create:${first}`, `create:${second}`]);
+    expect(job()).toMatchObject({
+      phase: 'awaiting_approval',
+      secretName: second,
+      requestedAt: START + 3 * DAY,
+      nextCheckAt: START + 3 * DAY + HOUR,
+    });
+    expect(world.pendingApprovals.get(second)).toBe('new-password-1');
+    expect(logged('error', 'refused')).toBe(false);
+
+    world.approve();
+    world.now = START + 3 * DAY + HOUR;
+    await run();
+    expect(job().phase).toBe('idle');
+    expect(world.configs.app.user).toBe('uts_app_b');
+  });
+
+  it('recovers after a crash following create without issuing a duplicate create', async () => {
+    world.approvalPolicy = true;
+    world.rejectDuplicateApproval = true;
+    let commits = 0;
+    store.beforeCommit = () => {
+      commits += 1;
+      // The post-create commit never lands: the object crashes after the approval request opens.
+      if (commits === 4) throw new Error('object reset');
+    };
+    await expect(run()).rejects.toThrow('object reset');
+    expect(store.stored.revision).toBe(3);
+    expect(job()).toMatchObject({
+      phase: 'awaiting_approval',
+      secretName: 'uts_app_b_20261127_030000',
+      requestedAt: START,
+      nextCheckAt: START + MINUTE,
+    });
+    expect(creates()).toHaveLength(1);
+    expect(world.pendingApprovals.size).toBe(1);
+
+    store.beforeCommit = null;
+    world.now += MINUTE;
+    await run();
+    expect(creates()).toHaveLength(1);
+    expect(job()).toMatchObject({
+      phase: 'awaiting_approval',
+      nextCheckAt: START + MINUTE + HOUR,
+    });
+    expect(logged('error', 'refused')).toBe(false);
+
+    world.approve();
+    world.now = START + MINUTE + HOUR;
+    await run();
+    expect(job().phase).toBe('idle');
+    expect(world.configs.app.user).toBe('uts_app_b');
+  });
+
+  it('rolls back to storing on a pre-mutation 429 and retries the same name after Retry-After', async () => {
+    world.createOverride = {
+      status: 'unreachable',
+      detail: 'manager create failed with status 429',
+      retryAfterMs: 2 * MINUTE,
+    };
+    await run();
+    expect(job()).toMatchObject({
+      phase: 'storing',
+      secretName: 'uts_app_b_20261127_030000',
+      nextAttemptAt: START + 2 * MINUTE,
+    });
+    expect(world.secrets.size).toBe(0);
+    expect(world.pendingApprovals.size).toBe(0);
+    expect(logged('warn', 'retry')).toBe(true);
+
+    world.createOverride = null;
+    world.now = START + 2 * MINUTE;
+    await run();
+    expect(creates()).toEqual([
+      'create:uts_app_b_20261127_030000',
+      'create:uts_app_b_20261127_030000',
+    ]);
+    expect(world.secrets.get('uts_app_b_20261127_030000')).toBe('new-password-1');
+    expect(world.configs.app.user).toBe('uts_app_b');
+  });
+
+  it('keeps a minimum retry backoff when a 429 carries no usable Retry-After', async () => {
+    world.createOverride = {
+      status: 'unreachable',
+      detail: 'manager create failed with status 429',
+      retryAfterMs: 0,
+    };
+    await run();
+    expect(job()).toMatchObject({
+      phase: 'storing',
+      secretName: 'uts_app_b_20261127_030000',
+      nextAttemptAt: START + TIMING.retryMs,
+    });
+  });
+
+  it('stays awaiting approval when a 503 carries a Retry-After header', async () => {
+    world.approvalPolicy = true;
+    world.lostCreateResponse = {
+      status: 'unreachable',
+      detail: 'manager create failed with status 503',
+      retryAfterMs: 10 * MINUTE,
+    };
+    await run();
+    expect(job()).toMatchObject({
+      phase: 'awaiting_approval',
+      secretName: 'uts_app_b_20261127_030000',
+      nextCheckAt: START + TIMING.retryMs,
+    });
+    expect(creates()).toEqual(['create:uts_app_b_20261127_030000']);
+    expect(world.pendingApprovals.size).toBe(1);
+    expect(logged('error', 'refused')).toBe(false);
+  });
+
+  it('caps a long 429 Retry-After at refusedRetryMs', async () => {
+    world.createOverride = {
+      status: 'unreachable',
+      detail: 'manager create failed with status 429',
+      retryAfterMs: 2 * HOUR,
+    };
+    await run();
+    expect(job()).toMatchObject({
+      phase: 'storing',
+      nextAttemptAt: START + TIMING.refusedRetryMs,
+    });
+  });
+
+  it('rolls back to storing when login fails before the create POST', async () => {
+    world.createOverride = {
+      status: 'unreachable',
+      detail: 'manager login failed with status 502',
+      retryAfterMs: null,
+    };
+    await run();
+    expect(job()).toMatchObject({ phase: 'storing', nextAttemptAt: START + MINUTE });
+    expect(world.pendingApprovals.size).toBe(0);
+  });
+
+  it('drops the run without creating when another writer commits during describe', async () => {
+    world.describeHook = () => {
+      world.describeHook = null;
+      store.stored = {
+        revision: store.stored.revision + 1,
+        state: { ...store.stored.state, job: { phase: 'idle', nextAttemptAt: START + DAY } },
+      };
+    };
+    expect(await run()).toEqual({ status: 'stale', phase: 'awaiting_approval' });
+    expect(creates()).toEqual([]);
+    expect(world.secrets.size).toBe(0);
+    expect(world.pendingApprovals.size).toBe(0);
+    expect(store.stored.revision).toBe(3);
+    expect(job()).toEqual({ phase: 'idle', nextAttemptAt: START + DAY });
+    expect(logged('warn', 'stale_result')).toBe(true);
   });
 });
 

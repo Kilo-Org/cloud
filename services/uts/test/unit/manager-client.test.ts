@@ -135,7 +135,7 @@ describe('ManagerClient', () => {
     });
     expect(await offline.describeIdentityStoreSecret(NAME)).toEqual({
       status: 'unreachable',
-      detail: 'manager request failed',
+      detail: 'manager login request failed',
       retryAfterMs: null,
     });
     const noSigner = new ManagerClient(CONFIG, async () => {
@@ -144,6 +144,40 @@ describe('ManagerClient', () => {
     expect(await noSigner.describeIdentityStoreSecret(NAME)).toEqual({
       status: 'unreachable',
       detail: 'login JWT could not be signed',
+      retryAfterMs: null,
+    });
+  });
+
+  it('names the login or create request that failed or timed out', async () => {
+    const offline = new ManagerClient(
+      CONFIG,
+      signed,
+      standIn(() => {
+        throw new TypeError('network down');
+      }).fetcher
+    );
+    expect(await offline.createIdentityStoreSecret(NAME, VALUE)).toEqual({
+      status: 'unreachable',
+      detail: 'manager create request failed',
+      retryAfterMs: null,
+    });
+
+    const timeout = () => {
+      const error = new Error('slow');
+      error.name = 'TimeoutError';
+      throw error;
+    };
+    const timedOutCreate = new ManagerClient(CONFIG, signed, standIn(timeout).fetcher);
+    expect(await timedOutCreate.createIdentityStoreSecret(NAME, VALUE)).toEqual({
+      status: 'unreachable',
+      detail: 'manager create request timed out',
+      retryAfterMs: null,
+    });
+
+    const timedOutLogin = new ManagerClient(CONFIG, signed, standIn(timeout, timeout).fetcher);
+    expect(await timedOutLogin.createIdentityStoreSecret(NAME, VALUE)).toEqual({
+      status: 'unreachable',
+      detail: 'manager login request timed out',
       retryAfterMs: null,
     });
   });

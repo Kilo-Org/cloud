@@ -1,4 +1,7 @@
 import {
+  INTERNAL_AUTH_ANALYTICS_LAYOUT,
+  INTERNAL_AUTH_COUNTER_DATASET,
+  INTERNAL_AUTH_METHODS,
   INTERNAL_AUTH_OBSERVATION_EVENT,
   INTERNAL_CALLERS,
 } from '@kilocode/worker-utils/internal-auth-observation';
@@ -31,16 +34,13 @@ export type InternalAuthCounterEnv = O11ySecretsEnv & {
   O11Y_CF_ACCOUNT_ID: string;
 };
 
-/** The shared dataset both writers use; the reader never names a second one. */
-const DATASET = 'kilo_internal_auth';
-
 /** The only receivers this reader covers, so no other writer can reach Axiom through it. */
 const RECEIVERS = ['notifications', 'usage-ingest'] as const;
 
 const RowSchema = z.object({
   receiver: z.enum(RECEIVERS),
   route: z.string().regex(/^[a-z][a-z_]{0,63}$/),
-  auth: z.enum(['legacy_shared_secret', 'sts']),
+  auth: z.enum(INTERNAL_AUTH_METHODS),
   caller: z
     .string()
     .refine(value => value === 'unknown' || INTERNAL_CALLERS.includes(value), 'caller'),
@@ -60,15 +60,16 @@ function windowStartSeconds(scheduledTimeMs: number): number {
 }
 
 function sqlFor(windowStart: number): string {
+  const { blobs, doubles, indexes } = INTERNAL_AUTH_ANALYTICS_LAYOUT;
   return `
 	SELECT
-		blob1 AS receiver,
-		blob2 AS route,
-		blob3 AS auth,
-		blob4 AS caller,
-		SUM(_sample_interval * double1) AS accepted,
-		toUInt32(index1) AS minute
-	FROM ${DATASET}
+		${blobs.receiver} AS receiver,
+		${blobs.route} AS route,
+		${blobs.auth} AS auth,
+		${blobs.caller} AS caller,
+		SUM(_sample_interval * ${doubles.count}) AS accepted,
+		toUInt32(${indexes.minute}) AS minute
+	FROM ${INTERNAL_AUTH_COUNTER_DATASET}
 	WHERE timestamp >= toDateTime(${windowStart})
 		AND timestamp < toDateTime(${windowStart + 60})
 	GROUP BY receiver, route, auth, caller, minute

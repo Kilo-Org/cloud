@@ -47,7 +47,8 @@ export const GIT_TOKEN_USER_ASSERTION_HEADER = 'x-kilo-git-user-assertion';
 export const BALANCE_BYPASS_AUTHORIZATION_HEADER = 'x-kilo-balance-bypass-authorization';
 
 /** `legacy_shared_secret` compared a shared secret; `sts` verified an STS service token. */
-export type InternalAuthMethod = 'legacy_shared_secret' | 'sts';
+export const INTERNAL_AUTH_METHODS = ['legacy_shared_secret', 'sts'] as const;
+export type InternalAuthMethod = (typeof INTERNAL_AUTH_METHODS)[number];
 
 /** Receives each line this module would log; see `observeInternalAuth`. */
 export type InternalAuthSink = (line: InternalAuthLine) => void;
@@ -58,6 +59,38 @@ export type InternalAuthSink = (line: InternalAuthLine) => void;
  */
 export const INTERNAL_AUTH_COUNTER_DATASET = 'kilo_internal_auth';
 
+/**
+ * The Analytics Engine column layout shared by the writer sink and `o11y`'s SQL reader.
+ * `blob1` receiver, `blob2` route, `blob3` auth, `blob4` caller, `double1` count, `index1` minute.
+ */
+export const INTERNAL_AUTH_ANALYTICS_LAYOUT = {
+  blobs: {
+    receiver: 'blob1',
+    route: 'blob2',
+    auth: 'blob3',
+    caller: 'blob4',
+  },
+  doubles: { count: 'double1' },
+  indexes: { minute: 'index1' },
+} as const;
+
+type InternalAuthAnalyticsBlobField = keyof typeof INTERNAL_AUTH_ANALYTICS_LAYOUT.blobs;
+
+const ANALYTICS_BLOB_FIELDS = [
+  'receiver',
+  'route',
+  'auth',
+  'caller',
+] as const satisfies readonly InternalAuthAnalyticsBlobField[];
+
+/** Blob fields in their Analytics Engine column order, derived from the shared layout. */
+const ANALYTICS_BLOB_ORDER = ANALYTICS_BLOB_FIELDS.map(field => ({
+  field,
+  position: Number(INTERNAL_AUTH_ANALYTICS_LAYOUT.blobs[field].slice('blob'.length)),
+}))
+  .sort((a, b) => a.position - b.position)
+  .map(({ field }) => field);
+
 /** The part of a Workers Analytics Engine binding this module uses. */
 export type InternalAuthAnalyticsBinding = {
   writeDataPoint(point: { blobs?: string[]; doubles?: number[]; indexes?: string[] }): void;
@@ -65,9 +98,8 @@ export type InternalAuthAnalyticsBinding = {
 
 /**
  * A sink that writes the same line as one Analytics Engine data point, for a Worker whose totals
- * come from `o11y`'s relay. Column order is fixed and shared with `o11y`'s reader:
- * `blob1` receiver, `blob2` route, `blob3` auth, `blob4` caller, `double1` count, `index1` minute.
- * Undefined without the binding, so a local or test run writes no data points.
+ * come from `o11y`'s relay. Column order comes from `INTERNAL_AUTH_ANALYTICS_LAYOUT`, shared with
+ * `o11y`'s reader. Undefined without the binding, so a local or test run writes no data points.
  */
 export function internalAuthAnalyticsSink(
   binding: InternalAuthAnalyticsBinding | undefined
@@ -75,7 +107,7 @@ export function internalAuthAnalyticsSink(
   if (binding === undefined) return undefined;
   return line => {
     binding.writeDataPoint({
-      blobs: [line.receiver, line.route, line.auth, line.caller],
+      blobs: ANALYTICS_BLOB_ORDER.map(field => line[field]),
       doubles: [line.count],
       indexes: [String(line.minute)],
     });

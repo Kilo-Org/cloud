@@ -34,6 +34,7 @@ import {
 import {
   accountBalanceMicrodollars,
   findOrganizationMemberBalanceRow,
+  findOrganizationMemberDisplayBalanceRow,
   organizationMemberBalance,
 } from '@kilocode/worker-utils/account-access';
 
@@ -115,6 +116,36 @@ export async function getBalanceAndOrgSettings(
   return result;
 }
 
+type OrganizationBalanceTotals = {
+  microdollars_used: number;
+  total_microdollars_acquired: number;
+};
+
+/**
+ * Applies lazy credit expiry when the organization's next expiry is due at or before
+ * `expireBefore`, returning the totals the balance calculation must use. Shared by the full
+ * and profile-display organization balance paths so both expire identically.
+ */
+async function organizationTotalsAfterExpiry(
+  organizationId: Organization['id'],
+  row: OrganizationBalanceTotals & { next_credit_expiration_at: string | null },
+  expireBefore: Date
+): Promise<OrganizationBalanceTotals> {
+  const needsExpirationComputation =
+    row.next_credit_expiration_at && expireBefore >= new Date(row.next_credit_expiration_at);
+  if (!needsExpirationComputation) {
+    return {
+      microdollars_used: row.microdollars_used,
+      total_microdollars_acquired: row.total_microdollars_acquired,
+    };
+  }
+  const expiryResult = await processOrganizationExpirations(organizationId, expireBefore);
+  return {
+    microdollars_used: expiryResult.microdollars_used,
+    total_microdollars_acquired: expiryResult.total_microdollars_acquired,
+  };
+}
+
 export async function getBalanceForOrganizationUser(
   organizationId: Organization['id'],
   userId: User['id'],
@@ -167,18 +198,13 @@ export async function getBalanceForOrganizationUser(
     next_credit_expiration_at,
   } = row;
 
-  let { microdollars_used, total_microdollars_acquired } = row;
-
   // Lazy credit expiry check (mirrors user pattern in getBalanceForUser)
   const expireBefore = subHours(now, expiryJitterHours);
-  const needsExpirationComputation =
-    next_credit_expiration_at && expireBefore >= new Date(next_credit_expiration_at);
-
-  if (needsExpirationComputation) {
-    const expiryResult = await processOrganizationExpirations(organizationId, expireBefore);
-    microdollars_used = expiryResult.microdollars_used;
-    total_microdollars_acquired = expiryResult.total_microdollars_acquired;
-  }
+  const { microdollars_used, total_microdollars_acquired } = await organizationTotalsAfterExpiry(
+    organizationId,
+    { ...row, next_credit_expiration_at },
+    expireBefore
+  );
 
   const withinDailyAllowance =
     microdollar_limit == null || microdollar_limit > (microdollar_usage || 0);
@@ -251,6 +277,57 @@ export async function getBalanceForOrganizationUser(
     balanceLimitedByUserAllowance: ignoreUserAllowance ? false : limitedByUserAllowance,
     payer,
   };
+}
+
+/**
+ * The balance the profile display shows: the personal balance, or the member's organization
+ * balance from the narrow display reader. It performs the same lazy credit expiry and member
+ * allowance calculation as `getBalanceForOrganizationUser`, and never triggers auto-top-up.
+ */
+export async function getProfileBalance(
+  organizationId: string | undefined,
+  user: User,
+  options: {
+    fromDb?: typeof db;
+    /** Instant the expiry cut-off is measured from. Defaults to the current time. */
+    now?: Date;
+    /** How many hours the cut-off trails `now` by. Defaults to no jitter. */
+    expiryJitterHours?: number;
+  } = {}
+): Promise<number> {
+  const balanceSpan = startInactiveSpan({ name: 'balance-check' });
+  try {
+    if (!organizationId) {
+      const { balance } = await getBalanceForUser(user);
+      return balance;
+    }
+    const { fromDb = db, now = new Date(), expiryJitterHours = 0 } = options;
+    const startTime = performance.now();
+    const row = await findOrganizationMemberDisplayBalanceRow(fromDb, organizationId, user.id);
+    if (!row) {
+      logExceptInTest(
+        `[getProfileBalance] Completed balance check for user ${user.id} in org ${organizationId} in ${(performance.now() - startTime).toFixed(2)}ms - balance: 0 (not a member)`
+      );
+      return 0;
+    }
+    const expireBefore = subHours(now, expiryJitterHours);
+    const { microdollars_used, total_microdollars_acquired } = await organizationTotalsAfterExpiry(
+      organizationId,
+      row,
+      expireBefore
+    );
+    const { balanceMicrodollars } = organizationMemberBalance({
+      ...row,
+      total_microdollars_acquired,
+      microdollars_used,
+    });
+    logExceptInTest(
+      `[getProfileBalance] Completed balance check for user ${user.id} in org ${organizationId} in ${(performance.now() - startTime).toFixed(2)}ms - balance: ${fromMicrodollars(balanceMicrodollars)}`
+    );
+    return fromMicrodollars(balanceMicrodollars);
+  } finally {
+    balanceSpan.end();
+  }
 }
 
 export { mutateOrganizationUsage } from '@kilocode/worker-utils/organization-usage';

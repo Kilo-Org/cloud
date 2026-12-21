@@ -4,7 +4,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { KeyRound, ShieldAlert } from 'lucide-react';
 import { toast } from 'sonner';
-import { UtsTokenKidSchema } from '@kilocode/uts-contracts';
+import { ADMIN_SIGNING_KEYS_PATH, UtsTokenKidSchema } from '@kilocode/uts-contracts';
 import AdminPage from '@/app/admin/components/AdminPage';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import {
@@ -126,7 +126,7 @@ export default function AdminSigningKeysPage() {
             <CardContent>
               <UtsStepUpButton
                 forceSignInAgain={reauthRequired}
-                callbackPath="/admin/signing-keys"
+                callbackPath={ADMIN_SIGNING_KEYS_PATH}
                 verifyHint={
                   reauthRequired
                     ? undefined

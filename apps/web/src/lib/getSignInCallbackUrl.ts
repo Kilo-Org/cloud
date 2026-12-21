@@ -1,3 +1,4 @@
+import { ADMIN_SIGN_IN_CALLBACK_PATHS } from '@kilocode/uts-contracts';
 import { STANDARD_OAUTH_PLATFORMS } from '@/lib/integrations/oauth/paths';
 import { APP_SHELL_HANDOFF_START_PATH, appShellTargetSchema } from '@/lib/app-shell/shell-paths';
 
@@ -23,11 +24,7 @@ export function isValidCallbackPath(path: string): boolean {
   // UTS secret-CRUD confirmation recovery land the operator back on the admin secrets
   // page, and the UTS signing-key revocation step-up returns to its own admin page.
   // Exact paths only — no other /admin/* path is a sign-in destination.
-  if (
-    path === '/admin/secrets' ||
-    path === '/admin/secrets?tab=production' ||
-    path === '/admin/signing-keys'
-  ) {
+  if (ADMIN_SIGN_IN_CALLBACK_PATHS.some(candidate => path === candidate)) {
     return true;
   }
   if (isAppShellHandoffStartCallback(path)) {

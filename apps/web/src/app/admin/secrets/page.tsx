@@ -8,6 +8,7 @@ import {
   SecretKeySchema,
   type SecretChangeRequestView,
 } from '@kilocode/sts-contracts';
+import { ADMIN_SECRETS_PATH, ADMIN_SECRETS_PRODUCTION_PATH } from '@kilocode/uts-contracts';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import AdminPage from '@/app/admin/components/AdminPage';
@@ -297,7 +298,7 @@ export default function AdminSecretsPage() {
               forceSignInAgain={reauthFromReturn}
               verifyHint="Or verify with your passkey directly without signing out:"
               callbackPath={
-                tab === 'production' ? '/admin/secrets?tab=production' : '/admin/secrets'
+                tab === 'production' ? ADMIN_SECRETS_PRODUCTION_PATH : ADMIN_SECRETS_PATH
               }
             />
           </div>

@@ -1,4 +1,12 @@
-import { UTS_PASSKEY_STEP_UP_PATH, resourceOriginOf } from '@kilocode/uts-contracts';
+import {
+  ADMIN_READ_PROXY_PATH,
+  ADMIN_SECRETS_PATH,
+  ADMIN_SIGNING_KEYS_PATH,
+  PRODUCTION_SECRETS_REAUTH_PATH,
+  UTS_PASSKEY_STEP_UP_PATH,
+  markReauthRequired,
+  resourceOriginOf,
+} from '@kilocode/uts-contracts';
 import { classifyFailure } from '../oauth/errors';
 import type { SignInDeps } from './deps';
 import { rateLimitedPage } from './flows';
@@ -6,13 +14,7 @@ import { requestSession } from './handoff';
 import { anonymousWriteRetryAfter } from './limits';
 import { requestNetwork } from './network';
 import { staffStepUpPurposeForAdminPath } from './passkey/step-up-purpose';
-import {
-  PRODUCTION_SECRETS_REAUTH_PATH,
-  escapeHtml,
-  page,
-  passkeyStepUpPage,
-  unavailablePage,
-} from './pages';
+import { escapeHtml, page, passkeyStepUpPage, unavailablePage } from './pages';
 import type { BrowserSession } from './store';
 
 /**
@@ -70,9 +72,7 @@ function isWithinAdminPath(pathname: string, prefix: string): boolean {
  */
 function recoveryHref(webOrigin: string, destination: URL): string {
   if (staffStepUpPurposeForAdminPath(destination.pathname) !== null) {
-    const url = new URL(destination);
-    url.searchParams.set('reauth_required', '1');
-    return url.toString();
+    return markReauthRequired(new URL(destination)).toString();
   }
   return `${webOrigin}${PRODUCTION_SECRETS_REAUTH_PATH}`;
 }
@@ -81,11 +81,11 @@ function recoveryPage(webOrigin: string, destination: URL): Response {
   const { pathname, search } = destination;
   const callbackPath = `${pathname}${search}`;
   const signInHref = `${webOrigin}/users/sign_in?callbackPath=${encodeURIComponent(callbackPath)}`;
-  const pageLabel = isWithinAdminPath(pathname, '/admin/read-proxy')
+  const pageLabel = isWithinAdminPath(pathname, ADMIN_READ_PROXY_PATH)
     ? 'admin read-proxy'
-    : isWithinAdminPath(pathname, '/admin/secrets')
+    : isWithinAdminPath(pathname, ADMIN_SECRETS_PATH)
       ? 'admin secrets'
-      : isWithinAdminPath(pathname, '/admin/signing-keys')
+      : isWithinAdminPath(pathname, ADMIN_SIGNING_KEYS_PATH)
         ? 'admin signing-keys'
         : 'admin re-authentication';
   return page(

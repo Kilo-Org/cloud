@@ -1,3 +1,10 @@
+import {
+  ADMIN_READ_PROXY_PATH,
+  ADMIN_SECRETS_PATH,
+  ADMIN_SIGNING_KEYS_PATH,
+  type ADMIN_STEP_UP_PATHS,
+} from '@kilocode/uts-contracts';
+
 /**
  * The passkey step-up purpose that authorizes one handle-gated privileged staff scope.
  *
@@ -20,11 +27,11 @@ const STAFF_STEP_UP_PURPOSE_BY_SCOPE = new Map<string, StaffStepUpPurpose>([
   ['uts:keys.revoke-kid', 'staff:uts:keys.revoke-kid'],
 ]);
 
-const STAFF_STEP_UP_PURPOSE_BY_ADMIN_PATH = [
-  ['/admin/secrets', 'staff:sts:secret-crud.manage'],
-  ['/admin/read-proxy', 'staff:internal-read-proxy:staff.manage'],
-  ['/admin/signing-keys', 'staff:uts:keys.revoke-kid'],
-] as const;
+const STAFF_STEP_UP_PURPOSE_BY_ADMIN_PATH = {
+  [ADMIN_SECRETS_PATH]: 'staff:sts:secret-crud.manage',
+  [ADMIN_READ_PROXY_PATH]: 'staff:internal-read-proxy:staff.manage',
+  [ADMIN_SIGNING_KEYS_PATH]: 'staff:uts:keys.revoke-kid',
+} as const satisfies Record<(typeof ADMIN_STEP_UP_PATHS)[number], StaffStepUpPurpose>;
 
 /** The exact staff step-up purpose a scope requires, or null when the scope has none. */
 export function staffStepUpPurposeForScope(scope: string): StaffStepUpPurpose | null {
@@ -42,7 +49,7 @@ export function isStaffStepUpPurpose(value: string): value is StaffStepUpPurpose
  * unlocks no staff scope.
  */
 export function staffStepUpPurposeForAdminPath(pathname: string): StaffStepUpPurpose | null {
-  const match = STAFF_STEP_UP_PURPOSE_BY_ADMIN_PATH.find(
+  const match = Object.entries(STAFF_STEP_UP_PURPOSE_BY_ADMIN_PATH).find(
     ([prefix]) => pathname === prefix || pathname.startsWith(`${prefix}/`)
   );
   return match === undefined ? null : match[1];

@@ -283,7 +283,135 @@ function skipBalancedParens(code: string, openParenIndex: number): number {
   return i;
 }
 
-function extractFileRouteInfo(code: string): FileRouteInfo {
+function extractFileObjectStringConstants(code: string): Map<string, Map<string, string>> {
+  const objects = new Map<string, Map<string, string>>();
+  for (const objMatch of code.matchAll(/\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*\{/g)) {
+    const objName = objMatch[1];
+    if (!objName || objMatch.index === undefined) continue;
+    const openBrace = objMatch.index + objMatch[0].length - 1;
+    let depth = 0;
+    let closeBrace = -1;
+    let quote: string | null = null;
+    for (let i = openBrace; i < code.length; i++) {
+      const ch = code[i];
+      if (quote) {
+        if (ch === '\\') {
+          i++;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === '`') {
+        quote = ch;
+        continue;
+      }
+      if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          closeBrace = i;
+          break;
+        }
+      }
+    }
+    if (closeBrace === -1) continue;
+    // Extract top-level `prop: '...'` entries inside this object literal (depth 0 relative to body).
+    const body = code.slice(openBrace + 1, closeBrace);
+    const props = new Map<string, string>();
+    let nested = 0;
+    let strQuote: string | null = null;
+    let topLevel = '';
+    for (let i = 0; i < body.length; i++) {
+      const ch = body[i];
+      if (strQuote) {
+        if (nested === 0) topLevel += ch;
+        if (ch === '\\' && i + 1 < body.length) {
+          i++;
+          if (nested === 0) topLevel += body[i];
+          continue;
+        }
+        if (ch === strQuote) strQuote = null;
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === '`') {
+        strQuote = ch;
+        if (nested === 0) topLevel += ch;
+        continue;
+      }
+      if (ch === '{' || ch === '[' || ch === '(') {
+        nested++;
+        continue;
+      }
+      if (ch === '}' || ch === ']' || ch === ')') {
+        nested = Math.max(0, nested - 1);
+        continue;
+      }
+      if (nested === 0) topLevel += ch;
+    }
+    for (const propMatch of topLevel.matchAll(
+      /\b([A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*['"]([^'"]+)['"]/g
+    )) {
+      const propName = propMatch[1];
+      const value = propMatch[2];
+      if (propName && value !== undefined) {
+        props.set(propName, value);
+      }
+    }
+    if (props.size > 0) objects.set(objName, props);
+  }
+  return objects;
+}
+
+function buildScopedObjectConstants(
+  filePath: string,
+  fileCodeMap: ReadonlyMap<string, string>,
+  fileImportsMap: ReadonlyMap<string, Map<string, RouterBinding>>,
+  fileObjectsMap: ReadonlyMap<string, Map<string, Map<string, string>>>
+): Map<string, string> {
+  const scoped = new Map<string, string>();
+  const imports = fileImportsMap.get(filePath);
+  if (imports) {
+    for (const [localName, binding] of imports.entries()) {
+      const resolved = followBarrelReexport(binding.filePath, binding.exportedName, fileCodeMap);
+      const props = fileObjectsMap.get(resolved.filePath)?.get(resolved.exportedName);
+      if (!props) continue;
+      for (const [propName, value] of props.entries()) {
+        scoped.set(`${localName}.${propName}`, value);
+      }
+    }
+  }
+  const localObjects = fileObjectsMap.get(filePath);
+  if (localObjects) {
+    for (const [objName, props] of localObjects.entries()) {
+      for (const [propName, value] of props.entries()) {
+        scoped.set(`${objName}.${propName}`, value);
+      }
+    }
+  }
+  return scoped;
+}
+
+function resolveTemplatePath(
+  template: string,
+  constants: ReadonlyMap<string, string>
+): string | null {
+  let unresolved = false;
+  const resolved = template.replace(/\$\{([^}]+)\}/g, (_full, expr: string) => {
+    const value = constants.get(expr.trim());
+    if (value === undefined) {
+      unresolved = true;
+      return '';
+    }
+    return value;
+  });
+  return unresolved ? null : resolved;
+}
+
+function extractFileRouteInfo(
+  code: string,
+  objectStringConstants: ReadonlyMap<string, string> = new Map()
+): FileRouteInfo {
   const aliases = new Map<string, string>();
   const byReceiver = new Map<string, Set<string>>();
   const mounts: { parentReceiver: string; prefix: string; childSymbol: string }[] = [];
@@ -369,6 +497,22 @@ function extractFileRouteInfo(code: string): FileRouteInfo {
   )) {
     if (match[1] && match[2]) {
       addReceiverRoute(byReceiver, '*', `${match[2]} ${match[1]}`);
+    }
+  }
+  for (const match of code.matchAll(
+    /request\.method\s*===\s*['"](GET|POST|PUT|PATCH|DELETE)['"]\s*&&\s*[^;\n{]*pathname\s*===\s*`([^`]+)`/g
+  )) {
+    const resolved = match[2] ? resolveTemplatePath(match[2], objectStringConstants) : null;
+    if (match[1] && resolved) {
+      addReceiverRoute(byReceiver, '*', `${match[1]} ${resolved}`);
+    }
+  }
+  for (const match of code.matchAll(
+    /pathname\s*===\s*`([^`]+)`\s*&&\s*[^;\n{]*request\.method\s*===\s*['"](GET|POST|PUT|PATCH|DELETE)['"]/g
+  )) {
+    const resolved = match[1] ? resolveTemplatePath(match[1], objectStringConstants) : null;
+    if (match[2] && resolved) {
+      addReceiverRoute(byReceiver, '*', `${match[2]} ${resolved}`);
     }
   }
 
@@ -511,8 +655,21 @@ function indexServiceSources(serviceName: string, serviceDir: string): ServiceSo
     if (fullPath.split(path.sep).includes('__tests__')) continue;
     const stripped = stripJsComments(fs.readFileSync(fullPath, 'utf8'));
     fileCodeMap.set(fullPath, stripped);
-    fileInfoMap.set(fullPath, extractFileRouteInfo(stripped));
     fileImportsMap.set(fullPath, parseRelativeImports(fullPath, stripped));
+  }
+
+  const fileObjectsMap = new Map<string, Map<string, Map<string, string>>>();
+  for (const [fullPath, stripped] of fileCodeMap.entries()) {
+    fileObjectsMap.set(fullPath, extractFileObjectStringConstants(stripped));
+  }
+  for (const [fullPath, stripped] of fileCodeMap.entries()) {
+    const scopedConstants = buildScopedObjectConstants(
+      fullPath,
+      fileCodeMap,
+      fileImportsMap,
+      fileObjectsMap
+    );
+    fileInfoMap.set(fullPath, extractFileRouteInfo(stripped, scopedConstants));
   }
 
   const canonicalReceiverOf = (filePath: string, symbolName: string): string => {

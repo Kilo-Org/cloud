@@ -44,6 +44,13 @@ export {
   type UtsAccessTokenClaims,
   type UtsFeedBinding,
 };
+export {
+  USER_DATA_EXPORT_AUDIENCE,
+  USER_DATA_EXPORT_DISPATCH_SCOPE,
+  USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+  USER_DATA_EXPORT_UTS_ROUTES,
+  type UserDataExportUtsRouteName,
+} from '@kilocode/uts-contracts';
 
 import { runWithFeedAuthWaitUntil } from './feed-auth';
 export {

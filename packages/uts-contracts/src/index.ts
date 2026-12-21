@@ -44,6 +44,7 @@ export * from './session-ingest-runtime';
 export * from './signin-methods';
 export * from './security';
 export * from './signer-keys';
+export * from './user-data-export';
 export * from './signup-ja4';
 export * from './subjects';
 export * from './selected-organization';

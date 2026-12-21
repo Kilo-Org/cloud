@@ -961,6 +961,13 @@ test('the backend filter covers database source', () => {
   assert.equal(matches('packages/db/src/migrations/0392_restrict_web_browser_readers.sql'), true);
 });
 
+test('the backend filter covers shared notifications schemas', () => {
+  const patterns = webTestFilterPaths().map(globToRegExp);
+  const matches = path => patterns.some(pattern => pattern.test(path));
+  assert.equal(matches('packages/notifications/src/index.ts'), true);
+  assert.equal(matches('packages/notifications/src/notification-preferences.ts'), true);
+});
+
 test('change detection covers every workspace a catalog source reads', () => {
   assert.deepEqual(
     uncoveredCatalogInputs(readWorkflow()),

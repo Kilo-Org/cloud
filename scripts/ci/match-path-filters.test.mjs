@@ -71,6 +71,17 @@ test('PR web source change selects related web test mode while merge_group selec
   assert.equal(dbOut.web_test_mode, 'full');
 });
 
+test('shared notifications package change selects the backend filter and full web-test mode', () => {
+  const out = evaluateFilters({
+    changedFiles: ['packages/notifications/src/notification-preferences.ts'],
+    baseValid: true,
+    eventName: 'pull_request',
+  });
+  assert.equal(out.kilocode_backend, 'true');
+  assert.equal(out.web_test_mode, 'full');
+  assert.equal(out.test_scripts_db, 'true');
+});
+
 test('matchesFilterPattern handles root, nested **, dot-segments, and non-ASCII paths', () => {
   assert.equal(matchesFilterPattern('package.json', '**/package.json'), true);
   assert.equal(matchesFilterPattern('apps/web/package.json', '**/package.json'), true);

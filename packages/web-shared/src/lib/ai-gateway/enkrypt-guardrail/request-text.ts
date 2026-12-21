@@ -75,11 +75,12 @@ type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string
 
 /**
  * Clients can send part, item, and tool types newer than the SDK types. Rather than dropping them,
- * scan the fields that carry model-visible text across the APIs, under a header naming the type.
+ * scan the full JSON of the unknown shape under a header naming the type, so no field that may
+ * carry model-visible text is left out.
  */
 function unrecognized(role: string | null, value: never): Piece[] {
   const type = jsonType(value);
-  return [piece(role ? `${role} ${type}` : type, jsonTexts(value))];
+  return [piece(role ? `${role} ${type}` : type, [jsonText(value)])];
 }
 
 function jsonType(value: JsonValue): string {
@@ -97,18 +98,6 @@ function unknownList(value: unknown): unknown[] {
 
 function stringList(value: unknown): string[] {
   return unknownList(value).flatMap(each => (typeof each === 'string' ? [each] : []));
-}
-
-function jsonTexts(value: JsonValue | undefined): Text[] {
-  if (typeof value === 'string') return [value];
-  if (Array.isArray(value)) return value.flatMap(jsonTexts);
-  if (typeof value !== 'object' || value === null) return [];
-  return [
-    ...jsonTexts(value.name),
-    ...jsonTexts(value.description),
-    ...jsonTexts(value.text),
-    ...jsonTexts(value.content),
-  ];
 }
 
 function toolCall(role: string, name: Text, input: Text): Piece {
@@ -139,6 +128,9 @@ type ChatContentPart =
   | OpenAI.Chat.ChatCompletionContentPartRefusal;
 
 function chatPartPieces(role: string, part: ChatContentPart): Piece[] {
+  const type: string | undefined = part.type;
+  if (type === 'image') return [omitted(`${role} image`)];
+  if (type === 'audio') return [omitted(`${role} audio`)];
   switch (part.type) {
     case 'text':
       return [piece(role, [typeof part.text === 'string' ? part.text : jsonText(part.text)])];
@@ -186,7 +178,7 @@ function reasoningDetailTexts(detail: ReasoningDetailUnion): Text[] {
     case ReasoningDetailType.Encrypted:
       return [];
     default:
-      return jsonTexts(detail satisfies never);
+      return [jsonText(detail satisfies never)];
   }
 }
 
@@ -627,6 +619,9 @@ type ResponsesMessagePart =
   | OpenAI.Responses.ResponseOutputRefusal;
 
 function responsesPartPieces(header: string, part: ResponsesMessagePart): Piece[] {
+  const type: string | undefined = part.type;
+  if (type === 'image') return [omitted(`${header} image`)];
+  if (type === 'input_audio' || type === 'audio') return [omitted(`${header} audio`)];
   switch (part.type) {
     case 'input_text':
     case 'output_text':
@@ -909,9 +904,9 @@ function geminiPartPieces(role: string, part: GeminiPart): Piece[] {
   ) {
     return [piece('code execution result', [jsonText(codeExecutionResult.output)])];
   }
-  // A part newer than these types is scanned by the text-carrying fields of each of its values.
+  // A part newer than these types is scanned as the JSON of each of its values.
   return Object.entries(part).flatMap(([key, value]) =>
-    key === 'thoughtSignature' ? [] : [piece(`${role} ${key}`, jsonTexts(value as JsonValue))]
+    key === 'thoughtSignature' ? [] : [piece(`${role} ${key}`, [jsonText(value)])]
   );
 }
 

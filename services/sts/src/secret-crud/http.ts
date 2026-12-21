@@ -92,6 +92,9 @@ async function verifyWorkloadToken(
     const claims = ServiceTokenClaimsSchema.safeParse(payload);
     return (
       claims.success &&
+      // Bearer-only route: refuse any sender-constrained (`cnf`) token rather than accepting it
+      // without a DPoP proof (RFC 9449 §7.1).
+      claims.data.cnf === undefined &&
       claims.data.scope === STS_SECRET_CRUD.scope &&
       claims.data.sub === serviceSubject('web') &&
       claims.data.env === config.environment

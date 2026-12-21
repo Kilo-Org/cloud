@@ -49,12 +49,17 @@ export const bitbucketRouter = createTRPCRouter({
     }
     if (status.status === 'workspace_selection_required') {
       if (!canManage) {
-        return { status: 'workspace_selection_required' as const, canManage: false as const };
+        return {
+          status: 'workspace_selection_required' as const,
+          canManage: false as const,
+          canSelectWorkspace: false as const,
+        };
       }
       return {
         status: 'workspace_selection_required' as const,
         authorizingNickname: status.authorizingNickname,
         availableWorkspaces: status.availableWorkspaces,
+        canSelectWorkspace: status.canSelectWorkspace,
         canManage: true as const,
       };
     }

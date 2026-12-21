@@ -471,6 +471,7 @@ describe('organization Bitbucket router', () => {
       integrationId: integration.id,
       authorizingNickname: 'bucket-admin',
       availableWorkspaces: expect.arrayContaining([expect.objectContaining({ slug: 'acme' })]),
+      canSelectWorkspace: true,
       canManage: true,
     });
     await expect(
@@ -480,6 +481,7 @@ describe('organization Bitbucket router', () => {
       method: 'oauth',
       authorizingNickname: null,
       availableWorkspaces: [],
+      canSelectWorkspace: false,
       canManage: false,
     });
   });
@@ -528,6 +530,7 @@ describe('organization Bitbucket router', () => {
         method: 'oauth',
         authorizingNickname: null,
         availableWorkspaces: [],
+        canSelectWorkspace: false,
         canManage: true,
       });
       await expect(

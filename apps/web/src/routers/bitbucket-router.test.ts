@@ -139,11 +139,16 @@ describe('bitbucketRouter organization ownership', () => {
       status: 'workspace_selection_required',
       authorizingNickname: 'bucket-admin',
       availableWorkspaces: expect.arrayContaining([expect.objectContaining({ slug: 'acme' })]),
+      canSelectWorkspace: true,
       canManage: true,
     });
     await expect(
       memberCaller.bitbucket.getInstallation({ organizationId: organization.id })
-    ).resolves.toEqual({ status: 'workspace_selection_required', canManage: false });
+    ).resolves.toEqual({
+      status: 'workspace_selection_required',
+      canManage: false,
+      canSelectWorkspace: false,
+    });
   });
 
   it('rejects workspace selection by an ordinary member', async () => {
@@ -197,6 +202,7 @@ describe('bitbucketRouter organization ownership', () => {
         status: 'workspace_selection_required',
         authorizingNickname: null,
         availableWorkspaces: [],
+        canSelectWorkspace: false,
         canManage: true,
       });
       await expect(

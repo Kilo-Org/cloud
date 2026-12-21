@@ -157,6 +157,7 @@ export async function getBitbucketOAuthIntegrationStatus(
       workspace: null,
       authorizingNickname: canSelectWorkspace ? authorizingNickname : null,
       availableWorkspaces: canSelectWorkspace ? metadata.data.availableWorkspaces : [],
+      canSelectWorkspace,
     };
   }
 

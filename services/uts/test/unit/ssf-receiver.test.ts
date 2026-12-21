@@ -288,7 +288,7 @@ describe('SSF push receiver: CAEP events end sessions through the subject operat
   it('accepts and ignores an event type it does not act on', async () => {
     const h = harness();
     const token = await signSet({
-      events: { 'https://schemas.openid.net/secevent/caep/event-type/token-claims-change': {} },
+      events: { 'https://schemas.openid.net/secevent/risc/event-type/account-enabled': {} },
     });
     expect((await handleSsfEvents(post(token), h.deps)).status).toBe(202);
     expect(h.applied).toEqual([]);

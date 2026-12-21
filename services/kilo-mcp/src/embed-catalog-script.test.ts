@@ -1,7 +1,10 @@
-import { rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
+import { CatalogRowSchema } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { EMBEDDING_DIMENSIONS, EMBEDDING_METRIC, EMBEDDING_MODEL } from '../src/embedding';
 import type { Catalog } from '../src/types';
@@ -419,6 +422,114 @@ describe('parseCatalog', () => {
   it('rejects an unknown kind (subscription)', () => {
     const subscription = rowOf('agentProfiles.onChanged', 'subscription');
     expect(() => parseCatalog({ 'agentProfiles.onChanged': subscription })).toThrow(/not a valid/);
+  });
+
+  it('rejects malformed admin and debug guard markers', () => {
+    const base = rowOf('debug.ping', 'query');
+    expect(() => parseCatalog({ 'debug.ping': { ...base, admin: false } })).toThrow(/not a valid/);
+    expect(() => parseCatalog({ 'debug.ping': { ...base, debug: 'true' } })).toThrow(/not a valid/);
+    expect(() => parseCatalog({ 'debug.ping': { ...base, admin: null } })).toThrow(/not a valid/);
+    expect(() => parseCatalog({ 'debug.ping': { ...base, debug: 1 } })).toThrow(/not a valid/);
+  });
+
+  it('accepts literal-true admin and debug guard markers', () => {
+    const debug = { ...rowOf('debug.ping', 'query'), debug: true as const };
+    expect(parseCatalog({ 'debug.ping': debug })).toEqual({ 'debug.ping': debug });
+    const admin = { ...rowOf('admin.users.list', 'query'), admin: true as const };
+    expect(parseCatalog({ 'admin.users.list': admin })).toEqual({ 'admin.users.list': admin });
+  });
+
+  it('matches CatalogRowSchema acceptance and output for every row shape', () => {
+    const base = rowOf('proc.list', 'query');
+    const candidates: Array<{ label: string; row: unknown }> = [
+      { label: 'base query', row: base },
+      { label: 'mutation', row: rowOf('proc.list', 'mutation') },
+      { label: 'unknown kind', row: rowOf('proc.list', 'subscription') },
+      { label: 'missing kind', row: { ...base, kind: undefined } },
+      { label: 'non-string path', row: { ...base, path: 42 } },
+      { label: 'non-string summary', row: { ...base, summary: 1 } },
+      { label: 'non-string searchBlob', row: { ...base, searchBlob: null } },
+      { label: 'non-array tags', row: { ...base, tags: 'tag' } },
+      { label: 'non-string tag', row: { ...base, tags: [1] } },
+      { label: 'null inputSchema', row: { ...base, inputSchema: null } },
+      { label: 'array inputSchema', row: { ...base, inputSchema: [] } },
+      { label: 'string inputSchema', row: { ...base, inputSchema: 'x' } },
+      { label: 'nested inputSchema', row: { ...base, inputSchema: { a: { b: [1] } } } },
+      { label: 'admin true', row: { ...base, admin: true } },
+      { label: 'admin false', row: { ...base, admin: false } },
+      { label: 'admin string', row: { ...base, admin: 'true' } },
+      { label: 'admin null', row: { ...base, admin: null } },
+      { label: 'admin number', row: { ...base, admin: 1 } },
+      { label: 'debug true', row: { ...base, debug: true } },
+      { label: 'debug false', row: { ...base, debug: false } },
+      { label: 'debug string', row: { ...base, debug: 'true' } },
+      { label: 'debug null', row: { ...base, debug: null } },
+      { label: 'debug number', row: { ...base, debug: 1 } },
+      { label: 'both guards', row: { ...base, admin: true, debug: true } },
+      { label: 'unknown keys stripped', row: { ...base, extra: 'ignored' } },
+      { label: 'null row', row: null },
+      { label: 'array row', row: [] },
+      { label: 'string row', row: 'proc.list' },
+    ];
+
+    for (const { label, row } of candidates) {
+      const key =
+        typeof row === 'object' &&
+        row !== null &&
+        typeof (row as Record<string, unknown>)['path'] === 'string'
+          ? ((row as Record<string, unknown>)['path'] as string)
+          : 'proc.list';
+      const schemaResult = CatalogRowSchema.safeParse(row);
+      if (schemaResult.success) {
+        expect(parseCatalog({ [key]: row }), label).toEqual({ [key]: schemaResult.data });
+      } else {
+        expect(() => parseCatalog({ [key]: row }), label).toThrow(/not a valid/);
+      }
+    }
+  });
+
+  it('rejects a row whose path differs from its catalog key even though CatalogRowSchema accepts it', () => {
+    const row = rowOf('a.list', 'query');
+    expect(CatalogRowSchema.safeParse(row).success).toBe(true);
+    expect(() => parseCatalog({ 'b.list': row })).toThrow(/not a valid/);
+  });
+});
+
+describe('embed-catalog bare-checkout runtime', () => {
+  it('loads under bare Node with no installed node_modules', () => {
+    const root = mkdtempSync(join(tmpdir(), 'kilo-mcp-embed-bare-'));
+    try {
+      const pkgRoot = join(root, 'nested', 'pkg');
+      const scriptsDir = join(pkgRoot, 'scripts');
+      const srcDir = join(pkgRoot, 'src');
+      mkdirSync(scriptsDir, { recursive: true });
+      mkdirSync(srcDir, { recursive: true });
+      const scriptPath = join(scriptsDir, 'embed-catalog.ts');
+      const here = dirname(fileURLToPath(import.meta.url));
+      cpSync(join(here, '../scripts/embed-catalog.ts'), scriptPath);
+      cpSync(join(here, '../src/embedding.ts'), join(srcDir, 'embedding.ts'));
+
+      const output = execFileSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          'import { pathToFileURL } from "node:url"; const m = await import(pathToFileURL(process.argv[2]).href); if (typeof m.parseCatalog !== "function" || typeof m.embedAndUpsert !== "function") process.exit(2); console.log("loaded");',
+          'not-the-script',
+          scriptPath,
+        ],
+        {
+          cwd: root,
+          encoding: 'utf8',
+        }
+      );
+
+      expect(output).toContain('loaded');
+      expect(existsSync(join(root, 'node_modules'))).toBe(false);
+      expect(existsSync(join(root, 'nested', 'node_modules'))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

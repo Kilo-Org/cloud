@@ -266,8 +266,13 @@ export class JsonRpcFailure extends Error {
   readonly code: number;
   readonly data?: Record<string, unknown>;
 
-  constructor(code: number, message: string, data?: Record<string, unknown>) {
-    super(message);
+  constructor(
+    code: number,
+    message: string,
+    data?: Record<string, unknown>,
+    options?: ErrorOptions
+  ) {
+    super(message, options);
     this.name = 'JsonRpcFailure';
     this.code = code;
     this.data = data;

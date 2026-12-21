@@ -553,20 +553,20 @@ const EXCEPTIONS = {
   },
   'services/sts/src/dos/TokenKeySetDO.ts': {
     reason:
-      'STS snapshot bootstrap verifies a locally signed challenge against its pinned public key, not an inbound credential',
+      'STS snapshot bootstrap verifies a locally signed challenge against its pinned public key(s), not an inbound credential',
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: [
       'const proof = await new CompactSign(new TextEncoder().encode(version))',
-      'await compactVerify(proof, pin, { algorithms: [ACCESS_TOKEN_ALGORITHM] });',
+      'await compactVerify(proof, publicKey, { algorithms: [alg] });',
     ],
   },
-  'services/sts/src/dos/TokenKeySetDO.ts': {
+  'services/sts/src/jwks-snapshot.ts': {
     reason:
-      'STS snapshot bootstrap verifies a locally signed challenge against its pinned public key, not an inbound credential',
+      'STS signed JWKS snapshot helper verifies a locally pinned EdDSA or ML-DSA-87 snapshot JWS, not an inbound API credential',
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: [
-      'const proof = await new CompactSign(new TextEncoder().encode(version))',
-      'await compactVerify(proof, pin, { algorithms: [ACCESS_TOKEN_ALGORITHM] });',
+      'header.typ !== JWKS_SNAPSHOT_TYPE',
+      'const { payload } = await compactVerify(jws, key, { algorithms: [alg] });',
     ],
   },
   'services/sts/src/identity/verify.ts': {
@@ -646,6 +646,15 @@ const EXCEPTIONS = {
       'UTS, the issuer: checks an OAuth client attestation and its PoP (draft-ietf-oauth-attestation-based-client-auth) presented at UTS endpoints; it accepts no Kilo API credential, so it is not a phase 4 verifier',
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['maxTokenAge: CLIENT_ATTESTATION_POP_MAX_AGE_SECONDS', 'audience: input.issuer'],
+  },
+  'services/uts/src/attest/challenge.ts': {
+    reason:
+      'UTS, the issuer: verifies its own stateless HMAC-SHA256 client-attestation challenge (draft-ietf-oauth-attestation-based-client-auth-11 section 7) and admits no inbound Kilo API credential',
+    signals: { primitive: 1 },
+    pins: [
+      "const DOMAIN = 'uts-client-attestation-challenge-v1';",
+      'if (bucket !== current && bucket !== current - 1) return false;',
+    ],
   },
   'services/uts/src/oauth/dpop-nonce.ts': {
     reason:

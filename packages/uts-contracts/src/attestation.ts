@@ -71,6 +71,8 @@ export const UTS_CLIENT_ATTESTATION_HEADERS = {
 export const UTS_CLIENT_ATTESTATION_TYP = 'oauth-client-attestation+jwt';
 export const UTS_CLIENT_ATTESTATION_POP_TYP = 'oauth-client-attestation-pop+jwt';
 export const UTS_ATTEST_JWT_CLIENT_AUTH = 'attest_jwt_client_auth';
+export const UTS_CHALLENGE_PATH = '/attestation/challenge';
+export const UTS_CLIENT_ATTESTATION_CHALLENGE_HEADER = 'OAuth-Client-Attestation-Challenge';
 
 export const UTS_EMAIL_START_ATTESTATION_TYPES = [
   'app_attest_key',

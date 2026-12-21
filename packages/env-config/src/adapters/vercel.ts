@@ -214,30 +214,36 @@ export async function applyVercelPlan(
     }
   }
 
-  const reverifyEligible = async (
+  const reverifyPhase = async (
     action: 'update' | 'delete',
-    key: string,
-    id: string
+    ops: ReadonlyArray<{ key: string }>
   ): Promise<void> => {
-    // Re-read via the supported list endpoint (GET /v9/projects/{id}/env) rather than the
-    // single-record decrypt endpoint, verifying the exact record ID is still plain & production-only.
+    if (ops.length === 0) return;
+
+    // Re-read via the supported list endpoint (GET /v9/projects/{id}/env) once per phase rather
+    // than the single-record decrypt endpoint, verifying every exact record ID is still plain &
+    // production-only before any mutation in the phase is sent.
     const live = await readVercelProductionPlainVars(scope, deps);
-    const liveRecord = live.records.get(key);
-    if (!liveRecord || liveRecord.id !== id) {
-      throw new Error(
-        `Refusing Vercel ${action} for '${key}': record '${id}' is no longer an eligible production-exclusive plain variable`
-      );
+    for (const op of ops) {
+      const existing = existingRecords.get(op.key);
+      if (!existing) {
+        throw new Error(
+          `Refusing Vercel ${action} for '${op.key}': no eligible production-exclusive plaintext record found`
+        );
+      }
+      const liveRecord = live.records.get(op.key);
+      if (!liveRecord || liveRecord.id !== existing.id) {
+        throw new Error(
+          `Refusing Vercel ${action} for '${op.key}': record '${existing.id}' is no longer an eligible production-exclusive plain variable`
+        );
+      }
     }
   };
 
+  await reverifyPhase('update', plan.updates);
   for (const op of plan.updates) {
     const existing = existingRecords.get(op.key);
-    if (!existing) {
-      throw new Error(
-        `Refusing Vercel update for '${op.key}': no eligible production-exclusive plaintext record found`
-      );
-    }
-    await reverifyEligible('update', op.key, existing.id);
+    if (!existing) continue;
     const response = await fetchWithRetry(
       `${itemBase}/${encodeURIComponent(existing.id)}${query}`,
       {
@@ -260,14 +266,10 @@ export async function applyVercelPlan(
     }
   }
 
+  await reverifyPhase('delete', plan.deletes);
   for (const op of plan.deletes) {
     const existing = existingRecords.get(op.key);
-    if (!existing) {
-      throw new Error(
-        `Refusing Vercel delete for '${op.key}': no eligible production-exclusive plaintext record found`
-      );
-    }
-    await reverifyEligible('delete', op.key, existing.id);
+    if (!existing) continue;
     const response = await fetchWithRetry(
       `${itemBase}/${encodeURIComponent(existing.id)}${query}`,
       { method: 'DELETE', headers, redirect: 'manual' },

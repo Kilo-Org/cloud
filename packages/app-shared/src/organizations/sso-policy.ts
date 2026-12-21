@@ -1,13 +1,20 @@
 import { normalizeSsoDomain } from './sso-domain';
 
-export type SsoPolicyMisconfigurationReason =
-  | 'organization_not_found'
-  | 'deleted_parent'
-  | 'conflicting_child_policy'
-  | 'unsupported_nested_parent'
-  | 'invalid_domain'
-  | 'domain_unclaimed'
-  | 'ambiguous_domain';
+/**
+ * The canonical set of app policy misconfiguration reasons, in wire order. Every runtime
+ * consumer (including wire contracts and server output schemas) derives from this list.
+ */
+export const SSO_POLICY_MISCONFIGURATION_REASONS = [
+  'organization_not_found',
+  'deleted_parent',
+  'conflicting_child_policy',
+  'unsupported_nested_parent',
+  'invalid_domain',
+  'domain_unclaimed',
+  'ambiguous_domain',
+] as const;
+
+export type SsoPolicyMisconfigurationReason = (typeof SSO_POLICY_MISCONFIGURATION_REASONS)[number];
 
 export type EffectiveOrganizationSsoPolicy =
   | {

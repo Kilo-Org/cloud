@@ -68,12 +68,14 @@ Worker.
   Infisical request has an 8-second timeout, so a fill fits the secrets client's 25-second
   first-load window.
 
-Routes: `POST /v1/bundle`, `POST /v1/token` (service tokens),
-`POST /v1/ci/cloudflare-deploy-token` and its `/revoke`
-(Cloudflare deploy tokens), `POST /v1/ci/github-app-token` (GitHub App installation tokens),
+Routes: `POST /v1/bundle`, `POST /v1/token` (batch service tokens), `POST /oauth/token` (RFC 8693
+token-exchange facade), `POST /v1/ci/cloudflare-deploy-token` and its `/revoke` (Cloudflare deploy
+tokens), `POST /v1/ci/github-app-token` (GitHub App installation tokens),
 `POST /v1/ci/db-migration-lease` and its `/revoke` (CI database migration leases),
-`GET /.well-known/jwks.json` (the service-token key
-set), `GET /manager-auth/.well-known/jwks.json` (the manager login key set), `POST /manager-webhook`
+`GET /.well-known/jwks.json` (the service-token key set), `GET /.well-known/jwks-snapshot` (the
+signed key-set snapshot), `GET /.well-known/oauth-authorization-server` (RFC 8414 metadata),
+`GET /.well-known/oauth-protected-resource` (RFC 9728 metadata),
+`GET /manager-auth/.well-known/jwks.json` (the manager login key set), `POST /manager-webhook`
 (Infisical `secrets.modified`). Production is `https://sts.kilo-sts.dev`; a local run is
 `http://localhost:8825`.
 

@@ -561,69 +561,6 @@ function briefingChargePatch(
   };
 }
 
-async function quarantineUnreadableCharge(tx: BriefingTransaction, id: string): Promise<void> {
-  await tx
-    .update(agent_briefing_snapshots)
-    .set({ next_charge_check_at: null })
-    .where(eq(agent_briefing_snapshots.id, id));
-}
-
-async function reconcileLockedBriefingCharge(
-  tx: BriefingTransaction,
-  row: BriefingReportRow
-): Promise<BriefingReportRow> {
-  const parsedAccounting = briefingChargeAccountingSchema.safeParse(chargeAccountingCandidate(row));
-  if (!parsedAccounting.success || !briefingSummarySchema.safeParse(row.summary).success) {
-    await quarantineUnreadableCharge(tx, row.id);
-    return row;
-  }
-  const accounting = parsedAccounting.data;
-  if (accounting.generations.length === 0) return row;
-  const generationIds = accounting.generations.map(generation => generation.id);
-  const charges = await tx
-    .select({
-      generationId: microdollar_usage_metadata.session_id,
-      cost: sql<number>`coalesce(sum(${microdollar_usage.cost}), 0)::float8`,
-      usageIds: sql<string[]>`array_agg(${microdollar_usage.id}::text)`,
-    })
-    .from(microdollar_usage)
-    .innerJoin(microdollar_usage_metadata, eq(microdollar_usage_metadata.id, microdollar_usage.id))
-    .where(
-      and(
-        eq(microdollar_usage.kilo_user_id, row.kilo_user_id),
-        sql`${microdollar_usage_metadata.session_id} = ANY(${sql.param(generationIds)}::text[])`,
-        row.organization_id
-          ? eq(microdollar_usage.organization_id, row.organization_id)
-          : sql`${microdollar_usage.organization_id} IS NULL`
-      )
-    )
-    .groupBy(microdollar_usage_metadata.session_id);
-  const chargesByGeneration = new Map<string, BriefingChargeUsage>();
-  for (const charge of charges) {
-    if (charge.generationId === null) continue;
-    chargesByGeneration.set(charge.generationId, {
-      cost: Number(charge.cost),
-      usageIds: charge.usageIds,
-    });
-  }
-  const patch = briefingChargePatch(
-    row,
-    accounting,
-    generationId => chargesByGeneration.get(generationId),
-    Date.now()
-  );
-  if (!patch) return row;
-  const [updated] = await tx
-    .update(agent_briefing_snapshots)
-    .set({
-      next_charge_check_at: patch.nextChargeCheckAt,
-      summary: sql`${agent_briefing_snapshots.summary} || ${JSON.stringify(patch.summary)}::jsonb`,
-    })
-    .where(eq(agent_briefing_snapshots.id, row.id))
-    .returning();
-  return updated ?? row;
-}
-
 export const BRIEFING_CHARGE_BATCH_SIZE = 50;
 
 async function reconcileBriefingChargeChunk(
@@ -772,21 +709,6 @@ export async function reconcileBriefingCharges(
   return updated;
 }
 
-export async function reconcileBriefingCharge(row: BriefingReportRow): Promise<BriefingReportRow> {
-  return db.transaction(async tx => {
-    const [current] = await tx
-      .select()
-      .from(agent_briefing_snapshots)
-      .where(
-        and(
-          eq(agent_briefing_snapshots.id, row.id),
-          eq(agent_briefing_snapshots.kilo_user_id, row.kilo_user_id)
-        )
-      )
-      .for('update');
-    return current ? reconcileLockedBriefingCharge(tx, current) : row;
-  });
-}
 /** The context settings the authorization match reads, as live settings report them. */
 type BriefingContextSetting = {
   enabled: boolean;

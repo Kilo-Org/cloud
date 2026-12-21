@@ -28,130 +28,153 @@ import { createToolSchemaCache } from './tool-schema-cache';
 const childOperations = [
   {
     name: 'get_session_messages',
+    title: 'Get Child Session Messages',
     procedure: 'getSessionMessagesPage',
     description:
       'Read a child transcript. Results are capped at 16 KiB; use a small limit, toolDisplay: "preview", and the returned cursor for older messages.',
   },
   {
     name: 'get_tool_part_detail',
+    title: 'Get Child Tool Call Detail',
     procedure: 'getSessionToolPartDetail',
     description: 'Read one tool call from the child transcript. Results are capped at 16 KiB.',
   },
   {
     name: 'get_pending_questions',
+    title: 'Get Pending Child Questions',
     procedure: 'getPendingInteractions',
     description: 'List the questions this child is waiting on.',
   },
   {
     name: 'answer_question',
+    title: 'Answer Child Question',
     procedure: 'answerQuestion',
     description:
       'Answer a pending child question. Supply an array of selected answers for each question, in order.',
   },
   {
     name: 'reject_question',
+    title: 'Dismiss Child Question',
     procedure: 'rejectQuestion',
     description: 'Dismiss a pending child question without answering it.',
   },
   {
     name: 'list_child_artifacts',
+    title: 'List Child Workspace Artifacts',
     procedure: 'listWorkspaceArtifacts',
     description: 'List files in the child workspace’s artifact store, shared by its chats.',
   },
   {
     name: 'get_child_artifact_url',
+    title: 'Get Child Artifact Download URL',
     procedure: 'getWorkspaceArtifactDownloadUrl',
     description:
       'Get a five-minute download URL for a child artifact. Download it from your sandbox.',
   },
   {
     name: 'cancel_queued_message',
+    title: 'Cancel Queued Child Message',
     procedure: 'cancelQueuedMessage',
     description:
       'Cancel a queued message by its submitted ID. An active or already settled message returns dropped: false.',
   },
   {
     name: 'create_child_chat',
+    title: 'Create Child Workspace Chat',
     procedure: 'createWorktreeChat',
     description:
       'Create a manageable child chat in an existing child workspace. It starts no turn; use send_message.',
   },
   {
     name: 'sync_child_branch',
+    title: 'Sync Child Branch',
     procedure: 'syncWorktreeBranch',
     description:
       'Sync the child branch with its remote. If worktree_operation_outcome_unknown occurs, check the branch before retrying.',
   },
   {
     name: 'restack_child_branch',
+    title: 'Restack Child Branch',
     procedure: 'restackWorktreeBranch',
     description:
       'Rebase and push the child branch onto its server-resolved base. Do not retry worktree_operation_outcome_unknown without checking the branch.',
   },
   {
     name: 'list_branches',
+    title: 'List Repository Branches',
     procedure: 'listRepositoryBranches',
     description: 'List branches of a repository in the current account scope.',
   },
   {
     name: 'create_attachment_upload',
+    title: 'Create Attachment Upload URL',
     procedure: 'getAttachmentUploadUrl',
     description:
       'Reserve a file and get a signed URL. PUT the bytes with the same content type and length, then pass the returned attachments to spawn_session or send_message.',
   },
   {
     name: 'release_pending_uploads',
+    title: 'Release Pending Uploads',
     procedure: 'releasePendingUploads',
     description: 'Release abandoned pending uploads by their returned object keys.',
   },
   {
     name: 'list_environments',
+    title: 'List Cloud Environments',
     procedure: 'cloudEnvironments.list',
     description:
       'List environments for one repository. Use a returned ID as requestedEnvironment.id.',
   },
   {
     name: 'spawn_session',
+    title: 'Spawn Child Workspace Session',
     procedure: 'prepareSession',
     description:
       'Create and start an independent child workspace from exactly one repository source or stack target. Supply a self-contained task with constraints, verification, and Git instructions.',
   },
   {
     name: 'list_child_sessions',
+    title: 'List Child Sessions',
     procedure: 'listChildSessions',
     description:
       'Recover child session, worktree, and initial message IDs. Use nextCursor to read another page.',
   },
   {
     name: 'get_session',
+    title: 'Get Child Session State',
     procedure: 'getSession',
     description: 'Inspect a child session and its current work without waiting.',
   },
   {
     name: 'get_message_result',
+    title: 'Get Child Message Result',
     procedure: 'getMessageResult',
     description:
       'Read one message outcome and any retained result. Use the initialMessageId or the submitted follow-up ID.',
   },
   {
     name: 'send_message',
+    title: 'Send Child Session Message',
     procedure: 'sendMessage',
     description:
       'Send a follow-up prompt. Generate its ID with generate_message_id before submission.',
   },
   {
     name: 'interrupt_session',
+    title: 'Interrupt Child Session',
     procedure: 'interruptSession',
     description: 'Stop work in a child session without deleting the session or workspace.',
   },
   {
     name: 'list_folders',
+    title: 'List Workspace Folders',
     procedure: 'workspaceFolders.list',
     description:
       'List existing folders in this account scope. This does not list folder membership.',
   },
   {
     name: 'assign_workspace_to_folder',
+    title: 'Assign Workspace to Folder',
     procedure: 'workspaceFolders.moveWorktree',
     description:
       'Assign a child workspace and its chats to an existing folder, or use folderId: null to unfile it.',
@@ -278,6 +301,7 @@ function childOperationTool(authority: CloudAgentAuthority, operation: ChildOper
   const readOnly = cloudAgentAuthorityProcedureKind(path) === 'query';
   return {
     name: operation.name,
+    title: operation.title,
     description: operation.description,
     inputSchema: childOperationInputSchema(authority, operation),
     annotations: {
@@ -298,6 +322,7 @@ export function childSessionTools(authority: CloudAgentAuthority) {
   return [
     {
       name: 'list_repositories',
+      title: 'List Connected Repositories',
       description: 'List repositories available from a connected provider in this account scope.',
       inputSchema: z.toJSONSchema(repositoryListArgs(authority), { io: 'input' }),
       annotations: {
@@ -309,9 +334,32 @@ export function childSessionTools(authority: CloudAgentAuthority) {
     },
     {
       name: 'search_models',
+      title: 'Search Available Models',
       description:
         'Find model IDs and supported variants. Copy the exact ID into model and pass any variant separately; do not invent IDs or variants.',
       inputSchema: z.toJSONSchema(searchModelsArgs, { io: 'input' }),
+      outputSchema: {
+        type: 'object',
+        properties: {
+          models: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                name: { type: 'string' },
+                supportsVision: { type: 'boolean' },
+                isPreferred: { type: 'boolean' },
+                variants: { type: 'array', items: { type: 'string' } },
+                alias_target: { type: 'string' },
+              },
+              required: ['id', 'name', 'supportsVision', 'isPreferred', 'variants'],
+            },
+          },
+          hasMore: { type: 'boolean' },
+        },
+        required: ['models', 'hasMore'],
+      },
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -321,8 +369,16 @@ export function childSessionTools(authority: CloudAgentAuthority) {
     },
     {
       name: 'generate_message_id',
+      title: 'Generate Child Message ID',
       description: 'Generate a message ID for one new follow-up. This does not send work.',
       inputSchema: z.toJSONSchema(generateMessageIdArgs, { io: 'input' }),
+      outputSchema: {
+        type: 'object',
+        properties: {
+          messageId: { type: 'string' },
+        },
+        required: ['messageId'],
+      },
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -577,7 +633,7 @@ export async function runChildSessionTool(options: {
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
   trace?: TraceContext;
-}): Promise<{ text: string; truncated: boolean }> {
+}): Promise<{ text: string; truncated: boolean; structuredContent?: Record<string, unknown> }> {
   const { name, args, auth, catalog } = options;
   const authority = auth.cloudAgentAuthority;
   if (!authority || !CHILD_SESSION_TOOL_NAMES.includes(name)) {
@@ -596,7 +652,8 @@ export async function runChildSessionTool(options: {
       Date.now(),
       crypto.getRandomValues(new Uint8Array(MESSAGE_ID_RANDOM_LENGTH))
     );
-    return { text: JSON.stringify({ messageId }), truncated: false };
+    const payload = { messageId };
+    return { text: JSON.stringify(payload), truncated: false, structuredContent: payload };
   }
   if (name === 'list_repositories') {
     const parsed = repositoryListArgs(authority).safeParse(args);
@@ -685,12 +742,18 @@ export async function runChildSessionTool(options: {
           a.id.localeCompare(b.id)
       );
     const models = matches.slice(0, parsedArgs.data.limit);
-    let text = JSON.stringify({ models, hasMore: matches.length > models.length });
+    let hasMore = matches.length > models.length;
+    let text = JSON.stringify({ models, hasMore });
     while (new TextEncoder().encode(text).byteLength > MAX_RESULT_BYTES && models.length > 0) {
       models.pop();
-      text = JSON.stringify({ models, hasMore: true });
+      hasMore = true;
+      text = JSON.stringify({ models, hasMore });
     }
-    return { text, truncated: models.length < Math.min(matches.length, parsedArgs.data.limit) };
+    return {
+      text,
+      truncated: models.length < Math.min(matches.length, parsedArgs.data.limit),
+      structuredContent: { models, hasMore },
+    };
   }
   const operation = childOperationByName.get(name);
   if (!operation) throw new JsonRpcFailure(-32602, 'Unknown child session tool.');

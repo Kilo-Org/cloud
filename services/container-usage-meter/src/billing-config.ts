@@ -1,7 +1,11 @@
+import {
+  CLOUD_AGENT_SERVICE,
+  isCloudAgentService,
+} from '@kilocode/worker-utils/cloud-agent-compute';
+export { isCloudAgentService };
+
 export const MINIMUM_REMAINING_MICRODOLLARS = 5_000_000;
 const DEFAULT_WARN_REMAINING_MICRODOLLARS = 10_000_000;
-const CLOUD_AGENT_SERVICE = 'cloud-agent-next';
-const CLOUD_AGENT_SERVICE_PREFIX = `${CLOUD_AGENT_SERVICE}-`;
 const SERVICE_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const WILDCARD_PATTERN = /[*?]/;
@@ -117,10 +121,6 @@ function parseCloudAgentIdAllowlist(
 
 function allowsWildcard(environment: string | undefined): boolean {
   return environment === 'development';
-}
-
-export function isCloudAgentService(service: string): boolean {
-  return service === CLOUD_AGENT_SERVICE || service.startsWith(CLOUD_AGENT_SERVICE_PREFIX);
 }
 
 export function billingConfigFromEnv(env: BillingEnvironment): BillingConfig {

@@ -49,11 +49,14 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import {
+  MIN_CREATOR_WEBHOOK_SECRET_LENGTH,
+  RESERVED_TRIGGER_IDS,
+  TRIGGER_ID_MAX_LENGTH,
   normalizeTriggerId,
+} from '@kilocode/app-shared/utils';
+import {
   triggerIdSchema,
   triggerIdCreateSchema,
-  RESERVED_TRIGGER_IDS,
-  MIN_CREATOR_WEBHOOK_SECRET_LENGTH,
   CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE,
   webhookTriggerModeSchema,
 } from '@/lib/webhook-trigger-validation';
@@ -1488,7 +1491,7 @@ const TriggerIdField = memo(function TriggerIdField({
         disabled={disabled}
         aria-invalid={!!error}
         className={cn(error && 'border-destructive')}
-        maxLength={64}
+        maxLength={TRIGGER_ID_MAX_LENGTH}
       />
       {error ? (
         <p className="text-destructive text-xs">{error}</p>

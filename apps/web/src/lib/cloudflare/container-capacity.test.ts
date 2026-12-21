@@ -25,4 +25,35 @@ describe('containerCapacityForService', () => {
       CODE_REVIEW_CAPACITY
     );
   });
+
+  it('converts the shared capacities with binary memory and decimal disk units', () => {
+    expect(containerCapacityForService('gastown')).toEqual({
+      vcpu: 4,
+      memoryBytes: 12_288 * MEBIBYTE_BYTES,
+      diskBytes: 20_000 * MEGABYTE_BYTES,
+    });
+    expect(containerCapacityForService('cloud-agent-next-sandbox-code-review-containment')).toEqual(
+      {
+        vcpu: 1,
+        memoryBytes: 4_096 * MEBIBYTE_BYTES,
+        diskBytes: 20_000 * MEGABYTE_BYTES,
+      }
+    );
+    expect(containerCapacityForService('cloud-agent-next-sandbox-containers-standard3')).toEqual({
+      vcpu: 2,
+      memoryBytes: 8_192 * MEBIBYTE_BYTES,
+      diskBytes: 16_000 * MEGABYTE_BYTES,
+    });
+    expect(containerCapacityForService('cloud-agent-next-sandbox-containers-standard4')).toEqual({
+      vcpu: 4,
+      memoryBytes: 12_288 * MEBIBYTE_BYTES,
+      diskBytes: 20_000 * MEGABYTE_BYTES,
+    });
+  });
+
+  it('returns null for unknown and inherited service keys', () => {
+    for (const service of ['unknown', 'toString', 'constructor', '__proto__']) {
+      expect(containerCapacityForService(service)).toBeNull();
+    }
+  });
 });

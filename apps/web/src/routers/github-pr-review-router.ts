@@ -54,6 +54,7 @@ import {
 import { throwTrpcFromGraphQlErrors, withGitHubUserTokenRetry } from '@/lib/github-pr-review/retry';
 import { classifyGitHubHttpError } from '@/lib/github-pr-review/errors';
 import { getGitHubUserAccessToken } from '@/lib/integrations/platforms/github/user-token-client';
+import { lastLinkedPage } from '@/lib/integrations/platforms/github/link-header';
 import {
   AutoMergeMethodSchema,
   CommentPositionSchema,
@@ -2268,17 +2269,8 @@ function readLinkHasNext(headers: { link?: string } | undefined): boolean | unde
 }
 
 function readLinkLastPage(headers: { link?: string } | undefined): number | undefined {
-  const link = headers?.link;
-  if (typeof link !== 'string') return undefined;
-  for (const part of link.split(',')) {
-    if (!part.includes('rel="last"')) continue;
-    const url = /<([^>]+)>/.exec(part)?.[1];
-    const page = url ? /[?&]page=(\d+)/.exec(url)?.[1] : undefined;
-    if (!page) continue;
-    const parsed = Number(page);
-    if (Number.isInteger(parsed) && parsed >= 1) return parsed;
-  }
-  return undefined;
+  const parsed = lastLinkedPage(headers?.link);
+  return parsed !== null && Number.isInteger(parsed) && parsed >= 1 ? parsed : undefined;
 }
 
 function advertisedCheckListLastPage(page: CheckListPage): number | undefined {

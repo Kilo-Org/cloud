@@ -13,6 +13,7 @@ import {
   sql,
   type SQLWrapper,
 } from 'drizzle-orm';
+import { issuanceLockSql } from '../db/advisory-locks';
 import type { UtsDb } from '../db/client';
 import {
   authorizationCodes,
@@ -64,9 +65,7 @@ export function thirdPartyFamilyFeedEligible(tx: UtsDb) {
 
 // Creation is serialized across clients and isolates. Revocation never needs these locks.
 async function lockIssuance(tx: UtsDb, accountId: string, kind: 'code' | 'grant'): Promise<void> {
-  await tx.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended(${`uts.issuance:${kind}:${accountId}`}, 0))`
-  );
+  await tx.execute(sql`select ${issuanceLockSql(kind, accountId)}`);
 }
 
 async function underLimit(

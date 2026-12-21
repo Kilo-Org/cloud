@@ -12,11 +12,13 @@ import {
 } from '@kilocode/uts-contracts';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { JtiUse } from '../bff/client-auth';
+import { advisoryHashLockSql } from '../db/advisory-locks';
 import type { IdentityStore, UtsDb } from '../db/client';
 import {
   accounts,
   dpopProofs,
   oidcTrustPolicies,
+  REVOKING_TOMBSTONE_OPERATIONS,
   revocations,
   subjectTombstones,
 } from '../db/tables';
@@ -26,6 +28,11 @@ import { authorityFenceSql, orgAuthorityUnavailable } from '../subjects/selected
 import { grantFeedExpiry } from '../revocation/entries';
 import { isValidOidcSubjectPattern } from './match';
 import { isAllowedOidcHttpsUrl } from './ssrf-jwks';
+
+const revokingTombstoneOperationsSql = sql.join(
+  REVOKING_TOMBSTONE_OPERATIONS.map(operation => sql.raw(`'${operation}'`)),
+  sql`, `
+);
 
 export interface StoredOidcTrustPolicy {
   id: string;
@@ -382,9 +389,7 @@ export async function createOidcTrustPolicy(
   tx: UtsDb,
   input: PreparedOidcTrustPolicyInput & { gatePassId: string }
 ): Promise<StoredOidcTrustPolicy> {
-  await tx.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtext('oidc_policy:' || ${input.botUserId}))`
-  );
+  await tx.execute(sql`SELECT ${advisoryHashLockSql('oidcPolicy', sql`${input.botUserId}`)}`);
   const existing = await tx
     .select({ id: oidcTrustPolicies.id })
     .from(oidcTrustPolicies)
@@ -670,7 +675,7 @@ export async function touchOidcPolicyAndConsumeReplay(
             where t.subject = ${input.botUserId}
               and (
                 t.reason = 'account_deleted'
-                or t.operation in ('revoke', 'credential_reset_sync', 'workos_relink_sync')
+                or t.operation in (${revokingTombstoneOperationsSql})
               )
           )
           or exists (

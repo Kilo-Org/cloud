@@ -1,6 +1,6 @@
 import { APP_URL, DEFAULT_APPLE_APP_BUNDLE_ID } from '@kilocode/web-shared/lib/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
+import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
 import 'server-only';
 import type { GATEWAY_PRODUCTION_SECRET_NAMES } from '@kilocode/web-shared/lib/ai-gateway/production-secret-names';
 

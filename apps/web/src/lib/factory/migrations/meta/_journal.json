@@ -8,6 +8,13 @@
       "when": 1796243936499,
       "tag": "0000_factory_init",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797880770501,
+      "tag": "0001_owner_access_factory_api",
+      "breakpoints": true
     }
   ]
 }

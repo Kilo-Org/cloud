@@ -1,6 +1,9 @@
 import { i18n } from '@/i18n';
 import { glanceableDigits, glanceableGroupSeparator } from '@/lib/glanceable/count-format';
-import { GLANCEABLE_STATUS_COPY_KEY } from '@/lib/glanceable/presentation';
+import {
+  GLANCEABLE_STATUS_COPY_KEY,
+  glanceableStatusLabelKey,
+} from '@/lib/glanceable/presentation';
 import { formatPrefixedMoney } from '@/lib/format';
 import { numberFormat } from '@/lib/intl-cache';
 
@@ -54,10 +57,10 @@ export function glanceableLayoutCopy() {
     expired: i18n.t(GLANCEABLE_STATUS_COPY_KEY.expired),
     signed_out: i18n.t(GLANCEABLE_STATUS_COPY_KEY.signed_out),
     privacy: i18n.t(GLANCEABLE_STATUS_COPY_KEY.privacy),
-    needsInput: i18n.t('glanceable.needsInput'),
-    running: i18n.t('common.working'),
-    scheduled: i18n.t('common.scheduled'),
-    idle: i18n.t('common.idle'),
+    needsInput: i18n.t(glanceableStatusLabelKey('needsInput')),
+    running: i18n.t(glanceableStatusLabelKey('running')),
+    scheduled: i18n.t(glanceableStatusLabelKey('scheduled')),
+    idle: i18n.t(glanceableStatusLabelKey('idle')),
     // The session card's idle label and its Open control.
     finished: i18n.t('glanceable.finished'),
     open: i18n.t('glanceable.openSession'),

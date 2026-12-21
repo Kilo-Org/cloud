@@ -45,6 +45,7 @@ import {
   restoreHeldAccount,
   settleAuthorityEffect,
 } from './held-effects';
+import { emailAmr } from './email-amr';
 import { recordOperation, repeatedOperation, replayFeedEntries } from './operation-receipts';
 import type { OperationInput, OperationRow } from './store';
 
@@ -66,7 +67,6 @@ function operationAllowed({ workload, operation, reason }: OperationInput): bool
 }
 
 const now = sql`now()`;
-const emailAmr = sql`ARRAY['email_link', 'email_code']::uts.auth_method[]`;
 const ssoAmr = sql`ARRAY['sso']::uts.auth_method[]`;
 
 export function emailProvenPass(gatePassId: SQLWrapper) {

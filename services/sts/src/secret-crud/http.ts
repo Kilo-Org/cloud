@@ -30,6 +30,7 @@ import type { PolicyIndex } from '../policy/load';
 import { callWithDeadline } from '../rpc';
 import type { TokenJwk } from '../tokens/key-ring';
 import type { BodyReadResult } from '../types';
+import { stsBearerChallenge, stsStepUpChallenge } from '../metadata';
 import { secretCrudAttemptedAction, secretCrudTargetEnvironment, serveSecretCrud } from './serve';
 import { verifyUtsStaffToken } from './staff-token';
 
@@ -101,13 +102,21 @@ async function verifyWorkloadToken(
   }
 }
 
-function json(result: SecretCrudResult, statusOverride?: number): Response {
-  const status = statusOverride ?? secretCrudResultHttpStatus(result);
+function json(
+  config: StsConfig,
+  result: SecretCrudResult,
+  options?: { statusOverride?: number; challenge?: string }
+): Response {
+  const status = options?.statusOverride ?? secretCrudResultHttpStatus(result);
   const headers: Record<string, string> = {
     'content-type': 'application/json',
     'cache-control': 'no-store',
   };
-  if (status === 401) headers['www-authenticate'] = 'Bearer';
+  if (result.status === 'refused' && result.reason === 'step_up_stale') {
+    headers['www-authenticate'] = stsStepUpChallenge(config);
+  } else if (status === 401) {
+    headers['www-authenticate'] = options?.challenge ?? stsBearerChallenge(config);
+  }
   if (result.status === 'unavailable') headers['retry-after'] = String(result.retryAfterSeconds);
   if (result.status === 'not_configured') headers['retry-after'] = '30';
   return new Response(JSON.stringify(result), { status, headers });
@@ -137,18 +146,22 @@ export async function handleSecretCrudRequest(params: {
     config.crud === null ||
     (secretCrudTargetEnvironment(pathname) === 'dev' && config.devCrud === null)
   ) {
-    return json({ status: 'not_configured' });
+    return json(config, { status: 'not_configured' });
   }
 
   const workloadToken = bearer(request, 'authorization');
   const staffToken = bearer(request, UTS_STAFF_AUTHORIZATION_HEADER);
   if (workloadToken === null || staffToken === null) {
-    return json({ status: 'identity_rejected' });
+    return json(config, { status: 'identity_rejected' });
   }
   const tokenJwks = await params.loadTokenJwks();
-  if (tokenJwks === null) return json({ status: 'unavailable', retryAfterSeconds: 30 });
+  if (tokenJwks === null) return json(config, { status: 'unavailable', retryAfterSeconds: 30 });
   if (!(await verifyWorkloadToken(workloadToken, config, tokenJwks))) {
-    return json({ status: 'identity_rejected' });
+    return json(
+      config,
+      { status: 'identity_rejected' },
+      { challenge: stsBearerChallenge(config, 'invalid_token') }
+    );
   }
   // `staff-token.ts` reads the presented scope without its signature only to pick the
   // verifier route; the verifier re-checks it from the signed claims, and the route gate in
@@ -156,9 +169,13 @@ export async function handleSecretCrudRequest(params: {
   const staffResult = await verifyUtsStaffToken(staffToken, env, config, params.waitUntil);
   if (!staffResult.ok) {
     return json(
+      config,
       staffResult.kind === 'unavailable'
         ? { status: 'unavailable', retryAfterSeconds: 30 }
-        : { status: 'identity_rejected' }
+        : { status: 'identity_rejected' },
+      staffResult.kind === 'unavailable'
+        ? undefined
+        : { challenge: stsBearerChallenge(config, 'invalid_token') }
     );
   }
 
@@ -186,18 +203,22 @@ export async function handleSecretCrudRequest(params: {
     const value = outcome.value;
     return !(typeof value === 'object' && value !== null && 'reason' in value);
   };
-  const unavailableAudit = () => json({ status: 'unavailable', retryAfterSeconds: 30 });
+  const unavailableAudit = () => json(config, { status: 'unavailable', retryAfterSeconds: 30 });
   const read = await params.readBody();
   if (read.status !== 'ok') {
     if (!(await auditInvalidRequest())) return unavailableAudit();
-    return json({ status: 'invalid_request' }, read.status === 'timed_out' ? 408 : 413);
+    return json(
+      config,
+      { status: 'invalid_request' },
+      { statusOverride: read.status === 'timed_out' ? 408 : 413 }
+    );
   }
   let body: unknown;
   try {
     body = JSON.parse(read.text);
   } catch {
     if (!(await auditInvalidRequest())) return unavailableAudit();
-    return json({ status: 'invalid_request' });
+    return json(config, { status: 'invalid_request' });
   }
 
   const result = await serveSecretCrud(pathname, body, staffResult.staff, {
@@ -248,5 +269,5 @@ export async function handleSecretCrudRequest(params: {
     includeRejectedBy: request.headers.get(STS_SECRET_CRUD_INCLUDE_REJECTED_BY_HEADER) === '1',
     stsEnvironment: config.environment,
   });
-  return json(result);
+  return json(config, result);
 }

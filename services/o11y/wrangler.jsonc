@@ -92,6 +92,9 @@
     "STS_ENVIRONMENT": "production",
     "O11Y_CF_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
     "O11Y_API_BASE_URL": "https://api.kilo.ai",
+    // Product-signal shadow engine stays off until rollout; shadow mode only logs.
+    "O11Y_SIGNALS_ENABLED": "false",
+    "SIGNALS_DISPATCH_MODE": "shadow",
   },
   /**
    * Alert deployment requirements:
@@ -138,6 +141,8 @@
       },
       "vars": {
         "O11Y_ENVIRONMENT": "local",
+        "O11Y_SIGNALS_ENABLED": "false",
+        "SIGNALS_DISPATCH_MODE": "shadow",
         "O11Y_CF_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
         "O11Y_API_BASE_URL": "https://api.kilo.ai",
         // The local run verifies STS tokens from the simulated broker bound below.

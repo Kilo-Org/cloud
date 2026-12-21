@@ -2503,6 +2503,77 @@ describe('organization review agent router: source branch exclusions', () => {
     expect(await getAgentConfig(organization.id, 'code_review', 'bitbucket')).toBeNull();
   });
 
+  it('normalizes unsupported settings on Bitbucket save and patch', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    mockGetBitbucketCodeReviewerReadiness.mockResolvedValue(bitbucketReadiness());
+    const caller = await createCallerForUser(owner.id);
+    const council = {
+      enabled: true as const,
+      aggregation_strategy: 'unanimous' as const,
+      specialists: [
+        {
+          id: 'security',
+          role: 'security' as const,
+          name: 'Security',
+          enabled: true,
+          required: false,
+          lens: 'x',
+        },
+        {
+          id: 'performance',
+          role: 'performance' as const,
+          name: 'Performance',
+          enabled: true,
+          required: false,
+          lens: 'y',
+        },
+      ],
+    };
+    const unsupportedSettings = {
+      gateThreshold: 'critical' as const,
+      disableReviewMd: false,
+      skipBotPullRequests: false,
+      council,
+      councilEnabledRepositoryIds: [BITBUCKET_REPO],
+    };
+
+    await caller.organizations.reviewAgent.saveReviewConfig({
+      organizationId: organization.id,
+      ...baseBitbucketSave,
+      ...unsupportedSettings,
+    });
+
+    let stored = await getAgentConfig(organization.id, 'code_review', 'bitbucket');
+    expect(stored?.config).toEqual(
+      expect.objectContaining({
+        repository_selection_mode: 'selected',
+        gate_threshold: 'off',
+        disable_review_md: true,
+        skip_bot_pull_requests: true,
+        council_enabled_repository_ids: [],
+      })
+    );
+    expect(stored?.config.council).toBeUndefined();
+
+    await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'bitbucket',
+      ...unsupportedSettings,
+    });
+
+    stored = await getAgentConfig(organization.id, 'code_review', 'bitbucket');
+    expect(stored?.config).toEqual(
+      expect.objectContaining({
+        repository_selection_mode: 'selected',
+        gate_threshold: 'off',
+        disable_review_md: true,
+        skip_bot_pull_requests: true,
+        council_enabled_repository_ids: [],
+      })
+    );
+    expect(stored?.config.council).toBeUndefined();
+  });
+
   it('rejects a string repository ID for the organization save and patch (default GitHub)', async () => {
     const { owner, organization } = await createFixtureOrganization();
     const caller = await createCallerForUser(owner.id);

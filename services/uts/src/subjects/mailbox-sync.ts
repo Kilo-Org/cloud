@@ -44,6 +44,7 @@ import {
   restoreHeldAccount,
   settleAuthorityEffect,
 } from './held-effects';
+import { emailAmr, hasEmailAmr } from './email-amr';
 import { recordOperation, repeatedOperation, replayFeedEntries } from './operation-receipts';
 import {
   consumeSignInEmailCodesForAddresses,
@@ -66,13 +67,9 @@ const t = subjectTombstones;
 const ops = subjectOperations;
 const receipts = unconfirmedMailboxReceipts;
 const now = sql`now()`;
-const emailAmr = sql`ARRAY['email_link', 'email_code']::uts.auth_method[]`;
 const revoked = { status: sql`'revoked'`, revokedAt: now, revokeReason: sql`'scim_mailbox_move'` };
 
 type Settled = Exclude<SyncRow, { outcome: 'retry_later' }>;
-
-const emailAmrMethods = new Set(['email_link', 'email_code']);
-const hasEmailAmr = (amr: readonly string[]) => amr.some(method => emailAmrMethods.has(method));
 
 export async function revokeMailboxAccess(
   tx: UtsDb,

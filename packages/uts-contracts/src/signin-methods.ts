@@ -122,6 +122,19 @@ export const UTS_OPENAI_WEB_CONNECT_STATE_PREFIX = 'wconn_';
 /** Web's standalone OpenAI BYOK connect callback path on the Web app origin. */
 export const UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH = '/auth/openai/callback';
 
+/**
+ * The OpenAI web-connect callback query parameters UTS relays to Web's callback path and Web
+ * forwards to NextAuth. Both sides share this allowlist so a change cannot drop a parameter on
+ * one hop and leak or lose it on the other.
+ */
+export const UTS_OPENAI_WEB_CONNECT_CALLBACK_PARAMS = [
+  'code',
+  'state',
+  'iss',
+  'error',
+  'error_description',
+] as const;
+
 const UTS_OPENAI_WEB_CONNECT_STATE_PATTERN = /^wconn_[A-Za-z0-9_-]{43,122}$/;
 
 /** True when `state` is a valid Web standalone OpenAI connect state tagged for UTS callback relay. */

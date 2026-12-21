@@ -10,8 +10,9 @@ import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
+  securityFindingAuditOwnerKeyPart,
+  toSecurityFindingAuditOwner,
   type SecurityFindingAuditEventFinding,
-  type SecurityFindingAuditOwner,
   type SecurityFindingAuditWriterDb,
 } from '@kilocode/worker-utils/security-finding-audit';
 
@@ -80,18 +81,6 @@ export function findingOwnerPartitionColumn(owner: SecurityFindingSupersessionOw
   return isOrgOwner(owner)
     ? security_findings.owned_by_organization_id
     : security_findings.owned_by_user_id;
-}
-
-export function toSecurityFindingAuditOwner(
-  owner: SecurityFindingSupersessionOwner
-): SecurityFindingAuditOwner {
-  return isOrgOwner(owner)
-    ? { type: 'organization', organizationId: owner.organizationId }
-    : { type: 'user', userId: owner.userId };
-}
-
-export function ownerAuditKeyPart(owner: SecurityFindingSupersessionOwner): string {
-  return isOrgOwner(owner) ? `organization:${owner.organizationId}` : `user:${owner.userId}`;
 }
 
 export function toAuditEventFinding(
@@ -224,7 +213,7 @@ async function writeSupersededFindingAuditEvent(
     action: SecurityAuditLogAction.FindingSuperseded,
     occurredAt,
     eventKey: deriveSecurityFindingAuditEventKey([
-      ownerAuditKeyPart(owner),
+      securityFindingAuditOwnerKeyPart(owner),
       finding.findingId,
       SecurityAuditLogAction.FindingSuperseded,
       finding.canonicalFindingId,

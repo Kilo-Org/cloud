@@ -17,8 +17,9 @@ import {
   buildSecurityFindingAuditHumanActor,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
+  securityFindingAuditOwnerKeyPart,
+  toSecurityFindingAuditOwner,
   type SecurityFindingAuditHumanActor,
-  type SecurityFindingAuditOwner,
 } from '@kilocode/worker-utils/security-finding-audit';
 import { and, asc, eq, isNotNull, isNull, notExists, or, sql } from 'drizzle-orm';
 import type { SecurityDismissMessage } from './index.js';
@@ -139,22 +140,13 @@ function findingMatchesOwner(
   return Boolean(owner.userId && finding.owned_by_user_id === owner.userId);
 }
 
-function toAuditOwner(owner: SecurityDismissMessage['owner']): SecurityFindingAuditOwner {
-  if (owner.organizationId) return { type: 'organization', organizationId: owner.organizationId };
-  if (owner.userId) return { type: 'user', userId: owner.userId };
-  throw new Error('Security Finding dismissal owner is missing');
-}
-
 function dismissalEventKey(params: {
   owner: SecurityDismissMessage['owner'];
   findingId: string;
   commandId: string;
 }): string {
-  const ownerPart = params.owner.organizationId
-    ? `organization:${params.owner.organizationId}`
-    : `user:${params.owner.userId}`;
   return deriveSecurityFindingAuditEventKey([
-    ownerPart,
+    securityFindingAuditOwnerKeyPart(params.owner),
     params.findingId,
     SecurityAuditLogAction.FindingDismissed,
     params.commandId,
@@ -536,7 +528,7 @@ export async function processSecurityFindingDismissal(params: {
         .where(eq(security_findings.id, finding.id));
 
       await insertSecurityFindingAuditEvent(tx, {
-        owner: toAuditOwner(params.message.owner),
+        owner: toSecurityFindingAuditOwner(params.message.owner),
         finding: { ...finding, status: 'ignored' },
         actor,
         action: SecurityAuditLogAction.FindingDismissed,

@@ -94,6 +94,7 @@ import {
 } from './account';
 import {
   UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH,
+  UTS_OPENAI_WEB_CONNECT_CALLBACK_PARAMS,
   UTS_OPENAI_WEB_CONNECT_STATE_PREFIX,
   isUtsOpenAiWebConnectState,
   utsOpenAiWebConnectRedirectUri,
@@ -3252,6 +3253,13 @@ describe('OpenAI Web BYOK connect UTS callback relay contract', () => {
     expect(isUtsOpenAiWebConnectState(null)).toBe(false);
 
     expect(UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH).toBe('/auth/openai/callback');
+    expect(UTS_OPENAI_WEB_CONNECT_CALLBACK_PARAMS).toEqual([
+      'code',
+      'state',
+      'iss',
+      'error',
+      'error_description',
+    ]);
     expect(utsOpenAiWebConnectRedirectUri('production')).toBe(
       'https://uts.kiloapps.io/signin/oauth/openai/callback'
     );

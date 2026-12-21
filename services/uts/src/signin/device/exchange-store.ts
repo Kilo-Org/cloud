@@ -35,7 +35,11 @@ import {
   selectTokenScopes,
 } from '../../grants/refresh-queries';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../../sso-authority/ports';
-import { createThirdPartyRefresh } from '../../grants/third-party-family';
+import {
+  createThirdPartyRefresh,
+  storedAuthorizationDetails,
+} from '../../grants/third-party-family';
+import { audiencesOfResources } from '../../oauth/params';
 import { recordDeviceSignIn } from '../../notices/sign-in';
 import { feedEntriesOfTransaction } from '../../revocation/store';
 import { orgScopeRefusal } from '../../scopes/policy';
@@ -358,6 +362,7 @@ export async function exchangeDeviceCode(
       gatePassId: code.gatePassId,
       scopes: code.scopes,
       orgId: code.orgId,
+      resources: code.resources,
       selectedSsoConnection: code.selectedSsoConnection,
       selectedSsoOrganization: code.selectedSsoOrganization,
       selectedSsoActivation: code.selectedSsoActivation,
@@ -523,6 +528,15 @@ export async function exchangeDeviceCode(
     )
   )
     return { outcome: 'invalid_grant', feedEntries: [] };
+  if (stored.resources !== null) {
+    const approvedAudiences = audiencesOfResources(stored.resources, environment);
+    if (
+      approvedAudiences === null ||
+      (input.resources !== null && input.resources.some(aud => !approvedAudiences.includes(aud)))
+    ) {
+      return { outcome: 'invalid_target', feedEntries: [] };
+    }
+  }
   const chosen = selectTokenScopes(stored.scopes, input);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
 
@@ -699,6 +713,8 @@ async function exchangeThirdPartyDeviceCode(
       connection: familyTable.selectedSsoConnection,
       organization: familyTable.selectedSsoOrganization,
       ssoOrganizationId: familyTable.ssoOrganizationId,
+      authorizationDetails: familyTable.authorizationDetails,
+      resources: thirdPartyConsents.resources,
       activation: thirdPartyConsents.selectedSsoActivation,
     })
     .from(familyTable)
@@ -804,6 +820,15 @@ async function exchangeThirdPartyDeviceCode(
     return { outcome: 'invalid_grant', feedEntries: [] };
   const { active, role } = await grantAuthority(tx, accountId, authority);
   if (!active) return { outcome: 'invalid_grant', feedEntries: [] };
+  if (family.resources !== null) {
+    const approvedAudiences = audiencesOfResources(family.resources, environment);
+    if (
+      approvedAudiences === null ||
+      (input.resources !== null && input.resources.some(aud => !approvedAudiences.includes(aud)))
+    ) {
+      return { outcome: 'invalid_target', feedEntries: [] };
+    }
+  }
   const chosen = selectTokenScopes(family.scopes, input, role);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
 
@@ -860,5 +885,6 @@ async function exchangeThirdPartyDeviceCode(
     tokenIds,
     scopes: chosen.scopes,
     refreshExpiresAt: new Date(deadline),
+    ...storedAuthorizationDetails(family.authorizationDetails),
   };
 }

@@ -191,6 +191,11 @@ export const subjectOperation = uts.enum('subject_operation', [
   'credential_reset_sync',
   'workos_relink_sync',
 ]);
+export const REVOKING_TOMBSTONE_OPERATIONS = [
+  'revoke',
+  'credential_reset_sync',
+  'workos_relink_sync',
+] as const satisfies readonly (typeof subjectOperation.enumValues)[number][];
 export const ticketPurpose = uts.enum('ticket_purpose', [
   'sign_in',
   'stream',
@@ -1726,6 +1731,8 @@ export const deviceCodes = uts.table(
     selectedSsoConnection: text('selected_sso_connection'),
     selectedSsoOrganization: text('selected_sso_organization'),
     selectedSsoActivation: uuid('selected_sso_activation'),
+    resources: text().array(),
+    authorizationDetails: jsonb('authorization_details'),
   },
   table => [
     index('device_codes_approved_account_idx')
@@ -1765,6 +1772,14 @@ export const deviceCodes = uts.table(
     check(
       'device_codes_lifetime',
       sql`((expires_at > created_at) AND (expires_at <= (created_at + '00:10:00'::interval)))`
+    ),
+    check(
+      'device_codes_resources_valid',
+      sql`((resources IS NULL) OR uts.is_resource_set(resources))`
+    ),
+    check(
+      'device_codes_authorization_details_check',
+      sql`((authorization_details IS NULL) OR ((jsonb_typeof(authorization_details) = 'array'::text) AND (octet_length((authorization_details)::text) <= 4096)))`
     ),
     check(
       'device_codes_status_shape',

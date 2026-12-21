@@ -142,10 +142,19 @@ function audiences(count: number): Array<{ audience: string; scope: string }> {
 describe('access token header', () => {
   it.each([
     ['EdDSA with kid and at+jwt', { alg: 'EdDSA', typ: 'at+jwt', kid: 'k1' }, true],
+    ['RFC 9068 application/at+jwt', { alg: 'EdDSA', typ: 'application/at+jwt', kid: 'k1' }, true],
+    ['RFC 9068 uppercase AT+JWT', { alg: 'EdDSA', typ: 'AT+JWT', kid: 'k1' }, true],
+    [
+      'RFC 9068 mixed-case Application/At+Jwt',
+      { alg: 'EdDSA', typ: 'Application/At+Jwt', kid: 'k1' },
+      true,
+    ],
     ['extra header parameters', { alg: 'EdDSA', typ: 'at+jwt', kid: 'k1', cty: 'x' }, true],
     ['alg none', { alg: 'none', typ: 'at+jwt', kid: 'k1' }, false],
     ['alg HS256', { alg: 'HS256', typ: 'at+jwt', kid: 'k1' }, false],
     ['typ JWT', { alg: 'EdDSA', typ: 'JWT', kid: 'k1' }, false],
+    ['typ application/jwt', { alg: 'EdDSA', typ: 'application/jwt', kid: 'k1' }, false],
+    ['typ text/at+jwt', { alg: 'EdDSA', typ: 'text/at+jwt', kid: 'k1' }, false],
     ['missing kid', { alg: 'EdDSA', typ: 'at+jwt' }, false],
     ['empty kid', { alg: 'EdDSA', typ: 'at+jwt', kid: '' }, false],
   ])('%s', (_name, header, accepted) => {

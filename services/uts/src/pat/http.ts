@@ -31,10 +31,9 @@ export const INFERENCE_TARGET = {
  * inference PAT is outside this target and answers `not_found`, exactly as an unknown hash does.
  */
 export const SANDBOX_V1_PAT_TARGET = {
-  audience: 'cloud-agent-next',
+  audience: UTS_SANDBOX_WORKLOAD,
   scopes: [SANDBOX_V1_SCOPES.read, SANDBOX_V1_SCOPES.use, SANDBOX_V1_SCOPES.config],
 } as const;
-const SANDBOX_V1_WORKLOAD = UTS_SANDBOX_WORKLOAD;
 
 const MAX_BODY_BYTES = 128;
 // Leave time for the response before the verifier's own five-second lookup deadline.
@@ -236,7 +235,7 @@ async function patLookup(
  */
 export const UNIFIED_PAT_LOOKUP_TARGETS: Readonly<Record<string, PatLookupTarget>> = {
   'ai-gateway': INFERENCE_TARGET,
-  [SANDBOX_V1_WORKLOAD]: SANDBOX_V1_PAT_TARGET,
+  [UTS_SANDBOX_WORKLOAD]: SANDBOX_V1_PAT_TARGET,
 };
 
 export async function handlePatLookup(request: Request, deps: PatLookupRoute): Promise<Response> {

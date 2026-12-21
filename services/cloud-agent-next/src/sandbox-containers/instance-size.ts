@@ -1,3 +1,4 @@
+import { CONTAINERS_BILLING_CAPACITIES } from '@kilocode/worker-utils/cloud-agent-compute';
 import type { CloudflareContainersInstance } from '@kilocode/worker-utils/sandbox-allocation';
 export const CODE_REVIEW_CONTAINERS_INSTANCE = 'code-review' as const;
 export type ContainerInstanceSize =
@@ -16,9 +17,9 @@ export type ContainerInstanceResources = {
  * cannot pair with the containment class's 20 GB disk.
  */
 export const CODE_REVIEW_CONTAINERS_RESOURCES: ContainerInstanceResources = {
-  vcpu: 1,
-  memoryMib: 4_096,
-  diskMb: 8_000,
+  vcpu: CONTAINERS_BILLING_CAPACITIES.SandboxContainersCodeReview.vcpu,
+  memoryMib: CONTAINERS_BILLING_CAPACITIES.SandboxContainersCodeReview.memoryMiB,
+  diskMb: CONTAINERS_BILLING_CAPACITIES.SandboxContainersCodeReview.diskMB,
 };
 
 export function containerInstanceStartValue(

@@ -16,6 +16,7 @@ import {
   PAID_GENERATION_HEADER,
   PROBE_BODY_MAX_BYTES,
   PROBE_RUNNER_HEADER,
+  PaidCaseGenerationSchema,
   checkPaidCaseAdmission,
   containerScopeKey,
   decodeContainerScopeHeader,
@@ -65,18 +66,6 @@ function randomControlToken(): string {
   return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-const PaidGenerationSchema = z.object({
-  runId: z.string().min(1),
-  token: z.string().min(1),
-  model: z.string().min(1),
-  variant: z.string(),
-  rep: z.number().int(),
-  caseId: z.string().min(1),
-  attemptStartedAt: z.number().int().nonnegative(),
-  canonicalGeneration: z.number().int().nonnegative().optional(),
-  engineIdentity: z.string().min(1).optional(),
-});
-
 const CaseInferenceSchema = z.object({
   url: z.string().regex(/^https?:\/\//),
   authorization: z.string().regex(/^Bearer \S+$/),
@@ -88,7 +77,7 @@ const CaseInferenceSchema = z.object({
 });
 
 const ProbeRequestSchema = z.object({
-  execution: PaidGenerationSchema,
+  execution: PaidCaseGenerationSchema,
   endpoint: BenchmarkInferenceApiSchema,
   inference: CaseInferenceSchema,
   body: z.string().max(PROBE_BODY_MAX_BYTES),
@@ -100,7 +89,7 @@ const ProbeRequestSchema = z.object({
     .optional(),
 });
 
-const CancelRequestSchema = z.object({ execution: PaidGenerationSchema });
+const CancelRequestSchema = z.object({ execution: PaidCaseGenerationSchema });
 
 function runnerState(state: string, status: number): Response {
   return Response.json(

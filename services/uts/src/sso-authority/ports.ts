@@ -59,6 +59,18 @@ export type OrgAuthority =
   | { kind: 'misconfigured'; reason: UtsSsoMisconfiguredReason }
   | { kind: 'unavailable' };
 
+/**
+ * Whether an organization authority requires SSO: an `ok` answer whose policy requires it, or a
+ * `misconfigured` one, which only a required policy the authority cannot apply produces. A
+ * misconfigured authority fails closed; unavailable, absent and non-required policies do not.
+ */
+export function requiresSsoAuthority(
+  authority: OrgAuthority
+): authority is Extract<OrgAuthority, { kind: 'ok' } | { kind: 'misconfigured' }> {
+  if (authority.kind === 'misconfigured') return true;
+  return authority.kind === 'ok' && authority.enforcement === 'required';
+}
+
 /** One organization the account acts in, as the consent picker offers it. */
 export type OrgsList =
   | { kind: 'ok'; organizations: readonly UtsOrgsListItem[]; authorityVersion?: number }

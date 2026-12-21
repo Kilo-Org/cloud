@@ -56,6 +56,7 @@ import {
   SSH_SFTP_TRANSFER_EVENT,
   STARTUP_OUTCOMES,
   TERMINAL_PHASE_EVENTS,
+  UX_FAILURE_EVENT,
   analyticsCarveOutKeys,
   deriveDenyListCarveOuts,
   type AcceptedPhaseEventName,
@@ -97,6 +98,7 @@ const ALL_EVENT_CONSTANTS = [
   SSH_EXPORT_EVENT,
   SSH_IMPORT_EVENT,
   SSH_SANDBOX_TERMINAL_EVENT,
+  UX_FAILURE_EVENT,
   SESSION_CREATE_SETTLED_EVENT,
   PR_OPERATION_SETTLED_EVENT,
   SECURITY_COMMAND_SETTLED_EVENT,
@@ -614,6 +616,43 @@ describe('app_startup validation', () => {
   it('rejects non-numeric timing values', () => {
     expect(startupSchema.safeParse({ outcome: 'app', auth_ready: 'slow' }).success).toBe(false);
     expect(startupSchema.safeParse({ outcome: 'app', splash_hidden: true }).success).toBe(false);
+  });
+});
+
+describe('ux_failure and enriched purchase failure schemas', () => {
+  it('accepts bounded ux_failure and rejects free text / unknown keys', () => {
+    const schema = ANALYTICS_EVENT_SCHEMAS[UX_FAILURE_EVENT];
+    expect(schema.safeParse({ surface: 'web', code: 'save_failed' }).success).toBe(true);
+    expect(
+      schema.safeParse({ surface: 'web', code: 'network', flow: 'checkout', step: 'submit' })
+        .success
+    ).toBe(true);
+    expect(
+      schema.safeParse({ surface: 'web', code: 'network', flow: 'checkout', step: 'submit-1' })
+        .success
+    ).toBe(false);
+    expect(schema.safeParse({ surface: 'web', code: 'user@example.com failed' }).success).toBe(
+      false
+    );
+    expect(schema.safeParse({ surface: 'web', code: 'generic', flow: 'Bad Flow!' }).success).toBe(
+      false
+    );
+    expect(
+      schema.safeParse({ surface: 'web', code: 'generic', message: 'free text' }).success
+    ).toBe(false);
+  });
+
+  it('keeps empty kilo_pass_purchase_failed valid and accepts optional bounded fields', () => {
+    const schema = ANALYTICS_EVENT_SCHEMAS[KILO_PASS_PURCHASE_FAILED_EVENT];
+    expect(schema.safeParse({}).success).toBe(true);
+    expect(
+      schema.safeParse({ reason: 'payment_declined', step: 'payment_sheet', duration_ms: 1200 })
+        .success
+    ).toBe(true);
+    expect(schema.safeParse({ reason: 'card 4242 declined for user@example.com' }).success).toBe(
+      false
+    );
+    expect(schema.safeParse({ duration_ms: -1 }).success).toBe(false);
   });
 });
 

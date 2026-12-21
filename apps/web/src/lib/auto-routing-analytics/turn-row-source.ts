@@ -487,7 +487,9 @@ export function turnUsageCutOffSql(
       ) AS c(kilo_user_id, session_id, turn_message_id, client_request_id, usage_from)
     ),
     k AS (
-      SELECT kilo_user_id, session_id, array_agg(DISTINCT client_request_id) AS ids,
+      -- ANY over a per-session array scans the IDs for every candidate request.
+      -- JSONB object keys support binary search, even for a set built at query time.
+      SELECT kilo_user_id, session_id, jsonb_object_agg(client_request_id, true) AS ids,
         min(usage_from) AS usage_from
       FROM c
       GROUP BY kilo_user_id, session_id
@@ -498,7 +500,7 @@ export function turnUsageCutOffSql(
       FROM k
       JOIN microdollar_usage_metadata meta
         ON meta.session_id = k.session_id
-        AND meta.client_request_id = ANY(k.ids)
+        AND k.ids ? meta.client_request_id
       JOIN microdollar_usage mu
         ON mu.id = meta.id
         AND mu.kilo_user_id = k.kilo_user_id

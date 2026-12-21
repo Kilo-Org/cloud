@@ -907,3 +907,20 @@ describe('revoke-store non-email sweep primitives', () => {
     expect(JSON.stringify(audit?.params)).toContain('bot-key-1');
   });
 });
+
+describe('email AMR classification', () => {
+  it('derives SQL membership and AMR classification from one canonical method list', async () => {
+    const { EMAIL_AMR_METHODS, emailAmr, hasEmailAmr } =
+      await import('../../src/subjects/email-amr');
+
+    expect(EMAIL_AMR_METHODS).toEqual(['email_link', 'email_code']);
+    expect(dialect.sqlToQuery(emailAmr).sql).toBe(
+      "ARRAY['email_link', 'email_code']::uts.auth_method[]"
+    );
+    for (const method of EMAIL_AMR_METHODS) {
+      expect(hasEmailAmr([method])).toBe(true);
+      expect(hasEmailAmr(['oauth', method])).toBe(true);
+    }
+    expect(hasEmailAmr(['oauth', 'sso'])).toBe(false);
+  });
+});

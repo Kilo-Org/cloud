@@ -1,6 +1,7 @@
 import {
   UTS_APPS_PAGE_PATH,
   UTS_AUTHORIZE_PATH,
+  UTS_CHALLENGE_PATH,
   UTS_DEVICE_AUTHORIZATION_PATH,
   UTS_DEVICE_DECISION_PATH,
   UTS_DEVICE_SIGN_OUT_PATH,
@@ -27,6 +28,7 @@ import type { AccessTokenKeys } from '../account/bearer';
 import { shardAccessTokenKeys } from '../signer-keys';
 import { type AttestationService, attestationService } from '../attest/gate';
 import { attestationAccess } from '../attest/store';
+import { handleAttestationChallenge } from '../attest/challenge';
 import { type ClientAttesters, clientAttesters } from '../attest/client-attestation';
 import { webClientKeys } from '../bff/client-auth';
 import type { WebClientDeps } from '../bff/deps';
@@ -403,6 +405,9 @@ export function oauthService(
                 userCodeSecret: secret.secret,
                 scopes,
                 thirdParty: { clients: service.deps.clients, store: thirdParty },
+                grants: service.deps.grants,
+                clientAttesters: service.deps.clientAttesters,
+                dpopNonce: service.deps.dpopNonce,
               },
             }
           : { status: secret.status },
@@ -595,6 +600,7 @@ export function isOAuthPath(pathname: string): boolean {
     pathname === UTS_REVOKE_PATH ||
     pathname === UTS_INTROSPECT_PATH ||
     pathname === UTS_REGISTRATION_PATH ||
+    pathname === UTS_CHALLENGE_PATH ||
     pathname === UTS_TICKETS_PATH ||
     pathname === UTS_END_SESSION_PATH ||
     isBrowserSessionPath(pathname) ||
@@ -691,6 +697,12 @@ async function handleOtherOAuthRequest(
   deps: OAuthDeps
 ): Promise<Response | null> {
   if (pathname === UTS_REVOKE_PATH) return await handleRevoke(request, deps);
+  if (pathname === UTS_CHALLENGE_PATH) {
+    return await handleAttestationChallenge(request, {
+      clientAttesters: deps.clientAttesters,
+      dpopNonce: deps.dpopNonce,
+    });
+  }
   if (pathname === UTS_REGISTRATION_PATH) {
     return await handleClientRegistration(request, {
       store: deps.thirdParty,

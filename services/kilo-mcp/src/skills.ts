@@ -3,15 +3,24 @@
  *
  * Serves the canonical generated `.kilo/skills/kilo-mcp/SKILL.md` at
  * `skill://kilo-mcp/SKILL.md` with live-computed SHA-256 digest, UTF-8 byte
- * size, and parsed YAML frontmatter so the manifest never drifts from the
- * served content.
+ * size, verbatim YAML 1.2 frontmatter (via `yaml`), and
+ * `resources/directory/read` (`directoryRead: true`) for `skill://kilo-mcp`.
  */
 import kiloMcpSkillMd from '../../../.kilo/skills/kilo-mcp/SKILL.md';
+import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 
 export const SKILLS_EXTENSION_ID = 'io.modelcontextprotocol/skills';
+export const KILO_MCP_SKILL_DIR_URI = 'skill://kilo-mcp';
 export const KILO_MCP_SKILL_URI = 'skill://kilo-mcp/SKILL.md';
 export const PUBLIC_SKILL_TTL_MS = 3_600_000;
+
+export const skillsListParamsSchema = z
+  .object({
+    cursor: z.string().optional(),
+  })
+  .passthrough()
+  .optional();
 
 export const skillGetParamsSchema = z
   .object({
@@ -25,9 +34,20 @@ export const resourceReadParamsSchema = z
   })
   .passthrough();
 
+export const resourceDirectoryReadParamsSchema = z
+  .object({
+    uri: z.string().trim().min(1),
+    cursor: z.string().optional(),
+  })
+  .passthrough();
+
 export type SkillEntry = {
   uri: string;
-  frontmatter: Record<string, string>;
+  frontmatter: {
+    name: string;
+    description: string;
+    [key: string]: unknown;
+  };
   resources: Array<{
     uri: string;
     digest: string;
@@ -45,34 +65,36 @@ export type ResourceEntry = {
 };
 
 /**
- * Parse flat key: value YAML frontmatter from a `SKILL.md` document.
- * Preserves all frontmatter fields as strings.
+ * Parse YAML 1.2 frontmatter from a `SKILL.md` document verbatim into a JSON
+ * object per SEP-2640.
  */
-export function parseSkillFrontmatter(markdown: string): Record<string, string> {
+export function parseSkillFrontmatter(markdown: string): {
+  name: string;
+  description: string;
+  [key: string]: unknown;
+} {
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(markdown);
   if (!match?.[1]) {
     throw new Error('SKILL.md must begin with YAML frontmatter');
   }
-  const fields: Record<string, string> = {};
-  for (const rawLine of match[1].split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (line.length === 0 || line.startsWith('#')) continue;
-    const colon = line.indexOf(':');
-    if (colon <= 0) continue;
-    const key = line.slice(0, colon).trim();
-    let value = line.slice(colon + 1).trim();
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
-      value = value.slice(1, -1);
-    }
-    fields[key] = value;
+  const parsed: unknown = parseYaml(match[1], { schema: 'core' });
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('SKILL.md frontmatter must be a YAML mapping');
   }
-  if (!fields['name'] || !fields['description']) {
+  const record = parsed as Record<string, unknown>;
+  const name = record['name'];
+  const description = record['description'];
+  if (typeof name !== 'string' || name.trim().length === 0) {
     throw new Error('SKILL.md frontmatter must declare name and description');
   }
-  return fields;
+  if (typeof description !== 'string' || description.trim().length === 0) {
+    throw new Error('SKILL.md frontmatter must declare name and description');
+  }
+  return {
+    ...record,
+    name,
+    description,
+  };
 }
 
 const SKILL_BYTES = new TextEncoder().encode(kiloMcpSkillMd);
@@ -97,7 +119,7 @@ export async function kiloMcpSkillEntry(): Promise<SkillEntry> {
   const digest = await skillSha256Digest();
   return {
     uri: KILO_MCP_SKILL_URI,
-    frontmatter: { ...SKILL_FRONTMATTER },
+    frontmatter: structuredClone(SKILL_FRONTMATTER),
     resources: [
       {
         uri: KILO_MCP_SKILL_URI,
@@ -124,9 +146,9 @@ export function listResources(): ResourceEntry[] {
   return [
     {
       uri: KILO_MCP_SKILL_URI,
-      name: SKILL_FRONTMATTER['name'] ?? 'kilo-mcp',
+      name: SKILL_FRONTMATTER.name,
       title: 'Kilo MCP Skill',
-      description: SKILL_FRONTMATTER['description'] ?? 'Kilo MCP usage instructions.',
+      description: SKILL_FRONTMATTER.description,
       mimeType: 'text/markdown',
       size: SKILL_BYTES.byteLength,
     },
@@ -145,4 +167,14 @@ export function readResource(uri: string): {
     mimeType: 'text/markdown',
     text: kiloMcpSkillMd,
   };
+}
+
+/**
+ * SEP-2640 `resources/directory/read`: list direct children of a skill
+ * directory resource (no trailing slash). Returns `null` for non-directories or
+ * unknown URIs so the caller answers `-32602` Invalid params.
+ */
+export function readResourceDirectory(uri: string): ResourceEntry[] | null {
+  if (uri !== KILO_MCP_SKILL_DIR_URI) return null;
+  return listResources();
 }

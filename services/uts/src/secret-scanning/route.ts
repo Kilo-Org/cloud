@@ -10,7 +10,12 @@ import type { FeedEntry } from '../revocation/entries';
 import type { FeedPublish } from '../revocation/publish';
 import { anonymousWriter, requestNetwork } from '../signin/network';
 import { type Window, windowRetryAfter } from '../windows';
-import { type KeyLookup, verifyGithubSignature } from './github-keys';
+import {
+  type KeyLookup,
+  MAX_KEY_IDENTIFIER_LENGTH,
+  MAX_SIGNATURE_LENGTH,
+  verifyGithubSignature,
+} from './github-keys';
 import type { Leak, LeakOutcome, LeakRevocation } from './store';
 
 /**
@@ -26,8 +31,6 @@ export const GITHUB_SECRET_SCANNING_PATH = '/webhooks/github/secret-scanning';
 /** GitHub batches many matches into one request; a large batch must not be refused whole. */
 export const MAX_ALERT_BODY_BYTES = 1024 * 1024;
 export const MAX_ALERTS = 2048;
-const MAX_KEY_ID_LENGTH = 256;
-const MAX_SIGNATURE_LENGTH = 256;
 /** Requests one network (IPv4 address or IPv6 /48) may send an isolate a minute. */
 export const ALERT_REQUESTS_PER_MINUTE = 60;
 const RETRY_AFTER_SECONDS = '5';
@@ -129,7 +132,7 @@ export async function handleGithubSecretScanning(
     keyId === null ||
     signature === null ||
     keyId.length === 0 ||
-    keyId.length > MAX_KEY_ID_LENGTH ||
+    keyId.length > MAX_KEY_IDENTIFIER_LENGTH ||
     signature.length === 0 ||
     signature.length > MAX_SIGNATURE_LENGTH
   ) {

@@ -6,10 +6,10 @@
  * that mapping, so this module is the single source both apps import.
  *
  * The exact-match contract covers more markers than this module pins: the
- * ledger's other duplicated literals (`SECURITY_SERVICE_UNAVAILABLE_MESSAGE`,
- * the ledger marker sentences in `shared-handlers.ts`) keep their own web and
- * mobile copies. Moving them here is the same one-module-one-test pattern; this
- * module pins the sentences the security work changed.
+ * ledger's other duplicated literals (the ledger marker sentences in
+ * `shared-handlers.ts`) keep their own web and mobile copies. Moving them here
+ * is the same one-module-one-test pattern; this module pins the sentences the
+ * security work changed.
  */
 
 /**
@@ -43,3 +43,10 @@ export const SECURITY_ANALYSIS_REJECTED_MESSAGE = 'Security analysis service req
  * never varies.
  */
 export const SECURITY_OPERATION_IN_PROGRESS_MESSAGE = 'operation_in_progress';
+
+/**
+ * Stable marker for a Worker this process provably never reached. Mobile maps
+ * the exact string onto catalog copy and keys retryability and operation-key
+ * retention off it, so it must stay a constant rather than a template.
+ */
+export const SECURITY_SERVICE_UNAVAILABLE_MESSAGE = 'Security service is unavailable';

@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import {
   buildTimingLine,
+  extractTimingError,
   isMobileDimensions,
+  normalizeTimingReason,
   readClientDimensions,
   shouldLogTiming,
+  timingSampleRate,
   withRestTiming,
 } from './request-timing';
 
@@ -19,11 +22,17 @@ function parseLines(spy: jest.SpiedFunction<typeof console.log>): Record<string,
 }
 
 let savedSampleRate: string | undefined;
+let savedFailureSampleRate: string | undefined;
+let savedDeploymentId: string | undefined;
 let logSpy: jest.SpiedFunction<typeof console.log>;
 
 beforeEach(() => {
   savedSampleRate = process.env.TRPC_TIMING_SAMPLE_RATE;
+  savedFailureSampleRate = process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE;
+  savedDeploymentId = process.env.VERCEL_DEPLOYMENT_ID;
   delete process.env.TRPC_TIMING_SAMPLE_RATE;
+  delete process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE;
+  delete process.env.VERCEL_DEPLOYMENT_ID;
   logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
 });
 
@@ -32,6 +41,16 @@ afterEach(() => {
     delete process.env.TRPC_TIMING_SAMPLE_RATE;
   } else {
     process.env.TRPC_TIMING_SAMPLE_RATE = savedSampleRate;
+  }
+  if (savedFailureSampleRate === undefined) {
+    delete process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE;
+  } else {
+    process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE = savedFailureSampleRate;
+  }
+  if (savedDeploymentId === undefined) {
+    delete process.env.VERCEL_DEPLOYMENT_ID;
+  } else {
+    process.env.VERCEL_DEPLOYMENT_ID = savedDeploymentId;
   }
   jest.restoreAllMocks();
 });
@@ -157,6 +176,120 @@ describe('shouldLogTiming', () => {
     expect(shouldLogTiming({ client: 'MOBILE' })).toBe(false);
     expect(shouldLogTiming({ client: 'other' })).toBe(false);
   });
+
+  test('always logs failures at rate 0 while successes stay dropped', () => {
+    process.env.TRPC_TIMING_SAMPLE_RATE = '0';
+    expect(shouldLogTiming({ client: 'extension', ok: false })).toBe(true);
+    expect(shouldLogTiming({ client: 'extension', status: 403 })).toBe(true);
+    expect(shouldLogTiming({ client: null, status: 500 })).toBe(true);
+    expect(shouldLogTiming({ client: 'extension', ok: true, status: 200 })).toBe(false);
+    expect(timingSampleRate({ client: 'extension', ok: false })).toBe(1);
+    expect(timingSampleRate({ client: 'extension', status: 403 })).toBe(1);
+    expect(timingSampleRate({ client: 'mobile', ok: true })).toBe(1);
+    expect(timingSampleRate({ client: 'extension', ok: true })).toBe(0);
+  });
+
+  test('TRPC_TIMING_FAILURE_SAMPLE_RATE=0 suppresses failures while the default logs 100%', () => {
+    process.env.TRPC_TIMING_SAMPLE_RATE = '0';
+    expect(shouldLogTiming({ client: 'extension', ok: false })).toBe(true);
+    expect(timingSampleRate({ client: 'extension', ok: false })).toBe(1);
+
+    process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE = '0';
+    expect(shouldLogTiming({ client: 'extension', ok: false })).toBe(false);
+    expect(shouldLogTiming({ client: 'extension', status: 429 })).toBe(false);
+    expect(timingSampleRate({ client: 'extension', ok: false })).toBe(0);
+    // Mobile successes are unaffected by the failure knob.
+    expect(shouldLogTiming({ client: 'mobile', ok: true })).toBe(true);
+
+    process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE = '0.1';
+    expect(timingSampleRate({ client: 'extension', status: 500 })).toBe(0.1);
+    const random = jest.spyOn(Math, 'random').mockReturnValue(0.05);
+    expect(shouldLogTiming({ client: 'extension', status: 500 })).toBe(true);
+    random.mockReturnValue(0.5);
+    expect(shouldLogTiming({ client: 'extension', status: 500 })).toBe(false);
+
+    process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE = 'not-a-number';
+    expect(timingSampleRate({ client: 'extension', ok: false })).toBe(1);
+    process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE = '2';
+    expect(timingSampleRate({ client: 'extension', ok: false })).toBe(1);
+  });
+});
+
+describe('extractTimingError / normalizeTimingReason', () => {
+  test('extracts code, mapped status and bounded reason without the message', () => {
+    expect(
+      extractTimingError({
+        code: 'FORBIDDEN',
+        message: 'user alice@example.com was denied access to secret',
+        data: { reason: 'org_membership_required' },
+      })
+    ).toEqual({ code: 'FORBIDDEN', status: 403, reason: 'org_membership_required' });
+  });
+
+  test('rejects Object.prototype keys as codes', () => {
+    expect(extractTimingError({ code: 'constructor' })).toEqual({});
+    expect(extractTimingError({ code: 'toString' })).toEqual({});
+    expect(extractTimingError({ code: 'hasOwnProperty' })).toEqual({});
+  });
+
+  test('maps PAYMENT_REQUIRED to status 402', () => {
+    expect(extractTimingError({ code: 'PAYMENT_REQUIRED' })).toEqual({
+      code: 'PAYMENT_REQUIRED',
+      status: 402,
+    });
+  });
+
+  test('reads only the bounded reason from a plain-object cause (server TRPCError)', () => {
+    expect(
+      extractTimingError({
+        code: 'TOO_MANY_REQUESTS',
+        message: 'quota exceeded for alice@example.com',
+        cause: { reason: 'quota_exceeded' },
+      })
+    ).toEqual({ code: 'TOO_MANY_REQUESTS', status: 429, reason: 'quota_exceeded' });
+    // The wrapped cause's status is not the status tRPC returned: status comes
+    // from the BAD_REQUEST mapping (400), never the cause's 422.
+    expect(
+      extractTimingError({
+        code: 'BAD_REQUEST',
+        cause: { status: 422, reason: 'quota_exceeded' },
+      })
+    ).toEqual({ code: 'BAD_REQUEST', status: 400, reason: 'quota_exceeded' });
+    expect(
+      extractTimingError({
+        code: 'SERVICE_UNAVAILABLE',
+        cause: { httpStatus: 500, status: 500, reason: 'Invalid Input!' },
+      })
+    ).toEqual({ code: 'SERVICE_UNAVAILABLE', status: 503 });
+    // Subclasses that nest the slug under a plain-object `failure` keep it,
+    // whether the failure hangs off the cause or the error itself.
+    expect(
+      extractTimingError({
+        code: 'FORBIDDEN',
+        cause: { failure: { kind: 'refused', reason: 'insecure_url' } },
+      })
+    ).toEqual({ code: 'FORBIDDEN', status: 403, reason: 'insecure_url' });
+    expect(
+      extractTimingError({
+        code: 'FORBIDDEN',
+        failure: { kind: 'refused', reason: 'insecure_url' },
+      })
+    ).toEqual({ code: 'FORBIDDEN', status: 403, reason: 'insecure_url' });
+  });
+
+  test('prefers data.httpStatus and drops unknown codes and unsafe reasons', () => {
+    expect(
+      extractTimingError({
+        code: 'NOT_A_CODE',
+        message: 'boom',
+        data: { httpStatus: 429, reason: 'Denied for alice@example.com!' },
+      })
+    ).toEqual({ status: 429 });
+    expect(normalizeTimingReason('Denied for alice@example.com!')).toBeUndefined();
+    expect(normalizeTimingReason('a'.repeat(65))).toBeUndefined();
+    expect(normalizeTimingReason('rate_limited:burst-1.2')).toBe('rate_limited:burst-1.2');
+    expect(normalizeTimingReason(42)).toBeUndefined();
+  });
 });
 
 describe('buildTimingLine', () => {
@@ -177,6 +310,7 @@ describe('buildTimingLine', () => {
       procedureType: 'query',
       durationMs: 12,
       ok: true,
+      sampleRate: 1,
       client: 'mobile',
       platform: 'ios',
       version: '1.2.3',
@@ -194,7 +328,55 @@ describe('buildTimingLine', () => {
       dimensions: readClientDimensions(new Headers({ 'x-kilo-client': 'extension' })),
     });
     expect(sampled).not.toHaveProperty('userId');
-    expect(sampled).toMatchObject({ client: 'extension', type: 'trpc_timing' });
+    expect(sampled).toMatchObject({ client: 'extension', type: 'trpc_timing', sampleRate: 0.01 });
+  });
+
+  test('attaches status, code, bounded reason, sampleRate and deploymentId', () => {
+    process.env.TRPC_TIMING_SAMPLE_RATE = '0';
+    process.env.VERCEL_DEPLOYMENT_ID = 'dpl_abc123';
+    const line = buildTimingLine({
+      surface: 'trpc',
+      path: 'user.getMe',
+      procedureType: 'query',
+      durationMs: 5,
+      ok: false,
+      code: 'FORBIDDEN',
+      reason: 'org_membership_required',
+      dimensions: readClientDimensions(new Headers({ 'x-kilo-client': 'extension' })),
+    });
+    expect(line).toMatchObject({
+      ok: false,
+      status: 403,
+      code: 'FORBIDDEN',
+      reason: 'org_membership_required',
+      sampleRate: 1,
+      deploymentId: 'dpl_abc123',
+    });
+  });
+
+  test('drops a prototype-key code instead of deriving a status from it', () => {
+    const line = buildTimingLine({
+      surface: 'trpc',
+      durationMs: 5,
+      ok: false,
+      code: 'constructor',
+      dimensions: readClientDimensions(new Headers({ 'x-kilo-client': 'extension' })),
+    });
+    expect(line).not.toHaveProperty('code');
+    expect(line).not.toHaveProperty('status');
+  });
+
+  test('omits an unsafe reason instead of logging raw error text', () => {
+    const line = buildTimingLine({
+      surface: 'trpc',
+      durationMs: 5,
+      ok: false,
+      code: 'INTERNAL_SERVER_ERROR',
+      reason: 'Database failed for alice@example.com with token abc',
+      dimensions: readClientDimensions(new Headers({ 'x-kilo-client': 'extension' })),
+    });
+    expect(line).not.toHaveProperty('reason');
+    expect(JSON.stringify(line)).not.toContain('alice@example.com');
   });
 });
 
@@ -395,6 +577,32 @@ describe('withRestTiming sampling policy', () => {
       expect.objectContaining({ type: 'api_timing', client: 'extension' }),
       expect.objectContaining({ type: 'api_timing', client: null }),
     ]);
+  });
+
+  test('at rate 0, a 403 failure still logs with sampleRate 1 while a 200 logs nothing', async () => {
+    process.env.TRPC_TIMING_SAMPLE_RATE = '0';
+    const failing = withRestTiming(
+      '/api/gateway/[...path]',
+      jest.fn(async () => new Response('denied', { status: 403 }))
+    );
+    await failing(gatewayRequest({ 'x-kilo-client': 'extension' }), undefined);
+    expect(logSpy).toHaveBeenCalledTimes(1);
+    // Existing `ok` semantics are preserved (`status < 500`); `status` carries the 4xx.
+    expect(parseLines(logSpy)[0]).toMatchObject({
+      type: 'api_timing',
+      status: 403,
+      ok: true,
+      sampleRate: 1,
+      client: 'extension',
+    });
+
+    logSpy.mockClear();
+    const succeeding = withRestTiming(
+      '/api/gateway/[...path]',
+      jest.fn(async () => new Response('ok', { status: 200 }))
+    );
+    await succeeding(gatewayRequest({ 'x-kilo-client': 'extension' }), undefined);
+    expect(logSpy).not.toHaveBeenCalled();
   });
 
   test('at rate 0, an unrecognized client value is not logged', async () => {

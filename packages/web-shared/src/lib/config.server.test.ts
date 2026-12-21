@@ -256,6 +256,32 @@ describe('Gateway credentials at configuration import', () => {
   });
 });
 
+describe('GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS', () => {
+  function readOrgIds(env: Partial<NodeJS.ProcessEnv>): string {
+    const replacement = jest.replaceProperty(process, 'env', { ...process.env, ...env });
+    try {
+      let value = '';
+      jest.isolateModules(() => {
+        const config = jest.requireActual<typeof ConfigServer>('./config.server');
+        value = config.GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS;
+      });
+      return value;
+    } finally {
+      replacement.restore();
+    }
+  }
+
+  it('reads the enrolled organization ids from the environment', () => {
+    expect(readOrgIds({ GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS: 'org-a, org-b' })).toBe(
+      'org-a, org-b'
+    );
+  });
+
+  it('enrolls no organization when the environment variable is unset', () => {
+    expect(readOrgIds({ GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS: undefined })).toBe('');
+  });
+});
+
 describe('isAdminStepUpEnabled', () => {
   function withEnv(overrides: Partial<NodeJS.ProcessEnv>, use: () => void): void {
     const replacement = jest.replaceProperty(process, 'env', {

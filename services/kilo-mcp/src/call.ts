@@ -769,7 +769,9 @@ function utsAuthorityRefusal(
           const hints = tenant.selectors.map(selector =>
             selector === 'organizationIds' ? `${selector}: ["${org}"]` : `${selector}: "${org}"`
           );
-          return `This connection cannot call that procedure. This connection is scoped to organization "${org}"; pass ${hints.join(' or ')}.`;
+          const multiNote =
+            hints.length > 1 ? ` (every supplied organization selector must match "${org}")` : '';
+          return `This connection cannot call that procedure. This connection is scoped to organization "${org}"; pass ${hints.join(' or ')}${multiNote}.`;
         }
         return `This connection cannot call that procedure. The supplied organization selector does not match this connection's bound organization ("${org}").`;
       }

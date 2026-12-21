@@ -1,5 +1,6 @@
 import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
 import { sql } from 'drizzle-orm';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 
 /**
  * Daily partitions of `webhook_events_v2`, and retention for it and
@@ -50,16 +51,8 @@ const TRANSIENT_PARTITION_ERROR_CODES = new Set(['55P03', '57014', '55000']);
 
 type PartitionError = { name: string; error: unknown };
 
-function postgresErrorCode(error: unknown): string | null {
-  if (typeof error !== 'object' || error === null) return null;
-  // Drizzle wraps driver errors, so the code may be on the error or its cause.
-  const candidate = 'code' in error ? error.code : undefined;
-  if (typeof candidate === 'string') return candidate;
-  return 'cause' in error ? postgresErrorCode(error.cause) : null;
-}
-
 export function isTransientPartitionError(error: unknown): boolean {
-  const code = postgresErrorCode(error);
+  const code = getPostgresErrorCode(error);
   return code !== null && TRANSIENT_PARTITION_ERROR_CODES.has(code);
 }
 
@@ -231,7 +224,7 @@ export async function provisionWebhookEventPartitions(
       created.push(name);
     } catch (error) {
       // A concurrent run that created the same day first is not an error.
-      if (postgresErrorCode(error) === '42P07') {
+      if (getPostgresErrorCode(error) === '42P07') {
         hadCreationRace = true;
         continue;
       }
@@ -566,7 +559,7 @@ export async function reconcileWebhookEventPartitionIndexes(
         if (action === 'rebuild') rebuilt.push(indexName);
         else created.push(indexName);
       } catch (error) {
-        if (postgresErrorCode(error) === '42P07') {
+        if (getPostgresErrorCode(error) === '42P07') {
           const raced = await inspectPartitionIndex(fromDb, partition.name, indexName);
           if (raced && raced.index_name === indexName) {
             try {
@@ -605,7 +598,7 @@ function isMissingPartitionError(error: unknown): boolean {
   // 23514 is also a check violation, so match the routing failure's message too.
   for (let current: unknown = error; current instanceof Error; current = current.cause) {
     if (
-      postgresErrorCode(current) === '23514' &&
+      getPostgresErrorCode(current) === '23514' &&
       current.message.includes(`no partition of relation "${PARENT_TABLE}"`)
     ) {
       return true;

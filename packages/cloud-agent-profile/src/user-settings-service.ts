@@ -1,7 +1,7 @@
 import { cloud_agent_user_settings } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import type { ProfileDatabase } from './types';
-import { BuiltinAgentSettingsSchema, type BuiltinAgentSettings } from './builtin-agents';
+import { parsePersistedBuiltinAgentSettings, type BuiltinAgentSettings } from './builtin-agents';
 import { ModelContextLimitsSchema, type ModelContextLimits } from './model-context-limits';
 import { parseWebSearchPreference, type WebSearchPreference } from './web-search-settings-service';
 import { parseAutoGitSettings, type AutoGitSettings } from './auto-git-settings-service';
@@ -35,10 +35,9 @@ export async function getCloudAgentUserSettings(
     .from(cloud_agent_user_settings)
     .where(eq(cloud_agent_user_settings.kilo_user_id, userId))
     .limit(1);
-  const builtinParsed = BuiltinAgentSettingsSchema.safeParse(row?.builtinAgents ?? {});
   const limitsParsed = ModelContextLimitsSchema.safeParse(row?.modelContextLimits ?? {});
   return {
-    builtinAgents: builtinParsed.success ? builtinParsed.data : {},
+    builtinAgents: parsePersistedBuiltinAgentSettings(row?.builtinAgents ?? {}),
     modelContextLimits: limitsParsed.success ? limitsParsed.data : {},
     webSearchPreference: parseWebSearchPreference(
       row

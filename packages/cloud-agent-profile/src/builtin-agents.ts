@@ -89,16 +89,33 @@ export function getCloudAgentBuiltinAgent(
   return BUILTIN_AGENT_BY_SLUG.get(slug as CloudAgentBuiltinAgentSlug);
 }
 
+const builtinAgentOverrideShape = {
+  model: z.string().trim().min(1).max(MAX_BUILTIN_AGENT_MODEL_LENGTH).nullable().optional(),
+  variant: z.string().trim().min(1).max(MAX_BUILTIN_AGENT_VARIANT_LENGTH).optional(),
+  disable: z.boolean().optional(),
+};
+
+function variantRequiresModel(override: { model?: string | null; variant?: string }): boolean {
+  return !override.variant || typeof override.model === 'string';
+}
+
+const variantRequiresModelOptions = {
+  message: 'variant requires a model — variants are model-specific',
+  path: ['variant'],
+};
+
 export const BuiltinAgentOverrideSchema = z
-  .strictObject({
-    model: z.string().trim().min(1).max(MAX_BUILTIN_AGENT_MODEL_LENGTH).nullable().optional(),
-    variant: z.string().trim().min(1).max(MAX_BUILTIN_AGENT_VARIANT_LENGTH).optional(),
-    disable: z.boolean().optional(),
-  })
-  .refine(override => !override.variant || typeof override.model === 'string', {
-    message: 'variant requires a model — variants are model-specific',
-    path: ['variant'],
-  });
+  .strictObject(builtinAgentOverrideShape)
+  .refine(variantRequiresModel, variantRequiresModelOptions);
+
+/**
+ * Persisted rows may have been written by another deploy that knows a newer
+ * override field. Unknown fields are stripped per entry instead of rejecting
+ * the whole override.
+ */
+const PersistedBuiltinAgentOverrideSchema = z
+  .object(builtinAgentOverrideShape)
+  .refine(variantRequiresModel, variantRequiresModelOptions);
 
 export type BuiltinAgentOverride = z.infer<typeof BuiltinAgentOverrideSchema>;
 
@@ -148,4 +165,58 @@ export function normalizeBuiltinAgentSettings(
 
 export function hasBuiltinAgentSettings(settings: BuiltinAgentSettings | undefined): boolean {
   return settings !== undefined && Object.keys(settings).length > 0;
+}
+
+/**
+ * Tolerant reader for persisted `builtin_agents` JSONB. Skips unknown agent
+ * slugs and individually malformed entries, strips unknown override fields on
+ * known slugs, and normalizes disallowed disable flags.
+ */
+export function parsePersistedBuiltinAgentSettings(value: unknown): BuiltinAgentSettings {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
+  const parsed: BuiltinAgentSettings = {};
+  for (const [slug, rawOverride] of Object.entries(value as Record<string, unknown>)) {
+    if (!getCloudAgentBuiltinAgent(slug)) continue;
+    const override = PersistedBuiltinAgentOverrideSchema.safeParse(rawOverride);
+    if (!override.success) continue;
+    parsed[slug as CloudAgentBuiltinAgentSlug] = override.data;
+  }
+  return normalizeBuiltinAgentSettings(parsed);
+}
+
+const KNOWN_OVERRIDE_KEYS = new Set(['model', 'variant', 'disable']);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Merge updated known built-in agent settings over a persisted row so entries
+ * written by newer or older deploys are not clobbered. Unknown agent slugs are
+ * preserved verbatim, and unknown override fields on retained known slugs are
+ * carried forward.
+ */
+export function mergeBuiltinAgentSettingsPreservingUnknown(
+  existing: unknown,
+  settings: BuiltinAgentSettings
+): Record<string, unknown> {
+  const normalized = normalizeBuiltinAgentSettings(settings);
+  const existingRecord = isPlainRecord(existing) ? existing : {};
+  const merged: Record<string, unknown> = {};
+  for (const [slug, raw] of Object.entries(existingRecord)) {
+    if (!getCloudAgentBuiltinAgent(slug)) {
+      merged[slug] = raw;
+    }
+  }
+  for (const [slug, override] of Object.entries(normalized)) {
+    const existingOverride = existingRecord[slug];
+    const preserved: Record<string, unknown> = {};
+    if (isPlainRecord(existingOverride)) {
+      for (const [key, value] of Object.entries(existingOverride)) {
+        if (!KNOWN_OVERRIDE_KEYS.has(key)) preserved[key] = value;
+      }
+    }
+    merged[slug] = { ...preserved, ...override };
+  }
+  return merged;
 }

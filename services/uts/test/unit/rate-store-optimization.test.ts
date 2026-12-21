@@ -1,7 +1,29 @@
 import type { SQL } from 'drizzle-orm';
-import { PgDialect } from 'drizzle-orm/pg-core';
+import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
+import {
+  accountUserCodeFailures,
+  emailCodeLimits,
+  emailCodes,
+  emailStartPlayDecodeBudget,
+  networkEmailCodeFailures,
+  networkEmailSignInStarts,
+  networkUserCodeFailures,
+} from '../../src/db/tables';
+import {
+  ACCOUNT_USER_CODE_FAILURE_LIMIT,
+  ATTESTATION_DAY_WINDOW,
+  DAY_WINDOW,
+  EMAIL_CODE_ATTEMPT_LIMIT,
+  EMAIL_HOURLY_LINK_LIMIT,
+  EMAIL_HOURLY_SEND_LIMIT,
+  EMAIL_START_PLAY_DAILY_BUDGET,
+  HOUR_WINDOW,
+  NETWORK_EMAIL_CODE_FAILURE_LIMIT,
+  NETWORK_EMAIL_START_LIMIT,
+  NETWORK_USER_CODE_FAILURE_LIMIT,
+} from '../../src/rate-limits';
 import { chargeEmailCodeEntry, checkUserCode } from '../../src/signin/rate-store';
 
 /**
@@ -63,6 +85,50 @@ function fixture(options: FixtureOptions = {}) {
 }
 
 const isReservation = (statement: string) => /with account_charged as/i.test(statement);
+
+function checkText(table: PgTable, name: string) {
+  const check = getTableConfig(table).checks.find(entry => entry.name === name);
+  if (!check) throw new Error(`Missing check ${name}`);
+  return dialect.sqlToQuery(check.value).sql.replace(/\s+/g, ' ').trim();
+}
+
+describe('sign-in rate limits single source of truth', () => {
+  it('compiles canonical window expressions to the migrated interval text', () => {
+    expect(dialect.sqlToQuery(HOUR_WINDOW).sql).toBe("interval '1 hour'");
+    expect(dialect.sqlToQuery(DAY_WINDOW).sql).toBe("interval '1 day'");
+    expect(dialect.sqlToQuery(ATTESTATION_DAY_WINDOW).sql).toBe("interval '24 hours'");
+  });
+
+  it('embeds canonical caps in every Drizzle CHECK constraint', () => {
+    expect(
+      checkText(accountUserCodeFailures, 'account_user_code_failures_failures_check')
+    ).toContain(`<= ${ACCOUNT_USER_CODE_FAILURE_LIMIT})`);
+    expect(
+      checkText(networkUserCodeFailures, 'network_user_code_failures_failures_check')
+    ).toContain(`<= ${NETWORK_USER_CODE_FAILURE_LIMIT})`);
+    expect(
+      checkText(networkEmailCodeFailures, 'network_email_code_failures_failures_check')
+    ).toContain(`<= ${NETWORK_EMAIL_CODE_FAILURE_LIMIT})`);
+    expect(
+      checkText(networkEmailSignInStarts, 'network_email_sign_in_starts_starts_check')
+    ).toContain(`<= ${NETWORK_EMAIL_START_LIMIT})`);
+    expect(
+      checkText(emailStartPlayDecodeBudget, 'email_start_play_decode_budget_decodes_check')
+    ).toContain(`<= ${EMAIL_START_PLAY_DAILY_BUDGET})`);
+    expect(checkText(emailCodes, 'email_codes_attempts_check')).toContain(
+      `attempts <= ${EMAIL_CODE_ATTEMPT_LIMIT})`
+    );
+    const statusShape = checkText(emailCodes, 'email_codes_status_shape');
+    expect(statusShape).toContain(`attempts < ${EMAIL_CODE_ATTEMPT_LIMIT})`);
+    expect(statusShape).toContain(`attempts = ${EMAIL_CODE_ATTEMPT_LIMIT})`);
+    expect(checkText(emailCodeLimits, 'email_code_limits_sent_in_hour_check')).toContain(
+      `sent_in_hour <= ${EMAIL_HOURLY_SEND_LIMIT})`
+    );
+    expect(checkText(emailCodeLimits, 'email_code_limits_links_in_hour_check')).toContain(
+      `links_in_hour <= ${EMAIL_HOURLY_LINK_LIMIT})`
+    );
+  });
+});
 
 describe('sign-in rate-limit statement consolidation', () => {
   it('checks a correct email-code entry with one read-only row-locking select', async () => {

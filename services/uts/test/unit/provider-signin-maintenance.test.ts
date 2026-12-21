@@ -194,6 +194,12 @@ describe('provider sign-in maintenance', () => {
         expect(sql).toContain('for update skip locked');
       }
     }
+    // Pruning reads the same window definitions as the counter writers.
+    for (const index of [2, 3, 4, 5]) {
+      expect(transactions[index]![0]).toContain("interval '1 hour'");
+    }
+    expect(transactions[2]![0]).toContain("interval '1 day'");
+    expect(transactions[5]![0]).toContain("interval '24 hours'");
   });
 
   it('commits earlier tables before a later table fails', async () => {

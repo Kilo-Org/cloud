@@ -33,9 +33,9 @@ import {
   tickets,
   webauthnChallenges,
 } from '../db/schema';
+import { hourAgo } from '../rate-limits';
 
 const batch = 5000;
-const hourAgo = sql`now() - interval '1 hour'`;
 const sessionDue = sql`greatest(
   least(${browserSessions.idleExpiresAt}, ${browserSessions.expiresAt}, coalesce(${browserSessions.revokedAt}, 'infinity')),
   coalesce(${browserSessions.cleanupKeptAt}, '-infinity')

@@ -1,10 +1,17 @@
 import { captureException } from '@sentry/nextjs';
 import { hasExplicitDenyAll } from '@kilocode/app-shared/organizations/model-access';
-import { and, asc, eq, gt, isNull, or, sql } from 'drizzle-orm';
+import { classifyOrganizationEntitlement } from '@kilocode/organization-entitlement';
+import { and, asc, eq, gt, isNull, sql } from 'drizzle-orm';
 import pLimit from 'p-limit';
 import type { Organization } from '@kilocode/db/schema';
-import { organization_seats_purchases, organizations } from '@kilocode/db/schema';
+import { organizations } from '@kilocode/db/schema';
+import {
+  billingOrganization,
+  billingOrganizationJoin,
+  latestBillingOrganizationSeatPurchaseStatus,
+} from '@kilocode/db/organization-entitlement';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { hasActiveOrganizationModelPolicy } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
   normalizeInferenceProviderId,
@@ -174,35 +181,44 @@ export type LogResult = {
   logCount: number;
 };
 
-const orgHasModelRestrictions = sql<boolean>`(
-  jsonb_typeof(${organizations.settings}->'provider_allow_list') = 'array'
-  OR (
-    jsonb_typeof(${organizations.settings}->'model_deny_list') = 'array'
-    AND jsonb_array_length(${organizations.settings}->'model_deny_list') > 0
-  )
-)`;
+export type OrganizationAutoModelAuditCandidate = {
+  organization: Organization;
+  billingOrganization: Organization | null;
+  latestSeatPurchaseStatus: string | null;
+};
 
-const orgHasCurrentEntitlement = sql<boolean>`(
-  ${organizations.require_seats} = false
-  OR ${organizations.settings}->>'suppress_trial_messaging' = 'true'
-  OR ${organizations.settings}->>'oss_sponsorship_tier' IS NOT NULL
-  OR coalesce(${organizations.free_trial_end_at}, ${organizations.created_at} + interval '14 days') >= now() - interval '3 days'
-  OR coalesce((
-    SELECT ${organization_seats_purchases.subscription_status} <> 'ended'
-    FROM ${organization_seats_purchases}
-    WHERE ${organization_seats_purchases.organization_id} = ${organizations.id}
-    ORDER BY ${organization_seats_purchases.created_at} DESC
-    LIMIT 1
-  ), false)
-)`;
+/**
+ * Shared eligibility rule for the catalog-change audit. Enterprise, non-deleted
+ * organizations are audited while the new-model pin is enabled; otherwise they
+ * need an active model policy and canonical entitlement from their billing
+ * organization (itself or a live parent).
+ */
+export function isEligibleOrganizationForAutoModelAudit(
+  {
+    organization,
+    billingOrganization: billingOrg,
+    latestSeatPurchaseStatus,
+  }: OrganizationAutoModelAuditCandidate,
+  now: Date = new Date()
+): boolean {
+  if (organization.plan !== 'enterprise' || organization.deleted_at !== null) return false;
+  if (organization.settings.disable_new_models === true) return true;
+  if (!hasActiveOrganizationModelPolicy(organization.settings)) return false;
+  if (!billingOrg || !billingOrg.id || billingOrg.deleted_at !== null) return false;
+  return classifyOrganizationEntitlement({
+    organization: billingOrg,
+    latestSeatPurchaseStatus,
+    now,
+  }).hasEntitlement;
+}
 
-const orgDisablesNewModels = sql<boolean>`(${organizations.settings}->>'disable_new_models' = 'true')`;
-
-const eligibleOrganizations = and(
-  eq(organizations.plan, 'enterprise'),
-  isNull(organizations.deleted_at),
-  or(and(orgHasModelRestrictions, orgHasCurrentEntitlement), orgDisablesNewModels)
-);
+function organizationCandidateSelection() {
+  return {
+    organization: organizations,
+    billingOrganization,
+    latestSeatPurchaseStatus: latestBillingOrganizationSeatPurchaseStatus(),
+  };
+}
 
 function auditDetails(changes: RelevantChanges) {
   return {
@@ -229,12 +245,20 @@ function buildAutoChangeAuditEntry(organizationId: string, changes: RelevantChan
 async function logAutoModelChangesForOrg(organizationId: string, diff: SnapshotDiff) {
   return db.transaction(async tx => {
     // An admin can change the approval, provider policy or default after the page was read.
-    const [organization] = await tx
-      .select()
+    const [candidate] = await tx
+      .select(organizationCandidateSelection())
       .from(organizations)
-      .where(and(eq(organizations.id, organizationId), eligibleOrganizations))
-      .for('no key update');
-    if (!organization) return false;
+      .leftJoin(billingOrganization, billingOrganizationJoin())
+      .where(
+        and(
+          eq(organizations.id, organizationId),
+          eq(organizations.plan, 'enterprise'),
+          isNull(organizations.deleted_at)
+        )
+      )
+      .for('no key update', { of: organizations });
+    if (!candidate || !isEligibleOrganizationForAutoModelAudit(candidate, new Date())) return false;
+    const { organization } = candidate;
 
     const changes = computeRelevantChangesForOrg(organization, diff);
     if (relevantChangesIsEmpty(changes)) return false;
@@ -319,21 +343,30 @@ export async function logAutoModelChangesForAllOrgs(diff: SnapshotDiff): Promise
   let logCount = 0;
   let afterId: string | null = null;
   for (;;) {
-    const page: Organization[] = await db
-      .select()
+    const page = await db
+      .select(organizationCandidateSelection())
       .from(organizations)
+      .leftJoin(billingOrganization, billingOrganizationJoin())
       .where(
-        and(eligibleOrganizations, afterId === null ? undefined : gt(organizations.id, afterId))
+        and(
+          eq(organizations.plan, 'enterprise'),
+          isNull(organizations.deleted_at),
+          afterId === null ? undefined : gt(organizations.id, afterId)
+        )
       )
       .orderBy(asc(organizations.id))
       .limit(ORGANIZATION_PAGE_SIZE);
     if (page.length === 0) break;
-    afterId = page[page.length - 1].id;
-    orgCount += page.length;
+    afterId = page[page.length - 1].organization.id;
+    const now = new Date();
+    const eligiblePage = page.filter(candidate =>
+      isEligibleOrganizationForAutoModelAudit(candidate, now)
+    );
+    orgCount += eligiblePage.length;
 
     const simple: OrganizationChanges[] = [];
     const guarded: OrganizationChanges[] = [];
-    for (const organization of page) {
+    for (const { organization } of eligiblePage) {
       const changes = computeRelevantChangesForOrg(organization, diff);
       if (relevantChangesIsEmpty(changes)) continue;
       const entry = { organizationId: organization.id, changes };

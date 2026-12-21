@@ -9,6 +9,7 @@ export const instructionState = factory.enum('instruction_state', [
   'abandoned',
 ]);
 
+// Historical enrollment only. Keep the table in the migration schema, never in authorization.
 export const factoryAccessGrants = factory.table('access_grants', {
   userId: text('user_id').primaryKey(),
   role: factoryRole().notNull().default('factory_user'),

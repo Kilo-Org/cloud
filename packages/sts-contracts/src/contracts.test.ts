@@ -37,8 +37,10 @@ import {
 import { classifyHttpFailure } from './http-transport';
 import {
   BotKeyRecordSchema,
+  PatRecordSchema,
   RetryAfterSchema as RootRetryAfterSchema,
   type BotKeyRecord,
+  type PatRecord,
 } from './index';
 import { InternalReadProxyManageResultSchema } from './internal-read-proxy';
 import {
@@ -360,6 +362,45 @@ describe('org bot-key lookup record', () => {
 
   it('rejects unknown properties', () => {
     expect(BotKeyRecordSchema.safeParse({ ...record, extra: true }).success).toBe(false);
+  });
+});
+
+describe('PAT lookup record', () => {
+  const record: PatRecord = {
+    patId: '22222222-2222-4222-8222-222222222222',
+    subject: 'user-1',
+    audience: 'kilo-gateway',
+    scope: 'kilo-gateway:inference',
+    org: '11111111-1111-4111-8111-111111111111',
+    expiresAt: 1_800_000_000,
+  };
+
+  it('accepts legacy single-scope, expanded multi-scope and SSO-proven records', () => {
+    expect(PatRecordSchema.parse(record)).toEqual(record);
+    const expanded = {
+      ...record,
+      scopes: ['kilo-gateway:inference', 'cloud-agent-next:sandboxes.v1.use'],
+      ssoOrg: 'org_workos_123',
+    };
+    expect(PatRecordSchema.parse(expanded)).toEqual(expanded);
+  });
+
+  it('rejects malformed audience, scope and cross-field records', () => {
+    for (const bad of [
+      { ...record, audience: '' },
+      { ...record, audience: '1gateway' },
+      { ...record, audience: 'Bad Audience' },
+      { ...record, scope: 'kilo-gateway' },
+      { ...record, scope: 'kilo-gateway:bad scope' },
+      { ...record, scope: 'other:inference' },
+      { ...record, scopes: [] },
+      { ...record, scopes: ['other:inference'] },
+      { ...record, expiresAt: -1 },
+      { ...record, expiresAt: 1.5 },
+      { ...record, extra: true },
+    ]) {
+      expect(PatRecordSchema.safeParse(bad).success).toBe(false);
+    }
   });
 });
 

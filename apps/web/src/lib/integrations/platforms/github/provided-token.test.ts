@@ -59,7 +59,9 @@ describe('provided personal GitHub identity', () => {
   beforeEach(() => {
     request = jest
       .spyOn(global, 'fetch')
-      .mockImplementation(async () => Response.json({ id: 8080, login: 'token-user' }));
+      .mockImplementation(async () =>
+        Response.json({ id: 8080, login: 'token-user', site_admin: false })
+      );
   });
   afterEach(async () => {
     mockEncryptionConfigured = true;
@@ -104,6 +106,8 @@ describe('provided personal GitHub identity', () => {
     expect(JSON.parse(row.access_token_encrypted)).toMatchObject({
       scheme: 'github-user-token-rsa-aes-256-gcm',
     });
+    expect(row.github_user_id).toBe('8080');
+    expect(row.github_login).toBe('token-user');
     expect(row.access_token_expires_at).toBeNull();
     expect(row.refresh_token_encrypted).toBeNull();
     expect(row.refresh_token_expires_at).toBeNull();
@@ -153,6 +157,26 @@ describe('provided personal GitHub identity', () => {
       expect(await rows(user.id)).toHaveLength(0);
     }
   });
+
+  it.each([
+    { id: 0, login: 'token-user' },
+    { id: -1, login: 'token-user' },
+    { id: 1.5, login: 'token-user' },
+    { id: Number.MAX_SAFE_INTEGER + 1, login: 'token-user' },
+    { id: '8080', login: 'token-user' },
+    { id: 8080, login: '' },
+    { id: 8080, login: 'x'.repeat(101) },
+  ])(
+    'rejects an invalid authenticated GitHub user identity %p without storing credentials',
+    async body => {
+      const user = await insertTestUser();
+      request.mockResolvedValueOnce(Response.json(body));
+      await expect(
+        connectProvidedGitHubToken(user.id, { token: sentinel, expected: absent })
+      ).rejects.toThrow('temporarily_unavailable');
+      expect(await rows(user.id)).toHaveLength(0);
+    }
+  );
 
   it('serializes competing initial connections and replacements', async () => {
     const user = await insertTestUser();

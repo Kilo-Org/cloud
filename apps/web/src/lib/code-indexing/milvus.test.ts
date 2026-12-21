@@ -75,6 +75,55 @@ describe('getMilvusClient', () => {
     );
   });
 
+  test('defaults the collection vector dimension to the shared embedding dimension', async () => {
+    const { ensureCollectionExists } = await import('./milvus');
+    const { DEFAULT_EMBEDDING_DIMENSIONS } = await import('../embeddings/embedding-providers');
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async input =>
+      Response.json({
+        code: 0,
+        data: String(input).endsWith('/collections/has') ? { has: false } : {},
+      })
+    );
+
+    await ensureCollectionExists('synthetic-collection');
+
+    const createCall = fetchSpy.mock.calls.find(([input]) =>
+      String(input).endsWith('/v2/vectordb/collections/create')
+    );
+    const body = JSON.parse(String(createCall?.[1]?.body)) as {
+      schema: {
+        fields: { fieldName: string; elementTypeParams?: { dim?: string } }[];
+      };
+    };
+    expect(
+      body.schema.fields.find(field => field.fieldName === 'vector')?.elementTypeParams?.dim
+    ).toBe(String(DEFAULT_EMBEDDING_DIMENSIONS));
+  });
+
+  test('honors an explicit vector dimension override', async () => {
+    const { ensureCollectionExists } = await import('./milvus');
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async input =>
+      Response.json({
+        code: 0,
+        data: String(input).endsWith('/collections/has') ? { has: false } : {},
+      })
+    );
+
+    await ensureCollectionExists('synthetic-collection', 128);
+
+    const createCall = fetchSpy.mock.calls.find(([input]) =>
+      String(input).endsWith('/v2/vectordb/collections/create')
+    );
+    const body = JSON.parse(String(createCall?.[1]?.body)) as {
+      schema: {
+        fields: { fieldName: string; elementTypeParams?: { dim?: string } }[];
+      };
+    };
+    expect(
+      body.schema.fields.find(field => field.fieldName === 'vector')?.elementTypeParams?.dim
+    ).toBe('128');
+  });
+
   test.each(['', ' \t '])(
     'rejects a blank selected token before constructing the client (%j)',
     async value => {

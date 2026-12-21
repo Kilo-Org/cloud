@@ -52,6 +52,10 @@ export async function issueWebSessionTicket(
   if (input.orgId !== null) {
     authorityForBoundRow(input.orgId, authority);
     await lockSelectedOrgAuthority(tx, live.accountId, authority);
+  } else {
+    // Personal ticket: the snapshot above is unlocked, so take the subject-wide prepared-hold
+    // fence (shared subject lock and uts.authority_holds probe) before minting, as grants do.
+    await lockSelectedOrgAuthority(tx, live.accountId);
   }
   if (
     !browserSessionSatisfiesOrgSso(authority, live) ||

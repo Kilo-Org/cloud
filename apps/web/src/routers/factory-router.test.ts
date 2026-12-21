@@ -27,7 +27,7 @@ describe('factory.uiAccess', () => {
   );
 
   it.each(['human_bearer', 'delegated_workload', 'service_assertion', undefined] as const)(
-    'does not consult the grant for %s',
+    'does not consult the permission for %s',
     async credential => {
       const { factoryRouter } = await import('./factory-router');
       const caller = createCallerFactory(factoryRouter)({ user, credential });

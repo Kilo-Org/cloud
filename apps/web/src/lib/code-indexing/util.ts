@@ -6,6 +6,7 @@ import { StaffRequestRefusal } from '@kilocode/web-shared/routers/organizations/
 import type { User } from '@kilocode/db/schema';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { sql } from 'drizzle-orm';
+import { DEFAULT_EMBEDDING_DIMENSIONS } from '../embeddings/embedding-providers';
 
 const manuallyEnabledUsers = new Set(
   CODE_INDEXING_ENABLED_USER_IDS.split(',')
@@ -61,8 +62,8 @@ export function isStaffAuthorityRefusal(error: unknown): error is TRPCError {
 
 /**
  * SQL fragment to calculate storage size in KB from chunk count.
- * Formula: chunks * 256 (embedding dimensions) * 4 (bytes per float) * 1.5 (overhead) / 1024 (bytes to KB)
+ * Formula: chunks * embedding dimensions * 4 (bytes/float) * 1.5 (overhead) / 1024 (bytes/KB)
  * Returns size in kilobytes for better precision on the frontend
  */
 export const chunkCountToSizeKbSql = (chunkCountExpression: ReturnType<typeof sql.raw>) =>
-  sql`ROUND((${chunkCountExpression} * 256.0 * 4.0 * 1.5 / 1024.0)::numeric, 2)`;
+  sql`ROUND((${chunkCountExpression} * ${sql.raw(`${DEFAULT_EMBEDDING_DIMENSIONS}.0`)} * 4.0 * 1.5 / 1024.0)::numeric, 2)`;

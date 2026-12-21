@@ -1,9 +1,8 @@
 /**
  * Typed Vercel Firewall SDK rate-limit rule IDs per Vercel project.
  *
- * Kept in exact parity with `vercel-firewall-rules.json` in this directory
- * (enforced by `scripts/firewall-rule-inventory.test.mjs`). Add a new rule to
- * both files and provision it in the target Vercel project before merging.
+ * GENERATED from `vercel-firewall-rules.json` in this directory by
+ * `node scripts/firewall-rule-inventory.mjs --write`. Do not edit by hand.
  */
 
 export const WEB_FIREWALL_RATE_LIMIT_IDS = [

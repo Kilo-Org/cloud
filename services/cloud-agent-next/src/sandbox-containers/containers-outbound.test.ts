@@ -293,6 +293,78 @@ describe('isolated repository egress boundary', () => {
     expect(wrongAllocation.status).toBe(403);
     expect(upstream).toHaveBeenCalledOnce();
   });
+
+  it('preserves session attribution headers and stable prompt prefix for isolated inference turns', async () => {
+    const forwardedRequests: Request[] = [];
+    const upstream = vi.fn(async (request: Request) => {
+      forwardedRequests.push(request);
+      return new Response('ok');
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const sendTurn = (prompt: string) =>
+      worker.fetch(
+        new Request(`${workerUrl}/api/openrouter/messages`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${runtimeHandle}`,
+            'Content-Type': 'application/json',
+            'x-kilocode-taskid': 'task_stable',
+            'x-kilo-session': 'session_stable',
+            'x-kilo-request': `request_${prompt.replace(' ', '_')}`,
+            'X-Forwarded-Host': 'unapproved.test',
+            'X-Kilocode-OrganizationId': 'spoofed',
+            'X-API-Key': 'secret',
+            Cookie: 'session=secret',
+          },
+          body: JSON.stringify({
+            model: 'anthropic/claude-sonnet-4.6',
+            system: [
+              {
+                type: 'text',
+                text: 'Stable system prefix',
+                cache_control: { type: 'ephemeral' },
+              },
+            ],
+            tools: [
+              {
+                name: 'read_file',
+                description: 'Read a file',
+                input_schema: { type: 'object' },
+                cache_control: { type: 'ephemeral' },
+              },
+            ],
+            messages: [{ role: 'user', content: prompt }],
+          }),
+        })
+      );
+    expect((await sendTurn('first turn')).status).toBe(200);
+    expect((await sendTurn('second turn')).status).toBe(200);
+    expect(upstream).toHaveBeenCalledTimes(2);
+    const bodies: string[] = [];
+    for (const forwarded of forwardedRequests) {
+      expect(forwarded.headers.get('x-kilocode-taskid')).toBe('task_stable');
+      expect(forwarded.headers.get('x-kilo-session')).toBe('session_stable');
+      for (const name of [
+        'x-kilo-request',
+        'x-forwarded-host',
+        'x-kilocode-organizationid',
+        'x-api-key',
+        'cookie',
+      ]) {
+        expect(forwarded.headers.get(name)).toBeNull();
+      }
+      bodies.push(await forwarded.text());
+    }
+    const stablePrefix = (body: string) => {
+      const boundary = body.indexOf(',"messages":');
+      expect(boundary).toBeGreaterThan(0);
+      return body.slice(0, boundary);
+    };
+    expect(stablePrefix(bodies[0]!)).toBe(stablePrefix(bodies[1]!));
+    expect(stablePrefix(bodies[0]!)).toContain('"cache_control":{"type":"ephemeral"}');
+    expect(bodies[0]).not.toBe(bodies[1]);
+  });
 });
 
 function auditFixture() {

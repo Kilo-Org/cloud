@@ -4,6 +4,8 @@ import { type Purchase } from 'expo-iap';
 import { toast } from 'sonner-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { STORE_PURCHASE_PENDING_MESSAGE } from '@kilocode/app-shared/commerce';
+
 import { type StoreCreditProduct } from './store-products';
 import {
   createStoreCreditPurchaseActions,
@@ -16,7 +18,6 @@ import {
   resetPurchaseErrorToastDedup,
   resetTerminalPurchaseRejections,
   showDedupedPurchaseError,
-  STORE_PURCHASE_PENDING_MESSAGE,
 } from './use-store-credit-purchase';
 
 vi.mock('expo-iap', () => ({

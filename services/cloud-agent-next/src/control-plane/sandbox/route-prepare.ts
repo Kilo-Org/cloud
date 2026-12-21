@@ -517,7 +517,7 @@ export async function runPrepare(
     freshOnly &&
     (source.billingOrigin !== 'sandbox-v1' ||
       source.createdOnPlatform !== 'sandbox-v1' ||
-      source.runtimeCredentialKind === 'uts-inference' ||
+      source.runtimeCredentialKind !== undefined ||
       localCredentialIssuer(platform.env().RUNTIME_HANDLE_ISSUER) !== 'uts' ||
       !sandboxGrantSelected(platform.env()) ||
       source.allowSubagentSessions === true ||

@@ -4,6 +4,8 @@ import type { ClaudeBillingConnectionRow } from '@kilocode/db/schema';
 import { ClaudeBillingConnectionStatus } from '@kilocode/db/schema-types';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createClaudeUserProfile } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/operator';
+import { runAfterResponse } from '@/lib/after-response';
+import { deleteUnlinkedClaudeUserProfile } from '@/lib/claude-billing/delete';
 import {
   resolveConnectionConnector,
   type ConnectionConnector,
@@ -54,20 +56,48 @@ export async function ensureClaudeBillingProfile(
 ): Promise<{ userProfileId: string; connectionVersion: string }> {
   const lockKey = claudeBillingOwnerKey(owner);
 
-  return await db.transaction(async tx => {
-    await tx.execute(
-      sql`select pg_advisory_xact_lock(hashtext(${`claude_billing_profile:${lockKey}`}))`
-    );
-    const active = await getGrantedClaudeBillingConnection(owner, tx);
-    if (active && active.connection.status !== ClaudeBillingConnectionStatus.Removed) {
-      return {
-        userProfileId: active.connection.user_profile_id,
-        connectionVersion: active.connection.updated_at,
-      };
-    }
+  const active = await getGrantedClaudeBillingConnection(owner, db);
+  if (active && active.connection.status !== ClaudeBillingConnectionStatus.Removed) {
+    return {
+      userProfileId: active.connection.user_profile_id,
+      connectionVersion: active.connection.updated_at,
+    };
+  }
 
-    const userProfileId = await createClaudeUserProfile();
-    const row = await insertClaudeBillingProfile(owner, userProfileId, createdBy, tx);
-    return { userProfileId: row.user_profile_id, connectionVersion: row.updated_at };
-  });
+  const userProfileId = await createClaudeUserProfile();
+
+  const scheduleOrphanCleanup = () =>
+    runAfterResponse(async () => {
+      await deleteUnlinkedClaudeUserProfile(userProfileId).catch(() => undefined);
+    });
+
+  const outcome = await db
+    .transaction(async tx => {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtext(${`claude_billing_profile:${lockKey}`}))`
+      );
+      const granted = await getGrantedClaudeBillingConnection(owner, tx);
+      if (granted && granted.connection.status !== ClaudeBillingConnectionStatus.Removed) {
+        return {
+          orphaned: true,
+          result: {
+            userProfileId: granted.connection.user_profile_id,
+            connectionVersion: granted.connection.updated_at,
+          },
+        };
+      }
+
+      const row = await insertClaudeBillingProfile(owner, userProfileId, createdBy, tx);
+      return {
+        orphaned: false,
+        result: { userProfileId: row.user_profile_id, connectionVersion: row.updated_at },
+      };
+    })
+    .catch(async error => {
+      await scheduleOrphanCleanup();
+      throw error;
+    });
+
+  if (outcome.orphaned) await scheduleOrphanCleanup();
+  return outcome.result;
 }

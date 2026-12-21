@@ -29,8 +29,10 @@ import { KiloPassIssuanceItemKind } from '@kilocode/web-shared/lib/kilo-pass/enu
 
 import {
   AUTO_TOP_UP_ATTEMPT_LOCK_TIMEOUT_SECONDS,
+  AUTO_TOP_UP_METADATA_TYPE,
   AUTO_TOP_UP_THRESHOLD_DOLLARS,
   MAX_ORG_AUTO_TOP_UP_THRESHOLD_CENTS,
+  ORG_AUTO_TOP_UP_METADATA_TYPE,
   parseOrgAutoTopUpThresholdCents,
   SYSTEM_AUTO_TOP_UP_USER_ID,
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
@@ -368,9 +370,9 @@ async function performAutoTopUpForEntity(
       // Credit application is handled by the `invoice.paid` webhook.
       const invoiceMetadata: Record<string, string> =
         entity.type === 'user'
-          ? { type: 'auto-topup', kiloUserId: entity.user.id, traceId }
+          ? { type: AUTO_TOP_UP_METADATA_TYPE, kiloUserId: entity.user.id, traceId }
           : {
-              type: 'org-auto-topup',
+              type: ORG_AUTO_TOP_UP_METADATA_TYPE,
               organizationId: entity.organization.id,
               rootOrganizationId: rootOrganizationId ?? entity.organization.id,
               traceId,

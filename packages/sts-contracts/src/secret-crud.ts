@@ -28,7 +28,7 @@ export { STS_SECRET_CRUD, STS_SECRET_CRUD_APPROVE };
  */
 
 /** Header carrying the staff member's UTS access token (`Bearer <token>`). */
-export const UTS_STAFF_AUTHORIZATION_HEADER = 'x-uts-staff-authorization';
+export const UTS_STAFF_AUTHORIZATION_HEADER = 'X-Uts-Staff-Authorization';
 /** Opt-in header (`1`) asking STS to include `rejectedBySub` in secret-CRUD views; absent keeps legacy strict-object views. */
 export const STS_SECRET_CRUD_INCLUDE_REJECTED_BY_HEADER = 'x-sts-secret-crud-include-rejected-by';
 /**

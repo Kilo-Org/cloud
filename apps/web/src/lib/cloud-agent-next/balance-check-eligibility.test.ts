@@ -760,6 +760,27 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
     await expect(batch).resolves.toEqual({ isFree: false, hasUserByokAvailable: false });
   });
 
+  it('starts ChatGPT and Claude lookups before enabled BYOK keys resolve', async () => {
+    const enabledKeys = Promise.withResolvers<unknown[]>();
+    mockGetEnabledByokProviders.mockReturnValueOnce(enabledKeys.promise);
+    mockGetOpenAiChatGptStoredConnection.mockResolvedValue(null);
+    mockResolveClaudeBillingModel.mockResolvedValue(null);
+
+    const batch = computeCloudAgentNextBalanceCheckEligibility({
+      fromDb: fakeDb,
+      user: fakeUser,
+      modelId: 'openai/gpt-5',
+    });
+    await new Promise(resolve => setImmediate(resolve));
+
+    expect(mockGetEnabledByokProviders).toHaveBeenCalledTimes(1);
+    expect(mockGetOpenAiChatGptStoredConnection).toHaveBeenCalled();
+    expect(mockResolveClaudeBillingModel).toHaveBeenCalled();
+
+    enabledKeys.resolve([]);
+    await expect(batch).resolves.toEqual({ isFree: false, hasUserByokAvailable: false });
+  });
+
   it('runs ChatGPT and Claude lookups concurrently when the owner has no enabled keys', async () => {
     const pending: Array<() => void> = [];
     mockGetOpenAiChatGptStoredConnection.mockImplementation(

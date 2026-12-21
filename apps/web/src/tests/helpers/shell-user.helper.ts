@@ -25,6 +25,7 @@ export function shellUser(id: string): User {
     can_view_sessions: false,
     can_manage_credits: false,
     can_export_api_request_logs: false,
+    can_access_factory: false,
     can_export_org_usage: false,
     can_use_internal_read_proxy: false,
     internal_read_proxy_generation: 1,

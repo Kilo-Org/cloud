@@ -44,6 +44,57 @@ const PROTOCOL_ERROR = 4400;
 const SOCKET_OPEN = 1;
 /** Keep the last ten unsent intervals while the Worker link is disconnected. */
 export const MAX_PENDING_EGRESS_DIAGNOSTICS = 10;
+/** Why a stack proxy link failed; a closed set so failure logs stay low-cardinality. */
+type LinkFailureReason =
+  | 'session_error'
+  | 'proof_error'
+  | 'socket_error'
+  | 'protocol_error'
+  | 'stale_link'
+  | 'socket_closed';
+const FAILURE_LOG_COOLDOWN_MS = 60_000;
+const FAILURE_DETAIL_MAX_CHARS = 200;
+
+/** Collapses an error into one line, strips token-like values, and caps its length. */
+function sanitizeFailureDetail(value: unknown): string | undefined {
+  let text: string;
+  if (typeof value === 'string') text = value;
+  else if (typeof value === 'number') text = String(value);
+  else if (value instanceof Error)
+    text = value.message ? `${value.name}: ${value.message}` : value.name;
+  else return undefined;
+  text = text
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
+    .replace(/[A-Za-z0-9_-]{32,}/g, '[redacted]');
+  if (!text) return undefined;
+  return text.length > FAILURE_DETAIL_MAX_CHARS
+    ? `${text.slice(0, FAILURE_DETAIL_MAX_CHARS - 1)}…`
+    : text;
+}
+
+/** Reads the useful, non-payload detail from a socket error or close event. */
+function socketEventDetail(event: unknown): unknown {
+  if (typeof event !== 'object' || event === null) return undefined;
+  const record = event as { error?: unknown; message?: unknown; reason?: unknown; code?: unknown };
+  if (record.error !== undefined) return record.error;
+  if (typeof record.message === 'string' && record.message) return record.message;
+  if (typeof record.reason === 'string' && record.reason) return record.reason;
+  if (typeof record.code === 'number') return record.code;
+  return undefined;
+}
+
+/** Reads the close code and reason from a close event without touching payload data. */
+function closeEventDetail(event: unknown): string | undefined {
+  if (typeof event !== 'object' || event === null) return undefined;
+  const record = event as { code?: unknown; reason?: unknown };
+  const parts: string[] = [];
+  if (typeof record.code === 'number') parts.push(`code=${record.code}`);
+  if (typeof record.reason === 'string' && record.reason) parts.push(record.reason);
+  return parts.length > 0 ? parts.join(' ') : undefined;
+}
 
 type Reply = Extract<
   AwsStackProxyWorkerMessage,
@@ -288,12 +339,35 @@ export function createStackLink(input: {
   now?: () => number;
   maxPendingRequests?: number;
   reconnectDelayMs?: (attempt: number) => number;
+  log?: (line: string) => void;
 }) {
   const origin = workerOrigin(input.origin);
   const installationId = awsStackProxyInstallationIdSchema.parse(input.installationId);
   const linkUrl = new URL(`/aws-stack-proxy/${installationId}/link`, origin);
   linkUrl.protocol = 'wss:';
   const now = input.now ?? Date.now;
+  const log = input.log ?? ((line: string) => console.warn(line));
+  const failureWindows = new Map<LinkFailureReason, { at: number; suppressed: number }>();
+  /** Logs at most one failure per reason per cooldown window, tallying repeats. */
+  function logLinkFailure(reason: LinkFailureReason, detail?: unknown) {
+    const at = now();
+    const previous = failureWindows.get(reason);
+    if (previous && at - previous.at < FAILURE_LOG_COOLDOWN_MS) {
+      previous.suppressed += 1;
+      return;
+    }
+    const suppressed = previous?.suppressed ?? 0;
+    failureWindows.set(reason, { at, suppressed: 0 });
+    const cleaned = sanitizeFailureDetail(detail);
+    log(
+      JSON.stringify({
+        event: 'aws_stack_proxy_link_failure',
+        reason,
+        ...(cleaned ? { detail: cleaned } : {}),
+        suppressed,
+      })
+    );
+  }
   const connect = input.connect ?? ((url: string) => new WebSocket(url) as LinkSocket);
   const maxPending = input.maxPendingRequests ?? 256;
   const reconnectDelay =
@@ -348,14 +422,23 @@ export function createStackLink(input: {
     let state: 'challenge' | 'proving' | 'ready' = 'challenge';
     let renewedAt = now();
     let heartbeat: ReturnType<typeof setInterval> | undefined;
+    let terminalFailure = false;
     const proving = new AbortController();
-    const fail = () => socket.close(PROTOCOL_ERROR, 'protocol error');
+    const reportFailure = (reason: LinkFailureReason, detail?: unknown) => {
+      if (signal.aborted || terminalFailure) return;
+      terminalFailure = true;
+      logLinkFailure(reason, detail);
+    };
+    const fail = (detail?: string) => {
+      reportFailure('protocol_error', detail);
+      socket.close(PROTOCOL_ERROR, 'protocol error');
+    };
     const abort = () => socket.close(1000, 'proxy stopping');
     signal.addEventListener('abort', abort, { once: true });
 
     function handle(message: AwsStackProxyWorkerMessage) {
       if (message.type === 'challenge') {
-        if (state !== 'challenge') return fail();
+        if (state !== 'challenge') return fail('unexpected_message');
         state = 'proving';
         input
           .prove(message.nonce, proving.signal)
@@ -368,25 +451,31 @@ export function createStackLink(input: {
               ...(input.generation ? { generation: input.generation } : {}),
             })
           )
-          .catch(fail);
+          .catch(error => {
+            if (!proving.signal.aborted) reportFailure('proof_error', error);
+            socket.close(PROTOCOL_ERROR, 'protocol error');
+          });
         return;
       }
       if (message.type === 'snapshot') {
-        if (state !== 'proving') return fail();
+        if (state !== 'proving') return fail('unexpected_message');
         grants.replace(message.grants, message.freshForMs);
         renewedAt = now();
         state = 'ready';
+        failureWindows.clear();
         ready = socket;
         flushPendingEgressDiagnostics(socket);
         input.onReady?.();
         heartbeat = setInterval(() => {
           // A socket without renewals is dead even if it has not closed; the grants have expired.
-          if (now() - renewedAt > AWS_STACK_PROXY_FRESHNESS_MS) socket.close(4408, 'stale link');
-          else send(socket, { type: 'heartbeat' });
+          if (now() - renewedAt > AWS_STACK_PROXY_FRESHNESS_MS) {
+            reportFailure('stale_link');
+            socket.close(4408, 'stale link');
+          } else send(socket, { type: 'heartbeat' });
         }, AWS_STACK_PROXY_HEARTBEAT_MS);
         return;
       }
-      if (state !== 'ready') return fail();
+      if (state !== 'ready') return fail('unexpected_message');
       switch (message.type) {
         case 'grant':
           grants.put(message.grant);
@@ -416,26 +505,44 @@ export function createStackLink(input: {
 
     socket.addEventListener('message', event => {
       try {
-        if (typeof event.data !== 'string' || event.data.length > MAX_MESSAGE_BYTES) return fail();
-        const parsed = awsStackProxyWorkerMessageSchema.safeParse(JSON.parse(event.data));
-        if (!parsed.success) return fail();
+        if (typeof event.data !== 'string') return fail('invalid_message');
+        if (event.data.length > MAX_MESSAGE_BYTES) return fail('message_too_large');
+        let raw: unknown;
+        try {
+          raw = JSON.parse(event.data);
+        } catch {
+          return fail('parse_error');
+        }
+        const parsed = awsStackProxyWorkerMessageSchema.safeParse(raw);
+        if (!parsed.success) return fail('invalid_message');
         handle(parsed.data);
       } catch {
-        fail();
+        fail('message_handler_error');
       }
     });
-    const finish = () => {
+    let finished = false;
+    const finish = (event?: unknown) => {
+      if (finished) return;
+      finished = true;
       const reachedReady = state === 'ready';
       clearInterval(heartbeat);
       proving.abort();
       signal.removeEventListener('abort', abort);
       if (ready === socket) ready = undefined;
+      if (!signal.aborted && !terminalFailure) {
+        terminalFailure = true;
+        logLinkFailure('socket_closed', closeEventDetail(event));
+      }
       if (reachedReady) input.onDisconnected?.();
       for (const entry of pending.values()) entry.reject(new ControlPlaneUnavailable());
       closed.resolve(reachedReady);
     };
+    const onSocketError = (event?: unknown) => {
+      reportFailure('socket_error', socketEventDetail(event));
+      socket.close();
+    };
     socket.addEventListener('close', finish);
-    socket.addEventListener('error', () => socket.close());
+    socket.addEventListener('error', onSocketError);
     return closed.promise;
   }
 
@@ -445,7 +552,10 @@ export function createStackLink(input: {
       let attempt = 0;
       while (!signal.aborted) {
         // Only an abort ends the loop: without a link every grant expires and the stack has no egress.
-        const reachedReady = await session(signal).catch(() => false);
+        const reachedReady = await session(signal).catch(error => {
+          if (!signal.aborted) logLinkFailure('session_error', error);
+          return false;
+        });
         attempt = reachedReady ? 0 : attempt + 1;
         await wait(reconnectDelay(attempt), undefined, { signal }).catch(() => {});
       }

@@ -12,11 +12,9 @@ import {
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { appendKiloPassAuditLog } from '@kilocode/web-shared/lib/kilo-pass/issuance';
 
-import {
-  findEffectiveStoreCreditRefundEvent,
-  lockStoreCreditPurchase,
-  STORE_PURCHASE_REFUNDED_MESSAGE,
-} from './store-refund';
+import { STORE_PURCHASE_REFUNDED_MESSAGE } from '@kilocode/app-shared/commerce';
+
+import { findEffectiveStoreCreditRefundEvent, lockStoreCreditPurchase } from './store-refund';
 import { StoreCreditPurchaseOwnedByAnotherAccountError } from './store-purchase-errors';
 import { storeCreditPaymentId } from './store-products';
 import {

@@ -2179,6 +2179,7 @@ async function resolveKiloApiBearer(
       can_manage_credits: false,
       can_export_api_request_logs: false,
       can_use_internal_read_proxy: false,
+      can_access_factory: false,
     },
     userBearerFamily: 'uts',
     ...(actor === null &&
@@ -2389,6 +2390,7 @@ async function resolveUserFromAuth(
           can_manage_credits: true,
           can_export_api_request_logs: true,
           can_use_internal_read_proxy: true,
+          can_access_factory: true,
         },
       });
       if (admission) user = { ...user, ...admission };

@@ -24,15 +24,6 @@ export type StoreCreditRestorationResult = {
   amountMicrodollars: number;
 };
 
-/**
- * The backend contract string for a completion of a store transaction the
- * store has already refunded. Kilo refused to grant the pack, so the client
- * must not treat the purchase as completed; the mobile error mapping matches
- * this exact message.
- */
-export const STORE_PURCHASE_REFUNDED_MESSAGE =
-  'This store purchase has been refunded, so Kilo cannot credit it.';
-
 export type StoreCreditRefundEvent = {
   eventId: string;
   notificationType: string | null;

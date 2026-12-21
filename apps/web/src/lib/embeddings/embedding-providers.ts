@@ -4,6 +4,7 @@ import { Mistral } from '@mistralai/mistralai';
 
 export type EmbeddingProvider = 'mistral';
 export const DEFAULT_EMBEDDING_PROVIDER: EmbeddingProvider = 'mistral';
+export const DEFAULT_EMBEDDING_DIMENSIONS = 256;
 
 let cached: { apiKey: string; client: Mistral } | undefined;
 
@@ -238,7 +239,7 @@ export const EMBEDDING_CONFIGS: Record<EmbeddingProvider, EmbeddingConfig> = {
   mistral: {
     provider: 'mistral',
     model: 'codestral-embed-2505',
-    dimensions: 256,
+    dimensions: DEFAULT_EMBEDDING_DIMENSIONS,
   },
 };
 

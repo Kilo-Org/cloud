@@ -49,6 +49,7 @@ const ALLOWANCES = {
   signup_ja4_bind: 20,
   signup_create: 30,
   client_metadata: 2,
+  client_registration: 10,
   token_revoke: 60,
   token_introspect: 60,
   email_code_entry: 10,
@@ -84,6 +85,7 @@ export type AnonymousWrite =
   | 'signup_ja4_bind'
   | 'signup_create'
   | 'client_metadata_fetch'
+  | 'client_registration'
   | 'token_revoke'
   | 'token_introspect'
   | 'email_code_entry'
@@ -111,6 +113,7 @@ const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
   signup_ja4_bind: 'signup_ja4_bind',
   signup_create: 'signup_create',
   client_metadata_fetch: 'client_metadata',
+  client_registration: 'client_registration',
   token_revoke: 'token_revoke',
   token_introspect: 'token_introspect',
   email_code_entry: 'email_code_entry',
@@ -201,7 +204,9 @@ export function anonymousWriteRetryAfter(
 ): number | null {
   const allowance = WINDOW_OF[action];
   const writer =
-    action === 'client_metadata_fetch' && address !== null && !address.includes(':')
+    (action === 'client_metadata_fetch' || action === 'client_registration') &&
+    address !== null &&
+    !address.includes(':')
       ? `${address.slice(0, address.lastIndexOf('.'))}.0/24`
       : (anonymousWriter(address) ?? 'unknown');
   const key = `${allowance}:${writer}`;

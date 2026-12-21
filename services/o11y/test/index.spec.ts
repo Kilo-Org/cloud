@@ -642,6 +642,48 @@ describe('session metrics RPC', () => {
     expect(call.blobs[4]).toBe('');
   });
 
+  it('bounds the Analytics Engine platform index to known platforms and unknown', async () => {
+    const aeSpy = makeWriteDataPointSpy();
+    const pipelineSpy = makePipelineSpy();
+    const env = makeTestEnv({
+      O11Y_SESSION_METRICS: aeSpy as unknown as AnalyticsEngineDataset,
+      SESSION_METRICS_STREAM: pipelineSpy as unknown as Env['SESSION_METRICS_STREAM'],
+    });
+    const ctx = createExecutionContext();
+    const instance = new Worker(ctx, env);
+
+    await instance.ingestSessionMetrics({
+      ...makeValidSessionMetrics(),
+      platform: '  VSCODE  ',
+    });
+    await waitOnExecutionContext(ctx);
+
+    const normalizedCall = aeSpy.writeDataPoint.mock.calls[0][0];
+    expect(normalizedCall.indexes).toEqual(['vscode']);
+    // Raw platform is preserved in blob2 and the immutable stream schema.
+    expect(normalizedCall.blobs[1]).toBe('  VSCODE  ');
+    expect(pipelineSpy.send.mock.calls[0][0][0]).toMatchObject({ platform: '  VSCODE  ' });
+
+    const arbitraryPlatforms = [
+      '__proto__',
+      'constructor',
+      'toString',
+      'x'.repeat(256),
+      'client-a',
+      'client-b',
+    ];
+    for (const platform of arbitraryPlatforms) {
+      await instance.ingestSessionMetrics({ ...makeValidSessionMetrics(), platform });
+    }
+    await waitOnExecutionContext(ctx);
+
+    const arbitraryIndexes = aeSpy.writeDataPoint.mock.calls
+      .slice(1)
+      .map(call => call[0].indexes[0]);
+    expect(arbitraryIndexes).toEqual(arbitraryPlatforms.map(() => 'unknown'));
+    expect(new Set(arbitraryIndexes).size).toBe(1);
+  });
+
   it('rejects invalid session metrics', async () => {
     const env = makeTestEnv();
     const ctx = createExecutionContext();

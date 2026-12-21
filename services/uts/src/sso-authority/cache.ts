@@ -13,16 +13,30 @@ const MAX_CACHE_ENTRIES = 1024;
  * so a slow-but-healthy cold call does not trigger false `retry` answers or duplicate Web reads.
  */
 const INFLIGHT_TTL_MS = 18_000;
-/** How often a coalesced request re-reads the in-flight slot it waits on. */
+/** Initial backoff between polls of an in-flight slot by a coalesced waiter. */
 const INFLIGHT_POLL_MS = 5;
+/** Maximum backoff between polls of an in-flight slot by a coalesced waiter. */
+const INFLIGHT_POLL_MAX_MS = 250;
+/** How often the owner of an in-flight slot refreshes its plain-data liveness timestamp. */
+const INFLIGHT_HEARTBEAT_MS = 200;
+/**
+ * How long an in-flight slot may go without an owner heartbeat before a waiter treats the owner
+ * as abandoned. Workers may cancel a disconnected request's timers without running its `finally`,
+ * so a slot whose owner died stops refreshing `aliveAt`; waiters then recover promptly instead
+ * of spinning until the full TTL above.
+ */
+const INFLIGHT_ABANDONED_MS = 1_000;
 
 /**
  * One in-flight read, as plain data. Workers promises do not cross requests, so no promise is
  * ever stored here: the request that owns the read publishes its plain answer (or its failure)
- * into the slot, and every other request polls the slot or gives up at the deadline above.
+ * into the slot, and every other request polls the slot or gives up at the deadline above. The
+ * owner keeps `aliveAt` fresh with a request-local heartbeat so waiters can detect a cancelled
+ * owner without sharing any handle or promise across requests.
  */
 type InflightSlot<Result> = {
   startedAt: number;
+  aliveAt: number;
   done: boolean;
   failed: boolean;
   result: Result | undefined;
@@ -77,9 +91,13 @@ function memoizedPort<Request, Response>(
             if (target.done && !target.failed && target.result !== undefined) return target.result;
             if (!target.done && Date.now() - target.startedAt < INFLIGHT_TTL_MS) {
               const deadline = Math.min(target.startedAt + INFLIGHT_TTL_MS, callerDeadline);
+              let delay = INFLIGHT_POLL_MS;
               while (!target.done && Date.now() < deadline) {
+                if (Date.now() - target.aliveAt >= INFLIGHT_ABANDONED_MS) break;
+                const wait = Math.min(delay, deadline - Date.now());
                 const slept = Promise.withResolvers<void>();
-                setTimeout(slept.resolve, INFLIGHT_POLL_MS);
+                setTimeout(slept.resolve, wait);
+                delay = Math.min(delay * 2, INFLIGHT_POLL_MAX_MS);
                 await slept.promise;
               }
               const cached = entries.get(key);
@@ -121,16 +139,34 @@ function memoizedPort<Request, Response>(
         generations.delete(key);
         generations.set(key, generation);
         trim(generations, MAX_CACHE_ENTRIES * 2);
+        const startedAt = Date.now();
         const slot: InflightSlot<Response> | null = coalesce
-          ? { startedAt: Date.now(), done: false, failed: false, result: undefined }
+          ? { startedAt, aliveAt: startedAt, done: false, failed: false, result: undefined }
           : null;
+        let heartbeat: ReturnType<typeof setInterval> | undefined;
         if (slot !== null) {
           inflightReads.set(key, slot);
           trim(inflightReads, MAX_CACHE_ENTRIES * 2);
+          heartbeat = setInterval(() => {
+            if (
+              slot.done ||
+              Date.now() - slot.startedAt >= INFLIGHT_TTL_MS ||
+              inflightReads.get(key) !== slot
+            ) {
+              if (heartbeat !== undefined) clearInterval(heartbeat);
+              return;
+            }
+            slot.aliveAt = Date.now();
+          }, INFLIGHT_HEARTBEAT_MS);
         }
         let response: Response;
         try {
           response = await inner(request);
+          if (slot !== null) {
+            slot.result = response;
+            slot.done = true;
+            if (inflightReads.get(key) === slot) inflightReads.delete(key);
+          }
         } catch (error) {
           if (slot !== null) {
             slot.failed = true;
@@ -138,11 +174,8 @@ function memoizedPort<Request, Response>(
             if (inflightReads.get(key) === slot) inflightReads.delete(key);
           }
           throw error;
-        }
-        if (slot !== null) {
-          slot.result = response;
-          slot.done = true;
-          if (inflightReads.get(key) === slot) inflightReads.delete(key);
+        } finally {
+          if (heartbeat !== undefined) clearInterval(heartbeat);
         }
         if (generations.get(key) !== generation) return response;
         const retention = retentionOf(response);

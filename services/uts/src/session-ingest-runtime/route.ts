@@ -105,16 +105,16 @@ export async function handleRuntimeTokenRequest(
       orgId,
       maxLifetimeSeconds: SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS,
     });
-    // The expiry is the statement's absolute one, never past the parent's; this clock only caps
-    // the lifetime and refuses an expiry it already sees as past. The token's `iat` is the
-    // store's DB mint time, never this clock read after the transaction.
+    // The expiry is the statement's absolute one, never past the parent's; the lifetime cap is
+    // anchored to the same DB mint time as `iat` so both claims share one clock. This clock only
+    // refuses an expiry it already sees as past (or one not strictly after `iat`).
     const now = deps.nowSeconds();
     const issuedAt = stored.outcome === 'issued' ? (stored.issuedAt ?? now) : now;
     const expiresAt =
       stored.outcome === 'issued'
-        ? Math.min(stored.expiresAt, now + SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS)
+        ? Math.min(stored.expiresAt, issuedAt + SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS)
         : now;
-    if (stored.outcome !== 'issued' || expiresAt <= now) {
+    if (stored.outcome !== 'issued' || expiresAt <= now || expiresAt <= issuedAt) {
       console.warn(
         JSON.stringify({
           event: 'uts.session_ingest_runtime.refused',

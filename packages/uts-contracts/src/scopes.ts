@@ -22,6 +22,7 @@ import {
 } from './session-ingest-runtime';
 import { UTS_ORG_ROLES, type UtsOrgRole } from './subjects';
 import {
+  BOT_INFERENCE_SCOPES,
   BOT_SESSION_APPLICATIONS,
   BOT_SESSION_SCOPES,
   type BotSessionApplication,
@@ -1437,8 +1438,11 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     'cloud-agent-next:webhook.org-bot.execute',
     true
   ),
-  'kilo-gateway:slack.inference': workGrantScope('kilo-gateway:slack.inference'),
-  'kilo-gateway:github-bot.inference': workGrantScope('kilo-gateway:github-bot.inference'),
+  ...Object.fromEntries(
+    Object.values(BOT_INFERENCE_SCOPES).flatMap(scope =>
+      scope === null ? [] : [[scope, workGrantScope(scope)] as const]
+    )
+  ),
   ...Object.fromEntries(BOT_SESSION_SCOPES.map(({ scope }) => [scope, workGrantScope(scope)])),
   'kilo-gateway:kiloclaw.runtime.inference': workGrantScope(
     'kilo-gateway:kiloclaw.runtime.inference'
@@ -1565,12 +1569,7 @@ export const UTS_EXCHANGE_POLICY: Readonly<Partial<Record<string, readonly Excha
     ),
   ],
   web: (Object.keys(BOT_SESSION_APPLICATIONS) as BotSessionApplication[]).flatMap(application => {
-    const inferenceScope =
-      application === 'slack'
-        ? 'kilo-gateway:slack.inference'
-        : application === 'github-bot'
-          ? 'kilo-gateway:github-bot.inference'
-          : null;
+    const inferenceScope = BOT_INFERENCE_SCOPES[application];
     return workGrantRules(
       {
         source: 'installation',

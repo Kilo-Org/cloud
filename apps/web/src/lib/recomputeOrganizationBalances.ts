@@ -23,9 +23,12 @@ import {
 } from '@kilocode/db/schema';
 import { eq, and, asc, gt, sql } from 'drizzle-orm';
 import { type Result, failureResult, successResult } from '@kilocode/web-shared/lib/maybe-result';
-import { computeExpiration, ORGANIZATION_CREDIT_ACTOR } from '@kilocode/db/credit-expiration';
-import { bulkUpdate } from '@/lib/utils/bulkUpdate';
-import { mergeSortedByCreatedAt } from '@/lib/user/recompute-balances';
+import { ORGANIZATION_CREDIT_ACTOR } from '@kilocode/db/credit-expiration';
+import {
+  applyBalanceRepair,
+  computeBalanceRepair,
+  mergeSortedByCreatedAt,
+} from '@/lib/user/recompute-balances';
 
 type OrganizationBalanceUpdates = {
   org: Pick<
@@ -143,114 +146,27 @@ export async function recomputeOrganizationBalances(args: {
     .where(eq(credit_transactions.organization_id, args.organizationId))
     .orderBy(asc(credit_transactions.created_at));
 
-  const hasNormalizedLots = creditTransactions.some(
-    transaction =>
-      transaction.paid_credit_policy !== 'settlement' &&
-      transaction.credit_category !== 'accounting_adjustment' &&
-      (transaction.consumed_microdollars > 0 || transaction.retired_microdollars > 0)
-  );
-  // Lots written by source-aware grants or linked to a source lot carry exposure baselines.
-  // Only untracked legacy lots are rebuilt from usage history.
-  const trackedLotIds = new Set(
-    creditTransactions
-      .filter(t => t.credit_source !== null || t.source_transaction_id !== null)
-      .map(t => t.id)
-  );
-  // Compute total usage AND original baselines in a single pass.
-  // usageRecords contains LLM, Exa, Enkrypt guardrail, and metered-compute charges, merge-sorted
-  // by created_at, so baselines are computed at the correct points in time.
-  const computedOriginalBaselines = new Map<string, number>();
-  let usageIdx = 0;
-  let cumulativeUsage = 0;
-  for (const txn of creditTransactions) {
-    while (usageIdx < usageRecords.length && usageRecords[usageIdx].created_at < txn.created_at) {
-      cumulativeUsage += usageRecords[usageIdx].cost;
-      usageIdx++;
-    }
-    computedOriginalBaselines.set(
-      txn.id,
-      trackedLotIds.has(txn.id) || hasNormalizedLots
-        ? (txn.original_baseline_microdollars_used ?? cumulativeUsage)
-        : cumulativeUsage
-    );
-  }
-  while (usageIdx < usageRecords.length) {
-    cumulativeUsage += usageRecords[usageIdx].cost;
-    usageIdx++;
-  }
-
-  // Use computeExpiration to determine correct expiration baselines
-  const expiringTransactions = creditTransactions
-    .filter(t => t.expiry_date != null)
-    .map(t => ({
-      ...t,
-      expiration_baseline_microdollars_used: trackedLotIds.has(t.id)
-        ? (t.expiration_baseline_microdollars_used ?? 0) + cumulativeUsage - org.microdollars_used
-        : (computedOriginalBaselines.get(t.id) ?? 0),
-    }));
-
-  const lastExpirationTime = creditTransactions
-    .filter(t => t.original_transaction_id != null)
-    .map(t => new Date(t.created_at))
-    .reduce((max, d) => (d > max ? d : max), new Date(0));
-
-  const computedExpirationBaselines = hasNormalizedLots
-    ? new Map<string, number>()
-    : new Map([
-        ...computedOriginalBaselines,
-        ...computeExpiration(
-          expiringTransactions,
-          { id: org.id, microdollars_used: cumulativeUsage },
-          lastExpirationTime,
-          ORGANIZATION_CREDIT_ACTOR
-        ).newBaselines,
-      ]);
-
-  const updatesForOriginalBaseline = creditTransactions
-    .map(t => ({
-      id: t.id,
-      baseline: computedOriginalBaselines.get(t.id) ?? 0,
-      db: t.original_baseline_microdollars_used,
-    }))
-    .filter(t => t.baseline !== t.db);
-
-  const updatesForExpirationBaseline = creditTransactions
-    .filter(t => t.amount_microdollars > 0)
-    .map(t => ({
-      id: t.id,
-      baseline:
-        hasNormalizedLots || trackedLotIds.has(t.id) || t.expiry_date === null
-          ? (t.expiration_baseline_microdollars_used ?? 0) + cumulativeUsage - org.microdollars_used
-          : (computedExpirationBaselines.get(t.id) ?? 0),
-      db: t.expiration_baseline_microdollars_used,
-    }))
-    .filter(t => t.baseline !== (t.db ?? 0));
-
-  const new_microdollars_used = cumulativeUsage;
-  // Kilo Pass consumption debits mirror usage already counted in microdollars_used and never
-  // change total_microdollars_acquired, so they are not acquired credit.
-  const credit_transactions_sum = creditTransactions
-    .filter(
-      txn => !(txn.amount_microdollars < 0 && txn.credit_category?.startsWith('kpo:consumption:'))
-    )
-    .reduce((acc, txn) => acc + txn.amount_microdollars, 0);
-  // Preserve the user-visible balance while correcting microdollars_used from the ledger.
-  // If microdollars_used drifted, total_acquired shifts to compensate, and an
-  // accounting_adjustment transaction reconciles the ledger to match.
-  const current_balance = org.total_microdollars_acquired - org.microdollars_used;
-  const new_total_microdollars_acquired = current_balance + new_microdollars_used;
-  const accounting_error_mUsd = new_total_microdollars_acquired - credit_transactions_sum;
+  const repair = computeBalanceRepair({
+    owner: org,
+    usageRecords,
+    creditTransactions,
+    expirationActor: ORGANIZATION_CREDIT_ACTOR,
+    // Kilo Pass consumption debits mirror usage already counted in microdollars_used and never
+    // change total_microdollars_acquired, so they are not acquired credit.
+    includeInAcquiredTotal: txn =>
+      !(txn.amount_microdollars < 0 && txn.credit_category?.startsWith('kpo:consumption:')),
+  });
 
   const updates: OrganizationBalanceUpdates = {
     org,
     org_update: {
-      microdollars_used: new_microdollars_used,
-      total_microdollars_acquired: new_total_microdollars_acquired,
-      microdollars_balance: new_total_microdollars_acquired - new_microdollars_used,
+      microdollars_used: repair.new_microdollars_used,
+      total_microdollars_acquired: repair.new_total_microdollars_acquired,
+      microdollars_balance: repair.new_total_microdollars_acquired - repair.new_microdollars_used,
     },
-    accounting_error_mUsd,
-    updatesForOriginalBaseline,
-    updatesForExpirationBaseline,
+    accounting_error_mUsd: repair.accounting_error_mUsd,
+    updatesForOriginalBaseline: repair.updatesForOriginalBaseline,
+    updatesForExpirationBaseline: repair.updatesForExpirationBaseline,
   };
 
   if (!args.dryRun) {
@@ -265,55 +181,30 @@ export async function recomputeOrganizationBalances(args: {
 async function applyOrganizationBalanceUpdates(
   updates: OrganizationBalanceUpdates
 ): Promise<boolean> {
-  return await db.transaction(async tx => {
-    const updateResult = await tx
-      .update(organizations)
-      .set(updates.org_update)
-      .where(
-        and(
-          eq(organizations.id, updates.org.id),
-          eq(organizations.updated_at, updates.org.updated_at),
-          eq(organizations.microdollars_used, updates.org.microdollars_used),
-          eq(organizations.total_microdollars_acquired, updates.org.total_microdollars_acquired)
-        )
-      );
-
-    if (updateResult.rowCount === 0) return false;
-
-    if (updates.accounting_error_mUsd !== 0) {
-      await tx.insert(credit_transactions).values({
-        kilo_user_id: ORGANIZATION_CREDIT_ACTOR,
-        organization_id: updates.org.id,
-        amount_microdollars: updates.accounting_error_mUsd,
-        is_free: true,
-        credit_category: 'accounting_adjustment',
-        retired_microdollars: Math.max(0, updates.accounting_error_mUsd),
-        description: 'Correction to match cached balance during recomputation',
-        original_baseline_microdollars_used: updates.org_update.microdollars_used,
-      });
-    }
-
-    await bulkUpdate({
-      tx,
-      table: credit_transactions,
-      idColumn: credit_transactions.id,
-      valueColumn: credit_transactions.original_baseline_microdollars_used,
-      updates: updates.updatesForOriginalBaseline.map(({ id, baseline }) => ({
-        id,
-        value: baseline,
-      })),
-    });
-    await bulkUpdate({
-      tx,
-      table: credit_transactions,
-      idColumn: credit_transactions.id,
-      valueColumn: credit_transactions.expiration_baseline_microdollars_used,
-      updates: updates.updatesForExpirationBaseline.map(({ id, baseline }) => ({
-        id,
-        value: baseline,
-      })),
-    });
-
-    return true;
+  const { org, org_update } = updates;
+  return await applyBalanceRepair({
+    repair: {
+      accounting_error_mUsd: updates.accounting_error_mUsd,
+      new_microdollars_used: org_update.microdollars_used,
+      new_total_microdollars_acquired: org_update.total_microdollars_acquired,
+      updatesForOriginalBaseline: updates.updatesForOriginalBaseline,
+      updatesForExpirationBaseline: updates.updatesForExpirationBaseline,
+    },
+    updateOwner: tx =>
+      tx
+        .update(organizations)
+        .set(org_update)
+        .where(
+          and(
+            eq(organizations.id, org.id),
+            eq(organizations.updated_at, org.updated_at),
+            eq(organizations.microdollars_used, org.microdollars_used),
+            eq(organizations.total_microdollars_acquired, org.total_microdollars_acquired)
+          )
+        ),
+    accountingAdjustmentOwner: {
+      kilo_user_id: ORGANIZATION_CREDIT_ACTOR,
+      organization_id: org.id,
+    },
   });
 }

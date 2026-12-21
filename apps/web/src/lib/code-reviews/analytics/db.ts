@@ -5,12 +5,14 @@ import {
   code_review_analytics_findings,
   code_review_analytics_results,
 } from '@kilocode/db/schema';
-import type {
-  CodeReviewAnalyticsChangeType,
-  CodeReviewAnalyticsComplexityLevel,
-  CodeReviewCouncilResult,
-  CodeReviewFindingCategory,
-  CodeReviewFindingSecurityClass,
+import {
+  CodeReviewAnalyticsClassificationConfidence,
+  CodeReviewAnalyticsImpactLevel,
+  type CodeReviewAnalyticsChangeType,
+  type CodeReviewAnalyticsComplexityLevel,
+  type CodeReviewCouncilResult,
+  type CodeReviewFindingCategory,
+  type CodeReviewFindingSecurityClass,
 } from '@kilocode/db/schema-types';
 import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 
@@ -20,6 +22,7 @@ import {
   isNonTerminalCodeReviewStatus,
 } from '@/lib/code-reviews/dispatch/dispatch-constants';
 import type { CodeReviewAnalyticsManifestParseResult } from './contracts';
+import { getCodeReviewAnalyticsImpactPoints } from './contracts';
 import { getReviewAnalyticsEnabledFromConfig } from './settings';
 import type { ReviewAnalyticsOwner, ReviewAnalyticsPlatform } from './settings';
 import type { CommittedCodeReviewUsage } from '../db/code-reviews';
@@ -420,7 +423,57 @@ type DashboardAggregateRow = {
   contributor_rows: CodeReviewAnalyticsContributorRow[];
 };
 
+const impactLevelValues = Object.values(CodeReviewAnalyticsImpactLevel);
+const confidenceValues = Object.values(CodeReviewAnalyticsClassificationConfidence);
+
+function sqlValueList(values: readonly string[]) {
+  return sql.join(
+    values.map(value => sql`${value}`),
+    sql`, `
+  );
+}
+
+export function buildCodeReviewAnalyticsImpactScoringSql() {
+  const lowConfidenceValues = confidenceValues.filter(confidence =>
+    impactLevelValues.every(impact => getCodeReviewAnalyticsImpactPoints(impact, confidence) === 0)
+  );
+
+  function confidenceEligibilitySql(impact: CodeReviewAnalyticsImpactLevel) {
+    const eligible = confidenceValues.filter(
+      confidence => getCodeReviewAnalyticsImpactPoints(impact, confidence) > 0
+    );
+    if (eligible.length === 0) {
+      return sql`(FALSE)`;
+    }
+    return sql`(impact_level = ${impact} AND classification_confidence IN (${sqlValueList(eligible)}))`;
+  }
+
+  return {
+    impactPointsSql: sql`CASE ${sql.join(
+      confidenceValues.map(
+        confidence =>
+          sql`WHEN classification_confidence = ${confidence} THEN CASE ${sql.join(
+            impactLevelValues.map(
+              impact =>
+                sql`WHEN impact_level = ${impact} THEN ${getCodeReviewAnalyticsImpactPoints(impact, confidence)}`
+            ),
+            sql` `
+          )} ELSE 0 END`
+      ),
+      sql` `
+    )} ELSE 0 END`,
+    isHighImpactSql: confidenceEligibilitySql(CodeReviewAnalyticsImpactLevel.High),
+    impactEligibilitySql: confidenceEligibilitySql,
+    lowConfidenceSql:
+      lowConfidenceValues.length === 0
+        ? sql`(FALSE)`
+        : sql`(classification_confidence IN (${sqlValueList(lowConfidenceValues)}))`,
+  };
+}
+
 function analyticsDashboardQuery(input: DashboardInput) {
+  const { impactPointsSql, isHighImpactSql, impactEligibilitySql, lowConfidenceSql } =
+    buildCodeReviewAnalyticsImpactScoringSql();
   const repositoryCondition = input.repository
     ? sql`AND enrolled_reviews.repository = ${input.repository}`
     : sql``;
@@ -515,13 +568,8 @@ function analyticsDashboardQuery(input: DashboardInput) {
     ), latest_logical AS MATERIALIZED (
       SELECT
         *,
-        CASE
-          WHEN classification_confidence = 'low' THEN 0
-          WHEN impact_level = 'high' THEN 3
-          WHEN impact_level = 'medium' THEN 2
-          WHEN impact_level = 'low' THEN 1
-          ELSE 0 END AS impact_points,
-        (classification_confidence <> 'low' AND impact_level = 'high') AS is_high_impact
+        ${impactPointsSql} AS impact_points,
+        ${isHighImpactSql} AS is_high_impact
       FROM logical_ranked
       WHERE logical_rank = 1
     ), coverage_stats AS (
@@ -560,21 +608,17 @@ function analyticsDashboardQuery(input: DashboardInput) {
         COUNT(*)::int AS tracked_prs,
         (COUNT(*) FILTER (WHERE is_high_impact))::int AS high_impact_changes,
         COALESCE(SUM(impact_points), 0)::int AS estimated_impact_points,
-        (COUNT(*) FILTER (
-          WHERE classification_confidence <> 'low' AND impact_level = 'low'
-        ))::int AS impact_low,
-        (COUNT(*) FILTER (
-          WHERE classification_confidence <> 'low' AND impact_level = 'medium'
-        ))::int AS impact_medium,
+        (COUNT(*) FILTER (WHERE ${impactEligibilitySql(CodeReviewAnalyticsImpactLevel.Low)}))::int AS impact_low,
+        (COUNT(*) FILTER (WHERE ${impactEligibilitySql(CodeReviewAnalyticsImpactLevel.Medium)}))::int AS impact_medium,
         (COUNT(*) FILTER (WHERE is_high_impact))::int AS impact_high,
-        (COUNT(*) FILTER (WHERE classification_confidence = 'low'))::int AS impact_unclassified
+        (COUNT(*) FILTER (WHERE ${lowConfidenceSql}))::int AS impact_unclassified
       FROM latest_logical
     ), distribution_rows AS (
       SELECT
         'complexity'::text AS kind,
         complexity_level AS value,
         COUNT(*)::int AS count,
-        (COUNT(*) FILTER (WHERE classification_confidence = 'low'))::int AS low_confidence_count
+        (COUNT(*) FILTER (WHERE ${lowConfidenceSql}))::int AS low_confidence_count
       FROM latest_logical
       GROUP BY complexity_level
       UNION ALL
@@ -582,7 +626,7 @@ function analyticsDashboardQuery(input: DashboardInput) {
         'change_type'::text AS kind,
         change_type AS value,
         COUNT(*)::int AS count,
-        (COUNT(*) FILTER (WHERE classification_confidence = 'low'))::int AS low_confidence_count
+        (COUNT(*) FILTER (WHERE ${lowConfidenceSql}))::int AS low_confidence_count
       FROM latest_logical
       GROUP BY change_type
     ), finding_breakdown_rows AS (

@@ -196,7 +196,11 @@ export type {
   VerifiedKiloAuthContext,
 } from './kilo-token-policy.js';
 
-export { SessionMetricsParamsSchema, TerminationReasons } from './session-metrics-schema.js';
+export {
+  KNOWN_SESSION_PLATFORMS,
+  SessionMetricsParamsSchema,
+  TerminationReasons,
+} from './session-metrics-schema.js';
 export type { SessionMetricsParams, SessionMetricsParamsInput } from './session-metrics-schema.js';
 
 export { isValidInstanceId, sandboxIdFromInstanceId } from './instance-id.js';

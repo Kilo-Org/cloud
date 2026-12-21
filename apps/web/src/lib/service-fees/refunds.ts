@@ -12,7 +12,6 @@ import {
   type ServiceFeeAssessmentRecord,
   type ServiceFeeAssessmentStore,
 } from '@kilocode/web-shared/lib/service-fees/assessments';
-import { calculateCumulativeFeeRefundMinor } from '@kilocode/web-shared/lib/service-fees/calculation';
 import {
   isCountedRefund,
   parseServiceFeeRefundAllocationMetadata,
@@ -97,14 +96,6 @@ export type ServiceFeeRefundStripeClient = {
   };
 };
 
-export type ServiceFeeRefundIncrement = {
-  cumulativeProductRefundMinor: number;
-  cumulativeFeeRefundMinor: number;
-  incrementalProductRefundMinor: number;
-  incrementalFeeRefundMinor: number;
-  incrementalGrossRefundMinor: number;
-};
-
 export type ServiceFeeChargeRefundObservation = {
   id: string;
   amount: number;
@@ -177,53 +168,6 @@ export async function resolveServiceFeeAssessmentFromStripeRefs(params: {
     if (byInvoice) return byInvoice;
   }
   return null;
-}
-
-export function calculateServiceFeeRefundIncrement(input: {
-  originalProductMinor: number;
-  originalFeeMinor: number;
-  alreadyRefundedProductMinor: number;
-  alreadyRefundedFeeMinor: number;
-  additionalProductRefundMinor: number;
-}): ServiceFeeRefundIncrement {
-  assertNonNegativeSafeInteger(input.originalProductMinor, 'originalProductMinor');
-  assertNonNegativeSafeInteger(input.originalFeeMinor, 'originalFeeMinor');
-  assertNonNegativeSafeInteger(input.alreadyRefundedProductMinor, 'alreadyRefundedProductMinor');
-  assertNonNegativeSafeInteger(input.alreadyRefundedFeeMinor, 'alreadyRefundedFeeMinor');
-  assertNonNegativeSafeInteger(input.additionalProductRefundMinor, 'additionalProductRefundMinor');
-
-  if (input.alreadyRefundedProductMinor > input.originalProductMinor) {
-    throw new Error('alreadyRefundedProductMinor cannot exceed originalProductMinor');
-  }
-  if (input.alreadyRefundedFeeMinor > input.originalFeeMinor) {
-    throw new Error('alreadyRefundedFeeMinor cannot exceed originalFeeMinor');
-  }
-
-  const remainingProductMinor = input.originalProductMinor - input.alreadyRefundedProductMinor;
-  const incrementalProductRefundMinor = Math.min(
-    input.additionalProductRefundMinor,
-    remainingProductMinor
-  );
-  const cumulativeProductRefundMinor =
-    input.alreadyRefundedProductMinor + incrementalProductRefundMinor;
-  const targetFeeMinor = calculateCumulativeFeeRefundMinor({
-    originalProductMinor: input.originalProductMinor,
-    originalFeeMinor: input.originalFeeMinor,
-    cumulativeProductRefundMinor,
-  });
-  const remainingFeeMinor = input.originalFeeMinor - input.alreadyRefundedFeeMinor;
-  const incrementalFeeRefundMinor = Math.max(
-    0,
-    Math.min(targetFeeMinor - input.alreadyRefundedFeeMinor, remainingFeeMinor)
-  );
-
-  return {
-    cumulativeProductRefundMinor,
-    cumulativeFeeRefundMinor: input.alreadyRefundedFeeMinor + incrementalFeeRefundMinor,
-    incrementalProductRefundMinor,
-    incrementalFeeRefundMinor,
-    incrementalGrossRefundMinor: incrementalProductRefundMinor + incrementalFeeRefundMinor,
-  };
 }
 
 /**
@@ -823,10 +767,4 @@ function toIsoTimestamp(value: Date | string): string {
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return 'invalid_timestamp';
   return date.toISOString();
-}
-
-function assertNonNegativeSafeInteger(value: number, label: string): void {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
-    throw new Error(`${label} must be a non-negative safe integer`);
-  }
 }

@@ -1,4 +1,5 @@
 import type { SlashCommandCatalogStatus, SlashCommandInfo } from './slash-commands.js';
+import type { AutoCommitRecord, CommitPushStatus } from '@kilocode/session-ingest-contracts';
 
 /**
  * Event types that flow through the streaming system.
@@ -107,14 +108,14 @@ export type AutocommitCompletedData = {
   message: string;
   messageId?: string;
   skipped?: boolean;
-  commitHash?: string;
-  commitMessage?: string;
-  userMessageId?: string;
-  committedAt?: string;
-  pushStatus?: 'pushed' | 'failed' | 'not_attempted' | 'unknown';
+  commitHash?: AutoCommitRecord['commitHash'];
+  commitMessage?: AutoCommitRecord['commitMessage'];
+  userMessageId?: AutoCommitRecord['userMessageId'];
+  committedAt?: AutoCommitRecord['committedAt'];
+  pushStatus?: CommitPushStatus;
   commitMessageTruncated?: true;
   /** The repository the event is about, for a multi-repository turn. */
-  repository?: string;
+  repository?: AutoCommitRecord['repository'];
 };
 
 /**

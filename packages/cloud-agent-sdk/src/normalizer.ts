@@ -8,6 +8,7 @@ import type { AgentBoardState } from './agent-board';
 import type { BackgroundActivityState } from './background-activity';
 import type { SessionSnapshotFailure } from './snapshot-page';
 import type { Part, QuestionInfo, Message } from '@kilocode/app-shared/opencode';
+import type { AutoCommitRecord, CommitPushStatus } from '@kilocode/session-ingest-contracts';
 import type {
   SessionInfo,
   CloudStatus,
@@ -216,17 +217,17 @@ export type ServiceEvent =
   | { type: 'autocommit_started'; messageId: string; message?: string | undefined }
   | {
       type: 'autocommit_completed';
-      repository?: string | undefined;
+      repository?: AutoCommitRecord['repository'];
       messageId: string;
       success: boolean;
       message?: string | undefined;
       skipped?: boolean | undefined;
-      commitHash?: string | undefined;
-      commitMessage?: string | undefined;
-      userMessageId?: string | undefined;
-      committedAt?: string | undefined;
-      pushStatus?: 'pushed' | 'failed' | 'not_attempted' | 'unknown' | undefined;
-      commitMessageTruncated?: boolean | undefined;
+      commitHash?: AutoCommitRecord['commitHash'] | undefined;
+      commitMessage?: AutoCommitRecord['commitMessage'] | undefined;
+      userMessageId?: AutoCommitRecord['userMessageId'] | undefined;
+      committedAt?: AutoCommitRecord['committedAt'] | undefined;
+      pushStatus?: CommitPushStatus | undefined;
+      commitMessageTruncated?: AutoCommitRecord['commitMessageTruncated'] | undefined;
       timestamp?: string | undefined;
     }
   | { type: 'cloud.status'; cloudStatus: CloudStatus | null }

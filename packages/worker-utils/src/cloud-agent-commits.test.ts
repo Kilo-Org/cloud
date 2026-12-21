@@ -54,6 +54,16 @@ describe('auto-commit metadata contracts', () => {
       expect(autoCommitRecordSchema.safeParse({ ...record, [field]: value }).success).toBe(false);
   });
 
+  it('preserves the optional repository identity', () => {
+    expect(autoCommitRecordSchema.parse({ ...record, repository: 'acme/web' })).toEqual({
+      ...record,
+      repository: 'acme/web',
+    });
+    expect(autoCommitRecordSchema.parse(record)).not.toHaveProperty('repository');
+    for (const repository of ['', 'x'.repeat(501)])
+      expect(autoCommitRecordSchema.safeParse({ ...record, repository }).success).toBe(false);
+  });
+
   it('accepts only true or absent truncation metadata', () => {
     expect(autoCommitRecordSchema.parse(record)).not.toHaveProperty('commitMessageTruncated');
     expect(

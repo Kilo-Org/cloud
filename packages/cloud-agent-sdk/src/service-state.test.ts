@@ -4,6 +4,7 @@ import type { Session, QuestionInfo } from '@kilocode/app-shared/opencode';
 import { PREPARATION_OUTPUT_TAIL_MAX_BYTES } from './limits';
 import { autocommitCompletedDataSchema, preparingDataSchema, SESSION_MAX_COMMITS } from './schemas';
 import type { SessionCommit, SessionGoal } from './types';
+import type { ServiceEvent } from './normalizer';
 
 function makeConfig(overrides?: Partial<ServiceStateConfig>): ServiceStateConfig {
   return { rootSessionId: 'root-1', ...overrides };
@@ -2642,7 +2643,12 @@ describe('createServiceState', () => {
       { commitMessageTruncated: false },
     ])('does not retain a commit from incomplete or invalid metadata: %j', invalid => {
       const state = createServiceState(makeConfig());
-      state.process({ type: 'autocommit_completed', success: true, ...localCommit, ...invalid });
+      state.process({
+        type: 'autocommit_completed',
+        success: true,
+        ...localCommit,
+        ...invalid,
+      } as ServiceEvent);
       expect(state.getCommits()).toEqual([]);
     });
 

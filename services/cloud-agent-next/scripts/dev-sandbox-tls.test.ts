@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,20 +16,40 @@ it('uses the same Miniflare build as the Wrangler config adapter', () => {
   );
 });
 
-it('serves a synthetic authenticated preflight refusal over the direct TLS launcher', async () => {
+it('serves synthetic preflight and shuts down when started outside the service directory', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'sandbox-dev-listener-'));
+  const checkout = join(directory, 'checkout');
+  const service = join(checkout, 'services', 'cloud-agent-next');
+  const launcher = join(service, 'scripts', 'dev-sandbox-tls.ts');
+  const registryHelper = join(checkout, 'dev', 'local');
   const serviceName = 'cloud-agent-next-sandbox-v1.development.kilo.invalid';
   const token = 'synthetic-tls-workflow-token';
   const organizationId = crypto.randomUUID();
   const certificate = join(directory, 'cert.pem');
   const key = join(directory, 'key.pem');
   const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url));
-  const launcher = fileURLToPath(new URL('./dev-sandbox-tls.ts', import.meta.url));
   const sdk = new URL('../../../packages/sandbox-sdk/src/development.ts', import.meta.url).href;
   const tsx = import.meta.resolve('tsx');
-  let stop: (() => Promise<void>) | undefined;
+  let stop: (() => Promise<unknown[]>) | undefined;
   try {
-    await copyFile(config, join(directory, 'wrangler.jsonc'));
+    await Promise.all([
+      mkdir(join(service, 'scripts'), { recursive: true }),
+      mkdir(registryHelper, { recursive: true }),
+    ]);
+    await Promise.all([
+      copyFile(config, join(service, 'wrangler.jsonc')),
+      copyFile(fileURLToPath(new URL('./dev-sandbox-tls.ts', import.meta.url)), launcher),
+      copyFile(
+        fileURLToPath(new URL('../../../dev/local/wrangler-registry.ts', import.meta.url)),
+        join(registryHelper, 'wrangler-registry.ts')
+      ),
+      symlink(
+        fileURLToPath(new URL('../node_modules', import.meta.url)),
+        join(service, 'node_modules'),
+        'junction'
+      ),
+      writeFile(join(service, 'package.json'), '{"type":"module"}'),
+    ]);
     await writeFile(
       join(directory, 'index.js'),
       `
@@ -61,6 +81,8 @@ it('serves a synthetic authenticated preflight refusal over the direct TLS launc
       export class SandboxContainers extends DurableObject {
         hasContainer() { return Boolean(this.ctx.container); }
       }
+      export class SandboxContainment {};
+      export class SandboxSmallContainment {};
       export class EnvironmentBuild {};
       export class VercelSnapshotBuild {};
       export class PreviewTunnel {};
@@ -97,13 +119,14 @@ it('serves a synthetic authenticated preflight refusal over the direct TLS launc
 
     const child = spawn(
       process.execPath,
-      ['--import', tsx, launcher, directory, certificate, key, '0'],
+      ['--import', tsx, launcher, '.', 'cert.pem', 'key.pem', '0'],
       {
         cwd: directory,
         env: {
           ...process.env,
           CI: 'true',
-          CLOUDFLARE_DEV_REGISTRY_PATH: join(directory, 'registry'),
+          CLOUDFLARE_DEV_REGISTRY_PATH: '',
+          WRANGLER_REGISTRY_PATH: '',
           WRANGLER_SEND_METRICS: 'false',
         },
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -114,7 +137,7 @@ it('serves a synthetic authenticated preflight refusal over the direct TLS launc
     stop = async () => {
       lines.close();
       child.kill('SIGTERM');
-      await closed;
+      return closed;
     };
     let errors = '';
     child.stderr.setEncoding('utf8').on('data', (data: string) => {
@@ -139,6 +162,7 @@ it('serves a synthetic authenticated preflight refusal over the direct TLS launc
     });
 
     const port = Number((await listening).port);
+    await access(join(checkout, '.wrangler', 'dev-registry'));
     execFileSync(
       process.execPath,
       [
@@ -164,6 +188,10 @@ it('serves a synthetic authenticated preflight refusal over the direct TLS launc
       ],
       { timeout: 5_000 }
     );
+    const exit = await stop();
+    stop = undefined;
+    expect([0, 143], errors).toContain(exit[0]);
+    expect(exit[1], errors).toBeNull();
   } finally {
     try {
       await stop?.();

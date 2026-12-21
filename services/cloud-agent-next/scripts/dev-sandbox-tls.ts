@@ -1,5 +1,6 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { fileURLToPath, URL } from 'node:url';
 import { convertV4MiniflareOptions, Miniflare, resolveDevRegistryPath } from 'miniflare';
 import { unstable_getMiniflareWorkerOptions } from 'wrangler';
 import { getWranglerRegistryPath } from '../../../dev/local/wrangler-registry.js';
@@ -19,7 +20,7 @@ if (
 }
 
 const { workerOptions, externalWorkers } = unstable_getMiniflareWorkerOptions(
-  resolve('wrangler.jsonc'),
+  fileURLToPath(new URL('../wrangler.jsonc', import.meta.url)),
   'dev',
   { overrides: { enableContainers: false } }
 );
@@ -47,7 +48,8 @@ const miniflare = new Miniflare(
     httpsCert,
     httpsKey,
     unsafeDevRegistryPath: resolveDevRegistryPath(
-      process.env.WRANGLER_REGISTRY_PATH ?? getWranglerRegistryPath(resolve('../..'))
+      process.env.WRANGLER_REGISTRY_PATH ||
+        getWranglerRegistryPath(fileURLToPath(new URL('../../..', import.meta.url)))
     ),
     workers: [
       {
@@ -69,8 +71,13 @@ const miniflare = new Miniflare(
 try {
   console.log(`Sandbox v1 development listener: ${(await miniflare.ready).origin}`);
   await new Promise<void>(done => {
-    process.once('SIGINT', done);
-    process.once('SIGTERM', done);
+    const stop = () => {
+      process.off('SIGINT', stop);
+      process.off('SIGTERM', stop);
+      done();
+    };
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
   });
 } finally {
   await miniflare.dispose();

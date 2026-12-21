@@ -71,6 +71,15 @@ export {
   USAGE_INGEST_USAGE_PATH,
 } from './usage-ingest-publish';
 export type { UsageIngestPublishPath } from './usage-ingest-publish';
+export {
+  USAGE_WRITER_ADMISSION_REJECTION_REASONS,
+  USAGE_WRITER_OVERLOADED_ERROR,
+  UsageWriterAdmissionRejectionSchema,
+} from './usage-writer-admission';
+export type {
+  UsageWriterAdmissionRejection,
+  UsageWriterAdmissionRejectionReason,
+} from './usage-writer-admission';
 
 /** PostgreSQL `bigint` columns surfaced to JS as `number`. */
 const bigintAsNumber = z.number().int().safe();

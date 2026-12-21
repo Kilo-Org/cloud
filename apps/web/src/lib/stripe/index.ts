@@ -91,6 +91,7 @@ import {
   KiloPassScheduledChangeStatus,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { appendKiloPassAuditLog } from '@kilocode/web-shared/lib/kilo-pass/issuance';
+import { recordPersonalStripeKiloPassAdversePayment } from '@kilocode/web-shared/lib/kilo-pass/adverse-payment';
 import {
   KILO_PASS_TERMINAL_SCHEDULE_STATUSES,
   maybeMapStripeScheduleStatusToDb,
@@ -1709,6 +1710,15 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         disputeCharge ?? undefined
       );
       await suspendOrganizationKiloPassForAdverseCharge(adverseInvoice);
+      await recordPersonalStripeKiloPassAdversePayment({
+        db,
+        invoice: adverseInvoice,
+        eventId: event.id,
+        eventType: event.type,
+        adverseEvent: 'chargeback',
+        stripeChargeId: chargeId,
+        stripeDisputeId: dispute.id,
+      });
       const affiliateDisputeCharge = await getAffiliateDisputeChargeContext(
         chargeId,
         adverseInvoice
@@ -1809,6 +1819,14 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         }));
       if (!feeOnlyRefund) {
         await suspendOrganizationKiloPassForAdverseCharge(invoice);
+        await recordPersonalStripeKiloPassAdversePayment({
+          db,
+          invoice,
+          eventId: event.id,
+          eventType: event.type,
+          adverseEvent: 'refund',
+          stripeChargeId: charge.id,
+        });
         const referralAdverseCharge = await getAffiliateDisputeChargeContext(charge.id, invoice);
         if (referralAdverseCharge?.saleKind === 'kilo-pass') {
           await markPersonalKiloPassReferralPaymentAdverse({
@@ -1865,6 +1883,14 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       const client = await getStripeClient();
       const invoice = await getStripeChargeInvoice(client, charge);
       await suspendOrganizationKiloPassForAdverseCharge(invoice);
+      await recordPersonalStripeKiloPassAdversePayment({
+        db,
+        invoice,
+        eventId: event.id,
+        eventType: event.type,
+        adverseEvent: 'fraud',
+        stripeChargeId: charge.id,
+      });
       const referralAdverseCharge = await getAffiliateDisputeChargeContext(charge.id, invoice);
       if (!referralAdverseCharge) {
         break;

@@ -1,4 +1,9 @@
-import type { AuditEvent } from '@kilocode/sts-contracts';
+import {
+  MANAGER_LOGIN_PATH,
+  MANAGER_PRODUCTION_BASE_URL,
+  ManagerLoginResponseSchema,
+  type AuditEvent,
+} from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import type { OidcTokenBinding } from '../env';
 import { readBoundedResponse } from './bounded-response';
@@ -30,7 +35,7 @@ import { timedFetch } from './timed-fetch';
  */
 
 export const INFISICAL_AUDIT_PATH = '/api/v1/organization/audit-logs';
-export const INFISICAL_AUDIT_DEFAULT_URL = 'https://eu.infisical.com';
+export const INFISICAL_AUDIT_DEFAULT_URL = MANAGER_PRODUCTION_BASE_URL;
 export const INFISICAL_AUDIT_ARCHIVE_PREFIX = 'infisical-audit/';
 export const INFISICAL_AUDIT_TOKEN_SECRET = 'INFISICAL_EU_AUDIT_READ_TOKEN';
 
@@ -703,9 +708,8 @@ export function infisicalExportErrorDetail(error: unknown): string {
   return errorName(error);
 }
 
-export const INFISICAL_JWT_AUTH_LOGIN_PATH = '/api/v1/auth/jwt-auth/login';
+export const INFISICAL_JWT_AUTH_LOGIN_PATH = MANAGER_LOGIN_PATH;
 const INFISICAL_JWT_AUTH_MAX_RESPONSE_BYTES = 64 * 1024;
-const JwtAuthLoginResponseSchema = z.object({ accessToken: z.string().min(1) });
 
 /** `detail` is a fixed code; it never carries a JWT, an access token, or a response body. */
 export class InfisicalAuditAuthError extends Error {
@@ -756,7 +760,7 @@ export async function exchangeInfisicalOidcToken(
         } catch {
           throw new InfisicalAuditAuthError('oidc_login_invalid_response');
         }
-        const parsed = JwtAuthLoginResponseSchema.safeParse(payload);
+        const parsed = ManagerLoginResponseSchema.safeParse(payload);
         if (!parsed.success) throw new InfisicalAuditAuthError('oidc_login_invalid_response');
         return parsed.data.accessToken;
       }

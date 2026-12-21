@@ -564,7 +564,7 @@ async function main(): Promise<void> {
       `${KEYS} keys: ${UTS_SIGNER_COUNT * 2} token keys of ${UTS_SIGNER_COUNT} signers and ${UTS_FEED_COUNT * 2} feed keys`
     );
     check(
-      first.body.keys.every(key => !('d' in key)),
+        first.body.keys.every(key => !('d' in key) && !('priv' in key)),
       'no private key part in the key set'
     );
 
@@ -595,7 +595,7 @@ async function main(): Promise<void> {
     log('verified', header);
     log('tampered', tampered);
     check(
-      header.status === 'verified' && tampered !== 'accepted',
+        header.status === 'verified' && tampered === 'ERR_JWS_SIGNATURE_VERIFICATION_FAILED',
       'the signed token verifies against the JWKS and a tampered one does not'
     );
 

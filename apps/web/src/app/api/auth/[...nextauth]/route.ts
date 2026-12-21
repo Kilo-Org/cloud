@@ -434,6 +434,10 @@ async function handlerInner(
   );
 }
 
+function hasUnsafeHeaderCharacters(value: string): boolean {
+  return /[^\x20-\x7e]/.test(value);
+}
+
 /**
  * Every `/api/auth/callback/*` answer — the styled HTML errors, a NextAuth redirect, or the
  * JSON `{ url }` a POST callback returns — refuses framing and leaks no referrer. The generic
@@ -448,6 +452,15 @@ async function handleRequest(
   const [action, provider] = nextauth;
   if (action === 'session' && nextauth.length !== 1) {
     return new Response(null, { status: 404 });
+  }
+  // NextAuth v4 puts the decoded error query value or second path segment directly in Location.
+  if (
+    action === 'error' &&
+    request.method === 'GET' &&
+    ((provider !== undefined && hasUnsafeHeaderCharacters(provider)) ||
+      request.nextUrl.searchParams.getAll('error').some(hasUnsafeHeaderCharacters))
+  ) {
+    return new Response('Bad Request', { status: 400, headers: { 'Cache-Control': 'no-store' } });
   }
   const cookie = request.headers.get('cookie');
   let authorityRead: Promise<BrowserAuthorityRead> | undefined;

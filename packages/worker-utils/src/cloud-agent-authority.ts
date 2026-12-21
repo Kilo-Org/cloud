@@ -417,9 +417,15 @@ type FolderPersonalSchema<Schema extends ZodObjectSchema> = ExtendedSchema<
   z.ZodLiteral<null>
 >;
 type FolderOrganizationSchema<Schema extends ZodObjectSchema> = ExtendedSchema<Schema, z.ZodString>;
+type OrganizationAdvertisedJsonSchema = JsonSchema & {
+  properties: {
+    organizationId: { const: string };
+    [key: string]: unknown;
+  };
+};
 type AdvertisedSchemaVariants = {
   personal: JsonSchema;
-  organization: JsonSchema;
+  organization: OrganizationAdvertisedJsonSchema;
 };
 
 const ORGANIZATION_ID_PLACEHOLDER = '__cloud_agent_organization_id__';
@@ -472,10 +478,19 @@ function toAdvertisedJsonSchema(
   return z.toJSONSchema(schema.extend({ organizationId: organizationIdField }), { io: 'input' });
 }
 
+function toOrganizationAdvertisedJsonSchema(
+  schema: ZodObjectSchema
+): OrganizationAdvertisedJsonSchema {
+  return toAdvertisedJsonSchema(
+    schema,
+    z.literal(ORGANIZATION_ID_PLACEHOLDER)
+  ) as OrganizationAdvertisedJsonSchema;
+}
+
 function advertisedSchemaVariants(schema: ZodObjectSchema): AdvertisedSchemaVariants {
   return {
     personal: toAdvertisedJsonSchema(schema, z.never().optional()),
-    organization: toAdvertisedJsonSchema(schema, z.literal(ORGANIZATION_ID_PLACEHOLDER)),
+    organization: toOrganizationAdvertisedJsonSchema(schema),
   };
 }
 
@@ -560,7 +575,7 @@ const folderAdvertisedSchemas = new Map<object, AdvertisedSchemaVariants>();
 for (const operation of Object.values(scopedFolderOperations)) {
   folderAdvertisedSchemas.set(operation, {
     personal: toAdvertisedJsonSchema(operation.schema, z.literal(null)),
-    organization: toAdvertisedJsonSchema(operation.schema, z.literal(ORGANIZATION_ID_PLACEHOLDER)),
+    organization: toOrganizationAdvertisedJsonSchema(operation.schema),
   });
 }
 
@@ -570,8 +585,7 @@ function instantiateAdvertisedSchema(
 ): JsonSchema {
   if (organizationId === null) return structuredClone(variants.personal);
   const schema = structuredClone(variants.organization);
-  const properties = schema.properties as Record<string, Record<string, unknown>>;
-  properties.organizationId.const = organizationId;
+  schema.properties.organizationId.const = organizationId;
   return schema;
 }
 

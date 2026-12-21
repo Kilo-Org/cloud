@@ -1,3 +1,7 @@
+import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import { SignJWT } from 'jose';
@@ -1285,6 +1289,47 @@ describe('precomputed cloud agent authority contracts', () => {
       cloudAgentAuthorityInputSchema(organizationAuthority, 'workspaceFolders.moveWorktree')
     ).toMatchObject({ properties: { organizationId: { const: organizationId } } });
   });
+
+  it('typechecks cleanly under strict downstream compiler flags', () => {
+    const packageRoot = fileURLToPath(new URL('..', import.meta.url));
+    const filePath = fileURLToPath(new URL('./cloud-agent-authority.ts', import.meta.url));
+    const tscBin = path.resolve(
+      path.dirname(createRequire(import.meta.url).resolve('typescript/package.json')),
+      'bin/tsc'
+    );
+    const result = spawnSync(
+      process.execPath,
+      [
+        tscBin,
+        '--ignoreConfig',
+        '--noEmit',
+        '--strict',
+        '--skipLibCheck',
+        '--isolatedModules',
+        '--noImplicitReturns',
+        '--noFallthroughCasesInSwitch',
+        '--noUncheckedIndexedAccess',
+        '--noPropertyAccessFromIndexSignature',
+        '--exactOptionalPropertyTypes',
+        '--module',
+        'ESNext',
+        '--moduleResolution',
+        'bundler',
+        '--target',
+        'es2022',
+        '--lib',
+        'esnext,webworker',
+        '--types',
+        'node',
+        filePath,
+      ],
+      { cwd: packageRoot, encoding: 'utf8' }
+    );
+    expect({
+      status: result.status,
+      output: `${result.stdout}${result.stderr}`.trim(),
+    }).toEqual({ status: 0, output: '' });
+  }, 15_000);
 
   it('rejects mismatched organization and environment setup run bindings', () => {
     expect(() =>

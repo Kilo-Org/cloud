@@ -169,8 +169,8 @@ Rules:
 - Use non-empty proposal title, rationale, and proposedMarkdown values and non-negative integer counts.
 - Do not mention Review Memory, Kilo, feedback systems, this analysis, or LLMs in proposal.proposedMarkdown.
 - Do not create a catch-all section. Write standalone repository guidance that a maintainer could edit.
-- Use only the provided event ids in proposal.evidenceEventIds, with at most 20 ids.
-- Keep proposal.proposedMarkdown focused and under 4,000 characters.
+- Use only the provided event ids in proposal.evidenceEventIds, with at most ${REVIEW_MEMORY_PROPOSAL_LIMITS.evidenceEventIds} ids.
+- Keep proposal.proposedMarkdown focused and under ${REVIEW_MEMORY_PROPOSAL_LIMITS.proposedMarkdownChars.toLocaleString('en-US')} characters.
 
 Platform: ${input.platform}
 Repository: ${input.repoFullName}
@@ -188,17 +188,10 @@ export function validateReviewMemoryProposalDraft(
       'Review Memory proposal must not mention Kilo, Review Memory, feedback systems, or LLMs.'
     );
   }
-  assertProposalFieldWithinLimit('title', draft.title, REVIEW_MEMORY_PROPOSAL_LIMITS.titleChars);
-  assertProposalFieldWithinLimit(
-    'rationale',
-    draft.rationale,
-    REVIEW_MEMORY_PROPOSAL_LIMITS.rationaleChars
-  );
-  assertProposalFieldWithinLimit(
-    'proposedMarkdown',
-    draft.proposedMarkdown,
-    REVIEW_MEMORY_PROPOSAL_LIMITS.proposedMarkdownChars
-  );
+  const { titleChars, rationaleChars, proposedMarkdownChars } = REVIEW_MEMORY_PROPOSAL_LIMITS;
+  assertProposalFieldWithinLimit('title', draft.title, titleChars);
+  assertProposalFieldWithinLimit('rationale', draft.rationale, rationaleChars);
+  assertProposalFieldWithinLimit('proposedMarkdown', draft.proposedMarkdown, proposedMarkdownChars);
   if (draft.evidenceEventIds.length > REVIEW_MEMORY_PROPOSAL_LIMITS.evidenceEventIds) {
     throw new Error(
       `Review Memory proposal cites ${draft.evidenceEventIds.length} evidence events; at most ${REVIEW_MEMORY_PROPOSAL_LIMITS.evidenceEventIds} are allowed.`

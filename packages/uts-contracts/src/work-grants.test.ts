@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { UTS_EXCHANGE_POLICY, UTS_SCOPE_REGISTRY } from './scopes';
 import {
+  BOT_INFERENCE_SCOPES,
   BOT_LAUNCH_PURPOSES,
   BOT_RUNTIME_PROVIDER_BY_PURPOSE,
   BOT_SESSION_APPLICATIONS,
@@ -102,6 +103,17 @@ describe('bot work-grant canonical contract', () => {
           )
         ),
       ]);
+    }
+  });
+
+  it('derives every bot inference scope from the canonical application registry', () => {
+    expect(BOT_INFERENCE_SCOPES).toEqual({
+      slack: 'kilo-gateway:slack.inference',
+      'github-bot': 'kilo-gateway:github-bot.inference',
+      discord: null,
+    });
+    for (const scope of Object.values(BOT_INFERENCE_SCOPES)) {
+      if (scope !== null) expect(UTS_SCOPE_REGISTRY[scope]).toBeDefined();
     }
   });
 

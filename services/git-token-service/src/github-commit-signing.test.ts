@@ -867,6 +867,8 @@ describe('terminal revocation', () => {
       signing_key_kms_key_arn: null,
       signing_public_key: null,
       signing_key_updated_at: null,
+      signing_key_claim_id: null,
+      signing_key_claim_expires_at: null,
     });
     expect(updates.at(-1)).not.toHaveProperty('credential_version');
     expect(updates.at(-1)).toHaveProperty('signing_key_version');

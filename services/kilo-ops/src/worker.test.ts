@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Container, type State } from '@cloudflare/containers';
 import {
+  AE_PROXY_ALLOWLIST,
+  GRAFANA_CONTAINER_ENV,
+  GRAFANA_CONTAINER_PORT,
+} from './container-config';
+import {
   GRAFANA_PROXY_SECRET_HEADER,
   deriveGrafanaProxySecret,
   fingerprintGrafanaProxySecret,
@@ -95,9 +100,11 @@ describe('GrafanaContainer start secret tracking', () => {
     expect(storage.get(GRAFANA_CONTAINER_SECRET_FINGERPRINT_KEY)).toBe(
       await fingerprintGrafanaProxySecret('current-key')
     );
-    expect(
-      (container as unknown as { envVars?: Record<string, string> }).envVars?.GF_SECURITY_SECRET_KEY
-    ).toBe('current-key');
+    const envVars = (container as unknown as { envVars?: Record<string, string> }).envVars;
+    expect(envVars?.GF_SECURITY_SECRET_KEY).toBe('current-key');
+    expect(envVars).toMatchObject(GRAFANA_CONTAINER_ENV);
+    expect(envVars?.KILO_OPS_AE_PROXY_ALLOWLIST).toBe(AE_PROXY_ALLOWLIST);
+    expect(container.defaultPort).toBe(GRAFANA_CONTAINER_PORT);
     expect(forwarded).toHaveLength(1);
     expect(forwarded[0]!.headers.get(GRAFANA_PROXY_SECRET_HEADER)).toBe(
       await deriveGrafanaProxySecret('current-key')

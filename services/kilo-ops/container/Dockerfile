@@ -23,5 +23,6 @@ USER root
 RUN chmod +x /usr/local/bin/kilo-ops-grafana-entrypoint.sh
 USER 472
 
-EXPOSE 3000
+ARG GRAFANA_CONTAINER_PORT=3000
+EXPOSE ${GRAFANA_CONTAINER_PORT}
 ENTRYPOINT ["/usr/local/bin/kilo-ops-grafana-entrypoint.sh"]

@@ -5440,7 +5440,7 @@
       "importDescription": "Whakatuwheratia tētahi pēke SSH o Kilo kia arotake i ōna ihirangi i mua i te kawemai.",
       "noFile": "Kāore he kōnae pēke i tōkongia",
       "confirmPassphrase": "Whakaūngia te kupuhipa kī",
-      "strengthShort": "Whakamahia kia 8 pūāhua neke atu",
+      "strengthShort": "Whakamahia kia 8 ngā pūāhua neke atu.",
       "strengthGood": "He roa pai · he haumaru ake mēnā 12 pūāhua neke atu",
       "strengthLong": "Kupuhipa kī roa · tiakina ki tētahi wāhi haumaru",
       "mismatch": "Kāore ngā kupuhipa kī e ōrite ana.",

@@ -5440,7 +5440,7 @@
       "importDescription": "Maak 'n Kilo SSH-rugsteun oop om die inhoud daarvan na te gaan voordat jy dit invoer.",
       "noFile": "Geen rugsteunlêer gekies nie",
       "confirmPassphrase": "Bevestig wagfrase",
-      "strengthShort": "Gebruik ten minste 8 karakters",
+      "strengthShort": "Gebruik minstens 8 karakters.",
       "strengthGood": "Goeie lengte · 12 of meer karakters is veiliger",
       "strengthLong": "Lang wagfrase · hou dit op 'n veilige plek",
       "mismatch": "Die wagfrases stem nie ooreen nie.",

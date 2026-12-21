@@ -5440,7 +5440,7 @@
       "importDescription": "Nyiss meg egy Kilo SSH biztonsági mentést, hogy importálás előtt átnézd a tartalmát.",
       "noFile": "Nincs kiválasztott biztonsági mentésfájl",
       "confirmPassphrase": "Jelmondat megerősítése",
-      "strengthShort": "Használj legalább 8 karaktert",
+      "strengthShort": "Használjon legalább 8 karaktert.",
       "strengthGood": "Jó hossz · 12 vagy több karakter biztonságosabb",
       "strengthLong": "Hosszú jelmondat · tartsd biztonságos helyen",
       "mismatch": "A jelmondatok nem egyeznek.",

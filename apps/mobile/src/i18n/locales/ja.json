@@ -5353,7 +5353,7 @@
       "importDescription": "Kilo SSHバックアップを開いて、読み込む前に内容を確認します。",
       "noFile": "バックアップファイルが選択されていません",
       "confirmPassphrase": "パスフレーズを確認",
-      "strengthShort": "8文字以上を使用してください",
+      "strengthShort": "8文字以上使用してください。",
       "strengthGood": "適切な長さです · 12文字以上がより安全です",
       "strengthLong": "長いパスフレーズ · 安全な場所に保管してください",
       "mismatch": "パスフレーズが一致しません。",

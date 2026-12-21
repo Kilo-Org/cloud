@@ -5354,7 +5354,7 @@
       "importDescription": "Buka sandaran Kilo SSH untuk menyemak kandungannya sebelum mengimport.",
       "noFile": "Tiada fail sandaran dipilih",
       "confirmPassphrase": "Sahkan frasa laluan",
-      "strengthShort": "Guna sekurang-kurangnya 8 aksara",
+      "strengthShort": "Gunakan sekurang-kurangnya 8 aksara.",
       "strengthGood": "Panjang yang baik · 12 aksara atau lebih adalah lebih selamat",
       "strengthLong": "Frasa laluan panjang · simpan di tempat yang selamat",
       "mismatch": "Frasa laluan tidak sepadan.",

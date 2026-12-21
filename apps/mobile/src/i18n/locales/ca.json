@@ -5534,7 +5534,7 @@
       "importDescription": "Obre una còpia de seguretat SSH de Kilo per revisar-ne el contingut abans d'importar-la.",
       "noFile": "No s'ha seleccionat cap fitxer de còpia de seguretat",
       "confirmPassphrase": "Confirma la frase de contrasenya",
-      "strengthShort": "Utilitza com a mínim 8 caràcters",
+      "strengthShort": "Utilitza almenys 8 caràcters.",
       "strengthGood": "Bona longitud · 12 caràcters o més és més segur",
       "strengthLong": "Frase de contrasenya llarga · guarda-la en un lloc segur",
       "mismatch": "Les frases de contrasenya no coincideixen.",

@@ -760,10 +760,9 @@ describe('privacy deny-list', () => {
           continue;
         }
         for (const key of Object.keys(def.shape)) {
-          expect(
-            isProhibitedPropertyKey(key, analyticsCarveOutKeys(name)),
-            `${name}.${key}`
-          ).toBe(false);
+          expect(isProhibitedPropertyKey(key, analyticsCarveOutKeys(name)), `${name}.${key}`).toBe(
+            false
+          );
         }
       }
     }

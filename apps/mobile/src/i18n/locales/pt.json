@@ -5628,7 +5628,7 @@
       "importDescription": "Abra uma cópia de segurança SSH do Kilo para rever o conteúdo antes de importar.",
       "noFile": "Nenhum ficheiro de cópia de segurança selecionado",
       "confirmPassphrase": "Confirmar frase-passe",
-      "strengthShort": "Use pelo menos 8 caracteres",
+      "strengthShort": "Utilize pelo menos 8 caracteres.",
       "strengthGood": "Bom comprimento · 12 ou mais caracteres é mais seguro",
       "strengthLong": "Frase-passe longa · guarde-a num local seguro",
       "mismatch": "As frases-passe não coincidem.",

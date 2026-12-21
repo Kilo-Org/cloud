@@ -5534,7 +5534,7 @@
       "importDescription": "Otvori Kilo SSH rezervnu kopiju da pregledaš njen sadržaj pre uvoza.",
       "noFile": "Nije izabrana datoteka rezervne kopije",
       "confirmPassphrase": "Potvrdi pristupnu frazu",
-      "strengthShort": "Koristi najmanje 8 znakova",
+      "strengthShort": "Koristite najmanje 8 znakova.",
       "strengthGood": "Dobra dužina · 12 ili više znakova je bezbednije",
       "strengthLong": "Duga pristupna fraza · čuvaj je na bezbednom mestu",
       "mismatch": "Pristupne fraze se ne poklapaju.",

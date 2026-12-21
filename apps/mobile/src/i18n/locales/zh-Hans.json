@@ -5352,7 +5352,7 @@
       "importDescription": "打开 Kilo SSH 备份，在导入前查看其内容。",
       "noFile": "未选择备份文件",
       "confirmPassphrase": "确认口令",
-      "strengthShort": "请至少使用 8 个字符",
+      "strengthShort": "请使用至少 8 个字符。",
       "strengthGood": "长度良好 · 12 个或更多字符更安全",
       "strengthLong": "口令较长 · 请妥善保管",
       "mismatch": "两次输入的口令不一致。",

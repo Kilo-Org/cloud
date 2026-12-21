@@ -5440,7 +5440,7 @@
       "importDescription": "ከመግባቱ በፊት ይዘቱን ለመገምገም የ Kilo SSH ምትኬ ይክፈቱ።",
       "noFile": "የምትኬ ፋይል አልተመረጠም",
       "confirmPassphrase": "የይለፍ ሐረግ አረጋግጥ",
-      "strengthShort": "ቢያንስ 8 ቁምፊዎችን ይጠቀሙ",
+      "strengthShort": "ቢያንስ 8 ቁምፊዎችን ይጠቀሙ።",
       "strengthGood": "ጥሩ ርዝመት · 12 ወይም ከዚያ በላይ ቁምፊዎች ይበልጥ ደህንነቱ የተጠበቀ ነው",
       "strengthLong": "ረጅም የይለፍ ሐረግ · ደህንነቱ በተጠበቀ ቦታ ያስቀምጡት",
       "mismatch": "የይለፍ ሐረጎቹ አይዛመዱም።",

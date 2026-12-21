@@ -5440,7 +5440,7 @@
       "importDescription": "Sokafy ny tahiry SSH Kilo mba hijery ny ao anatiny alohan'ny fampidirana.",
       "noFile": "Tsy misy rakitra tahiry voafidy",
       "confirmPassphrase": "Hamafiso ny andian-teny miafina",
-      "strengthShort": "Ampiasao farafahakeliny 8 tarehintsoratra",
+      "strengthShort": "Mampiasà farafahakeliny 8 tarehintsoratra.",
       "strengthGood": "Halava tsara · 12 na mihoatra tarehintsoratra no azo antoka kokoa",
       "strengthLong": "Andian-teny miafina lava · tehirizo any amin'ny toerana azo antoka",
       "mismatch": "Tsy mifanaraka ny andian-teny miafina.",

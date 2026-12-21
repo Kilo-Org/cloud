@@ -5440,7 +5440,7 @@
       "importDescription": "Buksan ang isang Kilo SSH backup para tingnan ang mga nilalaman nito bago i-import.",
       "noFile": "Walang napiling backup file",
       "confirmPassphrase": "Kumpirmahin ang passphrase",
-      "strengthShort": "Gumamit ng hindi bababa sa 8 character",
+      "strengthShort": "Gumamit ng hindi bababa sa 8 karakter.",
       "strengthGood": "Magandang haba · mas ligtas ang 12 o higit pang character",
       "strengthLong": "Mahaba ang passphrase · itabi ito sa ligtas na lugar",
       "mismatch": "Hindi magkatugma ang mga passphrase.",

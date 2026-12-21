@@ -27,16 +27,9 @@ export function translate(key: string, options?: TOptions): string {
   return glanceableTranslate(key, options);
 }
 
-let lastPublishedSnapshot: GlanceableAgentsSnapshot | null = null;
-
-/** Remember the snapshot the last publication carried, for a later redraw. */
-export function noteWidgetSnapshot(snapshot: GlanceableAgentsSnapshot): void {
-  lastPublishedSnapshot = snapshot;
-}
-
-/** The last published snapshot, or the one the native mirror holds after a JS restart. */
+/** The authoritative widget snapshot held by native storage. */
 export function lastWidgetSnapshot(): GlanceableAgentsSnapshot | null {
-  return lastPublishedSnapshot ?? getStoredWidgetSnapshot();
+  return getStoredWidgetSnapshot();
 }
 
 /** The widget props for `snapshot`, with the deadline and staleness checks every redraw runs. */
@@ -53,7 +46,7 @@ export function widgetPropsFor(snapshot: GlanceableAgentsSnapshot): AndroidWidge
 
 /** A delayed render must check the current snapshot and its deadline, not cached props. */
 export function getCurrentWidgetProps(): AndroidWidgetProps | null {
-  const snapshot = lastPublishedSnapshot ?? getLastHomeWidgetData()?.snapshot ?? null;
+  const snapshot = getStoredWidgetSnapshot() ?? getLastHomeWidgetData()?.snapshot ?? null;
   return snapshot === null ? null : widgetPropsFor(snapshot);
 }
 
@@ -63,9 +56,4 @@ export function renderWidgetNow(props: AndroidWidgetProps): void {
     renderWidget: info =>
       renderActiveAgentsWidget(getCurrentWidgetProps() ?? props, info, isWidgetRtl()),
   });
-}
-
-/** Test-only: drop the remembered snapshot without touching the native mirror. */
-export function _resetWidgetRenderForTests(): void {
-  lastPublishedSnapshot = null;
 }

@@ -1216,6 +1216,28 @@ describe('androidSink widget publish and end', () => {
     expect(runningCount()).toBe('1');
   });
 
+  it('renders a native privacy blank immediately over an earlier publish', () => {
+    androidSink.publish(MIXED);
+    expect(runningCount()).toBe('4');
+
+    const privacy = snapshotFor([], MIXED.revision + 1, 'privacy');
+    mocks.native.setWidgetSnapshot(JSON.stringify(privacy), 0);
+
+    expect(getCurrentWidgetProps()?.statusLine).toBe('Open Kilo to see agents');
+    expect(getCurrentWidgetProps()?.countLines).toEqual([]);
+  });
+
+  it('renders a restored native snapshot immediately over an earlier publish', () => {
+    androidSink.publish(MIXED);
+    expect(runningCount()).toBe('4');
+
+    const restored = snapshotFor([{ status: 'busy' }], MIXED.revision + 1);
+    mocks.native.setWidgetSnapshot(JSON.stringify(restored), Date.parse(restored.expiresAt));
+
+    expect(runningCount()).toBe('1');
+    expect(getCurrentWidgetProps()?.statusLine).toBeNull();
+  });
+
   it('publishes the last-known time and retained counts through the native bridge', async () => {
     androidSink.startOrUpdate(MIXED, CTX);
     await flushAsync();

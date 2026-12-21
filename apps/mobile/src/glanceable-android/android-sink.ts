@@ -32,14 +32,7 @@ import {
 } from './live-update';
 import { cardAction, cardFor } from './notification-card';
 import { isNotificationPermissionGranted } from './permission';
-import {
-  _resetWidgetRenderForTests,
-  lastWidgetSnapshot,
-  noteWidgetSnapshot,
-  renderWidgetNow,
-  translate,
-  widgetPropsFor,
-} from './widget-render';
+import { lastWidgetSnapshot, renderWidgetNow, translate, widgetPropsFor } from './widget-render';
 
 // Re-exported because the approve task and the widget suite import them from the
 // sink; the notice state itself lives in `@/lib/glanceable/action-notice`.
@@ -309,7 +302,6 @@ export const androidSink: GlanceableSink = {
   publish(snapshot) {
     // A zero needs-input snapshot ends the ask the notice belongs to.
     pruneActionNotice(snapshot);
-    noteWidgetSnapshot(snapshot);
     // The native card survives a JS restart. Read the durable posted-channel
     // marker before it is overwritten and adopt the kind it recorded, so a
     // needs-input card that is already in the shade does not alert again on the
@@ -378,7 +370,6 @@ export const androidSink: GlanceableSink = {
 
 /** Test-only: drop JS state without touching Android-owned storage or deadlines. */
 export function _resetAndroidSinkForTests(): void {
-  _resetWidgetRenderForTests();
   notificationActive = false;
   notificationKind = null;
   storedKindAdopted = false;

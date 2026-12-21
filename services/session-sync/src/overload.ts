@@ -1,16 +1,9 @@
-import { isTransientDurableObjectFailure } from '@kilocode/worker-utils';
+import { isDurableObjectOverloaded, isTransientDurableObjectFailure } from '@kilocode/worker-utils';
 import { fail } from './protocol';
 
 /** The platform may omit flags when an exception crosses an RPC boundary. */
 export function isOverloaded(error: unknown): boolean {
-  if (error === null || typeof error !== 'object') return false;
-  if ('overloaded' in error && error.overloaded === true) return true;
-  if (!('message' in error) || typeof error.message !== 'string') return false;
-  return (
-    error.message.startsWith('Durable Object is overloaded.') ||
-    error.message ===
-      'Your account is generating too much load on Durable Objects. Please back off and try again later.'
-  );
+  return isDurableObjectOverloaded(error);
 }
 
 /** True for overloads and transient Durable Object resets or transport failures. */

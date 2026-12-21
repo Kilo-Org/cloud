@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import en from './locales/en.json';
+import { pushFallbackCopy } from './push-copy';
 import { localizedPushParams, SECURITY_FINDING_SEVERITY_KEYS } from './push-params';
 
 const FINDING_KEY = 'internal.securityFindingNew';
@@ -69,6 +70,75 @@ describe('localizedPushParams', () => {
 });
 
 const ENGLISH_SEVERITIES = severityCatalogSchema.parse(en).internal.securityFindingSeverity;
+
+describe('pushFallbackCopy', () => {
+  it('renders internal fallbacks from the English catalog instead of a second copy', () => {
+    expect(
+      pushFallbackCopy({
+        data: { type: 'low_balance', organizationId: 'org-1' },
+        i18nKey: 'internal.lowBalance',
+        i18nParams: { organizationName: 'Acme', minimumBalanceUsd: '5' },
+      })
+    ).toEqual({
+      title: en.internal.lowBalance.title,
+      body: en.internal.lowBalance.body
+        .replace('{{organizationName}}', 'Acme')
+        .replace('{{minimumBalanceUsd}}', '5'),
+    });
+
+    expect(
+      pushFallbackCopy({
+        data: {
+          type: 'security_finding',
+          findingId: 'finding-1',
+          scope: 'org-1',
+        },
+        i18nKey: 'internal.securityFindingNew',
+        i18nParams: FINDING_PARAMS,
+      })
+    ).toEqual({
+      title: en.internal.securityFindingNew.title.replace('{{severity}}', ENGLISH_SEVERITIES.high),
+      body: en.internal.securityFinding.body
+        .replace('{{findingTitle}}', FINDING_PARAMS.findingTitle)
+        .replace('{{repoFullName}}', FINDING_PARAMS.repoFullName),
+    });
+  });
+
+  it('keeps an unknown security severity raw and falls back to generic copy for a missing key', () => {
+    const finding = pushFallbackCopy({
+      data: {
+        type: 'security_finding',
+        findingId: 'finding-1',
+        scope: 'org-1',
+      },
+      i18nKey: 'internal.securityFindingNew',
+      i18nParams: { ...FINDING_PARAMS, severity: 'moderate' },
+    });
+    expect(finding.title).toBe(
+      en.internal.securityFindingNew.title.replace('{{severity}}', 'moderate')
+    );
+
+    const sessionReady = pushFallbackCopy({
+      data: { type: 'cloud_agent_session', cliSessionId: 'ses_1', category: 'status' },
+      i18nKey: 'sessionReady',
+      i18nParams: { sessionTitle: 'Kilo session ready' },
+    });
+    expect(sessionReady).toEqual({
+      title: 'Kilo session ready',
+      body: en.sessionReady.body,
+    });
+
+    expect(
+      pushFallbackCopy({
+        data: { type: 'low_balance', organizationId: 'org-1' },
+        i18nKey: 'internal.missing',
+      })
+    ).toEqual({
+      title: en.generic.title,
+      body: en.generic.body.lowBalance,
+    });
+  });
+});
 
 describe('shipped severity copy', () => {
   it('translates a known severity to the words the catalog holds', () => {

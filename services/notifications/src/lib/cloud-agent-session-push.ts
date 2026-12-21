@@ -13,6 +13,7 @@ import {
   type SendSessionReadyNotificationParams,
   type SendSessionReadyNotificationResult,
 } from '@kilocode/notifications';
+import { pushFallbackCopy } from '@kilocode/notifications/i18n';
 
 type CloudAgentNotificationSession = {
   title: string | null;
@@ -289,13 +290,22 @@ export async function dispatchSessionReadyPush(
     session => {
       const title =
         sanitizeTitle(parsed.title ?? null) ?? sanitizeTitle(session.title) ?? 'Kilo session ready';
+      const i18nKey = SESSION_READY_I18N_KEY;
+      const i18nParams = { sessionTitle: title };
       return {
         presenceContext: presenceContextForPlatform('app'),
         idempotencyKey: `cloud-agent:${parsed.cliSessionId}:session-ready`,
-        title,
-        body: 'Your Kilo session is ready to control from your phone',
-        i18nKey: SESSION_READY_I18N_KEY,
-        i18nParams: { sessionTitle: title },
+        ...pushFallbackCopy({
+          data: {
+            type: 'cloud_agent_session',
+            cliSessionId: parsed.cliSessionId,
+            category: 'status',
+          },
+          i18nKey,
+          i18nParams,
+        }),
+        i18nKey,
+        i18nParams,
         category: 'status',
       };
     },

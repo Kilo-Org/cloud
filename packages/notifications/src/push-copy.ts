@@ -1,5 +1,6 @@
 import { translatePush } from './i18n';
 import en from './locales/en.json';
+import { localizedPushParams } from './push-params';
 import { type AccountSecurityEvent, type PushData } from './push-data';
 import {
   ACCOUNT_SECURITY_BODY_LEAF,
@@ -8,6 +9,8 @@ import {
   accountSecurityPushI18nKey,
   type AccountSecurityPushContext,
   GENERIC_PUSH_TITLE_KEY,
+  pushBodyCatalogKey,
+  pushTitleCatalogKey,
   SECURITY_LIFECYCLE_BODY_LEAF,
 } from './push-i18n-keys';
 import { type AccountSecurityOrigin } from './rpc-schemas';
@@ -79,6 +82,26 @@ export function genericPushContentForPushData(
   return {
     title: genericPushTitle(locale),
     body: translatePush(locale, `generic.body.${leaf}`, undefined, en.generic.body[leaf]),
+  };
+}
+
+/**
+ * The stored English fallback copy for a push, rendered through the same
+ * catalog key mapping and severity localization the notification channel uses.
+ * A producer stores this on the push so a history row can show the text when
+ * the reader's catalog cannot resolve `i18nKey`; deriving it from the catalog
+ * keeps that fallback from drifting when the English copy changes.
+ */
+export function pushFallbackCopy(input: {
+  data: PushData;
+  i18nKey: string;
+  i18nParams?: Record<string, string>;
+}): { title: string; body: string } {
+  const params = localizedPushParams('en', input.i18nKey, input.i18nParams);
+  const generic = genericPushContentForPushData(input.data, 'en');
+  return {
+    title: translatePush('en', pushTitleCatalogKey(input.i18nKey), params, generic.title),
+    body: translatePush('en', pushBodyCatalogKey(input.i18nKey), params, generic.body),
   };
 }
 

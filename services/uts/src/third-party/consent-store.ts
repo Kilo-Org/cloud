@@ -141,7 +141,9 @@ export async function grantConsent(
     recent?: boolean | null;
     passkey?: boolean | null;
   }>(sql`
-    WITH existing_consent AS (
+    -- Materialized so the shared row lock is taken in this CTE rather than inlined into the
+    -- scalar subquery the outer SELECT uses to read the consent id.
+    WITH existing_consent AS MATERIALIZED (
       SELECT id FROM ${thirdPartyConsents}
       WHERE account_id = ${session.accountId} AND client_id = ${clientId}
         AND org_id IS NOT DISTINCT FROM ${orgId}::uuid AND scopes = ${sql.param(scopes)}::text[]

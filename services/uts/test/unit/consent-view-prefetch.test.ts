@@ -20,6 +20,17 @@ import { identityStoreThirdParty, thirdPartyAccess } from '../../src/third-party
 const dialect = new PgDialect();
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
 
+type SelectStub = {
+  from(): SelectStub;
+  where(): SelectStub;
+  orderBy(): SelectStub;
+  limit(): SelectStub;
+  then(
+    onFulfilled?: (rows: unknown[]) => unknown,
+    onRejected?: (reason: unknown) => unknown
+  ): Promise<unknown>;
+};
+
 type ViewRow = {
   last_organization?: string | null;
   has_fresh_gate_step_up?: boolean;
@@ -77,7 +88,7 @@ function fakeStore(options: {
       return { rows: await runQuery(), rowCount: 1 };
     },
     select: () => {
-      const select = {
+      const select: SelectStub = {
         from() {
           return select;
         },
@@ -610,6 +621,7 @@ describe('grant consent folded statements', () => {
     const combined = fake.statements.find(statement =>
       statement.text.includes('WITH existing_consent AS')
     );
+    expect(combined?.text).toContain('WITH existing_consent AS MATERIALIZED');
     expect(combined?.text).toContain('(SELECT id FROM existing_consent LIMIT 1)');
     expect(combined?.text).toContain('FOR SHARE');
     expect(fake.statements.some(statement => statement.text.includes('WITH pass AS'))).toBe(false);

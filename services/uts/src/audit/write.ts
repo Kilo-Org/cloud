@@ -65,10 +65,28 @@ export async function writeAuditEventWithNotice(
   notice: { accountId: string; kind: string; details: Record<string, unknown> }
 ): Promise<string> {
   const eventId = crypto.randomUUID();
+  const envelope = {
+    specversion: '1.0',
+    id: eventId,
+    source: `kilo:uts:${input.environment}`,
+    type: input.type,
+    datacontenttype: 'application/json',
+    data: {
+      classUid: input.classUid,
+      activityId: input.activityId,
+      outcome: input.outcome,
+      actor: input.actor ?? { kind: 'user', id: input.accountId },
+      ...(input.outcomeDetail != null ? { outcomeDetail: input.outcomeDetail } : {}),
+    },
+  };
   await tx.execute(sql`
     WITH audit_event AS (
       INSERT INTO ${auditEvents} (event_id, event_type, account_id, event)
-      VALUES ${auditInsertRow(eventId, input)}
+      VALUES (${eventId}, ${input.type}, ${input.accountId},
+        jsonb_set(${JSON.stringify(envelope)}::jsonb, '{data,attributes}',
+          jsonb_strip_nulls(${JSON.stringify(input.attributes)}::jsonb)) || jsonb_build_object(
+            'time', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+          ))
       RETURNING event_id
     )
     INSERT INTO ${notices} (account_id, kind, details, audit_event_id)

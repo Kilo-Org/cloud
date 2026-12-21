@@ -27,7 +27,7 @@ import {
   isPagesMemberSearchProofFor,
   verifyPagesMemberSearchProof,
 } from '@/lib/pages-auth/pages-member-search-proof';
-import { getUserAuthProviders } from '@/lib/user';
+import { getUserAuthProviders, readAccountMailboxProofQuarantine } from '@/lib/user';
 import { POST } from './route';
 
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
@@ -49,6 +49,7 @@ jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
 
 jest.mock('@/lib/user', () => ({
   getUserAuthProviders: jest.fn(),
+  readAccountMailboxProofQuarantine: jest.fn(),
 }));
 
 jest.mock('@/lib/internal-api-auth', () => ({
@@ -60,6 +61,7 @@ jest.mock('@/lib/internal-api-auth', () => ({
 
 const mockedFindUserById = jest.mocked(findUserById);
 const mockedGetUserAuthProviders = jest.mocked(getUserAuthProviders);
+const mockedReadAccountMailboxProofQuarantine = jest.mocked(readAccountMailboxProofQuarantine);
 const mockedIsUserBlacklistedByDomain = jest.mocked(isUserBlacklistedByDomain);
 const mockedGetProfileOrganizations = jest.mocked(getProfileOrganizations);
 
@@ -111,12 +113,14 @@ function acceptSts() {
   );
 }
 
-/** Provider rows as the route reads them; `provider`, `email`, and `hosted_domain` matter. */
+/** Provider rows as the route reads them, including the legacy mailbox-proof fields. */
 const providerRows = (...rows: [provider: string, email: string, hostedDomain?: string | null][]) =>
   rows.map(([provider, email, hosted_domain = null]) => ({
     provider,
     email,
     hosted_domain,
+    provider_account_id: `${provider}-${email}`,
+    uts_import_proof: null,
   })) as never;
 
 /**
@@ -209,6 +213,10 @@ beforeEach(() => {
   mockedGetUserAuthProviders.mockResolvedValue(
     providerRows(['google', 'ada@kilo.test', 'kilo.test'])
   );
+  mockedReadAccountMailboxProofQuarantine.mockResolvedValue({
+    quarantined: false,
+    handoffReceipts: [],
+  });
 });
 
 afterEach(() => {
@@ -415,6 +423,66 @@ describe('POST /api/pages-auth/exchange', () => {
         expect('verified_email' in user).toBe(false);
       });
     });
+
+    test.each(exchanges)(
+      'omits verified_email while the account is quarantined for %s',
+      async (_kind, send) => {
+        mockedReadAccountMailboxProofQuarantine.mockResolvedValueOnce({
+          quarantined: true,
+          handoffReceipts: [],
+        });
+
+        const response = await send();
+
+        expect(response.status).toBe(200);
+        const { user } = await response.json();
+        expect(user).toEqual({ id: 'user-1', name: 'Ada Lovelace', image_url: null });
+        expect('verified_email' in user).toBe(false);
+      }
+    );
+
+    test.each(exchanges)(
+      'omits verified_email for an untrusted proof observation for %s',
+      async (_kind, send) => {
+        mockedGetUserAuthProviders.mockResolvedValueOnce([
+          {
+            provider: 'google',
+            email: 'ada@kilo.test',
+            hosted_domain: 'kilo.test',
+            provider_account_id: 'google-1',
+            uts_import_proof: { observedAt: '2026-01-01T00:00:00.000Z' },
+          },
+        ] as never);
+
+        const response = await send();
+
+        expect(response.status).toBe(200);
+        const { user } = await response.json();
+        expect('verified_email' in user).toBe(false);
+      }
+    );
+
+    test.each(exchanges)(
+      'omits verified_email while a handoff receipt withdraws proof for %s',
+      async (_kind, send) => {
+        mockedReadAccountMailboxProofQuarantine.mockResolvedValueOnce({
+          quarantined: false,
+          handoffReceipts: [
+            {
+              provider: 'google',
+              providerAccountId: 'google-ada@kilo.test',
+              receiptAt: '2026-01-01T00:05:00.000Z',
+            },
+          ],
+        });
+
+        const response = await send();
+
+        expect(response.status).toBe(200);
+        const { user } = await response.json();
+        expect('verified_email' in user).toBe(false);
+      }
+    );
   });
 
   describe('image_url', () => {

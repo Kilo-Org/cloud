@@ -273,7 +273,11 @@ import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-se
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { hasPagesVerifiedPrimaryAddress } from '@/lib/pages-auth/pages-verified-email';
 import { deleteUserBrowserAuthorities } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { hasProvenPrimaryAddress, type MailboxHandoffReceipt } from '@/lib/user/verified-address';
+import {
+  hasProvenPrimaryAddress,
+  type MailboxHandoffReceipt,
+  type MailboxMethod,
+} from '@/lib/user/verified-address';
 import {
   deleteAllOwnedByUserIdPages,
   OWNED_BY_USER_DELETE_PAGE_SIZE,
@@ -785,7 +789,7 @@ async function recordSignupImpactTracking(args: {
   }
 }
 
-type MailboxProofQuarantine = {
+export type MailboxProofQuarantine = {
   quarantined: boolean;
   handoffReceipts: MailboxHandoffReceipt[];
 };
@@ -892,6 +896,25 @@ export async function accountHasVerifiedPrimaryAddress(userId: string): Promise<
   return (await accountMailboxProofStanding(db, user)).verified;
 }
 
+/** Reads the account's mailbox-proof quarantine state from the primary database. */
+export async function readAccountMailboxProofQuarantine(
+  userId: string
+): Promise<MailboxProofQuarantine> {
+  return readMailboxProofQuarantine(db, userId);
+}
+
+/**
+ * Reads the mailbox-proof standing of a user with an already-loaded provider list. Passes the
+ * primary database and enforces quarantine, handoff receipts, and production proof observations.
+ */
+export async function userMailboxProofStanding(
+  user: Pick<User, 'id' | 'google_user_email'>,
+  providers?: readonly MailboxMethod[]
+): Promise<MailboxStanding> {
+  if (providers !== undefined) return mailboxProofStanding(db, user, providers);
+  return accountMailboxProofStanding(db, user);
+}
+
 /** The settled state of a verified WorkOS identity on an existing account. */
 export type WorkosSettlement = {
   outcome: 'settled';
@@ -932,6 +955,9 @@ export async function settleWorkosMethod(
   args: CreateOrUpdateUserArgs,
   { proof, workosConnectionId }: WorkosSettlementOptions
 ): Promise<WorkosSettlement> {
+  // Read the quarantine state before removing provider rows: handoff receipts and
+  // correction rows cascade with the methods they reference.
+  const quarantine = await readMailboxProofQuarantine(tx, user.id);
   // oxlint-disable-next-line drizzle/credential-delete-owner -- workos-relink
   const removed = await tx
     .delete(user_auth_provider)
@@ -941,14 +967,23 @@ export async function settleWorkosMethod(
       provider_account_id: user_auth_provider.provider_account_id,
       email: user_auth_provider.email,
       hosted_domain: user_auth_provider.hosted_domain,
+      uts_import_proof: user_auth_provider.uts_import_proof,
     });
   const alreadyLinked = removed.some(
     row => row.provider === args.provider && row.provider_account_id === args.provider_account_id
   );
+  const servingProduction = utsBrowserSessionServingEnvironment() === 'production';
   const claimsUnprovenAccount =
     !alreadyLinked &&
     (removed.length === 0 ||
-      removed.some(row => !hasPagesVerifiedPrimaryAddress(user.google_user_email, [row])));
+      quarantine?.quarantined === true ||
+      removed.some(
+        row =>
+          !hasPagesVerifiedPrimaryAddress(user.google_user_email, [row], {
+            servingProduction,
+            handoffReceipts: quarantine?.handoffReceipts ?? [],
+          })
+      ));
   const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
   const backfilledName =
     args.hosted_domain !== null
@@ -1240,7 +1275,7 @@ export async function createOrUpdateUser(
     // sign-in keeps the DIFFERENT-OAUTH refusal below.
     //
     // Linking into an existing account also requires that the account holds a
-    // method that verified its primary address (`hasVerifiedPrimaryAddress`).
+    // method that proved its primary address under the mailbox-proof rules.
     // An account with no provider row predates provider rows or follows an
     // admin reset, and the email auto-link is its only way in, so it counts.
     // Sign-in through the account's own provider resolves by provider identity

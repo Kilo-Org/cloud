@@ -73,6 +73,7 @@ import {
   findUserByEmailCaseInsensitive,
   getUserAuthProviders,
   linkAccountToExistingUser,
+  userMailboxProofStanding,
 } from '@/lib/user';
 import {
   createPendingLink,
@@ -83,7 +84,6 @@ import {
 } from '@/lib/auth/pending-link';
 import { authorizeSignInMethodChange } from '@/lib/auth/sign-in-method-change';
 import { googleEmailIsAuthoritative } from '@kilocode/uts-contracts';
-import { hasVerifiedPrimaryAddress } from '@/lib/user/verified-address';
 import {
   claimOpenAiLink,
   LEGACY_OAUTH_PKCE_COOKIE,
@@ -1738,11 +1738,12 @@ const baseAuthOptions = {
               );
             } else {
               const providers = await getUserAuthProviders(collision.id);
+              const collisionStanding = await userMailboxProofStanding(collision, providers);
               if (
                 !providers.some(p => p.provider === 'github') &&
                 !(providers.length === 1 && providers[0].provider === 'fake-login') &&
-                (providers.length === 0 ||
-                  hasVerifiedPrimaryAddress(collision.google_user_email, providers))
+                ((providers.length === 0 && !collisionStanding.quarantined) ||
+                  collisionStanding.verified)
               ) {
                 githubMailboxProof = await githubCallbackProvesEmail(
                   account,

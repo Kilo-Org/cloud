@@ -54,10 +54,6 @@ const config = {
   observability: { enabled: false },
   vars: {
     ENVIRONMENT: 'staging',
-    USER_TENANT_SESSIONS: source.vars.USER_TENANT_SESSIONS,
-    USER_TENANT_BYTES: source.vars.USER_TENANT_BYTES,
-    ORGANIZATION_TENANT_SESSIONS: source.vars.ORGANIZATION_TENANT_SESSIONS,
-    ORGANIZATION_TENANT_BYTES: source.vars.ORGANIZATION_TENANT_BYTES,
   },
   ratelimits: limiterConfig(manifest.runID),
   analytics_engine_datasets: [

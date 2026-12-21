@@ -283,9 +283,6 @@ export function buildGitLabProjectAccessTokenAad(input: GitLabProjectAccessToken
   });
 }
 
-/** The UTS scope of one GitLab project-exact credential read through a durable workflow grant. */
-export const GITLAB_CREDENTIALS_READ_SCOPE = 'git-token-service:gitlab.credentials.read';
-
 /** The integration metadata key that holds the integration's durable `git-forge` grant. */
 export const GITLAB_FORGE_GRANT_METADATA_KEY = 'uts_forge_grant';
 

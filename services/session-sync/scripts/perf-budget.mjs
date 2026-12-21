@@ -3,6 +3,15 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 
+export const budgetLimits = Object.freeze({
+  hardLimitDefaultUSD: 50,
+  hardLimitMinUSD: 50,
+  hardLimitMaxUSD: 100,
+  minimumDelayedBillingReserveUSD: 10,
+  cloudflareHeadroomUSD: 5,
+  vmCapUSD: 5,
+});
+
 const quantity = z.number().finite().nonnegative();
 const stage = z.strictObject({
   name: z.string(),
@@ -44,9 +53,14 @@ const schema = z.strictObject({
   sqlStorageUSD: quantity,
   analyticsUSD: quantity,
   downstreamLogsUSD: quantity,
-  delayedBillingReserveUSD: quantity.min(10),
+  delayedBillingReserveUSD: quantity.min(budgetLimits.minimumDelayedBillingReserveUSD),
   alreadySpentUSD: quantity,
-  hardLimitUSD: z.number().finite().min(50).max(100).default(50),
+  hardLimitUSD: z
+    .number()
+    .finite()
+    .min(budgetLimits.hardLimitMinUSD)
+    .max(budgetLimits.hardLimitMaxUSD)
+    .default(budgetLimits.hardLimitDefaultUSD),
   workerStoredLogsEnabled: z.literal(false),
   absoluteResourceDeadlineSeconds: z.number().positive().max(900),
 });
@@ -95,7 +109,10 @@ export function forecast(input) {
   const committedCeilingUSD =
     pessimisticCFUSD + vmUSD + plan.alreadySpentUSD + plan.delayedBillingReserveUSD;
   const cloudflareTargetUSD =
-    plan.hardLimitUSD - plan.alreadySpentUSD - plan.delayedBillingReserveUSD - 5;
+    plan.hardLimitUSD -
+    plan.alreadySpentUSD -
+    plan.delayedBillingReserveUSD -
+    budgetLimits.cloudflareHeadroomUSD;
   return {
     version: 1,
     grossNoIncludedAllowances: true,
@@ -116,13 +133,13 @@ export function forecast(input) {
     hardLimitUSD: plan.hardLimitUSD,
     targets: {
       cloudflareUSD: cloudflareTargetUSD,
-      vmUSD: 5,
+      vmUSD: budgetLimits.vmCapUSD,
       delayedReserveUSD: plan.delayedBillingReserveUSD,
     },
     passed:
       committedCeilingUSD <= plan.hardLimitUSD &&
       pessimisticCFUSD <= cloudflareTargetUSD &&
-      vmUSD <= 5,
+      vmUSD <= budgetLimits.vmCapUSD,
     absoluteResourceDeadlineSeconds: plan.absoluteResourceDeadlineSeconds,
     workloadBounds: plan.stages.map(row => ({
       name: row.name,

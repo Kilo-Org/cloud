@@ -47,6 +47,9 @@ export const MAX_MCP_SECRET_VALUE_LENGTH = 8192;
 /** Attach schema caps a remote server URL at 4096 characters. */
 export const MAX_MCP_REMOTE_URL_LENGTH = 4096;
 
+/** Attach schema caps each MCP server timeout at 3600000 ms. */
+export const MAX_MCP_TIMEOUT_MS = 3_600_000;
+
 /** Caps one skill's companion files. */
 export const MAX_RUNTIME_SKILL_COMPANION_FILES =
   RuntimeProfileLimits.MAX_RUNTIME_SKILL_COMPANION_FILES;
@@ -79,6 +82,11 @@ export const MAX_ENCRYPTED_DEK_LENGTH = 684;
  * one.
  */
 export const MAX_MCP_PLAINTEXT_BYTES = 80 * 1024;
+
+/** Validation messages shared by the attach schema and its reason mapper. */
+export const MAX_MCP_SERVERS_MESSAGE = `A session can have at most ${MAX_MCP_SERVERS} MCP servers`;
+export const MAX_MCP_ENTRIES_MESSAGE = `An MCP server can have at most ${MAX_MCP_ENV_OR_HEADERS_PER_SERVER} environment variables or headers`;
+export const MAX_MCP_SERIALIZED_SIZE_MESSAGE = `Serialized MCP configuration exceeds the ${MAX_MCP_PLAINTEXT_BYTES / 1024} KiB limit`;
 
 /** AES-256-GCM frames `encryptedData` with a 16-byte IV and a 16-byte tag. */
 const ENVELOPE_FRAMING_BYTES = 32;
@@ -165,7 +173,7 @@ export function mcpServersRecordSchema<ServerSchema extends z.ZodType>(serverSch
   return z
     .record(z.string().min(1).max(MAX_MCP_SERVER_NAME_LENGTH), serverSchema)
     .refine(servers => Object.keys(servers).length <= MAX_MCP_SERVERS, {
-      message: `A session can have at most ${MAX_MCP_SERVERS} MCP servers`,
+      message: MAX_MCP_SERVERS_MESSAGE,
     })
     .refine(servers => materializedBytes(servers) <= MAX_MCP_PLAINTEXT_BYTES, {
       message: `MCP configuration would materialize more than ${MAX_MCP_PLAINTEXT_BYTES} bytes of plaintext`,
@@ -182,7 +190,7 @@ export function mcpEnvOrHeadersRecordSchema<ValueSchema extends z.ZodType>(
   return z
     .record(z.string().min(1).max(MAX_MCP_ENV_OR_HEADER_KEY_LENGTH), valueSchema)
     .refine(values => Object.keys(values).length <= MAX_MCP_ENV_OR_HEADERS_PER_SERVER, {
-      message: `An MCP server can have at most ${MAX_MCP_ENV_OR_HEADERS_PER_SERVER} environment variables or headers`,
+      message: MAX_MCP_ENTRIES_MESSAGE,
     });
 }
 

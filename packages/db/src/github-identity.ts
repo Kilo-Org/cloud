@@ -15,6 +15,21 @@ export const GitHubIdentityPreconditionSchema = z
 export type GitHubIdentityPrecondition = z.infer<typeof GitHubIdentityPreconditionSchema>;
 export type GitHubIdentityTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
 
+/**
+ * The authenticated GitHub user shared by every identity connection flow.
+ * Unknown provider fields are ignored; the numeric provider id is normalized
+ * to the string stored in user_github_app_tokens.github_user_id.
+ */
+export const GitHubAuthenticatedUserSchema = z.object({
+  id: z
+    .number()
+    .int()
+    .positive()
+    .safe()
+    .transform(id => id.toString()),
+  login: z.string().min(1).max(100),
+});
+
 export class GitHubIdentityConflictError extends Error {
   constructor() {
     super('github_identity_conflict');

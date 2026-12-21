@@ -24,6 +24,7 @@ import { storeGitHubIdentity } from './identity-store';
 import { isGitHubUserSigningKeyEnabled } from './personal-commit-signing';
 import { enqueueGitHubSigningKeyCleanup } from './signing-key-cleanup';
 import {
+  GitHubAuthenticatedUserSchema,
   GitHubIdentityConflictError,
   isExpiredProvidedToken,
   type GitHubIdentityPrecondition,
@@ -34,11 +35,6 @@ const GitHubUserTokenResponseSchema = z.object({
   expires_in: z.number().positive(),
   refresh_token: z.string().min(1),
   refresh_token_expires_in: z.number().positive(),
-});
-
-const GitHubAuthenticatedUserSchema = z.object({
-  id: z.number(),
-  login: z.string().min(1),
 });
 
 type DebugDetail = string | number | boolean;
@@ -150,7 +146,7 @@ export async function exchangeAndStoreGitHubUserAuthorization(input: {
     input.code,
     input.codeVerifier
   );
-  const githubUserId = user.id.toString();
+  const githubUserId = user.id;
   const now = Date.now();
   const result = await storeGitHubIdentity(
     {

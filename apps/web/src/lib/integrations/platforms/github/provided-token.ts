@@ -1,6 +1,7 @@
 import 'server-only';
 import { z } from 'zod';
 import {
+  GitHubAuthenticatedUserSchema,
   GitHubIdentityPreconditionSchema,
   GitHubIdentityConflictError,
 } from '@kilocode/db/github-identity';
@@ -39,11 +40,6 @@ export class ProvidedGitHubTokenError extends Error {
   }
 }
 
-const IdentitySchema = z.object({
-  id: z.number().int().positive().safe(),
-  login: z.string().min(1).max(100),
-});
-
 async function readIdentity(response: Response) {
   if (!response.body) throw new ProvidedGitHubTokenError('temporarily_unavailable');
   const reader = response.body.getReader();
@@ -57,7 +53,9 @@ async function readIdentity(response: Response) {
       if (length > 64 * 1024) throw new ProvidedGitHubTokenError('temporarily_unavailable');
       chunks.push(value);
     }
-    const parsed = IdentitySchema.safeParse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+    const parsed = GitHubAuthenticatedUserSchema.safeParse(
+      JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    );
     if (!parsed.success) throw new ProvidedGitHubTokenError('temporarily_unavailable');
     return parsed.data;
   } finally {
@@ -110,11 +108,11 @@ export async function connectProvidedGitHubToken(
         kilo_user_id: userId,
         github_app_type: 'standard',
         credential_source: 'provided_token',
-        github_user_id: user.id.toString(),
+        github_user_id: user.id,
         github_login: user.login,
         access_token_encrypted: await encryptUserGithubTokenEnvelope(input.token, {
           kiloUserId: userId,
-          githubUserId: user.id.toString(),
+          githubUserId: user.id,
           tokenType: 'access',
         }),
         access_token_expires_at: expiresAt,

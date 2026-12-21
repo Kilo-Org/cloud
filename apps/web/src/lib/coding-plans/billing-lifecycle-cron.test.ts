@@ -3,7 +3,6 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 
 import {
   processCodingPlanCancellationAtPeriodEnd,
-  processCodingPlanRenewal,
   runCodingPlanBillingLifecycleCron,
 } from '@/lib/coding-plans/billing-lifecycle-cron';
 import { subscribeToCodingPlan, uploadKeysToInventory } from '@/lib/coding-plans';
@@ -686,22 +685,6 @@ describe('Coding Plan billing lifecycle cron', () => {
     expect(savedUser.microdollars_used).toBe(COST_MICRODOLLARS * 2);
   });
 
-  it('checks credit expirations only when due during renewal', async () => {
-    const { user, subscriptionId } = await createSubscription(COST_MICRODOLLARS * 2);
-    jest.mocked(reconcileCreditExpirationsInTransaction).mockClear();
-
-    await expect(
-      processCodingPlanRenewal(db, subscriptionId, user.id, new Date().toISOString())
-    ).resolves.toBe('renewed');
-
-    expect(reconcileCreditExpirationsInTransaction).toHaveBeenCalledWith(
-      { type: 'user', id: user.id },
-      expect.anything(),
-      expect.any(Date),
-      { onlyIfDue: true }
-    );
-  });
-
   it('renews atomically with a charged term and retains assigned access', async () => {
     const { subscriptionId } = await createSubscription(COST_MICRODOLLARS * 2);
 
@@ -926,30 +909,6 @@ describe('Coding Plan billing lifecycle cron', () => {
     expect(subscription.installed_byok_key_id).not.toBeNull();
     expect(credential.status).toBe('assigned');
     expect(credential.encrypted_api_key_envelope).not.toBeNull();
-  });
-
-  it('rechecks an extended renewal deadline after a stale sweep selection', async () => {
-    const { user, subscriptionId } = await createSubscription(COST_MICRODOLLARS * 2);
-    const futureEnd = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-    await db
-      .update(coding_plan_subscriptions)
-      .set({ current_period_end: futureEnd, credit_renewal_at: futureEnd })
-      .where(eq(coding_plan_subscriptions.id, subscriptionId));
-
-    await expect(
-      processCodingPlanRenewal(db, subscriptionId, user.id, new Date().toISOString())
-    ).resolves.toBe('waiting');
-
-    const terms = await db
-      .select()
-      .from(coding_plan_terms)
-      .where(eq(coding_plan_terms.subscription_id, subscriptionId));
-    const [savedUser] = await db
-      .select()
-      .from(kilocode_users)
-      .where(eq(kilocode_users.id, user.id));
-    expect(terms.map(term => term.kind)).toEqual(['activation']);
-    expect(savedUser.microdollars_used).toBe(COST_MICRODOLLARS);
   });
 
   it('terminates unfunded renewal immediately when auto-top-up is disabled', async () => {

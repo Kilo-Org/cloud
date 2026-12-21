@@ -1,4 +1,8 @@
-import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import {
+  SESSION_INGEST_RUNTIME_ACTOR,
+  SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import {
@@ -84,7 +88,7 @@ export function identityStoreRuntimeTokens(
     if (
       !Number.isInteger(input.maxLifetimeSeconds) ||
       input.maxLifetimeSeconds < 1 ||
-      input.maxLifetimeSeconds > 300
+      input.maxLifetimeSeconds > SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS
     ) {
       throw new IdentityStoreError('permanent', {
         sqlState: '22023',
@@ -228,7 +232,7 @@ export function identityStoreRuntimeTokens(
       if (row.ended_at !== null || row.parent_expired) {
         result = { outcome: 'parent_ended' };
       } else if (
-        input.workload !== 'cloud-agent-next' ||
+        input.workload !== SESSION_INGEST_RUNTIME_ACTOR ||
         row.environment !== input.environment ||
         row.root_session_id !== input.rootSessionId ||
         row.org_id !== requestedOrgId

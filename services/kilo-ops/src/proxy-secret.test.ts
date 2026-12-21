@@ -8,8 +8,8 @@ import {
 } from './proxy-secret';
 
 describe('deriveGrafanaProxySecret', () => {
-  it('matches the SHA-384 derivation performed by the container entrypoint', async () => {
-    const expected = createHash('sha384')
+  it('matches the SHA-512 derivation performed by the container entrypoint', async () => {
+    const expected = createHash('sha512')
       .update('kilo-ops-grafana-proxy:synthetic-key')
       .digest('hex');
 
@@ -20,7 +20,7 @@ describe('deriveGrafanaProxySecret', () => {
 
 describe('fingerprintGrafanaProxySecret', () => {
   it('identifies the start secret without reusing the header derivation', async () => {
-    const expected = createHash('sha384')
+    const expected = createHash('sha512')
       .update('kilo-ops-grafana-proxy-fingerprint:synthetic-key')
       .digest('hex');
 

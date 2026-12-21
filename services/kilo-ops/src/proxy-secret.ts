@@ -3,15 +3,15 @@ const PROXY_SECRET_FINGERPRINT_DOMAIN = 'kilo-ops-grafana-proxy-fingerprint:';
 
 export const GRAFANA_PROXY_SECRET_HEADER = 'X-Kilo-Ops-Proxy-Secret';
 
-async function sha384Hex(value: string): Promise<string> {
+async function sha512Hex(value: string): Promise<string> {
   const input = new TextEncoder().encode(value);
-  const digest = await crypto.subtle.digest('SHA-384', input);
+  const digest = await crypto.subtle.digest('SHA-512', input);
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 /** Derives the header value the container proxy checks, matching entrypoint.sh. */
 export async function deriveGrafanaProxySecret(secret: string): Promise<string> {
-  return sha384Hex(`${PROXY_SECRET_DOMAIN}${secret}`);
+  return sha512Hex(`${PROXY_SECRET_DOMAIN}${secret}`);
 }
 
 /**
@@ -19,7 +19,7 @@ export async function deriveGrafanaProxySecret(secret: string): Promise<string> 
  * fresh instance can tell which secret the still-running container was started with.
  */
 export async function fingerprintGrafanaProxySecret(secret: string): Promise<string> {
-  return sha384Hex(`${PROXY_SECRET_FINGERPRINT_DOMAIN}${secret}`);
+  return sha512Hex(`${PROXY_SECRET_FINGERPRINT_DOMAIN}${secret}`);
 }
 
 /** Returns a copy of the request with the proxy header set to the derived value. */

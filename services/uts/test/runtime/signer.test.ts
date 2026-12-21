@@ -339,7 +339,7 @@ describe('ID tokens', () => {
     const { current } = await storedState();
     expect(result.kid).toBe(current.kid);
     expect(decodeProtectedHeader(result.token)).toEqual({
-      alg: 'EdDSA',
+      alg: 'ML-DSA-87',
       typ: 'JWT',
       kid: current.kid,
     });

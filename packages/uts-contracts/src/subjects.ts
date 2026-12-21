@@ -1,3 +1,4 @@
+import { ORGANIZATION_ROLES, type OrganizationRole } from '@kilocode/app-shared/organizations';
 import {
   STS_UTS_ACCOUNTS_IMPORT,
   STS_UTS_ACCOUNTS_READ,
@@ -205,9 +206,12 @@ const EmailSchema = z
   .regex(/^[^@\s]+@[^@\s]+$/)
   .refine(value => value === value.toLowerCase(), 'a lower-case address');
 const WorkosIdSchema = z.string().min(1).max(255);
-/** The roles of an organization membership (`uts.org_role`), shared with the scope registry. */
-export const UTS_ORG_ROLES = ['owner', 'admin', 'member', 'billing_manager'] as const;
-export type UtsOrgRole = (typeof UTS_ORG_ROLES)[number];
+/**
+ * The roles of an organization membership (`uts.org_role`), derived from the canonical
+ * `@kilocode/app-shared/organizations` list and shared with the scope registry.
+ */
+export const UTS_ORG_ROLES = ORGANIZATION_ROLES;
+export type UtsOrgRole = OrganizationRole;
 export const OrgRoleSchema = z.enum(UTS_ORG_ROLES);
 
 /**

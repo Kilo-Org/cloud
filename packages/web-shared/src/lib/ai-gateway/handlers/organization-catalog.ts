@@ -42,6 +42,17 @@ export async function usableCustomRouters(params: {
 }
 
 /**
+ * The canonical organization catalog composition for a `listAvailableModels` procedure
+ * result: applies the auto-routing step so listings and validation answer against the
+ * same catalog.
+ */
+export async function withAutoRoutingModels<T extends { data: OpenRouterModelsResponse['data'] }>(
+  result: T
+): Promise<T> {
+  return { ...result, data: await addAutoRoutingModels(result.data) };
+}
+
+/**
  * The member-effective organization catalog composed exactly as `GET /api/v1/models`
  * serves it: organization policy, the auto-routing step, and the custom routers usable in
  * that context.

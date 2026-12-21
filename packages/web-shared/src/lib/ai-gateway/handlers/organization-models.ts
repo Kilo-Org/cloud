@@ -15,12 +15,12 @@ import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token'
 import { decodeJwt } from 'jose';
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { handleOrganizationCatalogRequest } from '@kilocode/web-shared/lib/organizations/organization-settings-route-handler';
-import { addAutoRoutingModels } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-models';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { loadAvailableModelsForOrganization } from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import { getUserFromRuntimeUtsBearer } from '@kilocode/web-shared/lib/user/server';
 import { CATALOG_CACHE_HEADERS } from './catalog-cache-headers';
+import { withAutoRoutingModels } from './organization-catalog';
 import { authorizeBotCatalog } from './bot-catalog-auth';
 import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
 
@@ -149,10 +149,7 @@ async function handleCiBotCatalog(
       headersList: request.headers,
       fromDb: readDb,
     });
-    return NextResponse.json(
-      { ...result, data: await addAutoRoutingModels(result.data) },
-      { headers }
-    );
+    return NextResponse.json(await withAutoRoutingModels(result), { headers });
   } catch {
     return NextResponse.json({ error: 'CI bot catalog unavailable' }, { status: 503, headers });
   }
@@ -188,10 +185,7 @@ async function handleRuntimeCatalog(
     headersList: request.headers,
     fromDb: readDb,
   });
-  return NextResponse.json(
-    { ...result, data: await addAutoRoutingModels(result.data) },
-    { headers }
-  );
+  return NextResponse.json(await withAutoRoutingModels(result), { headers });
 }
 
 export async function handleOrganizationModelsRequest(
@@ -235,10 +229,9 @@ export async function handleOrganizationModelsRequest(
         headersList: request.headers,
         fromDb: readDb,
       });
-      return NextResponse.json(
-        { ...result, data: await addAutoRoutingModels(result.data) },
-        { headers: CATALOG_CACHE_HEADERS.perCaller }
-      );
+      return NextResponse.json(await withAutoRoutingModels(result), {
+        headers: CATALOG_CACHE_HEADERS.perCaller,
+      });
     } catch {
       return NextResponse.json(
         { error: 'Bot catalog unavailable' },
@@ -256,10 +249,7 @@ export async function handleOrganizationModelsRequest(
         organizationId,
         audience: audience.data,
       });
-      return {
-        ...result,
-        data: await addAutoRoutingModels(result.data),
-      };
+      return withAutoRoutingModels(result);
     },
     // A signed organization binds the token to the path organization, as on the
     // other organization routes. A personal token (the mobile app's grant)

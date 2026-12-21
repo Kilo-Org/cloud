@@ -7,8 +7,22 @@ import { handleOrganizationModelValidationRequest } from './organization-model-v
 jest.mock('@kilocode/web-shared/lib/organizations/organization-settings-route-handler', () => ({
   handleOrganizationCatalogRequest: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache', () => ({
+  getCachedRoutingTable: jest.fn(async () => null),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/resolution', () => ({
+  getAutoFreeCandidates: jest.fn(async () => []),
+}));
 
 const mockedHandleTRPCRequest = jest.mocked(handleOrganizationCatalogRequest);
+const { getCachedRoutingTable } = jest.requireMock(
+  '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache'
+);
+const { getAutoFreeCandidates } = jest.requireMock(
+  '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
+);
+const mockedGetCachedRoutingTable = jest.mocked(getCachedRoutingTable);
+const mockedGetAutoFreeCandidates = jest.mocked(getAutoFreeCandidates);
 const listAvailableModels = jest.fn();
 
 function makeModel(id: string): OpenRouterCatalogModel {
@@ -39,6 +53,8 @@ function request(modelId: string) {
 describe('POST /api/organizations/[id]/models/validate', () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    mockedGetCachedRoutingTable.mockResolvedValue(null);
+    mockedGetAutoFreeCandidates.mockResolvedValue([]);
     listAvailableModels.mockResolvedValue({ data: [makeModel('available/model')] });
     mockedHandleTRPCRequest.mockImplementation(async (request, handler) => {
       const result = await handler({
@@ -99,5 +115,15 @@ describe('POST /api/organizations/[id]/models/validate', () => {
     );
 
     await expect(response.json()).resolves.toEqual({ valid: true });
+  });
+
+  test('reports auto-routing models hidden from the listed catalog as unavailable', async () => {
+    listAvailableModels.mockResolvedValue({ data: [makeModel('kilo-auto/free')] });
+
+    const response = await handleOrganizationModelValidationRequest(request('kilo-auto/free'), {
+      params: Promise.resolve({ id: 'org-1' }),
+    });
+
+    await expect(response.json()).resolves.toEqual({ valid: false, reason: 'unavailable' });
   });
 });

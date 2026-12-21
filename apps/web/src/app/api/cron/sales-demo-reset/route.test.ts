@@ -14,6 +14,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   compute_usage_charge,
   credit_transactions,
+  exa_monthly_usage,
   exa_usage_log,
   kilocode_users,
   microdollar_usage,
@@ -55,6 +56,7 @@ async function deleteAllSalesDemoOrgs() {
     .delete(organization_user_limits)
     .where(inArray(organization_user_limits.organization_id, ids));
   await db.delete(exa_usage_log).where(inArray(exa_usage_log.organization_id, ids));
+  await db.delete(exa_monthly_usage).where(inArray(exa_monthly_usage.organization_id, ids));
   await db.delete(compute_usage_charge).where(inArray(compute_usage_charge.organization_id, ids));
   await db
     .delete(organization_memberships)
@@ -165,6 +167,23 @@ describe('GET /api/cron/sales-demo-reset', () => {
       cache_hit_tokens: 0,
       organization_id: org.id,
     });
+    await db.insert(exa_usage_log).values({
+      id: crypto.randomUUID(),
+      kilo_user_id: target.id,
+      organization_id: org.id,
+      path: '/search',
+      cost_microdollars: 1_000_000,
+      created_at: new Date().toISOString(),
+    });
+    await db.insert(exa_monthly_usage).values({
+      kilo_user_id: target.id,
+      organization_id: org.id,
+      month: sql`date_trunc('month', now())::date`.mapWith(String),
+      total_cost_microdollars: 1_000_000,
+      total_charged_microdollars: 0,
+      request_count: 1,
+      free_allowance_microdollars: 10_000_000,
+    });
 
     const response = await GET(
       new NextRequest('http://localhost:3000/api/cron/sales-demo-reset', {
@@ -200,5 +219,16 @@ describe('GET /api/cron/sales-demo-reset', () => {
       25_030_000
     );
     expect(Number(reloaded.microdollars_balance)).toBe(25_030_000);
+
+    const remainingExaLogs = await db
+      .select()
+      .from(exa_usage_log)
+      .where(eq(exa_usage_log.organization_id, org.id));
+    const remainingExaCounters = await db
+      .select()
+      .from(exa_monthly_usage)
+      .where(eq(exa_monthly_usage.organization_id, org.id));
+    expect(remainingExaLogs).toHaveLength(0);
+    expect(remainingExaCounters).toHaveLength(0);
   });
 });

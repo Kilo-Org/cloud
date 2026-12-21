@@ -1096,6 +1096,82 @@ describe('key set caching', () => {
     // Negative cache avoids re-fetching discovery within 30s of failure.
     expect(discoveryCalls).toBe(1);
   });
+
+  it('requests discovery and the standard jwks concurrently on a cold lookup', async () => {
+    const provider = await createProvider(FLY_ISSUER, STS_ISSUER);
+    const token = await signToken(provider, FLY_CLAIMS);
+    const local = providerFetch([provider]);
+    const discoveryUrl = `${FLY_ISSUER}/.well-known/openid-configuration`;
+    const jwksUrl = `${FLY_ISSUER}/.well-known/jwks`;
+    const releaseDiscovery = Promise.withResolvers<void>();
+    const seen: string[] = [];
+    const verifier = new IdentityVerifier({
+      policies: policies.all(),
+      environment: 'production',
+      audience: STS_ISSUER,
+      fetch: async (url, init) => {
+        const href = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+        seen.push(href);
+        if (href === discoveryUrl) await releaseDiscovery.promise;
+        return await local.fetch(url, init);
+      },
+    });
+    const pending = verifier.verify(token);
+    const speculativeStarted = seen.includes(jwksUrl);
+    releaseDiscovery.resolve();
+    expect(speculativeStarted).toBe(true);
+    expect(await pending).toMatchObject({ status: 'verified', workload: 'fly-app' });
+  });
+
+  it('uses a same-origin discovered jwks_uri when the standard endpoint fails', async () => {
+    const provider = await createProvider(FLY_ISSUER, STS_ISSUER);
+    const token = await signToken(provider, FLY_CLAIMS);
+    const custom = `${FLY_ISSUER}/custom-jwks`;
+    const calls: string[] = [];
+    const verifier = new IdentityVerifier({
+      policies: policies.all(),
+      environment: 'production',
+      audience: STS_ISSUER,
+      fetch: async url => {
+        const href = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+        calls.push(href);
+        if (href === `${FLY_ISSUER}/.well-known/openid-configuration`) {
+          return Response.json({ issuer: FLY_ISSUER, jwks_uri: custom });
+        }
+        if (href === custom) return Response.json(provider.jwks);
+        return new Response('upstream unavailable', { status: 503 });
+      },
+    });
+    expect(await verifier.verify(token)).toMatchObject({ status: 'verified', workload: 'fly-app' });
+    expect(calls.filter(url => url === custom)).toHaveLength(1);
+    expect(calls.filter(url => url === `${FLY_ISSUER}/.well-known/jwks`)).toHaveLength(1);
+  });
+
+  it('coalesces concurrent cold lookups into one discovery and one jwks fetch', async () => {
+    const { verify, local, provider } = await fixture('production');
+    const token = await signToken(provider(FLY_ISSUER), FLY_CLAIMS);
+    const results = await Promise.all([verify(token), verify(token), verify(token)]);
+    expect(results.every(result => result.status === 'verified')).toBe(true);
+    expect(local.calls.get(`${FLY_ISSUER}/.well-known/openid-configuration`)).toBe(1);
+    expect(local.calls.get(`${FLY_ISSUER}/.well-known/jwks`)).toBe(1);
+  });
+
+  it('reloads the key set after invalidateJwks', async () => {
+    const provider = await createProvider(FLY_ISSUER, STS_ISSUER);
+    const local = providerFetch([provider]);
+    const verifier = new IdentityVerifier({
+      policies: policies.all(),
+      environment: 'production',
+      audience: STS_ISSUER,
+      fetch: local.fetch,
+    });
+    const token = await signToken(provider, FLY_CLAIMS);
+    expect((await verifier.verify(token)).status).toBe('verified');
+    verifier.invalidateJwks(FLY_ISSUER);
+    expect((await verifier.verify(token)).status).toBe('verified');
+    expect(local.calls.get(`${FLY_ISSUER}/.well-known/openid-configuration`)).toBe(2);
+    expect(local.calls.get(`${FLY_ISSUER}/.well-known/jwks`)).toBe(2);
+  });
 });
 
 describe('provider token header', () => {

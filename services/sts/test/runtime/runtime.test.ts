@@ -140,11 +140,12 @@ it('checks a webhook that arrives while a cancelled request was loading the secr
 it('verifies a workload token that arrives while a cancelled request was discovering its provider', async () => {
   const issuedAt = Math.floor(Date.now() / 1000);
   const result = await race('identity', `&issuedAt=${issuedAt}`);
-  // The first racer's discovery never answers; the second racer's discovery and key set fetch do.
+  // The first racer starts discovery and the speculative key-set fetch; the second racer takes
+  // over with its own discovery and key-set fetch once the cancelled owner stalls.
   expect(result).toMatchObject({
     first: 'cancelled',
     second: 200,
-    calls: { started: 3, completed: 2 },
+    calls: { started: 4, completed: 2 },
   });
   // Discovery and the key set fetch take 500 ms each.
   expect(result.secondMs).toBeLessThan(PROMPT_MS + 500);

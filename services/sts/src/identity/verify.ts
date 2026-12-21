@@ -8,12 +8,12 @@ import {
 import { readBoundedBody, withTimeoutSignal } from '@kilocode/worker-utils';
 import {
   base64url,
-  createRemoteJWKSet,
-  customFetch,
+  createLocalJWKSet,
   decodeJwt,
   decodeProtectedHeader,
   errors,
   jwtVerify,
+  type JSONWebKeySet,
   type JWTPayload,
   type JWTVerifyGetKey,
 } from 'jose';
@@ -168,7 +168,8 @@ const VERCEL_JWKS_FIRST_ATTEMPT_MS = 1_500;
 class ProviderUnavailableError extends Error {
   constructor(
     readonly outcome: 'timeout' | 'unavailable' = 'unavailable',
-    readonly retryable = false
+    readonly retryable = false,
+    readonly stage: 'discovery' | 'jwks' = 'jwks'
   ) {
     super('provider key lookup failed');
     this.name = 'ProviderUnavailableError';
@@ -179,17 +180,25 @@ class ProviderUnavailableError extends Error {
  * A discovery document named a key endpoint off the issuer's own HTTPS origin. Unlike an outage,
  * the provider answers it the same way every time, so a verifier caches the refusal for a while.
  */
-class UntrustedJwksUriError extends ProviderUnavailableError {}
+class UntrustedJwksUriError extends ProviderUnavailableError {
+  constructor() {
+    super('unavailable', false, 'discovery');
+  }
+}
 
-function providerJsonResponse(text: string, schema?: z.ZodType): Response {
+function providerJsonResponse(
+  text: string,
+  schema?: z.ZodType,
+  stage: 'discovery' | 'jwks' = 'jwks'
+): Response {
   let body: unknown;
   try {
     body = JSON.parse(text);
   } catch {
-    throw new ProviderUnavailableError();
+    throw new ProviderUnavailableError('unavailable', false, stage);
   }
   if (schema !== undefined && !schema.safeParse(body).success) {
-    throw new ProviderUnavailableError();
+    throw new ProviderUnavailableError('unavailable', false, stage);
   }
   return new Response(text, { status: 200, headers: { 'content-type': 'application/json' } });
 }
@@ -373,21 +382,99 @@ function isDependencyFailure(error: unknown): boolean {
  * Verifies provider workload tokens and maps them to a policy. Each policy's own fields decide the
  * issuer and the claim bindings, so an unlisted identity can never match. The audience is the
  * single one the verifier is built with: this STS's issuer.
- * Only two things are cached for the isolate: a finished key set per issuer, and for 30 s the
- * refusal of a discovery document whose `jwks_uri`
- * leaves the issuer's HTTPS origin (a deterministic answer). Any other failed lookup is not cached
- * (design 7), so the next request recovers.
+ *
+ * Cached for the isolate (all bounded and round-robin evicted): key sets and discovered key
+ * endpoints for 10 minutes, and for 30 s the refusal of a discovery document whose `jwks_uri`
+ * leaves the issuer's HTTPS origin (a deterministic answer). Any other failed lookup is not
+ * cached (design 7), so the next request recovers.
  *
  * No promise is shared across requests: workerd ties a promise to the request that created it, so
  * a request awaiting another request's pending discovery stalls or fails when that request ends
- * first. Concurrent cold requests each discover for themselves. jose's key set holds plain data
- * and, on Workers, makes each request that needs a reload fetch for itself as well.
+ * first. Concurrent cold requests coalesce through plain-data in-flight markers: followers poll
+ * for the owner's stored result, and one follower takes over the fetch when the owner stalls or
+ * is cancelled. jose's local key set holds plain data once fetched.
  */
+const JWKS_CACHE_MS = 10 * 60_000;
+const DISCOVERED_JWKS_URI_CACHE_MS = 10 * 60_000;
 const UNTRUSTED_JWKS_URI_CACHE_MS = 30_000;
+const UNKNOWN_KID_REFRESH_COOLDOWN_MS = 30_000;
+const IN_FLIGHT_MAX_AGE_MS = 30_000;
+const COALESCED_FETCH_WAIT_MS = 1_000;
+const COALESCED_POLL_MS = 20;
+const MAX_CACHED_ISSUERS = 128;
+
+type CachedJwks = {
+  keyset: JWTVerifyGetKey;
+  source: JSONWebKeySet;
+  expiresAt: number;
+};
+
+type DiscoveredJwksUri = {
+  uri: string;
+  expiresAt: number;
+};
+
+type ProviderFailure = {
+  untrusted: boolean;
+  outcome: 'timeout' | 'unavailable';
+  stage: 'discovery' | 'jwks';
+};
+
+type LoadedJwks = {
+  jwks: JSONWebKeySet;
+  discoveredUri?: string;
+};
+
+type InFlightMarker = {
+  startedAt: number;
+  settled: boolean;
+  result: LoadedJwks | null;
+  error: ProviderFailure | null;
+};
+
+type FollowOutcome =
+  | { kind: 'keyset'; keyset: JWTVerifyGetKey }
+  | { kind: 'error'; error: ProviderUnavailableError }
+  | { kind: 'takeover' }
+  | { kind: 'replaced' };
+
+function setBounded<V>(map: Map<string, V>, key: string, value: V): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > MAX_CACHED_ISSUERS) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function providerFailure(error: unknown): ProviderFailure {
+  if (error instanceof ProviderUnavailableError) {
+    return {
+      untrusted: error instanceof UntrustedJwksUriError,
+      outcome: error.outcome,
+      stage: error.stage,
+    };
+  }
+  return { untrusted: false, outcome: 'unavailable', stage: 'jwks' };
+}
+
+function providerFailureError(failure: ProviderFailure): ProviderUnavailableError {
+  return failure.untrusted
+    ? new UntrustedJwksUriError()
+    : new ProviderUnavailableError(failure.outcome, false, failure.stage);
+}
+
+async function sleep(ms: number): Promise<void> {
+  await new Promise<void>(resolve => setTimeout(resolve, ms));
+}
 
 export class IdentityVerifier {
-  private readonly jwks = new Map<string, JWTVerifyGetKey>();
+  private readonly jwks = new Map<string, CachedJwks>();
+  private readonly discoveredJwksUri = new Map<string, DiscoveredJwksUri>();
   private readonly untrustedJwksUntil = new Map<string, number>();
+  private readonly unknownKidRefreshUntil = new Map<string, number>();
+  private readonly inFlight = new Map<string, InFlightMarker>();
   private readonly policiesByIssuer = new Map<string, Policy[]>();
   private readonly policiesForIssuer: ((issuer: string) => Policy[]) | null;
 
@@ -427,7 +514,8 @@ export class IdentityVerifier {
   private async providerFetch(
     url: string,
     init?: RequestInit,
-    schema?: z.ZodType
+    schema?: z.ZodType,
+    stage: 'discovery' | 'jwks' = 'jwks'
   ): Promise<Response> {
     const text = await withTimeoutSignal(
       PROVIDER_FETCH_TIMEOUT_MS,
@@ -437,24 +525,32 @@ export class IdentityVerifier {
           // Never follow a redirect: a 3xx is not 200, so it answers as a provider outage below.
           response = await this.options.fetch(url, { ...init, signal, redirect: 'manual' });
         } catch {
-          throw new ProviderUnavailableError(signal.aborted ? 'timeout' : 'unavailable');
+          throw new ProviderUnavailableError(
+            signal.aborted ? 'timeout' : 'unavailable',
+            false,
+            stage
+          );
         }
         if (response.status !== 200) {
           // Cancelling an errored body can itself reject; that must not turn a provider outage into a
           // rejection. Same as `vercelJwksResponse`.
           void response.body?.cancel().catch(() => undefined);
-          throw new ProviderUnavailableError();
+          throw new ProviderUnavailableError('unavailable', false, stage);
         }
         try {
           return await readProviderText(response);
         } catch {
           // A body-stream failure after 200 headers is a provider fault, not a caller rejection.
-          throw new ProviderUnavailableError(signal.aborted ? 'timeout' : 'unavailable');
+          throw new ProviderUnavailableError(
+            signal.aborted ? 'timeout' : 'unavailable',
+            false,
+            stage
+          );
         }
       },
       init?.signal
     );
-    return providerJsonResponse(text, schema);
+    return providerJsonResponse(text, schema, stage);
   }
 
   private async vercelJwksResponse(url: string, init: RequestInit): Promise<Response> {
@@ -516,9 +612,16 @@ export class IdentityVerifier {
   }
 
   private async discoverJwks(issuer: string): Promise<string> {
-    const response = await this.providerFetch(`${issuer}/.well-known/openid-configuration`);
+    const response = await this.providerFetch(
+      `${issuer}/.well-known/openid-configuration`,
+      undefined,
+      undefined,
+      'discovery'
+    );
     const document = DiscoverySchema.safeParse(await response.json());
-    if (!document.success || document.data.issuer !== issuer) throw new ProviderUnavailableError();
+    if (!document.success || document.data.issuer !== issuer) {
+      throw new ProviderUnavailableError('unavailable', false, 'discovery');
+    }
     // The discovered key endpoint must stay on the issuer's own HTTPS origin (the origin includes
     // the scheme, so this also refuses plain HTTP): a document that points key fetches elsewhere
     // (the SSRF / key-substitution surface) is a provider outage answer, never a caller rejection.
@@ -535,65 +638,259 @@ export class IdentityVerifier {
     return document.data.jwks_uri;
   }
 
-  private async jwksFor(issuer: string, provider: IdentityProvider): Promise<JWTVerifyGetKey> {
-    const existing = this.jwks.get(issuer);
-    if (existing) return existing;
-    const untrustedUntil = this.untrustedJwksUntil.get(issuer);
-    if (untrustedUntil !== undefined) {
-      if (untrustedUntil > Date.now()) throw new UntrustedJwksUriError();
-      this.untrustedJwksUntil.delete(issuer);
+  /** Clears an issuer's cached key data, or every issuer's when omitted. */
+  invalidateJwks(issuer?: string): void {
+    if (issuer === undefined) {
+      this.jwks.clear();
+      this.discoveredJwksUri.clear();
+      this.untrustedJwksUntil.clear();
+      this.unknownKidRefreshUntil.clear();
+      this.inFlight.clear();
+      return;
     }
-    // Do not share in-flight discovery promises across requests: workerd rejects or stalls
-    // awaiting another request's I/O when the first request cancels.
+    this.jwks.delete(issuer);
+    this.discoveredJwksUri.delete(issuer);
+    this.untrustedJwksUntil.delete(issuer);
+    this.unknownKidRefreshUntil.delete(issuer);
+    this.inFlight.delete(issuer);
+  }
+
+  private liveJwks(issuer: string): JWTVerifyGetKey | undefined {
+    const entry = this.jwks.get(issuer);
+    if (entry === undefined) return undefined;
+    if (entry.expiresAt <= Date.now()) {
+      this.jwks.delete(issuer);
+      return undefined;
+    }
+    return entry.keyset;
+  }
+
+  private liveDiscoveredJwksUri(issuer: string): string | undefined {
+    const entry = this.discoveredJwksUri.get(issuer);
+    if (entry === undefined) return undefined;
+    if (entry.expiresAt <= Date.now()) {
+      this.discoveredJwksUri.delete(issuer);
+      return undefined;
+    }
+    return entry.uri;
+  }
+
+  private liveInFlight(issuer: string): InFlightMarker | undefined {
+    const marker = this.inFlight.get(issuer);
+    if (marker === undefined) return undefined;
+    if (marker.settled || Date.now() - marker.startedAt > IN_FLIGHT_MAX_AGE_MS) {
+      this.inFlight.delete(issuer);
+      return undefined;
+    }
+    return marker;
+  }
+
+  private startInFlight(issuer: string): InFlightMarker {
+    const marker: InFlightMarker = {
+      startedAt: Date.now(),
+      settled: false,
+      result: null,
+      error: null,
+    };
+    setBounded(this.inFlight, issuer, marker);
+    return marker;
+  }
+
+  private buildKeyset(
+    issuer: string,
+    provider: IdentityProvider,
+    jwks: JSONWebKeySet
+  ): JWTVerifyGetKey {
+    let local: JWTVerifyGetKey;
     try {
-      return await this.#createJwks(issuer, provider);
+      local = createLocalJWKSet(jwks);
+    } catch {
+      throw new ProviderUnavailableError();
+    }
+    if (provider !== 'gcp') return local;
+    // Only the resolver (not signature verification) sees key-import failures from the JWKS.
+    const created: JWTVerifyGetKey = async (header, token) => {
+      try {
+        return await local(header, token);
+      } catch (error) {
+        if (
+          error instanceof ProviderUnavailableError ||
+          error instanceof errors.JWKSTimeout ||
+          error instanceof errors.JWKSNoMatchingKey ||
+          error instanceof errors.JWKSMultipleMatchingKeys
+        ) {
+          throw error;
+        }
+        // Do not keep a downloaded set with an unusable matching key.
+        if (this.jwks.get(issuer)?.source === jwks) this.jwks.delete(issuer);
+        throw new ProviderUnavailableError();
+      }
+    };
+    return created;
+  }
+
+  private async readKeyset(response: Response): Promise<JSONWebKeySet> {
+    try {
+      return (await response.json()) as JSONWebKeySet;
+    } catch {
+      throw new ProviderUnavailableError();
+    }
+  }
+
+  private async fetchJwks(issuer: string, provider: IdentityProvider): Promise<LoadedJwks> {
+    if (provider === 'gcp') {
+      // Google uses a pinned key endpoint validated against its schema.
+      const response = await this.providerFetch(GCP_OIDC_JWKS_URL, undefined, GoogleJwksSchema);
+      return { jwks: await this.readKeyset(response) };
+    }
+    if (provider === 'vercel') {
+      // Vercel uses a pinned key endpoint with its bounded retry budget.
+      const response = await this.vercelJwksFetch(`${issuer}/.well-known/jwks`, {});
+      return { jwks: await this.readKeyset(response) };
+    }
+    const standardUri = `${issuer}/.well-known/jwks`;
+    const cachedUri = this.liveDiscoveredJwksUri(issuer);
+    if (cachedUri !== undefined) {
+      const response = await this.providerFetch(cachedUri);
+      return { jwks: await this.readKeyset(response) };
+    }
+    // Cold discovery: fetch the standard key endpoint alongside discovery, validate discovery
+    // first, and consume the speculative response only when discovery names that same endpoint.
+    const controller = new AbortController();
+    const speculative = (async () => {
+      try {
+        const response = await this.providerFetch(standardUri, { signal: controller.signal });
+        return { ok: true as const, jwks: await this.readKeyset(response) };
+      } catch (error) {
+        return { ok: false as const, error };
+      }
+    })();
+    let jwksUri: string;
+    try {
+      jwksUri = await this.discoverJwks(issuer);
+    } catch (error) {
+      controller.abort();
+      void speculative;
+      throw error;
+    }
+    if (jwksUri === standardUri) {
+      const result = await speculative;
+      if (!result.ok) throw result.error;
+      return { jwks: result.jwks, discoveredUri: jwksUri };
+    }
+    controller.abort();
+    void speculative;
+    const response = await this.providerFetch(jwksUri);
+    return { jwks: await this.readKeyset(response), discoveredUri: jwksUri };
+  }
+
+  private async runOwner(
+    issuer: string,
+    provider: IdentityProvider,
+    marker: InFlightMarker
+  ): Promise<JWTVerifyGetKey> {
+    try {
+      const loaded = await this.fetchJwks(issuer, provider);
+      const keyset = this.buildKeyset(issuer, provider, loaded.jwks);
+      const now = Date.now();
+      if (this.inFlight.get(issuer) === marker) {
+        setBounded(this.jwks, issuer, {
+          keyset,
+          source: loaded.jwks,
+          expiresAt: now + JWKS_CACHE_MS,
+        });
+        if (loaded.discoveredUri !== undefined) {
+          setBounded(this.discoveredJwksUri, issuer, {
+            uri: loaded.discoveredUri,
+            expiresAt: now + DISCOVERED_JWKS_URI_CACHE_MS,
+          });
+        }
+        setBounded(this.unknownKidRefreshUntil, issuer, now + UNKNOWN_KID_REFRESH_COOLDOWN_MS);
+      }
+      marker.result = loaded;
+      marker.settled = true;
+      return keyset;
+    } catch (error) {
+      const failure = providerFailure(error);
+      marker.error = failure;
+      marker.settled = true;
+      throw error instanceof ProviderUnavailableError ? error : providerFailureError(failure);
+    } finally {
+      marker.settled = true;
+      if (this.inFlight.get(issuer) === marker) this.inFlight.delete(issuer);
+    }
+  }
+
+  private async follow(
+    issuer: string,
+    provider: IdentityProvider,
+    marker: InFlightMarker
+  ): Promise<FollowOutcome> {
+    const deadline = Date.now() + COALESCED_FETCH_WAIT_MS;
+    for (;;) {
+      if (marker.settled) {
+        if (marker.error !== null) {
+          return { kind: 'error', error: providerFailureError(marker.error) };
+        }
+        if (marker.result !== null) {
+          return { kind: 'keyset', keyset: this.buildKeyset(issuer, provider, marker.result.jwks) };
+        }
+        return { kind: 'replaced' };
+      }
+      if (this.inFlight.get(issuer) !== marker) {
+        if (marker.settled) continue;
+        return { kind: 'replaced' };
+      }
+      if (Date.now() >= deadline) return { kind: 'takeover' };
+      await sleep(Math.min(COALESCED_POLL_MS, Math.max(0, deadline - Date.now())));
+    }
+  }
+
+  private async jwksFor(
+    issuer: string,
+    provider: IdentityProvider,
+    refresh = false
+  ): Promise<JWTVerifyGetKey> {
+    try {
+      if (!refresh) {
+        const cached = this.liveJwks(issuer);
+        if (cached !== undefined) return cached;
+      }
+      const untrustedUntil = this.untrustedJwksUntil.get(issuer);
+      if (untrustedUntil !== undefined) {
+        if (untrustedUntil > Date.now()) throw new UntrustedJwksUriError();
+        this.untrustedJwksUntil.delete(issuer);
+      }
+      for (;;) {
+        const current = this.liveInFlight(issuer);
+        if (current === undefined) {
+          const marker = this.startInFlight(issuer);
+          return await this.runOwner(issuer, provider, marker);
+        }
+        const outcome = await this.follow(issuer, provider, current);
+        if (outcome.kind === 'keyset') return outcome.keyset;
+        if (outcome.kind === 'error') throw outcome.error;
+        if (outcome.kind === 'takeover') {
+          if (this.inFlight.get(issuer) === current && !current.settled) {
+            const marker = this.startInFlight(issuer);
+            return await this.runOwner(issuer, provider, marker);
+          }
+        }
+      }
     } catch (error) {
       if (error instanceof UntrustedJwksUriError) {
-        this.untrustedJwksUntil.set(issuer, Date.now() + UNTRUSTED_JWKS_URI_CACHE_MS);
+        setBounded(this.untrustedJwksUntil, issuer, Date.now() + UNTRUSTED_JWKS_URI_CACHE_MS);
       }
       throw error;
     }
   }
 
-  async #createJwks(issuer: string, provider: IdentityProvider): Promise<JWTVerifyGetKey> {
-    // Vercel and Google use pinned key endpoints. JOSE's fetch does not follow redirects.
-    const vercel = provider === 'vercel';
-    const url =
-      provider === 'gcp'
-        ? GCP_OIDC_JWKS_URL
-        : vercel
-          ? `${issuer}/.well-known/jwks`
-          : await this.discoverJwks(issuer);
-    const remote = createRemoteJWKSet(new URL(url), {
-      timeoutDuration: PROVIDER_FETCH_TIMEOUT_MS,
-      [customFetch]: (url, init) =>
-        vercel
-          ? this.vercelJwksFetch(url, init)
-          : this.providerFetch(url, init, provider === 'gcp' ? GoogleJwksSchema : undefined),
-    });
-    // Only the resolver (not signature verification) sees key-import failures from the JWKS.
-    const created: JWTVerifyGetKey =
-      provider === 'gcp'
-        ? async (header, token) => {
-            try {
-              return await remote(header, token);
-            } catch (error) {
-              if (
-                error instanceof ProviderUnavailableError ||
-                error instanceof errors.JWKSTimeout ||
-                error instanceof errors.JWKSNoMatchingKey ||
-                error instanceof errors.JWKSMultipleMatchingKeys
-              ) {
-                throw error;
-              }
-              // Do not keep a downloaded set with an unusable matching key.
-              if (this.jwks.get(issuer) === created) this.jwks.delete(issuer);
-              throw new ProviderUnavailableError();
-            }
-          }
-        : remote;
-    this.jwks.set(issuer, created);
-    return created;
+  private takeUnknownKidRefresh(issuer: string): boolean {
+    const now = Date.now();
+    const until = this.unknownKidRefreshUntil.get(issuer);
+    if (until !== undefined && until > now) return false;
+    setBounded(this.unknownKidRefreshUntil, issuer, now + UNKNOWN_KID_REFRESH_COOLDOWN_MS);
+    return true;
   }
 
   async verify(token: string): Promise<VerifyOutcome> {
@@ -628,23 +925,32 @@ export class IdentityVerifier {
     }
 
     const provider = providerFor(issuer);
+    const verifyOptions = {
+      issuer,
+      ...(provider === 'gcp' ? {} : { audience: this.options.audience }),
+      algorithms: ALGORITHMS,
+      clockTolerance: CLOCK_TOLERANCE_SECONDS,
+    };
     let stage: 'discovery' | 'jwks' = 'discovery';
     let payload: JWTPayload;
     try {
-      const jwks = await this.jwksFor(issuer, provider);
+      let jwks = await this.jwksFor(issuer, provider);
       stage = 'jwks';
-      const result = await jwtVerify(token, jwks, {
-        issuer,
-        ...(provider === 'gcp' ? {} : { audience: this.options.audience }),
-        algorithms: ALGORITHMS,
-        clockTolerance: CLOCK_TOLERANCE_SECONDS,
-      });
-      payload = result.payload;
+      try {
+        payload = (await jwtVerify(token, jwks, verifyOptions)).payload;
+      } catch (error) {
+        if (error instanceof errors.JWKSNoMatchingKey && this.takeUnknownKidRefresh(issuer)) {
+          jwks = await this.jwksFor(issuer, provider, true);
+          payload = (await jwtVerify(token, jwks, verifyOptions)).payload;
+        } else {
+          throw error;
+        }
+      }
     } catch (error) {
       if (isDependencyFailure(error)) {
         return {
           status: 'unavailable',
-          stage,
+          stage: error instanceof ProviderUnavailableError ? error.stage : stage,
           outcome:
             error instanceof ProviderUnavailableError
               ? error.outcome

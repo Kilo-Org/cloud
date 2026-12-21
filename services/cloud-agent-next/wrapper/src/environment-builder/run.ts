@@ -1,3 +1,4 @@
+import { mkdir } from 'node:fs/promises';
 import {
   RESERVED_ENV_VARS,
   MULTI_MEMBER_GIT_CREDENTIAL_ENV,
@@ -331,6 +332,10 @@ export async function runEnvironmentBuild(deps: BuildRunDeps): Promise<Environme
 
     step = 'setup';
     reporter.setStep('setup');
+    const runtimeDirectory = env.XDG_RUNTIME_DIR;
+    if (runtimeDirectory !== undefined && runtimeDirectory.length > 0) {
+      await mkdir(runtimeDirectory, { recursive: true, mode: 0o700 });
+    }
     if (input.commands.length === 0) reporter.line('No setup commands');
     await repository.runSetupCommands({
       commands: input.commands,

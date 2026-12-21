@@ -3124,7 +3124,7 @@ export function SessionDetailContent({
               visible={sheetMountState.visible}
               info={sheetMountState.info}
               sessionId={sessionId}
-              cloudAgentSessionId={fetchedData?.cloudAgentSessionId ?? null}
+              cloudAgentSessionId={cloudAgentSessionId}
               organizationId={organizationId}
               anchorMessageId={anchor ?? resumeAnchor}
               sessionTitle={rename.title}

@@ -3,9 +3,11 @@ import { Pressable, View } from 'react-native';
 
 import { namedSessionTitle } from '@/components/agents/session-detail-rename-state';
 import { composeSessionProvenanceSubtitle } from '@/components/agents/session-provenance-subtitle';
+import { Card } from '@/components/ui/card';
 import { Cloud, Terminal } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { sessionBranchLabel } from '@/lib/session-branch-label';
 import { type ActiveSession } from '@/lib/hooks/use-agent-sessions';
 
 type SandboxListRowProps = Readonly<{
@@ -25,7 +27,7 @@ export function SandboxListRow({ session, accessibilityLabel, onPress }: Sandbox
   const colors = useThemeColors();
   const title = namedSessionTitle(session.title, session.id) ?? t('ssh.sandboxes.unnamed');
   const subtitle = composeSessionProvenanceSubtitle({
-    branchLabel: session.gitBranch ?? null,
+    branchLabel: sessionBranchLabel(session.gitBranch),
     prNumber: session.associatedPr?.number,
   });
 
@@ -34,20 +36,24 @@ export function SandboxListRow({ session, accessibilityLabel, onPress }: Sandbox
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
-      className="min-h-[64px] flex-row items-center gap-3 rounded-lg border border-border bg-card px-3 py-2 active:opacity-70"
+      className="active:opacity-70"
     >
-      <Cloud size={18} color={colors.mutedForeground} />
-      <View className="min-w-0 flex-1 justify-center gap-0.5">
-        <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
-          {title}
-        </Text>
-        {subtitle === null ? null : (
-          <Text className="text-xs text-muted-foreground" numberOfLines={1}>
-            {subtitle}
-          </Text>
-        )}
-      </View>
-      <Terminal size={16} color={colors.mutedForeground} />
+      <Card padding="none">
+        <View className="min-h-18 flex-row items-center gap-3 px-3 py-2">
+          <Cloud size={18} color={colors.mutedForeground} />
+          <View className="min-w-0 flex-1 justify-center gap-0.5">
+            <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
+              {title}
+            </Text>
+            {subtitle === null ? null : (
+              <Text className="text-xs text-muted-foreground" numberOfLines={1}>
+                {subtitle}
+              </Text>
+            )}
+          </View>
+          <Terminal size={16} color={colors.mutedForeground} />
+        </View>
+      </Card>
     </Pressable>
   );
 }

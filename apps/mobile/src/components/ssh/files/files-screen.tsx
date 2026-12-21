@@ -1,5 +1,4 @@
 import { type SftpEntry } from '../../../../modules/kilo-ssh/src';
-import { useRouter } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -14,6 +13,7 @@ import { joinRemotePath, previewKindOf, sortEntries } from '@/lib/ssh/files/path
 import { insertFixtureTransfers } from '@/lib/ssh/files/transfers';
 import { useFileActions, useSessionTransfers } from '@/lib/ssh/files/use-file-actions';
 import { useSftpBrowser } from '@/lib/ssh/files/use-sftp-browser';
+import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { SSH_HOSTS_ROUTE, sshSessionPath } from '@/lib/ssh/routes';
 import { useSshSession } from '@/lib/ssh/session/use-sessions';
 
@@ -49,7 +49,7 @@ const FIXTURE_PREVIEW = {
  */
 export function SshFilesScreen({ sessionId, initialPath = null, dev = null }: SshFilesScreenProps) {
   const { t, i18n } = useTranslation();
-  const router = useRouter();
+  const router = useStackSafeReplace();
   const session = useSshSession(sessionId);
   const connectionId = session?.nativeSessionId ?? null;
   const browser = useSftpBrowser(connectionId);

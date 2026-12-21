@@ -1,19 +1,17 @@
-import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
-import { EmptyState } from '@/components/empty-state';
+import { EmptyState, StateAction } from '@/components/empty-state';
 import { ScreenHeader } from '@/components/screen-header';
-import { Button } from '@/components/ui/button';
+import { DirectionalArrowLeft } from '@/components/ui/directional-icons';
 import { Terminal } from '@/components/ui/icons';
-import { Text } from '@/components/ui/text';
-import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
 
 /** The screen a session that is gone leaves behind: the way back to its hosts. */
 export function SshTerminalClosed() {
   const { t } = useTranslation();
-  const router = useRouter();
+  const router = useStackSafeReplace();
   return (
     <View className="flex-1 bg-background">
       <ScreenHeader title={t('ssh.session.closedTitle')} backFallback={SSH_HOSTS_ROUTE} />
@@ -22,14 +20,13 @@ export function SshTerminalClosed() {
         title={t('ssh.session.closedTitle')}
         description={t('ssh.session.closedDescription')}
         action={
-          <Button
-            className={STATE_ACTION_CLASS}
+          <StateAction
+            label={t('ssh.session.backToHosts')}
+            icon={DirectionalArrowLeft}
             onPress={() => {
               router.replace(SSH_HOSTS_ROUTE);
             }}
-          >
-            <Text>{t('ssh.session.backToHosts')}</Text>
-          </Button>
+          />
         }
       />
     </View>

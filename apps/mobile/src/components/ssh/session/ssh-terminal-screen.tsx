@@ -33,6 +33,7 @@ import {
   useSshSessions,
   useSshSessionsRehydrated,
 } from '@/lib/ssh/session/use-sessions';
+import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import {
   SSH_HOSTS_ROUTE,
   SSH_KNOWN_HOSTS_ROUTE,
@@ -53,6 +54,7 @@ type SshTerminalScreenProps = Readonly<{ sessionId: string }>;
 export function SshTerminalScreen({ sessionId }: SshTerminalScreenProps) {
   const { t } = useTranslation();
   const router = useRouter();
+  const stackSafeRouter = useStackSafeReplace();
   const pathname = usePathname();
   const colors = useThemeColors();
   const session = useSshSession(sessionId);
@@ -247,7 +249,7 @@ export function SshTerminalScreen({ sessionId }: SshTerminalScreenProps) {
         onSelect={id => {
           setSwitcherOpen(false);
           if (id !== sessionId) {
-            router.replace(sshSessionPath(id));
+            stackSafeRouter.replace(sshSessionPath(id));
           }
         }}
         onNewSession={() => {

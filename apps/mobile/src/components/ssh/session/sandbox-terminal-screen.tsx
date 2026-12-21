@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 
-import { EmptyState } from '@/components/empty-state';
+import { EmptyState, StateAction } from '@/components/empty-state';
 import { ScreenHeader } from '@/components/screen-header';
 import { SnippetsSheet } from '@/components/ssh/snippets/snippets-sheet';
 import { SshSessionNotice } from '@/components/ssh/session/ssh-session-notice';
@@ -14,6 +14,7 @@ import { blurShell, sendToShell } from '@/components/ssh/session/terminal-input'
 import { useTerminalPaste } from '@/components/ssh/session/terminal-paste';
 import { TerminalSurface } from '@/components/ssh/session/terminal-surface';
 import { Button } from '@/components/ui/button';
+import { DirectionalArrowLeft } from '@/components/ui/directional-icons';
 import { RefreshCw, Terminal, WifiOff } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { openExternalUrl } from '@/lib/external-link';
@@ -21,6 +22,7 @@ import { useTerminalFontSize } from '@/lib/hooks/use-terminal-font-size';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { type TerminalFailureReason } from '@/lib/ssh/cloud-agent/terminal-connection';
 import { useSandboxTerminal } from '@/lib/ssh/cloud-agent/use-sandbox-terminal';
+import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { SSH_HOSTS_ROUTE, SSH_SNIPPETS_ROUTE } from '@/lib/ssh/routes';
 import { type SshSnippet } from '@/lib/ssh/snippets';
 
@@ -45,6 +47,7 @@ export function SandboxTerminalScreen({
 }: SandboxTerminalScreenProps) {
   const { t } = useTranslation();
   const router = useRouter();
+  const stackSafeRouter = useStackSafeReplace();
   const colors = useThemeColors();
   const { fontSize, setFontSize } = useTerminalFontSize();
   const { sourceId, state, retry } = useSandboxTerminal({ cloudAgentSessionId, organizationId });
@@ -153,14 +156,14 @@ export function SandboxTerminalScreen({
           title={t(FAILURE_COPY[state.reason].title)}
           description={t(FAILURE_COPY[state.reason].message)}
           action={
-            <Button
-              variant="outline"
+            <StateAction
+              label={t('ssh.session.backToHosts')}
+              icon={DirectionalArrowLeft}
+              emphasis="quiet"
               onPress={() => {
-                router.replace(SSH_HOSTS_ROUTE);
+                stackSafeRouter.replace(SSH_HOSTS_ROUTE);
               }}
-            >
-              <Text>{t('ssh.session.backToHosts')}</Text>
-            </Button>
+            />
           }
         />
       ) : (

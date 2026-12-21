@@ -4,6 +4,7 @@ import { Share, View } from 'react-native';
 import { toast } from 'sonner-native';
 
 import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import { Copy, Share2 } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -26,33 +27,35 @@ export function SshPublicKeyBlock({ name, publicKey, fingerprint }: SshPublicKey
   }
 
   return (
-    <View className="gap-2 rounded-md border border-border bg-secondary p-3">
-      <Text className="text-xs text-muted-foreground">{t('ssh.keys.name')}</Text>
-      <Text className="text-xs text-foreground">{name}</Text>
-      <Text className="mt-1 text-xs text-muted-foreground">{t('ssh.keys.fingerprint')}</Text>
-      <Text variant="mono" className="text-xs text-foreground">
-        {fingerprint}
-      </Text>
-      <Text className="mt-1 text-xs text-muted-foreground">{t('ssh.keys.publicKey')}</Text>
-      <Text variant="mono" className="text-xs text-foreground">
-        {publicKey}
-      </Text>
-      <View className="flex-row gap-2 pt-1">
-        <Button variant="outline" size="sm" onPress={() => void copy()}>
-          <Copy size={14} color={colors.foreground} />
-          <Text>{t('ssh.keys.copyPublicKey')}</Text>
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          onPress={() => {
-            void Share.share({ message: publicKey });
-          }}
-        >
-          <Share2 size={14} color={colors.foreground} />
-          <Text>{t('ssh.keys.share')}</Text>
-        </Button>
+    <Card padding="none">
+      <View className="gap-2 p-3">
+        <Text className="text-xs text-muted-foreground">{t('ssh.keys.name')}</Text>
+        <Text className="text-xs text-foreground">{name}</Text>
+        <Text className="mt-1 text-xs text-muted-foreground">{t('ssh.keys.fingerprint')}</Text>
+        <Text variant="mono" className="text-xs text-foreground">
+          {fingerprint}
+        </Text>
+        <Text className="mt-1 text-xs text-muted-foreground">{t('ssh.keys.publicKey')}</Text>
+        <Text variant="mono" className="text-xs text-foreground">
+          {publicKey}
+        </Text>
+        <View className="flex-row gap-2 pt-1">
+          <Button variant="outline" size="sm" onPress={() => void copy()}>
+            <Copy size={14} color={colors.foreground} />
+            <Text>{t('ssh.keys.copyPublicKey')}</Text>
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onPress={() => {
+              void Share.share({ message: publicKey });
+            }}
+          >
+            <Share2 size={14} color={colors.foreground} />
+            <Text>{t('ssh.keys.share')}</Text>
+          </Button>
+        </View>
       </View>
-    </View>
+    </Card>
   );
 }

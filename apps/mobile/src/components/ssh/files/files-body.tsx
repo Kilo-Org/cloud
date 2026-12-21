@@ -3,14 +3,12 @@ import { type SftpEntry } from '../../../../modules/kilo-ssh/src';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
-import { EmptyState } from '@/components/empty-state';
+import { EmptyState, StateAction } from '@/components/empty-state';
 import { FileRow } from '@/components/ssh/files/file-row';
-import { Button } from '@/components/ui/button';
-import { FolderOpen } from '@/components/ui/icons';
+import { DirectionalArrowLeft } from '@/components/ui/directional-icons';
+import { ArrowUp, FolderOpen, RotateCcw } from '@/components/ui/icons';
 import { RefreshControl } from '@/components/ui/refresh-control';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Text } from '@/components/ui/text';
-import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { transferErrorMessage } from '@/lib/ssh/files/error-copy';
 import { type SftpBrowserPhase } from '@/lib/ssh/files/use-sftp-browser';
 import { useSshSessionsRehydrated } from '@/lib/ssh/session/use-sessions';
@@ -56,7 +54,7 @@ export function FilesBody({
     return (
       <View className="gap-2 px-4 pt-2">
         {SKELETON_ROWS.map(row => (
-          <Skeleton key={row} className="h-[58px] rounded-xl" />
+          <Skeleton key={row} className="h-16 rounded-xl" />
         ))}
       </View>
     );
@@ -69,9 +67,11 @@ export function FilesBody({
         title={t('ssh.session.closedTitle')}
         description={t('ssh.session.closedDescription')}
         action={
-          <Button className={STATE_ACTION_CLASS} onPress={onBackToHosts}>
-            <Text>{t('ssh.session.backToHosts')}</Text>
-          </Button>
+          <StateAction
+            label={t('ssh.session.backToHosts')}
+            icon={DirectionalArrowLeft}
+            onPress={onBackToHosts}
+          />
         }
       />
     );
@@ -84,9 +84,12 @@ export function FilesBody({
         title={t('ssh.session.closedTitle')}
         description={t('ssh.session.closedDescription')}
         action={
-          <Button variant="outline" className={STATE_ACTION_CLASS} onPress={onBackToHosts}>
-            <Text>{t('ssh.session.backToHosts')}</Text>
-          </Button>
+          <StateAction
+            label={t('ssh.session.backToHosts')}
+            icon={DirectionalArrowLeft}
+            emphasis="quiet"
+            onPress={onBackToHosts}
+          />
         }
       />
     ) : (
@@ -105,9 +108,12 @@ export function FilesBody({
         title={t('ssh.files.errorTitle')}
         description={transferErrorMessage(t, phase.code)}
         action={
-          <Button variant="outline" className={STATE_ACTION_CLASS} onPress={onRetry}>
-            <Text>{t('common.retry')}</Text>
-          </Button>
+          <StateAction
+            label={t('common.retry')}
+            icon={RotateCcw}
+            emphasis="quiet"
+            onPress={onRetry}
+          />
         }
       />
     );
@@ -117,7 +123,7 @@ export function FilesBody({
     return (
       <View className="gap-2 px-4 pt-2">
         {SKELETON_ROWS.map(row => (
-          <Skeleton key={row} className="h-[58px] rounded-xl" />
+          <Skeleton key={row} className="h-16 rounded-xl" />
         ))}
       </View>
     );
@@ -131,11 +137,7 @@ export function FilesBody({
         title={t('ssh.files.emptyTitle')}
         description={t('ssh.files.emptyDescription')}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
-        action={
-          <Button className={STATE_ACTION_CLASS} onPress={onUpload}>
-            <Text>{t('ssh.files.upload')}</Text>
-          </Button>
-        }
+        action={<StateAction label={t('ssh.files.upload')} icon={ArrowUp} onPress={onUpload} />}
       />
     );
   }

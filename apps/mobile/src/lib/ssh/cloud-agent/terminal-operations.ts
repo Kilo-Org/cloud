@@ -32,7 +32,7 @@ export function terminalOperations({
   organizationId,
 }: TerminalTarget): TerminalOperations {
   const personal = trpcClient.cloudAgentNext;
-  const organization = trpcClient.organizations.cloudAgentNext;
+  const organization = trpcClient.organizations;
 
   return {
     create: async size => {
@@ -42,7 +42,7 @@ export function terminalOperations({
               cloudAgentSessionId,
               ...size,
             })
-          : await organization.createTerminal.mutate({
+          : await organization.cloudAgentNext.createTerminal.mutate({
               cloudAgentSessionId,
               organizationId,
               ...size,
@@ -53,7 +53,7 @@ export function terminalOperations({
       const result =
         organizationId === undefined
           ? await personal.refreshTerminalTicket.mutate({ cloudAgentSessionId, ptyId })
-          : await organization.refreshTerminalTicket.mutate({
+          : await organization.cloudAgentNext.refreshTerminalTicket.mutate({
               cloudAgentSessionId,
               ptyId,
               organizationId,
@@ -65,7 +65,7 @@ export function terminalOperations({
       const request =
         organizationId === undefined
           ? personal.resizeTerminal.mutate(input)
-          : organization.resizeTerminal.mutate({ ...input, organizationId });
+          : organization.cloudAgentNext.resizeTerminal.mutate({ ...input, organizationId });
       void settle(request);
     },
     close: ({ ptyId }) => {
@@ -73,7 +73,7 @@ export function terminalOperations({
       const request =
         organizationId === undefined
           ? personal.closeTerminal.mutate(input)
-          : organization.closeTerminal.mutate({ ...input, organizationId });
+          : organization.cloudAgentNext.closeTerminal.mutate({ ...input, organizationId });
       void settle(request);
     },
   };

@@ -8,6 +8,7 @@ import { HostEditorForm } from '@/components/ssh/host-editor-form';
 import { SshStorageError } from '@/components/ssh/ssh-storage-error';
 import { Skeleton } from '@/components/ui/skeleton';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
+import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
 import { useSshHostEditor, useSshHostMutations } from '@/lib/ssh/use-ssh';
 
@@ -19,6 +20,7 @@ type HostEditorScreenProps = Readonly<{
 export function HostEditorScreen({ hostId }: HostEditorScreenProps) {
   const { t } = useTranslation();
   const router = useRouter();
+  const stackSafeRouter = useStackSafeReplace();
   const editor = useSshHostEditor(hostId);
   const { save } = useSshHostMutations();
   const title = hostId === null ? t('ssh.editor.newTitle') : t('ssh.editor.editTitle');
@@ -28,7 +30,7 @@ export function HostEditorScreen({ hostId }: HostEditorScreenProps) {
       router.back();
       return;
     }
-    router.replace(SSH_HOSTS_ROUTE);
+    stackSafeRouter.replace(SSH_HOSTS_ROUTE);
   };
 
   let body = null;
@@ -36,7 +38,7 @@ export function HostEditorScreen({ hostId }: HostEditorScreenProps) {
     body = (
       <View className="gap-5 px-4 pt-4">
         {[0, 1, 2, 3].map(field => (
-          <Skeleton key={field} className="h-[74px] rounded-lg" />
+          <Skeleton key={field} className="h-21 rounded-lg" />
         ))}
       </View>
     );

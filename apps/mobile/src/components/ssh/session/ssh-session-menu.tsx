@@ -1,14 +1,9 @@
-import {
-  Bell,
-  BellOff,
-  ChevronRight,
-  FolderOpen,
-  type LucideIcon,
-  Plug,
-} from '@/components/ui/icons';
+import { Bell, BellOff, FolderOpen, type LucideIcon, Plug } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
+import { SheetHeader } from '@/components/sheet-header';
+import { RowChevron } from '@/components/ui/row-chevron';
 import { Sheet } from '@/components/ui/sheet';
 import { Switch } from '@/components/ui/switch';
 import { Text } from '@/components/ui/text';
@@ -42,13 +37,13 @@ export function SshSessionMenu({
 
   return (
     <Sheet visible={visible} onClose={onClose}>
+      <SheetHeader
+        title={t('ssh.session.menuTitle')}
+        variant="close"
+        onDone={onClose}
+        underHandle
+      />
       <View className="gap-1 pb-4">
-        <Text
-          accessibilityRole="header"
-          className="px-4 py-2 text-sm font-semibold text-muted-foreground"
-        >
-          {t('ssh.session.menuTitle')}
-        </Text>
         <MenuRow
           icon={FolderOpen}
           label={t('ssh.files.openAction')}
@@ -146,7 +141,7 @@ function MenuRow({
     >
       <Icon size={18} color={colors.foreground} />
       <Text className="min-w-0 flex-1 py-3 text-sm font-medium text-foreground">{label}</Text>
-      <ChevronRight size={16} color={colors.mutedForeground} />
+      <RowChevron />
     </Pressable>
   );
 }

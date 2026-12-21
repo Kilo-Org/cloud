@@ -1,12 +1,11 @@
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
-import { EmptyState } from '@/components/empty-state';
-import { Button } from '@/components/ui/button';
+import { EmptyState, StateAction } from '@/components/empty-state';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
+import { DirectionalArrowLeft } from '@/components/ui/directional-icons';
 import { RefreshCw, Server } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
-import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { closeReasonMessage } from '@/lib/ssh/session/phase-copy';
 import { type SshSessionPhase } from '@/lib/ssh/session/types';
 
@@ -33,16 +32,16 @@ export function SshSessionStage({ phase, target, onRetry, onClose }: SshSessionS
         title={t('ssh.session.closedTitle')}
         description={closeReasonMessage(t, phase.reason)}
         action={
-          <View className="gap-2 self-stretch px-6">
+          <View className="gap-2">
             {phase.retryable ? (
-              <Button className={STATE_ACTION_CLASS} onPress={onRetry}>
-                <RefreshCw size={16} color="#FFFFFF" />
-                <Text>{t('common.retry')}</Text>
-              </Button>
+              <StateAction label={t('common.retry')} icon={RefreshCw} onPress={onRetry} />
             ) : null}
-            <Button variant="outline" className={STATE_ACTION_CLASS} onPress={onClose}>
-              <Text>{t('ssh.session.backToHosts')}</Text>
-            </Button>
+            <StateAction
+              label={t('ssh.session.backToHosts')}
+              icon={DirectionalArrowLeft}
+              emphasis="quiet"
+              onPress={onClose}
+            />
           </View>
         }
       />
@@ -55,7 +54,7 @@ export function SshSessionStage({ phase, target, onRetry, onClose }: SshSessionS
       : t('ssh.session.connectingStage', { target });
 
   return (
-    <View className="flex-1 items-center justify-center gap-3 px-8">
+    <View className="flex-1 items-center justify-center gap-3 px-4">
       <ActivityIndicator />
       <Text className="text-center text-sm text-muted-foreground">{message}</Text>
       {phase.kind === 'reconnecting' ? (

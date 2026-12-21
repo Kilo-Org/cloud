@@ -9,6 +9,9 @@ import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { type SshHostKeyAwaiting } from '@/lib/ssh/session/types';
 
+/** The gap the action bar keeps past the bottom safe-area inset. */
+const BOTTOM_GAP = 24;
+
 type SshHostKeyBlockedProps = Readonly<{
   hostKey: SshHostKeyAwaiting & { readonly knownFingerprintSha256: string };
   /** The host's own name, which the prose names instead of its stored pattern. */
@@ -38,7 +41,7 @@ export function SshHostKeyBlocked({
   const { bottom } = useSafeAreaInsets();
 
   return (
-    <View className="flex-1 gap-4 px-4 pt-6" style={{ paddingBottom: bottom + 24 }}>
+    <View className="flex-1 gap-4 px-4 pt-6" style={{ paddingBottom: bottom + BOTTOM_GAP }}>
       <View className="flex-row items-center gap-2">
         <ShieldAlert size={20} color={colors.destructive} />
         <Text className="text-base font-semibold text-foreground">

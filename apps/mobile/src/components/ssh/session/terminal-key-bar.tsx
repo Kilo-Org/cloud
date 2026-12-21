@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 
 import { ClipboardPaste, KeyboardOff, ScrollText } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
+import { TAB_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import {
   altSequence,
@@ -16,9 +17,15 @@ import {
 import { cn } from '@/lib/utils';
 
 /** The size a bar key paints; its own node carries Android's 48dp floor. */
-const KEY_BOX_CLASS = 'h-[48px] min-w-[48px] items-center justify-center rounded-md px-3';
+const KEY_BOX_CLASS = `${TAB_TARGET_CLASS} items-center justify-center rounded-md px-3`;
 
-const ROW_CLASS = 'flex-row items-center border-border bg-card border-t';
+const ROW_CLASS = 'flex-row items-center border-hair-soft bg-card border-t';
+
+/**
+ * The key row's leading inset, as a spacer: a padding on the scroller's
+ * content container would read as a page gutter, which this dense bar is not.
+ */
+const ROW_LEAD_SPACER_CLASS = 'w-1';
 
 type Modifier = 'ctrl' | 'alt';
 
@@ -79,8 +86,9 @@ export function TerminalKeyBar({
             showsHorizontalScrollIndicator={false}
             keyboardShouldPersistTaps="always"
             className="flex-1"
-            contentContainerClassName="flex-row items-center gap-1 py-1 pl-2"
+            contentContainerClassName="flex-row items-center gap-1 py-1"
           >
+            <View className={ROW_LEAD_SPACER_CLASS} />
             {TERMINAL_KEYS.map(key => (
               <Pressable
                 key={key.id}
@@ -150,8 +158,9 @@ export function TerminalKeyBar({
             showsHorizontalScrollIndicator={false}
             keyboardShouldPersistTaps="always"
             className="flex-1"
-            contentContainerClassName="flex-row items-center gap-1 py-1 pl-2"
+            contentContainerClassName="flex-row items-center gap-1 py-1"
           >
+            <View className={ROW_LEAD_SPACER_CLASS} />
             <Pressable
               onPress={() => {
                 setModifier(null);

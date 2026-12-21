@@ -4,6 +4,7 @@ import { View } from 'react-native';
 
 import { ImportPreviewRow } from '@/components/ssh/import-preview-row';
 import { Button } from '@/components/ui/button';
+import { Eyebrow } from '@/components/ui/eyebrow';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { type SshConfigPlan, type SshConfigSkippedHost } from '@/lib/ssh/config-import';
@@ -57,9 +58,7 @@ export function SshConfigImportPreview({
 
       {plan.skipped.length > 0 ? (
         <View className="gap-1">
-          <Text className="text-xs font-semibold uppercase text-muted-foreground">
-            {t('ssh.import.notImported')}
-          </Text>
+          <Eyebrow>{t('ssh.import.notImported')}</Eyebrow>
           {plan.skipped.map(skipped => (
             <Text key={skipped.alias} className="text-xs text-muted-foreground">
               {skipMessage(t, skipped)}

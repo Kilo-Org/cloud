@@ -6,6 +6,7 @@ import { View } from 'react-native';
 import { PickerSheet } from '@/components/picker-sheet';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import { FormField } from '@/components/ui/form-field';
 import { Text } from '@/components/ui/text';
 import {
@@ -17,6 +18,7 @@ import {
 } from '@/lib/ssh/session/manager';
 import { needsPrompt, type SshSessionPhase } from '@/lib/ssh/session/types';
 import { useSshSession } from '@/lib/ssh/session/use-sessions';
+import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
 
 /**
@@ -27,6 +29,7 @@ import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
  */
 export function SshPromptSheet({ sessionId }: Readonly<{ sessionId: string }>) {
   const router = useRouter();
+  const stackSafeRouter = useStackSafeReplace();
   const session = useSshSession(sessionId);
   const phase = session?.phase ?? null;
   const waiting = phase !== null && needsPrompt(phase);
@@ -39,8 +42,8 @@ export function SshPromptSheet({ sessionId }: Readonly<{ sessionId: string }>) {
       router.back();
       return;
     }
-    router.replace(SSH_HOSTS_ROUTE);
-  }, [waiting, router]);
+    stackSafeRouter.replace(SSH_HOSTS_ROUTE);
+  }, [waiting, router, stackSafeRouter]);
 
   if (phase === null || !waiting) {
     return null;
@@ -106,12 +109,14 @@ function HostKeyForm({
         <Text className="text-sm text-muted-foreground">
           {t('ssh.session.hostKeyBody', { pattern: hostKey.hostPattern })}
         </Text>
-        <View className="gap-1 rounded-md border border-border bg-secondary p-3">
-          <Text className="text-xs text-muted-foreground">{hostKey.algorithm}</Text>
-          <Text variant="mono" className="text-xs text-foreground">
-            {hostKey.fingerprintSha256}
-          </Text>
-        </View>
+        <Card padding="none">
+          <View className="gap-1 p-3">
+            <Text className="text-xs text-muted-foreground">{hostKey.algorithm}</Text>
+            <Text variant="mono" className="text-xs text-foreground">
+              {hostKey.fingerprintSha256}
+            </Text>
+          </View>
+        </Card>
         {/* The permanent choice is the primary one; trusting this key once is
             the smaller commitment and reads as the alternative. */}
         <Button

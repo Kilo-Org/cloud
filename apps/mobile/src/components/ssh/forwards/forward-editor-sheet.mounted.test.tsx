@@ -12,6 +12,7 @@ import { ForwardEditorSheet } from './forward-editor-sheet';
 // its body. Without that, a reopened "Add forward" kept the previous draft, so
 // saving it stored the same bind address twice (which the store now refuses).
 vi.mock('react-native', () => ({ ScrollView: 'ScrollView', View: 'View' }));
+vi.mock('@/components/sheet-header', () => ({ SheetHeader: 'SheetHeader' }));
 vi.mock('@/components/ui/sheet', () => ({
   Sheet: ({ visible, children }: { visible: boolean; children?: React.ReactNode }) =>
     visible ? createElement('Sheet', null, children) : null,

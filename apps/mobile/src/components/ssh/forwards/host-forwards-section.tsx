@@ -5,7 +5,9 @@ import { Pressable, View } from 'react-native';
 
 import { ForwardEditorSheet } from '@/components/ssh/forwards/forward-editor-sheet';
 import { Button } from '@/components/ui/button';
-import { ChevronRight, Plug, Plus } from '@/components/ui/icons';
+import { Card } from '@/components/ui/card';
+import { Plug, Plus } from '@/components/ui/icons';
+import { RowChevron } from '@/components/ui/row-chevron';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
@@ -103,21 +105,25 @@ function ForwardsBody({ hostId, forwards, disabled, onEdit }: ForwardsBodyProps)
           accessibilityRole="button"
           accessibilityLabel={t('ssh.forwards.editAction', { name: forwardLabel(forward) })}
           disabled={disabled}
-          className="flex-row items-center gap-3 rounded-xl border border-border bg-card px-3 py-2.5 active:opacity-70"
+          className="active:opacity-70"
           onPress={() => {
             onEdit(forward);
           }}
         >
-          <Plug size={16} color={colors.mutedForeground} />
-          <View className="min-w-0 flex-1">
-            <Text className="text-sm text-foreground" numberOfLines={1}>
-              {forwardLabel(forward)}
-            </Text>
-            <Text className="text-xs text-muted-foreground" numberOfLines={1}>
-              {directionLine(t, forward)}
-            </Text>
-          </View>
-          <ChevronRight size={16} color={colors.mutedForeground} />
+          <Card padding="none">
+            <View className="flex-row items-center gap-3 px-3 py-2.5">
+              <Plug size={16} color={colors.mutedForeground} />
+              <View className="min-w-0 flex-1">
+                <Text className="text-sm text-foreground" numberOfLines={1}>
+                  {forwardLabel(forward)}
+                </Text>
+                <Text className="text-xs text-muted-foreground" numberOfLines={1}>
+                  {directionLine(t, forward)}
+                </Text>
+              </View>
+              <RowChevron />
+            </View>
+          </Card>
         </Pressable>
       ))}
     </View>

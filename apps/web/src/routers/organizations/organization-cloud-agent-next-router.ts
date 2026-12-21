@@ -1236,6 +1236,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   createTerminal: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(CreateTerminalInput)
     .output(baseCreateTerminalNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -1367,6 +1368,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   refreshTerminalTicket: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(RefreshTerminalTicketInput)
     .output(baseRefreshTerminalTicketNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -1387,6 +1389,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   resizeTerminal: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(ResizeTerminalInput)
     .output(baseResizeTerminalNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -1415,6 +1418,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   closeTerminal: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(CloseTerminalInput)
     .output(baseCloseTerminalNextOutputSchema)
     .mutation(async ({ ctx, input }) => {

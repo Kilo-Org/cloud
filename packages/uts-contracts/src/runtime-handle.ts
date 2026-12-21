@@ -1,4 +1,5 @@
 import {
+  RUNTIME_CREDENTIAL_PROXY_AUDIENCE,
   STS_UTS_RUNTIME_HANDLE_ISSUE,
   STS_UTS_RUNTIME_HANDLE_VERIFY,
 } from '@kilocode/sts-contracts/service-names';
@@ -9,7 +10,7 @@ export const UTS_RUNTIME_HANDLE_PATH = '/internal/runtime-handles';
 export const UTS_RUNTIME_HANDLE_VERIFY_PATH = '/internal/runtime-handles/verify';
 export const UTS_RUNTIME_HANDLE_ISSUE_SCOPE = STS_UTS_RUNTIME_HANDLE_ISSUE.scope;
 export const UTS_RUNTIME_HANDLE_VERIFY_SCOPE = STS_UTS_RUNTIME_HANDLE_VERIFY.scope;
-export const UTS_RUNTIME_HANDLE_AUDIENCE = 'cloud-agent-next:runtime-credential-proxy';
+export const UTS_RUNTIME_HANDLE_AUDIENCE = RUNTIME_CREDENTIAL_PROXY_AUDIENCE;
 
 const Id = z.string().min(1).max(256);
 const Epoch = z.number().int().positive();

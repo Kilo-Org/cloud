@@ -7,6 +7,8 @@ import { z } from 'zod';
  * grants and receiver checks stay with their owners.
  */
 export const UTS_SERVICE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,62}$/;
+/** Audience of the runtime-credential-proxy handle JWT shared by UTS and Worker callers. */
+export const RUNTIME_CREDENTIAL_PROXY_AUDIENCE = 'cloud-agent-next:runtime-credential-proxy';
 export const UTS_SCOPE_PATTERN = /^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/;
 
 /** RFC 9964 public key. ML-DSA-87 has a 2592-byte public key (3456 base64url characters). */

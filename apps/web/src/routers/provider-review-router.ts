@@ -35,6 +35,7 @@ import { prIntentFingerprint, type PrLedgerIntent } from '@kilocode/app-shared/p
 import {
   providerPrRefKey,
   providerPrTerm,
+  PROVIDER_REVIEW_EVENTS,
   ProviderReviewError,
   type ProviderPrPlatform,
   type ProviderPrRef,
@@ -249,7 +250,7 @@ const ReplyToCommentInput = z.discriminatedUnion('platform', [
 ]);
 
 const SubmitReviewInput = providerRefInput({
-  event: z.enum(['approve', 'request_changes', 'comment']),
+  event: z.enum(PROVIDER_REVIEW_EVENTS),
   body: z.string().min(1).max(65_535).optional(),
   // The inline batch a review submits BEFORE the summary note/approval. s1's
   // submit_review fingerprint already folds `comments`, so a review with a

@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  BITBUCKET_REVIEW_CAPABILITIES,
+  GITHUB_REVIEW_CAPABILITIES,
+  GITLAB_REVIEW_CAPABILITIES,
   PROVIDER_REVIEW_CAPABILITIES,
+  PROVIDER_REVIEW_EVENTS,
   providerPrTerm,
   type ProviderReviewCapability,
   type ProviderReviewCapabilities,
@@ -48,9 +52,16 @@ describe('PROVIDER_REVIEW_CAPABILITIES', () => {
   it('lists only the review events the contract allows', () => {
     for (const platform of PLATFORMS) {
       for (const event of PROVIDER_REVIEW_CAPABILITIES[platform].reviewEvents) {
-        expect(['approve', 'request_changes', 'comment']).toContain(event);
+        expect(PROVIDER_REVIEW_EVENTS).toContain(event);
       }
     }
+  });
+
+  it('derives provider review events from the canonical tuple', () => {
+    expect(PROVIDER_REVIEW_EVENTS).toEqual(['approve', 'request_changes', 'comment']);
+    expect(GITHUB_REVIEW_CAPABILITIES.reviewEvents).toEqual(PROVIDER_REVIEW_EVENTS);
+    expect(BITBUCKET_REVIEW_CAPABILITIES.reviewEvents).toEqual(PROVIDER_REVIEW_EVENTS);
+    expect(GITLAB_REVIEW_CAPABILITIES.reviewEvents).toEqual(['approve', 'comment']);
   });
 });
 

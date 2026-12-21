@@ -34,7 +34,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 
 import { prIntentFingerprint } from '@kilocode/app-shared/pr-review';
-import { type ProviderPrRef } from '@kilocode/app-shared/provider-review';
+import { type ProviderPrRef, type ProviderReviewEvent } from '@kilocode/app-shared/provider-review';
 import { type inferRouterInputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 import { i18n } from '@/i18n';
@@ -179,7 +179,7 @@ export function buildProviderSubmitInput(
 }
 
 /** The events the `providerReview.submitReview` input accepts. */
-export type ProviderReviewEventOption = 'approve' | 'request_changes' | 'comment';
+export type ProviderReviewEventOption = ProviderReviewEvent;
 type ProviderSubmitReviewVars = {
   event: ProviderReviewEventOption;
   body?: string;

@@ -10,6 +10,8 @@ import {
   UTS_AUTHORITY_READINESS_CHECK_PATH,
   UTS_AUTHORITY_READINESS_HEARTBEAT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
+  UTS_CHALLENGE_PATH,
+  UTS_CLIENT_ATTESTATION_CHALLENGE_HEADER,
   UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH,
   UTS_BOT_RUNTIME_ISSUE_PATH,
   UTS_BOT_TOKEN_PATH,
@@ -664,6 +666,7 @@ function isMachinePath(pathname: string): boolean {
     pathname === UTS_REVOKE_PATH ||
     pathname === UTS_INTROSPECT_PATH ||
     pathname === UTS_REGISTRATION_PATH ||
+    pathname === UTS_CHALLENGE_PATH ||
     pathname === UTS_PAR_PATH ||
     pathname === UTS_USERINFO_PATH ||
     pathname === UTS_DEVICE_AUTHORIZATION_PATH ||
@@ -720,6 +723,7 @@ function oauthCorsPolicy(pathname: string): OAuthCorsPolicy | null {
     case UTS_INTROSPECT_PATH:
     case UTS_PAR_PATH:
     case UTS_DEVICE_AUTHORIZATION_PATH:
+    case UTS_CHALLENGE_PATH:
       return OAUTH_MACHINE_CORS;
     case UTS_USERINFO_PATH:
       return OIDC_USERINFO_CORS;
@@ -744,7 +748,10 @@ function oauthCorsPreflight(policy: OAuthCorsPolicy): Response {
 function withOAuthCorsHeaders(response: Response, policy: OAuthCorsPolicy): Response {
   const headers = new Headers(response.headers);
   headers.set('Access-Control-Allow-Origin', '*');
-  headers.set('Access-Control-Expose-Headers', 'Retry-After, WWW-Authenticate, DPoP-Nonce');
+  headers.set(
+    'Access-Control-Expose-Headers',
+    `Retry-After, WWW-Authenticate, DPoP-Nonce, ${UTS_CLIENT_ATTESTATION_CHALLENGE_HEADER}`
+  );
   if (response.status === 405 && headers.has('Allow')) {
     headers.set('Allow', policy.methods);
   }
@@ -1081,11 +1088,13 @@ async function handleMintRequest(
     const webClientReady = (await service.deps.web.keys()).status === 'ready';
     const secret = await service.deps.secretDeps();
     const device = secret.device.status;
+    const nonceState = service.deps.dpopNonce === undefined ? null : await service.deps.dpopNonce();
     const served = {
       webClientReady,
       deviceServed: device === 'served',
       // `/par` answers only where pushed requests can be sealed (src/oauth/routes.ts).
       parServed: secret.signIn.methods.emailHashKey !== undefined,
+      challengeServed: nonceState?.status === 'on',
     };
     // Without a usable STS bundle the device grant's state is unknown: the answer leaves it out and
     // is not cached, so the next read lists it again once the bundle is back. The OIDC Discovery

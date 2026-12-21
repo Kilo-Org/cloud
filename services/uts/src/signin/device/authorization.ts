@@ -7,13 +7,21 @@ import {
   isOidcScope,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import type { ClientAttesters } from '../../attest/client-attestation';
+import type { GrantsAccess } from '../../grants/store';
 import { identifyClient } from '../../oauth/clients';
+import type { DpopNonceRead } from '../../oauth/dpop-nonce';
 import {
   RETRY_AFTER_SECONDS,
   failureResponse,
   oauthError,
   temporarilyUnavailable,
 } from '../../oauth/errors';
+import {
+  clientAttestationRefusal,
+  mixedClientAttestation,
+  publicClientAuthRefusal,
+} from '../../oauth/token-endpoint';
 import {
   audiencesOfResources,
   parseScopes,
@@ -45,6 +53,9 @@ export type DeviceDeps = SignInDeps & {
   userCodeSecret: string;
   scopes: ScopeRegistry;
   thirdParty: { clients: ThirdPartyClients; store: ThirdPartyAccess };
+  grants?: GrantsAccess;
+  clientAttesters?: () => ClientAttesters;
+  dpopNonce?: DpopNonceRead;
 };
 
 export async function resolveDeviceClient(
@@ -82,6 +93,9 @@ export async function handleDeviceAuthorization(
   }
   const form = await readForm(request);
   if (form.status === 'invalid') return oauthError('invalid_request', 400, form.description);
+  const authRefused =
+    mixedClientAttestation(request, form.params) ?? publicClientAuthRefusal(request, form.params);
+  if (authRefused !== null) return authRefused;
   const clientIdParam = form.params.one('client_id');
   if (clientIdParam.status !== 'present') {
     return oauthError('invalid_request', 400, 'client_id is required once');
@@ -183,9 +197,19 @@ export async function handleDeviceAuthorization(
     }
   }
 
-  const deviceCode = randomCredential();
   const limited = anonymousWriteRefusal(network.clientIp, 'device_authorization');
   if (limited !== null) return limited;
+  // Verify client attestation and consume its PoP jti only after request validation and rate
+  // limiting succeed so rejected or throttled calls neither grow `dpop_proofs` nor burn a PoP jti.
+  const attestationRefused = await clientAttestationRefusal(
+    request,
+    form.params,
+    deps.config.endpoints.issuer,
+    deps.clientAttesters,
+    { grants: deps.grants, dpopNonce: deps.dpopNonce, endpoint: 'device_authorization' }
+  );
+  if (attestationRefused !== null) return attestationRefused;
+  const deviceCode = randomCredential();
   try {
     const key = await importUserCodeKey(deps.userCodeSecret);
     const deviceCodeHash = await sha256(deviceCode);

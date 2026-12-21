@@ -42,6 +42,7 @@ export const AuthorizationServerMetadataSchema = z.looseObject({
   /** RFC 9449, section 5.1. */
   dpop_signing_alg_values_supported: z.array(z.string().min(1)).optional(),
   /** draft-ietf-oauth-attestation-based-client-auth-11, section 8. */
+  challenge_endpoint: z.url().optional(),
   client_attestation_signing_alg_values_supported: z.array(z.string().min(1)).optional(),
   client_attestation_pop_signing_alg_values_supported: z.array(z.string().min(1)).optional(),
   /** RFC 9207, section 3. */

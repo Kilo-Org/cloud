@@ -1,9 +1,9 @@
 import 'server-only';
 import { TRPCError } from '@trpc/server';
 import {
+  CLOUD_AGENT_PREVIEW_TICKET_AUDIENCE,
   PreviewTicketTargetSchema,
   UTS_PREVIEW_OPEN_PATH,
-  UTS_PREVIEW_TICKET_AUDIENCE,
   UTS_PREVIEW_TICKET_SCOPE,
   previewTicketResource,
 } from '@kilocode/uts-contracts';
@@ -108,7 +108,7 @@ export async function issuePreviewOpen(entry: PreviewEntry, path?: string) {
   const issued = await setup.client.mintAccountTicket(currentSession.handle, {
     scope: UTS_PREVIEW_TICKET_SCOPE,
     purpose: 'preview',
-    resource: UTS_PREVIEW_TICKET_AUDIENCE,
+    resource: CLOUD_AGENT_PREVIEW_TICKET_AUDIENCE,
     resource_id: previewTicketResource(target.data),
     ...(entry.organizationId === undefined ? {} : { org: entry.organizationId }),
   });

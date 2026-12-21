@@ -1,6 +1,6 @@
 import {
+  CLOUD_AGENT_PREVIEW_TICKET_AUDIENCE,
   UTS_PREVIEW_OPEN_PATH,
-  UTS_PREVIEW_TICKET_AUDIENCE,
   UTS_TICKET_LIFETIME_SECONDS,
 } from '@kilocode/uts-contracts';
 import type { V1Auth } from './auth.js';
@@ -86,7 +86,7 @@ export async function createPreview(
     .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
     .setIssuedAt(issuedAt)
     .setExpirationTime(expiresAt)
-    .setAudience(UTS_PREVIEW_TICKET_AUDIENCE)
+    .setAudience(CLOUD_AGENT_PREVIEW_TICKET_AUDIENCE)
     .sign(new TextEncoder().encode(secret));
   const url = new URL(UTS_PREVIEW_OPEN_PATH, env.WORKER_URL);
   url.searchParams.set('ticket', ticket);

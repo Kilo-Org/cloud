@@ -19,6 +19,12 @@ import {
   UTS_TOKEN_KID_PREFIX as CanonicalUtsTokenKidPrefix,
 } from '@kilocode/sts-contracts';
 import {
+  CLOUD_AGENT_PREVIEW_TICKET_AUDIENCE,
+  CLOUD_AGENT_STREAM_TICKET_AUDIENCE,
+  CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE,
+  UTS_TICKET_SCOPE_MAPPING,
+} from './signin';
+import {
   BotKeyRecordSchema,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
@@ -3124,5 +3130,24 @@ describe('OpenAI Web BYOK connect UTS callback relay contract', () => {
     expect(utsOpenAiWebConnectRedirectUri('development')).toBe(
       'http://localhost:8800/signin/oauth/openai/callback'
     );
+  });
+});
+
+describe('Cloud Agent entry-ticket audiences', () => {
+  it('derives every entry-ticket audience from the canonical ticket scope mapping', () => {
+    expect(CLOUD_AGENT_STREAM_TICKET_AUDIENCE).toBe(
+      UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:stream']?.audience
+    );
+    expect(CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE).toBe(
+      UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:terminal']?.audience
+    );
+    expect(CLOUD_AGENT_PREVIEW_TICKET_AUDIENCE).toBe(
+      UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:preview']?.audience
+    );
+    expect([
+      CLOUD_AGENT_STREAM_TICKET_AUDIENCE,
+      CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE,
+      CLOUD_AGENT_PREVIEW_TICKET_AUDIENCE,
+    ]).toEqual(['cloud-agent-stream', 'cloud-agent-terminal', 'cloud-agent-preview']);
   });
 });

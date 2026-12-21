@@ -218,7 +218,7 @@ describe('preview entry ticket', () => {
     vi.resetModules();
     vi.doMock('@kilocode/uts-contracts', async importOriginal => ({
       ...(await importOriginal<typeof UtsContracts>()),
-      UTS_PREVIEW_TICKET_AUDIENCE: 'sentinel-preview-audience',
+      CLOUD_AGENT_PREVIEW_TICKET_AUDIENCE: 'sentinel-preview-audience',
     }));
     try {
       const freshAuth = await import('./auth.js');

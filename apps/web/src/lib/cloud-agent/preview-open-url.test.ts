@@ -123,7 +123,7 @@ it('derives the open hop path and ticket audience from the shared preview contra
       jest.doMock('@kilocode/uts-contracts', () => ({
         ...actual,
         UTS_PREVIEW_OPEN_PATH: '/sentinel/open',
-        UTS_PREVIEW_TICKET_AUDIENCE: 'sentinel-audience',
+        CLOUD_AGENT_PREVIEW_TICKET_AUDIENCE: 'sentinel-audience',
       }));
       const fresh = await import('./preview-open-url');
 

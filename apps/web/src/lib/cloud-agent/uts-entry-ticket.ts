@@ -1,6 +1,10 @@
 import 'server-only';
 import { headers } from 'next/headers';
-import { cloudAgentEntryTicketResource } from '@kilocode/uts-contracts';
+import {
+  CLOUD_AGENT_STREAM_TICKET_AUDIENCE,
+  CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE,
+  cloudAgentEntryTicketResource,
+} from '@kilocode/uts-contracts';
 import { existingBrowserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { TRPCError } from '@trpc/server';
@@ -25,7 +29,10 @@ export class EntryTicketRefusal extends Error {
   }
 }
 
-const AUDIENCE = { stream: 'cloud-agent-stream', terminal: 'cloud-agent-terminal' } as const;
+const AUDIENCE = {
+  stream: CLOUD_AGENT_STREAM_TICKET_AUDIENCE,
+  terminal: CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE,
+} as const;
 
 /**
  * The request's already-read authentication, when the caller has it. Passing it lets a terminal

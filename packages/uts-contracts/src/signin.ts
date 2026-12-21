@@ -158,6 +158,20 @@ export function ticketMappingOfAudience(audience: string): UtsTicketScopeMapping
   );
 }
 
+/** The audience mapped to `scope`; the mapping stays the one authority for ticket audiences. */
+function ticketAudienceOfScope(scope: string): string {
+  const mapping = ticketMappingOfScope(scope);
+  if (mapping === null) throw new Error(`UTS ticket scope ${scope} is not mapped`);
+  return mapping.audience;
+}
+
+/** The wire audiences of Cloud Agent entry tickets, derived from `UTS_TICKET_SCOPE_MAPPING`. */
+export const CLOUD_AGENT_STREAM_TICKET_AUDIENCE = ticketAudienceOfScope('cloud-agent-next:stream');
+export const CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE = ticketAudienceOfScope(
+  'cloud-agent-next:terminal'
+);
+export const CLOUD_AGENT_PREVIEW_TICKET_AUDIENCE = ticketAudienceOfScope(UTS_PREVIEW_TICKET_SCOPE);
+
 /**
  * The exact Cloud Agent object an entry ticket opens: one session's event stream, or one
  * server-issued PTY of one session. The Web app mints and the Worker redeems with the same value,

@@ -11,6 +11,10 @@ import {
   useUpdateAlertingConfig,
 } from '@/app/admin/api/alerting/hooks';
 import { toast } from 'sonner';
+import {
+  AlertErrorRateSloSchema,
+  AlertMinRequestsPerWindowSchema,
+} from '@kilocode/worker-utils/alerting-contracts';
 import { AddModelDialog } from '@/app/admin/alerting/AddModelDialog';
 import { AlertingTable } from '@/app/admin/alerting/AlertingTable';
 import { useAlertingModelDrafts } from '@/app/admin/alerting/use-alerting-model-drafts';
@@ -60,16 +64,15 @@ export function AlertingContent() {
 
         const errorRatePercent = Number(draft.errorRatePercent);
         const minRequests = Number(draft.minRequestsPerWindow);
+        const errorRateSlo = toErrorRateSlo(errorRatePercent);
 
-        if (Number.isNaN(errorRatePercent) || errorRatePercent <= 0 || errorRatePercent >= 100) {
+        if (!AlertErrorRateSloSchema.safeParse(errorRateSlo).success) {
           throw new Error(`Invalid error rate for ${modelId}`);
         }
 
-        if (!Number.isInteger(minRequests) || minRequests <= 0) {
+        if (!AlertMinRequestsPerWindowSchema.safeParse(minRequests).success) {
           throw new Error(`Invalid min requests for ${modelId}`);
         }
-
-        const errorRateSlo = toErrorRateSlo(errorRatePercent);
 
         await updateConfig.mutateAsync({
           model: modelId,

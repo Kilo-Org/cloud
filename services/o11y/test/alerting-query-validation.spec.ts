@@ -315,6 +315,63 @@ describe('baseline route validation', () => {
     expect(response.status).toBe(400);
   });
 
+  async function put(url: string, body: unknown): Promise<Response> {
+    const app = makeApp();
+    return app.request(
+      url,
+      {
+        method: 'PUT',
+        headers: {
+          authorization: `Bearer ${await o11yBearer('alertingWrite')}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      },
+      makeRouteEnv(),
+      { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext
+    );
+  }
+
+  it('rejects invalid error-rate alert configs on PUT', async () => {
+    const valid = {
+      model: 'openai/gpt-4o',
+      enabled: true,
+      errorRateSlo: 0.05,
+      minRequestsPerWindow: 100,
+    };
+    for (const body of [
+      { ...valid, errorRateSlo: 1 },
+      { ...valid, errorRateSlo: 0 },
+      { ...valid, minRequestsPerWindow: 1.5 },
+      { ...valid, minRequestsPerWindow: 0 },
+      { ...valid, model: "x'" },
+    ]) {
+      const response = await put('/alerting/config', body);
+      expect(response.status).toBe(400);
+    }
+  });
+
+  it('rejects invalid TTFB alert configs on PUT', async () => {
+    const valid = {
+      model: 'openai/gpt-4o',
+      enabled: true,
+      ttfbThresholdMs: 2000,
+      ttfbSlo: 0.95,
+      minRequestsPerWindow: 100,
+    };
+    for (const body of [
+      { ...valid, ttfbThresholdMs: 1.5 },
+      { ...valid, ttfbThresholdMs: 0 },
+      { ...valid, ttfbSlo: 1 },
+      { ...valid, ttfbSlo: 0 },
+      { ...valid, minRequestsPerWindow: 1.5 },
+      { ...valid, model: 'model with space' },
+    ]) {
+      const response = await put('/alerting/ttfb-config', body);
+      expect(response.status).toBe(400);
+    }
+  });
+
   it('runs the query for a normal slug on the baseline route', async () => {
     const fetchSpy = mockAeResponse([
       {

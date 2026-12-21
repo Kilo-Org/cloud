@@ -11,6 +11,11 @@ import {
   useUpdateTtfbAlertingConfig,
 } from '@/app/admin/api/alerting/hooks';
 import { toast } from 'sonner';
+import {
+  AlertMinRequestsPerWindowSchema,
+  AlertTtfbSloSchema,
+  AlertTtfbThresholdMsSchema,
+} from '@kilocode/worker-utils/alerting-contracts';
 import { AddModelDialog } from '@/app/admin/alerting/AddModelDialog';
 import { TtfbAlertingTable } from '@/app/admin/alerting-ttfb/TtfbAlertingTable';
 import { useTtfbAlertingModelDrafts } from '@/app/admin/alerting-ttfb/use-ttfb-alerting-model-drafts';
@@ -62,16 +67,16 @@ export function TtfbAlertingContent() {
         const thresholdMs = Number(draft.ttfbThresholdMs);
         const minRequests = Number(draft.minRequestsPerWindow);
 
-        if (!Number.isInteger(thresholdMs) || thresholdMs <= 0) {
+        if (!AlertTtfbThresholdMsSchema.safeParse(thresholdMs).success) {
           throw new Error(`Invalid TTFB threshold for ${modelId}`);
         }
 
-        if (!Number.isInteger(minRequests) || minRequests <= 0) {
+        if (!AlertMinRequestsPerWindowSchema.safeParse(minRequests).success) {
           throw new Error(`Invalid min requests for ${modelId}`);
         }
 
         const ttfbSlo = Number(draft.ttfbSlo);
-        if (!Number.isFinite(ttfbSlo) || ttfbSlo <= 0 || ttfbSlo >= 1) {
+        if (!AlertTtfbSloSchema.safeParse(ttfbSlo).success) {
           throw new Error(`Invalid SLO for ${modelId}`);
         }
 

@@ -1,5 +1,5 @@
 import type { Hono } from 'hono';
-import { zodJsonValidator } from '@kilocode/worker-utils';
+import { ModelIdSchema, zodJsonValidator } from '@kilocode/worker-utils';
 import { requireAdmin } from '../admin-middleware';
 import {
   AlertingConfigInputSchema,
@@ -13,7 +13,7 @@ import {
   listTtfbAlertingConfigs,
   upsertTtfbAlertingConfig,
 } from './ttfb-config-store';
-import { ModelIdSchema, queryErrorRateBaseline, queryTtfbBaseline } from './query';
+import { queryErrorRateBaseline, queryTtfbBaseline } from './query';
 
 function errorRate(errors: number, total: number): number {
   if (total <= 0) return 0;

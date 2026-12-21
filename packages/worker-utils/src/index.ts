@@ -341,6 +341,25 @@ export { SCRAM_VERIFIER_PATTERN, randomPostgresPassword, scramVerifier } from '.
 
 export { serveFavicon } from './serve-favicon.js';
 
+export {
+  AlertErrorRateSloSchema,
+  AlertMinRequestsPerWindowSchema,
+  AlertTtfbSloSchema,
+  AlertTtfbThresholdMsSchema,
+  AlertingConfigInputSchema,
+  AlertingConfigSchema,
+  MODEL_ID_MAX_LENGTH,
+  ModelIdSchema,
+  TtfbAlertingConfigInputSchema,
+  TtfbAlertingConfigSchema,
+} from './alerting-contracts.js';
+export type {
+  AlertingConfig,
+  AlertingConfigInput,
+  TtfbAlertingConfig,
+  TtfbAlertingConfigInput,
+} from './alerting-contracts.js';
+
 export * from './audit-outbox.js';
 
 export {

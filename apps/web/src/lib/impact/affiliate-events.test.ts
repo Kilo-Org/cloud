@@ -151,7 +151,8 @@ describe('affiliate-events', () => {
   it('dispatches claimed affiliate events through a bounded-concurrency worker pool', async () => {
     const { dispatchQueuedAffiliateEvents, recordAffiliateAttributionAndQueueParentEvent } =
       await import('@/lib/impact/affiliate-events');
-    const totalEvents = 5;
+    const maxConcurrency = 10;
+    const totalEvents = maxConcurrency + 2;
 
     for (let index = 0; index < totalEvents; index += 1) {
       const user = await insertTestUser();
@@ -166,11 +167,13 @@ describe('affiliate-events', () => {
 
     let inFlight = 0;
     let maxInFlight = 0;
-    let blocking = true;
-    const releases: Array<() => void> = [];
-    let resolveAllStarted: (() => void) | null = null;
-    const allStarted = new Promise<void>(resolve => {
-      resolveAllStarted = resolve;
+    let releaseGate = () => {};
+    const gate = new Promise<void>(resolve => {
+      releaseGate = resolve;
+    });
+    let resolveConcurrencyReached = () => {};
+    const concurrencyReached = new Promise<void>(resolve => {
+      resolveConcurrencyReached = resolve;
     });
     const successResponse = () =>
       new Response(
@@ -181,35 +184,29 @@ describe('affiliate-events', () => {
         { status: 200 }
       );
 
-    global.fetch = jest.fn<typeof fetch>(() => {
-      if (!blocking) {
-        return Promise.resolve(successResponse());
-      }
+    const fetchMock: typeof fetch = jest.fn(async () => {
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
-      return new Promise<Response>(resolve => {
-        releases.push(() => {
-          inFlight -= 1;
-          resolve(successResponse());
-        });
-        if (releases.length === totalEvents) {
-          resolveAllStarted?.();
-        }
-      });
+      if (inFlight >= 2) {
+        resolveConcurrencyReached();
+      }
+      await gate;
+      inFlight -= 1;
+      return successResponse();
     });
+    global.fetch = fetchMock;
 
     const dispatchPromise = dispatchQueuedAffiliateEvents({ limit: totalEvents });
-    await Promise.race([allStarted, new Promise<void>(resolve => setTimeout(resolve, 2000))]);
+    await concurrencyReached;
+    // Let every available worker reach fetch before sampling the peak.
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
 
     const observedMaxInFlight = maxInFlight;
-    blocking = false;
-    while (releases.length > 0) {
-      releases.pop()!();
-    }
+    releaseGate();
 
     const summary = await dispatchPromise;
     expect(observedMaxInFlight).toBeGreaterThan(1);
-    expect(observedMaxInFlight).toBeLessThanOrEqual(totalEvents);
+    expect(observedMaxInFlight).toBeLessThanOrEqual(maxConcurrency);
     expect(summary.claimed).toBe(totalEvents);
     expect(summary.delivered).toBe(totalEvents);
   });

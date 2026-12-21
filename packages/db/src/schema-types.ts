@@ -21,6 +21,7 @@ import {
 } from '@kilocode/app-shared/organizations/model-access';
 import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import type { EnkryptDetectorId } from '@kilocode/usage-contracts';
+import type { UtsOAuthProvider } from '../../uts-contracts/src/oauth-providers';
 import * as z from 'zod';
 
 export {
@@ -2351,17 +2352,10 @@ export type ByocUpgradeStatus = 'pending' | 'building' | 'failed';
 // --- AuthProviderId ---
 
 export type AuthProviderId =
-  | 'apple'
-  | 'email'
-  | 'google'
-  | 'passkey'
-  | 'anaconda'
-  | 'github'
-  | 'gitlab'
-  | 'linkedin'
-  | 'discord'
-  | 'openai'
+  | Exclude<UtsOAuthProvider, 'anthropic'>
   | 'claude'
+  | 'email'
+  | 'passkey'
   | 'fake-login'
   | 'workos';
 

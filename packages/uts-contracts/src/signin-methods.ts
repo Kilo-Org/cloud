@@ -5,6 +5,9 @@ import {
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UTS_ENDPOINTS, type UtsEnvironment } from './environment';
+import { UTS_OAUTH_PROVIDERS, type UtsOAuthProvider } from './oauth-providers';
+
+export { UTS_OAUTH_PROVIDERS, type UtsOAuthProvider } from './oauth-providers';
 
 /**
  * Sign-in through OAuth and OpenID Connect providers, WorkOS SSO, and the email link and code, on
@@ -12,20 +15,7 @@ import { UTS_ENDPOINTS, type UtsEnvironment } from './environment';
  * environment's issuer (`UTS_ENDPOINTS`), so these paths are part of every registration.
  */
 
-/** The providers a user signs in with through an OAuth or OpenID Connect redirect. */
-export const UTS_OAUTH_PROVIDERS = [
-  'google',
-  'openai',
-  'anthropic',
-  'anaconda',
-  'apple',
-  'github',
-  'gitlab',
-  'discord',
-  'linkedin',
-] as const;
 export const UtsOAuthProviderSchema = z.enum(UTS_OAUTH_PROVIDERS);
-export type UtsOAuthProvider = z.infer<typeof UtsOAuthProviderSchema>;
 
 /** The provider display names the issuer sign-in tiles show, keyed by UTS provider name. */
 export const UTS_OAUTH_PROVIDER_DISPLAY_NAMES: Readonly<Record<UtsOAuthProvider, string>> = {
@@ -46,9 +36,11 @@ export const UTS_ANTHROPIC_ISSUER = 'https://identity.anthropic.com/users';
 
 /** The default token endpoint OpenAI's discovery document names, pinned on both sides. */
 export const UTS_OPENAI_TOKEN_ENDPOINT = 'https://auth.openai.com/api/accounts/oauth/token';
+/** The host Anthropic's authorization, pushed authorization request, and token endpoints use. */
+export const UTS_ANTHROPIC_AUTH_BASE_URL = 'https://auth.claude.com';
 /** The default authorization and token endpoints Anthropic names, pinned on both sides. */
-export const UTS_ANTHROPIC_AUTHORIZATION_ENDPOINT = 'https://auth.claude.com/oauth/authorize';
-export const UTS_ANTHROPIC_TOKEN_ENDPOINT = 'https://auth.claude.com/v1/oauth/token';
+export const UTS_ANTHROPIC_AUTHORIZATION_ENDPOINT = `${UTS_ANTHROPIC_AUTH_BASE_URL}/oauth/authorize`;
+export const UTS_ANTHROPIC_TOKEN_ENDPOINT = `${UTS_ANTHROPIC_AUTH_BASE_URL}/v1/oauth/token`;
 
 /** The only providers a sign-up step-up may ask for, in offer order. */
 export const UTS_SIGNUP_STEP_UP_PROVIDERS = ['google', 'apple'] as const;

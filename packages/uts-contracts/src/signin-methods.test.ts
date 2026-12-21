@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
+  UTS_ANTHROPIC_AUTH_BASE_URL,
+  UTS_ANTHROPIC_AUTHORIZATION_ENDPOINT,
+  UTS_ANTHROPIC_TOKEN_ENDPOINT,
+  UTS_OAUTH_PROVIDERS,
+  UtsOAuthProviderSchema,
   UTS_SIGNIN_MODE_PARAM,
   UTS_SIGNIN_MODE_SIGNUP,
   UTS_SIGNUP_PATH,
@@ -268,6 +273,33 @@ describe('UtsSignInLinkRequestSchema & UtsSignInLinkResponseSchema', () => {
       { outcome: 'refused', reason: 'email_unverified' },
     ]) {
       expect(UtsSignInLinkResponseSchema.parse(answer)).toEqual(answer);
+    }
+  });
+});
+
+describe('the canonical OAuth endpoints and providers', () => {
+  it('derives Anthropic authorization and token endpoints from the shared auth base', () => {
+    expect(UTS_ANTHROPIC_AUTH_BASE_URL).toBe('https://auth.claude.com');
+    expect(UTS_ANTHROPIC_AUTHORIZATION_ENDPOINT).toBe(
+      `${UTS_ANTHROPIC_AUTH_BASE_URL}/oauth/authorize`
+    );
+    expect(UTS_ANTHROPIC_TOKEN_ENDPOINT).toBe(`${UTS_ANTHROPIC_AUTH_BASE_URL}/v1/oauth/token`);
+  });
+
+  it('keeps the exported OAuth provider list and schema in sync', () => {
+    expect(UTS_OAUTH_PROVIDERS).toEqual([
+      'google',
+      'openai',
+      'anthropic',
+      'anaconda',
+      'apple',
+      'github',
+      'gitlab',
+      'discord',
+      'linkedin',
+    ]);
+    for (const provider of UTS_OAUTH_PROVIDERS) {
+      expect(UtsOAuthProviderSchema.safeParse(provider).success).toBe(true);
     }
   });
 });

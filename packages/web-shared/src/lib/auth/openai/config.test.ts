@@ -1,6 +1,7 @@
 import { describe, expect, jest, test } from '@jest/globals';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH } from '@kilocode/uts-contracts';
 
 import {
   OPENAI_DISCOVERY_URL,
@@ -34,6 +35,7 @@ const scannerFiles = [
 
 describe('OpenAI OAuth config', () => {
   test('uses the registered callback path and derives the redirect URI from the app origin', () => {
+    expect(OPENAI_REDIRECT_PATH).toBe(UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH);
     expect(OPENAI_REDIRECT_PATH).toBe('/auth/openai/callback');
     expect(OPENAI_REDIRECT_URI.endsWith(OPENAI_REDIRECT_PATH)).toBe(true);
   });

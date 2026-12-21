@@ -26,6 +26,7 @@ import {
 import type { AuthErrorType } from '@kilocode/web-shared/lib/auth/constants';
 import {
   isOpenAiTokenSharingGrant,
+  OPENAI_REDIRECT_PATH,
   OPENAI_REDIRECT_URI,
 } from '@kilocode/web-shared/lib/auth/openai/config';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -57,7 +58,7 @@ import {
   type OpenAiConnectExchangeResult,
 } from './connect-oauth';
 
-const ROUTE = '/auth/openai/callback';
+const ROUTE = OPENAI_REDIRECT_PATH;
 const DEFAULT_ERROR_CODE = 'OAuthCallback';
 const SAFE_ERROR_CODE = /^[A-Za-z0-9_-]{1,64}$/;
 const warnInSentry = sentryLogger('user.server', 'warning');

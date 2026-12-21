@@ -2,7 +2,7 @@ import { CODE_REVIEW_IN_FLIGHT_STATUSES } from '@kilocode/app-shared/code-review
 import { cloud_agent_code_reviews } from '@kilocode/db/schema';
 import { sql, type SQL } from 'drizzle-orm';
 
-export const MAX_CONCURRENT_CODE_REVIEWS_PER_ORG = 20;
+export const MAX_CONCURRENT_CODE_REVIEWS_PER_ORG = 50;
 export const MAX_CONCURRENT_CODE_REVIEWS_PER_FUNDED_USER = 3;
 export const MAX_CONCURRENT_CODE_REVIEWS_PER_DEFAULT_USER = 1;
 export const FUNDED_CODE_REVIEW_BALANCE_THRESHOLD_MICRODOLLARS = 5_000_000;

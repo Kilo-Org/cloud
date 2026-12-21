@@ -19,12 +19,13 @@ import type * as StoreCompletion from './store-completion';
 import type { ValidatedStoreCreditPurchase } from './store-verifier';
 import { storeCreditPaymentId } from './store-products';
 import { googlePlayCreditProviderTransactionId } from './store-verifier';
+import { STORE_PURCHASE_REFUNDED_MESSAGE } from '@kilocode/app-shared/commerce';
+
 import {
   lockStoreCreditPurchase,
   restoreStoreCreditPurchase,
   reverseStoreCreditPurchase,
   STORE_FULL_MILLIUNITS,
-  STORE_PURCHASE_REFUNDED_MESSAGE,
 } from './store-refund';
 
 // SWC + static ESM imports do not see jest.mock replacements on the same module

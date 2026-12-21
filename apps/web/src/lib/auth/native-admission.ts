@@ -461,6 +461,8 @@ export type VerifyAdmissionOk = {
   assertionPersisted?: boolean;
 };
 
+export type PlayIntegrityBudgetTier = 'authenticated' | 'unauthenticated';
+
 /**
  * Perform full async admission verification BEFORE user settlement.
  *
@@ -476,8 +478,6 @@ export type VerifyAdmissionOk = {
  * Returns the key data to persist after settlement, or a refusal carrying the
  * recovery hint when the client may produce a new proof.
  */
-export type PlayIntegrityBudgetTier = 'authenticated' | 'unauthenticated';
-
 export async function verifyAdmissionAsync(
   admission: AdmissionPayload,
   { budgetTier = 'unauthenticated' }: { budgetTier?: PlayIntegrityBudgetTier } = {}
@@ -970,10 +970,12 @@ async function reserveUnauthenticatedPlayIntegrityDecode(): Promise<void> {
   try {
     const redis = await getRedisClient();
     const key = playIntegrityUnauthenticatedDecodeBudgetRedisKey(currentPacificBudgetDay());
-    const incremented = await redis.incr(key);
-    if (incremented === 1) {
-      await redis.expire(key, UNAUTHENTICATED_BUDGET_KEY_TTL_SECONDS).catch(() => undefined);
-    }
+    const results = await redis
+      .multi()
+      .incr(key)
+      .expire(key, UNAUTHENTICATED_BUDGET_KEY_TTL_SECONDS)
+      .exec();
+    const incremented = Array.isArray(results) ? results[0] : undefined;
     count = typeof incremented === 'number' ? incremented : Number.POSITIVE_INFINITY;
   } catch {
     count = Number.POSITIVE_INFINITY;

@@ -46,14 +46,9 @@ import {
   reportAttestedKeyCollision,
   persistAttestedKey,
   KeyCollisionError,
-  type AdmissionPayload,
   type VerifyAdmissionOk,
 } from '@/lib/auth/native-admission';
-import {
-  parseNativeAdmissionOrRefuse,
-  verifyParsedNativeAdmissionOrRefuse,
-  type NativeAdmissionOutcome,
-} from '@/lib/auth/native-admission-gate';
+import { verifyNativeAdmissionOrRefuse } from '@/lib/auth/native-admission-gate';
 import {
   startNativeTokenTelemetry,
   type NativeTokenTelemetry,
@@ -136,22 +131,6 @@ function eligibilityResponse(eligibility: Exclude<DomainSignInEligibility, { ok:
 
 function admissionRequiredResponse() {
   return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
-}
-
-type PendingNativeAdmission =
-  | { verified: true; verification: VerifyAdmissionOk }
-  | { verified: false; payload: AdmissionPayload };
-
-async function resolveNativeAdmission(
-  pending: PendingNativeAdmission,
-  telemetry: NativeTokenTelemetry
-): Promise<NativeAdmissionOutcome> {
-  if (pending.verified) return { ok: true, verification: pending.verification };
-  return verifyParsedNativeAdmissionOrRefuse(pending.payload, {
-    telemetry,
-    recovery: true,
-    budgetTier: 'authenticated',
-  });
 }
 
 /**
@@ -578,12 +557,10 @@ type NativeTokenRequest = z.infer<typeof requestSchema>;
  *
  * Every request must prove the device is attested. The order is:
  *   1. Admission gate: a missing or malformed proof is refused with 403.
- *   2. Provider identity verification. For iOS, the App Attest proof is
- *      verified before this step so unknown-key recovery is answered without
- *      touching credentials. For Android, the Play Integrity proof is verified
- *      once the identity proof holds, before settlement or credential issuance,
- *      so unauthenticated traffic cannot spend the shared decode budget.
- *   3. Admission verification for the deferred Android proof.
+ *   2. Admission verification: the App Attest or Play Integrity proof is
+ *      verified before any provider call, OTP reservation, ticket consumption,
+ *      or user settlement, so a refusal precedes every side effect.
+ *   3. Provider identity verification.
  *   4. User settlement (createOrUpdateUser).
  *   5. Key persistence (after settlement, binds key to user id).
  *
@@ -679,28 +656,22 @@ async function runNativeTokenExchange(
 
   // ── Steps 1-2: Admission gate and proof verification ─────────────────────
   // The raw body carries the proof: the passkey variant of the schema does not
-  // declare it, yet every request must present one. Shape is checked before
-  // any credential lookup; iOS verification stays ahead of the provider call
-  // so unknown-key recovery remains possible without consuming credentials,
-  // while Android Play Integrity decodes wait until the identity proof holds.
-  const parsedAdmission = parseNativeAdmissionOrRefuse(body, { telemetry });
-  if (!parsedAdmission.ok) {
-    return parsedAdmission.response;
+  // declare it, yet every request must present one. Shape and verification
+  // both run before any credential lookup or side effect, so a refused device
+  // cannot spend a provider call, an OTP attempt, or a single-use credential,
+  // and unknown-key recovery stays answerable without consuming anything. No
+  // identity proof has been verified at this point, so the request charges the
+  // unauthenticated Play Integrity decode share; the authenticated share stays
+  // reserved for routes that prove the caller first.
+  const admission = await verifyNativeAdmissionOrRefuse(body, {
+    telemetry,
+    recovery: true,
+    budgetTier: 'unauthenticated',
+  });
+  if (!admission.ok) {
+    return admission.response;
   }
-  let pendingAdmission: PendingNativeAdmission;
-  if (parsedAdmission.payload.platform === 'ios') {
-    const admission = await verifyParsedNativeAdmissionOrRefuse(parsedAdmission.payload, {
-      telemetry,
-      recovery: true,
-      budgetTier: 'authenticated',
-    });
-    if (!admission.ok) {
-      return admission.response;
-    }
-    pendingAdmission = { verified: true, verification: admission.verification };
-  } else {
-    pendingAdmission = { verified: false, payload: parsedAdmission.payload };
-  }
+  const admissionVerification = admission.verification;
   const nextAuthSecretPromise = readNextAuthSecret();
   // Refusals do not need a signer. Only credential issuance awaits the
   // original promise and receives its failure.
@@ -709,33 +680,12 @@ async function runNativeTokenExchange(
   // ── Step 3: Provider identity verification ───────────────────────────────
   switch (data.provider) {
     case 'passkey':
-      return passkeySignIn(
-        request,
-        data,
-        pendingAdmission,
-        telemetry,
-        attempt,
-        nextAuthSecretPromise
-      );
+      return passkeySignIn(request, data, admissionVerification, attempt, nextAuthSecretPromise);
     case 'email':
-      return emailCodeSignIn(
-        request,
-        data,
-        pendingAdmission,
-        telemetry,
-        attempt,
-        nextAuthSecretPromise
-      );
+      return emailCodeSignIn(request, data, admissionVerification, attempt, nextAuthSecretPromise);
     case 'apple':
     case 'google':
-      return providerSignIn(
-        request,
-        data,
-        pendingAdmission,
-        telemetry,
-        attempt,
-        nextAuthSecretPromise
-      );
+      return providerSignIn(request, data, admissionVerification, attempt, nextAuthSecretPromise);
   }
 }
 
@@ -748,8 +698,7 @@ async function runNativeTokenExchange(
 async function passkeySignIn(
   request: Request,
   data: Extract<NativeTokenRequest, { provider: 'passkey' }>,
-  pendingAdmission: PendingNativeAdmission,
-  telemetry: NativeTokenTelemetry,
+  admission: VerifyAdmissionOk,
   attempt: AuthAuditAttempt,
   signingSecret: Promise<string>
 ): Promise<Response> {
@@ -765,11 +714,6 @@ async function passkeySignIn(
     return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
   }
 
-  const admissionOutcome = await resolveNativeAdmission(pendingAdmission, telemetry);
-  if (!admissionOutcome.ok) {
-    return admissionOutcome.response;
-  }
-  const admission = admissionOutcome.verification;
   if (admission.existingKeyUserId && admission.existingKeyUserId !== user.id) {
     captureMessage('native_attested_key_ownership_mismatch');
     countAdmissionCondition('native_admission_refused');
@@ -847,8 +791,7 @@ async function passkeySignIn(
 async function emailCodeSignIn(
   request: Request,
   data: Extract<NativeTokenRequest, { provider: 'email' }>,
-  pendingAdmission: PendingNativeAdmission,
-  telemetry: NativeTokenTelemetry,
+  admission: VerifyAdmissionOk,
   attempt: AuthAuditAttempt,
   signingSecret: Promise<string>
 ): Promise<Response> {
@@ -884,12 +827,6 @@ async function emailCodeSignIn(
 
   try {
     if (lookup.status === 'rejected') throw lookup.reason;
-    const admissionOutcome = await resolveNativeAdmission(pendingAdmission, telemetry);
-    if (!admissionOutcome.ok) {
-      phase = 'release';
-      return admissionOutcome.response;
-    }
-    const admission = admissionOutcome.verification;
     const email = existingUser?.google_user_email ?? getDeliveredEmailAddress(data.email);
     const eligibility = existingUser
       ? await checkDomainSignInEligibility(email, {
@@ -1061,8 +998,7 @@ async function verifyProviderIdentity(
 async function providerSignIn(
   request: Request,
   data: Extract<NativeTokenRequest, { provider: 'apple' | 'google' }>,
-  pendingAdmission: PendingNativeAdmission,
-  telemetry: NativeTokenTelemetry,
+  admission: VerifyAdmissionOk,
   attempt: AuthAuditAttempt,
   signingSecret: Promise<string>
 ): Promise<Response> {
@@ -1070,12 +1006,6 @@ async function providerSignIn(
   if (!identity.ok) {
     return identity.response;
   }
-
-  const admissionOutcome = await resolveNativeAdmission(pendingAdmission, telemetry);
-  if (!admissionOutcome.ok) {
-    return admissionOutcome.response;
-  }
-  const admission = admissionOutcome.verification;
 
   // ── Step 4: User settlement ──────────────────────────────────────────────
   const settled = await settleNativeSignIn({

@@ -14,6 +14,7 @@ import { upsertAllocationState } from './allocation-store.js';
 import migrations from './drizzle/migrations.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 import { readSandboxProcess } from './sandbox-processes.js';
+import { writeWorkspaceSnapshotAllocation } from './workspace-snapshot.js';
 import {
   createWorkspaceStopState,
   forceFactoryWorkspaceStop,
@@ -32,7 +33,10 @@ const PROVIDER_REF = 'provider-ref-1';
 const PROCESS_ID = 'proc-1';
 const FACTORY_GRANT_ID = '22222222-2222-4222-8222-222222222222';
 
-type Faults = { failNextStopEpochWrite: boolean };
+type Faults = {
+  failNextStopEpochWrite: boolean;
+  onStopEpochWriteFaultRolledBack?: () => void;
+};
 type ApplyAllocationEvent = (...args: unknown[]) => Promise<AllocationState>;
 
 function deferred<T>() {
@@ -92,9 +96,11 @@ function createFaultingStorage(
   faults: Faults
 ) {
   const kvStore = new Map(initialKv);
+  let injectedStopEpochFault = false;
   const kvWrite = (key: string, value: unknown): void => {
     if (key === WORKSPACE_STOP_KEY && faults.failNextStopEpochWrite) {
       faults.failNextStopEpochWrite = false;
+      injectedStopEpochFault = true;
       throw new Error('injected transient storage timeout persisting workspace stop epoch');
     }
     kvStore.set(key, value);
@@ -140,6 +146,10 @@ function createFaultingStorage(
         sqlite.exec('ROLLBACK');
         kvStore.clear();
         for (const [key, value] of snapshot) kvStore.set(key, value);
+        if (injectedStopEpochFault) {
+          injectedStopEpochFault = false;
+          faults.onStopEpochWriteFaultRolledBack?.();
+        }
         throw error;
       }
     },
@@ -152,12 +162,27 @@ async function fixture(
     factory?: boolean;
     state?: AllocationState;
     durable?: boolean;
+    stopRecord?: {
+      epoch: number;
+      at: number;
+      retainedDisk?: { providerRef: string; allocationId: string };
+    };
+    retainedWorkspace?: {
+      verifyCurrentDisk?: (ref: string) => Promise<boolean>;
+      stopVerified?: (ref: string) => Promise<'terminal' | 'retryable'>;
+    };
+    onStopEpochWriteFaultRolledBack?: () => void;
   } = {}
 ) {
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
-  const faults: Faults = { failNextStopEpochWrite: false };
-  const initialKv = new Map<string, unknown>([[WORKSPACE_STOP_KEY, { epoch: 3, at: 100 }]]);
+  const faults: Faults = {
+    failNextStopEpochWrite: false,
+    onStopEpochWriteFaultRolledBack: options.onStopEpochWriteFaultRolledBack,
+  };
+  const initialKv = new Map<string, unknown>([
+    [WORKSPACE_STOP_KEY, options.stopRecord ?? { epoch: 3, at: 100 }],
+  ]);
   const { storage, kvStore } = createFaultingStorage(sqlite, initialKv, faults);
   const db = drizzle(storage);
   await migrate(db, migrations);
@@ -203,7 +228,15 @@ async function fixture(
   const providerStop = deferred<'terminal'>();
   const adapter = {
     stop: vi.fn(() => providerStop.promise),
-    retainedWorkspace: undefined,
+    retainedWorkspace:
+      options.retainedWorkspace === undefined
+        ? undefined
+        : {
+            available: vi.fn(async () => true),
+            target: vi.fn(async () => undefined),
+            destroy: vi.fn(async () => 'destroyed' as const),
+            ...options.retainedWorkspace,
+          },
     environmentSnapshots: undefined,
     workspaceSnapshots: undefined,
   } as unknown as ProviderAdapter;
@@ -236,6 +269,12 @@ async function fixture(
     prepare: { dispatching: () => false },
     launch: { busy: () => false },
     workspaceScm: { issueForConnected: vi.fn(async () => {}) },
+    teardown: {
+      retained: () => undefined,
+      release: () => undefined,
+      interactive: () => false,
+      putRelease: vi.fn(),
+    },
   };
 
   const background: Promise<unknown>[] = [];
@@ -289,6 +328,20 @@ async function fixture(
     while (background.length > 0) await Promise.all(background.splice(0));
     await queue;
   };
+  const writeDisk = (invalidationGeneration = 0) => {
+    writeWorkspaceSnapshotAllocation(db, {
+      allocationId: ALLOCATION_ID,
+      runtimeIdentity: 'runtime-1',
+      owner: {
+        sandboxId: 'sbx-test',
+        workspaceId: WORKSPACE_ID,
+        directory: '/workspace',
+        userId: 'user-1',
+      },
+      invalidationGeneration,
+      lastMutationAt: 0,
+    });
+  };
   return {
     sqlite,
     db,
@@ -304,6 +357,7 @@ async function fixture(
     assertRolledBack,
     assertStoppedTransition,
     finish,
+    writeDisk,
   };
 }
 
@@ -384,6 +438,175 @@ describe('workspace stop atomicity', () => {
     }
   });
 
+  it('keeps the verified retained disk when the reconnect stop commit fails and the hold deadline forces a commit', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    try {
+      const state = disconnectedExpiredState();
+      const verifiedStop = deferred<'terminal'>();
+      const verifyCurrentDisk = vi.fn(async () => true);
+      const stopVerified = vi.fn(() => verifiedStop.promise);
+      const f = await fixture({
+        state,
+        durable: true,
+        retainedWorkspace: { verifyCurrentDisk, stopVerified },
+      });
+      f.writeDisk();
+      f.armStopEpochFault();
+
+      await expect(
+        startWorkspaceStop(f.platform as never, f.db, f.owners as never, {
+          kind: 'reconnect',
+          expired: state,
+        })
+      ).resolves.toBe(false);
+
+      const retainedDisk = { providerRef: PROVIDER_REF, allocationId: ALLOCATION_ID };
+      expect(verifyCurrentDisk).toHaveBeenCalledWith(PROVIDER_REF);
+      expect((await f.allocation.read()).kind).toBe('stopping');
+      await expect(f.stop.read()).resolves.toEqual({ epoch: 4, at: NOW, retainedDisk });
+      await expect(f.storage.get(WORKSPACE_STOP_KEY)).resolves.toEqual({
+        epoch: 4,
+        at: NOW,
+        retainedDisk,
+      });
+      expect(f.stop.reconnectRetry(state)).toBeUndefined();
+
+      verifiedStop.resolve('terminal');
+      await f.finish();
+      expect(stopVerified).toHaveBeenCalledWith(PROVIDER_REF);
+      expect(f.adapter.stop).not.toHaveBeenCalled();
+      expect((await f.allocation.read()).kind).toBe('stopped');
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('does not record a verified retained disk invalidated while verification is in flight', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    try {
+      const state = disconnectedExpiredState();
+      let f!: Awaited<ReturnType<typeof fixture>>;
+      const verifyCurrentDisk = vi.fn(async () => {
+        f.writeDisk(1);
+        return true;
+      });
+      const stopVerified = vi.fn(async () => 'terminal' as const);
+      f = await fixture({
+        state,
+        durable: true,
+        retainedWorkspace: { verifyCurrentDisk, stopVerified },
+      });
+      f.writeDisk();
+
+      await expect(
+        startWorkspaceStop(f.platform as never, f.db, f.owners as never, {
+          kind: 'reconnect',
+          expired: state,
+        })
+      ).resolves.toBe(false);
+
+      expect(verifyCurrentDisk).toHaveBeenCalledWith(PROVIDER_REF);
+      expect((await f.allocation.read()).kind).toBe('stopping');
+      await expect(f.stop.read()).resolves.toEqual({ epoch: 4, at: NOW });
+      await expect(f.storage.get(WORKSPACE_STOP_KEY)).resolves.toEqual({ epoch: 4, at: NOW });
+
+      await f.finish();
+      expect(stopVerified).not.toHaveBeenCalled();
+      expect(f.adapter.stop).toHaveBeenCalled();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('drops a verified retained disk invalidated before the hold-deadline fallback commit', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    try {
+      const state = disconnectedExpiredState();
+      let f!: Awaited<ReturnType<typeof fixture>>;
+      const verifyCurrentDisk = vi.fn(async () => true);
+      const stopVerified = vi.fn(async () => 'terminal' as const);
+      f = await fixture({
+        state,
+        durable: true,
+        retainedWorkspace: { verifyCurrentDisk, stopVerified },
+        onStopEpochWriteFaultRolledBack: () => f.writeDisk(1),
+      });
+      f.writeDisk();
+      f.armStopEpochFault();
+
+      await expect(
+        startWorkspaceStop(f.platform as never, f.db, f.owners as never, {
+          kind: 'reconnect',
+          expired: state,
+        })
+      ).resolves.toBe(false);
+
+      expect(verifyCurrentDisk).toHaveBeenCalledWith(PROVIDER_REF);
+      expect((await f.allocation.read()).kind).toBe('stopping');
+      await expect(f.stop.read()).resolves.toEqual({ epoch: 4, at: NOW });
+      await expect(f.storage.get(WORKSPACE_STOP_KEY)).resolves.toEqual({ epoch: 4, at: NOW });
+
+      await f.finish();
+      expect(stopVerified).not.toHaveBeenCalled();
+      expect(f.adapter.stop).toHaveBeenCalled();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('rolls back resume-verified-stop and its epoch bump together', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    try {
+      const state: AllocationState = {
+        ...initialAllocationState(),
+        kind: 'stopped',
+        unconfirmedProviderRef: PROVIDER_REF,
+      };
+      const retainedDisk = { providerRef: PROVIDER_REF, allocationId: ALLOCATION_ID };
+      const verifiedStop = deferred<'terminal'>();
+      const stopVerified = vi.fn(() => verifiedStop.promise);
+      const f = await fixture({
+        state,
+        durable: true,
+        stopRecord: { epoch: 3, at: 100, retainedDisk },
+        retainedWorkspace: { stopVerified },
+      });
+      f.writeDisk();
+      f.armStopEpochFault();
+
+      await expect(
+        stopWorkspace(f.platform as never, f.db, f.owners as never)
+      ).resolves.toMatchObject({
+        stopRequested: false,
+        error: { code: 'capture_failed' },
+      });
+      expect(f.stop.inFlight()).toBe(false);
+      expect(readWorkspaceSpec(f.db)?.desiredState).toBe('ready');
+      expect(readSandboxProcess(f.db, PROCESS_ID)?.status).toBe('running');
+      expect(await f.allocation.read()).toEqual(state);
+      await expect(f.stop.read()).resolves.toEqual({ epoch: 3, at: 100, retainedDisk });
+      await expect(f.storage.get(WORKSPACE_STOP_KEY)).resolves.toEqual({
+        epoch: 3,
+        at: 100,
+        retainedDisk,
+      });
+
+      await expect(stopWorkspace(f.platform as never, f.db, f.owners as never)).resolves.toEqual({
+        stopRequested: true,
+      });
+      expect((await f.allocation.read()).kind).toBe('stopping');
+      await expect(f.stop.read()).resolves.toEqual({ epoch: 4, at: NOW, retainedDisk });
+
+      verifiedStop.resolve('terminal');
+      await f.finish();
+      expect(stopVerified).toHaveBeenCalledWith(PROVIDER_REF);
+      expect(f.adapter.stop).not.toHaveBeenCalled();
+      expect((await f.allocation.read()).kind).toBe('stopped');
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   it('rolls back forceFactoryWorkspaceStop and keeps its durable retry admitted', async () => {
     const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(NOW);
     try {
@@ -413,6 +636,41 @@ describe('workspace stop atomicity', () => {
       expect(f.stop.factory()).toMatchObject({ forceAt: null });
     } finally {
       nowSpy.mockRestore();
+    }
+  });
+
+  it('lets a synchronous commit hook return null', async () => {
+    const f = await fixture();
+    await expect(
+      f.platform.dispatch(
+        { type: 'stop-requested', at: NOW, reason: 'sandbox_stopped' },
+        (() => null) as unknown as () => void
+      )
+    ).resolves.toMatchObject({ kind: 'stopping' });
+    await f.finish();
+    expect((await f.allocation.read()).kind).toBe('stopped');
+  });
+
+  it('rejects async and thenable commit hooks inside the allocation transaction', async () => {
+    for (const hook of [
+      async () => {
+        throw new Error('hook failed');
+      },
+      () => ({
+        then(_resolve: (value: unknown) => void, reject: (reason: unknown) => void) {
+          reject(new Error('hook failed'));
+        },
+      }),
+    ]) {
+      const f = await fixture();
+      await expect(
+        f.platform.dispatch(
+          { type: 'stop-requested', at: NOW, reason: 'sandbox_stopped' },
+          hook as unknown as () => void
+        )
+      ).rejects.toThrow('Allocation commit hook must be synchronous');
+      expect(await f.allocation.read()).toEqual(f.state);
+      await expect(f.stop.read()).resolves.toEqual({ epoch: 3, at: 100 });
     }
   });
 });

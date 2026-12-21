@@ -20,7 +20,7 @@ import {
 import { readAllocationState, upsertAllocationState } from './allocation-store.js';
 import { runCreate, type LaunchOwners } from './launch.js';
 import { revokeStaleWorkspaceScmGrant, type WorkspaceScm } from './workspace-scm.js';
-import type { Platform } from './platform.js';
+import type { AllocationCommit, Platform } from './platform.js';
 import {
   renewProviderLease,
   runProviderStop,
@@ -72,7 +72,11 @@ export function createAllocation(
   changed: (state: AllocationState) => void
 ) {
   const read = () => readAllocationState(db);
-  const write = (state: AllocationState, previous?: AllocationState, commit?: () => void): void => {
+  const write = (
+    state: AllocationState,
+    previous?: AllocationState,
+    commit?: AllocationCommit
+  ): void => {
     db.transaction(tx => {
       upsertAllocationState(tx, state);
       if (previous !== undefined && previous.allocationId !== state.allocationId) {
@@ -80,7 +84,19 @@ export function createAllocation(
         resetRuntimeIdentity(kv);
         markRuntimeProxyOriginAllocation(kv, state.allocationId);
       }
-      commit?.();
+      const result: unknown = commit?.();
+      if (result !== undefined && result !== null) {
+        const then =
+          typeof result === 'object' || typeof result === 'function'
+            ? (result as { then?: unknown }).then
+            : undefined;
+        if (typeof then === 'function') {
+          // Consume a rejected async callback's result so the synchronous guard fails cleanly
+          // without leaving an unhandled rejection behind.
+          void Promise.resolve(result).catch(() => {});
+          throw new Error('Allocation commit hook must be synchronous');
+        }
+      }
     });
     if (
       previous?.kind === state.kind &&
@@ -92,11 +108,14 @@ export function createAllocation(
   };
   return {
     read,
-    /** Stores the event reducer's next state; only the allocation event loop calls it. */
+    /**
+     * Stores the event reducer's next state; only the allocation event loop calls it.
+     * `commit` runs synchronously inside the same transaction.
+     */
     commit: async (
       state: AllocationState,
       previous: AllocationState,
-      commit?: () => void
+      commit?: AllocationCommit
     ): Promise<void> => write(state, previous, commit),
     /** Stores an adopted allocation as it is, without the event reducer. */
     adopt: async (state: AllocationState): Promise<void> => write(state),
@@ -150,7 +169,9 @@ export type AllocationEventOwners = LaunchOwners &
 /**
  * Applies an event to the allocation: the v1 workspace's tick decision, the reducer, the write,
  * then what the transition does to the alarm and the routes, and the effects it asks for. Call it
- * on the serial queue.
+ * on the serial queue. `commit` runs synchronously inside the allocation-row transaction only when
+ * this event writes a new state; an event that leaves the allocation unchanged returns `previous`
+ * without invoking it.
  */
 export async function applyAllocationEvent(
   platform: Platform,
@@ -158,7 +179,7 @@ export async function applyAllocationEvent(
   db: AllocationDatabase,
   owners: AllocationEventOwners,
   event: AllocationEvent,
-  commit?: () => void
+  commit?: AllocationCommit
 ): Promise<AllocationState> {
   const previous = await owners.allocation.read();
   const workspaceSpec = readWorkspaceSpec(db);

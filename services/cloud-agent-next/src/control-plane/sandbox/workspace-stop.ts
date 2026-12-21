@@ -78,6 +78,11 @@ const workspaceStopSchema = z.object({
 });
 
 type WorkspaceStop = z.infer<typeof workspaceStopSchema>;
+type RetainedWorkspaceDisk = NonNullable<WorkspaceStop['retainedDisk']>;
+type VerifiedRetainedDisk = {
+  disk: RetainedWorkspaceDisk;
+  invalidationGeneration: number;
+};
 
 /**
  * The v1 workspace stop: the one stop in flight, the stored stop record and the reconnect retry
@@ -474,8 +479,13 @@ export function startWorkspaceStop(
   owners: StopOwners,
   reason: StopReason
 ): Promise<boolean> {
-  return owners.stop.join(settle =>
-    captureAndStopWorkspace(platform, db, owners, reason)
+  return owners.stop.join(settle => {
+    // A stop that verified the retained disk before a failed commit must carry that proof into
+    // the hold-deadline fallback below instead of letting the fallback stop without it.
+    let verifiedRetainedDisk: VerifiedRetainedDisk | undefined;
+    return captureAndStopWorkspace(platform, db, owners, reason, disk => {
+      verifiedRetainedDisk = disk;
+    })
       .catch(error => {
         logControlDiagnostic(
           'sandbox_v1_stop_capture_failed',
@@ -504,15 +514,25 @@ export function startWorkspaceStop(
                 state.lastFrameAt + reconnectMs + owners.workspace.idleTimeoutMs(state);
               if (now >= holdDeadlineAt) {
                 owners.snapshots.abortCapture();
-                logControlDiagnostic(
-                  'sandbox_v1_reconnect_disk_unverified',
-                  {
-                    sandboxId: platform.sandboxId,
-                    allocationId: state.allocationId,
-                  },
-                  'warn'
-                );
-                await commitWorkspaceStop(platform, db, owners);
+                const latest = readWorkspaceSnapshotAllocation(db);
+                const retainedDisk =
+                  verifiedRetainedDisk !== undefined &&
+                  verifiedRetainedDisk.disk.providerRef === state.providerRef &&
+                  verifiedRetainedDisk.disk.allocationId === state.allocationId &&
+                  latest?.allocationId === verifiedRetainedDisk.disk.allocationId &&
+                  latest.invalidationGeneration === verifiedRetainedDisk.invalidationGeneration
+                    ? verifiedRetainedDisk.disk
+                    : undefined;
+                if (retainedDisk === undefined)
+                  logControlDiagnostic(
+                    'sandbox_v1_reconnect_disk_unverified',
+                    {
+                      sandboxId: platform.sandboxId,
+                      allocationId: state.allocationId,
+                    },
+                    'warn'
+                  );
+                await commitWorkspaceStop(platform, db, owners, retainedDisk);
               } else {
                 const retries = owners.stop.reconnectRetry(state)?.retries ?? 0;
                 const pause = platform.timers().providerStopLadderMs[retries];
@@ -535,8 +555,8 @@ export function startWorkspaceStop(
         });
         return stopped === true;
       })
-      .finally(settle)
-  );
+      .finally(settle);
+  });
 }
 
 /** True when a connected allocation has been idle past its timeout with no live process. */
@@ -787,7 +807,8 @@ async function captureAndStopWorkspace(
   platform: Platform,
   db: StopDatabase,
   owners: StopOwners,
-  reason: StopReason
+  reason: StopReason,
+  onVerifiedDisk?: (disk: VerifiedRetainedDisk) => void
 ): Promise<boolean | 'retry-verification'> {
   const idle = reason.kind === 'idle';
   if (reason.kind === 'lease')
@@ -821,9 +842,9 @@ async function captureAndStopWorkspace(
       case 'resume': {
         const at = Date.now();
         // A late result from the old stop ladder must not settle this retry.
-        await platform.dispatch({ type: 'resume-verified-stop', at, ...decision.disk }, () =>
-          owners.stop.bumpEpochSync(at)
-        );
+        await platform.dispatch({ type: 'resume-verified-stop', at, ...decision.disk }, () => {
+          owners.stop.bumpEpochSync(at);
+        });
         return { kind: 'stopped' as const };
       }
       case 'commit': {
@@ -852,7 +873,8 @@ async function captureAndStopWorkspace(
       db,
       owners,
       admission.state,
-      admission.workspace
+      admission.workspace,
+      onVerifiedDisk
     );
   if (admission.kind === 'commit') {
     await admission.close;
@@ -947,13 +969,13 @@ async function captureAndStopWorkspace(
     if (
       !after.capable ||
       after.state.lastActivityAt !== before.state.lastActivityAt ||
-      disk.invalidationGeneration !== latest?.invalidationGeneration
+      disk.invalidationGeneration !== latest?.invalidationGeneration ||
+      latest.allocationId !== disk.allocationId
     )
       return false;
-    await commitWorkspaceStop(platform, db, owners, {
-      providerRef: ref,
-      allocationId: disk.allocationId,
-    });
+    const retainedDisk = { providerRef: ref, allocationId: disk.allocationId };
+    onVerifiedDisk?.({ disk: retainedDisk, invalidationGeneration: disk.invalidationGeneration });
+    await commitWorkspaceStop(platform, db, owners, retainedDisk);
     return true;
   });
 }
@@ -1007,7 +1029,8 @@ async function stopWithExistingWorkspaceDisk(
   db: StopDatabase,
   owners: StopOwners,
   expected: AllocationState,
-  workspace: WorkspaceSpecRecord
+  workspace: WorkspaceSpecRecord,
+  onVerifiedDisk?: (disk: VerifiedRetainedDisk) => void
 ): Promise<boolean | 'retry-verification'> {
   const ref = expected.providerRef;
   const disk = readWorkspaceSnapshotAllocation(db);
@@ -1023,6 +1046,7 @@ async function stopWithExistingWorkspaceDisk(
     const verified = await verifyRetainedWorkspaceDisk(platform, owners, ref);
     if (verified !== true) return verified;
   }
+  const retainedDisk = retained ? { providerRef: ref, allocationId: disk.allocationId } : undefined;
 
   return platform.enqueue(async () => {
     const state = await owners.allocation.read();
@@ -1057,12 +1081,9 @@ async function stopWithExistingWorkspaceDisk(
       )
         return false;
     }
-    await commitWorkspaceStop(
-      platform,
-      db,
-      owners,
-      retained ? { providerRef: ref, allocationId: disk.allocationId } : undefined
-    );
+    if (retainedDisk !== undefined)
+      onVerifiedDisk?.({ disk: retainedDisk, invalidationGeneration: disk.invalidationGeneration });
+    await commitWorkspaceStop(platform, db, owners, retainedDisk);
     return true;
   });
 }

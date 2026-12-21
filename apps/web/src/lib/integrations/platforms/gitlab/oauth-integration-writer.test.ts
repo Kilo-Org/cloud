@@ -438,7 +438,8 @@ describe('GitLab OAuth integration writer', () => {
         }),
       })
     );
-    const replacedAccountSecret = updatedIntegration.metadata?.webhook_secret;
+    const replacedAccountSecret = (updatedIntegration.metadata as Record<string, unknown> | null)
+      ?.webhook_secret;
     expect(replacedAccountSecret).not.toBe('preserved-webhook-secret');
     expect(replacedAccountSecret).toMatch(/^[0-9a-f]{64}$/);
     expect(updatedIntegration.metadata).not.toHaveProperty('configured_webhooks');

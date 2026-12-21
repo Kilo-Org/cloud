@@ -1,12 +1,25 @@
 import { afterEach, expect, it, jest } from '@jest/globals';
 import { initTRPC, TRPCError } from '@trpc/server';
+import type { SessionCheckUnavailableError as SessionCheckUnavailableErrorClass } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
   createTRPCContext: () => ({}),
+  // No context here refuses, so nothing is ever one.
+  UtsBrowserSessionRefusal: class UtsBrowserSessionRefusal {},
 }));
 
 jest.mock('@/routers/root-router', () => {
+  const { SessionCheckUnavailableError } = jest.requireActual<{
+    SessionCheckUnavailableError: typeof SessionCheckUnavailableErrorClass;
+  }>('@kilocode/web-shared/lib/uts-bff/browser-session-config');
   const t = initTRPC.create();
+  const unavailable = (retryAfterSeconds: number | null) =>
+    t.procedure.query(() => {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        cause: new SessionCheckUnavailableError(retryAfterSeconds),
+      });
+    });
   return {
     rootRouter: t.router({
       ok: t.procedure.query(() => 'ok'),
@@ -16,6 +29,13 @@ jest.mock('@/routers/root-router', () => {
           message: 'SYNTHETIC_SENSITIVE_TOKEN',
         });
       }),
+      unavailable: unavailable(7),
+      unavailableWithoutHint: unavailable(null),
+      autoRoutingAnalytics: t.router({
+        getDailySavings: t.procedure.query(() => ({ baselines: [] })),
+        getSummary: t.procedure.query(() => ({})),
+      }),
+      factory: t.router({ uiAccess: t.procedure.query(() => true) }),
     }),
   };
 });
@@ -41,3 +61,56 @@ it.each(['development', 'production', 'test'] as const)(
     }
   }
 );
+
+it('an unchecked UTS browser session answers 503 with its Retry-After; nothing else carries one', async () => {
+  const { GET } = await import('./route');
+
+  const unavailable = await GET(new Request('http://localhost/api/trpc/unavailable'));
+  expect(unavailable.status).toBe(503);
+  expect(unavailable.headers.get('Retry-After')).toBe('7');
+
+  const batched = await GET(new Request('http://localhost/api/trpc/ok,unavailable?batch=1'));
+  expect(batched.status).toBe(207);
+  expect(batched.headers.get('Retry-After')).toBe('7');
+
+  const withoutHint = await GET(new Request('http://localhost/api/trpc/unavailableWithoutHint'));
+  expect(withoutHint.status).toBe(503);
+  expect(withoutHint.headers.get('Retry-After')).toBeNull();
+
+  const other = await GET(new Request('http://localhost/api/trpc/ok,fail?batch=1'));
+  expect(other.status).toBe(207);
+  expect(other.headers.get('Retry-After')).toBeNull();
+});
+
+it('marks single and batched requests with getDailySavings private, no-store; others are unchanged', async () => {
+  const { GET } = await import('./route');
+  const cacheControl = async (url: string, headers?: Record<string, string>) => {
+    const response = await GET(new Request(`http://localhost/api/trpc/${url}`, { headers }));
+    expect(response.ok).toBe(true);
+    // tRPC streams JSONL as chunked application/json.
+    if (headers) expect(response.headers.get('transfer-encoding')).toBe('chunked');
+    await response.text();
+    return response.headers.get('cache-control');
+  };
+
+  expect(await cacheControl('autoRoutingAnalytics.getDailySavings')).toBe('private, no-store');
+  expect(await cacheControl('ok,autoRoutingAnalytics.getDailySavings?batch=1')).toBe(
+    'private, no-store'
+  );
+  // httpBatchStreamLink asks for JSONL with trpc-accept; tRPC also honours accept.
+  expect(
+    await cacheControl('autoRoutingAnalytics.getDailySavings,ok?batch=1', {
+      'trpc-accept': 'application/jsonl',
+    })
+  ).toBe('private, no-store');
+  expect(
+    await cacheControl('autoRoutingAnalytics.getDailySavings,ok?batch=1', {
+      accept: 'application/jsonl',
+    })
+  ).toBe('private, no-store');
+  expect(await cacheControl('factory.uiAccess')).toBe('private, no-store');
+
+  expect(await cacheControl('ok')).toBeNull();
+  expect(await cacheControl('autoRoutingAnalytics.getSummary')).toBeNull();
+  expect(await cacheControl('ok,autoRoutingAnalytics.getSummary?batch=1')).toBeNull();
+});

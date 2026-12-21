@@ -7,7 +7,6 @@ import {
   readObservedRuntimeVersions,
   readRuntimeIdentity,
   resetRuntimeIdentity,
-  RUNTIME_IDENTITY_KEY,
   writeRuntimeIdentity,
 } from './runtime-identity.js';
 
@@ -105,13 +104,13 @@ describe('allocation runtime identity', () => {
     });
     resetRuntimeIdentity(store);
 
-    expect(store.values.has(RUNTIME_IDENTITY_KEY)).toBe(false);
+    expect(store.values.has('allocation_runtime_identity')).toBe(false);
     expect(readRuntimeIdentity(store, 'allocation-1')).toBeNull();
   });
 
   it('ignores malformed stored identity', () => {
     const store = storage();
-    store.put(RUNTIME_IDENTITY_KEY, {
+    store.put('allocation_runtime_identity', {
       allocationId: 'allocation-1',
       kiloCliVersion: 'PRIVATE_SENTINEL',
       wrapperVersion: '2.4.0',

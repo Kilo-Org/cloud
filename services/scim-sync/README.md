@@ -48,7 +48,8 @@ one.
 
 The budget is checked **before every event**, not only before every page. A
 page is up to 100 events and a single `dsync.group.user_added` issues three
-sequential calls each bounded by `REQUEST_TIMEOUT_MS`, so a per-page check
+calls each bounded by `REQUEST_TIMEOUT_MS` — the group and user upserts run
+concurrently, then the membership add waits for both — so a per-page check
 alone would let one page run minutes past the budget the alarm schedule is
 built on. A drain that stops mid-page leaves the cursor at the last applied
 event and reports not caught up, so the one-second re-arm resumes from exactly
@@ -112,6 +113,42 @@ applies, when it is parked, or when `WORKOS_EVENT_CURSOR` resets the stream.
 `/status` reports it, which is the thing to look at when the cursor stops
 moving.
 
+### Retention
+
+A parked row is kept for **30 days from its `parked_at`**, the window the owner
+approved. The window follows the **most recent** park: when a cursor rewind makes
+the loop park the same event again, the new park replaces the row's contents and
+restarts its window, so the row names the current failure and gets the full 30
+days. The alarm expires rows on every tick: before the poll, it deletes the
+rows parked **strictly** earlier than that cutoff, so a row exactly 30 days old
+is kept by this tick and goes on the next one. `/status` counts with that same
+cutoff. A row past its window is not counted, even before a tick deletes it.
+The next tick removes that row from storage, so the count reports the window,
+not the table. Expiry rides on the existing alarm rather than a second cron or
+timer, so it cannot delay or replace the reschedule, and a poll that never runs
+is already visible as a stopped cursor.
+
+The policy covers the rows written before it: every row carries the `parked_at`
+its window is measured from, so an older row expires on the first tick whose
+cutoff is past it. An empty table and a repeated prune delete nothing, and the
+table has an index on `parked_at` so the delete is a range query.
+
+Only the local recovery record goes. The cursor, `event_failures`,
+`directory_conflicts`, `parked_activations`, and every directory, group, user
+and account row at WorkOS are untouched: nothing in this service holds
+directory data, so expiry cannot drop something the loop applied.
+
+WorkOS keeps its own event history, and an `after` cursor is bounded by that
+history's retention — the same 90-day window that decides when recovery needs
+`range_start` (see "Cursor"). So an expired row is **not** a replay promise: it
+records what this service skipped. Recovering an event whose row has expired
+depends on whether WorkOS still returns that event, which is outside this
+service's control.
+
+A prune that fails is logged as `SCIM sync parked-event prune failed` and
+nothing else: the alarm still polls, still persists the last poll and still
+arms the next tick, which retries the delete with a later cutoff.
+
 ### Per-directory budget
 
 A conflict is retried within two budgets, because the namespace holds one
@@ -130,10 +167,15 @@ shared cursor for about one budget in aggregate however many of them conflict.
 The window closes only when **the event that opened it applies**, which is what
 says the directory's conflicts are over. Another event of the same directory
 applying leaves it open, because the window belongs to the one event that opened
-it. An applied `dsync.activated` clears both the window and the
-parked-activation record, because binding the organization makes them stale.
-`WORKOS_EVENT_CURSOR` clears both as well, so a replay is measured from the new
-position.
+it. An applied `dsync.activated` clears only the parked-activation record, which
+the binding does make stale; it leaves the window alone, because the window
+records stream time that directory has already spent and belongs to the event
+that spent it. The window is therefore removed by two things only: the event
+that opened it applying, or an operator `WORKOS_EVENT_CURSOR` reset. That reset
+clears the parked-activation record too, so a replay is measured from the new
+position. A window whose opening event parks is never removed automatically, so
+every later conflict of that directory parks at once until the operator resets
+the stream; the reset is the directory's recovery path.
 
 `parked_activations` records a directory whose `dsync.activated` the loop
 parked. No organization is bound for such a directory and no later event binds
@@ -147,7 +189,7 @@ acts on.
 | Route | Purpose |
 |---|---|
 | `GET /health` | Worker liveness. Does not touch the Durable Object. |
-| `GET /status` | Environment, interval, cursor and its source, the held failure, the parked count, next alarm time, and the last poll result. |
+| `GET /status` | Environment, interval, cursor and its source, the held failure, the parked count — rows still inside the retention window at read time — next alarm time, and the last poll result. |
 
 Both routes are unauthenticated, so the Worker has no *HTTP* ingress: no
 `workers_dev` hostname, no `routes`, and no service binding. Neither route is
@@ -170,16 +212,19 @@ keyed on a WorkOS identifier, so replaying an event is a no-op.
 | `dsync.group.created`, `dsync.group.updated` | `PUT /api/internal/scim/sub-organizations/{directory_group_id}` |
 | `dsync.group.deleted` | `DELETE /api/internal/scim/sub-organizations/{directory_group_id}` |
 | `dsync.user.created`, `dsync.user.updated` with `state: 'active'` | `PUT /api/internal/scim/users/{external_id}` |
-| `dsync.user.updated` with `state: 'inactive'`, `dsync.user.deleted` | `DELETE /api/internal/scim/users/{external_id}/memberships` |
-| `dsync.group.user_added` | `PUT .../sub-organizations/{id}`, then `PUT .../users/{id}`, then `PUT .../memberships` |
+| `dsync.user.created`, `dsync.user.updated` with a non-active `state`, `dsync.user.deleted` | `DELETE /api/internal/scim/users/{external_id}/memberships` |
+| `dsync.group.user_added` with an active user | `PUT .../sub-organizations/{id}`, then `PUT .../users/{id}`, then `PUT .../memberships` |
+| `dsync.group.user_added` with a non-active user | `DELETE /api/internal/scim/users/{external_id}/memberships` |
 | `dsync.group.user_removed` | `DELETE /api/internal/scim/memberships` |
 
 `dsync.user.deleted` revokes every directory membership and never deletes the
 account: there is no user DELETE, because `softDeleteUser` anonymizes the
-account and refuses outright when a live subscription exists. An `inactive`
-`dsync.user.updated` takes the same route — the identity provider
-deprovisioning a person without removing them revokes access rather than
-applying attributes. That route converges rather than conflicting: an unknown
+account and refuses outright when a live subscription exists. A non-active
+`state` on `dsync.user.created` or `dsync.user.updated` takes the same route,
+as does `dsync.group.user_added` for a non-active user — the identity provider
+withholding or deprovisioning a person without removing them revokes access
+rather than provisioning the account, applying attributes, or adding the
+membership. That route converges rather than conflicting: an unknown
 `external_id` answers 200 with `kiloUserId: null` and an empty
 `revokedOrganizationIds`, so a replay is a no-op.
 
@@ -190,12 +235,15 @@ directory user is in the path and its `{directoryId}` is in the body, which
 scopes the revocation to the directory that emitted the event. Without it, one
 tenant's offboarding would delete another tenant's memberships for an account
 that belongs to both; `DirectoryUser.directoryId` carries it on the hard
-deletion and on the inactive update alike.
+deletion, on any non-active user event, and on an addition of a non-active user
+alike.
 
-The endpoints are reached under `BACKEND_API_URL`, which the staging and
-production environments point at `staging-app.kilo.ai` and `app.kilo.ai`
-respectively. Calling them also requires `INTERNAL_API_SECRET` in the
-`x-internal-api-key` header, bound from the Secrets Store.
+The endpoints are reached under `BACKEND_API_URL`, which production points at
+`app.kilo.ai` and local development at local Next.js. Production pins an STS
+`web:scim.sync` service token, minted over the `STS` binding, in
+`Authorization: Bearer`. A development deployment bound to the loopback STS mints the same
+token; any other development deployment sends `INTERNAL_API_SECRET` in `x-internal-api-key`.
+Without a credential an event is `unavailable` and holds the cursor.
 
 **Both sides share one contract module**, `@kilocode/scim-contracts`
 (`packages/scim-contracts`). The app validates requests with its schemas and
@@ -219,15 +267,15 @@ which retrying the same payload does not fix.
 ### Domain capture
 
 `dsync.activated` carries `data.domains[]`, and the organization upsert sends
-them as `capturedDomains`. For an organization with **no** `sso_domain`, the
-first candidate no other live organization holds becomes it, which is what later
-authorizes taking over an existing account on that domain. Directory intake is
+them as `capturedDomains`. For an organization with **no** SSO domains, the
+first candidate no other live organization holds becomes one of its SSO domains,
+which is what later authorizes taking over an existing account on that domain. Directory intake is
 administratively gated, so a domain on the event has already passed a human
 reviewer — the same authority a manual capture in the dashboard carries.
 
 Four guards, all because a domain is an SSO authority rather than a label:
 
-- An organization that already has a domain keeps it. The SSO domain decides who
+- An organization that already has a domain keeps it. Its SSO domains decide who
   must authenticate through SSO and which addresses a takeover may claim, and
   `data.domains[]` carries no ordering guarantee, so a reordered or extended list
   would otherwise move authority between activations. Replacing one stays a
@@ -271,8 +319,8 @@ would destroy rows that clearing `deleted_at` could not bring back.
 Such a child stays parented to the soft-deleted organization, so its effective
 SSO policy resolves `misconfigured` with reason `deleted_parent` and fails
 closed. That is deliberate: detaching it would leave it with no policy at all
-and silently re-admit magic-link sign-ins for members the parent's `sso_domain`
-was forcing through SSO. Locked out beats quietly downgraded. The app logs
+and silently re-admit magic-link sign-ins for members the parent's SSO domains
+were forcing through SSO. Locked out beats quietly downgraded. The app logs
 `[scim] Directory disconnect stranded customer-created sub-organizations` with
 the ids, because nothing else distinguishes one from a healthy organization. A
 reconnect does not re-adopt it — `dsync.activated` only matches live rows, so it
@@ -283,10 +331,12 @@ one until an administrator reparents it.
 
 `dsync.group.user_added` carries the whole user and the whole group
 (`data: { directoryId, user: DirectoryUser, group: DirectoryGroup }`), which is
-every field the group and user upserts require. So the dispatcher upserts both
-from the payload before posting the membership — three idempotent calls, and the
-event no longer depends on its `dsync.group.created` and `dsync.user.created`
-having been seen first. The two upserts are no-ops in the normal case.
+every field the group and user upserts require. So for an active user the
+dispatcher upserts both from the payload before posting the membership — three
+idempotent calls, and the event no longer depends on its `dsync.group.created`
+and `dsync.user.created` having been seen first. The two upserts are no-ops in
+the normal case. A non-active user takes the revoke-all route above instead,
+with no prerequisite upserts.
 
 The user upsert's `directoryId` comes from `data.directoryId` on a membership
 event and from `data.directoryId` on the `DirectoryUser` itself for
@@ -357,8 +407,9 @@ The 409 body carries a machine-readable `code`, which is what separates the two
 outcomes a conflict can have. Four codes are retryable, because an event
 *behind* the cursor can still supply what is missing: `directory_not_found`,
 `sub_organization_not_found`, `user_not_found`, and
-`user_provisioning_failed`. Four are terminal, because nothing the directory
-can send repairs them: `sub_organization_cannot_nest`, `domain_not_captured`,
+`user_provisioning_failed`. Every other code is terminal, because nothing the
+directory can send repairs it: `sub_organization_cannot_nest`,
+`sub_organization_name_ambiguous`, `domain_not_captured`,
 `account_bound_to_other_directory_user`, and
 `address_held_by_another_account`. An unrecognized code is treated as
 retryable, which is the direction that cannot lose an event — the retry budget
@@ -475,28 +526,25 @@ than a race: only the capture clears it. The app logs it as
 domain, and the 409 body names the domain too — neither carries the address. See
 `.specs/organization-sso.md`, Directory Sync rules 13 and 15.
 
-Two domains satisfy the gate. The organization's own `sso_domain`, checked
+Two domains satisfy the gate. One of the organization's own SSO domains, checked
 first because it needs no network call, and any domain the WorkOS organization
-reports as verified **through DNS** — an enterprise routinely routes several
-mail domains through one directory, and only one of them can be the SSO
-authority under Policy Resolution rules 4 and 6.
+reports as verified — an enterprise routinely routes several mail domains
+through one directory, and an organization may claim several of them as SSO
+domains under Policy Resolution rules 4 and 6.
 
-DNS is the bar rather than a verified *state*: WorkOS also reaches that state
-by a `manual` tick in the dashboard, and `POST /organizations` accepts
-`state: 'verified'` outright, so the weaker signal is an assertion by whoever
-held access rather than evidence of control — and this authorizes seizing an
-account someone else holds. The check lives in
+The verified *state* is the bar, not the route that reached it: WorkOS marks a
+domain `verified` whether it was proven by a DNS TXT record or a `manual` tick
+in the dashboard, and both are set through the organization the directory is
+bound to. The check lives in
 `apps/web/src/lib/scim/directory-verified-domains.ts`, which reads
-`GET /organizations/{id}` and keeps only
-`state === 'verified' && verificationStrategy === 'dns'`.
+`GET /organizations/{id}` and keeps every domain with `state === 'verified'`.
 
 It is read from that API rather than the event, because `dsync.activated`'s
-domain objects are `{object, id, domain}` only — no `state`, no
-`verificationStrategy` — so the payload cannot tell a DNS-verified domain from
-one still pending.
+domain objects are `{object, id, domain}` only — no `state` — so the payload
+cannot tell a verified domain from one still pending.
 
 Clearing the refusal is an administrative action on the organization, never a
-directory-side one: verify the domain through DNS in WorkOS, capture it in the
+directory-side one: verify the domain in WorkOS, capture it in the
 organization's SSO settings, or replay `dsync.activated` carrying `domains` for
 an organization that has none (rule 14). Until one of those happens every
 address the directory provisions is refused, and each refusal is recorded and
@@ -542,105 +590,36 @@ The SDK costs about 500 KiB of bundle (93 KiB gzipped) against a 3 MiB limit.
 
 ## Environments
 
-| | Production | Staging |
-|---|---|---|
-| Worker | `cloudflare-scim-sync` | `cloudflare-scim-sync-staging` |
-| `wrangler` env | base config | `--env staging` |
-| WorkOS stream | `WORKOS_API_KEY` / `WORKOS_CLIENT_ID` | `WORKOS_API_KEY_STAGING` / `WORKOS_CLIENT_ID_STAGING` |
-| App secret | `INTERNAL_API_SECRET_PROD` | `INTERNAL_API_SECRET_STAGING` |
-| `BACKEND_API_URL` | `https://app.kilo.ai` | `https://staging-app.kilo.ai` |
+`wrangler.jsonc` is production only: the Worker is `cloudflare-scim-sync`, the
+WorkOS stream is `WORKOS_API_KEY` / `WORKOS_CLIENT_ID`, the app credential is a
+`web:scim.sync` STS token and `BACKEND_API_URL` is `https://app.kilo.ai`. It
+declares an empty `env`, so Wrangler refuses any `--env`.
 
-The environment is named `staging` because that is the only non-production
-`target_environment` `deploy-workers.yml` passes, and it skips any Worker whose
-config lacks an `env` of exactly that name. Any other name is a hand-deploy
-only.
-
-`vars`, `secrets_store_secrets` and `durable_objects` are not inherited by a
-named environment, so `env.staging` restates each one in full;
-`compatibility_date`, `triggers`, `migrations`, `observability`, `logpush` and
-`workers_dev` are inherited and must stay environment-neutral.
-
-Each environment is a separate Worker script, so each gets its own Durable
-Object namespace and its own `v1` SQLite class — there is no shared instance and
-no migration-tag conflict between them.
-
-**The WorkOS keys are what separate the environments, not `ENVIRONMENT`.** The
-Events API is scoped to whichever WorkOS environment issued the key. Two
-deployments holding the same key both consume one stream and both apply the
-same events: the cursor is per-deployment Durable Object state, not a lease.
-`ENVIRONMENT` is reported by `/status` and otherwise decides nothing.
+**The WorkOS keys are what separate a deployment from a local run, not
+`ENVIRONMENT`.** The Events API is scoped to whichever WorkOS environment issued
+the key. Two consumers holding the same key both consume one stream and both
+apply the same events: the cursor is per-deployment Durable Object state, not a
+lease.
 
 ## Secrets
 
-`WORKOS_API_KEY`, `WORKOS_CLIENT_ID` and `INTERNAL_API_SECRET` come from the
-shared Cloudflare Secrets Store (`342a86d9e3a94da698e82d0c6e2a36f0`, the
-account's only store), under the names in the table above. Each is read once
-per isolate through `getCachedSecret`, because all three are needed on every
-poll.
+Production reads `WORKOS_API_KEY` from its STS bundle and pins the public
+`WORKOS_CLIENT_ID` in `vars`; it sends a scoped `web:scim.sync` token, so no
+policy grants the shared secret.
 
-### `SCIM_PROTECTION_BYPASS` — staging only
+### Local development
 
-`staging-app.kilo.ai` sits behind Vercel Deployment Protection. Its edge
-answers every request with its own 401 — `{"error":{"message":"Protected
-deployment"}}`, plus a 302 to Vercel SSO and a `_vercel_sso_nonce` cookie —
-*before* Next.js runs, so no `x-internal-api-key` can authenticate and the
-loop holds its cursor on `unavailable` forever. `app.kilo.ai` is unprotected
-and answers the app's own `{"error":"Unauthorized"}`, so production needs
-nothing.
+`.dev.vars`, generated by `pnpm dev:env -y cloudflare-scim-sync` from
+`.dev.vars.example`, sets `ENVIRONMENT=development`,
+so `wrangler dev` reads `WORKOS_API_KEY`, `WORKOS_CLIENT_ID` and
+`INTERNAL_API_SECRET` from `.dev.vars` instead of production STS. One entry is
+load-bearing: `BACKEND_API_URL` pins local Next.js through `@url nextjs`, so a
+working key applies directory state to your local database, never production's.
 
-So each call carries `x-vercel-protection-bypass` when `SCIM_PROTECTION_BYPASS`
-is set, and omits the header entirely when it is not: an empty value is a
-*rejected* bypass rather than no bypass.
-
-It is a plain Worker secret rather than a Secrets Store binding, which is why
-it appears in no `wrangler.jsonc`. A `secrets_store_secrets` entry for a secret
-that does not exist fails the deploy, so production could not simply omit one.
-`usage-ingest` holds its `USAGE_WRITER_PROTECTION_BYPASS` the same way, for the
-same origin and the same reason
-(`packages/worker-utils/src/usage-writer-client.ts`).
-
-The value is generated by Vercel, not chosen: `kilocode-app` → Settings →
-Deployment Protection → Protection Bypass for Automation. It bypasses
-protection for every deployment in that project and also works as a query
-parameter, so treat it as a credential of its own.
-
-```sh
-cd services/scim-sync
-npx wrangler secret put SCIM_PROTECTION_BYPASS --env staging
-```
-
-No redeploy is needed: the binding is read on every poll, so the next alarm
-picks it up and drains the backlog the 401s held.
-
-For local work, create the names the target environment binds — omit `--remote`
-and wrangler writes to `.wrangler/` instead of the account:
-
-```sh
-for n in WORKOS_API_KEY_STAGING WORKOS_CLIENT_ID_STAGING INTERNAL_API_SECRET_STAGING; do
-  npx wrangler secrets-store secret create 342a86d9e3a94da698e82d0c6e2a36f0 \
-    --name "$n" --scopes workers
-done
-```
-
-A binding for a secret that does not exist fails the deploy, so create all
-three staging names before the first `--env staging` deploy.
-
-**`.dev.vars` does not substitute for that.** It overrides `wrangler.jsonc`'s
-`vars`, but it does *not* shadow a `secrets_store_secrets` binding: a
-`wrangler dev` run with the key only in `.dev.vars` fails every poll with
-`Secret "WORKOS_API_KEY_STAGING" not found`. Seed the local store as above.
-
-What `.dev.vars` is for is the rest of the local setup, generated by
-`pnpm dev:env -y cloudflare-scim-sync` from `.dev.vars.example`. One entry
-there is load-bearing: `pnpm dev` runs `--env staging`, whose `BACKEND_API_URL`
-is `staging-app.kilo.ai`, so without the local override a working key would
-apply directory state to **staging's** database rather than yours. The example
-pins it to local Next.js through `@url nextjs`.
-
-Use a staging or sandbox WorkOS environment for this, never production: the
-cursor is per-deployment state rather than a lease, so a production key makes
-your machine consume the same stream as the deployed Worker and both apply the
-same events.
+Use a sandbox WorkOS environment for this, never production: the cursor is
+per-deployment state rather than a lease, so a production key makes your
+machine consume the same stream as the deployed Worker and both apply the same
+events.
 
 ## Data model
 
@@ -705,8 +684,7 @@ been `new_sqlite_classes` since its first deploy.
 ## Commands
 
 ```sh
-pnpm dev                 # wrangler dev --env staging, port 8819
-pnpm deploy:staging      # wrangler deploy --env staging
+pnpm dev                 # wrangler dev, port 8819
 pnpm deploy:prod         # wrangler deploy --env=""
 pnpm typecheck
 pnpm lint
@@ -727,7 +705,7 @@ curl http://127.0.0.1:8819/status
 
 The loop's behaviour is this service's own rather than the SDK's, so it is
 covered here: `test/integration/` drives the Durable Object through its RPC
-under `@cloudflare/vitest-pool-workers`, with the Events API and the app origin
+under `@cloudflare/vitest-plugin`, with the Events API and the app origin
 stubbed at the `fetch` boundary, and asserts the cursor, the call order per
 event type, and what each response class does. `test/unit/` holds the interval
 clamp. The directory *rules* stay covered where they are implemented, in
@@ -744,9 +722,8 @@ access after a deploy.
 Deployed by `deploy-workers.yml`, whose `detect-changes` job builds the Worker
 matrix by auto-discovering any `services/*` folder containing a
 `wrangler.jsonc`. The automatic `deploy-production.yml` run starts
-when a main `CI` run completes, and `deploy-staging.yml` does the same ahead of
-it; an hourly poll covers a missed completion. Both deploy the base config and
-`--env staging` from the newest CI-green merge commit.
+when a main `CI` run completes; an hourly poll covers a missed completion. It
+deploys the base config from the newest CI-green merge commit.
 
 A merge therefore starts the 5-minute cron and the self-rescheduling alarm in
-both environments; there is no separate enablement switch.
+the Worker; there is no separate enablement switch.

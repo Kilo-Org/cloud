@@ -19,6 +19,7 @@ import { personalReviewAgentRouter } from '@/routers/code-reviews-router';
 import { securityAgentRouter } from '@/routers/security-agent-router';
 import { kiloPassRouter } from '@/routers/kilo-pass-router';
 import { creditsRouter } from '@/routers/credits-router';
+import { codingPlansRouter } from '@/routers/coding-plans-router';
 import { modelsRouter } from '@/routers/models-router';
 import { activeSessionsRouter } from '@/routers/active-sessions-router';
 import { modelPreferencesRouter } from '@/routers/model-preferences-router';
@@ -33,6 +34,7 @@ import { agentProfilesMobileRouter } from './agent-profiles-mobile';
 import { usageAnalyticsRouter } from '@/routers/usage-analytics-router';
 import { byokRouter } from '@/routers/byok-router';
 import { userExportsRouter } from '@/routers/user-exports-router';
+import { webhookTriggersRouter } from '@/routers/webhook-triggers-router';
 
 /**
  * Mobile-scoped tRPC router. Composes only the namespaces the mobile app
@@ -61,6 +63,7 @@ const mobileRouter = createTRPCRouter({
   securityAgent: securityAgentRouter,
   kiloPass: kiloPassRouter,
   credits: creditsRouter,
+  codingPlans: codingPlansRouter,
   models: modelsRouter,
   activeSessions: activeSessionsRouter,
   modelPreferences: modelPreferencesRouter,
@@ -75,6 +78,10 @@ const mobileRouter = createTRPCRouter({
   usageAnalytics: usageAnalyticsRouter,
   byok: byokRouter,
   userExports: userExportsRouter,
+  // Cloud Agent webhook/scheduled triggers. The procedures keep the server-side
+  // `baseProcedure` auth and their own `ensureOrganizationAccess` checks; this
+  // mount only exposes them to the mobile client.
+  webhookTriggers: webhookTriggersRouter,
 });
 
 export type MobileRouter = typeof mobileRouter;

@@ -1,0 +1,29 @@
+{
+  "name": "cloudflare-audit-relay",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev --env local",
+    "typecheck": "tsgo --noEmit",
+    "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/audit-relay/src",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@kilocode/secrets-client": "workspace:*",
+    "@kilocode/sts-contracts": "workspace:*",
+    "@kilocode/uts-contracts": "workspace:*",
+    "@kilocode/verify": "workspace:*",
+    "@kilocode/worker-utils": "workspace:*",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "catalog:",
+    "@cloudflare/workers-types": "catalog:",
+    "@types/node": "catalog:",
+    "@typescript/native-preview": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:vitest5",
+    "wrangler": "catalog:"
+  }
+}

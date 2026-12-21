@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { ChatGptSharingLimitCodeSchema } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
 import {
   EnkryptGuardrailReportSchema,
   EnkryptOutputGuardrailReportSchema,
@@ -29,6 +30,14 @@ const optionalBoolean = z.boolean().optional().catch(undefined);
 const optionalNumber = z.number().optional().catch(undefined);
 const optionalStrings = z.array(z.string()).optional().catch(undefined);
 
+const KiloCreditsFallbackReasonSchema = z.object({
+  route: z.string(),
+  reason: z.string(),
+  provider_id: optionalString,
+});
+
+export type RequestLogKiloCreditsFallbackReason = z.infer<typeof KiloCreditsFallbackReasonSchema>;
+
 const RoutingStepSchema = z.object({
   step: z.string(),
   outcome: optionalString,
@@ -41,8 +50,10 @@ const RoutingStepSchema = z.object({
   supported_api_kinds: optionalStrings,
   gateway: optionalString,
   bounded_spending: optionalBoolean,
-  organization_disabled_vercel_ai_gateway: optionalBoolean,
   kilo_ignored_providers: optionalStrings,
+  partner_inference_provider: optionalString,
+  /** The BYOK routes that could not serve the request, on a `kilo-credits-fallback` step. */
+  reasons: lenientArray(KiloCreditsFallbackReasonSchema).optional(),
 });
 
 export type RequestLogRoutingStep = z.infer<typeof RoutingStepSchema>;
@@ -70,7 +81,7 @@ const RoutingResultSchema = z.object({
 
 export type RequestLogRoutingResult = z.infer<typeof RoutingResultSchema>;
 
-const ByokFailoverAttemptSchema = z.object({
+const RouteFailoverAttemptSchema = z.object({
   provider_type: optionalString,
   byok_provider_ids: z.array(z.string()).catch([]),
   status: optionalNumber,
@@ -78,20 +89,27 @@ const ByokFailoverAttemptSchema = z.object({
   duration_ms: optionalNumber,
   outcome: z.string(),
   stop_reason: optionalString,
+  /** The attempt ran on Kilo's route, paid with Kilo credits, after every BYOK attempt failed. */
+  kilo_credits_fallback: optionalBoolean,
 });
 
-export type RequestLogByokFailoverAttempt = z.infer<typeof ByokFailoverAttemptSchema>;
+export type RequestLogRouteFailoverAttempt = z.infer<typeof RouteFailoverAttemptSchema>;
 
 const AiProviderMetadataRecordSchema = z.object({
   requested_model: z.string().nullable().catch(null),
   api_kind: z.string().nullable().catch(null),
   owner_type: z.string().nullable().catch(null),
+  /** The fall-back-to-Kilo-credits setting as the request applied it; absent on older records. */
+  byok_kilo_credits_fallback: optionalBoolean,
+  /** Why falling back was allowed: the owner's `setting` or an `auto-model` request. */
+  byok_kilo_credits_fallback_source: optionalString,
   steps: lenientArray(RoutingStepSchema),
   byok_candidates: lenientArray(ByokCandidateSchema),
   result: RoutingResultSchema.nullable().catch(null),
   enkrypt: EnkryptGuardrailReportSchema.nullable().catch(null),
   enkrypt_output: EnkryptOutputGuardrailReportSchema.nullable().catch(null),
-  byok_failover_attempts: lenientArray(ByokFailoverAttemptSchema),
+  byok_failover_attempts: lenientArray(RouteFailoverAttemptSchema),
+  upstream_error_code: ChatGptSharingLimitCodeSchema.optional().catch(undefined),
 });
 
 export type RequestLogRoutingDetails = z.infer<typeof AiProviderMetadataRecordSchema>;
@@ -120,6 +138,7 @@ export function requestNotSentReason(
     case 'unavailable':
       return 'enkrypt-unavailable';
     case 'allow':
+    case 'fail_open':
     case 'skip':
       return null;
   }

@@ -12,9 +12,9 @@
  * (`GITHUB_APP_BOT_USER_ID`, `GITHUB_LITE_APP_BOT_USER_ID`); they survive an
  * app rename, which changes the slug.
  */
+import { KILO_GITHUB_APP_BOT_USER_IDS } from '@/lib/integrations/platforms/github/app-identity';
+
 export const KILO_GITHUB_BOT_SLUGS: Record<string, true> = {
-  kiloconnect: true,
-  'kiloconnect-development': true,
   'kiloconnect-lite': true,
   'kilo-code': true,
   'kilo-code-bot': true,
@@ -23,10 +23,12 @@ export const KILO_GITHUB_BOT_SLUGS: Record<string, true> = {
 };
 
 export const KILO_GITHUB_BOT_USER_IDS: Record<string, true> = {
-  '240665456': true, // kiloconnect[bot]
-  '242397087': true, // kiloconnect-development[bot]
-  '257753004': true, // kiloconnect-lite[bot]
+  [KILO_GITHUB_APP_BOT_USER_IDS.standard.production]: true, // kilo-code-bot[bot]
+  [KILO_GITHUB_APP_BOT_USER_IDS.lite.production]: true, // kiloconnect-lite[bot]
 };
+
+const DEV_GITHUB_BOT_SLUG = 'kilo-code-local-dev';
+const DEV_GITHUB_BOT_USER_ID = KILO_GITHUB_APP_BOT_USER_IDS.standard.development;
 
 export function normalizeGitHubLogin(login: string): string {
   return login
@@ -36,7 +38,10 @@ export function normalizeGitHubLogin(login: string): string {
 }
 
 export function isKiloGitHubBotLogin(login: string | undefined): boolean {
-  return login !== undefined && KILO_GITHUB_BOT_SLUGS[normalizeGitHubLogin(login)] === true;
+  if (login === undefined) return false;
+  const normalized = normalizeGitHubLogin(login);
+  if (KILO_GITHUB_BOT_SLUGS[normalized] === true) return true;
+  return process.env.NODE_ENV === 'development' && normalized === DEV_GITHUB_BOT_SLUG;
 }
 
 /** Exact identity: a GitHub App bot account belonging to Kilo. */
@@ -47,5 +52,8 @@ export function isKiloReviewBotAuthor(author: {
 }): boolean {
   if (author.type !== 'Bot') return false;
   if (isKiloGitHubBotLogin(author.login)) return true;
-  return author.id != null && KILO_GITHUB_BOT_USER_IDS[String(author.id)] === true;
+  if (author.id == null) return false;
+  const id = String(author.id);
+  if (KILO_GITHUB_BOT_USER_IDS[id] === true) return true;
+  return process.env.NODE_ENV === 'development' && id === DEV_GITHUB_BOT_USER_ID;
 }

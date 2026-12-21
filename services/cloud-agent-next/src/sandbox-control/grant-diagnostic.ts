@@ -1,5 +1,9 @@
 import {
+  GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
+  GITHUB_INSTALLATION_TOKEN_REJECTED,
+  GITHUB_IP_ALLOW_LIST,
   githubBrokerRejectionProvenanceSchema,
+  githubRepositoryAuthorizationFailureReasonSchema,
   type GitHubBrokerRejectionProvenance,
 } from '@kilocode/worker-utils/github-authorization';
 import {
@@ -64,16 +68,15 @@ export const GRANT_COMPATIBILITY_REASONS = [
   'existing_grant_mismatch',
   'member_identity_mismatch',
   'backing_authorization_mismatch',
+  'workspace_scm_grant_unavailable',
 ] as const;
 
 /** GitHub authorization reasons the authorization schema already returned. */
 const GITHUB_AUTHORIZATION_REASONS = [
-  'database_not_configured',
-  'invalid_repo_format',
-  'no_installation_found',
-  'repository_not_installed',
-  'integration_mismatch',
-  'invalid_org_id',
+  ...githubRepositoryAuthorizationFailureReasonSchema.options,
+  GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
+  GITHUB_INSTALLATION_TOKEN_REJECTED,
+  GITHUB_IP_ALLOW_LIST,
 ] as const;
 
 /** The client extras already declared on the resolve/issue results. */
@@ -126,6 +129,8 @@ const GITLAB_BROKER_REASONS = [
 /** Every reason string the broker client can already have returned. */
 export const GRANT_BROKER_REASONS = [
   ...GITHUB_AUTHORIZATION_REASONS,
+  'access_denied',
+  'repository_unavailable',
   ...CLIENT_BROKER_REASONS,
   ...BITBUCKET_BROKER_REASONS,
   ...GITLAB_BROKER_REASONS,
@@ -148,7 +153,12 @@ export const GRANT_FAILURE_REASONS = [
 ] as const;
 export type GrantFailureReason = (typeof GRANT_FAILURE_REASONS)[number];
 
-export const GRANT_PROVIDERS = ['cloudflare', 'vercel', 'cloudflare-containers'] as const;
+export const GRANT_PROVIDERS = [
+  'cloudflare',
+  'vercel',
+  'cloudflare-containers',
+  'aws-ec2',
+] as const;
 export type GrantProvider = (typeof GRANT_PROVIDERS)[number];
 export const GRANT_CONTAINMENT = ['enabled', 'disabled'] as const;
 export type GrantContainment = (typeof GRANT_CONTAINMENT)[number];

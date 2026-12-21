@@ -1,0 +1,1 @@
+ALTER TABLE "pending_auth_links" ADD COLUMN "uts_import_handoff_id" uuid;

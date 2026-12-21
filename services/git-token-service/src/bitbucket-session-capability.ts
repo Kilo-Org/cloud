@@ -22,6 +22,12 @@ const RepositoryFullNameSchema = z
   .max(511)
   .refine(name => /^[^/\s]+\/[^/\s]+$/.test(name));
 const TokenDigestSchema = z.string().regex(/^[a-f0-9]{64}$/);
+const BitbucketReviewScopeSchema = z
+  .object({
+    pullRequestId: z.number().int().positive().safe().optional(),
+  })
+  .strict();
+export type BitbucketReviewScope = z.infer<typeof BitbucketReviewScopeSchema>;
 
 const BitbucketSessionCapabilityClaimsSchema = z
   .object({
@@ -36,6 +42,7 @@ const BitbucketSessionCapabilityClaimsSchema = z
     repositoryFullName: RepositoryFullNameSchema,
     tokenDigest: TokenDigestSchema,
     oauthCredentialId: z.string().min(1).optional(),
+    reviewScope: BitbucketReviewScopeSchema.optional(),
     outboundContainerId: z.string().min(1),
     issuedAt: z.number().int().nonnegative(),
     expiresAt: z.number().int().positive(),
@@ -68,11 +75,6 @@ export class BitbucketSessionCapabilityError extends Error {
 
 export function isBitbucketSessionCapability(value: string): boolean {
   return value.startsWith(BITBUCKET_CAPABILITY_PREFIX);
-}
-
-export async function bitbucketTokenDigest(token: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 export class BitbucketSessionCapabilityCodec {

@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { rm } from 'node:fs/promises';
 import {
+  openSettings,
   launchExtensionContext,
   seedExtensionAuth,
   startFixtureServer,
@@ -281,6 +282,11 @@ test('terminal favorites forbidden hides stars and has no Retry', async () => {
       await expect(dialog.locator('button[aria-pressed]')).toHaveCount(0);
 
       await closeModelPicker(sidePanel);
+      const reopened = await openModelPicker(sidePanel);
+      await expect(reopened.getByText("Favorites aren't available here.")).toBeVisible();
+      await expect(reopened.getByRole('button', { name: 'Retry' })).toHaveCount(0);
+
+      await closeModelPicker(sidePanel);
       await selectModelById(sidePanel, 'byok/beta');
       await expectSelectedModelId(sidePanel, 'byok/beta');
     },
@@ -356,6 +362,10 @@ test('model preferences get omits input until an organization is selected', asyn
     await sidePanel.reload();
 
     await expect(sidePanel.getByLabel('Model')).toBeEnabled();
+    await sidePanel.waitForTimeout(200);
+    expect(seenModelPreferencesGetUrls).toStrictEqual([]);
+
+    await openModelPicker(sidePanel);
     await expect.poll(() => seenModelPreferencesGetUrls.length).toBeGreaterThan(0);
 
     const personalUrls = [...seenModelPreferencesGetUrls];
@@ -363,11 +373,13 @@ test('model preferences get omits input until an organization is selected', asyn
       expect(new URL(url).searchParams.has('input')).toBe(false);
     }
 
+    await closeModelPicker(sidePanel);
     const urlsBeforeOrg = seenModelPreferencesGetUrls.length;
-    await sidePanel.getByLabel('Settings').click();
+    await openSettings(sidePanel);
     await sidePanel.getByLabel('Credit account').selectOption(orgOneId);
     await sidePanel.getByLabel('Close settings').click();
 
+    await openModelPicker(sidePanel);
     await expect.poll(() => seenModelPreferencesGetUrls.length).toBeGreaterThan(urlsBeforeOrg);
 
     const orgEncodedInput = encodeURIComponent(JSON.stringify({ organizationId: orgOneId }));

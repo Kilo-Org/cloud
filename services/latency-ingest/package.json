@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "deploy": "wrangler deploy",
-    "dev": "wrangler dev",
+    "dev": "wrangler dev --env local",
     "test": "vitest run",
     "typecheck": "tsgo --noEmit",
     "cf-typegen": "wrangler types --env-interface CloudflareEnv worker-configuration.d.ts",
@@ -12,7 +12,9 @@
   },
   "dependencies": {
     "@kilocode/app-shared": "workspace:*",
+    "@kilocode/secrets-client": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
+    "@kilocode/worker-uts-auth": "workspace:*",
     "zod": "catalog:"
   },
   "devDependencies": {

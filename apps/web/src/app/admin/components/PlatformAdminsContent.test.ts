@@ -16,6 +16,8 @@ const mockAdmins = [
     can_view_sessions: true,
     can_manage_credits: false,
     can_export_api_request_logs: false,
+    can_use_internal_read_proxy: false,
+    can_access_factory: true,
   },
   {
     id: 'admin-plain',
@@ -28,6 +30,8 @@ const mockAdmins = [
     can_view_sessions: false,
     can_manage_credits: false,
     can_export_api_request_logs: false,
+    can_use_internal_read_proxy: false,
+    can_access_factory: false,
   },
 ];
 
@@ -74,6 +78,8 @@ jest.mock('@/app/admin/useAdminPermissions', () => ({
     canViewSessions: false,
     canManageCredits: false,
     canExportApiRequestLogs: false,
+    canUseInternalReadProxy: false,
+    canAccessFactory: false,
     isError: false,
   }),
 }));
@@ -213,6 +219,8 @@ describe('PlatformAdminsContent permission dialog', () => {
       'permission-session-viewer',
       'permission-credit-manager',
       'permission-api-request-log-exporter',
+      'permission-internal-read-proxy-user',
+      'permission-factory-access',
       'permission-superadmin',
     ]);
 
@@ -225,6 +233,20 @@ describe('PlatformAdminsContent permission dialog', () => {
     expect(container.textContent).toContain('Required for every admin');
     expect(container.textContent).toContain('Super user');
     expect(container.textContent).toContain('SUPER USER credential');
+  });
+
+  it.each(mockAdmins)('shows and changes only Factory access for $id', admin => {
+    const row = rowFor(admin.google_user_email);
+    expect(row.textContent?.includes('Factory access')).toBe(admin.can_access_factory);
+    openPermissions(admin.google_user_email);
+    const control = switchFor('permission-factory-access');
+    expect(control.getAttribute('aria-checked')).toBe(String(admin.can_access_factory));
+    act(() => control.click());
+    act(() => saveButton().click());
+    expect(mockMutate).toHaveBeenCalledWith({
+      userId: admin.id,
+      permissions: { canAccessFactory: !admin.can_access_factory },
+    });
   });
 
   it('requires the extra confirmation before saving a newly granted Superadmin', () => {

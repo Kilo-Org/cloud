@@ -21,7 +21,7 @@ type AuthorizationExtraction =
 
 const NO_AUTHORIZATION_CAPABILITY = { type: 'none' } satisfies AuthorizationExtraction;
 
-type AuthorizationClass =
+export type AuthorizationClass =
   | 'github-managed'
   | 'gitlab-managed'
   | 'bitbucket-managed'
@@ -33,7 +33,7 @@ type AuthorizationClass =
 function classifyCapability(capability: string): AuthorizationExtraction {
   if (isControlPlaneCredential(capability)) {
     const parsed = parseControlPlaneCredential(capability);
-    return parsed && parsed.purpose !== 'kilo'
+    return parsed && parsed.purpose !== 'kilo' && parsed.purpose !== 'secret'
       ? { type: 'capability', value: { provider: parsed.purpose, capability } }
       : { type: 'unsupported_capability' };
   }

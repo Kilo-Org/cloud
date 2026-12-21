@@ -11,10 +11,15 @@ import {
 
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  webAuthorityEnabled,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 
 import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/constants';
 import { blockUser } from '@/lib/user/block';
+import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { KiloPassError } from '@/lib/kilo-pass/errors';
 import {
   appendKiloPassAuditLog,
@@ -31,7 +36,7 @@ import {
   getKiloPassSubscriptionMetadata,
 } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-metadata';
 import { getKiloPassPriceMetadataForId } from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
-import { invoiceLooksLikeKiloPassByPriceId } from '@/lib/kilo-pass/stripe-invoice-classifier.server';
+import { classifyKiloPassInvoice } from '@/lib/kilo-pass/stripe-invoice-classifier.server';
 import {
   getInvoiceIssueMonth,
   getSubscriptionLineItemPeriodStart,
@@ -500,9 +505,9 @@ export async function handleKiloPassInvoicePaid(params: {
     invoice.parent?.subscription_details?.metadata
   );
 
-  // Prefer known Kilo Pass price IDs while preserving eligible metadata-backed
-  // invoice handling when Stripe did not surface the matching price line.
-  if (!invoiceLooksLikeKiloPassByPriceId(invoice) && !metadataFromInvoice) return;
+  // Only personal Kilo Pass invoices belong to this handler; organization invoices are routed
+  // separately by classifyKiloPassInvoice.
+  if (classifyKiloPassInvoice(invoice) !== 'personal') return;
 
   let settledProductMinor = productOnlyKiloPassAnalyticsAmount(invoice);
   let didMutateBalance = false;
@@ -534,6 +539,7 @@ export async function handleKiloPassInvoicePaid(params: {
   let shouldTrackPurchase = false;
 
   let duplicateCardEnforcement: DuplicateCardEnforcement | null = null;
+  const needsAuthorityFence = webAuthorityEnabled();
 
   try {
     duplicateCardEnforcement = await db.transaction(async tx => {
@@ -747,12 +753,9 @@ export async function handleKiloPassInvoicePaid(params: {
           .set({ status: 'canceled', ended_at: duplicateCardEndedAt })
           .where(eq(kilo_pass_subscriptions.id, kiloPassSubscriptionId));
         await closePauseEvent(tx, { kiloPassSubscriptionId, resumedAt: duplicateCardEndedAt });
-
-        await blockUser({
-          kiloUserId,
-          reason: 'kilo_pass_duplicate_card',
-          dbOrTx: tx,
-        });
+        if (!needsAuthorityFence) {
+          await blockUser({ kiloUserId, reason: 'kilo_pass_duplicate_card', dbOrTx: tx });
+        }
 
         affiliateSaleState.context = null;
         kiloUserIdForCache = null;
@@ -924,16 +927,21 @@ export async function handleKiloPassInvoicePaid(params: {
       }
 
       if (cadence === KiloPassCadence.Yearly) {
-        const paidAtSeconds =
-          invoice.status_transitions?.paid_at ?? invoice.created ?? invoice.period_start ?? null;
-        if (paidAtSeconds === null) {
+        // Anchor the next monthly base grant to the same service-period basis as the
+        // invoice issue month. Using paid_at would skip a month or drift across a
+        // month boundary when payment lands after the service period starts (e.g. a
+        // Dec 31 service period paid Jan 1), filling a December cron header that
+        // collides with the next annual renewal's December invoice header.
+        const servicePeriodStartSeconds =
+          getSubscriptionLineItemPeriodStart(invoice) ?? invoice.created ?? null;
+        if (servicePeriodStartSeconds === null) {
           throw new Error(
-            `Invoice ${invoice.id} missing paid_at/created/period_start timestamps (required for yearly next_yearly_issue_at scheduling)`
+            `Invoice ${invoice.id} missing subscription service period start timestamp (required for yearly next_yearly_issue_at scheduling)`
           );
         }
 
-        const paidAt = dayjs.unix(paidAtSeconds).utc();
-        const nextDueAtIso = paidAt.add(1, 'month').toISOString();
+        const servicePeriodStart = dayjs.unix(servicePeriodStartSeconds).utc();
+        const nextDueAtIso = servicePeriodStart.add(1, 'month').toISOString();
 
         const existingNextYearlyIssueAt = existingSubscription?.next_yearly_issue_at ?? null;
         const nextYearlyIssueAtToSet =
@@ -959,6 +967,13 @@ export async function handleKiloPassInvoicePaid(params: {
 
       return null;
     });
+    if (duplicateCardEnforcement && needsAuthorityFence) {
+      // The committed decision can be replayed if the block has to wait for readiness.
+      const { kiloUserId } = duplicateCardEnforcement;
+      await withWebAuthorityWriter(tx =>
+        blockUser({ kiloUserId, reason: 'kilo_pass_duplicate_card', dbOrTx: tx })
+      );
+    }
   } catch (error) {
     // Write failure audit log outside the transaction (non-transactional)
     // so it persists even when the transaction rolls back. Omit
@@ -1036,6 +1051,7 @@ export async function handleKiloPassInvoicePaid(params: {
   }
 
   if (duplicateCardEnforcement) {
+    await scheduleDeviceSessionRealtimeClose({ kiloUserId: duplicateCardEnforcement.kiloUserId });
     await enforceDuplicateCardBlock({
       enforcement: duplicateCardEnforcement,
       eventId,

@@ -1,207 +1,159 @@
-jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/drizzle'),
-  isUSRegion: () => true,
+jest.mock('./store', () => ({
+  ...jest.requireActual('./store'),
+  getGrantedClaudeBillingConnection: jest.fn(),
 }));
-jest.mock('./store', () => ({ getGrantedClaudeBillingConnection: jest.fn() }));
 
-import { afterEach, describe, expect, it } from '@jest/globals';
-import { getGrantedClaudeBillingConnection } from './store';
-import { getAuthoritativeClaudeBillingState } from './payer-state';
-import { readJsonBody } from '@kilocode/web-shared/tests/helpers/request-body.helper';
+import { beforeEach, describe, expect, it } from '@jest/globals';
+import type { ClaudeBillingConnectionRow } from '@kilocode/db/schema';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { getGrantedClaudeBillingConnection, type ClaudeBillingGrantedConnection } from './store';
+import type { ConnectionConnector } from '../connector';
+import { getClaudeBillingPayerState } from './payer-state';
 
 const owner = { kind: 'personal', kiloUserId: 'owner' } as const;
 const ORGANIZATION_ID = '00000000-0000-4000-8000-000000000002';
-afterEach(() => {
-  jest.restoreAllMocks();
+const OTHER_ORGANIZATION_ID = '00000000-0000-4000-8000-000000000003';
+
+const row: ClaudeBillingConnectionRow = {
+  id: 'connection',
+  kilo_user_id: 'owner',
+  organization_id: null,
+  user_profile_id: 'uprof_owner',
+  connection_id: 'ocon_owner',
+  status: 'connected',
+  connected_at: '2026-01-01 00:00:00+00',
+  last_refusal_code: null,
+  last_refusal_at: null,
+  created_at: '2026-01-01T00:00:00Z',
+  updated_at: '2026-01-01T00:00:00Z',
+  created_by: 'linker',
+};
+
+function grantedTo(
+  grant: ClaudeBillingGrantedConnection['grant'],
+  connection: Partial<ClaudeBillingConnectionRow> = {},
+  connector?: ConnectionConnector
+): ClaudeBillingGrantedConnection {
+  return {
+    connection: { ...row, ...connection },
+    grant,
+    ...(connector ? { connector } : {}),
+  };
+}
+
+const granted = jest.mocked(getGrantedClaudeBillingConnection);
+
+beforeEach(() => {
+  granted.mockReset();
 });
 
-describe('Cross-region Claude payer state', () => {
-  it('observes the current primary state without a replica or an in-process state cache', async () => {
-    jest
-      .spyOn(globalThis, 'fetch')
+describe('Claude payer state', () => {
+  it('reads the replica on every call without an in-process state cache', async () => {
+    granted
       .mockResolvedValueOnce(
-        Response.json({
-          connection: {
-            status: 'connected',
-            user_profile_id: 'uprof_owner',
-            connected_at: '2026-01-01T00:00:00Z',
-            created_by: 'owner',
-            kilo_user_id: 'owner',
-          },
-        })
+        grantedTo({ kilo_user_id: 'owner', organization_id: null, created_by: 'owner' })
       )
       .mockResolvedValueOnce(
-        Response.json({
-          connection: {
-            status: 'removed',
-            user_profile_id: 'uprof_owner',
-            connected_at: null,
-            created_by: 'owner',
-            kilo_user_id: 'owner',
-          },
-        })
+        grantedTo(
+          { kilo_user_id: 'owner', organization_id: null, created_by: 'owner' },
+          { status: 'removed' }
+        )
       );
-    expect(await getAuthoritativeClaudeBillingState(owner)).toMatchObject({ status: 'connected' });
-    expect(await getAuthoritativeClaudeBillingState(owner)).toMatchObject({ status: 'removed' });
-    expect(getGrantedClaudeBillingConnection).not.toHaveBeenCalled();
+    expect(await getClaudeBillingPayerState(owner)).toMatchObject({ status: 'connected' });
+    expect(await getClaudeBillingPayerState(owner)).toMatchObject({ status: 'removed' });
+    expect(granted.mock.calls.map(([calledOwner]) => calledOwner)).toEqual([owner, owner]);
+    expect(granted.mock.calls.every(([, fromDb]) => fromDb === readDb)).toBe(true);
   });
 
-  it('keeps authoritative absence distinct from unavailable state', async () => {
-    jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ connection: null }));
-    expect(await getAuthoritativeClaudeBillingState(owner)).toBeNull();
-  });
-
-  it.each([401, 503])(
-    'does not treat a failed lookup as an absent connection (%s)',
-    async status => {
-      jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status }));
-      await expect(getAuthoritativeClaudeBillingState(owner)).rejects.toThrow(
-        'payer-state read failed'
-      );
-    }
-  );
-
-  it('rejects a malformed successful lookup instead of switching payer', async () => {
-    jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ connection: {} }));
-    await expect(getAuthoritativeClaudeBillingState(owner)).rejects.toThrow();
-  });
-
-  it('asks with the owner shape the previous web app release reads', async () => {
-    const fetchMock = jest
-      .spyOn(globalThis, 'fetch')
-      .mockImplementation(async () => Response.json({ connection: null }));
-    const organizationId = ORGANIZATION_ID;
-    await getAuthoritativeClaudeBillingState({ kind: 'shared_services', organizationId });
-    await getAuthoritativeClaudeBillingState({
-      kind: 'member',
-      kiloUserId: 'owner',
-      organizationId,
+  it('answers the grant owner and grant writer, with connected_at as an ISO timestamp', async () => {
+    granted.mockResolvedValue(
+      grantedTo({ kilo_user_id: 'owner', organization_id: null, created_by: 'sharer' })
+    );
+    await expect(getClaudeBillingPayerState(owner)).resolves.toEqual({
+      status: 'connected',
+      user_profile_id: 'uprof_owner',
+      connected_at: '2026-01-01T00:00:00.000Z',
+      kilo_user_id: 'owner',
+      organization_id: null,
+      created_by: 'sharer',
+      has_refusal: false,
     });
-    expect(fetchMock.mock.calls.map(([, init]) => readJsonBody(init?.body))).toEqual([
-      { kind: 'organization', organizationId },
-      { kind: 'organization', organizationId, kiloUserId: 'owner' },
-    ]);
   });
 
-  it("does not take the organization's row for a member from the previous web app release", async () => {
-    jest.spyOn(globalThis, 'fetch').mockResolvedValue(
-      Response.json({
-        connection: { status: 'connected', user_profile_id: 'uprof_org', connected_at: null },
-      })
+  it('reports whether the connection carries a recorded refusal', async () => {
+    granted
+      .mockResolvedValueOnce(
+        grantedTo(
+          { kilo_user_id: 'owner', organization_id: null, created_by: 'owner' },
+          { last_refusal_code: 'permission_error' }
+        )
+      )
+      .mockResolvedValueOnce(
+        grantedTo(
+          { kilo_user_id: 'owner', organization_id: null, created_by: 'owner' },
+          { last_refusal_at: '2026-01-02T00:00:00Z' }
+        )
+      );
+    await expect(getClaudeBillingPayerState(owner)).resolves.toMatchObject({ has_refusal: true });
+    await expect(getClaudeBillingPayerState(owner)).resolves.toMatchObject({ has_refusal: true });
+    expect(granted).toHaveBeenCalledTimes(2);
+  });
+
+  it('propagates the projected connector for an organization owner', async () => {
+    granted.mockResolvedValue(
+      grantedTo(
+        { kilo_user_id: null, organization_id: ORGANIZATION_ID, created_by: 'owner' },
+        { user_profile_id: 'uprof_org' },
+        { kind: 'gone' }
+      )
     );
     await expect(
-      getAuthoritativeClaudeBillingState({
-        kind: 'member',
-        kiloUserId: 'owner',
-        organizationId: ORGANIZATION_ID,
-      })
-    ).resolves.toBeNull();
+      getClaudeBillingPayerState({ kind: 'organization', organizationId: ORGANIZATION_ID })
+    ).resolves.toMatchObject({ user_profile_id: 'uprof_org', connector: { kind: 'gone' } });
   });
 
-  it('returns a personal row that names its owner', async () => {
-    jest.spyOn(globalThis, 'fetch').mockResolvedValue(
-      Response.json({
-        connection: {
-          status: 'connected',
-          user_profile_id: 'uprof_owner',
-          connected_at: null,
-          kilo_user_id: 'owner',
-        },
-      })
-    );
-    await expect(getAuthoritativeClaudeBillingState(owner)).resolves.toMatchObject({
-      user_profile_id: 'uprof_owner',
-    });
+  it('answers null when the owner holds no connection', async () => {
+    granted.mockResolvedValue(null);
+    await expect(getClaudeBillingPayerState(owner)).resolves.toBeNull();
+  });
+
+  it('rejects a failed read instead of answering no connection', async () => {
+    granted.mockRejectedValue(new Error('replica unavailable'));
+    await expect(getClaudeBillingPayerState(owner)).rejects.toThrow('replica unavailable');
   });
 
   it.each([
-    ['another person', { kilo_user_id: 'other-person' }],
-    ['no person', {}],
-    ['a null person', { kilo_user_id: null }],
-  ])('requires a personal row to name its owner, given %s', async (_label, identity) => {
-    jest.spyOn(globalThis, 'fetch').mockResolvedValue(
-      Response.json({
-        connection: {
-          status: 'connected',
-          user_profile_id: 'uprof_owner',
-          connected_at: null,
-          ...identity,
-        },
-      })
-    );
-    await expect(getAuthoritativeClaudeBillingState(owner)).resolves.toBeNull();
+    ['another person', { kilo_user_id: 'other-person', organization_id: null }],
+    ['an organization', { kilo_user_id: null, organization_id: ORGANIZATION_ID }],
+    ['a person in an organization', { kilo_user_id: 'owner', organization_id: ORGANIZATION_ID }],
+  ])('does not answer a personal owner with a grant to %s', async (_label, columns) => {
+    granted.mockResolvedValue(grantedTo({ ...columns, created_by: 'owner' }));
+    await expect(getClaudeBillingPayerState(owner)).resolves.toBeNull();
   });
 
-  it('returns a shared-services row that names the requested organization', async () => {
-    jest.spyOn(globalThis, 'fetch').mockResolvedValue(
-      Response.json({
-        connection: {
-          status: 'connected',
-          user_profile_id: 'uprof_org',
-          connected_at: null,
-          organization_id: ORGANIZATION_ID,
-        },
-      })
+  it('answers an organization owner whose id differs only in case', async () => {
+    granted.mockResolvedValue(
+      grantedTo(
+        { kilo_user_id: null, organization_id: ORGANIZATION_ID, created_by: 'owner' },
+        { user_profile_id: 'uprof_org' }
+      )
     );
     await expect(
-      getAuthoritativeClaudeBillingState({
-        kind: 'shared_services',
-        organizationId: ORGANIZATION_ID,
+      getClaudeBillingPayerState({
+        kind: 'organization',
+        organizationId: ORGANIZATION_ID.toUpperCase(),
       })
-    ).resolves.toMatchObject({ user_profile_id: 'uprof_org' });
+    ).resolves.toMatchObject({ user_profile_id: 'uprof_org', organization_id: ORGANIZATION_ID });
   });
 
-  it('refuses a shared-services row that names another organization', async () => {
-    jest.spyOn(globalThis, 'fetch').mockResolvedValue(
-      Response.json({
-        connection: {
-          status: 'connected',
-          user_profile_id: 'uprof_org',
-          connected_at: null,
-          organization_id: '00000000-0000-4000-8000-000000000003',
-        },
-      })
-    );
+  it.each([
+    ['another organization', { kilo_user_id: null, organization_id: OTHER_ORGANIZATION_ID }],
+    ['a person', { kilo_user_id: 'owner', organization_id: null }],
+    ['a person in the organization', { kilo_user_id: 'owner', organization_id: ORGANIZATION_ID }],
+  ])('does not answer an organization owner with a grant to %s', async (_label, columns) => {
+    granted.mockResolvedValue(grantedTo({ ...columns, created_by: 'owner' }));
     await expect(
-      getAuthoritativeClaudeBillingState({
-        kind: 'shared_services',
-        organizationId: ORGANIZATION_ID,
-      })
+      getClaudeBillingPayerState({ kind: 'organization', organizationId: ORGANIZATION_ID })
     ).resolves.toBeNull();
-  });
-
-  it('returns a shared-services row from a web app release that sends no organization', async () => {
-    jest.spyOn(globalThis, 'fetch').mockResolvedValue(
-      Response.json({
-        connection: {
-          status: 'connected',
-          user_profile_id: 'uprof_org',
-          connected_at: null,
-        },
-      })
-    );
-    await expect(
-      getAuthoritativeClaudeBillingState({
-        kind: 'shared_services',
-        organizationId: ORGANIZATION_ID,
-      })
-    ).resolves.toMatchObject({ user_profile_id: 'uprof_org' });
-  });
-
-  it('returns a personal row that names its owner and no organization', async () => {
-    jest.spyOn(globalThis, 'fetch').mockResolvedValue(
-      Response.json({
-        connection: {
-          status: 'connected',
-          user_profile_id: 'uprof_owner',
-          connected_at: null,
-          kilo_user_id: 'owner',
-          organization_id: null,
-        },
-      })
-    );
-    await expect(getAuthoritativeClaudeBillingState(owner)).resolves.toMatchObject({
-      user_profile_id: 'uprof_owner',
-    });
   });
 });

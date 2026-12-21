@@ -1,12 +1,16 @@
-import { createTRPCClient, httpBatchLink, httpLink, splitLink } from '@trpc/client';
+import { createTRPCClient, httpLink } from '@trpc/client';
 import type { MobileRouter } from '@kilocode/trpc/mobile';
+import { trpcScopeFor } from './account-credential';
+import type { AccountCredential } from './account-credential';
+
+/** The client type the panel's Agents surface consumes. */
+export type ExtensionTrpcClient = ReturnType<typeof createTRPCClient<MobileRouter>>;
 
 const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
 
 /**
- * Creates a tRPC client scoped to the MobileRouter type, wired with
- * {@link https://trpc.io/docs/client/links/splitLink splitLink} so
- * callers can opt into unbatchable requests via `op.context.skipBatch`.
+ * Creates a tRPC client scoped to the MobileRouter type, with one request per procedure so each
+ * carries the one UTS access token its scope needs; the credential decides that token.
  *
  * Use this instead of a hand-rolled fetch client for server-proxied
  * tRPC calls. Import `MobileRouter` **only as a type** — the import
@@ -14,24 +18,20 @@ const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
  */
 export const createExtensionTrpcClient = ({
   apiBaseUrl,
-  getToken,
+  credential,
 }: {
   readonly apiBaseUrl: string;
-  readonly getToken: () => string | undefined;
-}): ReturnType<typeof createTRPCClient<MobileRouter>> => {
+  readonly credential: AccountCredential;
+}): ExtensionTrpcClient => {
   const trpcUrl = `${trimTrailingSlash(apiBaseUrl)}/api/trpc`;
-
-  const headers = (): Record<string, string> => {
-    const token = getToken();
-    return token === undefined || token === '' ? {} : { Authorization: `Bearer ${token}` };
-  };
 
   return createTRPCClient<MobileRouter>({
     links: [
-      splitLink({
-        condition: op => op.context['skipBatch'] === true,
-        false: httpBatchLink({ headers, url: trpcUrl }),
-        true: httpLink({ headers, url: trpcUrl }),
+      httpLink({
+        headers: async ({ op }) => ({
+          Authorization: `Bearer ${await credential.tokenFor(trpcScopeFor(op.path), op.path)}`,
+        }),
+        url: trpcUrl,
       }),
     ],
   });

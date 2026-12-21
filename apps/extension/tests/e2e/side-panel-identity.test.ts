@@ -3,14 +3,28 @@ import { expect, test } from '@playwright/test';
 import type { BrowserContext } from '@playwright/test';
 import { rm } from 'node:fs/promises';
 import { mockAgentsApi } from './agents-fixture';
-import { launchExtensionContext, seedExtensionAuth } from './extension-context-fixture';
+import {
+  openSettings,
+  EXTENSION_READ_SCOPE,
+  extensionUtsAccessToken,
+  launchExtensionContext,
+  seedExtensionAuth,
+} from './extension-context-fixture';
+import type { ExtensionUtsIdentity } from './extension-context-fixture';
 
 const API_ORIGIN = 'https://app.kilo.ai';
-const FIRST_TOKEN = 'token-1';
-const SECOND_TOKEN = 'token-account-b';
-const SECOND_EMAIL = 'second@kilo.ai';
-const DEVICE_CODE = 'poll-secret-9f8e7d6c5b4a3210fedcba9876543210abc';
-const USER_CODE = 'ABCD-EFGH';
+const FIRST_IDENTITY: ExtensionUtsIdentity = {
+  email: 'first@kilo.ai',
+  grantId: '0b7d7cc2-2e4b-4f73-9c1e-0a6f5fbc1d21',
+  subject: 'user-1',
+};
+const SECOND_IDENTITY: ExtensionUtsIdentity = {
+  email: 'second@kilo.ai',
+  grantId: '9a1f4c3e-6d82-4b57-8e90-2c3d4e5f6a7b',
+  subject: 'user-2',
+};
+const FIRST_TOKEN = extensionUtsAccessToken(FIRST_IDENTITY, EXTENSION_READ_SCOPE);
+const SECOND_TOKEN = extensionUtsAccessToken(SECOND_IDENTITY, EXTENSION_READ_SCOPE);
 const UPDATED_AT = '2026-10-20T00:00:00.000Z';
 
 const FIRST_SESSION_TITLE = 'Alpha rollout session';
@@ -120,7 +134,7 @@ const installAccountRoutes = async (
   );
 };
 
-test('side panel agents views follow the signed-in identity through a device-auth sign-in', async () => {
+test('side panel agents views follow the seeded account across a UTS session switch', async () => {
   const { context, extensionId, userDataDir } = await launchExtensionContext();
 
   try {
@@ -177,30 +191,9 @@ test('side panel agents views follow the signed-in identity through a device-aut
 
     await installAccountRoutes(context, seenRequests);
 
-    await context.route(`${API_ORIGIN}/api/device-auth/codes?app=1`, route =>
-      route.fulfill({
-        json: {
-          code: DEVICE_CODE,
-          user_code: USER_CODE,
-          verificationUrl: `${API_ORIGIN}/device-auth`,
-        },
-        status: 200,
-      })
-    );
-    await context.route(`${API_ORIGIN}/api/device-auth/codes/${DEVICE_CODE}`, route =>
-      route.fulfill({ json: { token: SECOND_TOKEN, userEmail: SECOND_EMAIL }, status: 200 })
-    );
-    await context.route(`${API_ORIGIN}/device-auth`, route =>
-      route.fulfill({
-        body: '<!doctype html><html><body>Device authorization</body></html>',
-        contentType: 'text/html',
-        status: 200,
-      })
-    );
-
     const sidePanel = await context.newPage();
     await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
-    await seedExtensionAuth(sidePanel);
+    await seedExtensionAuth(sidePanel, FIRST_IDENTITY);
     await sidePanel.reload();
     await expect(sidePanel.getByLabel('Settings')).toBeVisible({ timeout: 15_000 });
 
@@ -213,13 +206,14 @@ test('side panel agents views follow the signed-in identity through a device-aut
     await expect(sidePanel.getByRole('option', { name: FIRST_INSTANCE_LABEL })).toHaveCount(1);
     await sidePanel.getByLabel('Back').click();
 
-    await sidePanel.getByLabel('Settings').click();
+    await openSettings(sidePanel);
     await sidePanel.getByRole('button', { name: 'Sign out' }).click();
     await expect(sidePanel.getByRole('button', { name: 'Sign in' })).toBeVisible({
       timeout: 15_000,
     });
 
-    await sidePanel.getByRole('button', { name: 'Sign in' }).click();
+    await seedExtensionAuth(sidePanel, SECOND_IDENTITY);
+    await sidePanel.reload();
     await expect(sidePanel.getByLabel('Settings')).toBeVisible({ timeout: 20_000 });
 
     await sidePanel.getByRole('tab', { name: 'Agents' }).click();

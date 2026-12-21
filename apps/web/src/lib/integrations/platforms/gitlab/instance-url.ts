@@ -102,6 +102,15 @@ export function buildGitLabUrl(
   return safeBase.toString();
 }
 
+export function buildGitLabMergeRequestUrl(
+  instanceUrl: string,
+  projectPath: string,
+  mrIid: number
+): string {
+  const path = projectPath.split('/').map(encodeURIComponent).join('/');
+  return buildGitLabUrl(instanceUrl, `/${path}/-/merge_requests/${mrIid}`);
+}
+
 export async function assertGitLabUrlResolvesSafely(urlString: string): Promise<void> {
   await resolveGitLabUrlSafely(urlString);
 }

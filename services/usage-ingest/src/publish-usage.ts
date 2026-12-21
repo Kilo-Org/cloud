@@ -1,104 +1,86 @@
-import { timingSafeEqual } from '@kilocode/encryption';
-import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import {
+  isUsageIngestPublishPath,
+  USAGE_INGEST_ENKRYPT_USAGE_PATH,
+  USAGE_INGEST_EXA_USAGE_PATH,
+  USAGE_INGEST_USAGE_PATH,
   UsageRecordRequestSchema,
+  toUsageRecordWireBody,
+  type EnkryptUsageBatchQueueMessage,
+  type EnkryptUsageQueueMessage,
+  type ExaUsageQueueMessage,
   type LlmUsageQueueMessage,
   type UsageQueueMessage,
 } from '@kilocode/usage-contracts';
 import { logSafely, queueMetrics } from './diagnostics';
+import {
+  authorizePublish,
+  publishResourceMetadata,
+  type PublishAuthEnv,
+  type PublishAuthFields,
+} from './publish-auth';
 import { handlePublishEnkryptUsage } from './publish-enkrypt-usage';
 import { handlePublishExaUsage } from './publish-exa-usage';
+import { errorName, errorResponse, readBoundedJsonBody } from './publish-body';
 import { schemaRejectionDetails } from './rejection-diagnostics';
+import { RESOURCE_METADATA_PATH } from './sts';
 
 export type Env = Omit<
   CloudflareEnv,
   | 'USAGE_INGEST_QUEUE'
   | 'USAGE_INGEST_HEDGE_QUEUE'
+  | 'USAGE_INGEST_ENKRYPT_QUEUE'
   | 'USAGE_WRITER_URL'
-  | 'USAGE_INGEST_PARALLELISM'
-  | 'USAGE_INGEST_HEDGE_MODE'
-  | 'USAGE_INGEST_HEDGE_DELAY_MS'
-  | 'USAGE_INGEST_HEDGE_PERCENT'
-> & {
-  USAGE_INGEST_QUEUE: Queue<UsageQueueMessage>;
-  USAGE_INGEST_HEDGE_QUEUE?: Queue<UsageQueueMessage>;
-  USAGE_INGEST_PUBLISH_SECRET?: string;
-  USAGE_INGEST_PARALLELISM?: string;
-  USAGE_INGEST_HEDGE_MODE?: string;
-  USAGE_INGEST_HEDGE_DELAY_MS?: string;
-  USAGE_INGEST_HEDGE_PERCENT?: string;
-  USAGE_WRITER_URL?: string;
-  USAGE_WRITER_SECRET?: string;
-  USAGE_WRITER_PROTECTION_BYPASS?: string;
-};
+  // `StsEnv` (sts.ts) types the STS binding and vars, `StsCanaryEnv` (sts-canary.ts) the canary's.
+  | 'INTERNAL_AUTH_COUNTER'
+  | 'STS'
+  | 'STS_URL'
+  | 'STS_ENVIRONMENT'
+  | 'WEB_STS_CANARY_URL'
+> &
+  PublishAuthEnv & {
+    USAGE_INGEST_QUEUE: Queue<UsageQueueMessage>;
+    USAGE_INGEST_HEDGE_QUEUE?: Queue<UsageQueueMessage>;
+    /** Enkrypt usage and Exa fallback usage; the name predates Exa joining it. */
+    USAGE_INGEST_ENKRYPT_QUEUE: Queue<
+      EnkryptUsageQueueMessage | EnkryptUsageBatchQueueMessage | ExaUsageQueueMessage
+    >;
+    USAGE_WRITER_URL?: string;
+    USAGE_WRITER_PROTECTION_BYPASS?: string;
+  };
 
 // Queues allow 128,000 bytes including internal metadata; leave 8,000 bytes of headroom.
 export const MAX_USAGE_BYTES = 120_000;
 
-export const DEFAULT_HEDGE_DELAY_MS = 1000;
-export const MIN_HEDGE_DELAY_MS = 250;
-export const MAX_HEDGE_DELAY_MS = 10_000;
-const DEFAULT_HEDGE_PERCENT = 100;
+// Leave headroom for bounded schema expansion (Zod defaults and canonical number formatting).
+const FAST_PATH_MAX_RAW_BYTES = Math.floor(MAX_USAGE_BYTES / 2);
 
-function errorResponse(error: string, status: number): Response {
-  return Response.json({ error }, { status });
-}
+const HEDGE_DELAY_MS = 1000;
 
-async function readUsageBody(request: Request) {
-  if (!request.body) {
-    logSafely('warn', () => ({ event: 'usage_ingest_rejected', category: 'missing_body' }));
-    return { error: errorResponse('Invalid JSON', 400) };
-  }
-
-  // Track the current stage so the catch can classify failures without logging error text.
-  let category = 'body_read_failure';
-  try {
-    const result = await readBoundedStream(
-      request.body as ReadableStream<Uint8Array>,
-      MAX_USAGE_BYTES
-    );
-    if (!result.ok) {
-      return { error: errorResponse('Usage payload too large', 413) };
+/** Exact UTF-8 byte length check without allocating an encoded buffer. */
+function exceedsUtf8ByteLimit(text: string, limit: number): boolean {
+  // UTF-8 encodes every UTF-16 code unit in at least one byte.
+  if (text.length > limit) return true;
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
     }
-    category = 'invalid_utf8';
-    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(result.bytes);
-    category = 'malformed_json';
-    const value: unknown = JSON.parse(text);
-    return { value };
-  } catch {
-    logSafely('warn', () => ({ event: 'usage_ingest_rejected', category }));
-    return { error: errorResponse('Invalid JSON', 400) };
+    if (bytes > limit) return true;
   }
-}
-
-function observeEnqueueCompletion(
-  pending: Promise<unknown>,
-  sendStartedAt: number,
-  usageId: string,
-  ctx: ExecutionContext | undefined
-): void {
-  if (!ctx) return;
-  const observed = pending.then(
-    () => logCompletion(sendStartedAt, usageId, 'accepted'),
-    () => logCompletion(sendStartedAt, usageId, 'unavailable')
-  );
-  try {
-    ctx.waitUntil(observed);
-  } catch {
-    logSafely('warn', () => ({
-      event: 'usage_ingest_enqueue_observation_unregistered',
-      usage_id: usageId,
-    }));
-  }
-}
-
-function logCompletion(sendStartedAt: number, usageId: string, outcome: string): void {
-  logSafely(outcome === 'accepted' ? 'info' : 'warn', () => ({
-    event: 'usage_ingest_enqueue_observed',
-    usage_id: usageId,
-    outcome,
-    send_duration_ms: Math.round(performance.now() - sendStartedAt),
-  }));
+  return false;
 }
 
 async function handlePublishUsage(
@@ -107,15 +89,13 @@ async function handlePublishUsage(
   entryAtMs: number,
   ctx?: ExecutionContext
 ): Promise<Response> {
-  const secret = env.USAGE_INGEST_PUBLISH_SECRET;
-  if (!secret) return errorResponse('Service unavailable', 503);
-  const authorization = request.headers.get('Authorization');
-  if (!authorization || !timingSafeEqual(authorization, `Bearer ${secret}`)) {
-    return errorResponse('Unauthorized', 401);
-  }
+  const auth = await authorizePublish(request, env, USAGE_INGEST_USAGE_PATH, ctx);
+  if (auth instanceof Response) return auth;
 
-  const body = await readUsageBody(request);
-  if (body.error) return body.error;
+  const body = await readBoundedJsonBody(request, MAX_USAGE_BYTES, category =>
+    logSafely('warn', () => ({ event: 'usage_ingest_rejected', category }))
+  );
+  if (!body.ok) return body.response;
   const result = UsageRecordRequestSchema.safeParse(body.value);
   if (!result.success) {
     logSafely('warn', () => ({
@@ -126,26 +106,31 @@ async function handlePublishUsage(
     return errorResponse('Invalid usage payload', 400);
   }
 
-  try {
-    if (new TextEncoder().encode(JSON.stringify(result.data)).byteLength > MAX_USAGE_BYTES) {
+  const needsSerializationCheck =
+    body.byteLength > FAST_PATH_MAX_RAW_BYTES || result.data.bouncer_usage_event != null;
+  if (needsSerializationCheck) {
+    try {
+      if (exceedsUtf8ByteLimit(JSON.stringify(result.data), MAX_USAGE_BYTES)) {
+        return errorResponse('Usage payload too large', 413);
+      }
+    } catch {
       return errorResponse('Usage payload too large', 413);
     }
-  } catch {
-    return errorResponse('Usage payload too large', 413);
   }
 
-  const usage = result.data;
-  if (
-    hedgeMode(env.USAGE_INGEST_HEDGE_MODE) === 'on' &&
-    hedgeEligible(usage.core.id, hedgePercent(env.USAGE_INGEST_HEDGE_PERCENT))
-  ) {
-    return publishWithHedge(usage, env, entryAtMs, ctx);
-  }
-  const send = startSend(usage, env, entryAtMs, ctx);
-  return send instanceof Response ? send : finishSend(send, usage.core.id, entryAtMs);
+  // The queued body, with the retired usage keys, so a rolled-back consumer still accepts it.
+  // They are measured outside the limit: their fixed size fits the queue headroom, and counting
+  // them could reject a record that fit before the padding.
+  const usage = toUsageRecordWireBody(result.data);
+
+  return publishWithHedge(usage, env, entryAtMs, auth, ctx);
 }
 
-type StartedSend = { pending: Promise<unknown>; sendStartedAt: number; beforeSendAtMs: number };
+type StartedSend = {
+  pending: Promise<unknown>;
+  sendStartedAt: number;
+  accepted: Promise<boolean>;
+};
 
 function logEnqueueUnavailable(usageId: string, sendStartedAt: number): void {
   logSafely('warn', () => ({
@@ -161,6 +146,7 @@ function startSend(
   usage: LlmUsageQueueMessage,
   env: Env,
   entryAtMs: number,
+  auth: PublishAuthFields,
   ctx: ExecutionContext | undefined
 ): StartedSend | Response {
   const beforeSendAtMs = Date.now();
@@ -169,6 +155,7 @@ function startSend(
     usage_id: usage.core.id,
     publisher_entry_at_ms: entryAtMs,
     before_send_at_ms: beforeSendAtMs,
+    ...auth,
   }));
   const sendStartedAt = performance.now();
   let pending: Promise<unknown>;
@@ -180,70 +167,56 @@ function startSend(
     logEnqueueUnavailable(usage.core.id, sendStartedAt);
     return errorResponse('Queue unavailable', 503);
   }
-  observeEnqueueCompletion(pending, sendStartedAt, usage.core.id, ctx);
-  return { pending, sendStartedAt, beforeSendAtMs };
-}
-
-/** Logs the main send's `usage_ingest_enqueue` result; it never rejects. */
-async function finishSend(
-  send: StartedSend,
-  usageId: string,
-  entryAtMs: number
-): Promise<Response> {
-  let response: unknown;
-  try {
-    response = await send.pending;
-  } catch {
-    logEnqueueUnavailable(usageId, send.sendStartedAt);
-    return errorResponse('Queue unavailable', 503);
+  const usageId = usage.core.id;
+  const accepted = pending.then(
+    response => {
+      logSafely('info', () => ({
+        event: 'usage_ingest_enqueue',
+        usage_id: usageId,
+        outcome: 'accepted',
+        publisher_entry_at_ms: entryAtMs,
+        before_send_at_ms: beforeSendAtMs,
+        after_send_at_ms: Date.now(),
+        send_duration_ms: Math.round(performance.now() - sendStartedAt),
+        ...queueMetrics(response),
+      }));
+      return true;
+    },
+    () => {
+      if (ctx) {
+        logSafely('warn', () => ({
+          event: 'usage_ingest_enqueue_observed',
+          usage_id: usageId,
+          outcome: 'unavailable',
+          send_duration_ms: Math.round(performance.now() - sendStartedAt),
+        }));
+      }
+      return false;
+    }
+  );
+  if (ctx) {
+    try {
+      ctx.waitUntil(accepted);
+    } catch {
+      // The response path still awaits the same observation when registration fails.
+      logSafely('warn', () => ({
+        event: 'usage_ingest_enqueue_observation_unregistered',
+        usage_id: usageId,
+      }));
+    }
   }
-  const afterSendAtMs = Date.now();
-  const sendDurationMs = Math.round(performance.now() - send.sendStartedAt);
-  logSafely('info', () => ({
-    event: 'usage_ingest_enqueue',
-    usage_id: usageId,
-    outcome: 'accepted',
-    publisher_entry_at_ms: entryAtMs,
-    before_send_at_ms: send.beforeSendAtMs,
-    after_send_at_ms: afterSendAtMs,
-    send_duration_ms: sendDurationMs,
-    ...queueMetrics(response),
-  }));
-  return new Response(null, { status: 202 });
+  return { pending, sendStartedAt, accepted };
 }
 
-export function hedgeMode(value: string | undefined): 'on' | 'off' {
-  return value === 'on' ? 'on' : 'off';
-}
-
-export function hedgeDelayMs(value: string | undefined): number {
-  if (value === undefined || !/^\d+$/.test(value)) return DEFAULT_HEDGE_DELAY_MS;
-  return Math.min(MAX_HEDGE_DELAY_MS, Math.max(MIN_HEDGE_DELAY_MS, Number(value)));
-}
-
-export function hedgePercent(value: string | undefined): number {
-  if (value === undefined || !/^\d{1,3}$/.test(value)) return DEFAULT_HEDGE_PERCENT;
-  const percent = Number(value);
-  return percent <= 100 ? percent : DEFAULT_HEDGE_PERCENT;
-}
-
-/**
- * Selects by the usage ID's last hex digit so hedged (treatment) and unhedged (control) events
- * inside the same stall can be told apart in gateway logs from the usage ID alone.
- */
-export function hedgeEligible(usageId: string, percent: number): boolean {
-  const lastCharacter = usageId.at(-1);
-  if (lastCharacter === undefined || !/^[0-9a-f]$/i.test(lastCharacter)) return false;
-  return Number.parseInt(lastCharacter, 16) < Math.round((percent * 16) / 100);
+async function finishSend(send: StartedSend, usageId: string): Promise<Response> {
+  if (await send.accepted) return new Response(null, { status: 202 });
+  logEnqueueUnavailable(usageId, send.sendStartedAt);
+  return errorResponse('Queue unavailable', 503);
 }
 
 type SendOutcome = 'accepted' | 'unavailable' | 'not_configured' | 'unregistered';
 type SendResult = { outcome: SendOutcome; durationMs?: number; errorName?: string };
 type Winner = 'main' | 'hedge' | 'none';
-
-function errorName(error: unknown): string {
-  return error instanceof Error ? error.name : typeof error;
-}
 
 function unavailable(startedAt: number, error: unknown): SendResult {
   return {
@@ -352,12 +325,13 @@ async function publishWithHedge(
   usage: LlmUsageQueueMessage,
   env: Env,
   entryAtMs: number,
+  auth: PublishAuthFields,
   ctx: ExecutionContext | undefined
 ): Promise<Response> {
   const usageId = usage.core.id;
-  const send = startSend(usage, env, entryAtMs, ctx);
+  const send = startSend(usage, env, entryAtMs, auth, ctx);
   if (send instanceof Response) return send;
-  const delayMs = hedgeDelayMs(env.USAGE_INGEST_HEDGE_DELAY_MS);
+  const delayMs = HEDGE_DELAY_MS;
   const main = settleSend(send.pending, send.sendStartedAt);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const hedgeDue = new Promise<'hedge_due'>(resolve => {
@@ -365,7 +339,7 @@ async function publishWithHedge(
   });
   const beforeHedge = await Promise.race([main, hedgeDue]);
   clearTimeout(timer);
-  if (beforeHedge !== 'hedge_due') return finishSend(send, usageId, entryAtMs);
+  if (beforeHedge !== 'hedge_due') return finishSend(send, usageId);
 
   const hedge = startHedgeSend(usage, env, ctx);
   const winner = await firstAcceptance(main, hedge);
@@ -373,9 +347,9 @@ async function publishWithHedge(
   let mainLogged: Promise<unknown>;
   if (winner === 'hedge') {
     response = new Response(null, { status: 202 });
-    mainLogged = finishSend(send, usageId, entryAtMs);
+    mainLogged = finishSend(send, usageId);
   } else {
-    response = await finishSend(send, usageId, entryAtMs);
+    response = await finishSend(send, usageId);
     mainLogged = Promise.resolve();
   }
   const summary = Promise.all([main, hedge, mainLogged]).then(([mainResult, hedgeResult]) =>
@@ -392,14 +366,32 @@ export async function handleFetch(
 ): Promise<Response> {
   const entryAtMs = Date.now();
   const pathname = new URL(request.url).pathname;
-  if (pathname !== '/usage' && pathname !== '/enkrypt-usage' && pathname !== '/exa-usage') {
+  if (pathname === RESOURCE_METADATA_PATH) {
+    const metadata = publishResourceMetadata(env);
+    if (metadata !== null) {
+      if (request.method !== 'GET') {
+        return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'GET' } });
+      }
+      return metadata;
+    }
+  }
+  if (!isUsageIngestPublishPath(pathname)) {
     return new Response('Not Found', { status: 404 });
   }
   if (request.method !== 'POST') {
     return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
   }
-  if (pathname === '/enkrypt-usage') return handlePublishEnkryptUsage(request, env, entryAtMs);
-  if (pathname === '/exa-usage') return handlePublishExaUsage(request, env, entryAtMs);
-
-  return handlePublishUsage(request, env, entryAtMs, ctx);
+  switch (pathname) {
+    case USAGE_INGEST_USAGE_PATH:
+      return handlePublishUsage(request, env, entryAtMs, ctx);
+    case USAGE_INGEST_ENKRYPT_USAGE_PATH:
+      return handlePublishEnkryptUsage(request, env, entryAtMs, ctx);
+    case USAGE_INGEST_EXA_USAGE_PATH:
+      return handlePublishExaUsage(request, env, entryAtMs, ctx);
+    default: {
+      const unreachable: never = pathname;
+      void unreachable;
+      return new Response('Not Found', { status: 404 });
+    }
+  }
 }

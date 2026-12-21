@@ -1,3 +1,4 @@
+import '@/tests/setup/mock-device-session-realtime';
 import { eq } from 'drizzle-orm';
 import { user_deletion_requests } from '@kilocode/db/schema';
 import {
@@ -5,7 +6,14 @@ import {
   UserDeletionRequestStatus,
 } from '@kilocode/db/schema-types';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  openAiChatGptConnectorCacheGeneration,
+  readOpenAiChatGptConnectorCache,
+  resetOpenAiChatGptConnectorCacheForTest,
+  writeOpenAiChatGptConnectorCache,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { enqueueUserDeletionTargets } from '@/lib/user/deletion-queue/deletion-enqueue';
+import { DeletionHmacError } from './deletion-hmac';
 import { runDeletionPreflight } from '@/lib/user/deletion-queue/deletion-preflight';
 import { resolveTicketEmail } from '@/lib/user/deletion-queue/deletion-ticket-resolve';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -34,6 +42,7 @@ describe('runDeletionPreflight ticket resolution', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
     resolveTicketEmailMock.mockReset();
+    resetOpenAiChatGptConnectorCacheForTest();
   });
 
   it('parks delete-ready missing as attention', async () => {
@@ -76,6 +85,41 @@ describe('runDeletionPreflight ticket resolution', () => {
       UserDeletionCloudSubjectResolution.AuthoritativeAbsence
     );
     expect(request?.preflight_attention_code).toBeNull();
+  });
+
+  it('retries ticket resolution when the HMAC credential is unavailable, then resumes', async () => {
+    resolveTicketEmailMock.mockResolvedValue({ kind: 'resolved', email: 'resolved@example.com' });
+    const requestId = await enqueueTicket();
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      USER_DELETION_AUDIT_HMAC_KEY: '',
+    });
+    try {
+      await expect(runDeletionPreflight(requestId)).resolves.toEqual({
+        kind: 'skipped',
+        reason: 'retryable',
+      });
+    } finally {
+      env.restore();
+    }
+    await expect(runDeletionPreflight(requestId)).resolves.toEqual({
+      kind: 'promoted',
+      userId: null,
+    });
+  });
+
+  it('propagates malformed ticket email HMAC keys to the worker', async () => {
+    resolveTicketEmailMock.mockResolvedValue({ kind: 'resolved', email: 'resolved@example.com' });
+    const requestId = await enqueueTicket();
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      USER_DELETION_AUDIT_HMAC_KEY: 'malformed',
+    });
+    try {
+      await expect(runDeletionPreflight(requestId)).rejects.toThrow(DeletionHmacError);
+    } finally {
+      env.restore();
+    }
   });
 
   it('refuses a resolved relay target', async () => {
@@ -193,5 +237,20 @@ describe('runDeletionPreflight ticket resolution', () => {
     expect(request?.user_id).toBe(user.id);
     expect(request?.target_email).toBe('ticket-user@example.com');
     expect(request?.cloud_subject_resolution).toBe(UserDeletionCloudSubjectResolution.CurrentUser);
+  });
+
+  it('invalidates the connector cache after the deletion access commits', async () => {
+    const user = await insertTestUser({ google_user_email: 'preflight-cache@example.com' });
+    resolveTicketEmailMock.mockResolvedValue({
+      kind: 'resolved',
+      email: 'preflight-cache@example.com',
+    });
+    const requestId = await enqueueTicket();
+    writeOpenAiChatGptConnectorCache(user.id, false, openAiChatGptConnectorCacheGeneration());
+
+    const result = await runDeletionPreflight(requestId);
+
+    expect(result).toEqual({ kind: 'promoted', userId: user.id });
+    expect(readOpenAiChatGptConnectorCache(user.id)).toBeNull();
   });
 });

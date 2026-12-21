@@ -1,5 +1,8 @@
 import * as z from 'zod';
 
+import { taggedQueueMessageSchema } from './queue-envelope';
+import { GatewayApiKindSchema, KiloOrganizationIdSchema } from './schema-types';
+
 /**
  * The enabled detectors cost at most 53 credits per call (`injection_attack` caps at 50), so a
  * larger header value is an Enkrypt bug. Clamping keeps the ledger insert and the balance debit
@@ -9,11 +12,13 @@ export const MAX_ENKRYPT_CREDITS_PER_CALL = 1_000;
 
 export const ENKRYPT_USAGE_WRITE_PATH = '/api/internal/enkrypt-usage/record';
 
-/**
- * `ENKRYPT_DETECTOR_IDS` from `@kilocode/db/schema-types`, which this package cannot import;
- * `usage-record-contract-alignment.ts` checks that they match.
- */
-const ENKRYPT_DETECTOR_IDS = [
+/** Most usage records one batch write may carry. */
+export const MAX_ENKRYPT_USAGE_BATCH_SIZE = 32;
+
+/** The `usage_model` dictionary's cap, which the gateway applies before publishing. */
+export const ENKRYPT_REQUESTED_MODEL_MAX_LENGTH = 256;
+
+export const ENKRYPT_DETECTOR_IDS = [
   'injection_attack',
   'pii',
   'keyword_detector',
@@ -25,26 +30,49 @@ const ENKRYPT_DETECTOR_IDS = [
   'sponge_attack',
 ] as const;
 
+export type EnkryptDetectorId = (typeof ENKRYPT_DETECTOR_IDS)[number];
+
+export const ENKRYPT_GUARDRAIL_DECISIONS = ['allowed', 'blocked', 'error'] as const;
+
+export type EnkryptGuardrailDecision = (typeof ENKRYPT_GUARDRAIL_DECISIONS)[number];
+
+export const ENKRYPT_GUARDRAIL_DIRECTIONS = ['input', 'output'] as const;
+
+export type EnkryptGuardrailDirection = (typeof ENKRYPT_GUARDRAIL_DIRECTIONS)[number];
+
 /**
- * Wire contract for `POST /api/internal/enkrypt-usage/record`.
+ * Wire contract for the Enkrypt usage record endpoint:
  *
- * `id` and `occurredAt` are fixed once per Enkrypt call and are the writer's idempotency key, so
- * every resend must reuse them. `organizationId` accepts any GUID rather than only RFC UUIDs, so
- * existing organizations are never rejected; do not tighten it without checking stored ids.
+ * `id` and `occurredAt` are fixed once per Enkrypt call and are the writer's idempotency key,
+ * so every resend must reuse them.
  */
 export const EnkryptUsageWriteSchema = z.strictObject({
   id: z.uuid(),
   occurredAt: z.iso.datetime({ offset: true }),
-  organizationId: z.guid(),
+  organizationId: KiloOrganizationIdSchema,
   kiloUserId: z.string().min(1),
   sessionId: z.string().nullable(),
-  microdollarUsageId: z.uuid().optional(),
-  apiKind: z.enum(['chat_completions', 'messages', 'responses']),
-  decision: z.enum(['allowed', 'blocked', 'error']),
+  /** The request's `microdollar_usage` id, also when the guardrail blocked it before inference. */
+  microdollarUsageId: z.uuid(),
+  /**
+   * The model id the client requested, lowercased. Optional so writes from a gateway deployed
+   * before it stay valid; the ledger stores those without a requested model.
+   */
+  requestedModel: z.string().min(1).max(ENKRYPT_REQUESTED_MODEL_MAX_LENGTH).optional(),
+  /** The request's project id. Optional like `requestedModel`. */
+  projectId: z.string().min(1).nullable().optional(),
+  /**
+   * The call belongs to an authenticated benchmark case. Optional so a gateway or web app
+   * deployed before the field stays compatible.
+   */
+  benchmarkCase: z.boolean().optional(),
+  /** OBSOLETE: not stored. Accepted so writes from a gateway deployed before its removal stay valid. */
+  apiKind: GatewayApiKindSchema.optional(),
+  decision: z.enum(ENKRYPT_GUARDRAIL_DECISIONS),
   creditsCost: z.number().nonnegative().max(MAX_ENKRYPT_CREDITS_PER_CALL).nullable(),
   addedLatencyMs: z.number().int().nonnegative().nullable(),
   /** Optional so input calls stay compatible with a gateway or web app deployed before it. */
-  guardrail: z.enum(['input', 'output']).default('input'),
+  guardrail: z.enum(ENKRYPT_GUARDRAIL_DIRECTIONS).default('input'),
   /**
    * The detectors that fired on this call, blocking or log-only. Omitted when none fired, so a
    * call without a detection stays compatible with a web app deployed before the field.
@@ -57,9 +85,9 @@ export const EnkryptUsageWriteSchema = z.strictObject({
    */
   scannedCharacters: z.int32().nonnegative().optional(),
   /**
-   * UTF-16 code units of the full text the scan covers: one tool definition, the system prompt, or
-   * the conversation of the request, or the response, including what the verdict cache covered.
-   * Optional like `scannedCharacters`.
+   * OBSOLETE: not stored; the guardrail report in the request's provider metadata keeps each
+   * scan's `total_characters`. Accepted so writes from a gateway deployed before its removal stay
+   * valid.
    */
   totalCharacters: z.int32().nonnegative().optional(),
 });
@@ -78,16 +106,36 @@ export const EnkryptUsageWriteResponseSchema = z.strictObject({
   usageId: z.uuid().optional(),
 });
 
-export type EnkryptUsageWriteResponse = z.infer<typeof EnkryptUsageWriteResponseSchema>;
-
-/**
- * Body of an Enkrypt usage message on the shared usage queue. The kind tag is what separates it
- * from an LLM usage message, which is always sent untagged.
- */
-export const EnkryptUsageQueueMessageSchema = z.strictObject({
-  kind: z.literal('enkrypt_usage'),
-  v: z.literal(1),
-  record: EnkryptUsageWriteSchema,
+/** Wire contract for a batch of Enkrypt usage records written together. */
+export const EnkryptUsageBatchWriteSchema = z.strictObject({
+  records: z.array(EnkryptUsageWriteSchema).min(1).max(MAX_ENKRYPT_USAGE_BATCH_SIZE),
 });
 
+export type EnkryptUsageBatchWrite = z.infer<typeof EnkryptUsageBatchWriteSchema>;
+
+export type EnkryptUsageBatchWriteInput = z.input<typeof EnkryptUsageBatchWriteSchema>;
+
+/** One status per batch record, in the request's record order. */
+export const EnkryptUsageBatchWriteResponseSchema = z.strictObject({
+  results: z.array(EnkryptUsageWriteResponseSchema).min(1).max(MAX_ENKRYPT_USAGE_BATCH_SIZE),
+});
+
+export type EnkryptUsageBatchWriteResponse = z.infer<typeof EnkryptUsageBatchWriteResponseSchema>;
+
+export type EnkryptUsageWriteResponse = z.infer<typeof EnkryptUsageWriteResponseSchema>;
+
+/** Envelope carrying an `EnkryptUsageWriteSchema` record on the shared usage queue. */
+export const EnkryptUsageQueueMessageSchema = taggedQueueMessageSchema(
+  'enkrypt_usage',
+  EnkryptUsageWriteSchema
+);
+
 export type EnkryptUsageQueueMessage = z.infer<typeof EnkryptUsageQueueMessageSchema>;
+
+/** Envelope carrying bounded `EnkryptUsageBatchWriteSchema` records on the usage queue. */
+export const EnkryptUsageBatchQueueMessageSchema = taggedQueueMessageSchema(
+  'enkrypt_usage_batch',
+  EnkryptUsageBatchWriteSchema
+);
+
+export type EnkryptUsageBatchQueueMessage = z.infer<typeof EnkryptUsageBatchQueueMessageSchema>;

@@ -10,37 +10,67 @@ import type * as ListRoute from '@/app/api/models/stats/route';
 import type * as DetailRoute from '@/app/api/models/stats/[slug]/route';
 import { fingerprintEnkryptScore } from '@kilocode/web-shared/lib/model-stats/enkrypt-fingerprint';
 
-let mockPublicationEnabled = true;
+type CatalogRow = {
+  openrouterId: string;
+  isActive: boolean | null;
+  isStealth: boolean;
+  enkrypt: unknown;
+  terminalBench: unknown;
+  verification: unknown;
+};
+
 const mockOrderBy = jest.fn<Promise<Cache.ModelStatsCacheEntry[]>, [unknown]>();
+const mockCatalogOrderBy = jest.fn<Promise<CatalogRow[]>, [unknown]>();
 const mockLeftJoin = jest.fn((_table: unknown, _condition: SQL) => ({ orderBy: mockOrderBy }));
 const mockFrom = jest.fn((_table: unknown) => ({ leftJoin: mockLeftJoin, orderBy: mockOrderBy }));
-const mockSelect = jest.fn((_selection: { stat: unknown; verification?: SQL }) => ({
-  from: mockFrom,
+type Selection = {
+  stat?: unknown;
+  verification?: SQL;
+  openrouterId?: unknown;
+  isActive?: unknown;
+  isStealth?: unknown;
+  enkrypt?: SQL;
+  terminalBench?: SQL;
+};
+const mockSelect = jest.fn((selection: Selection) => ({
+  from: (table: unknown) => {
+    mockFrom(table);
+    const orderBy = selection.stat ? mockOrderBy : mockCatalogOrderBy;
+    return {
+      leftJoin: (joinTable: unknown, condition: SQL) => {
+        mockLeftJoin(joinTable, condition);
+        return { orderBy };
+      },
+      orderBy,
+    };
+  },
 }));
 const mockReplicaOrderBy = jest.fn<Promise<Cache.ModelStatsCacheEntry[]>, [unknown]>();
-const mockReplicaSelect = jest.fn((_selection: unknown) => ({
-  from: (_table: unknown) => ({
-    leftJoin: (_table: unknown, _condition: SQL) => ({ orderBy: mockReplicaOrderBy }),
-    orderBy: mockReplicaOrderBy,
-  }),
+const mockCatalogReplicaOrderBy = jest.fn<Promise<CatalogRow[]>, [unknown]>();
+const mockReplicaSelect = jest.fn((selection: Selection) => ({
+  from: (_table: unknown) => {
+    const orderBy = selection.stat ? mockReplicaOrderBy : mockCatalogReplicaOrderBy;
+    return {
+      leftJoin: (_table: unknown, _condition: SQL) => ({ orderBy }),
+      orderBy,
+    };
+  },
 }));
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: { select: mockSelect },
   readDb: { select: mockReplicaSelect },
 }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get ENKRYPT_PUBLICATION_ENABLED() {
-    return mockPublicationEnabled;
-  },
-}));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({ warnExceptInTest: jest.fn() }));
+const mockWarn = jest.fn();
 const mockRequireCustomLlmsById = jest.fn(async () => new Map([['acme/custom', {}]]));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', () => ({
   requireCustomLlmsById: () => mockRequireCustomLlmsById(),
 }));
 
 const TTL = 5 * 60 * 1000;
+const FAILURE_RETRY_MS = 15 * 1000;
 const benchmark = {
   model_name: 'Model',
   provider: 'Provider',
@@ -82,11 +112,17 @@ beforeEach(async () => {
   jest.resetModules();
   jest.clearAllMocks();
   mockOrderBy.mockReset().mockResolvedValue([entry()]);
+  mockCatalogOrderBy.mockReset().mockResolvedValue([catalogRow()]);
   mockReplicaOrderBy.mockReset().mockResolvedValue([entry()]);
-  mockPublicationEnabled = true;
+  mockCatalogReplicaOrderBy.mockReset().mockResolvedValue([catalogRow()]);
   jest.useFakeTimers();
   jest.setSystemTime(Date.parse(checkedAt));
   jest.spyOn(console, 'error').mockImplementation(() => {});
+  const utils = jest.requireMock<{ warnExceptInTest: jest.Mock }>(
+    '@kilocode/web-shared/lib/utils.server'
+  );
+  mockWarn.mockReset();
+  utils.warnExceptInTest.mockImplementation(mockWarn);
   [cache, enkrypt, listRoute, detailRoute] = await Promise.all([
     import('@kilocode/web-shared/lib/model-stats/model-stats-cache'),
     import('@kilocode/web-shared/lib/model-stats/enkrypt'),
@@ -114,29 +150,55 @@ async function catalog() {
   return enkrypt.enkryptFor(await enkrypt.getEnkryptBenchmarks(), 'provider/model');
 }
 
+function catalogRow(
+  overrides: Partial<ModelStats> = {},
+  verificationValue: unknown = verification
+): CatalogRow {
+  const stat = entry(overrides).stat;
+  return {
+    openrouterId: stat.openrouterId,
+    isActive: stat.isActive,
+    isStealth: stat.isStealth,
+    enkrypt: stat.benchmarks?.enkrypt,
+    terminalBench: stat.benchmarks?.kiloBench?.evals['terminal-bench'],
+    verification: verificationValue,
+  };
+}
+
 function deferredRows() {
   return Promise.withResolvers<Cache.ModelStatsCacheEntry[]>();
 }
 
+function deferredCatalogRows() {
+  return Promise.withResolvers<CatalogRow[]>();
+}
+
 describe('model stats snapshot cache', () => {
-  it('coalesces sequential and concurrent list, detail, and catalog requests onto one primary query', async () => {
+  it('coalesces sequential and concurrent list, detail, and catalog requests onto one primary query each', async () => {
     const pending = deferredRows();
+    const catalogPending = deferredCatalogRows();
     mockOrderBy.mockReturnValueOnce(pending.promise);
+    mockCatalogOrderBy.mockReturnValueOnce(catalogPending.promise);
     const requests = Array.from({ length: 30 }, () => Promise.all([list(), detail(), catalog()]));
     await Promise.resolve();
-    expect(mockSelect).toHaveBeenCalledTimes(1);
+    expect(mockOrderBy).toHaveBeenCalledTimes(1);
+    expect(mockCatalogOrderBy).toHaveBeenCalledTimes(1);
     pending.resolve([entry()]);
+    catalogPending.resolve([catalogRow()]);
     for (const [all, one, benchmark] of await Promise.all(requests)) {
       expect(all.status).toBe(200);
       expect(one.status).toBe(200);
       expect(benchmark?.lastCheckedAt).toBe(checkedAt);
     }
     for (let i = 0; i < 30; i++) await Promise.all([list(), detail(), catalog()]);
-    expect(mockSelect).toHaveBeenCalledTimes(1);
+    expect(mockOrderBy).toHaveBeenCalledTimes(1);
+    expect(mockCatalogOrderBy).toHaveBeenCalledTimes(1);
     expect(mockReplicaSelect).not.toHaveBeenCalled();
     const snapshot = await cache.getModelStatsSnapshot();
-    expect(await enkrypt.getEnkryptBenchmarks()).toBe(snapshot);
+    const catalogSnapshot = await enkrypt.getEnkryptBenchmarks();
+    expect(await enkrypt.getEnkryptBenchmarks()).toBe(catalogSnapshot);
     expect(snapshot.customLlmIds).toEqual(new Set(['acme/custom']));
+    expect(catalogSnapshot?.customLlmIds).toEqual(new Set(['acme/custom']));
   });
 
   it('keeps one snapshot per read client and expires both on invalidation', async () => {
@@ -170,6 +232,67 @@ describe('model stats snapshot cache', () => {
     expect(mockSelect).toHaveBeenCalledTimes(1);
   });
 
+  it('serves the last known-good snapshot, reports once, then retries after the cooldown', async () => {
+    // The case the derived views cannot see: the cache swallows the failure and returns its cached
+    // snapshot, so the report has to happen here and the caller never learns of the outage.
+    const outage = new Error('unavailable');
+    const first = await cache.getModelStatsSnapshot();
+    jest.advanceTimersByTime(TTL);
+    mockOrderBy.mockRejectedValueOnce(outage);
+
+    expect(await cache.getModelStatsSnapshot()).toBe(first);
+    expect(mockWarn).toHaveBeenCalledTimes(1);
+    expect(mockWarn).toHaveBeenCalledWith(
+      '[model-stats] snapshot unavailable: unavailable; serving the last known-good snapshot'
+    );
+
+    // Inside the failure window the cache serves itself: no new query, and no second report.
+    expect(await cache.getModelStatsSnapshot()).toBe(first);
+    expect(mockSelect).toHaveBeenCalledTimes(2);
+    expect(mockWarn).toHaveBeenCalledTimes(1);
+
+    // Once the cooldown passes it really retries, which is what the title claims.
+    jest.advanceTimersByTime(FAILURE_RETRY_MS);
+    const recovered = await cache.getModelStatsSnapshot();
+    expect(recovered).not.toBe(first);
+    expect(mockSelect).toHaveBeenCalledTimes(3);
+    expect(mockWarn).toHaveBeenCalledTimes(1);
+
+    // A successful load cleared the marker, so the next outage reports again even though it rejects
+    // with the very same error object the first outage used.
+    jest.advanceTimersByTime(TTL);
+    mockOrderBy.mockRejectedValueOnce(outage);
+    expect(await cache.getModelStatsSnapshot()).toBe(recovered);
+    expect(mockWarn).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports a cold failure as serving no model stats', async () => {
+    // Nothing cached and nothing served: the message must not claim a fallback.
+    mockOrderBy.mockRejectedValue(new Error('unavailable'));
+
+    await expect(cache.getModelStatsSnapshot()).rejects.toThrow('unavailable');
+
+    expect(mockWarn).toHaveBeenCalledWith(
+      '[model-stats] snapshot unavailable: unavailable; serving no model stats'
+    );
+  });
+
+  it('keeps the report per read client when two clients reject with the same error', async () => {
+    // The only shape that tells a per-client marker from a module-wide one: two clients rejecting
+    // with the *same* error object. Per client, the second client has no marker yet, so it reports;
+    // with one shared marker it would stay silent and the count would be 1. Both calls are cold, so
+    // the cooldown cannot return a cache before the catch runs.
+    const { readDb } = jest.requireMock<typeof Drizzle>('@kilocode/web-shared/lib/drizzle');
+    const outage = new Error('unavailable');
+    mockReplicaOrderBy.mockRejectedValue(outage);
+    mockOrderBy.mockRejectedValue(outage);
+
+    await expect(cache.getModelStatsSnapshot({ fromDb: readDb })).rejects.toThrow('unavailable');
+    await expect(cache.getModelStatsSnapshot()).rejects.toThrow('unavailable');
+
+    expect(mockWarn).toHaveBeenCalledTimes(2);
+  });
+
   it('selects only each row verification alongside nested stats in one ordered left join', async () => {
     await cache.getModelStatsSnapshot();
     const { modelStats, enkrypt_sync_state } = await import('@kilocode/db/schema');
@@ -193,6 +316,39 @@ describe('model stats snapshot cache', () => {
     );
   });
 
+  it('projects only the narrow catalog columns and JSONB sub-paths for hot consumers', async () => {
+    await enkrypt.getEnkryptBenchmarks();
+    const { modelStats, enkrypt_sync_state } = await import('@kilocode/db/schema');
+    expect(mockFrom).toHaveBeenCalledWith(modelStats);
+    expect(mockLeftJoin).toHaveBeenCalledWith(enkrypt_sync_state, expect.anything());
+    const selection = mockSelect.mock.calls[0][0];
+    expect(selection).not.toHaveProperty('stat');
+    expect(selection).toMatchObject({
+      openrouterId: modelStats.openrouterId,
+      isActive: modelStats.isActive,
+      isStealth: modelStats.isStealth,
+      enkrypt: expect.anything(),
+      terminalBench: expect.anything(),
+      verification: expect.anything(),
+    });
+    const dialect = new PgDialect();
+    expect(dialect.sqlToQuery(selection.enkrypt as SQL)).toMatchObject({
+      sql: '"model_stats"."benchmarks" -> \'enkrypt\'',
+      params: [],
+    });
+    expect(dialect.sqlToQuery(selection.terminalBench as SQL)).toMatchObject({
+      sql: '"model_stats"."benchmarks" #> \'{kiloBench,evals,terminal-bench}\'',
+      params: [],
+    });
+    expect(dialect.sqlToQuery(selection.verification as SQL)).toMatchObject({
+      sql: '"enkrypt_sync_state"."verified_models" -> "model_stats"."openrouter_id"',
+      params: [],
+    });
+    expect(dialect.sqlToQuery(mockCatalogOrderBy.mock.calls[0][0] as SQL).sql).toBe(
+      '"model_stats"."coding_index" desc'
+    );
+  });
+
   it('never creates cache entries or extra queries for arbitrary missing slugs', async () => {
     const snapshot = await cache.getModelStatsSnapshot();
     const responses = await Promise.all(
@@ -204,59 +360,43 @@ describe('model stats snapshot cache', () => {
     expect(mockSelect).toHaveBeenCalledTimes(1);
   });
 
-  it('caches base rows without any status join while disabled and suppresses warm raw scores immediately', async () => {
-    mockPublicationEnabled = false;
-    for (let i = 0; i < 10; i++) {
-      const [all, one, benchmark] = await Promise.all([list(), detail(), catalog()]);
-      expect((await all.json())[0].benchmarks).toEqual(siblings);
-      expect((await one.json()).openrouterData).not.toHaveProperty('enkrypt');
-      expect(benchmark).toBeUndefined();
-    }
-    const { modelStats } = await import('@kilocode/db/schema');
-    expect(mockSelect).toHaveBeenCalledWith({ stat: modelStats });
-    expect(mockSelect).toHaveBeenCalledTimes(1);
-    expect(mockLeftJoin).not.toHaveBeenCalled();
-    expect(mockReplicaSelect).not.toHaveBeenCalled();
-    mockPublicationEnabled = true;
-    cache.invalidateModelStatsCache();
-    expect(await catalog()).toBeDefined();
-    const snapshot = await enkrypt.getEnkryptBenchmarks();
-    mockPublicationEnabled = false;
-    expect(enkrypt.enkryptFor(snapshot, 'provider/model')).toBeUndefined();
-    expect((await (await list()).json())[0].benchmarks).toEqual(siblings);
-    expect(mockSelect).toHaveBeenCalledTimes(2);
-  });
-
   it.each([{ isStealth: true }, { isActive: false }])(
     'retains base data but revokes Enkrypt at TTL when a newly hidden model cannot refresh: %j',
     async hidden => {
-      const old = await cache.getModelStatsSnapshot();
+      await cache.getModelStatsSnapshot();
+      const old = await enkrypt.getEnkryptBenchmarks();
+      expect(old).not.toBeNull();
       expect(await catalog()).toBeDefined();
       jest.advanceTimersByTime(TTL - 1);
       expect(await catalog()).toBeDefined();
-      expect(mockSelect).toHaveBeenCalledTimes(1);
+      expect(mockCatalogOrderBy).toHaveBeenCalledTimes(1);
       jest.advanceTimersByTime(1);
       mockOrderBy.mockRejectedValue(new Error('unavailable'));
+      mockCatalogOrderBy.mockRejectedValue(new Error('unavailable'));
       const [all, one, benchmark] = await Promise.all([list(), detail(), catalog()]);
       expect((await all.json())[0].benchmarks).toEqual(siblings);
       expect((await one.json()).name).toBe('Model');
       expect(benchmark).toBeUndefined();
       expect(enkrypt.enkryptFor(old, 'provider/model')).toBeUndefined();
       for (let i = 0; i < 30; i++) await Promise.all([list(), detail(), catalog()]);
-      expect(mockSelect).toHaveBeenCalledTimes(2);
+      expect(mockOrderBy).toHaveBeenCalledTimes(2);
+      expect(mockCatalogOrderBy).toHaveBeenCalledTimes(2);
       jest.advanceTimersByTime(15_000);
       mockOrderBy.mockResolvedValue([entry(hidden)]);
+      mockCatalogOrderBy.mockResolvedValue([catalogRow(hidden)]);
       expect(await catalog()).toBeUndefined();
-      expect(mockSelect).toHaveBeenCalledTimes(3);
+      expect(mockCatalogOrderBy).toHaveBeenCalledTimes(3);
       expect((await (await detail()).json()).benchmarks).toEqual(siblings);
       jest.advanceTimersByTime(48 * 60 * 60 * 1000);
       mockOrderBy.mockRejectedValue(new Error('unavailable'));
+      mockCatalogOrderBy.mockRejectedValue(new Error('unavailable'));
       expect(await catalog()).toBeUndefined();
     }
   );
 
   it('keeps cold failures as stats 500s and backs off without caching fake empty successes', async () => {
     mockOrderBy.mockRejectedValue(new Error('unavailable'));
+    mockCatalogOrderBy.mockRejectedValue(new Error('unavailable'));
     for (let i = 0; i < 10; i++) {
       const [all, one, benchmark] = await Promise.all([list(), detail(), catalog()]);
       expect(all.status).toBe(500);
@@ -264,19 +404,22 @@ describe('model stats snapshot cache', () => {
       expect(all.headers.get('Cache-Control')).toBe('no-store');
       expect(benchmark).toBeUndefined();
     }
-    expect(mockSelect).toHaveBeenCalledTimes(1);
+    expect(mockOrderBy).toHaveBeenCalledTimes(1);
+    expect(mockCatalogOrderBy).toHaveBeenCalledTimes(1);
     jest.advanceTimersByTime(14_999);
     expect((await list()).status).toBe(500);
-    expect(mockSelect).toHaveBeenCalledTimes(1);
+    expect(mockOrderBy).toHaveBeenCalledTimes(1);
     jest.advanceTimersByTime(1);
     mockOrderBy.mockResolvedValue([]);
     expect(await (await list()).json()).toEqual([]);
     expect((await detail()).status).toBe(404);
-    expect(mockSelect).toHaveBeenCalledTimes(2);
+    expect(mockOrderBy).toHaveBeenCalledTimes(2);
   });
 
   it('fails a cold snapshot instead of treating an unreadable custom LLM catalog as empty', async () => {
-    mockRequireCustomLlmsById.mockRejectedValueOnce(new Error('catalog unavailable'));
+    mockRequireCustomLlmsById
+      .mockRejectedValueOnce(new Error('catalog unavailable'))
+      .mockRejectedValueOnce(new Error('catalog unavailable'));
 
     const [all, benchmark] = await Promise.all([list(), catalog()]);
 
@@ -286,18 +429,19 @@ describe('model stats snapshot cache', () => {
 
   it('invalidates fallback eligibility immediately and bypasses failure cooldown', async () => {
     const snapshot = await cache.getModelStatsSnapshot();
+    const catalogSnapshot = await enkrypt.getEnkryptBenchmarks();
     cache.invalidateModelStatsCache();
     expect(cache.isModelStatsSnapshotFresh(snapshot)).toBe(false);
-    expect(enkrypt.enkryptFor(snapshot, 'provider/model')).toBeUndefined();
+    expect(enkrypt.enkryptFor(catalogSnapshot, 'provider/model')).toBeUndefined();
     mockOrderBy.mockRejectedValueOnce(new Error('unavailable'));
     expect((await (await detail()).json()).benchmarks).toEqual(siblings);
     expect(await cache.getModelStatsSnapshot()).toBe(snapshot);
-    expect(mockSelect).toHaveBeenCalledTimes(2);
+    expect(mockOrderBy).toHaveBeenCalledTimes(2);
     cache.invalidateModelStatsCache();
     const next = await cache.getModelStatsSnapshot();
     expect(next).not.toBe(snapshot);
     expect(cache.isModelStatsSnapshotFresh(next)).toBe(true);
-    expect(mockSelect).toHaveBeenCalledTimes(3);
+    expect(mockOrderBy).toHaveBeenCalledTimes(3);
   });
 
   it.each(['resolve', 'reject'] as const)(
@@ -335,7 +479,7 @@ describe('model stats snapshot cache', () => {
     mockOrderBy.mockResolvedValue([entry({ isStealth: true })]);
     const current = await cache.getModelStatsSnapshot();
     pending.resolve([entry()]);
-    expect(enkrypt.enkryptFor(await old, 'provider/model')).toBeUndefined();
+    expect(cache.isModelStatsSnapshotFresh(await old)).toBe(false);
     expect(await cache.getModelStatsSnapshot()).toBe(current);
     expect(mockSelect).toHaveBeenCalledTimes(2);
   });

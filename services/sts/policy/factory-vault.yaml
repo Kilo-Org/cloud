@@ -1,0 +1,9 @@
+# The private factory-vault Worker (Kilo-Org/factory) reads its AES-256-GCM master encryption key
+# over the `STS` SecretsBroker binding from /workloads/factory-vault.
+workload: factory-vault
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets:
+  - FACTORY_VAULT_MASTER_KEY

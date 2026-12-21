@@ -1,8 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import catalogJson from '../catalog.json';
 import type { CloudAgentAuthority } from '../../../packages/worker-utils/src/cloud-agent-authority';
+import * as cloudAgentAuthorityModule from '../../../packages/worker-utils/src/cloud-agent-authority';
 import { isCanonicalMessageId } from '../../../packages/session-ingest-contracts/src/message-id';
-import { childSessionTools, runChildSessionTool } from './child-session-tools';
+import * as callModule from './call';
+import {
+  CHILD_SESSION_TOOL_NAMES,
+  childSessionTools,
+  childSessionToolsForList,
+  clearChildSessionToolSchemaCache,
+  clearModelCatalogCache,
+  clearWorkspaceFolderStatusCache,
+  invalidateModelCatalogCache,
+  invalidateWorkspaceFolderStatusCache,
+  runChildSessionTool,
+  workspaceFolderToolsVisible,
+} from './child-session-tools';
 import { createMcpHandler } from './index';
 import type { Catalog, ForwardedAuth } from './types';
 
@@ -57,30 +70,57 @@ async function rpc(method: string, params: Record<string, unknown>, connection =
   const response = await handler(
     new Request('https://fixture.invalid/mcp', {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     }),
     connection
   );
   return response.json() as Promise<{
-    result: { tools: Array<{ name: string }>; content: Array<{ text: string }> };
+    result: {
+      tools: Array<{ name: string }>;
+      content: Array<{ text: string }>;
+      isError?: boolean;
+    };
     error: { message: string };
   }>;
 }
 
 beforeEach(() => {
-  fetchImpl.mockReset().mockImplementation(async () =>
-    Response.json({
-      result: { data: { cloudAgentSessionId: childId, kiloSessionId: 'ses_fixture' } },
-    })
-  );
+  clearModelCatalogCache();
+  clearWorkspaceFolderStatusCache();
+  fetchImpl.mockReset().mockImplementation(async input => {
+    const url = new URL(input instanceof Request ? input.url : input.toString());
+    return Response.json({
+      result: {
+        data: url.pathname.endsWith('/workspaceFolders.grantStatus')
+          ? { allowed: true }
+          : { cloudAgentSessionId: childId, kiloSessionId: 'ses_fixture' },
+      },
+    });
+  });
 });
 
 describe('dedicated child session tools', () => {
   it('exposes dedicated tools only to parent-scoped connections, retaining general tools elsewhere', async () => {
     const scoped = await rpc('tools/list', {});
     expect(scoped.result.tools.map((tool: { name: string }) => tool.name)).toEqual([
+      'list_repositories',
       'search_models',
       'generate_message_id',
+      'get_session_messages',
+      'get_tool_part_detail',
+      'get_pending_questions',
+      'answer_question',
+      'reject_question',
+      'list_child_artifacts',
+      'get_child_artifact_url',
+      'cancel_queued_message',
+      'create_child_chat',
+      'sync_child_branch',
+      'restack_child_branch',
+      'list_branches',
+      'create_attachment_upload',
+      'release_pending_uploads',
       'list_environments',
       'spawn_session',
       'list_child_sessions',
@@ -93,11 +133,14 @@ describe('dedicated child session tools', () => {
     ]);
     const { cloudAgentAuthority: omitted, ...generalAuth } = auth;
     expect(omitted).toEqual(authority);
+    fetchImpl.mockClear();
     const general = await rpc('tools/list', {}, generalAuth);
     expect(general.result.tools.map((tool: { name: string }) => tool.name)).toEqual([
       'search',
       'call',
+      'send_feedback',
     ]);
+
     expect(
       (await rpc('tools/call', { name: 'spawn_session', arguments: launch }, generalAuth)).error
         .message
@@ -186,25 +229,15 @@ describe('dedicated child session tools', () => {
     }
   );
 
-  it('keeps cached search/call clients working without publishing those tools or widening scope', async () => {
-    const result = await rpc('tools/call', {
-      name: 'search',
-      arguments: { query: 'child session', limit: 50 },
-    });
-    const paths = JSON.parse(result.result.content[0].text).results.map(
-      (row: { path: string }) => row.path
-    );
-    expect(paths).toContain('cloudAgentNext.prepareSession');
-    expect(paths).not.toContain('user.getMe');
-    const status = await rpc('tools/call', {
+  it.each([
+    { name: 'search', arguments: { query: 'child session' } },
+    {
       name: 'call',
       arguments: { path: 'cloudAgentNext.getSession', input: { cloudAgentSessionId: childId } },
-    });
-    expect(JSON.parse(status.result.content[0].text).cloudAgentSessionId).toBe(childId);
-    expect(fetchImpl).toHaveBeenCalledOnce();
-    fetchImpl.mockClear();
-    const denied = await rpc('tools/call', { name: 'call', arguments: { path: 'user.getMe' } });
-    expect(denied.error.message).toContain('does not permit');
+    },
+  ])('rejects hidden $name even for scoped operations', async params => {
+    const denied = await rpc('tools/call', params);
+    expect(denied.error.message).toContain(`Unknown tool "${params.name}"`);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -384,6 +417,52 @@ describe('dedicated child session tools', () => {
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ['github', 'cloudAgentNext.listGitHubRepositories', auth, {}],
+    ['gitlab', 'cloudAgentNext.listGitLabRepositories', auth, {}],
+    [
+      'bitbucket',
+      'organizations.cloudAgentNext.listBitbucketRepositories',
+      { ...auth, organizationId, cloudAgentAuthority: { ...authority, organizationId } },
+      { organizationId },
+    ],
+  ] as const)(
+    'discovers %s repositories in the fixed account scope',
+    async (platform, path, connection, scope) => {
+      await run('list_repositories', { platform }, connection);
+      const [url, init] = fetchImpl.mock.calls[0]!;
+      const target = new URL(new Request(url, init).url);
+      expect(target.pathname).toBe(`/api/trpc/${path}`);
+      expect(init?.method).toBe('GET');
+      expect(JSON.parse(target.searchParams.get('input')!)).toEqual({
+        forceRefresh: false,
+        ...scope,
+      });
+    }
+  );
+
+  it('rejects personal Bitbucket discovery and caller-supplied organization IDs', async () => {
+    await expect(run('list_repositories', { platform: 'bitbucket' })).rejects.toThrow('provider');
+    await expect(
+      run('list_repositories', { platform: 'github', organizationId })
+    ).rejects.toThrow();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('routes branch discovery through the organization repository procedure', async () => {
+    const args = { platform: 'gitlab', repository: { fullName: 'group/subgroup/project' } };
+    await run('list_branches', args, {
+      ...auth,
+      organizationId,
+      cloudAgentAuthority: { ...authority, organizationId },
+    });
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    const target = new URL(new Request(url, init).url);
+    expect(target.pathname).toBe('/api/trpc/organizations.cloudAgentNext.listRepositoryBranches');
+    expect(init?.method).toBe('GET');
+    expect(JSON.parse(target.searchParams.get('input')!)).toEqual({ ...args, organizationId });
+  });
+
   it('rejects expired or mismatched scoped credentials before model or session fetches', async () => {
     for (const name of [
       'search_models',
@@ -407,7 +486,8 @@ describe('dedicated child session tools', () => {
   it('publishes usage guidance, strict schemas, and safe read/write annotations', () => {
     const tools = childSessionTools(authority);
     for (const tool of tools) {
-      expect(tool.description.length).toBeGreaterThan(100);
+      expect(tool.description.length).toBeGreaterThan(0);
+      expect(tool.description.length).toBeLessThan(250);
       expect(tool.inputSchema).toMatchObject({ type: 'object', additionalProperties: false });
       expect(tool.inputSchema).not.toHaveProperty('properties.organizationId');
       expect(tool.inputSchema).not.toHaveProperty('properties.autoInitiate');
@@ -422,7 +502,7 @@ describe('dedicated child session tools', () => {
       'properties.requireEnvironmentChoice'
     );
     expect(tools.find(tool => tool.name === 'list_environments')?.inputSchema).toMatchObject({
-      properties: { repository: { type: 'object' } },
+      properties: { repository: { oneOf: expect.any(Array) } },
       required: ['repository'],
     });
     expect(tools.find(tool => tool.name === 'list_environments')?.annotations.readOnlyHint).toBe(
@@ -442,6 +522,135 @@ describe('dedicated child session tools', () => {
     expect(tools.find(tool => tool.name === 'interrupt_session')?.annotations.destructiveHint).toBe(
       true
     );
+  });
+});
+
+describe('child session tool schema resolution and caching', () => {
+  const environmentSetupAuthority: CloudAgentAuthority = {
+    ...authority,
+    environmentSetup: {
+      runId: '88888888-8888-4888-8888-888888888888',
+      environmentId: '99999999-9999-4999-8999-999999999999',
+    },
+  };
+
+  beforeEach(() => {
+    clearChildSessionToolSchemaCache();
+  });
+
+  function inputSchemaFor(scope: CloudAgentAuthority, name: string) {
+    return childSessionTools(scope).find(tool => tool.name === name)!.inputSchema;
+  }
+
+  it('keeps resolved operation schemas identical across authority scopes', () => {
+    const scopes: CloudAgentAuthority[] = [
+      authority,
+      { ...authority, organizationId },
+      environmentSetupAuthority,
+      { ...environmentSetupAuthority, organizationId },
+    ];
+    for (const scope of scopes) {
+      clearChildSessionToolSchemaCache();
+      const spawn = inputSchemaFor(scope, 'spawn_session') as {
+        properties: Record<string, unknown>;
+        required: string[];
+      };
+      const session = inputSchemaFor(scope, 'get_session') as {
+        properties: Record<string, unknown>;
+      };
+      expect(spawn.required).toContain('operationKey');
+      expect(spawn.properties).not.toHaveProperty('organizationId');
+      expect(spawn.properties).not.toHaveProperty('autoInitiate');
+      expect(spawn.properties).not.toHaveProperty('verificationOf');
+      expect(spawn.properties).not.toHaveProperty('baseBranch');
+      expect(spawn.properties).not.toHaveProperty('upstreamSha');
+      expect(session.properties).not.toHaveProperty('stackOnWorktreeId');
+      expect(spawn.properties).toHaveProperty('stackOnWorktreeId');
+      if (scope.organizationId === null) {
+        expect(spawn.properties).not.toHaveProperty('bitbucketRepo');
+      } else {
+        expect(spawn.properties).toHaveProperty('bitbucketRepo');
+      }
+      if (scope.environmentSetup) {
+        expect(spawn.properties).not.toHaveProperty('requestedEnvironment');
+      } else {
+        expect(spawn.properties).toHaveProperty('requestedEnvironment');
+      }
+      const cached = inputSchemaFor(scope, 'send_message');
+      clearChildSessionToolSchemaCache();
+      expect(inputSchemaFor(scope, 'send_message')).toEqual(cached);
+    }
+  });
+
+  it('shares the cached operation schema across organization IDs', () => {
+    const resolver = vi.spyOn(cloudAgentAuthorityModule, 'cloudAgentAuthorityInputSchema');
+    try {
+      const firstAuthority: CloudAgentAuthority = { ...authority, organizationId };
+      const secondOrganizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const secondAuthority: CloudAgentAuthority = {
+        ...authority,
+        organizationId: secondOrganizationId,
+      };
+
+      const firstSchema = inputSchemaFor(firstAuthority, 'get_session');
+      expect(resolver).toHaveBeenCalledTimes(23);
+
+      const secondSchema = inputSchemaFor(secondAuthority, 'get_session');
+      expect(secondSchema).toBe(firstSchema);
+      expect(resolver).toHaveBeenCalledTimes(23);
+      expect(JSON.stringify(secondSchema)).not.toContain(organizationId);
+      expect(JSON.stringify(secondSchema)).not.toContain(secondOrganizationId);
+    } finally {
+      resolver.mockRestore();
+    }
+  });
+
+  it('resolves one schema on a cold child operation call and none on a warm repeat', async () => {
+    const resolver = vi.spyOn(cloudAgentAuthorityModule, 'cloudAgentAuthorityInputSchema');
+    const endpoint = vi
+      .spyOn(callModule, 'callCatalogEndpoint')
+      .mockResolvedValue({ text: '{}', truncated: false });
+    try {
+      await run('spawn_session', { ...launch });
+      expect(resolver).toHaveBeenCalledTimes(1);
+      const schema = resolver.mock.results[0]?.value;
+      await run('spawn_session', { ...launch });
+      expect(resolver).toHaveBeenCalledTimes(1);
+      expect(resolver.mock.results[0]?.value).toBe(schema);
+      expect(endpoint).toHaveBeenCalledTimes(2);
+    } finally {
+      resolver.mockRestore();
+      endpoint.mockRestore();
+    }
+  });
+
+  it('rebuilds an operation schema after invalidation and after the cache TTL', async () => {
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    const resolver = vi.spyOn(cloudAgentAuthorityModule, 'cloudAgentAuthorityInputSchema');
+    const endpoint = vi
+      .spyOn(callModule, 'callCatalogEndpoint')
+      .mockResolvedValue({ text: '{}', truncated: false });
+    try {
+      const args = { cloudAgentSessionId: childId };
+      await run('get_session', args);
+      await run('get_session', args);
+      expect(resolver).toHaveBeenCalledTimes(1);
+
+      clearChildSessionToolSchemaCache();
+      await run('get_session', args);
+      expect(resolver).toHaveBeenCalledTimes(2);
+
+      vi.advanceTimersByTime(5 * 60 * 1000 + 1);
+      await run('get_session', args);
+      expect(resolver).toHaveBeenCalledTimes(3);
+      expect(endpoint).toHaveBeenCalledTimes(4);
+    } finally {
+      resolver.mockRestore();
+      endpoint.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -525,8 +734,360 @@ describe('scoped workspace folder tools', () => {
     expect(tools.find(tool => tool.name === 'list_folders')?.annotations.readOnlyHint).toBe(true);
     const assignment = tools.find(tool => tool.name === 'assign_workspace_to_folder');
     expect(assignment?.annotations.readOnlyHint).toBe(false);
-    expect(assignment?.description).toContain('all sibling chats');
-    expect(assignment?.description).toContain('Cannot move the parent workspace');
+    expect(assignment?.description).toContain('workspace and its chats');
+  });
+});
+
+describe('scoped workspace folder tool visibility', () => {
+  const folderNames = ['list_folders', 'assign_workspace_to_folder'];
+  const published = childSessionTools(authority).map(tool => tool.name);
+  const otherNames = published.filter(name => !folderNames.includes(name));
+  const names = (body: { result: { tools: Array<{ name: string }> } }) =>
+    body.result.tools.map(tool => tool.name);
+  const status = (allowed: boolean) =>
+    fetchImpl.mockResolvedValueOnce(Response.json({ result: { data: { allowed } } }));
+
+  it('advertises both folder tools only while the live sidebar grant allows them', async () => {
+    expect(names(await rpc('tools/list', {}))).toEqual(published);
+    clearWorkspaceFolderStatusCache();
+    status(false);
+    expect(names(await rpc('tools/list', {}))).toEqual(otherNames);
+  });
+
+  it('keeps every other tool and schema unchanged when the grant is absent', async () => {
+    const granted = await rpc('tools/list', {});
+    clearWorkspaceFolderStatusCache();
+    status(false);
+    const ungranted = await rpc('tools/list', {});
+    const others = (tools: Array<{ name: string }>) =>
+      tools.filter(tool => !folderNames.includes(tool.name));
+    expect(others(ungranted.result.tools)).toEqual(others(granted.result.tools));
+  });
+
+  it('reads the live grant status from the pinned folder status procedure', async () => {
+    const options = { auth, catalog, webBaseUrl: 'https://fixture.invalid', fetchImpl };
+    expect(await workspaceFolderToolsVisible(options)).toBe(true);
+    const request = new Request(...fetchImpl.mock.calls[0]!);
+    expect(request.method).toBe('GET');
+    expect(new URL(request.url).pathname).toBe('/api/trpc/workspaceFolders.grantStatus');
+    expect(JSON.parse(new URL(request.url).searchParams.get('input')!)).toEqual({
+      organizationId: null,
+    });
+    clearWorkspaceFolderStatusCache();
+    status(false);
+    expect(await workspaceFolderToolsVisible(options)).toBe(false);
+    clearWorkspaceFolderStatusCache();
+    fetchImpl.mockRejectedValueOnce(new Error('network unavailable'));
+    expect(await workspaceFolderToolsVisible(options)).toBe(false);
+  });
+
+  it('caches allowed and denied status responses without refetching', async () => {
+    const options = { auth, catalog, webBaseUrl: 'https://fixture.invalid', fetchImpl };
+    status(true);
+    expect(await workspaceFolderToolsVisible(options)).toBe(true);
+    expect(await workspaceFolderToolsVisible(options)).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    clearWorkspaceFolderStatusCache();
+    fetchImpl.mockClear();
+    status(false);
+    expect(await workspaceFolderToolsVisible(options)).toBe(false);
+    expect(await workspaceFolderToolsVisible(options)).toBe(false);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('scopes cached status entries to every identity and workspace field', async () => {
+    const options = { auth, catalog, webBaseUrl: 'https://fixture.invalid', fetchImpl };
+    const variants = [
+      { ...options, webBaseUrl: 'https://other.invalid' },
+      {
+        ...options,
+        auth: {
+          ...auth,
+          kiloUserId: 'other-user',
+          cloudAgentAuthority: { ...authority, ownerId: 'other-user' },
+        },
+      },
+      {
+        ...options,
+        auth: {
+          ...auth,
+          organizationId: organizationId,
+          cloudAgentAuthority: { ...authority, organizationId },
+        },
+      },
+      {
+        ...options,
+        auth: {
+          ...auth,
+          cloudAgentAuthority: { ...authority, parentSessionId: childId },
+        },
+      },
+      {
+        ...options,
+        auth: {
+          ...auth,
+          cloudAgentAuthority: {
+            ...authority,
+            authorizationId: '99999999-9999-4999-8999-999999999999',
+          },
+        },
+      },
+    ];
+    expect(await workspaceFolderToolsVisible(options)).toBe(true);
+    expect(await workspaceFolderToolsVisible(options)).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    for (const variant of variants) {
+      expect(await workspaceFolderToolsVisible(variant)).toBe(true);
+      expect(await workspaceFolderToolsVisible(variant)).toBe(true);
+    }
+    expect(fetchImpl).toHaveBeenCalledTimes(1 + variants.length);
+  });
+
+  it('expires cached entries after the TTL and never past the authority expiry', async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    vi.setSystemTime(start);
+    try {
+      const options = { auth, catalog, webBaseUrl: 'https://fixture.invalid', fetchImpl };
+      expect(await workspaceFolderToolsVisible(options)).toBe(true);
+      expect(await workspaceFolderToolsVisible(options)).toBe(true);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(30 * 1000);
+      expect(await workspaceFolderToolsVisible(options)).toBe(true);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+
+      clearWorkspaceFolderStatusCache();
+      fetchImpl.mockClear();
+      const shortAuthority = { ...authority, expiresAt: Math.floor(Date.now() / 1000) + 10 };
+      const shortAuth = { ...auth, cloudAgentAuthority: shortAuthority };
+      const shortOptions = { ...options, auth: shortAuth };
+      expect(await workspaceFolderToolsVisible(shortOptions)).toBe(true);
+      expect(await workspaceFolderToolsVisible(shortOptions)).toBe(true);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(11 * 1000);
+      expect(await workspaceFolderToolsVisible(shortOptions)).toBe(false);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('evicts the least recently used entry when the cache reaches its bound', async () => {
+    const optionsFor = (index: number) => ({
+      auth: {
+        ...auth,
+        cloudAgentAuthority: { ...authority, parentSessionId: `workspace_${index}` },
+      },
+      catalog,
+      webBaseUrl: 'https://fixture.invalid',
+      fetchImpl,
+    });
+    for (let index = 0; index < 256; index++) {
+      expect(await workspaceFolderToolsVisible(optionsFor(index))).toBe(true);
+    }
+    expect(fetchImpl).toHaveBeenCalledTimes(256);
+    expect(await workspaceFolderToolsVisible(optionsFor(0))).toBe(true);
+    expect(await workspaceFolderToolsVisible(optionsFor(256))).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(257);
+    expect(await workspaceFolderToolsVisible(optionsFor(0))).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(257);
+    expect(await workspaceFolderToolsVisible(optionsFor(1))).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(258);
+  });
+
+  it('does not cache failures and evicts a previously cached entry', async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    vi.setSystemTime(start);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const options = { auth, catalog, webBaseUrl: 'https://fixture.invalid', fetchImpl };
+      expect(await workspaceFolderToolsVisible(options)).toBe(true);
+      expect(await workspaceFolderToolsVisible(options)).toBe(true);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(30 * 1000);
+      fetchImpl.mockRejectedValueOnce(new Error('network unavailable'));
+      expect(await workspaceFolderToolsVisible(options)).toBe(false);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(await workspaceFolderToolsVisible(options)).toBe(true);
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('invalidates cached status explicitly and when a folder tool is denied', async () => {
+    const options = { auth, catalog, webBaseUrl: 'https://fixture.invalid', fetchImpl };
+    expect(await workspaceFolderToolsVisible(options)).toBe(true);
+    expect(await workspaceFolderToolsVisible(options)).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    invalidateWorkspaceFolderStatusCache(options);
+    expect(await workspaceFolderToolsVisible(options)).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(await workspaceFolderToolsVisible(options)).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+
+    fetchImpl.mockResolvedValueOnce(
+      Response.json(
+        {
+          error: {
+            message: 'Workspace authority denied',
+            data: { code: 'FORBIDDEN', httpStatus: 403 },
+          },
+        },
+        { status: 403 }
+      )
+    );
+    await expect(run('list_folders', {})).rejects.toThrow('Workspace authority denied');
+    status(false);
+    expect(await workspaceFolderToolsVisible(options)).toBe(false);
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
+  });
+
+  it('filters at the smallest unit and keeps both folder tools on the call path', async () => {
+    expect(new Set(published)).toEqual(new Set(CHILD_SESSION_TOOL_NAMES));
+    expect(childSessionToolsForList(authority, true).map(tool => tool.name)).toEqual(published);
+    expect(childSessionToolsForList(authority, false).map(tool => tool.name)).toEqual(otherNames);
+    expect(childSessionTools(authority).map(tool => tool.name)).toEqual(
+      expect.arrayContaining(folderNames)
+    );
+    await run('list_folders', {});
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    await expect(
+      run(
+        'list_folders',
+        {},
+        {
+          ...auth,
+          cloudAgentAuthority: { ...authority, expiresAt: 1 },
+        }
+      )
+    ).rejects.toThrow('does not permit');
+  });
+
+  it('answers tools/list without the folder tools when the status read stalls', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      let statusUrl: URL | undefined;
+      let statusInit: RequestInit | undefined;
+      fetchImpl.mockImplementation((input, init) => {
+        statusUrl = new URL(input instanceof Request ? input.url : input.toString());
+        statusInit = init;
+        return new Promise<Response>(() => {});
+      });
+      const pending = rpc('tools/list', {});
+      await vi.runAllTimersAsync();
+      const body = await pending;
+      expect(names(body)).toEqual(otherNames);
+      expect(statusUrl?.pathname).toBe('/api/trpc/workspaceFolders.grantStatus');
+      expect(statusInit?.signal).toBeInstanceOf(AbortSignal);
+      expect(statusInit?.signal?.aborted).toBe(true);
+      const others = (tools: Array<{ name: string }>) =>
+        tools.filter(tool => !folderNames.includes(tool.name));
+      expect(others(body.result.tools)).toEqual(others(childSessionTools(authority)));
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toEqual({
+        event: 'kilo_mcp_workspace_folder_status_unavailable',
+        reason: 'timeout',
+      });
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('hides both folder tools once the grant expires while the credential stays valid', async () => {
+    const worktreeId = 'worktree_66666666-6666-4666-8666-666666666666';
+    const folderId = '77777777-7777-4777-8777-777777777777';
+    expect(names(await rpc('tools/list', {}))).toEqual(published);
+
+    // The grant expires at the server; the Cloud Agent credential stays valid.
+    const denied = () =>
+      Response.json(
+        {
+          error: {
+            message: 'Workspace authority denied',
+            data: { code: 'FORBIDDEN', httpStatus: 403 },
+          },
+        },
+        { status: 403 }
+      );
+    fetchImpl.mockResolvedValueOnce(denied()).mockResolvedValueOnce(denied());
+    const cachedList = await rpc('tools/call', { name: 'list_folders', arguments: {} });
+    expect(cachedList.result.isError).toBe(true);
+    expect(cachedList.result.content[0]?.text).toContain('Workspace authority denied');
+    const cachedAssign = await rpc('tools/call', {
+      name: 'assign_workspace_to_folder',
+      arguments: { cloudAgentSessionId: childId, worktreeId, folderId },
+    });
+    expect(cachedAssign.result.isError).toBe(true);
+    expect(cachedAssign.result.content[0]?.text).toContain('Workspace authority denied');
+    const paths = fetchImpl.mock.calls.map(call => new URL(new Request(...call).url).pathname);
+    expect(paths.slice(-2)).toEqual([
+      '/api/trpc/workspaceFolders.list',
+      '/api/trpc/workspaceFolders.moveWorktree',
+    ]);
+
+    // A fresh list after the grant expired hides both tools.
+    status(false);
+    expect(names(await rpc('tools/list', {}))).toEqual(otherNames);
+  });
+
+  it.each([
+    ['network', () => fetchImpl.mockRejectedValueOnce(new Error('network unavailable'))],
+    [
+      'http_status',
+      () =>
+        fetchImpl.mockResolvedValueOnce(
+          Response.json({ error: { message: 'upstream failed' } }, { status: 503 })
+        ),
+    ],
+    [
+      'invalid_response',
+      () =>
+        fetchImpl.mockResolvedValueOnce(Response.json({ result: { data: { allowed: 'yes' } } })),
+    ],
+  ])('logs one stable reason when the status read fails: %s', async (reason, fail) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      fail();
+      await expect(
+        workspaceFolderToolsVisible({
+          auth,
+          catalog,
+          webBaseUrl: 'https://fixture.invalid',
+          fetchImpl,
+        })
+      ).resolves.toBe(false);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toEqual({
+        event: 'kilo_mcp_workspace_folder_status_unavailable',
+        reason,
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not log a live grant that is simply not allowed', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      status(false);
+      await expect(
+        workspaceFolderToolsVisible({
+          auth,
+          catalog,
+          webBaseUrl: 'https://fixture.invalid',
+          fetchImpl,
+        })
+      ).resolves.toBe(false);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 
@@ -559,17 +1120,30 @@ describe('scoped environment discovery tool', () => {
     { repository: { platform: 'github', fullName: '' } },
     { repository: { platform: 'github', fullName: 'acme/repo', organizationId } },
     { repository: { platform: 'local', fullName: 'acme/repo' } },
-    { repository: { platform: 'gitlab', projectPath: 'group/project' } },
-    {
-      repository: {
-        platform: 'bitbucket',
-        workspaceUuid: '88888888-8888-4888-8888-888888888888',
-        repositoryUuid: '99999999-9999-4999-8999-999999999999',
-      },
-    },
   ])('rejects invalid environment listing input before fetching: %j', async args => {
     await expect(run('list_environments', args)).rejects.toThrow('schema');
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { platform: 'gitlab', projectPath: 'group/project' },
+    {
+      platform: 'bitbucket',
+      workspaceUuid: '88888888-8888-4888-8888-888888888888',
+      repositoryUuid: '99999999-9999-4999-8999-999999999999',
+    },
+  ])('forwards the $platform environment repository', async repository => {
+    const scopedAuth = {
+      ...auth,
+      organizationId,
+      cloudAgentAuthority: { ...authority, organizationId },
+    };
+    await run('list_environments', { repository }, scopedAuth);
+    const request = new Request(...fetchImpl.mock.calls[0]!);
+    expect(JSON.parse(new URL(request.url).searchParams.get('input')!)).toEqual({
+      repository,
+      organizationId,
+    });
   });
 
   it.each(['cloudEnvironments.listAll', 'cloudEnvironments.get', 'cloudEnvironments.create'])(
@@ -587,13 +1161,6 @@ describe('scoped environment discovery tool', () => {
     expect(listing?.annotations.destructiveHint).toBe(false);
     expect(listing?.annotations.idempotentHint).toBe(true);
     expect(listing?.description).toContain('requestedEnvironment.id');
-    expect(listing?.description).toContain('GitHub repository');
-    expect(listing?.description).toContain('only for the requested repository');
-    expect(listing?.description).not.toContain('cannot list other repositories');
-    const spawn = tools.find(tool => tool.name === 'spawn_session');
-    expect(spawn?.description).toContain('requestedEnvironment');
-    expect(spawn?.description).toContain('Omit requestedEnvironment');
-    expect(spawn?.description).toContain('automatic/default behavior');
   });
 });
 
@@ -610,7 +1177,9 @@ describe('model identifier discovery', () => {
       cloudAgentAuthority: { ...authority, organizationId },
     };
     await run('search_models', { query: model.id }, connection);
-    expect(fetchImpl.mock.calls[0]?.[0]).toBe('https://fixture.invalid/api/trpc/models.list');
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe(
+      'https://fixture.invalid/api/trpc/models.list?input=%7B%7D'
+    );
     expect(fetchImpl.mock.calls[0]?.[1]?.headers).toMatchObject({
       'x-kilocode-organizationid': organizationId,
     });
@@ -628,7 +1197,7 @@ describe('model identifier discovery', () => {
     const result = await run('search_models', { query: 'OPUS4.6 claude' });
     expect(JSON.parse(result.text)).toEqual({ models: [opus], hasMore: false });
     expect(fetchImpl.mock.calls[0]).toEqual([
-      'https://fixture.invalid/api/trpc/models.list',
+      'https://fixture.invalid/api/trpc/models.list?input=%7B%7D',
       { method: 'GET', headers: { Accept: 'application/json', Authorization: auth.authorization } },
     ]);
   });
@@ -693,6 +1262,92 @@ describe('model identifier discovery', () => {
   it('surfaces upstream transport failures rather than returning an empty catalog', async () => {
     fetchImpl.mockRejectedValueOnce(new Error('network unavailable'));
     await expect(run('search_models')).rejects.toMatchObject({ data: { retryable: true } });
+  });
+
+  it('caches the validated catalog per scope and filters per call', async () => {
+    models([
+      model,
+      { ...model, id: 'other/preferred', name: 'Other: Preferred', isPreferred: true },
+    ]);
+    const first = await run('search_models', { query: model.id });
+    const second = await run('search_models', { limit: 1 });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    expect(JSON.parse(first.text)).toEqual({ models: [model], hasMore: false });
+    expect(JSON.parse(second.text).models).toHaveLength(1);
+  });
+
+  it('scopes cached catalogs by web base URL and auth scope', async () => {
+    models([model]);
+    const connection = {
+      ...auth,
+      organizationId,
+      cloudAgentAuthority: { ...authority, organizationId },
+    };
+    await run('search_models');
+    await run('search_models', {}, connection);
+    await runChildSessionTool({
+      name: 'search_models',
+      args: {},
+      auth,
+      catalog,
+      webBaseUrl: 'https://other.invalid',
+      fetchImpl,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not cache transport failures or invalid catalogs', async () => {
+    fetchImpl
+      .mockRejectedValueOnce(new Error('network unavailable'))
+      .mockResolvedValueOnce(Response.json({ result: { data: [{ id: 'incomplete' }] } }))
+      .mockResolvedValueOnce(Response.json({ result: { data: [model] } }));
+    await expect(run('search_models')).rejects.toMatchObject({ data: { retryable: true } });
+    await expect(run('search_models')).rejects.toThrow('invalid model catalog');
+    await expect(run('search_models')).resolves.toMatchObject({ truncated: false });
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it('expires cached catalogs after the TTL', async () => {
+    models([model]);
+    let now = 1_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      await run('search_models');
+      now += 60 * 1000 + 1;
+      await run('search_models');
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('evicts the least recently used catalog when the cache is full', async () => {
+    models([model]);
+    const connection = (index: number) => ({
+      ...auth,
+      cloudAgentAuthority: {
+        ...authority,
+        authorizationId: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      },
+    });
+    for (let index = 0; index < 64; index += 1) {
+      await run('search_models', {}, connection(index));
+    }
+    await run('search_models', {}, connection(0));
+    expect(fetchImpl).toHaveBeenCalledTimes(64);
+    await run('search_models', {}, connection(64));
+    await run('search_models', {}, connection(0));
+    expect(fetchImpl).toHaveBeenCalledTimes(65);
+    await run('search_models', {}, connection(1));
+    expect(fetchImpl).toHaveBeenCalledTimes(66);
+  });
+
+  it('supports explicit catalog invalidation', async () => {
+    models([model]);
+    await run('search_models');
+    invalidateModelCatalogCache({ auth, webBaseUrl: 'https://fixture.invalid' });
+    await run('search_models');
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
   it.each([

@@ -8,12 +8,24 @@ import {
 } from './dos/AttributionTracker.do';
 import { logger } from './util/logger';
 import { resError, resSuccess } from '@kilocode/worker-utils';
-import { authMiddleware, identityMiddleware } from './util/auth';
-import { attributionRateLimitMiddleware } from './util/rate-limit';
+import {
+  attributionProtectedResourceMetadata,
+  authMiddleware,
+  identityMiddleware,
+  selectUtsUserRoute,
+  type AttributionUserBearerEnv,
+  type AttributionUserRoute,
+} from './util/auth';
+import {
+  attributionOrgRateLimitMiddleware,
+  attributionUserRateLimitMiddleware,
+} from './util/rate-limit';
 import { adminAuthMiddleware } from './util/admin-auth';
+import { adminReceiver, adminReceiverEnv, type AdminCredentialEnv } from './util/admin-credential';
 import {
   AdminAttributionsQueryParams,
   AdminDeleteAttributionParams,
+  AdminTrackAttributionRequest,
   AttributionsTrackRequestBody,
   AttributionEventResponse,
   MAX_TRACK_BODY_BYTES,
@@ -22,7 +34,7 @@ import {
 export { AttributionTrackerDO };
 
 export type HonoContext = {
-  Bindings: Env;
+  Bindings: Env & AdminCredentialEnv & AttributionUserBearerEnv;
   Variables: {
     user_id: string;
     token: string;
@@ -30,6 +42,16 @@ export type HonoContext = {
     organization_role: string;
     // The token's `apiTokenPepper` claim: a string, an explicit null, or undefined when absent.
     token_pepper: string | null | undefined;
+    // Which credential admitted the request: the legacy Kilo JWT, or a verified UTS token.
+    credential_kind: 'legacy' | 'uts';
+    // The verified UTS grant's sign-in record and whether it is an interactive user token.
+    uts_amr?: readonly string[] | undefined;
+    uts_interactive?: boolean;
+    uts_token_org?: string | undefined;
+    uts_sso_org?: string | undefined;
+    // The UTS contract of the route, named before the bearer middleware runs. A route without one
+    // is served by the legacy credential only.
+    uts_route?: AttributionUserRoute;
   };
 };
 
@@ -48,12 +70,19 @@ app.get('/health', c => {
   });
 });
 
+// Each route names its UTS contract before the shared bearer middleware runs, so a UTS token is
+// verified for exactly the scope the route needs. Both routes act in the token's organization.
+app.use('/attributions/whoami', selectUtsUserRoute('identityRead'));
+app.use('/attributions/track', selectUtsUserRoute('attributionsWrite'));
+
 // Apply auth middleware to all /attributions/* routes. The order matters: verify the
-// bearer, charge the budgets on the claimed identity, then decide whether that identity
-// may act, so a caller's own budget bounds the database work it can cause.
+// bearer, charge the caller's per-user budget before any database lookup, then decide
+// whether that identity may act, and only then charge the shared organization budget so
+// rejected or non-member callers do not consume it.
 app.use('/attributions/*', authMiddleware);
-app.use('/attributions/*', attributionRateLimitMiddleware);
+app.use('/attributions/*', attributionUserRateLimitMiddleware);
 app.use('/attributions/*', identityMiddleware);
+app.use('/attributions/*', attributionOrgRateLimitMiddleware);
 
 app.get('/attributions/whoami', c => {
   return c.json(
@@ -65,15 +94,16 @@ app.get('/attributions/whoami', c => {
   );
 });
 
-app.post('/attributions/track', async c => {
-  const user_id = c.get('user_id');
-  const organization_id = c.get('organization_id');
-
+async function parseTrackBody<T>(
+  c: Context<HonoContext>,
+  schema: { parse: (value: unknown) => T },
+  organization_id: string
+): Promise<{ ok: true; payload: T } | { ok: false; response: Response }> {
   let bodyText: string | undefined;
   try {
     const declaredLength = Number(c.req.header('Content-Length') ?? Number.NaN);
     if (Number.isFinite(declaredLength) && declaredLength > MAX_TRACK_BODY_BYTES) {
-      return c.json(resError('Request body too large'), 413);
+      return { ok: false, response: c.json(resError('Request body too large'), 413) };
     }
     if (c.req.raw.body !== null) {
       const bounded = await readBoundedStream(
@@ -81,7 +111,7 @@ app.post('/attributions/track', async c => {
         MAX_TRACK_BODY_BYTES
       );
       if (!bounded.ok) {
-        return c.json(resError('Request body too large'), 413);
+        return { ok: false, response: c.json(resError('Request body too large'), 413) };
       }
       bodyText = new TextDecoder().decode(bounded.bytes);
     }
@@ -92,19 +122,29 @@ app.post('/attributions/track', async c => {
       error: error instanceof Error ? error.message : String(error),
       organization_id,
     });
-    return c.json(resError('Invalid request payload'), 400);
+    return { ok: false, response: c.json(resError('Invalid request payload'), 400) };
   }
 
-  let payload: AttributionsTrackRequestBody;
   try {
     const body: unknown = bodyText === undefined ? {} : JSON.parse(bodyText);
-    payload = AttributionsTrackRequestBody.parse(body);
+    return { ok: true, payload: schema.parse(body) };
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : String(error);
-    return c.json(resError('Invalid request payload:\n' + errMsg), 400);
+    return {
+      ok: false,
+      response: c.json(resError('Invalid request payload:\n' + errMsg), 400),
+    };
   }
+}
 
-  return trackAttribution(c, payload, user_id, organization_id);
+app.post('/attributions/track', async c => {
+  const user_id = c.get('user_id');
+  const organization_id = c.get('organization_id');
+
+  const parsed = await parseTrackBody(c, AttributionsTrackRequestBody, organization_id);
+  if (!parsed.ok) return parsed.response;
+
+  return trackAttribution(c, parsed.payload, user_id, organization_id);
 });
 
 async function trackAttribution(
@@ -143,6 +183,37 @@ async function trackAttribution(
 }
 
 app.use('/admin/*', adminAuthMiddleware);
+
+// RFC 9728 protected-resource metadata, named by every STS and UTS challenge. One document serves
+// both credential families on this origin: the STS document while UTS is off, the UTS document
+// while STS is off, and both issuers and scope sets while both answer.
+app.get(adminReceiver.metadataPath, async c => {
+  const metadata = await attributionProtectedResourceMetadata(
+    c.env,
+    adminReceiver.protectedResourceMetadata(adminReceiverEnv(c.env))
+  );
+  if (metadata === null) return c.json({ success: false, error: 'Not found' }, 404);
+  return metadata;
+});
+
+app.post('/admin/attributions/track', async c => {
+  const parsed = await parseTrackBody(c, AdminTrackAttributionRequest, 'admin');
+  if (!parsed.ok) return parsed.response;
+
+  const { user_id, organization_id, ...payload } = parsed.payload;
+  const userOutcome = await c.env.ATTRIBUTION_TRACK_USER_RATE_LIMITER.limit({ key: user_id });
+  if (!userOutcome.success) {
+    return c.json(resError('Too many attribution requests, slow down'), 429);
+  }
+  const organizationOutcome = await c.env.ATTRIBUTION_TRACK_ORG_RATE_LIMITER.limit({
+    key: organization_id,
+  });
+  if (!organizationOutcome.success) {
+    return c.json(resError('Too many attribution requests, slow down'), 429);
+  }
+
+  return trackAttribution(c, payload, user_id, organization_id);
+});
 
 app.get('/admin/health', c => {
   return c.json(

@@ -9,20 +9,29 @@ import type { TerminalStatus } from './useCloudAgentTerminal';
 
 export function CloudAgentTerminalPane({
   cloudAgentSessionId,
+  sandboxScopeId,
   organizationId,
   active,
+  restoredPtyId,
   onStatusChange,
+  onPtyIdChange,
 }: {
   cloudAgentSessionId: string;
+  sandboxScopeId?: string | null;
   organizationId?: string;
   active: boolean;
+  restoredPtyId?: string;
   onStatusChange?: (status: { status: TerminalStatus; statusText: string }) => void;
+  onPtyIdChange?: (ptyId: string | null) => void;
 }) {
   const terminal = useCloudAgentTerminal({
     cloudAgentSessionId,
+    sandboxScopeId,
     organizationId,
     enabled: true,
     active,
+    restoredPtyId,
+    onPtyIdChange,
   });
 
   useEffect(() => {
@@ -67,7 +76,7 @@ export function CloudAgentTerminalPane({
         )}
         <div
           ref={terminal.terminalRef}
-          className="h-full w-full overflow-hidden"
+          className="h-full w-full overflow-hidden caret-transparent"
           aria-disabled={terminalSleeping}
         />
       </div>

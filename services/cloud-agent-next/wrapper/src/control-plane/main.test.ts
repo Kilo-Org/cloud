@@ -1,10 +1,19 @@
 import { describe, expect, it } from 'bun:test';
+import { mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CONTROL_PLANE_ALLOCATION_ID_ENV } from '../../../src/shared/control-plane-protocol.js';
+import { CONTROL_WRAPPER_LOG_PATH } from '../../../src/shared/runtime-distribution.js';
 import type { ControlDiagnosticFields } from '../../../src/shared/control-diagnostics.js';
+import type { WrapperSentryContext, WrapperSentryReporter } from '../sentry.js';
 import type { ControlPlaneConnection } from './connection.js';
 import {
   controlPlaneExitPolicy,
   createControlPlaneFrameDispatcher,
   createControlPlaneLifecycle,
+  ensureWorkspaceArtifactRoot,
+  ensureAttachmentRoot,
+  runControlPlaneWrapper,
   type ControlPlaneLifecycle,
   type ControlPlaneProcess,
 } from './main.js';
@@ -15,6 +24,8 @@ import type {
 } from '../../../src/shared/control-plane-protocol.js';
 import {
   createNativeStatusReporter,
+  NATIVE_STATUS_INTERVAL_MS,
+  nativeStatusIntervalMs,
   type NativeStatusScheduler,
   type NativeStatusSnapshot,
 } from './native-status.js';
@@ -26,7 +37,7 @@ function createFakeProcess(): FakeProcess {
   const handlers = new Map<string, AnyHandler>();
   const process: FakeProcess = {
     once(event, listener) {
-      handlers.set(event, listener);
+      handlers.set(event, listener as AnyHandler);
       return process;
     },
     on(event, listener) {
@@ -53,10 +64,16 @@ function createFakeConnection(): {
     connection: {
       wrapperId: 'wrapper_test',
       snapshot: () => ({ phase: 'idle', attempt: 0, outboxBytes: 0 }),
+      supportsTransferGrants: () => false,
+      supportsSandboxV1: () => false,
+      supportsAssistantOutcomeSubtype: () => false,
+      supportsGitFailureEvidence: () => false,
+      supportsAutoGit: () => false,
       start: () => {
         started += 1;
       },
       send: () => undefined,
+      sendWakeupRequest: () => false,
       recycle: () => {
         recycled += 1;
       },
@@ -76,6 +93,7 @@ function createLifecycle(
     exit?: (code: number) => void;
     log?: (message: string) => void;
     stop?: () => Promise<void>;
+    sentry?: WrapperSentryReporter;
   } = {}
 ): {
   lifecycle: ControlPlaneLifecycle;
@@ -118,6 +136,12 @@ function createLifecycle(
     exit: options.exit ?? (code => exits.push(code)),
     process: proc,
     log: options.log ?? (message => logs.push(message)),
+    sentry: options.sentry,
+    sentryContext: {
+      allocationId: 'allocation_one',
+      providerInstanceId: 'sandbox_one',
+      wrapperInstanceId: connectionState.connection.wrapperId,
+    },
     ...(options.stop
       ? {
           stop: async () => {
@@ -166,6 +190,11 @@ describe('workspace session attachment', () => {
       preparingCount: () => 0,
       sessionCount: () => 0,
       installCredentials: async () => undefined,
+      prepareSandbox: async () => ({
+        outcome: 'blank',
+        setupExecuted: false,
+        commandFailures: 0,
+      }),
     };
     const dispatch = createControlPlaneFrameDispatcher({
       preparation: { current: preparation },
@@ -198,7 +227,280 @@ describe('workspace session attachment', () => {
   });
 });
 
+describe('control-plane wrapper startup process', () => {
+  async function startWrapper(env: Record<string, string>) {
+    const directory = await mkdtemp(join(tmpdir(), 'control-plane-startup-'));
+    const child = Bun.spawn([process.execPath, 'run', join(import.meta.dir, 'main.ts')], {
+      env: {
+        ...process.env,
+        HOME: directory,
+        CLOUD_AGENT_SENTRY_DSN: '',
+        CLOUD_AGENT_SENTRY_ENVIRONMENT: '',
+        WRAPPER_LOG_PATH: join(directory, 'wrapper.log'),
+        ...env,
+      },
+      stdout: 'ignore',
+      stderr: 'pipe',
+      timeout: 5_000,
+    });
+    return {
+      exited: child.exited,
+      stderr: new Response(child.stderr).text(),
+      cleanup: async () => {
+        if (child.exitCode === null) child.kill();
+        await child.exited;
+        await rm(directory, { recursive: true, force: true });
+      },
+    };
+  }
+
+  const reachingTerminalRuntime = {
+    SANDBOX_INTERCEPT_HTTPS: '',
+    CONTROL_PLANE_NATIVE_LOGS: '',
+    CONTROL_LOG_UPLOAD_URL: '',
+    CONTROL_LOG_UPLOAD_GRANT: '',
+    CONTROL_WORKLOAD_LIMIT_MB: '1',
+    CONTROL_WORKLOAD_RESERVE_MB: '1024',
+    SANDBOX_CONTROL_CREDENTIAL: 'startup-test-credential',
+    [CONTROL_PLANE_ALLOCATION_ID_ENV]: 'allocation_startup',
+  };
+
+  it('preserves the original startup diagnostic and stack without a DSN and exits 1', async () => {
+    const sentinel = 'wrapper-startup-diagnostic-sentinel';
+    const wrapper = await startWrapper({
+      ...reachingTerminalRuntime,
+      SANDBOX_CONTROL_URL: sentinel,
+    });
+    try {
+      expect(await wrapper.exited).toBe(1);
+      const diagnostic = await wrapper.stderr;
+      expect(diagnostic).toContain('TypeError:');
+      expect(diagnostic).toContain(sentinel);
+      expect(diagnostic).toContain('at createControlTerminalRuntime');
+      expect(diagnostic).toContain('terminal-runtime.ts:');
+      expect(diagnostic).not.toContain('wrapper Sentry eventId=');
+    } finally {
+      await wrapper.cleanup();
+    }
+  }, 10_000);
+
+  it('treats empty launch values for the sandbox transfer as absent', async () => {
+    const wrapper = await startWrapper({
+      ...reachingTerminalRuntime,
+      SANDBOX_CONTROL_URL: 'wrapper-startup-diagnostic-sentinel',
+      SANDBOX_TRANSFER_URL: '',
+      SANDBOX_TRANSFER_GRANT: '',
+    });
+    try {
+      expect(await wrapper.exited).toBe(1);
+      const diagnostic = await wrapper.stderr;
+      expect(diagnostic).not.toContain('wrapper-identity.ts');
+      expect(diagnostic).toContain('at createControlTerminalRuntime');
+    } finally {
+      await wrapper.cleanup();
+    }
+  }, 10_000);
+});
+
+describe('ensureWorkspaceArtifactRoot', () => {
+  it('creates a writable artifact root', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'workspace-artifact-root-'));
+    try {
+      expect(await ensureWorkspaceArtifactRoot(join(directory, 'artifacts'))).toBe(true);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('reports failure when the root cannot be created', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'workspace-artifact-root-'));
+    try {
+      const file = join(directory, 'not-a-directory');
+      await writeFile(file, 'x');
+      expect(await ensureWorkspaceArtifactRoot(join(file, 'artifacts'))).toBe(false);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('ensureAttachmentRoot', () => {
+  it('creates an owner-only attachment root directory', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'attachment-root-'));
+    try {
+      const root = join(directory, 'attachments');
+      expect(ensureAttachmentRoot(root)).toBe(true);
+      expect((await stat(root)).mode & 0o777).toBe(0o700);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a symlink at the attachment root', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'attachment-root-'));
+    const outside = await mkdtemp(join(tmpdir(), 'attachment-root-outside-'));
+    try {
+      const root = join(directory, 'attachments');
+      await symlink(outside, root);
+      expect(ensureAttachmentRoot(root)).toBe(false);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('fails wrapper startup when the attachment root cannot be established', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'attachment-root-startup-'));
+    const outside = await mkdtemp(join(tmpdir(), 'attachment-root-startup-outside-'));
+    try {
+      const root = join(directory, 'attachments');
+      await symlink(outside, root);
+      const captures: Array<{ error: unknown; context: WrapperSentryContext }> = [];
+      let flushed = 0;
+      let caught: unknown;
+      try {
+        await runControlPlaneWrapper(
+          {
+            HOME: directory,
+            WRAPPER_LOG_PATH: join(directory, 'wrapper.log'),
+            SANDBOX_INTERCEPT_HTTPS: '',
+            CONTROL_PLANE_NATIVE_LOGS: '',
+            SANDBOX_CONTROL_URL: 'wss://control.example.test',
+            SANDBOX_CONTROL_CREDENTIAL: 'startup-credential',
+            [CONTROL_PLANE_ALLOCATION_ID_ENV]: 'allocation_attachment_root',
+          },
+          {
+            capture: (error, context) => {
+              captures.push({ error, context });
+              return undefined;
+            },
+            flush: async () => {
+              flushed += 1;
+            },
+          },
+          { attachmentRoot: root }
+        );
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toBe(`Attachment root ${root} is unavailable`);
+      expect(flushed).toBe(1);
+      expect(captures).toHaveLength(1);
+      expect(captures[0]?.context).toMatchObject({
+        operation: 'startup',
+        exitCode: 1,
+        allocationId: 'allocation_attachment_root',
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('createControlPlaneLifecycle', () => {
+  it('captures the original fatal exception once and flushes before the existing exit', async () => {
+    const captures: Array<{ error: unknown; context: WrapperSentryContext }> = [];
+    const flushing = Promise.withResolvers<void>();
+    let flushes = 0;
+    const state = createLifecycle({
+      sentry: {
+        capture: (error, context) => {
+          captures.push({ error, context });
+          return 'event_one';
+        },
+        flush: () => {
+          flushes += 1;
+          return flushing.promise;
+        },
+      },
+    });
+    const error = new TypeError('Wrapper crash');
+    state.process.emit('uncaughtException', error);
+    state.process.emit('uncaughtException', error);
+    await Bun.sleep(0);
+    expect(captures).toEqual([
+      {
+        error,
+        context: {
+          operation: 'uncaught_exception',
+          allocationId: 'allocation_one',
+          providerInstanceId: 'sandbox_one',
+          wrapperInstanceId: 'wrapper_test',
+          exitCode: 1,
+        },
+      },
+    ]);
+    expect(flushes).toBe(1);
+    expect(state.exits).toEqual([]);
+    flushing.resolve();
+    await Bun.sleep(0);
+    expect(state.exits).toEqual([1]);
+    expect(state.finalizes()).toEqual({ diagnostics: 1, fileLogs: 1 });
+  });
+
+  it('captures an original rejection but continues without exit or fatal flush', async () => {
+    const captures: Array<{ error: unknown; context: WrapperSentryContext }> = [];
+    let flushes = 0;
+    const state = createLifecycle({
+      sentry: {
+        capture: (error, context) => {
+          captures.push({ error, context });
+          return 'event_one';
+        },
+        flush: async () => {
+          flushes += 1;
+        },
+      },
+    });
+    const reason = new Error('Model request failed');
+    state.process.emit('unhandledRejection', reason);
+    await Bun.sleep(0);
+    expect(captures).toEqual([
+      {
+        error: reason,
+        context: {
+          operation: 'unhandled_rejection',
+          allocationId: 'allocation_one',
+          providerInstanceId: 'sandbox_one',
+          wrapperInstanceId: 'wrapper_test',
+        },
+      },
+    ]);
+    expect(flushes).toBe(0);
+    expect(state.exits).toEqual([]);
+    expect(state.logs.some(message => message.includes('Model request failed'))).toBe(true);
+    expect(state.finalizes()).toEqual({ diagnostics: 0, fileLogs: 0 });
+  });
+
+  it('does not report signal or normal exits, or crash errors after shutdown started', async () => {
+    for (const signal of ['SIGTERM', 'SIGINT', 'shutdown']) {
+      let captures = 0;
+      let flushes = 0;
+      const state = createLifecycle({
+        sentry: {
+          capture: () => {
+            captures += 1;
+            return 'event_one';
+          },
+          flush: async () => {
+            flushes += 1;
+          },
+        },
+      });
+      if (signal === 'shutdown') await state.lifecycle.shutdown(0, 'normal shutdown');
+      else state.process.emit(signal);
+      if (signal !== 'SIGINT') {
+        state.process.emit('uncaughtException', new Error('Shutdown error'));
+        state.process.emit('unhandledRejection', new Error('Shutdown rejection'));
+      }
+      await Bun.sleep(0);
+      expect(captures).toBe(0);
+      expect(flushes).toBe(0);
+    }
+  });
+
   it('starts the connection and recycles on demand', () => {
     const { lifecycle, connectionState } = createLifecycle();
     lifecycle.start();
@@ -284,12 +586,15 @@ function createFakeStatusScheduler(): {
   scheduler: NativeStatusScheduler;
   fire: () => void;
   size: () => number;
+  intervals: () => number[];
 } {
   const timers = new Map<object, () => void>();
+  const intervals: number[] = [];
   return {
     scheduler: {
-      setInterval: handler => {
+      setInterval: (handler, ms) => {
         const handle = { unref: () => undefined };
+        intervals.push(ms);
         timers.set(handle, handler);
         return handle as unknown as ReturnType<typeof setInterval>;
       },
@@ -301,10 +606,39 @@ function createFakeStatusScheduler(): {
       for (const handler of [...timers.values()]) handler();
     },
     size: () => timers.size,
+    intervals: () => intervals,
   };
 }
 
 describe('createNativeStatusReporter', () => {
+  it('keeps the 60-second status interval independent of the timer divisor', () => {
+    expect(NATIVE_STATUS_INTERVAL_MS).toBe(60_000);
+    expect(nativeStatusIntervalMs({ CONTROL_PLANE_TIMER_DIVISOR: '50' })).toBe(60_000);
+    expect(nativeStatusIntervalMs({ CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS: '300' })).toBe(300);
+    expect(nativeStatusIntervalMs({ CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS: '2147483647' })).toBe(
+      2_147_483_647
+    );
+    expect(nativeStatusIntervalMs({ CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS: '2147483648' })).toBe(
+      60_000
+    );
+    expect(nativeStatusIntervalMs({ CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS: '0' })).toBe(60_000);
+    expect(nativeStatusIntervalMs({ CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS: 'abc' })).toBe(60_000);
+  });
+
+  it('falls back to the production interval for an out-of-range reporter interval', () => {
+    const fake = createFakeStatusScheduler();
+    const reporter = createNativeStatusReporter({
+      enabled: true,
+      project: () => undefined,
+      snapshot: nativeStatusSnapshot,
+      intervalMs: 2_147_483_648,
+      scheduler: fake.scheduler,
+    });
+    reporter.start();
+    expect(fake.intervals()).toEqual([NATIVE_STATUS_INTERVAL_MS]);
+    reporter.stop();
+  });
+
   it('arms at most one timer and only when the gate is set', async () => {
     const fake = createFakeStatusScheduler();
     const disabled = createNativeStatusReporter({
@@ -328,6 +662,7 @@ describe('createNativeStatusReporter', () => {
     enabled.start();
     enabled.start();
     expect(fake.size()).toBe(1);
+    expect(fake.intervals()).toEqual([NATIVE_STATUS_INTERVAL_MS]);
     fake.fire();
     await Promise.resolve();
     await Promise.resolve();
@@ -430,4 +765,64 @@ describe('createNativeStatusReporter', () => {
     expect(fields[0]?.elapsedMs).not.toBe(-1);
     reporter.stop();
   });
+});
+
+/**
+ * The uploader and `logToFile` must resolve one path by construction. The
+ * default `/opt/kilo-cloud/logs` needs root to write, so this asserts the value
+ * `main` hands the uploader rather than exercising the default file itself.
+ */
+describe('control-plane wrapper file log path wiring', () => {
+  async function captureUploaderLogPath(mode: 'empty' | 'override'): Promise<string> {
+    const directory = await mkdtemp(join(tmpdir(), 'control-plane-log-path-'));
+    const capturePath = join(directory, 'captured.txt');
+    const uploaderModule = join(import.meta.dir, '../control/file-log-uploader.js');
+    const mainModule = join(import.meta.dir, 'main.ts');
+    const script = [
+      "import { mock } from 'bun:test';",
+      'let received;',
+      `mock.module(${JSON.stringify(uploaderModule)}, () => ({
+        createControlFileLogUploader: options => {
+          received = options.wrapperLogPath;
+          return { start() {}, uploadNow: async () => {}, finalize: async () => {}, stop() {} };
+        },
+      }));`,
+      `const { runControlPlaneWrapper } = await import(${JSON.stringify(mainModule)});`,
+      `await runControlPlaneWrapper(
+        {
+          WRAPPER_LOG_PATH: process.env.CAPTURE_MODE === 'empty' ? '' : '/var/tmp/wrapper-custom.log',
+          HOME: process.env.HOME,
+          CLOUD_AGENT_SENTRY_DSN: '',
+          CLOUD_AGENT_SENTRY_ENVIRONMENT: '',
+        },
+        { capture: () => 'event', flush: async () => {} }
+      );`,
+      `await Bun.write(${JSON.stringify(capturePath)}, received ?? '(unset)');`,
+    ].join('\n');
+    const child = Bun.spawn([process.execPath, '-e', script], {
+      env: {
+        ...process.env,
+        HOME: directory,
+        CAPTURE_MODE: mode,
+        CLOUD_AGENT_SENTRY_DSN: '',
+        CLOUD_AGENT_SENTRY_ENVIRONMENT: '',
+      },
+      stdout: 'ignore',
+      stderr: 'pipe',
+      timeout: 20_000,
+    });
+    const exit = await child.exited;
+    const stderr = await new Response(child.stderr).text();
+    expect(exit, stderr).toBe(0);
+    try {
+      return await readFile(capturePath, 'utf8');
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
+  it('passes the resolver output, not the raw launch value, to the file log uploader', async () => {
+    expect(await captureUploaderLogPath('empty')).toBe(CONTROL_WRAPPER_LOG_PATH);
+    expect(await captureUploaderLogPath('override')).toBe('/var/tmp/wrapper-custom.log');
+  }, 30_000);
 });

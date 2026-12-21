@@ -1,6 +1,4 @@
-import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { randomUUID } from 'node:crypto';
 import {
   createSignInCode,
   deleteSignInCode,
@@ -8,11 +6,18 @@ import {
 import { sendSignInCodeEmail } from '@kilocode/web-shared/lib/email';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import * as z from 'zod';
-import { checkEmailSignInEligibility } from '@/lib/auth/email-signin-eligibility';
+import {
+  checkEmailSignInEligibility,
+  isSendBudgetRefused,
+} from '@/lib/auth/email-signin-eligibility';
+import { ADMISSION_REQUIRED, countAdmissionCondition } from '@/lib/auth/native-admission';
+import { evaluateNativeAdmission } from '@/lib/auth/native-admission-gate';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 
 const requestSchema = z.object({
   email: z.string().email(),
+  admission: z.unknown().optional(),
 });
 
 /**
@@ -35,21 +40,27 @@ async function enforceResponseFloor(startTime: number): Promise<void> {
  *
  * Enumeration resistance: an address rejected by the signup email rules or by
  * the domain blacklist gets the same 200 { success: true, challengeId } as an
- * eligible one. That challengeId maps to no row and verifies as INVALID_CODE,
- * identical to an eligible-but-wrong-code attempt, so the response never
- * reveals whether an account exists.
+ * eligible one. It stores a nonredeemable challenge, so verification applies
+ * the same attempt limit. The code step offers other sign-in methods
+ * beside the resend action. EMAIL-SIGNUP-DISABLED still delivers the code so
+ * the exchange can return the sign-up step-up to shipped apps.
  *
  * The response diverges only where the client must act on the outcome: 400
  * INVALID_REQUEST when the body carries no valid email, 429 when the address
  * or the caller is rate limited, 403 with ssoOrganizationId (or 503 when the
- * domain's SSO is misconfigured) when the domain requires SSO, and, for an
- * eligible address whose email cannot be sent, 400 INVALID_EMAIL when
- * NeverBounce rejects the address or 500 EMAIL_DELIVERY_FAILED otherwise.
+ * domain's SSO is misconfigured) when the domain requires SSO, and 500
+ * EMAIL_DELIVERY_FAILED for an eligible address whose email cannot be sent.
  */
 export const POST = withRestTiming('/api/auth/native/otp', async (request: Request) => {
   const startTime = Date.now();
 
-  const body = await request.json().catch(() => undefined);
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, 64 * 1024);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+  }
   const validation = requestSchema.safeParse(body);
 
   if (!validation.success) {
@@ -57,17 +68,52 @@ export const POST = withRestTiming('/api/auth/native/otp', async (request: Reque
     return NextResponse.json({ success: false, error: 'INVALID_REQUEST' }, { status: 400 });
   }
 
-  const { email } = validation.data;
+  const { email, admission } = validation.data;
 
-  const eligibility = await checkEmailSignInEligibility(email, request as NextRequest);
+  // The per-address / per-caller firewall budget runs first, before any
+  // admission proof is decoded, so an unauthenticated flood cannot burn Play
+  // Integrity decode quota (or Apple attestation work) ahead of the rate
+  // limit. Admission still runs strictly before eligibility (SSO-domain and
+  // account lookup), code issuance, and mail. `sendBudgetAlreadyChecked`
+  // stops eligibility from spending the same firewall allowance twice.
+  if (await isSendBudgetRefused(email, request)) {
+    await enforceResponseFloor(startTime);
+    return NextResponse.json({ success: false, error: 'SIGNUP-RATE-LIMITED' }, { status: 429 });
+  }
+
+  // Zero-downtime expand for device-proof admission on OTP issuance: shipped
+  // clients that send no `admission` keep the legacy flow, but a client that
+  // sends one is gated on it. A malformed or refused proof is a refusal, a
+  // provider or decode-budget fault is retryable unavailability, and a
+  // present-invalid proof never falls back to the proofless path.
+  const admissionEvaluation = await evaluateNativeAdmission({ admission }, { allowAbsent: true });
+  if (admissionEvaluation.kind === 'refused') {
+    await enforceResponseFloor(startTime);
+    return NextResponse.json({ success: false, error: ADMISSION_REQUIRED }, { status: 403 });
+  }
+  if (
+    admissionEvaluation.kind === 'budget_exhausted' ||
+    admissionEvaluation.kind === 'unavailable'
+  ) {
+    await enforceResponseFloor(startTime);
+    return NextResponse.json({ success: false, error: 'ADMISSION_UNAVAILABLE' }, { status: 503 });
+  }
+  if (admissionEvaluation.kind === 'absent') {
+    countAdmissionCondition('native_otp_without_admission');
+  }
+
+  const eligibility = await checkEmailSignInEligibility(email, request, {
+    sendBudgetAlreadyChecked: true,
+  });
   // Deliver the code so the response does not reveal account existence; the
   // token exchange refuses the signup with a step-up shipped apps can render.
   if (!eligibility.ok && eligibility.errorCode !== 'EMAIL-SIGNUP-DISABLED') {
-    // A rejected address and a blocked domain are deliberately
-    // indistinguishable from an eligible sign-in.
     if (eligibility.errorCode === 'INVALID_EMAIL' || eligibility.errorCode === 'BLOCKED') {
+      const { challengeId } = await createSignInCode(getDeliveredEmailAddress(email), {
+        decoy: true,
+      });
       await enforceResponseFloor(startTime);
-      return NextResponse.json({ success: true, challengeId: randomUUID() });
+      return NextResponse.json({ success: true, challengeId });
     }
     await enforceResponseFloor(startTime);
     return NextResponse.json(
@@ -89,14 +135,13 @@ export const POST = withRestTiming('/api/auth/native/otp', async (request: Reque
   const result = await sendSignInCodeEmail(codeEmail, code);
   if (!result.sent) {
     await deleteSignInCode(codeEmail, code);
-    const neverbounceRejected = result.reason === 'neverbounce_rejected';
     await enforceResponseFloor(startTime);
     return NextResponse.json(
       {
         success: false,
-        error: neverbounceRejected ? 'INVALID_EMAIL' : 'EMAIL_DELIVERY_FAILED',
+        error: 'EMAIL_DELIVERY_FAILED',
       },
-      { status: neverbounceRejected ? 400 : 500 }
+      { status: 500 }
     );
   }
 

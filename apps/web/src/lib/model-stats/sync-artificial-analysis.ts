@@ -2,7 +2,8 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { modelStats } from '@kilocode/db/schema';
 import { eq, sql, isNotNull } from 'drizzle-orm';
 import { fetchWithBackoff } from '@kilocode/web-shared/lib/fetchWithBackoff';
-import { ARTIFICIAL_ANALYSIS_API_KEY } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import * as z from 'zod';
 
 /**
@@ -17,14 +18,15 @@ import * as z from 'zod';
  * 3. Update benchmarks for all matched models (not just preferred ones)
  */
 export async function syncArtificialAnalysisBenchmarks() {
-  if (!ARTIFICIAL_ANALYSIS_API_KEY) {
+  const apiKey = await readServerSecret('ARTIFICIAL_ANALYSIS_API_KEY');
+  if (!apiKey) {
     console.log('[artificial-analysis] Skipping sync - API key not configured');
     return;
   }
 
   console.log('[artificial-analysis] Fetching benchmarks...');
 
-  const aaModels = await fetchArtificialAnalysisModels();
+  const aaModels = await fetchArtificialAnalysisModels(apiKey);
   if (!aaModels || aaModels.length === 0) {
     console.warn('[artificial-analysis] No models returned from API');
     return;
@@ -41,14 +43,12 @@ export async function syncArtificialAnalysisBenchmarks() {
     aaModels.filter(model => model.slug).map(model => [model.slug, model])
   );
 
-  const modelsToUpdate: Array<{
+  const changes: Array<{
     id: string;
-    data: {
-      codingIndex: string | null;
-      speedTokensPerSec: string | null;
-      releaseDate: string | null;
-      benchmarks: ReturnType<typeof sql>;
-    };
+    coding_index: string | null;
+    speed_tokens_per_sec: string | null;
+    release_date: string | null;
+    benchmarks: unknown;
   }> = [];
   const unmatchedModels: string[] = [];
 
@@ -64,35 +64,37 @@ export async function syncArtificialAnalysisBenchmarks() {
     if (aaModel) {
       const benchmarkData = extractBenchmarkData(aaModel);
 
-      modelsToUpdate.push({
+      changes.push({
         id: dbModel.id,
-        data: {
-          codingIndex: benchmarkData.codingIndex ? String(benchmarkData.codingIndex) : null,
-          speedTokensPerSec: benchmarkData.speedTokensPerSec
-            ? String(benchmarkData.speedTokensPerSec)
-            : null,
-          releaseDate: aaModel.release_date || null,
-          // JSONB merge: || operator merges objects, replacing the artificialAnalysis
-          // key if it exists while preserving other benchmark sources (e.g., internal data)
-          benchmarks: sql`
-              COALESCE(${modelStats.benchmarks}, '{}'::jsonb) ||
-              ${JSON.stringify({ artificialAnalysis: benchmarkData.benchmarks })}::jsonb
-            `,
-        },
+        coding_index: benchmarkData.codingIndex ? String(benchmarkData.codingIndex) : null,
+        speed_tokens_per_sec: benchmarkData.speedTokensPerSec
+          ? String(benchmarkData.speedTokensPerSec)
+          : null,
+        release_date: aaModel.release_date || null,
+        benchmarks: benchmarkData.benchmarks,
       });
     } else {
       unmatchedModels.push(`${dbModel.openrouterId} (aaSlug: ${dbModel.aaSlug} not found in AA)`);
     }
   }
 
-  // Execute batch updates
-  if (modelsToUpdate.length > 0) {
-    await Promise.all(
-      modelsToUpdate.map(({ id, data }) =>
-        db.update(modelStats).set(data).where(eq(modelStats.id, id))
+  // Execute batch updates in a single set-based statement
+  if (changes.length > 0) {
+    await db
+      .update(modelStats)
+      .set({
+        codingIndex: sql`changes.coding_index`,
+        speedTokensPerSec: sql`changes.speed_tokens_per_sec`,
+        releaseDate: sql`changes.release_date`,
+        // JSONB merge: || operator merges objects, replacing the artificialAnalysis
+        // key if it exists while preserving other benchmark sources (e.g., internal data)
+        benchmarks: sql`COALESCE(${modelStats.benchmarks}, '{}'::jsonb) || jsonb_build_object('artificialAnalysis', changes.benchmarks)`,
+      })
+      .from(
+        sql`jsonb_to_recordset(${JSON.stringify(changes)}::jsonb) AS changes(id uuid, coding_index numeric, speed_tokens_per_sec numeric, release_date date, benchmarks jsonb)`
       )
-    );
-    console.log(`[artificial-analysis] Updated ${modelsToUpdate.length} models with benchmarks`);
+      .where(eq(modelStats.id, sql`changes.id`));
+    console.log(`[artificial-analysis] Updated ${changes.length} models with benchmarks`);
   } else {
     console.log('[artificial-analysis] No matching models found');
   }
@@ -106,7 +108,7 @@ export async function syncArtificialAnalysisBenchmarks() {
 
   return {
     success: true,
-    matchedCount: modelsToUpdate.length,
+    matchedCount: changes.length,
     unmatchedCount: unmatchedModels.length,
   };
 }
@@ -117,16 +119,13 @@ const LANGUAGE_MODELS_URL = 'https://artificialanalysis.ai/api/v2/language/model
 const LANGUAGE_MODELS_FREE_URL = 'https://artificialanalysis.ai/api/v2/language/models/free';
 const MAX_MODEL_PAGES = 50;
 
-async function fetchArtificialAnalysisModels(): Promise<ArtificialAnalysisModel[]> {
-  if (!ARTIFICIAL_ANALYSIS_API_KEY) {
-    throw new Error('ARTIFICIAL_ANALYSIS_API_KEY is not configured');
-  }
-
-  const proModels = await fetchModelPages(LANGUAGE_MODELS_URL);
+async function fetchArtificialAnalysisModels(apiKey: string): Promise<ArtificialAnalysisModel[]> {
+  const apiKeyHeader = providerApiKeyHeaderValue(apiKey, 'raw');
+  const proModels = await fetchModelPages(LANGUAGE_MODELS_URL, apiKeyHeader);
   if (proModels !== 'forbidden') return proModels;
 
   console.log('[artificial-analysis] Pro models endpoint returned 403, using free endpoint');
-  const freeModels = await fetchModelPages(LANGUAGE_MODELS_FREE_URL);
+  const freeModels = await fetchModelPages(LANGUAGE_MODELS_FREE_URL, apiKeyHeader);
   if (freeModels === 'forbidden') {
     throw new Error(
       'Artificial Analysis API error: 403 subscription does not cover language models'
@@ -135,21 +134,21 @@ async function fetchArtificialAnalysisModels(): Promise<ArtificialAnalysisModel[
   return freeModels;
 }
 
-async function fetchModelPages(url: string): Promise<ArtificialAnalysisModel[] | 'forbidden'> {
+async function fetchModelPages(
+  url: string,
+  apiKey: string
+): Promise<ArtificialAnalysisModel[] | 'forbidden'> {
   const models: ArtificialAnalysisModel[] = [];
 
   for (let page = 1; page <= MAX_MODEL_PAGES; page++) {
     const response = await fetchWithBackoff(
       `${url}?page=${page}`,
-      {
-        headers: {
-          'x-api-key': ARTIFICIAL_ANALYSIS_API_KEY,
-        },
-      },
+      { headers: { 'x-api-key': apiKey } },
       {
         baseDelayMs: 1000,
         maxDelayMs: 10000,
         retryResponse: r => r.status === 429 || r.status >= 500,
+        requestErrorMessage: 'Artificial Analysis API request failed',
       }
     );
 
@@ -162,15 +161,18 @@ async function fetchModelPages(url: string): Promise<ArtificialAnalysisModel[] |
     }
 
     if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(
-        `Artificial Analysis API error: ${response.status} ${response.statusText} - ${errorText}`
-      );
+      void response.body?.cancel().catch(() => {});
+      throw new Error(`Artificial Analysis API error: ${response.status}`);
     }
 
-    const parsedData = ArtificialAnalysisResponseSchema.parse(await response.json());
-    models.push(...(parsedData.data ?? []));
-    if (!parsedData.pagination?.has_more) return models;
+    const parsed = ArtificialAnalysisResponseSchema.safeParse(
+      await response.json().catch(() => null)
+    );
+    if (!parsed.success) {
+      throw new Error('Artificial Analysis API returned invalid payload');
+    }
+    models.push(...(parsed.data.data ?? []));
+    if (!parsed.data.pagination?.has_more) return models;
   }
 
   console.warn(

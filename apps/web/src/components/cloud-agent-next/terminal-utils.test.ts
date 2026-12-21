@@ -65,6 +65,16 @@ describe('classifyTerminalCreateError', () => {
   it('retries wrapper and workspace availability failures', () => {
     expect(
       classifyTerminalCreateError({
+        data: {
+          code: 'SERVICE_UNAVAILABLE',
+          error: 'TERMINAL_UNAVAILABLE',
+          retryable: true,
+        },
+        message: 'Wrapper disconnected',
+      })
+    ).toEqual({ kind: 'retry', statusText: 'Waiting for terminal' });
+    expect(
+      classifyTerminalCreateError({
         data: { code: 'SERVICE_UNAVAILABLE' },
         message: 'Terminal is unavailable because the session wrapper is not healthy',
       })
@@ -94,6 +104,38 @@ describe('classifyTerminalCreateError', () => {
     });
   });
 
+  it('classifies typed terminal failure codes independently of message wording', () => {
+    expect(
+      classifyTerminalCreateError({
+        data: {
+          code: 'PRECONDITION_FAILED',
+          error: 'TERMINAL_WORKSPACE_NOT_READY',
+          retryable: true,
+          clientError: {
+            code: 'TERMINAL_WORKSPACE_NOT_READY',
+            message: 'Terminal unavailable until the workspace is prepared',
+            retryable: true,
+          },
+        },
+        message: 'Terminal unavailable until the workspace is prepared',
+      })
+    ).toEqual({ kind: 'retry', statusText: 'Waiting for workspace' });
+
+    expect(
+      classifyTerminalCreateError({
+        data: {
+          code: 'PRECONDITION_FAILED',
+          error: 'TERMINAL_SANDBOX_SLEEPING',
+          retryable: false,
+        },
+        message: 'The sandbox is sleeping. Send a message to resume.',
+      })
+    ).toEqual({
+      kind: 'sleeping',
+      statusText: 'The sandbox is sleeping. Send a message to resume.',
+    });
+  });
+
   it('stops retrying for permanent access and session errors', () => {
     expect(
       classifyTerminalCreateError({
@@ -118,6 +160,15 @@ describe('classifyTerminalCreateError', () => {
 });
 
 describe('classifyTerminalSocketClose', () => {
+  it('does not retry when another browser connection takes over', () => {
+    expect(
+      classifyTerminalSocketClose({ code: 4000, reason: 'Terminal connection replaced' })
+    ).toEqual({
+      kind: 'replaced',
+      statusText: 'Terminal is open in another window',
+    });
+  });
+
   it('treats normal PTY completion as shell exit', () => {
     expect(classifyTerminalSocketClose({ code: 1000, reason: 'PTY session ended' })).toEqual({
       kind: 'exited',

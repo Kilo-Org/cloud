@@ -16,39 +16,62 @@ import { and, eq } from 'drizzle-orm';
 import { MASKED_SECRET_VALUE, loadEnvironmentForSession } from '@kilocode/cloud-agent-profile';
 import { canonicalGitLabCloneUrl } from '@kilocode/worker-utils/git-url';
 import {
-  getSandboxAllocationProvider,
   getSandboxAllocationRequest,
   SELECTABLE_SANDBOX_ALLOCATIONS,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import type { GetSandboxSelectionOptionsInput } from '@/lib/cloud-agent-next/cloud-agent-client';
+import type * as GitLabHelpers from '@/lib/cloud-agent/gitlab-integration-helpers';
 
-// The Worker offers every allocation; Vercel only for GitHub repositories.
-function offerAll(input: GetSandboxSelectionOptionsInput): SandboxSelectionCapabilities {
+// The Worker offers every allocation.
+function offerAll(): SandboxSelectionCapabilities {
   return {
     enabled: true,
     options: SELECTABLE_SANDBOX_ALLOCATIONS.map(allocation => ({
       allocation: getSandboxAllocationRequest(allocation),
-      ...(input.repositoryType &&
-      input.repositoryType !== 'github' &&
-      getSandboxAllocationProvider(allocation) === 'vercel'
-        ? { repositoryUnavailableReason: 'Vercel sandboxes support GitHub repositories only' }
-        : {}),
     })),
   };
 }
 
-const mockGetSandboxSelectionOptions = jest.fn(async (input: GetSandboxSelectionOptionsInput) =>
-  offerAll(input)
+const mockGetSandboxSelectionOptions = jest.fn(async (_input: GetSandboxSelectionOptionsInput) =>
+  offerAll()
 );
+
+const mockGetEnvironmentBuildStatus = jest.fn(async (input: { environmentId: string }) => ({
+  environmentId: input.environmentId,
+  supported: true,
+  unsupportedReason: null,
+  configurationRevision: 1,
+  activeBuild: null,
+  latestBuild: null,
+  published: null,
+  automaticBackoff: null,
+  sessionPreparationBudgetMs: 1000,
+}));
 
 jest.mock('@/lib/auth/resource-delegation', () => ({
   createControlTokenForRequest: jest.fn(async () => ({ token: 'cloud-agent-token' })),
 }));
 
+jest.mock('@/lib/cloud-agent/gitlab-integration-helpers', () => {
+  const actual = jest.requireActual<typeof GitLabHelpers>(
+    '@/lib/cloud-agent/gitlab-integration-helpers'
+  );
+  return {
+    ...actual,
+    getGitLabInstanceUrlForUser: jest.fn((userId: string) =>
+      actual.getGitLabInstanceUrlForUser(userId)
+    ),
+    getGitLabInstanceUrlForOrganization: jest.fn((organizationId: string) =>
+      actual.getGitLabInstanceUrlForOrganization(organizationId)
+    ),
+  };
+});
+
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   createCloudAgentNextClient: jest.fn(() => ({
     getSandboxSelectionOptions: mockGetSandboxSelectionOptions,
+    getEnvironmentBuildStatus: mockGetEnvironmentBuildStatus,
   })),
 }));
 
@@ -78,7 +101,11 @@ describe('cloudEnvironmentsRouter', () => {
   });
 
   afterEach(async () => {
-    mockGetSandboxSelectionOptions.mockImplementation(async input => offerAll(input));
+    mockGetSandboxSelectionOptions.mockImplementation(async () => offerAll());
+    const { getGitLabInstanceUrlForUser, getGitLabInstanceUrlForOrganization } =
+      await import('@/lib/cloud-agent/gitlab-integration-helpers');
+    jest.mocked(getGitLabInstanceUrlForUser).mockClear();
+    jest.mocked(getGitLabInstanceUrlForOrganization).mockClear();
     await cleanupDbForTest();
   });
 
@@ -221,6 +248,32 @@ describe('cloudEnvironmentsRouter', () => {
     expect(await caller.cloudEnvironments.get({ environmentId: id })).toMatchObject({
       name: 'unchanged',
     });
+  });
+
+  test('rejects a create with more secrets than the variable cap and too many required hosts', async () => {
+    const owner = await insertTestUser();
+    const caller = await createCallerForUser(owner.id);
+    const secrets = Object.fromEntries(
+      Array.from({ length: 51 }, (_, index) => [`SECRET_${index}`, 'value'])
+    );
+    await expect(
+      caller.cloudEnvironments.create({
+        name: 'over-secret-cap',
+        repository: { platform: 'github', fullName: GITHUB_REPO },
+        secrets,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const { id } = await caller.cloudEnvironments.create({
+      name: 'host-cap',
+      repository: { platform: 'github', fullName: GITHUB_REPO },
+    });
+    await expect(
+      caller.cloudEnvironments.update({
+        environmentId: id,
+        requiredHosts: Array.from({ length: 51 }, (_, index) => `h${index}.example.com`),
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
   test('rejects an allowlist domain without allowlist mode and invalid hostnames', async () => {
@@ -463,20 +516,9 @@ describe('cloudEnvironmentsRouter', () => {
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
-  test('rejects a newly chosen sandbox the owner is not offered for the repository', async () => {
+  test('rejects a newly chosen sandbox the owner is not offered', async () => {
     const owner = await insertTestUser();
     const caller = await createCallerForUser(owner.id);
-
-    await expect(
-      caller.cloudEnvironments.create({
-        name: 'gitlab vercel',
-        repository: { platform: 'gitlab', projectPath: 'group/project' },
-        sandboxAllocation: 'vercel-small',
-      })
-    ).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-      message: 'Vercel sandboxes support GitHub repositories only',
-    });
 
     const { id } = await caller.cloudEnvironments.create({
       name: 'github',
@@ -754,6 +796,40 @@ describe('cloudEnvironmentsRouter', () => {
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
 
+  test('org-scoped environment reads do not perform a redundant organization lookup', async () => {
+    const owner = await insertTestUser();
+    const organization = await createTestOrganization('No redundant lookup org', owner.id, 0);
+    const caller = await createCallerForUser(owner.id);
+    const { id } = await caller.cloudEnvironments.create({
+      organizationId: organization.id,
+      name: 'shared',
+      repository: { platform: 'github', fullName: GITHUB_REPO },
+    });
+
+    const findOrganization = jest.spyOn(db.query.organizations, 'findFirst');
+    try {
+      await expect(
+        caller.cloudEnvironments.list({
+          organizationId: organization.id,
+          repository: { platform: 'github', fullName: GITHUB_REPO },
+        })
+      ).resolves.toMatchObject([{ id }]);
+      await expect(
+        caller.cloudEnvironments.listAll({ organizationId: organization.id })
+      ).resolves.toMatchObject([{ id }]);
+      await expect(
+        caller.cloudEnvironments.get({ organizationId: organization.id, environmentId: id })
+      ).resolves.toMatchObject({ id });
+      await caller.cloudEnvironments.buildStatus({
+        organizationId: organization.id,
+        environmentId: id,
+      });
+      expect(findOrganization).not.toHaveBeenCalled();
+    } finally {
+      findOrganization.mockRestore();
+    }
+  });
+
   test('a soft-deleted organization is not found for list, get, and create', async () => {
     const owner = await insertTestUser();
     const organization = await createTestOrganization('Soft-deleted org', owner.id, 0);
@@ -879,6 +955,28 @@ describe('cloudEnvironmentsRouter', () => {
       });
     });
 
+    test('create resolves the GitLab instance URL once for a multi-repository batch', async () => {
+      const owner = await insertTestUser();
+      const caller = await createCallerForUser(owner.id);
+      const { getGitLabInstanceUrlForUser } =
+        await import('@/lib/cloud-agent/gitlab-integration-helpers');
+      const getUserInstanceUrl = jest.mocked(getGitLabInstanceUrlForUser);
+      getUserInstanceUrl.mockClear();
+
+      await caller.cloudEnvironments.create({
+        name: 'multi-gitlab',
+        repositories: [
+          widgets,
+          { platform: 'gitlab', projectPath: 'group/one' },
+          { platform: 'gitlab', projectPath: 'group/two' },
+          { platform: 'gitlab', projectPath: 'group/three' },
+        ],
+      });
+
+      expect(getUserInstanceUrl).toHaveBeenCalledTimes(1);
+      expect(getUserInstanceUrl).toHaveBeenCalledWith(owner.id);
+    });
+
     test('create stores repositories, builds the GitLab clone URL, and lists by containment', async () => {
       const owner = await insertTestUser();
       const caller = await createCallerForUser(owner.id);
@@ -970,19 +1068,20 @@ describe('cloudEnvironmentsRouter', () => {
       });
     });
 
-    test.each(['vercel-small', 'vercel-large'] as const)(
-      'create rejects the %s allocation and accepts an isolated one',
+    test.each(['aws-ec2-4g', 'aws-ec2-8g'] as const)(
+      'create accepts the %s allocation and an isolated one',
       async allocation => {
         const owner = await insertTestUser();
         const caller = await createCallerForUser(owner.id);
 
-        await expect(
-          caller.cloudEnvironments.create({
-            name: 'multi',
-            repositories: [widgets],
-            sandboxAllocation: allocation,
-          })
-        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+        const { id } = await caller.cloudEnvironments.create({
+          name: 'multi',
+          repositories: [widgets],
+          sandboxAllocation: allocation,
+        });
+        expect((await caller.cloudEnvironments.get({ environmentId: id })).sandboxAllocation).toBe(
+          allocation
+        );
         await expect(
           caller.cloudEnvironments.create({
             name: 'multi',
@@ -1015,8 +1114,8 @@ describe('cloudEnvironmentsRouter', () => {
       ).toEqual([GITHUB_REPO, 'acme/api']);
     });
 
-    test.each(['vercel-small', 'vercel-large'] as const)(
-      'update rejects the %s allocation on a V2 environment and accepts it on a V1 one',
+    test.each(['aws-ec2-4g', 'aws-ec2-8g'] as const)(
+      'update accepts the %s allocation on a V2 environment and on a V1 one',
       async allocation => {
         const owner = await insertTestUser();
         const caller = await createCallerForUser(owner.id);
@@ -1034,7 +1133,7 @@ describe('cloudEnvironmentsRouter', () => {
             environmentId: multi.id,
             sandboxAllocation: allocation,
           })
-        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+        ).resolves.toMatchObject({ success: true });
         await expect(
           caller.cloudEnvironments.update({
             environmentId: single.id,
@@ -1046,7 +1145,7 @@ describe('cloudEnvironmentsRouter', () => {
         ).toBe(allocation);
         expect(
           (await caller.cloudEnvironments.get({ environmentId: multi.id })).sandboxAllocation
-        ).toBeNull();
+        ).toBe(allocation);
       }
     );
 
@@ -1069,8 +1168,32 @@ describe('cloudEnvironmentsRouter', () => {
       });
     });
 
-    test.each(['vercel-small', 'vercel-large'] as const)(
-      'conversion rejects the saved %s allocation unless it is replaced',
+    test('conversion rejects a saved retired shared allocation unless it is replaced', async () => {
+      const owner = await insertTestUser();
+      const caller = await createCallerForUser(owner.id);
+      const { id } = await caller.cloudEnvironments.create({ name: 'single', repository: widgets });
+      await db
+        .update(cloud_agent_environments)
+        .set({ sandbox_allocation: 'cloudflare-shared' })
+        .where(eq(cloud_agent_environments.id, id));
+
+      await expect(
+        caller.cloudEnvironments.update({ environmentId: id, repositories: [widgets, api] })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'A multi-repository environment cannot run on the shared sandbox',
+      });
+      await expect(
+        caller.cloudEnvironments.update({
+          environmentId: id,
+          repositories: [widgets, api],
+          sandboxAllocation: null,
+        })
+      ).resolves.toMatchObject({ success: true, configurationRevision: 2 });
+    });
+
+    test.each(['aws-ec2-4g', 'aws-ec2-8g'] as const)(
+      'conversion keeps the saved %s allocation',
       async sandboxAllocation => {
         const owner = await insertTestUser();
         const caller = await createCallerForUser(owner.id);
@@ -1081,18 +1204,10 @@ describe('cloudEnvironmentsRouter', () => {
         });
         await expect(
           caller.cloudEnvironments.update({ environmentId: id, repositories: [widgets, api] })
-        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+        ).resolves.toMatchObject({ success: true, configurationRevision: 2 });
         expect(await caller.cloudEnvironments.get({ environmentId: id })).toMatchObject({
-          repoFullName: GITHUB_REPO,
           sandboxAllocation,
         });
-        await expect(
-          caller.cloudEnvironments.update({
-            environmentId: id,
-            repositories: [widgets, api],
-            sandboxAllocation: null,
-          })
-        ).resolves.toMatchObject({ success: true, configurationRevision: 2 });
       }
     );
   });

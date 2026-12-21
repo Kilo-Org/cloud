@@ -102,7 +102,7 @@ describe('serializeSubstackCredential', () => {
 });
 
 describe('testSubstackCredentialMaterial', () => {
-  const publication = 'https://newsletter.example.com';
+  const publication = 'https://kilocode.substack.com';
   let replacedEnv: { restore(): void };
 
   beforeEach(() => {
@@ -483,6 +483,19 @@ describe('testSubstackCredentialMaterial', () => {
     });
   });
 
+  it('reports substack_publication_invalid instead of fetching a disallowed host', async () => {
+    process.env.SUBSTACK_PUBLICATION_URL = 'https://newsletter.example.com';
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+
+    await expect(testSubstackCredentialMaterial('connect.sid=abc123', RFC_SECRET)).resolves.toEqual(
+      {
+        result: { status: 'error', errorCode: 'substack_publication_invalid' },
+        refreshedCookie: null,
+      }
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it('maps a blocked reauth redirect to substack_redirect_blocked', async () => {
     jest
       .spyOn(globalThis, 'fetch')
@@ -500,7 +513,7 @@ describe('testSubstackCredentialMaterial', () => {
 describe('Substack credential storage', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
-    process.env.SUBSTACK_PUBLICATION_URL = 'https://newsletter.example.com';
+    process.env.SUBSTACK_PUBLICATION_URL = 'https://kilocode.substack.com';
   });
 
   afterEach(() => {
@@ -529,7 +542,9 @@ describe('Substack credential storage', () => {
     expect(meta).toMatchObject({
       configured: true,
       totpConfigured: true,
+      savedAt: expect.any(String),
       updatedByKiloUserId: actor.id,
+      savedByEmail: actor.google_user_email,
     });
     expect(parseSubstackCredential(await storedMaterial())).toEqual({
       ok: true,
@@ -537,23 +552,34 @@ describe('Substack credential storage', () => {
     });
   });
 
-  it('clears a stored TOTP secret when a full replacement has a blank secret', async () => {
+  it('advances the save time and clears TOTP when replacing with a blank secret', async () => {
     const actor = await insertTestUser({ is_admin: true });
     await replaceSubstackCredential({
       material: 'connect.sid=abc',
       totpSecret: RFC_SECRET,
       actorKiloUserId: actor.id,
     });
+    const previousSavedAt = '2025-01-01T00:00:00.000Z';
+    await db
+      .update(user_deletion_provider_credentials)
+      .set({ saved_at: previousSavedAt, updated_at: previousSavedAt })
+      .where(
+        eq(user_deletion_provider_credentials.provider_scope, UserDeletionProviderScope.Substack)
+      );
+
     await replaceSubstackCredential({
       material: 'connect.sid=new',
       totpSecret: '',
       actorKiloUserId: actor.id,
     });
 
-    expect(await getSubstackCredentialMeta()).toMatchObject({
+    const meta = await getSubstackCredentialMeta();
+    expect(meta).toMatchObject({
       totpConfigured: false,
       configured: true,
     });
+    expect(Date.parse(meta.savedAt ?? '')).toBeGreaterThan(Date.parse(previousSavedAt));
+    expect(meta.savedAt).toBe(meta.updatedAt);
     expect(parseSubstackCredential(await storedMaterial())).toEqual({
       ok: true,
       credential: { cookie: 'connect.sid=new', totpSecret: null },
@@ -586,7 +612,7 @@ describe('Substack credential storage', () => {
     const actor = await insertTestUser({ is_admin: true });
     await db.insert(user_deletion_provider_credentials).values({
       provider_scope: UserDeletionProviderScope.Substack,
-      encrypted_material: encryptDeletionCredential(
+      encrypted_material: await encryptDeletionCredential(
         JSON.stringify({ cookie: 'connect.sid=abc', totpSecret: 'bad!' })
       ),
       updated_by_kilo_user_id: actor.id,
@@ -638,6 +664,44 @@ describe('Substack credential storage', () => {
     expect(parseSubstackCredential(await storedMaterial())).toEqual({
       ok: true,
       credential: { cookie: 'connect.sid=old; session=rotated', totpSecret: RFC_SECRET },
+    });
+  });
+
+  it('keeps the user save time when an automatic refresh changes the cookie', async () => {
+    const actor = await insertTestUser({ is_admin: true });
+    await replaceSubstackCredential({
+      material: 'connect.sid=old',
+      totpSecret: RFC_SECRET,
+      actorKiloUserId: actor.id,
+    });
+    const before = await getSubstackCredentialMeta();
+    expect(before.savedAt).toEqual(expect.any(String));
+    expect(before.updatedAt).toBe(before.savedAt);
+
+    const savedAt = '2025-01-01T00:00:00.000Z';
+    const [row] = await db
+      .update(user_deletion_provider_credentials)
+      .set({ updated_at: savedAt, saved_at: savedAt })
+      .where(
+        eq(user_deletion_provider_credentials.provider_scope, UserDeletionProviderScope.Substack)
+      )
+      .returning({ encrypted_material: user_deletion_provider_credentials.encrypted_material });
+
+    await expect(
+      persistRefreshedSubstackCookie({
+        originalEncryptedMaterial: row.encrypted_material,
+        cookie: 'connect.sid=old; session=rotated',
+        totpSecret: RFC_SECRET,
+      })
+    ).resolves.toEqual({ persisted: true });
+
+    const after = await getSubstackCredentialMeta();
+    expect(after.savedAt).toBe(savedAt);
+    expect(after.updatedByKiloUserId).toBe(actor.id);
+    expect(Date.parse(after.updatedAt ?? '')).toBeGreaterThan(Date.parse(savedAt));
+    expect(parseSubstackCredential(await storedMaterial())).toMatchObject({
+      ok: true,
+      credential: { cookie: 'connect.sid=old; session=rotated' },
     });
   });
 
@@ -746,12 +810,20 @@ describe('Substack credential storage', () => {
       configured: false,
       totpConfigured: false,
       updatedAt: null,
+      savedAt: null,
       updatedByKiloUserId: null,
+      savedByEmail: null,
+      savedByName: null,
     });
   });
 
   it('defaults the publication to blog.kilo.ai', () => {
     delete process.env.SUBSTACK_PUBLICATION_URL;
     expect(getSubstackPublicationUrl()).toBe('https://blog.kilo.ai');
+  });
+
+  it('normalizes the configured publication through the shared resolver', () => {
+    process.env.SUBSTACK_PUBLICATION_URL = 'https://kilocode.substack.com/';
+    expect(getSubstackPublicationUrl()).toBe('https://kilocode.substack.com');
   });
 });

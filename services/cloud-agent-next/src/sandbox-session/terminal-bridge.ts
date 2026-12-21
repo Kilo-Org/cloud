@@ -7,6 +7,7 @@ import {
   terminalPtyIdSchema,
   type SessionTerminalConnectPayload,
 } from '../shared/sandbox-control-protocol.js';
+import { closeWebSocketQuietly as closeSocket } from '../shared/websocket-close.js';
 import type { ControlPlaneControlResult } from '../shared/control-plane-protocol.js';
 import {
   generateSandboxCredential,
@@ -14,12 +15,20 @@ import {
   parseBearerCredential,
 } from '../sandbox-control/credential.js';
 import { getSessionWorkspacePath } from '../workspace.js';
+import { logger } from '../logger.js';
+import {
+  revalidateUtsSocket,
+  utsSocketAuthorizationExpired,
+  utsSocketLiveness,
+  utsSocketLivenessSchema,
+  utsSocketRecordFromHeaders,
+  type UtsSocketRevocationChecker,
+} from '../uts-socket-revocation.js';
 
 const TERMINAL_TAG = 'terminal';
 const TERMINAL_CAPABILITY_LIFETIME_MS = 45_000;
 const TERMINAL_ACTIVITY_INTERVAL_MS = 30_000;
 const MAX_TERMINAL_FRAME_BYTES = 256 * 1024;
-const MAX_CLOSE_REASON_BYTES = 123;
 const SOCKET_OPEN = 1;
 const SOCKET_CLOSING = 2;
 const TERMINAL_ENDED_REASON = 'PTY session ended';
@@ -44,10 +53,12 @@ export type SandboxTerminalRecord = {
   state: 'running' | 'ended';
 };
 
+export type SandboxTerminalLookup = SandboxTerminalRecord | 'wrapper-unavailable' | undefined;
+
 type SandboxTerminalBridgeOptions = {
   state: DurableObjectState;
   getMetadata: () => Promise<SessionMetadata | null>;
-  getTerminal: (ptyId: string) => Promise<SandboxTerminalRecord | undefined>;
+  getTerminal: (ptyId: string) => Promise<SandboxTerminalLookup>;
   requestConnect: (
     record: SandboxTerminalRecord,
     payload: SessionTerminalConnectPayload
@@ -64,23 +75,24 @@ type SandboxTerminalBridgeOptions = {
    * Session DO `<ownerId>:<sessionId>`; the default compares the full name.
    */
   matchesDurableObjectName?: (record: SandboxTerminalRecord, durableObjectName: string) => boolean;
+  checkUtsRevoked?: UtsSocketRevocationChecker;
+  armUtsSocketAlarm?: () => Promise<void>;
 };
 
-const terminalSocketAttachmentSchema = z
-  .object({
-    role: z.enum(['browser', 'wrapper']),
-    ptyId: terminalPtyIdSchema,
-    bridgeGeneration: z.string().uuid(),
-    // Persisted key stays `wrapperInstanceId`; deployed sockets carry it.
-    wrapperInstanceId: terminalWrapperIdSchema,
-    capabilityHash: z
-      .string()
-      .regex(/^[a-f0-9]{64}$/)
-      .optional(),
-    capabilityExpiresAt: z.number().int().nonnegative().optional(),
-    lastActivityReportedAt: z.number().int().nonnegative().optional(),
-  })
-  .strict();
+const terminalSocketAttachmentSchema = z.object({
+  role: z.enum(['browser', 'wrapper']),
+  ptyId: terminalPtyIdSchema,
+  bridgeGeneration: z.string().uuid(),
+  // Persisted key stays `wrapperInstanceId`; deployed sockets carry it.
+  wrapperInstanceId: terminalWrapperIdSchema,
+  capabilityHash: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+  capabilityExpiresAt: z.number().int().nonnegative().optional(),
+  lastActivityReportedAt: z.number().int().nonnegative().optional(),
+  ...utsSocketLivenessSchema.shape,
+});
 
 type TerminalSocketAttachment = z.infer<typeof terminalSocketAttachmentSchema>;
 
@@ -92,6 +104,15 @@ type TerminalSocket = {
 function readAttachment(socket: WebSocket): TerminalSocketAttachment | null {
   const parsed = terminalSocketAttachmentSchema.safeParse(socket.deserializeAttachment());
   return parsed.success ? parsed.data : null;
+}
+
+/** A browser terminal is an attended workspace control for its worktree. */
+export function hasBrowserTerminalSocket(state: DurableObjectState): boolean {
+  return state
+    .getWebSockets(TERMINAL_TAG)
+    .some(
+      socket => socket.readyState === WebSocket.OPEN && readAttachment(socket)?.role === 'browser'
+    );
 }
 
 function socketTag(role: TerminalSocketAttachment['role'], ptyId: string): string {
@@ -109,28 +130,6 @@ function parseInternalPtyId(request: Request, pathname: string): string | null {
 
 function isWebSocketUpgrade(request: Request): boolean {
   return request.headers.get('Upgrade')?.toLowerCase() === 'websocket';
-}
-
-function normalizeCloseCode(code: number): number {
-  if (code >= 3000 && code <= 4999) return code;
-  if (code >= 1000 && code <= 1014 && code !== 1004 && code !== 1005 && code !== 1006) {
-    return code;
-  }
-  return 1011;
-}
-
-function normalizeCloseReason(reason: string): string {
-  const bytes = encoder.encode(reason);
-  if (bytes.byteLength <= MAX_CLOSE_REASON_BYTES) return reason;
-  return new TextDecoder().decode(bytes.subarray(0, MAX_CLOSE_REASON_BYTES), { stream: true });
-}
-
-function closeSocket(socket: WebSocket, code: number, reason: string): void {
-  try {
-    socket.close(normalizeCloseCode(code), normalizeCloseReason(reason));
-  } catch {
-    return;
-  }
 }
 
 function revokePendingCapability(socket: WebSocket, attachment: TerminalSocketAttachment): void {
@@ -187,6 +186,7 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
     markEnded,
     resolveDirectory = defaultResolveDirectory,
     matchesDurableObjectName = defaultMatchesDurableObjectName,
+    checkUtsRevoked,
   } = options;
 
   function currentSocket(
@@ -204,12 +204,13 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
   }
 
   function recordMatchesMetadata(
-    record: SandboxTerminalRecord | undefined,
+    record: SandboxTerminalLookup,
     metadata: SessionMetadata | null,
     ptyId: string
   ): record is SandboxTerminalRecord {
     if (
       !record ||
+      record === 'wrapper-unavailable' ||
       !metadata ||
       record.ptyId !== ptyId ||
       record.ownerId !== metadata.identity.userId ||
@@ -327,21 +328,24 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
     if (!ptyId) return new Response('Invalid PTY ID', { status: 400 });
 
     const [metadata, record] = await Promise.all([getMetadata(), getTerminal(ptyId)]);
-    if (!record || !metadata) return new Response('PTY not found', { status: 404 });
-    if (!recordMatchesMetadata(record, metadata, ptyId)) {
+    if (!metadata) return new Response('PTY not found', { status: 404 });
+    if (record === 'wrapper-unavailable') {
+      logger
+        .withFields({ code: 'wrapper_unavailable', statusCode: 503 })
+        .warn('cloud_agent_terminal_bridge_failure');
+      return new Response('Terminal unavailable', { status: 503 });
+    }
+    if (record && !recordMatchesMetadata(record, metadata, ptyId)) {
       return new Response('Invalid terminal session', { status: 403 });
     }
 
-    if (record.state === 'ended') {
+    if (!record || record.state === 'ended') {
+      logger
+        .withFields({ code: record ? 'pty_ended' : 'pty_missing' })
+        .info('cloud_agent_terminal_bridge_failure');
+      // Browsers cannot read the HTTP status of a failed WebSocket upgrade.
       const pair = new WebSocketPair();
-      const attachment: TerminalSocketAttachment = {
-        role: 'browser',
-        ptyId,
-        bridgeGeneration: crypto.randomUUID(),
-        wrapperInstanceId: record.wrapperId,
-      };
-      state.acceptWebSocket(pair[1], [TERMINAL_TAG, socketTag('browser', ptyId)]);
-      pair[1].serializeAttachment(attachment);
+      state.acceptWebSocket(pair[1]);
       closeSocket(pair[1], 1000, TERMINAL_ENDED_REASON);
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
@@ -358,6 +362,7 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
     }
 
     const bridgeGeneration = crypto.randomUUID();
+    const utsSocket = utsSocketRecordFromHeaders(request.headers);
     const attachment: TerminalSocketAttachment = {
       role: 'browser',
       ptyId,
@@ -365,13 +370,18 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
       wrapperInstanceId: latestRecord.wrapperId,
       capabilityHash,
       capabilityExpiresAt: Date.now() + TERMINAL_CAPABILITY_LIFETIME_MS,
+      ...utsSocketLiveness(utsSocket),
     };
+    if (utsSocketAuthorizationExpired(attachment, Date.now())) {
+      return new Response('Session expired', { status: 401 });
+    }
     const pair = new WebSocketPair();
     closeTerminal(ptyId, 4000, 'Terminal connection replaced');
     state.acceptWebSocket(pair[1], [TERMINAL_TAG, socketTag('browser', ptyId)]);
     pair[1].serializeAttachment(attachment);
 
     try {
+      if (utsSocket !== null) await options.armUtsSocketAlarm?.();
       const payload = sessionTerminalConnectPayloadSchema.parse({
         ownerId: latestRecord.ownerId,
         ptyId,
@@ -403,6 +413,10 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
         return new Response('Terminal unavailable', { status: 409 });
       }
 
+      if (utsSocketAuthorizationExpired(attachment, Date.now())) {
+        closeGeneration(attachment, 1008, 'Session expired');
+        return new Response('Session expired', { status: 401 });
+      }
       return new Response(null, { status: 101, webSocket: pair[0] });
     } catch {
       closeGeneration(attachment, 1011, 'Terminal connection failed');
@@ -460,14 +474,28 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
   async function handleMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const attachment = readAttachment(socket);
     if (!attachment) return;
-
+    const browser =
+      attachment.role === 'browser'
+        ? { socket, attachment }
+        : currentSocket('browser', attachment.ptyId);
+    if (
+      browser !== null &&
+      browser.attachment.utsSid !== undefined &&
+      checkUtsRevoked !== undefined &&
+      !(await revalidateUtsSocket(
+        browser.socket,
+        browser.attachment,
+        checkUtsRevoked,
+        (code, reason) => closeGeneration(browser.attachment, code, reason)
+      ))
+    )
+      return;
     const current = currentSocket(attachment.role, attachment.ptyId);
     if (current?.socket !== socket) {
       if (current !== null || socket.readyState !== SOCKET_CLOSING) return;
     } else if (!sameGeneration(current.attachment, attachment)) {
       return;
     }
-
     const size =
       typeof message === 'string' ? encoder.encode(message).byteLength : message.byteLength;
     if (size > MAX_TERMINAL_FRAME_BYTES) {
@@ -491,7 +519,10 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
       return;
     }
 
-    if (socket.readyState === SOCKET_OPEN) reportSocketActivity(socket, attachment);
+    const latest = readAttachment(socket);
+    if (socket.readyState === SOCKET_OPEN && latest && sameGeneration(latest, attachment)) {
+      reportSocketActivity(socket, latest);
+    }
   }
 
   async function handleClose(

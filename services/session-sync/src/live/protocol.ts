@@ -1,7 +1,14 @@
+import {
+  LIVE_RECONNECT_BOUNDS_MS,
+  LIVE_TICKET_SUBPROTOCOL_PREFIX,
+  type LiveEnvelope,
+} from '@kilocode/session-ingest-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 
 import type { Env } from '../env';
 import type { LiveTicket } from './ticket';
+
+export type { LiveEnvelope };
 
 export const LIVE_LIMITS = {
   messageBytes: 65_536,
@@ -17,22 +24,11 @@ export const LIVE_LIMITS = {
   rates: { runner: 6000, controller: 120, viewer: 120 },
 } as const;
 
-export type LiveEnvelope = {
-  v: 1;
-  channel: 'events' | 'commands' | 'control';
-  seq: number;
-  from: string;
-  at: number;
-  type: string;
-  body: unknown;
-};
-
 /** Each connection gets its own delay; clients must not reconnect before it. */
 export function reconnectHint(): number {
-  return 1000 + Math.floor(Math.random() * 59_001);
+  const { min, max } = LIVE_RECONNECT_BOUNDS_MS;
+  return min + Math.floor(Math.random() * (max - min + 1));
 }
-
-const TICKET_PROTOCOL = 'kilo-session-ticket.';
 
 /** Browser/RN authentication uses a subprotocol, never a Logpush-visible URL. */
 export function socketProtocol(request: Request): string | undefined {
@@ -41,17 +37,26 @@ export function socketProtocol(request: Request): string | undefined {
   const protocols = header
     .split(',')
     .map(value => value.trim())
-    .filter(value => value.startsWith(TICKET_PROTOCOL));
+    .filter(value => value.startsWith(LIVE_TICKET_SUBPROTOCOL_PREFIX));
   if (protocols.length !== 1) return undefined;
   const selected = protocols[0];
   return selected && /^[A-Za-z0-9_.-]+$/.test(selected) ? selected : undefined;
+}
+
+/** Reject ordinary HTTP before opening or consuming any socket credential. */
+export function requireWebSocketUpgrade(request: Request): Response | undefined {
+  if (request.headers.get('upgrade')?.toLowerCase() === 'websocket') return undefined;
+  return Response.json(
+    { error: { code: 'upgrade_required', message: 'Expected a WebSocket upgrade' } },
+    { status: 426, headers: { 'cache-control': 'no-store' } }
+  );
 }
 
 export function socketTicket(request: Request): string | undefined {
   if (new URL(request.url).searchParams.has('ticket')) return undefined;
   const authorization = request.headers.get('authorization');
   if (authorization !== null) return extractBearerToken(authorization) ?? undefined;
-  return socketProtocol(request)?.slice(TICKET_PROTOCOL.length);
+  return socketProtocol(request)?.slice(LIVE_TICKET_SUBPROTOCOL_PREFIX.length);
 }
 
 /** Reauthorization can extend expiry, never change the socket's identity or capability. */
@@ -63,7 +68,9 @@ export function sameTicket(a: LiveTicket, b: LiveTicket): boolean {
     a.tenant.id === b.tenant.id &&
     a.sessionID === b.sessionID &&
     a.userID === b.userID &&
-    a.role === b.role
+    a.role === b.role &&
+    a.sid === b.sid &&
+    a.runnerInstanceID === b.runnerInstanceID
   );
 }
 

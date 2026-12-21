@@ -1,28 +1,80 @@
 import {
+  CALLBACK_QUEUE_MAX_SERIALIZED_BYTES,
   fitCallbackJobToQueueLimit,
   type CallbackJobQueueFitResult,
 } from '../../callbacks/queue-payload.js';
 import { isWorkspaceCallbackTargetUrl } from '@kilocode/worker-utils/cloud-agent-authority';
 import { createMessageId, isCanonicalMessageId } from '../../session/message-id.js';
-import type { CallbackJob, CallbackTarget } from '../../callbacks/types.js';
+import {
+  interactionCallbackJobSchema,
+  type CallbackJob,
+  type CallbackQueueJob,
+  type CallbackTarget,
+} from '../../callbacks/types.js';
+import { ChildQuestionSchema } from '@kilocode/worker-utils/cloud-agent-child-callback';
 import { renderRecentActivity } from '../../callbacks/recent-activity.js';
 import { logger } from '../../logger.js';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
 import { projectTerminalClientError } from '../../session/terminal-error-projector.js';
-import type { AssistantAnswer } from '../../callbacks/assistant-answer.js';
+import type { TurnAssistantAnswers } from '../../callbacks/assistant-answer.js';
 import { messageFailureText } from './failure-messages.js';
 import type { SessionMessage } from './messages.js';
 import { projectSettledMessageFailure, type ControlPlaneReportFacts } from './reports.js';
+import { selectWebhookCallbackAuth } from '../../callbacks/callback-auth.js';
 
 export const CALLBACK_OUTBOX_PREFIX = 'callback_outbox:';
 export const CALLBACK_ENQUEUE_MAX_ATTEMPTS = 5;
 export const CALLBACK_ENQUEUE_RETRY_MS = 30_000;
+export const QUESTION_CALLBACK_MAX_PENDING = 4;
+export const QUESTION_CALLBACK_MAX_PER_WINDOW = 4;
+export const QUESTION_CALLBACK_WINDOW_MS = 60_000;
+export const QUESTION_CALLBACK_MAX_PER_SESSION = 20;
+export const QUESTION_CALLBACK_MAX_ID_LENGTH = 128;
+/** Auxiliary state; deliberately outside the outbox prefix so repair never drains it. */
+export const QUESTION_CALLBACK_STATE_KEY = 'callback_question_state';
+export const CALLBACK_OUTBOX_CACHE_MAX_ENTRIES = 64;
+export const CALLBACK_OUTBOX_CACHE_TTL_MS = 5_000;
 
-type CallbackQueue = Pick<Queue<CallbackJob>, 'send'>;
+const QUESTION_CALLBACK_OUTBOX_PREFIX = `${CALLBACK_OUTBOX_PREFIX}question:`;
+
+type QuestionCallbackState = {
+  total: number;
+  timestamps: number[];
+  seenIds: string[];
+};
+
+function parseQuestionCallbackState(value: unknown): QuestionCallbackState {
+  if (!isRecord(value)) return { total: 0, timestamps: [], seenIds: [] };
+  const { total, timestamps: rawTimestamps, seenIds: rawSeenIds } = value;
+  if (
+    typeof total !== 'number' ||
+    !Number.isInteger(total) ||
+    total < 0 ||
+    !Array.isArray(rawTimestamps) ||
+    !Array.isArray(rawSeenIds)
+  ) {
+    return { total: 0, timestamps: [], seenIds: [] };
+  }
+  const timestamps: number[] = [];
+  for (const timestamp of rawTimestamps) {
+    if (typeof timestamp !== 'number' || !Number.isFinite(timestamp)) {
+      return { total: 0, timestamps: [], seenIds: [] };
+    }
+    timestamps.push(timestamp);
+  }
+  const seenIds: string[] = [];
+  for (const id of rawSeenIds) {
+    if (typeof id !== 'string') return { total: 0, timestamps: [], seenIds: [] };
+    seenIds.push(id);
+  }
+  return { total, timestamps, seenIds };
+}
+
+type CallbackQueue = Pick<Queue<CallbackQueueJob>, 'send'>;
 type CallbackStorage = Pick<DurableObjectStorage, 'kv'>;
 
 export type PendingCallbackJob = {
-  job: CallbackJob;
+  job: CallbackQueueJob;
   attempts: number;
   dueAt: number;
 };
@@ -35,19 +87,17 @@ export type MessageCallbacksDependencies = {
   storage: CallbackStorage;
   getMetadata: () => SessionMetadata | null;
   getCallbackQueue: () => CallbackQueue | undefined;
-  getAssistantAnswerForUserMessage: (
+  getWebhookCallbackSenderAuth?: () => string | undefined;
+  computeAccountLimitCodeEnabled?: () => boolean;
+  getTurnAssistantAnswersForUserMessage: (
     sessionId: string,
     kiloSessionId: string,
     parentMessageId: string
-  ) => AssistantAnswer | null;
-  getRecentAssistantAnswersForUserMessage: (
-    sessionId: string,
-    kiloSessionId: string,
-    parentMessageId: string
-  ) => AssistantAnswer[];
+  ) => TurnAssistantAnswers;
 };
 
 export type MessageCallbacks = {
+  persistQuestionCallback(question: unknown): boolean;
   persistDrainedBatchCallback(
     messages: readonly SessionMessage[],
     newlyTerminalMessageIds: ReadonlySet<string>,
@@ -57,6 +107,7 @@ export type MessageCallbacks = {
   pendingCallbackCount(): number;
   nextCallbackDueAt(): number | undefined;
   repair(now?: number): Promise<void>;
+  invalidate(): void;
 };
 
 const callbackTargetSchema = {
@@ -89,6 +140,9 @@ function isCallbackJob(value: unknown): value is CallbackJob {
   }
   const payload = value.payload;
   return (
+    (value.webhookAuth === undefined ||
+      value.webhookAuth === 'sts' ||
+      value.webhookAuth === 'legacy') &&
     (!isWorkspaceCallbackTargetUrl(value.target.url) ||
       (isRecord(value.parentSession) &&
         typeof value.parentSession.userId === 'string' &&
@@ -109,8 +163,11 @@ function parsePendingCallbackJob(value: unknown): PendingCallbackJob | undefined
   if (!isRecord(value)) return undefined;
   const attempts = value.attempts;
   const dueAt = value.dueAt;
+  const job = isCallbackJob(value.job)
+    ? value.job
+    : interactionCallbackJobSchema.safeParse(value.job).data;
   if (
-    !isCallbackJob(value.job) ||
+    job === undefined ||
     typeof attempts !== 'number' ||
     !Number.isInteger(attempts) ||
     typeof dueAt !== 'number' ||
@@ -121,7 +178,7 @@ function parsePendingCallbackJob(value: unknown): PendingCallbackJob | undefined
     return undefined;
   }
   return {
-    job: value.job,
+    job,
     attempts,
     dueAt,
   };
@@ -154,17 +211,165 @@ function redactCallbackTargetUrl(callbackUrl: string): string {
   }
 }
 
+export function lastSeenBranch(metadata: SessionMetadata): string | undefined {
+  // The observed branch wins once the agent switches; the requested upstream
+  // branch only names what the user asked for at admission.
+  return (
+    metadata.workspace?.observedBranchName ??
+    metadata.workspace?.branchName ??
+    metadata.repository?.upstreamBranch
+  );
+}
+
+type OutboxEntry = [string, PendingCallbackJob | undefined];
+
+type OutboxCache = {
+  entries: OutboxEntry[];
+  loadedAt: number;
+  generation: number;
+};
+
 export function createMessageCallbacks(
   dependencies: MessageCallbacksDependencies
 ): MessageCallbacks {
-  const {
-    storage,
-    getMetadata,
-    getCallbackQueue,
-    getAssistantAnswerForUserMessage,
-    getRecentAssistantAnswersForUserMessage,
-  } = dependencies;
+  const { storage, getMetadata, getCallbackQueue, getTurnAssistantAnswersForUserMessage } =
+    dependencies;
   let repairInFlight: Promise<void> | undefined;
+  let outboxCache: OutboxCache | undefined;
+  let outboxGeneration = 0;
+
+  function loadOutboxEntries(): OutboxEntry[] {
+    return Array.from(storage.kv.list<unknown>({ prefix: CALLBACK_OUTBOX_PREFIX }))
+      .filter(([key]) => key.startsWith(CALLBACK_OUTBOX_PREFIX))
+      .map(([key, value]) => [key, parsePendingCallbackJob(value)]);
+  }
+
+  function readOutboxEntries(): OutboxEntry[] {
+    const now = Date.now();
+    if (
+      outboxCache !== undefined &&
+      outboxCache.generation === outboxGeneration &&
+      now >= outboxCache.loadedAt &&
+      now - outboxCache.loadedAt < CALLBACK_OUTBOX_CACHE_TTL_MS
+    ) {
+      return outboxCache.entries;
+    }
+    const entries = loadOutboxEntries();
+    if (entries.length > CALLBACK_OUTBOX_CACHE_MAX_ENTRIES) {
+      outboxCache = undefined;
+    } else {
+      outboxCache = { entries, loadedAt: now, generation: outboxGeneration };
+    }
+    return entries;
+  }
+
+  function cachePut(key: string, value: PendingCallbackJob, generation = outboxGeneration): void {
+    if (outboxCache === undefined || outboxCache.generation !== generation) return;
+    const entries = outboxCache.entries.slice();
+    const index = entries.findIndex(([entryKey]) => entryKey === key);
+    if (index === -1) entries.push([key, value]);
+    else entries[index] = [key, value];
+    if (entries.length > CALLBACK_OUTBOX_CACHE_MAX_ENTRIES) {
+      outboxCache = undefined;
+      return;
+    }
+    outboxCache = { ...outboxCache, entries };
+  }
+
+  function cacheDelete(key: string, generation = outboxGeneration): void {
+    if (outboxCache === undefined || outboxCache.generation !== generation) return;
+    const entries = outboxCache.entries.filter(([entryKey]) => entryKey !== key);
+    if (entries.length === outboxCache.entries.length) return;
+    outboxCache = { ...outboxCache, entries };
+  }
+
+  function invalidate(): void {
+    outboxCache = undefined;
+    outboxGeneration++;
+  }
+
+  function pendingQuestionCount(): number {
+    let count = 0;
+    for (const [key] of readOutboxEntries()) {
+      if (key.startsWith(QUESTION_CALLBACK_OUTBOX_PREFIX)) count++;
+    }
+    return count;
+  }
+
+  function persistQuestionCallback(raw: unknown): boolean {
+    const metadata = getMetadata();
+    const target = metadata?.callback?.target;
+    if (
+      !metadata?.parentCloudAgentSessionId ||
+      !target ||
+      !isWorkspaceCallbackTargetUrl(target.url)
+    )
+      return false;
+    const rawId = isRecord(raw) && typeof raw.id === 'string' ? raw.id : undefined;
+    if (rawId !== undefined && rawId.length > QUESTION_CALLBACK_MAX_ID_LENGTH) {
+      logger
+        .withFields({ sessionId: metadata.identity.sessionId, reason: 'invalid_question' })
+        .warn('Child question callback was not queued');
+      return false;
+    }
+    const now = Date.now();
+    const state = parseQuestionCallbackState(storage.kv.get(QUESTION_CALLBACK_STATE_KEY));
+    const activeTimestamps = state.timestamps.filter(
+      timestamp => now - timestamp < QUESTION_CALLBACK_WINDOW_MS
+    );
+    if (
+      state.total >= QUESTION_CALLBACK_MAX_PER_SESSION ||
+      activeTimestamps.length >= QUESTION_CALLBACK_MAX_PER_WINDOW ||
+      pendingQuestionCount() >= QUESTION_CALLBACK_MAX_PENDING
+    ) {
+      return false;
+    }
+    const parsed = ChildQuestionSchema.safeParse(raw);
+    if (!parsed.success) {
+      logger
+        .withFields({ sessionId: metadata.identity.sessionId, reason: 'invalid_question' })
+        .warn('Child question callback was not queued');
+      return false;
+    }
+    const question = parsed.data;
+    if (question.id.length > QUESTION_CALLBACK_MAX_ID_LENGTH) {
+      logger
+        .withFields({ sessionId: metadata.identity.sessionId, reason: 'invalid_question' })
+        .warn('Child question callback was not queued');
+      return false;
+    }
+    const key = callbackKey(`question:${question.id}`);
+    if (state.seenIds.includes(question.id) || storage.kv.get(key) !== undefined) return false;
+    const job = {
+      type: 'interaction' as const,
+      target: {
+        url: target.launchingSessionId ? `workspace:${target.launchingSessionId}` : target.url,
+      },
+      parentSession: { userId: metadata.identity.userId, messageId: createMessageId() },
+      payload: { cloudAgentSessionId: metadata.identity.sessionId, question },
+    };
+    const serializedBytes = new TextEncoder().encode(JSON.stringify(job)).byteLength;
+    if (serializedBytes > CALLBACK_QUEUE_MAX_SERIALIZED_BYTES) {
+      logger
+        .withFields({
+          sessionId: metadata.identity.sessionId,
+          reason: 'queue_payload_too_large',
+          serializedBytes,
+          maxSerializedBytes: CALLBACK_QUEUE_MAX_SERIALIZED_BYTES,
+        })
+        .warn('Child question callback was not queued');
+      return false;
+    }
+    const pending: PendingCallbackJob = { job, attempts: 0, dueAt: now };
+    storage.kv.put<PendingCallbackJob>(key, pending);
+    cachePut(key, pending);
+    storage.kv.put<QuestionCallbackState>(QUESTION_CALLBACK_STATE_KEY, {
+      total: state.total + 1,
+      timestamps: [...activeTimestamps, now],
+      seenIds: [...state.seenIds, question.id],
+    });
+    return true;
+  }
 
   function buildJob(
     message: SessionMessage,
@@ -180,34 +385,37 @@ export function createMessageCallbacks(
     let lastAssistantMessageText: string | undefined;
     let recentActivity: string | undefined;
     if (status === 'completed' && kiloSessionId) {
+      let turnAnswers: TurnAssistantAnswers | undefined;
       try {
-        const answer = getAssistantAnswerForUserMessage(
+        turnAnswers = getTurnAssistantAnswersForUserMessage(
           sessionId,
           kiloSessionId,
           message.messageId
         );
-        lastAssistantMessageText = answer?.text.trim() || undefined;
+        lastAssistantMessageText = turnAnswers.finalAnswer?.text.trim() || undefined;
       } catch {
         lastAssistantMessageText = undefined;
         logger
           .withFields({ sessionId, messageId: message.messageId })
           .warn('Unable to include the assistant answer in the callback snapshot');
       }
-      try {
-        recentActivity = renderRecentActivity(
-          getRecentAssistantAnswersForUserMessage(sessionId, kiloSessionId, message.messageId)
-        );
-      } catch {
-        logger
-          .withFields({ sessionId, messageId: message.messageId })
-          .warn('Unable to include recent activity in the callback snapshot');
+      if (turnAnswers !== undefined) {
+        try {
+          recentActivity = renderRecentActivity(turnAnswers.recentAnswers);
+        } catch {
+          logger
+            .withFields({ sessionId, messageId: message.messageId })
+            .warn('Unable to include recent activity in the callback snapshot');
+        }
       }
     }
     // The classification is derived from the message alone; settlement facts
     // only enrich it (workspace subtype, assistant reason, provider ownership).
     // Every terminal callback carries the structured failure, matching the
     // shared safe-failure projection.
-    const failure = projectSettledMessageFailure(message, facts ?? {});
+    const failure = projectSettledMessageFailure(message, facts ?? {}, {
+      computeAccountLimitCode: dependencies.computeAccountLimitCodeEnabled?.() ?? false,
+    });
     // A workspace subtype carries a specific cause ("Repository clone timed
     // out"); the generic control reason would hide it from receivers that match
     // on error text. Non-workspace failures keep the friendlier control copy.
@@ -239,7 +447,7 @@ export function createMessageCallbacks(
                 failureStage: failure?.stage,
               }),
             }),
-        lastSeenBranch: metadata.repository?.upstreamBranch ?? metadata.workspace?.branchName,
+        lastSeenBranch: lastSeenBranch(metadata),
         kiloSessionId,
         lastAssistantMessageText,
         recentActivity,
@@ -266,6 +474,11 @@ export function createMessageCallbacks(
     try {
       const job = buildJob(message, metadata, target, facts);
       if (!job) return false;
+      const webhookAuth = selectWebhookCallbackAuth(
+        dependencies.getWebhookCallbackSenderAuth?.(),
+        target
+      );
+      if (webhookAuth !== undefined) job.webhookAuth = webhookAuth;
       fittedJob = fitCallbackJobToQueueLimit(job);
       if (fittedJob.status === 'too-large') {
         logger
@@ -285,11 +498,13 @@ export function createMessageCallbacks(
       return false;
     }
     if (fittedJob.status !== 'ready') return false;
-    storage.kv.put<PendingCallbackJob>(key, {
+    const pending: PendingCallbackJob = {
       job: structuredClone(fittedJob.job),
       attempts: 0,
       dueAt: Date.now(),
-    });
+    };
+    storage.kv.put<PendingCallbackJob>(key, pending);
+    cachePut(key, pending);
     return true;
   }
 
@@ -317,10 +532,8 @@ export function createMessageCallbacks(
     return persistTerminalCallback(representative, metadata, representativeFacts);
   }
 
-  function pendingEntries(): Array<[string, PendingCallbackJob | undefined]> {
-    return Array.from(storage.kv.list<unknown>({ prefix: CALLBACK_OUTBOX_PREFIX })).map(
-      ([key, value]) => [key, parsePendingCallbackJob(value)]
-    );
+  function pendingEntries(): OutboxEntry[] {
+    return readOutboxEntries();
   }
 
   function pendingCallbackCount(): number {
@@ -340,12 +553,13 @@ export function createMessageCallbacks(
     return next;
   }
 
-  function logEnqueueFailure(job: CallbackJob, attempts: number, abandoned: boolean): void {
+  function logEnqueueFailure(job: CallbackQueueJob, attempts: number, abandoned: boolean): void {
     logger
       .withFields({
-        sessionId: job.payload.sessionId,
-        messageId: job.payload.messageId,
-        status: job.payload.status,
+        sessionId: job.payload.cloudAgentSessionId,
+        ...('type' in job
+          ? { status: job.type }
+          : { messageId: job.payload.messageId, status: job.payload.status }),
         attempts,
         callbackTarget: redactCallbackTargetUrl(job.target.url),
       })
@@ -353,17 +567,25 @@ export function createMessageCallbacks(
   }
 
   async function runRepair(now: number): Promise<void> {
-    for (const [key, parsed] of pendingEntries()) {
+    const generation = outboxGeneration;
+    const entries = loadOutboxEntries();
+    outboxCache =
+      entries.length > CALLBACK_OUTBOX_CACHE_MAX_ENTRIES
+        ? undefined
+        : { entries, loadedAt: Date.now(), generation };
+    for (const [key, parsed] of entries) {
       if (!parsed) {
         logger
           .withFields({ keyPrefix: CALLBACK_OUTBOX_PREFIX })
           .error('Invalid callback outbox job');
         storage.kv.delete(key);
+        cacheDelete(key, generation);
         continue;
       }
       if (parsed.attempts >= CALLBACK_ENQUEUE_MAX_ATTEMPTS) {
         logEnqueueFailure(parsed.job, parsed.attempts, true);
         storage.kv.delete(key);
+        cacheDelete(key, generation);
         continue;
       }
       if (parsed.dueAt > now) continue;
@@ -375,12 +597,14 @@ export function createMessageCallbacks(
         dueAt: now + CALLBACK_ENQUEUE_RETRY_MS,
       };
       storage.kv.put(key, reserved);
+      cachePut(key, reserved, generation);
 
       const queue = getCallbackQueue();
       if (!queue) {
         if (attempts >= CALLBACK_ENQUEUE_MAX_ATTEMPTS) {
           logEnqueueFailure(parsed.job, attempts, true);
           storage.kv.delete(key);
+          cacheDelete(key, generation);
         } else {
           logEnqueueFailure(parsed.job, attempts, false);
         }
@@ -390,10 +614,12 @@ export function createMessageCallbacks(
       try {
         await queue.send(parsed.job);
         storage.kv.delete(key);
+        cacheDelete(key, generation);
       } catch {
         if (attempts >= CALLBACK_ENQUEUE_MAX_ATTEMPTS) {
           logEnqueueFailure(parsed.job, attempts, true);
           storage.kv.delete(key);
+          cacheDelete(key, generation);
         } else {
           logEnqueueFailure(parsed.job, attempts, false);
         }
@@ -411,10 +637,12 @@ export function createMessageCallbacks(
   }
 
   return {
+    persistQuestionCallback,
     persistDrainedBatchCallback,
     pendingCallbackCount,
     nextCallbackDueAt,
     repair,
+    invalidate,
   };
 }
 

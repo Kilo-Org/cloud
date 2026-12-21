@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import type { SessionDataItem } from '../types/session-sync';
+
 const INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000;
 // Short delay after session_close to let late-arriving data drain before emitting metrics.
 const POST_CLOSE_DRAIN_MS = 5 * 1000;
@@ -7,6 +9,22 @@ const POST_CLOSE_DRAIN_MS = 5 * 1000;
 export { INACTIVITY_TIMEOUT_MS, POST_CLOSE_DRAIN_MS };
 
 export type TerminationReason = 'completed' | 'error' | 'interrupted' | 'abandoned' | 'unknown';
+
+export type SessionCloseReason = Extract<
+  SessionDataItem,
+  { type: 'session_close' }
+>['data']['reason'];
+
+/**
+ * The termination reason one close reports to session metrics. A turn that
+ * handed off to a queued follow-up finished its own work, so the metrics count
+ * it as completed; `superseded` stays a distinct wire reason for clients that
+ * must not show a stop warning. The live summary keeps the raw reason and
+ * shows no failure for either `completed` or `superseded`.
+ */
+export function terminationReasonForClose(reason: SessionCloseReason): TerminationReason {
+  return reason === 'superseded' ? 'completed' : reason;
+}
 
 export type SessionMetrics = {
   sessionDurationMs: number;
@@ -98,10 +116,6 @@ const CompactionPartSchema = z.object({
   auto: z.boolean(),
 });
 
-const PartTypeSchema = z.object({
-  type: z.string(),
-});
-
 // -- Core aggregation --
 
 type Accumulator = {
@@ -184,8 +198,14 @@ function processSession(acc: Accumulator, raw: unknown) {
   acc.sessionUpdatedAt = parsed.data.time.updated;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function processMessage(acc: Accumulator, raw: unknown) {
-  {
+  if (!isRecord(raw)) return;
+
+  if (raw.role === 'user') {
     const parsed = UserMessageSchema.safeParse(raw);
     if (parsed.success) {
       acc.totalTurns++;
@@ -193,10 +213,11 @@ function processMessage(acc: Accumulator, raw: unknown) {
       if (acc.firstUserMessageCreatedAt === undefined || t < acc.firstUserMessageCreatedAt) {
         acc.firstUserMessageCreatedAt = t;
       }
-      return;
     }
+    return;
   }
-  {
+
+  if (raw.role === 'assistant') {
     const parsed = AssistantMessageSchema.safeParse(raw);
     if (parsed.success) {
       const msg = parsed.data;
@@ -224,11 +245,9 @@ function processMessage(acc: Accumulator, raw: unknown) {
 }
 
 function processPart(acc: Accumulator, raw: unknown) {
-  // Determine part type first
-  const typeResult = PartTypeSchema.safeParse(raw);
-  if (!typeResult.success) return;
+  if (!isRecord(raw)) return;
 
-  switch (typeResult.data.type) {
+  switch (raw.type) {
     case 'step-finish': {
       acc.totalSteps++;
       break;
@@ -355,6 +374,7 @@ export function computeSessionMetrics(
  * everywhere the session cost is summed.
  */
 export function assistantMessageCostUsd(data: unknown): number {
+  if (!isRecord(data) || data.role !== 'assistant') return 0;
   const parsed = AssistantMessageSchema.safeParse(data);
   return parsed.success ? clampAssistantCostUsd(parsed.data.cost) : 0;
 }

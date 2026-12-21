@@ -160,6 +160,65 @@ describe('skills.sh references', () => {
     expect(rows).toEqual([{ sourceType: 'custom' }]);
   });
 
+  test('returns CONFLICT when a custom skill repeats an existing name', async () => {
+    const caller = await createCallerForUser(ownerUser.id);
+    const profileId = await createProfile(ownerUser.id, 'custom-skill-duplicate');
+    await addCustomSkill(profileId, 'deploy', '---\nname: deploy\n---\nbody');
+
+    await expect(
+      caller.agentProfiles.createCustomSkill({
+        profileId,
+        name: 'deploy',
+        rawMarkdown: '# deploy again',
+      })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: "A skill named 'deploy' already exists in this profile",
+    });
+
+    const rows = await db
+      .select({ name: agent_environment_profile_skills.name })
+      .from(agent_environment_profile_skills)
+      .where(eq(agent_environment_profile_skills.profile_id, profileId));
+    expect(rows).toEqual([{ name: 'deploy' }]);
+  });
+
+  test('returns CONFLICT when a skill rename collides with an existing name', async () => {
+    const caller = await createCallerForUser(ownerUser.id);
+    const profileId = await createProfile(ownerUser.id, 'custom-skill-rename-duplicate');
+    const { id: skillId } = await caller.agentProfiles.createCustomSkill({
+      profileId,
+      name: 'release-notes',
+      rawMarkdown: '# Release notes',
+    });
+    await caller.agentProfiles.createCustomSkill({
+      profileId,
+      name: 'deploy',
+      rawMarkdown: '# Deploy',
+    });
+
+    await expect(
+      caller.agentProfiles.updateSkill({
+        profileId,
+        skillId,
+        name: 'deploy',
+      })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: "A skill named 'deploy' already exists in this profile",
+    });
+
+    const rows = await db
+      .select({
+        id: agent_environment_profile_skills.id,
+        name: agent_environment_profile_skills.name,
+      })
+      .from(agent_environment_profile_skills)
+      .where(eq(agent_environment_profile_skills.profile_id, profileId));
+    expect(rows.find(row => row.id === skillId)?.name).toBe('release-notes');
+    expect(rows.map(row => row.name).sort()).toEqual(['deploy', 'release-notes']);
+  });
+
   test('rejects creation on a profile owned by another user', async () => {
     const caller = await createCallerForUser(otherUser.id);
     const profileId = await createProfile(ownerUser.id, 'skills-sh-other-owner');

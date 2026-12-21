@@ -1,34 +1,78 @@
 import { z } from 'zod';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { boundSlashCommandCatalog } from '../../../src/shared/slash-commands.js';
 import { createMessageId } from '../../../src/shared/message-id.js';
-import { fetchKiloServer, kiloServerHeaders, type KiloServer } from '../kilo-server-auth.js';
+import { needsRegisteredAgents, resolveRuntimeAgent } from '../../../src/shared/agent-modes.js';
+import { fetchKiloServer, type KiloServer } from '../kilo-server-auth.js';
 import { DrainSessionError, isKiloServerUnreachableError } from '../kilo-api.js';
 import { logToFile } from '../utils.js';
-import type { Harness, HarnessSession } from './harness.js';
+import type {
+  Harness,
+  HarnessSession,
+  ModelCatalogCheck,
+  ModelCatalogFailureKind,
+} from './harness.js';
 import { readSessionSnapshot } from './session-snapshot.js';
-import {
-  createKilo2Api,
-  Kilo2HttpError,
-  kilo2FormSchema,
-  kilo2PermissionSchema,
-  kilo2SessionPath,
-} from './kilo2-api.js';
+import { createKilo2Api, Kilo2HttpError, kilo2FormSchema, kilo2SessionPath } from './kilo2-api.js';
 import { createKilo2Reads, kilo2LocationQuery as locationQuery } from './kilo2-reads.js';
 import { restoreKilo2History } from './kilo2-history.js';
 import type { Kilo2Lifecycle } from './kilo2-lifecycle.js';
 import { readKilo2BackgroundActivity } from './kilo2-background.js';
-
-const ptySchema = z.object({
-  id: z.string(),
-  title: z.string(),
-  command: z.string(),
-  args: z.array(z.string()),
-  cwd: z.string(),
-  status: z.enum(['running', 'exited']),
-  pid: z.number(),
-});
+import { readKilo2AgentBoard } from './kilo2-board.js';
+import { createKilo2Terminals } from './kilo2-terminals.js';
+import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
 
 const MCP_SERVER_NAME = 'kilo-cloud-agent';
+const MODEL_NOT_FOUND_RETRY_DELAYS_MS = [
+  1_000, 2_000, 2_000, 2_000, 2_000, 3_000, 3_000, 3_000, 3_000, 3_000, 3_000, 3_000,
+];
+/**
+ * The agent catalog fills in after a location's plugins start; `code` is the
+ * readiness signal. Four bounded reads cover the observed startup window
+ * without delaying a turn that does not depend on the catalog.
+ */
+const AGENT_CATALOG_READY_ATTEMPTS = 4;
+const AGENT_CATALOG_READY_DELAY_MS = 250;
+/**
+ * Each catalog read gets its own bound. The turn signal has no deadline, so a
+ * hung `/api/agent` read could otherwise consume the turn delivery deadline
+ * before the prompt is sent.
+ */
+const AGENT_CATALOG_READ_TIMEOUT_MS = 3_000;
+const agentCatalogSchema = z.array(z.object({ id: z.string() }));
+const modelCatalogSchema = z.array(
+  z.object({
+    id: z.string(),
+    providerID: z.string(),
+    // Kilo v2's Model.Info lists the variants the model resolves. A malformed list is
+    // unknown, not empty, so it keeps the requested variant instead of breaking the turn.
+    variants: z
+      .array(z.object({ id: z.string() }))
+      .nullish()
+      .catch(null),
+  })
+);
+type ModelCatalogEntry = z.infer<typeof modelCatalogSchema>[number];
+const catalogFailureSchema = z.object({
+  kind: z.string(),
+  status: z.number().int().optional(),
+});
+const catalogStatusSchema = z.object({ failure: catalogFailureSchema.nullish() });
+type CatalogFailure = z.infer<typeof catalogFailureSchema>;
+/** A settled catalog failure that a fresh runtime process can recover from. */
+function transientCatalogFailureKind(failure: CatalogFailure): ModelCatalogFailureKind | undefined {
+  if (failure.kind === 'network') return 'network';
+  if (failure.kind === 'http' && failure.status === 500) return 'http';
+  return undefined;
+}
+/**
+ * One elapsed-time budget covers the model reads, status reads and sleeps of a
+ * pre-dispatch catalog check. The Gateway catalog fetch continues in the
+ * background after the first activation wait, so an empty list or an
+ * unavailable status RPC is polled only inside that budget.
+ */
+const CATALOG_CHECK_BUDGET_MS = 10_000;
+const CATALOG_STATUS_SETTLE_DELAY_MS = 250;
 const mcpServerSchema = z.object({
   name: z.string(),
   status: z.object({ status: z.string() }),
@@ -38,9 +82,14 @@ export function createKilo2Harness(options: {
   server: KiloServer;
   directory: string;
   lifecycle: Kilo2Lifecycle;
+  log?: (message: string) => void;
+  onTerminalDiagnostic?: ControlDiagnosticReporter;
+  wait?: (delayMs: number, signal?: AbortSignal) => Promise<void>;
+  catalogCheckBudgetMs?: number;
 }): Harness {
   const api = createKilo2Api(options.server);
   const { reads, session, list } = createKilo2Reads(api, options.directory);
+  const wait = options.wait ?? ((ms, signal) => sleep(ms, undefined, { signal }));
   const post = (path: string, body: unknown, signal?: AbortSignal) =>
     api.request(path, { method: 'POST', body, signal });
   // Context can contain a one-shot startup-failure note; never inherit it into a new turn.
@@ -49,28 +98,221 @@ export function createKilo2Harness(options: {
       `/api/experimental/session/${encodeURIComponent(input.sessionId)}/instructions/entries/cloud-agent-context`,
       { method: 'PUT', body: { value: context }, signal: input.signal }
     );
+  const wakeupEntry = (sessionId: string) =>
+    `/api/experimental/session/${encodeURIComponent(sessionId)}/instructions/entries/cloud-wakeup`;
+  // A harness lives for one runtime. After a location's catalog matched or its
+  // retries ran out, its plugins have started; later turns reuse the parsed list
+  // to reconcile a stored variant without another read.
+  const modelCatalogs = new Map<string, ModelCatalogEntry[]>();
+  function findCatalogModel(catalog: readonly ModelCatalogEntry[] | undefined, model: string) {
+    return catalog?.find(entry => entry.providerID === 'kilo' && entry.id === model);
+  }
+  /**
+   * The pinned v2 `kilocode.gateway` catalog status RPC. It reports the stored
+   * catalog result; it does not force a fetch. `rpc.unavailable` means the
+   * location plugins have not registered the RPC yet, so the result is unknown.
+   */
+  async function readCatalogStatus(input: HarnessSession) {
+    try {
+      const raw = await api.request(
+        `/api/rpc/kilocode.gateway/catalog.status?${locationQuery(input.directory)}`,
+        { method: 'POST', body: { input: {} }, signal: input.signal }
+      );
+      const parsed = z.object({ output: catalogStatusSchema }).safeParse(raw);
+      return parsed.success ? parsed.data.output : undefined;
+    } catch {
+      input.signal?.throwIfAborted();
+      return undefined;
+    }
+  }
+  async function checkModelCatalog(
+    input: HarnessSession & { model: string }
+  ): Promise<ModelCatalogCheck> {
+    input.signal?.throwIfAborted();
+    const deadline = Date.now() + (options.catalogCheckBudgetMs ?? CATALOG_CHECK_BUDGET_MS);
+    const requestSignal = (): AbortSignal => {
+      const timeout = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
+      return input.signal === undefined ? timeout : AbortSignal.any([input.signal, timeout]);
+    };
+    try {
+      for (;;) {
+        input.signal?.throwIfAborted();
+        if (Date.now() >= deadline) return { state: 'unavailable' };
+        const catalog = modelCatalogSchema.parse(
+          await api.data(`/api/model?${locationQuery(input.directory)}`, {
+            signal: requestSignal(),
+          })
+        );
+        if (findCatalogModel(catalog, input.model)) {
+          modelCatalogs.set(input.directory, catalog);
+          return { state: 'ready' };
+        }
+        if (Date.now() >= deadline) return { state: 'unavailable' };
+        const status = await readCatalogStatus({
+          sessionId: input.sessionId,
+          directory: input.directory,
+          signal: requestSignal(),
+        });
+        input.signal?.throwIfAborted();
+        const failure = status?.failure ?? undefined;
+        if (failure) {
+          const kind = transientCatalogFailureKind(failure);
+          if (kind) {
+            return {
+              state: 'transient_failure',
+              kind,
+              ...(failure.status === undefined ? {} : { status: failure.status }),
+            };
+          }
+          return { state: 'unavailable' };
+        }
+        // A settled healthy non-empty catalog with a missing model is not a
+        // pending startup. An unavailable status RPC or an empty catalog may
+        // still move from pending to failed while the Gateway fetch runs.
+        if (status !== undefined && catalog.length > 0) return { state: 'unavailable' };
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return { state: 'unavailable' };
+        await wait(Math.min(CATALOG_STATUS_SETTLE_DELAY_MS, remaining), input.signal);
+      }
+    } catch {
+      input.signal?.throwIfAborted();
+      return { state: 'unavailable' };
+    }
+  }
+  // The registered agents of a location, read fresh for every selection that
+  // depends on them. `architect` is the only accepted mode whose dispatch does.
+  async function readRegisteredAgents(
+    directory: string,
+    signal?: AbortSignal
+  ): Promise<ReadonlySet<string> | undefined> {
+    try {
+      for (let attempt = 0; ; attempt++) {
+        signal?.throwIfAborted();
+        // A hung read ends at its own deadline as unconfirmed; only a turn
+        // abort is re-thrown below.
+        const deadline = AbortSignal.timeout(AGENT_CATALOG_READ_TIMEOUT_MS);
+        const readSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+        const agents = agentCatalogSchema.parse(
+          await api.data(`/api/agent?${locationQuery(directory)}`, { signal: readSignal })
+        );
+        const ids = new Set(agents.map(agent => agent.id));
+        // The catalog fills in after a location's plugins start; `code` is the
+        // readiness signal. Without it the read proves nothing about absence.
+        if (ids.has('code')) return ids;
+        if (attempt >= AGENT_CATALOG_READY_ATTEMPTS - 1) return undefined;
+        await wait(AGENT_CATALOG_READY_DELAY_MS, readSignal);
+      }
+    } catch (error) {
+      // An aborted turn is a cancellation, not a catalog failure.
+      signal?.throwIfAborted();
+      options.log?.(
+        `kilo2 agent_catalog_unavailable directory_read_failed error=${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+      return undefined;
+    }
+  }
+  // The catalog can be incomplete while location plugins start. Retry the
+  // lookup, not the native call, which Kilo accepts before reporting a missing model.
+  async function waitForModel(
+    input: HarnessSession,
+    model: string
+  ): Promise<ModelCatalogEntry | undefined> {
+    const cached = modelCatalogs.get(input.directory);
+    if (cached) return findCatalogModel(cached, model);
+    const path = `/api/model?${locationQuery(input.directory)}`;
+    for (let attempt = 0; ; attempt++) {
+      input.signal?.throwIfAborted();
+      const catalog = modelCatalogSchema.parse(await api.data(path, { signal: input.signal }));
+      const entry = findCatalogModel(catalog, model);
+      const delay = MODEL_NOT_FOUND_RETRY_DELAYS_MS[attempt];
+      // The native call owns the eventual model error and its transcript entry.
+      if (delay === undefined || entry) {
+        modelCatalogs.set(input.directory, catalog);
+        return entry;
+      }
+      options.log?.(
+        `kilo2 model_not_found sessionId=${input.sessionId} attempt=${attempt + 1} retryInMs=${delay}`
+      );
+      await wait(delay, input.signal);
+    }
+  }
+  /**
+   * A stored selection can carry a v1 variant id. Keep a listed variant, map the legacy
+   * `instant` to `none` when the model offers it, and drop `thinking` when the model has no
+   * variant at all. Every other selection stays as it is; the native call owns its own error.
+   */
+  function reconcileVariant(
+    variant: string | undefined,
+    model: ModelCatalogEntry | undefined
+  ): string | undefined {
+    if (!variant || !model) return variant;
+    // Absent variants mean the model lists none; a malformed list leaves the selection alone.
+    if (model.variants === null) return variant;
+    if (model.variants?.some(item => item.id === variant)) return variant;
+    if (variant === 'instant' && model.variants?.some(item => item.id === 'none')) return 'none';
+    if (variant === 'thinking' && (model.variants?.length ?? 0) === 0) return undefined;
+    return variant;
+  }
   async function select(
     input: HarnessSession & { agent?: string; model?: string; variant?: string }
   ) {
     await options.lifecycle.waitForInterrupt(input.sessionId, input.signal);
-    if (input.agent)
+    const resolveAgent = async () => {
+      if (!input.agent) return undefined;
+      // A repository or profile agent keeps its own id; only a catalog that is
+      // ready and confirms the runtime registers no such agent permits the
+      // alias fallback. An unreadable or incomplete catalog preserves the mode.
+      const registered = needsRegisteredAgents(input.agent)
+        ? await readRegisteredAgents(input.directory, input.signal)
+        : undefined;
+      return {
+        agent: resolveRuntimeAgent(input.agent, registered),
+        unconfirmed: needsRegisteredAgents(input.agent) && registered === undefined,
+      };
+    };
+    const selectAgent = async (resolved: { agent: string; unconfirmed: boolean }) => {
+      if (resolved.agent !== input.agent)
+        options.log?.(
+          `kilo2 agent_alias sessionId=${input.sessionId} mode=${input.agent} runtimeAgent=${resolved.agent}`
+        );
+      else if (resolved.unconfirmed)
+        options.log?.(
+          `kilo2 agent_catalog_unconfirmed sessionId=${input.sessionId} mode=${input.agent}`
+        );
       await post(
         `${kilo2SessionPath(input.sessionId)}/agent`,
-        { agent: input.agent },
+        { agent: resolved.agent },
         input.signal
       );
-    if (input.model)
+    };
+    let resolved = await resolveAgent();
+    if (resolved) await selectAgent(resolved);
+    if (input.model) {
+      const catalogModel = await waitForModel(input, input.model);
+      const variant = reconcileVariant(input.variant, catalogModel);
       await post(
         `${kilo2SessionPath(input.sessionId)}/model`,
         {
           model: {
             providerID: 'kilo',
             id: input.model,
-            ...(input.variant ? { variant: input.variant } : {}),
+            ...(variant ? { variant } : {}),
           },
         },
         input.signal
       );
+      // The model wait proves the location's plugins have started. A catalog
+      // read that ran before it could not see an agent registered late.
+      if (resolved?.unconfirmed) {
+        const confirmed = await resolveAgent();
+        if (confirmed && confirmed.agent !== resolved.agent) {
+          resolved = confirmed;
+          await selectAgent(confirmed);
+        }
+      }
+    }
   }
   async function interrupt(input: HarnessSession) {
     const signal = input.signal ?? AbortSignal.timeout(10_000);
@@ -138,19 +380,14 @@ export function createKilo2Harness(options: {
       if (!(error instanceof Kilo2HttpError && error.status === 404)) throw error;
     }
   }
-  async function stopSessionProcesses(sessionId: string, signal?: AbortSignal) {
-    const endpoint = `/api/experimental/session/${encodeURIComponent(sessionId)}/terminal`;
-    const terminals = z
-      .array(z.object({ id: z.string(), sessionID: z.string() }))
-      .parse(await api.data(endpoint, { signal }));
-    if (terminals.length > 64)
-      throw new Error('Kilo v2 terminal cleanup exceeded its bounded window');
-    for (const terminal of terminals) {
-      if (terminal.sessionID !== sessionId)
-        throw new Error('Kilo v2 terminal belongs to another session');
-      await remove(`/api/experimental/persistent-pty/${encodeURIComponent(terminal.id)}`, signal);
-    }
-  }
+  const kilo2Terminals = createKilo2Terminals({
+    api,
+    server: options.server,
+    onDiagnostic: options.onTerminalDiagnostic,
+    listSessionIds: async (directory, signal) =>
+      (await list(directory, signal)).map(info => info.id),
+  });
+  const { terminals, removeSessionTerminals: stopSessionProcesses } = kilo2Terminals;
   async function updateCloudAgentMcp(
     credential: Parameters<Harness['updateCloudAgentMcp']>[0],
     signal?: AbortSignal
@@ -173,7 +410,7 @@ export function createKilo2Harness(options: {
         });
         const servers = z
           .array(mcpServerSchema)
-          .parse(await api.request(`/api/mcp?${query}`, { signal }));
+          .parse(await api.data(`/api/mcp?${query}`, { signal }));
         if (servers.find(server => server.name === MCP_SERVER_NAME)?.status.status === 'connected')
           return;
       } catch {
@@ -182,44 +419,15 @@ export function createKilo2Harness(options: {
     }
     throw new Error('Cloud Agent MCP credential refresh failed');
   }
-  const terminals: Harness['terminals'] = {
-    async createPty(input) {
-      return ptySchema.parse(
-        await api.data(`/api/pty?${locationQuery(input.cwd)}`, { method: 'POST', body: input })
-      );
-    },
-    async resizePty(id, size, directory = options.directory) {
-      return ptySchema.parse(
-        await api.data(`/api/pty/${encodeURIComponent(id)}?${locationQuery(directory)}`, {
-          method: 'PUT',
-          body: { size },
-        })
-      );
-    },
-    async deletePty(id, directory = options.directory) {
-      await remove(`/api/pty/${encodeURIComponent(id)}?${locationQuery(directory)}`);
-      return true;
-    },
-    connectPty(id, directory) {
-      const url = new URL(
-        `/api/pty/${encodeURIComponent(id)}/connect?${locationQuery(directory)}`,
-        options.server.url
-      );
-      url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-      const Socket = WebSocket as typeof WebSocket & {
-        new (url: string, options: { headers: Record<string, string> }): WebSocket;
-      };
-      return new Socket(url.toString(), { headers: kiloServerHeaders(options.server) });
-    },
-    async isIdle(directory, signal) {
-      return z
-        .array(ptySchema)
-        .parse(await api.data(`/api/pty?${locationQuery(directory)}`, { signal }))
-        .every(pty => pty.status === 'exited');
-    },
-  };
   return {
+    async clearWakeupInstruction(sessionId) {
+      await api.request(wakeupEntry(sessionId), {
+        method: 'DELETE',
+        signal: AbortSignal.timeout(5_000),
+      });
+    },
     supportsHistoryPreload: true,
+    checkModelCatalog,
     async open(input) {
       try {
         const existing = await session(input.sessionId, input.signal);
@@ -227,7 +435,7 @@ export function createKilo2Harness(options: {
           throw new Error('Kilo v2 session belongs to another directory');
       } catch (error) {
         if (!(error instanceof Kilo2HttpError && error.status === 404)) throw error;
-        if (await restoreKilo2History(api, input)) {
+        if (!input.freshAllocation && (await restoreKilo2History(api, input))) {
           // Cloud history carries no workspace patches for v2, so only messages restore.
           if (input.restoreFiles)
             logToFile(`kilo2 restore sessionId=${input.sessionId} phase=files_unsupported`);
@@ -245,6 +453,14 @@ export function createKilo2Harness(options: {
       await select(input);
       await options.lifecycle.waitForInterrupt(input.sessionId, input.signal);
       await replaceCloudAgentContext(input, input.context);
+      if (input.wakeup) {
+        await api.request(
+          wakeupEntry(input.sessionId),
+          input.wakeup.instruction === null
+            ? { method: 'DELETE', signal: input.signal }
+            : { method: 'PUT', body: { value: input.wakeup.instruction }, signal: input.signal }
+        );
+      }
       await post(
         `${kilo2SessionPath(input.sessionId)}/prompt`,
         {
@@ -258,7 +474,7 @@ export function createKilo2Harness(options: {
           files: input.parts
             ?.filter(part => part.type === 'file')
             .map(part => ({ uri: part.url, name: part.filename })),
-          delivery: 'steer',
+          delivery: input.wakeup?.firing ? 'queue' : 'steer',
         },
         input.signal
       );
@@ -289,16 +505,22 @@ export function createKilo2Harness(options: {
     },
     async answer({ reply, directory, signal }) {
       if (reply.action === 'permission') {
-        const pending = z
-          .array(kilo2PermissionSchema)
-          .parse(await api.data(`/api/permission/request?${locationQuery(directory)}`, { signal }));
+        const pending = await reads.getPermissions(directory, signal);
         const request = pending.find(item => item.id === reply.permissionId);
         if (!request) return false;
-        await post(
-          `${kilo2SessionPath(request.sessionID)}/permission/${encodeURIComponent(request.id)}/reply`,
-          { decision: reply.response, ...(reply.message ? { message: reply.message } : {}) },
-          signal
-        );
+        try {
+          await post(
+            `${kilo2SessionPath(request.sessionID)}/permission/${encodeURIComponent(request.id)}/reply`,
+            { decision: reply.response, ...(reply.message ? { message: reply.message } : {}) },
+            signal
+          );
+        } catch (error) {
+          if (error instanceof Kilo2HttpError && error.status === 404) {
+            const pending = await reads.getPermissions(directory, signal);
+            if (!pending.some(item => item.id === reply.permissionId)) return false;
+          }
+          throw error;
+        }
       } else {
         const pending = z
           .array(kilo2FormSchema)
@@ -415,11 +637,14 @@ export function createKilo2Harness(options: {
       );
     },
     async generateCommitMessage(input) {
+      const query = locationQuery(input.path);
+      // Model reads wait for location plugins; RPC dispatch no longer does.
+      await api.request(`/api/model/default?${query}`, { signal: input.signal });
       const result = z
         .object({ output: z.object({ message: z.string() }) })
         .parse(
           await post(
-            `/api/rpc/kilocode.commit-message/generate?${locationQuery(input.path)}`,
+            `/api/rpc/kilocode.commit-message/generate?${query}`,
             { input: { path: input.path } },
             input.signal
           )
@@ -432,6 +657,8 @@ export function createKilo2Harness(options: {
       ...reads,
       getBackgroundActivity: (id, directory, signal) =>
         readKilo2BackgroundActivity(api, id, directory, signal),
+      getAgentBoard: (id, directory, signal, onDiagnostic) =>
+        readKilo2AgentBoard(api, id, directory, signal, onDiagnostic),
     },
     terminals,
     worktree: {
@@ -465,10 +692,7 @@ export function createKilo2Harness(options: {
         await remove(kilo2SessionPath(id));
       },
       async closeTerminals(directory) {
-        const ptys = z
-          .array(ptySchema)
-          .parse(await api.data(`/api/pty?${locationQuery(directory)}`));
-        for (const pty of ptys) await terminals.deletePty(pty.id, directory);
+        await kilo2Terminals.closeDirectory(directory);
       },
       async disposeDirectory(directory) {
         // V2 locations are process-owned caches. Cloud removes the directory after

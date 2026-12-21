@@ -7,6 +7,7 @@ import type {
 } from '../../src/shared/remote-mcp';
 import type { RemoteMcpServerDraft } from '../../src/shared/remote-mcp-storage';
 import { upsertRemoteMcpServer } from '../../src/shared/remote-mcp-storage';
+import { normalizeRemoteMcpUrl } from '../../src/shared/remote-mcp-url';
 
 export const getConnectButtonLabel = (status: RemoteMcpStatus): 'Connect' | 'Refresh' =>
   status === 'untested' || status === 'needs_auth' ? 'Connect' : 'Refresh';
@@ -19,6 +20,19 @@ export const getConnectButtonLabel = (status: RemoteMcpStatus): 'Connect' | 'Ref
 export const needsCredentials = (server: RemoteMcpServer): boolean =>
   server.status === 'needs_auth' && server.auth.type !== 'oauth';
 
+/*
+ * Saved credentials belong to the server they were entered for, so a server
+ * whose URL was re-pointed has to drop them. A URL that does not normalize
+ * fails the save anyway, so it compares as changed.
+ */
+export const isSameRemoteMcpUrl = (left: string, right: string): boolean => {
+  try {
+    return normalizeRemoteMcpUrl(left) === normalizeRemoteMcpUrl(right);
+  } catch {
+    return false;
+  }
+};
+
 const buildAuth = (
   fields: {
     authType: 'none' | 'bearer' | 'header' | 'oauth';
@@ -26,14 +40,19 @@ const buildAuth = (
     headerName: string;
     headerValue: string;
   },
-  existingAuth?: RemoteMcpAuth
+  existingAuth?: RemoteMcpAuth,
+  preserveSavedCredentials = false
 ): RemoteMcpAuth => {
   switch (fields.authType) {
     case 'bearer': {
       if (fields.bearerToken.length > 0) {
         return { token: fields.bearerToken, type: 'bearer' };
       }
-      if (existingAuth?.type === 'bearer' && existingAuth.token !== undefined) {
+      if (
+        preserveSavedCredentials &&
+        existingAuth?.type === 'bearer' &&
+        existingAuth.token !== undefined
+      ) {
         return { token: existingAuth.token, type: 'bearer' };
       }
       return { type: 'bearer' };
@@ -42,7 +61,11 @@ const buildAuth = (
       if (fields.headerValue.length > 0) {
         return { headerName: fields.headerName, headerValue: fields.headerValue, type: 'header' };
       }
-      if (existingAuth?.type === 'header' && existingAuth.headerValue !== undefined) {
+      if (
+        preserveSavedCredentials &&
+        existingAuth?.type === 'header' &&
+        existingAuth.headerValue !== undefined
+      ) {
         return {
           headerName: fields.headerName,
           headerValue: existingAuth.headerValue,
@@ -52,6 +75,13 @@ const buildAuth = (
       return { headerName: fields.headerName, type: 'header' };
     }
     case 'oauth': {
+      if (
+        preserveSavedCredentials &&
+        existingAuth?.type === 'oauth' &&
+        existingAuth.oauth !== undefined
+      ) {
+        return { oauth: existingAuth.oauth, type: 'oauth' };
+      }
       return { type: 'oauth' };
     }
     case 'none': {
@@ -72,10 +102,15 @@ export const buildDraftFromForm = (
     allowInSafeMode: boolean;
     id?: string;
   },
-  existingAuth?: RemoteMcpAuth
+  existingAuth?: RemoteMcpAuth,
+  existingUrl?: string
 ): RemoteMcpServerDraft => ({
   allowInSafeMode: fields.allowInSafeMode,
-  auth: buildAuth(fields, existingAuth),
+  auth: buildAuth(
+    fields,
+    existingAuth,
+    existingUrl !== undefined && isSameRemoteMcpUrl(fields.url, existingUrl)
+  ),
   displayName: fields.displayName,
   enabled: fields.enabled,
   url: fields.url,

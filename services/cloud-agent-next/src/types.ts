@@ -1,7 +1,13 @@
+import type { PersonalRuntimeControlAuthority } from './personal-runtime-control.js';
+import type { WorktreeChatAdmission } from './worktree-chat-admission.js';
 import type { SessionId } from './types/ids.js';
 import type { EnvironmentBuild } from './environment-build/environment-build-do.js';
+import type { AwsStackProxy } from './aws-stack-proxy/aws-stack-proxy-do.js';
+import type { PreviewTunnel } from './preview-tunnel/preview-tunnel-do.js';
 import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
+import type { BotWorkGrant } from './bot-work-grant.js';
+import type { WebhookRuntimeAdmissionBinding } from '@kilocode/uts-contracts';
 import type {
   GitHubBrokerRejectionProvenance,
   GitHubRepositoryAuthorizationFailureReason,
@@ -11,13 +17,13 @@ import type { AccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-a
 import type { UserKiloFacade } from './kilo-facade/user-kilo-facade.js';
 import type { SandboxControlV2 as SandboxControl } from './control-plane/sandbox/sandbox-do.js';
 import type { SandboxSessionV2 as SandboxSession } from './control-plane/session/session-do.js';
-import type { VercelSnapshotBuild } from './persistence/VercelSnapshotBuild.js';
+import type { CloudAgentWorkspaceDO } from './control-plane/workspace/workspace-do.js';
 import type { SandboxContainers } from './sandbox-containers/SandboxContainers.js';
 import type { StreamTicketNonceDO } from './persistence/StreamTicketNonceDO.js';
 // Type-only exception to "no reverse import from production code": erased at
 // build time, so it cannot make the e2e sink reachable or ship e2e code.
 import type { E2eCallbackSink } from './persistence/E2eCallbackSink.js';
-import type { CallbackJob } from './callbacks/index.js';
+import type { CallbackQueueJob } from './callbacks/types.js';
 import { AGENT_SANDBOX_PROVIDERS, type AgentSandboxProvider } from './shared/sandbox-provider.js';
 import type { NotificationsBinding } from './notifications-binding.js';
 import type { SessionIngestBinding } from './session-ingest-binding.js';
@@ -26,13 +32,17 @@ import type {
   ContainerUsageRpcMethods,
 } from '@kilocode/container-usage';
 import type { SecretBinding } from './auth.js';
+import type { MintBinding } from '@kilocode/service-token-client';
+import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
+import type { UtsTicketRedeemerBinding } from '@kilocode/worker-uts-auth/ticket';
+import type { GcpFederatedBinding } from '@kilocode/encryption';
 import * as z from 'zod';
 import { Limits } from './schema.js';
 import { SESSION_ID_RE } from './shared/protocol.js';
-import {
-  CONTROL_RUNTIME_RESERVED_ENV_VARS,
-  PNPM_STORE_ENV_VAR,
-} from './shared/runtime-environment.js';
+import { findReservedEnvVarName, RESERVED_ENV_VARS_MESSAGE } from './shared/runtime-environment.js';
+import type { HostedTenant } from './hosted-tenant.js';
+import type { SessionMetadata } from './persistence/session-metadata.js';
 
 export const sessionIdSchema = z.string().regex(SESSION_ID_RE, 'Invalid session ID format');
 
@@ -104,14 +114,6 @@ export function parseManagedBitbucketCloneUrl(
   return parseBitbucketCloudCloneUrl(repositoryUrl, true);
 }
 
-export const RESERVED_ENV_VARS = [
-  'HOME',
-  'SESSION_ID',
-  'SESSION_HOME',
-  PNPM_STORE_ENV_VAR,
-  ...CONTROL_RUNTIME_RESERVED_ENV_VARS,
-] as const;
-
 export const envVarsSchema = z
   .record(
     z.string().max(Limits.MAX_ENV_VAR_KEY_LENGTH),
@@ -120,15 +122,9 @@ export const envVarsSchema = z
   .refine(obj => Object.keys(obj).length <= Limits.MAX_ENV_VARS, {
     message: `Maximum ${Limits.MAX_ENV_VARS} environment variables allowed`,
   })
-  .refine(
-    obj => {
-      const keys = Object.keys(obj);
-      return !keys.some(key => (RESERVED_ENV_VARS as readonly string[]).includes(key));
-    },
-    {
-      message: `Cannot set reserved environment variables: ${RESERVED_ENV_VARS.join(', ')}. These are managed by the system.`,
-    }
-  );
+  .refine(obj => findReservedEnvVarName(Object.keys(obj)) === undefined, {
+    message: RESERVED_ENV_VARS_MESSAGE,
+  });
 
 /** Unique identifier for a sandbox (container). Covers hash-based prefixes, per-session IDs, and legacy `__`-delimited formats. */
 export type SandboxId =
@@ -221,6 +217,32 @@ export type GitAuthorConfig = {
   email: string;
 };
 
+/**
+ * The personal commit-signing identity a GitHub session capability may carry.
+ * The private key stays in `git-token-service`; this is the verified public half.
+ */
+export type GitHubCommitSigningGrant = {
+  authorizationId: string;
+  connectionGeneration: string;
+  signingKeyVersion: number;
+  publicKey: string;
+  email: string;
+};
+
+type BrokerGitHubCommitSigningGrant = GitHubCommitSigningGrant & {
+  /** Included by older `git-token-service` builds; never stored in session grants. */
+  githubUserId?: string;
+};
+
+/** The dedicated `GitCommitSigningRPCEntrypoint` of `git-token-service`. */
+export type GitCommitSigner = {
+  signGitCommit(params: {
+    capability: string;
+    outboundContainerId: string;
+    commitBytes: Uint8Array;
+  }): Promise<{ success: true; signature: string } | { success: false; reason: string }>;
+};
+
 type ManagedGitHubAuthParams = {
   accessPurpose?: 'workflow' | 'agent';
   githubRepo: string;
@@ -238,6 +260,8 @@ type GetCloudAgentAuthForRepoResult =
       accountLogin: string;
       appType: 'standard' | 'lite';
       source: 'user' | 'installation';
+      /** The owner organization of the resolved installation; absent on an older broker. */
+      ownedByOrganizationId?: string | null;
       gitAuthor: GitAuthorConfig;
       commitCoAuthor?: GitAuthorConfig;
       fallbackReason?: ManagedGitHubFallbackReason;
@@ -245,6 +269,7 @@ type GetCloudAgentAuthForRepoResult =
   | {
       success: false;
       reason: GitHubRepositoryAuthorizationFailureReason | 'repository_permissions_unavailable';
+      rejectionProvenance?: GitHubBrokerRejectionProvenance;
     };
 
 type IssueGitHubSessionCapabilityResult =
@@ -252,12 +277,17 @@ type IssueGitHubSessionCapabilityResult =
       success: true;
       capability: string;
       permissionScope?: 'repository';
+      readOnly?: true;
+      integrationId?: string;
+      repositoryId?: number;
+      ownedByOrganizationId?: string | null;
       installationId: string;
       accountLogin: string;
       appType: 'standard' | 'lite';
       source: 'user' | 'installation';
       gitAuthor: GitAuthorConfig;
       commitCoAuthor?: GitAuthorConfig;
+      gitSigning?: BrokerGitHubCommitSigningGrant;
       fallbackReason?: ManagedGitHubFallbackReason;
     }
   | {
@@ -266,7 +296,9 @@ type IssueGitHubSessionCapabilityResult =
       reason:
         | GitHubRepositoryAuthorizationFailureReason
         | 'capability_configuration_error'
-        | 'repository_permissions_unavailable';
+        | 'repository_permissions_unavailable'
+        | 'github_installation_token_rejected'
+        | 'github_ip_allow_list';
     };
 
 type RedeemGitHubSessionCapabilityResult =
@@ -274,6 +306,7 @@ type RedeemGitHubSessionCapabilityResult =
       success: true;
       /** Null means the request is forwarded anonymously. */
       authorization: string | null;
+      readOnly?: true;
       installationId?: string;
       source?: 'user' | 'installation';
       appType?: 'standard' | 'lite';
@@ -398,89 +431,228 @@ type RedeemBitbucketSessionCapabilityResult =
         | 'source_unavailable';
     };
 
+type HostedGitHubRepositoryScope = {
+  userId: string;
+  organizationId: string;
+  integrationId: string;
+  primaryRepo: string;
+};
+
+type HostedGitHubRepositoryIdentity = { id: number; fullName: string };
+
+type HostedGitHubRepositoryFailure = {
+  success: false;
+  reason: HostedGitHubRepositoryFailureReason;
+};
+
+export type HostedGitHubRepositoryFailureReason =
+  | 'access_denied'
+  | 'repository_unavailable'
+  | 'temporarily_unavailable';
+
+/**
+ * The `git-token-service` RPC binding. Every method takes the caller's STS service token as its
+ * trailing `auth` argument (see `git-token-rpc-auth.ts`); a deployment that cannot mint omits it.
+ */
 export type GitTokenService = {
+  listHostedWorkspaceGitHubRepositories?(
+    params: HostedGitHubRepositoryScope & { page: number },
+    auth?: string
+  ): Promise<
+    | {
+        success: true;
+        repositories: (HostedGitHubRepositoryIdentity & { private: boolean })[];
+        nextPage?: number;
+      }
+    | HostedGitHubRepositoryFailure
+  >;
+  resolveHostedWorkspaceGitHubRepositories?(
+    params: HostedGitHubRepositoryScope & { additionalRepositoryIds: number[] },
+    auth?: string
+  ): Promise<
+    | {
+        success: true;
+        primary: HostedGitHubRepositoryIdentity;
+        additional: HostedGitHubRepositoryIdentity[];
+      }
+    | HostedGitHubRepositoryFailure
+  >;
   authorizeCloudAgentGitHubRepo?(
-    params: Omit<ManagedGitHubAuthParams, 'allowUserAuthorization'>
+    params: Omit<ManagedGitHubAuthParams, 'allowUserAuthorization'>,
+    auth?: string
   ): Promise<GitHubRepositoryAuthorizationResult>;
-  getTokenForRepo(params: {
-    githubRepo: string;
-    userId: string;
-    orgId?: string;
-    expectedIntegrationId?: string;
-  }): Promise<GetTokenForRepoResult>;
-  getToken(installationId: string, appType?: 'standard' | 'lite'): Promise<string>;
+  getTokenForRepo(
+    params: {
+      githubRepo: string;
+      userId: string;
+      orgId?: string;
+      expectedIntegrationId?: string;
+    },
+    auth?: string
+  ): Promise<GetTokenForRepoResult>;
+  getToken(
+    installationId: string,
+    appType?: 'standard' | 'lite',
+    expectedIntegrationId?: string,
+    allowAuthenticationRecovery?: boolean,
+    auth?: string
+  ): Promise<string>;
   getCloudAgentAuthForRepo?(
-    params: ManagedGitHubAuthParams
+    params: ManagedGitHubAuthParams,
+    auth?: string
   ): Promise<GetCloudAgentAuthForRepoResult>;
+  supportsReadOnlyGitHubSessionCapability?(): Promise<true>;
   issueGitHubSessionCapability(
     params: ManagedGitHubAuthParams & {
       outboundContainerId: string;
       permissionScope?: 'repository';
-    }
+      readOnly?: true;
+      repositoryId?: number;
+    },
+    auth?: string
   ): Promise<IssueGitHubSessionCapabilityResult>;
-  redeemGitHubSessionCapability(params: {
-    capability: string;
-    outboundContainerId: string;
-    requestMethod: string;
-    requestUrl: string;
-  }): Promise<RedeemGitHubSessionCapabilityResult>;
-  getGitLabToken(params: {
-    userId: string;
-    orgId?: string;
-    repositoryUrl?: string;
-    createdOnPlatform?: string;
-  }): Promise<GetGitLabTokenResult>;
-  getBitbucketToken?(params: {
-    userId: string;
-    orgId: string;
-    expectedIntegrationId?: string;
-    workspaceUuid: string;
-    repositoryUuid: string;
-    repositoryUrl: string;
-  }): Promise<GetBitbucketTokenResult>;
-  issueGitLabSessionCapability(params: {
-    gitUrl: string;
-    userId: string;
-    outboundContainerId: string;
-    orgId?: string;
-    createdOnPlatform?: string;
-  }): Promise<IssueGitLabSessionCapabilityResult>;
-  redeemGitLabSessionCapability(params: {
-    capability: string;
-    outboundContainerId: string;
-    requestMethod: string;
-    requestUrl: string;
-  }): Promise<RedeemGitLabSessionCapabilityResult>;
-  issueBitbucketSessionCapability?(params: {
-    userId: string;
-    orgId: string;
-    outboundContainerId: string;
-    expectedIntegrationId?: string;
-    workspaceUuid: string;
-    repositoryUuid: string;
-    repositoryUrl: string;
-  }): Promise<IssueBitbucketSessionCapabilityResult>;
-  redeemBitbucketSessionCapability?(params: {
-    capability: string;
-    outboundContainerId: string;
-    requestMethod: string;
-    requestUrl: string;
-  }): Promise<RedeemBitbucketSessionCapabilityResult>;
+  redeemGitHubSessionCapability(
+    params: {
+      capability: string;
+      outboundContainerId: string;
+      requestMethod: string;
+      requestUrl: string;
+      requestContentType?: string;
+      requestBody?: Uint8Array;
+    },
+    auth?: string
+  ): Promise<RedeemGitHubSessionCapabilityResult>;
+  getGitLabToken(
+    params: {
+      userId: string;
+      orgId?: string;
+      repositoryUrl?: string;
+      createdOnPlatform?: string;
+    },
+    auth?: string
+  ): Promise<GetGitLabTokenResult>;
+  getBitbucketToken?(
+    params: {
+      userId: string;
+      orgId: string;
+      expectedIntegrationId?: string;
+      workspaceUuid: string;
+      repositoryUuid: string;
+      repositoryUrl: string;
+    },
+    auth?: string
+  ): Promise<GetBitbucketTokenResult>;
+  issueGitLabSessionCapability(
+    params: {
+      gitUrl: string;
+      userId: string;
+      outboundContainerId: string;
+      orgId?: string;
+      createdOnPlatform?: string;
+    },
+    auth?: string
+  ): Promise<IssueGitLabSessionCapabilityResult>;
+  redeemGitLabSessionCapability(
+    params: {
+      capability: string;
+      outboundContainerId: string;
+      requestMethod: string;
+      requestUrl: string;
+    },
+    auth?: string
+  ): Promise<RedeemGitLabSessionCapabilityResult>;
+  issueBitbucketSessionCapability?(
+    params: {
+      userId: string;
+      orgId: string;
+      outboundContainerId: string;
+      expectedIntegrationId?: string;
+      workspaceUuid: string;
+      repositoryUuid: string;
+      repositoryUrl: string;
+      reviewScope?: { pullRequestId?: number };
+    },
+    auth?: string
+  ): Promise<IssueBitbucketSessionCapabilityResult>;
+  redeemBitbucketSessionCapability?(
+    params: {
+      capability: string;
+      outboundContainerId: string;
+      requestMethod: string;
+      requestUrl: string;
+    },
+    auth?: string
+  ): Promise<RedeemBitbucketSessionCapabilityResult>;
 };
 
 export type Env = {
   AI?: Ai;
+  /** Production-only `federated_credentials` binding for GCP Cloud KMS; absent in dev. */
+  KMS_GCP?: GcpFederatedBinding;
+  /**
+   * Deployment environment for runtime-token admission checks; the web app
+   * mints control tokens with the same value (`process.env.NODE_ENV`),
+   * production with the top-level config and development with `env.dev`.
+   */
+  ENVIRONMENT?: string;
+  /**
+   * Development-only fault seam for the Session DO send
+   * (`session/session-send-rpc.ts`): `once` raises the confirmed platform reset
+   * after the first real send, `twice` after the replay too. Ignored unless
+   * `ENVIRONMENT` is `development`.
+   */
+  DEV_FAULT_SESSION_SEND_RESET?: 'once' | 'twice';
+  CLOUD_WAKEUP_ORG_IDS?: string;
+  LOCAL_CLOUD_WAKEUPS?: string;
+  /**
+   * Default-off rollout gate for the dedicated `compute_account_limit_reached`
+   * failure classification on a BYOC AWS account quota. Set to exact `1` only
+   * after compatible report-queue and report-outbox readers are deployed.
+   */
+  CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE?: string;
+  /** `uts` mints UTS runtime handles; unset or `legacy` keeps Worker-signed handles. */
+  RUNTIME_HANDLE_ISSUER?: string;
+  /** `uts` dispatches the C5 sandbox grant; unset or `legacy` keeps the backing token. */
+  SANDBOX_GRANT_ISSUER?: string;
+  WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
+  UTS_FEED?: UtsFeedBinding;
+  /** UTS `TicketRedeemer` entrypoint, `props.caller` = this Worker's name. */
+  UTS_TICKET_REDEEMER?: UtsTicketRedeemerBinding;
+  /**
+   * Where every runtime secret read goes outside production: `secrets-store` (the bindings below)
+   * or `sts` (the bundle over the `STS` binding). Absent means `secrets-store`. Production ignores
+   * it and always reads STS; see secrets.ts. Never read the credential fields below directly.
+   */
+  SECRETS_SOURCE?: string;
+  /**
+   * STS `SecretsBroker` binding (services/sts/policy/cloud-agent-next.yaml): serves the runtime
+   * secret bundle (secrets.ts) and mints the outbound service tokens (web-internal-auth.ts,
+   * callbacks/callback-auth.ts). Absent until the deployment binds it.
+   */
+  STS_BROKER_CALLER_HMAC_KEY?: string;
+  STS?: BundleBinding & MintBinding;
+  /**
+   * Public Sentry DSN, read synchronously by the Sentry SDK and the egress hostname check.
+   * Production sets this in Wrangler vars.
+   */
+  CLOUD_AGENT_SENTRY_DSN?: string;
+  CLOUD_AGENT_SENTRY_ENVIRONMENT?: string;
+  CF_VERSION_METADATA?: { id: string };
   CONTAINER_BILLING_HEARTBEAT_SECONDS?: string;
   /** Durable Object namespace for sandbox-scoped wrapper call-home control */
   SANDBOX_CONTROL: DurableObjectNamespace<SandboxControl>;
-  /** Durable Object namespace for organization-scoped BYOC runtime snapshot builds. */
-  VERCEL_SNAPSHOT_BUILD?: DurableObjectNamespace<VercelSnapshotBuild>;
   /** Durable Object namespace for control-plane sessions */
   SANDBOX_SESSION: DurableObjectNamespace<SandboxSession>;
+  /** One Cloud Agent authority and child registry per workspace (`ownerId:workspace_<uuid>`). */
+  CLOUD_AGENT_WORKSPACE: DurableObjectNamespace<CloudAgentWorkspaceDO>;
   /** Durable Object namespace for DO-managed Cloudflare containers (control-plane only) */
   SANDBOX_CONTAINERS: DurableObjectNamespace<SandboxContainers>;
   /** One environment build coordinator per repository environment id. */
   ENVIRONMENT_BUILD: DurableObjectNamespace<EnvironmentBuild>;
+  /** One preview tunnel per sandbox allocation, named `<sandboxId>:<allocationId>`. */
+  PREVIEW_TUNNEL: DurableObjectNamespace<PreviewTunnel>;
+  /** One egress authority per AWS stack, named by its installation ID. */
+  AWS_STACK_PROXY: DurableObjectNamespace<AwsStackProxy>;
   /** Durable Object namespace for per-user Kilo SDK facade coordination */
   USER_KILO_FACADE: DurableObjectNamespace<UserKiloFacade>;
   /** Durable Object namespace for one-time stream/terminal ticket nonce consumption */
@@ -490,36 +662,46 @@ export type Env = {
   /** Service binding for the session ingest worker */
   SESSION_INGEST: SessionIngestBinding;
   SESSION_SYNC?: Fetcher;
+  SECURITY_AUTO_ANALYSIS?: Fetcher;
   CONTAINER_USAGE_METER: ContainerUsageRpcMethods & ContainerBillingStatusRpcMethods;
-  /** Shared secret for internal service-to-service authentication */
-  INTERNAL_API_SECRET_PROD: SecretsStoreSecret;
+  /** Outbound internal-auth secret; read through readCloudAgentNextStoreSecret (secrets.ts). */
+  INTERNAL_API_SECRET_PROD?: SecretsStoreSecret;
   /** R2 bucket for storing session logs */
   R2_BUCKET: R2Bucket;
+  /** Private R2 bucket for workspace artifacts synchronized from `/artifacts`. */
+  WORKSPACE_ARTIFACTS_BUCKET: R2Bucket;
+  /** Bucket name used as the S3 bucket in presigned artifact download URLs. */
+  WORKSPACE_ARTIFACTS_BUCKET_NAME?: string;
   /** Runtime startup requires this private artifact bucket; missing configuration fails preflight. */
   RUNTIME_RELEASE_BUCKET?: R2Bucket;
   RUNTIME_STARTUP_MODE?: string;
   NATIVE_RUNTIME_IMAGE?: string;
-  /** Retired rollout setting, retained only to reject stale deployment configuration. */
-  RUNTIME_INTERACTIVE_ORG_IDS?: string;
   /** SHA-256 of the private R2 descriptor; existing allocations can retain inline JSON. */
   RUNTIME_RELEASE_DESCRIPTOR?: string;
-  /** Comma-separated org UUIDs whose new downloaded cloud-agent-web sandboxes run Kilo v2. */
+  /** Comma-separated org UUIDs, or `*` for all accounts' new cloud-agent-web sandboxes. */
   RUNTIME_KILO2_ORG_IDS?: string;
+  /** Comma-separated org UUIDs, or `*`, that select Kilo v2 from every session origin. */
+  RUNTIME_KILO2_ALL_SESSION_ORG_IDS?: string;
   /** The v2 release for `RUNTIME_KILO2_ORG_IDS`, in the same form as `RUNTIME_RELEASE_DESCRIPTOR`. */
   RUNTIME_RELEASE_DESCRIPTOR_KILO2?: string;
   /** Queue for callback messages (optional - supports incremental rollout) */
-  CALLBACK_QUEUE?: Queue<CallbackJob>;
+  CALLBACK_QUEUE?: Queue<CallbackQueueJob>;
   /** Dedicated best-effort Cloud Agent reporting queue. */
   CLOUD_AGENT_REPORT_QUEUE: Queue<CloudAgentQueueReport>;
   /** Service binding for centralized git token generation */
   GIT_TOKEN_SERVICE: GitTokenService;
+  /**
+   * Dedicated personal commit-signing entrypoint. The caller supplies only the
+   * sealed capability, the container id and the raw commit bytes.
+   */
+  GIT_COMMIT_SIGNER: GitCommitSigner;
   /** Service binding for dispatching push notifications */
   NOTIFICATIONS: NotificationsBinding;
   /** GitHub Lite App slug for git commit attribution (e.g., 'kiloconnect-lite') */
   GITHUB_LITE_APP_SLUG?: string;
   /** GitHub Lite App bot user ID for git commit email */
   GITHUB_LITE_APP_BOT_USER_ID?: string;
-  /** Shared secret for JWT token validation */
+  /** Shared secret for JWT token validation; read through readCloudAgentNextSecret (secrets.ts). */
   NEXTAUTH_SECRET: SecretBinding;
   /** Comma-separated allowed Origins for the /stream and /terminal WebSocket connections */
   WS_ALLOWED_ORIGINS?: string;
@@ -539,27 +721,65 @@ export type Env = {
   REAPER_INTERVAL_MS?: string;
   /** Kilo server idle timeout override (ms) - defaults to 15 minutes */
   KILO_SERVER_IDLE_TIMEOUT_MS?: string;
-  /** Shared secret for backend-to-backend authentication (prepareSession/updateSession) */
+  /**
+   * Inbound `x-internal-api-key` secret (prepareSession/updateSession); read through
+   * readCloudAgentNextSecret (secrets.ts). Distinct from the outbound store copy above.
+   */
   INTERNAL_API_SECRET?: string;
+  /** The one STS environment (`env` claim and issuer) service tokens must carry. */
+  STS_ENVIRONMENT?: string;
+  /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
+  STS_ISSUER?: string;
   /** Worker base URL for building WebSocket ingest endpoint */
   WORKER_URL?: string;
-  /** Sandbox control transport; local dev uses RPC for streaming backup restores */
-  SANDBOX_TRANSPORT?: 'http' | 'websocket' | 'rpc';
   /**
    * RSA private key for decrypting encrypted secrets from agent environment profiles.
    * Required when using encryptedSecrets feature. PEM format (base64-encoded).
+   * Read through readCloudAgentNextSecret (secrets.ts).
    */
   AGENT_ENV_VARS_PRIVATE_KEY?: string;
   /** GitHub App slug for git commit attribution (e.g., 'kiloconnect') */
   GITHUB_APP_SLUG?: string;
   /** GitHub App bot user ID for git commit email (e.g., '240665456') */
   GITHUB_APP_BOT_USER_ID?: string;
+  /** Legacy comma-separated organization UUIDs; remove after the organization flags are enabled. */
+  GITHUB_EGRESS_ORG_IDS?: string;
+  /** The shared GitHub egress HTTPS origin for the hosted-workspace pull-request read. */
+  GITHUB_EGRESS_ORIGIN?: string;
   /** 'true' skips blocked-account admission and the meter's concurrent-container cap marker. Disposable e2e Workers only. */
   CLOUD_AGENT_CONTAINER_CONCURRENCY_DISABLED?: string;
-  /** User or organization IDs enrolled in customer-paid Vercel compute. */
-  BYOC_VERCEL_IDS?: string;
+  /** User or organization IDs enrolled in the AWS BYOC MVP. `org:*` enrolls every organization. */
+  BYOC_AWS_IDS?: string;
+  /**
+   * How long a stopped BYOC EC2 workspace with no interactive session keeps its
+   * retained root disk before the Worker releases it, in milliseconds. Unset or
+   * invalid keeps 10 minutes.
+   */
+  BYOC_RETAINED_DISK_IDLE_MS?: string;
+  /**
+   * How long a stopped BYOC EC2 workspace with an interactive session keeps its
+   * retained root disk before the Worker releases it, in milliseconds. Unset or
+   * invalid keeps 14 days.
+   */
+  BYOC_RETAINED_INTERACTIVE_DISK_IDLE_MS?: string;
+  /** Bootstrap principal credentials. Its only permission is assuming the fixed Kilo role. */
+  AWS_BYOC_CREDENTIALS?: string;
+  AWS_BYOC_KILO_ROLE_ARN?: string;
+  /** Versioned Wrangler configuration for the approved host AMIs and the current BYOC release. */
+  AWS_EC2_BYOC_CONFIG?: unknown;
+  /** Legacy release manifest, used until Wrangler config is set and by local dev. */
+  AWS_EC2_BYOC_RELEASE?: string;
+  /** Legacy approved host AMIs for existing stacks and local dev. */
+  AWS_EC2_HOST_AMI_IDS?: string;
   /** Comma-separated user or org IDs allowed to pick a sandbox destination. `*` includes personal. */
   SANDBOX_SELECTION_IDS?: string;
+  /**
+   * Comma-separated user or org ids (or `*`) that may use the `/v1` Sandbox API and its compute.
+   * Empty or absent keeps the API off. A plain Worker secret, never a dashboard variable.
+   */
+  SANDBOX_V1_ENABLED_IDS?: string;
+  /** Comma-separated ids (or `*`) allowed managed containers compute without a paid record. */
+  SANDBOX_V1_MANAGED_COMPUTE_IDS?: string;
   /**
    * Wrapper-side tool/server memory cgroup partition configuration. See
    * MEMORY_CGROUPS_PLAN.md (W4).
@@ -570,16 +790,17 @@ export type Env = {
   TOOL_CGROUP_OOM_GROUP?: string;
   TOOL_CGROUP_CPU_WEIGHT?: string;
   TOOL_CGROUP_SERVER_CPU_WEIGHT?: string;
-  VERCEL_SANDBOX_RUNTIME?: string;
-  VERCEL_SANDBOX_INITIAL_TIMEOUT_MS?: string;
-  VERCEL_SANDBOX_EXTEND_DURATION_MS?: string;
-  /** Comma-separated user or organization IDs allowed workspace snapshots; `*` includes everyone. */
-  WORKSPACE_SNAPSHOT_IDS?: string;
+  /**
+   * Comma-separated user or paying organization IDs whose sandboxes require the runtime proxy
+   * origin proof. `*` includes all owners on providers whose egress adds the proof.
+   * Empty or unset enforces nothing.
+   */
+  RUNTIME_PROXY_ORIGIN_ENFORCE_IDS?: string;
   /** R2 endpoint for S3-compatible API access (presigned URL generation) */
   R2_ENDPOINT?: string;
-  /** R2 read-only access key ID for downloading image attachments */
+  /** R2 read-only access key ID for attachment downloads; read through the pair reader in secrets.ts. */
   R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID?: string;
-  /** R2 read-only secret access key for downloading image attachments */
+  /** R2 read-only secret access key; read through readCloudAgentNextSecret (secrets.ts). */
   R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY?: string;
   /** R2 bucket name for image attachments */
   R2_ATTACHMENTS_BUCKET?: string;
@@ -599,17 +820,57 @@ export type Env = {
 export type ValidatedSessionAccess = AccessibleCloudAgentSession & {
   kiloUserId: string;
   cloudAgentSessionId: string;
+  /** Session DO metadata already verified while authorizing the request, when available. */
+  sessionMetadata?: SessionMetadata | null;
 };
 
 /** tRPC context passed to all procedures */
 export type TRPCContext = {
   cloudAgentAuthority?: CloudAgentAuthority;
+  botWorkGrant?: BotWorkGrant;
+  utsSessionReaderUserId?: string;
+  /** True for a direct UTS read grant restricted to the caller's personal tenant. */
+  utsPersonalSessionReader?: boolean;
+  /** The organization a scoped UTS read named; absent for a personal read. */
+  utsSessionReaderOrganizationId?: string;
+  utsOrgPendingInteractionsOrganizationId?: string;
+  /** The verified write grant for the UTS-only billing endpoint, never a runtime token. */
+  utsWriteBearer?: string;
+  /** The verified write grant that prepared a session whose runtime custody is being established. */
+  utsPrepareBearer?: string;
+  utsAdmittedModelId?: string;
+  /** The scoped browser-session actor of a personal environment-build read. */
+  utsEnvironmentBuildReadUserId?: string;
+  /** Set only by the opted-in organization-scoped allocation-offers read. */
+  utsAllocationOffersUserId?: string;
+  /** The organization that scope names; `null` never reaches this procedure. */
+  utsAllocationOffersOrganizationId?: string;
+  utsSoleWorktreeDeleteUserId?: string;
+  /** The in-process browser admission of one worktree chat create; it carries no credential. */
+  worktreeChatAdmission?: WorktreeChatAdmission;
+  personalRuntimeControl?: PersonalRuntimeControlAuthority;
+  utsSessionDeleteUserId?: string;
+  utsHostedWorkspaceDeleteUserId?: string;
   env: Env;
+  /**
+   * The invocation's context, so a secret read can hand a bundle revalidation to `waitUntil`
+   * (see secrets.ts). Absent only where a test calls the router outside a Worker invocation.
+   */
+  executionCtx?: SecretsExecutionContext;
   userId: string;
   request: Request;
   authToken: string;
+  /** The organization a verified legacy Kilo bearer is bound to; absent for a personal one. */
+  legacyTokenOrganizationId?: string;
   botId?: string;
+  /** Set only for a hosted CLI token; handlers enforce it against inputs and resources. */
+  hostedTenant?: HostedTenant;
   validatedSessionAccess?: ValidatedSessionAccess;
+  /**
+   * The verified STS workload whose service token admitted this internal procedure; set only by
+   * `internalApiProtectedProcedure`, never from `Authorization` and never a user identity.
+   */
+  internalServiceWorkload?: string;
 };
 
 export type SystemSandboxUsageEvent = {

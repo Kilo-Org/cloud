@@ -225,6 +225,209 @@
       "when": 1793979873424,
       "tag": "0031_routing_selection_evidence",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "6",
+      "when": 1795133175213,
+      "tag": "0032_profile_failure_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1795152485834,
+      "tag": "0033_daily_alias_sync",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1795160874961,
+      "tag": "0034_measurement_revision_tool_evidence",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "6",
+      "when": 1795171285305,
+      "tag": "0035_probe_activation",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "6",
+      "when": 1795172697158,
+      "tag": "0036_concurrent_decider_runs",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "6",
+      "when": 1795175252958,
+      "tag": "0037_summary_costed_cases",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1795191560904,
+      "tag": "0038_clear_zzzax",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "6",
+      "when": 1795197652000,
+      "tag": "0039_router_readiness_epoch",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "6",
+      "when": 1795201236798,
+      "tag": "0040_reclaim_generation",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "6",
+      "when": 1795418314490,
+      "tag": "0041_paid_request_stage_liveness",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "6",
+      "when": 1796567029294,
+      "tag": "0042_kind_senator_kelly",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "6",
+      "when": 1796583586011,
+      "tag": "0043_illegal_iron_man",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "6",
+      "when": 1796682952313,
+      "tag": "0044_chunk_lease_reclaims",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "6",
+      "when": 1797007035452,
+      "tag": "0045_paid_model_requests_pool_payer",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "6",
+      "when": 1797100000000,
+      "tag": "0046_d1_paid_benchmark_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "6",
+      "when": 1797200000000,
+      "tag": "0047_benchmark_profiles_current_status_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "6",
+      "when": 1797300000000,
+      "tag": "0048_benchmark_case_runs_running_admission_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "6",
+      "when": 1797400000000,
+      "tag": "0049_benchmark_profiles_ready_lookup_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "6",
+      "when": 1797500000000,
+      "tag": "0050_d1_query_path_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "6",
+      "when": 1797600000000,
+      "tag": "0051_benchmark_runs_decider_settled_engine_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "6",
+      "when": 1797700000000,
+      "tag": "0052_benchmark_case_runs_settlement_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "6",
+      "when": 1797800000000,
+      "tag": "0053_scheduler_chunks_live_pair_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "6",
+      "when": 1797900000000,
+      "tag": "0054_routing_tables_router_published_at_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "6",
+      "when": 1798000000000,
+      "tag": "0055_scheduler_chunks_run_lane_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "6",
+      "when": 1798100000000,
+      "tag": "0056_paid_billing_outbox_request_pending_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "6",
+      "when": 1798200000000,
+      "tag": "0057_profile_failure_history_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "6",
+      "when": 1798300000000,
+      "tag": "0058_benchmark_profiles_ready_pairs_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "6",
+      "when": 1798400000000,
+      "tag": "0059_client_case_grading_claim_attempts",
+      "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "6",
+      "when": 1798500000000,
+      "tag": "0060_paid_benchmark_quotes_expiry_index",
+      "breakpoints": true
     }
   ]
 }

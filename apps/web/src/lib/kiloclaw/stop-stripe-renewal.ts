@@ -3,8 +3,9 @@ import 'server-only';
 import { insertKiloClawSubscriptionChangeLog } from '@kilocode/db';
 import { kiloclaw_subscriptions } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { client as stripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { and, eq, isNull } from 'drizzle-orm';
+import type Stripe from 'stripe';
 
 import { createKiloClawAdminAuditLog } from './admin-audit-log';
 
@@ -52,9 +53,7 @@ function shouldPreserveScheduledConversion(
   );
 }
 
-function earliestRenewableBoundary(
-  liveSubscription: Awaited<ReturnType<typeof stripeClient.subscriptions.retrieve>>
-) {
+function earliestRenewableBoundary(liveSubscription: Stripe.Subscription) {
   const boundaries = liveSubscription.items.data
     .map(item => item.current_period_end)
     .filter((boundary): boundary is number => Number.isFinite(boundary) && boundary > 0);
@@ -92,6 +91,7 @@ export async function stopKiloClawStripeRenewal({
     throw new KiloClawStripeRenewalMissingLocalSubscriptionError();
   }
 
+  const stripeClient = await getStripeClient();
   const liveSubscription = await stripeClient.subscriptions.retrieve(
     stripeSubscriptionId,
     {},

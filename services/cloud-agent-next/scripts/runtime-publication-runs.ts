@@ -39,8 +39,10 @@ async function readWorkflowRuns(
   token: string,
   workflow: string,
   query: string,
-  request: typeof fetch
+  request: typeof fetch,
+  signal?: AbortSignal
 ): Promise<unknown> {
+  const requestTimeout = AbortSignal.timeout(30_000);
   const response = await request(
     `https://api.github.com/repos/${repository}/actions/workflows/${workflow}/runs?${query}`,
     {
@@ -49,7 +51,7 @@ async function readWorkflowRuns(
         Accept: 'application/vnd.github+json',
         'X-GitHub-Api-Version': '2022-11-28',
       },
-      signal: AbortSignal.timeout(30_000),
+      signal: signal ? AbortSignal.any([signal, requestTimeout]) : requestTimeout,
     }
   );
   if (!response.ok) throw new Error(`${workflow} runs could not be read (${response.status})`);
@@ -58,13 +60,15 @@ async function readWorkflowRuns(
 
 /**
  * Main publication runs titled for the SHA. A re-run keeps its original list position, so pages are
- * read until the list ends. Dispatches on other refs fail admission and never publish.
+ * read until the list ends, or until an active non-skipped attempt makes later runs irrelevant.
+ * Dispatches on other refs fail admission and never publish.
  */
 export async function readPublicationRuns(
   sourceSha: string,
   repository: string,
   token: string,
-  request: typeof fetch = fetch
+  request: typeof fetch = fetch,
+  signal?: AbortSignal
 ): Promise<PublicationRun[]> {
   const title = publicationRunTitle(sourceSha);
   const matches: PublicationRun[] = [];
@@ -75,11 +79,13 @@ export async function readPublicationRuns(
         token,
         PUBLICATION_WORKFLOW,
         `branch=main&per_page=${RUNS_PAGE_SIZE}&page=${page}`,
-        request
+        request,
+        signal
       )
     );
     matches.push(...runs.filter(run => run.display_title === title && run.head_branch === 'main'));
     if (runs.length < RUNS_PAGE_SIZE) break;
+    if (matches.some(run => run.status !== 'completed' && run.conclusion !== 'skipped')) break;
   }
   return matches;
 }
@@ -89,7 +95,8 @@ export async function readCiRuns(
   sourceSha: string,
   repository: string,
   token: string,
-  request: typeof fetch = fetch
+  request: typeof fetch = fetch,
+  signal?: AbortSignal
 ): Promise<CiRun[]> {
   return ciRunsSchema.parse(
     await readWorkflowRuns(
@@ -97,7 +104,8 @@ export async function readCiRuns(
       token,
       CI_WORKFLOW,
       `head_sha=${sourceSha}&event=push&branch=main&per_page=10`,
-      request
+      request,
+      signal
     )
   ).workflow_runs;
 }
@@ -146,12 +154,13 @@ export async function probePublication(
   repository: string,
   token: string,
   waitedMs: number,
-  request: typeof fetch = fetch
+  request: typeof fetch = fetch,
+  signal?: AbortSignal
 ): Promise<string | null> {
-  const runs = await readPublicationRuns(sourceSha, repository, token, request);
+  const runs = await readPublicationRuns(sourceSha, repository, token, request, signal);
   const ciRuns =
     publicationAttempts(runs).length > 0
       ? []
-      : await readCiRuns(sourceSha, repository, token, request);
+      : await readCiRuns(sourceSha, repository, token, request, signal);
   return publicationFailure(sourceSha, runs, ciRuns, waitedMs);
 }

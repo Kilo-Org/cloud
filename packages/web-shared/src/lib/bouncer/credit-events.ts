@@ -4,7 +4,6 @@ import { randomUUID } from 'crypto';
 import { eq } from 'drizzle-orm';
 
 import {
-  bouncerAccountId,
   bouncerWireEventId,
   creditEventWireBody,
   normalizeJa4,
@@ -36,19 +35,6 @@ export function ipCountryFromHeaders(headers?: Headers | null): string | null {
  */
 export function ja4FromHeaders(headers?: Headers | null): string | null {
   return normalizeJa4(headers?.get('x-vercel-ja4-digest')) ?? null;
-}
-
-/**
- * The payer key bouncer uses for an organization charge: the root of the organization family, so a
- * sub-organization is judged as the payer its family is known by.
- */
-export async function organizationBouncerAccountId(
-  userId: string,
-  organizationId: string | null | undefined
-): Promise<string> {
-  if (!organizationId) return bouncerAccountId(userId);
-  const family = await findOrganizationPayerFamily(db, organizationId);
-  return bouncerAccountId(userId, family?.payerRootOrganizationId ?? organizationId);
 }
 
 /**
@@ -144,6 +130,16 @@ export type ChargeAttemptContext = {
   ja4?: string | null;
 };
 
+/** The payload both `enqueueChargeAttempted` and `reportChargeAttempted` accept. */
+export type ChargeAttemptedParams = {
+  /** A stable id, for example derived from the checkout session id, so a retry/reuse dedupes. */
+  eventId: string;
+  flow: CreditFlow;
+  userId: string;
+  orgId?: string | null;
+  amountCents: number;
+} & ChargeAttemptContext;
+
 /**
  * Enqueues one `charge.attempted` on the caller's transaction, with the caller's stable `eventId`.
  * A checkout hook that already holds a transaction (and knows the session id it is charging) uses
@@ -153,14 +149,7 @@ export type ChargeAttemptContext = {
  */
 export async function enqueueChargeAttempted(
   database: BouncerCreditEventOutboxTransaction,
-  params: {
-    /** A stable id, for example derived from the checkout session id, so a retry/reuse dedupes. */
-    eventId: string;
-    flow: CreditFlow;
-    userId: string;
-    orgId?: string | null;
-    amountCents: number;
-  } & ChargeAttemptContext
+  params: ChargeAttemptedParams
 ): Promise<void> {
   await enqueueCreditEvent(database, {
     type: 'charge.attempted',
@@ -190,12 +179,7 @@ export async function enqueueChargeAttempted(
  * use `enqueueChargeAttempted` directly instead, to avoid a second connection.
  */
 export async function reportChargeAttempted(
-  params: {
-    flow: CreditFlow;
-    userId: string;
-    orgId?: string | null;
-    amountCents: number;
-  } & ChargeAttemptContext
+  params: Omit<ChargeAttemptedParams, 'eventId'>
 ): Promise<void> {
   const eventId = randomUUID();
   // The check + insert run in one transaction so the user-row lock serializes with a concurrent

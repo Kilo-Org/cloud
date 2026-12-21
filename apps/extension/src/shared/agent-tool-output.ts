@@ -1,23 +1,35 @@
 import { z } from 'zod';
 import type { AgentToolName } from './agent-conversation';
 
-interface ViewportScreenshotResult {
-  readonly dataUrl: string;
-  readonly mediaType: 'image/jpeg' | 'image/png' | 'image/webp';
-}
+export const viewportScreenshotMediaTypeSchema = z.enum(['image/jpeg', 'image/png', 'image/webp']);
 
-const viewportScreenshotResultSchema = z.object({
+export const viewportScreenshotResultSchema = z.looseObject({
   dataUrl: z.string().refine(value => /^data:image\/(?:jpeg|png|webp);base64,/u.test(value)),
-  mediaType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+  mediaType: viewportScreenshotMediaTypeSchema,
+  text: z.string().optional(),
 });
 
-const isViewportScreenshotResult = (value: unknown): value is ViewportScreenshotResult =>
+export type ViewportScreenshotResult = z.infer<typeof viewportScreenshotResultSchema>;
+
+export const persistedScreenshotStubSchema = z
+  .looseObject({
+    mediaType: viewportScreenshotMediaTypeSchema,
+    note: z.string(),
+  })
+  .refine(value => !('dataUrl' in value));
+
+export type PersistedScreenshotStub = z.infer<typeof persistedScreenshotStubSchema>;
+
+export const isViewportScreenshotValue = (value: unknown): value is ViewportScreenshotResult =>
   viewportScreenshotResultSchema.safeParse(value).success;
+
+export const isPersistedScreenshotStub = (value: unknown): value is PersistedScreenshotStub =>
+  persistedScreenshotStubSchema.safeParse(value).success;
 
 export const getViewportScreenshotDataUrl = (
   toolName: AgentToolName,
   value: unknown
 ): string | undefined =>
-  toolName === 'kilo_browser_take_screenshot' && isViewportScreenshotResult(value)
+  toolName === 'kilo_browser_take_screenshot' && isViewportScreenshotValue(value)
     ? value.dataUrl
     : undefined;

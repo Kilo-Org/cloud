@@ -5,7 +5,7 @@ import {
 } from '../../shared/control-plane-runtime-contract.js';
 import { safeSandboxRuntimeVersion } from '../../shared/sandbox-status.js';
 
-export const RUNTIME_IDENTITY_KEY = 'allocation_runtime_identity';
+const RUNTIME_IDENTITY_KEY = 'allocation_runtime_identity';
 
 const storedRuntimeIdentitySchema = z.object({
   allocationId: z.string(),

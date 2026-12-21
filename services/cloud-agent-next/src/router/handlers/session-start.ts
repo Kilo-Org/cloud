@@ -1,7 +1,7 @@
 /**
  * New primary public surface for creating a cloud-agent session.
  *
- * After its external ownership-row prerequisite is created, `start` sends one
+ * After its external ownership-row prerequisite is created, `start` sends a
  * grouped command to the session Durable Object to persist registration metadata
  * and durably admit the canonical initial user turn. The alarm-driven flusher
  * delivers that queued message once preparation completes.
@@ -61,6 +61,22 @@ export function profileInputToSessionProfile(
   return profile ? { id: profile.id, overrides: profile.overrides } : undefined;
 }
 
+// Public callers may only describe a recognized client origin. Internal and
+// automation origins (for example code-review or security-remediation) select
+// sandbox allocation capability, credential resolution, and model-validation
+// feature headers downstream, so they are never accepted from this surface.
+const PUBLIC_START_CREATED_ON_PLATFORMS: ReadonlySet<string> = new Set([
+  'cloud-agent',
+  'cloud-agent-web',
+  'desktop',
+  'cli',
+  'vscode',
+]);
+
+function publicStartCreatedOnPlatform(value: string | undefined): string | undefined {
+  return value !== undefined && PUBLIC_START_CREATED_ON_PLATFORMS.has(value) ? value : undefined;
+}
+
 function startInputToSessionCreateRequest(
   input: z.infer<typeof StartSessionInput>
 ): SessionCreateRequest {
@@ -87,7 +103,7 @@ function startInputToSessionCreateRequest(
     options: input.options
       ? {
           kilocodeOrganizationId: input.options.kilocodeOrganizationId,
-          createdOnPlatform: input.options.createdOnPlatform,
+          createdOnPlatform: publicStartCreatedOnPlatform(input.options.createdOnPlatform),
         }
       : undefined,
   };
@@ -109,9 +125,14 @@ const startSessionHandler = protectedProcedure
           request,
           {
             env: ctx.env,
+            executionCtx: ctx.executionCtx,
+            signal: ctx.request.signal,
             userId: ctx.userId,
             authToken: ctx.authToken,
             botId: ctx.botId,
+            hostedTenant: ctx.hostedTenant,
+            legacyTokenOrganizationId: ctx.legacyTokenOrganizationId,
+            utsSessionReaderOrganizationId: ctx.utsSessionReaderOrganizationId,
           },
           {
             billingOrigin: 'cloud-agent',
@@ -137,9 +158,14 @@ const startSessionHandler = protectedProcedure
         request,
         {
           env: ctx.env,
+          executionCtx: ctx.executionCtx,
+          signal: ctx.request.signal,
           userId: ctx.userId,
           authToken: ctx.authToken,
           botId: ctx.botId,
+          hostedTenant: ctx.hostedTenant,
+          legacyTokenOrganizationId: ctx.legacyTokenOrganizationId,
+          utsSessionReaderOrganizationId: ctx.utsSessionReaderOrganizationId,
         },
         { billingOrigin: 'cloud-agent' }
       );

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from '@jest/globals';
-import type { CustomPricingTiers } from '@kilocode/db/schema-types';
+import type { ModelPricing } from '@kilocode/db/schema-types';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { resetCustomLlmCacheForTest } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import {
@@ -9,6 +9,10 @@ import {
   publicCustomLlmDefinition,
 } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 import { convertCustomLlmToCatalogModel, listAvailableCustomLlms } from './listAvailableCustomLlms';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
+  getCustomPricingConfig: jest.fn(async () => ({ free_models: [], expensive_models: [] })),
+}));
 
 const ORG_ID = '00000000-0000-4000-8000-0000000000c2';
 
@@ -28,43 +32,40 @@ const FREE_PRICING = {
 };
 
 describe('convertCustomLlmToCatalogModel pricing', () => {
-  test('lists a custom LLM with a free id as free', () => {
-    const model = convertCustomLlmToCatalogModel('acme/model-free', customLlmDefinition());
+  test('lists a custom LLM with a free id as free', async () => {
+    const model = await convertCustomLlmToCatalogModel('acme/model-free', customLlmDefinition());
 
     expect(model.isFree).toBe(true);
     expect(model.pricing).toEqual(FREE_PRICING);
   });
 
-  test('lists an unpriced custom LLM without a free id at zero prices but not as free', () => {
-    const model = convertCustomLlmToCatalogModel('acme/unpriced-model', customLlmDefinition());
+  test('lists an unpriced custom LLM without a free id at zero prices but not as free', async () => {
+    const model = await convertCustomLlmToCatalogModel(
+      'acme/unpriced-model',
+      customLlmDefinition()
+    );
 
     expect(model.isFree).toBe(false);
     expect(model.pricing).toEqual(FREE_PRICING);
   });
 
-  test('prices a custom LLM from its first pricing tier', () => {
-    const pricing: CustomPricingTiers = [
+  test('prices a custom LLM from its first pricing tier', async () => {
+    const pricing: ModelPricing = [
       {
         start_context_length: 0,
-        pricing: {
-          prompt_per_million: 2,
-          completion_per_million: 8,
-          input_cache_read_per_million: 0.5,
-          input_cache_write_per_million: 2.5,
-        },
+        input: 2,
+        output: 8,
+        cache_read: 0.5,
+        cache_write: 2.5,
       },
       {
         start_context_length: 128_000,
-        pricing: {
-          prompt_per_million: 4,
-          completion_per_million: 16,
-          input_cache_read_per_million: null,
-          input_cache_write_per_million: null,
-        },
+        input: 4,
+        output: 16,
       },
     ];
 
-    const model = convertCustomLlmToCatalogModel(
+    const model = await convertCustomLlmToCatalogModel(
       'acme/priced-model',
       customLlmDefinition({ pricing })
     );
@@ -74,25 +75,22 @@ describe('convertCustomLlmToCatalogModel pricing', () => {
       ...FREE_PRICING,
       prompt: '0.000002000000',
       completion: '0.000008000000',
+      internal_reasoning: '0.000008000000',
       input_cache_read: '0.000000500000',
       input_cache_write: '0.000002500000',
     });
   });
 
-  test('leaves cache prices undefined when the first pricing tier has none', () => {
-    const pricing: CustomPricingTiers = [
+  test('leaves cache prices undefined when the first pricing tier has none', async () => {
+    const pricing: ModelPricing = [
       {
         start_context_length: 0,
-        pricing: {
-          prompt_per_million: 1,
-          completion_per_million: 3,
-          input_cache_read_per_million: null,
-          input_cache_write_per_million: null,
-        },
+        input: 1,
+        output: 3,
       },
     ];
 
-    const model = convertCustomLlmToCatalogModel(
+    const model = await convertCustomLlmToCatalogModel(
       'acme/priced-model',
       customLlmDefinition({ pricing })
     );
@@ -106,20 +104,16 @@ describe('convertCustomLlmToCatalogModel pricing', () => {
 });
 
 describe('convertCustomLlmToCatalogModel training', () => {
-  const pricing: CustomPricingTiers = [
+  const pricing: ModelPricing = [
     {
       start_context_length: 0,
-      pricing: {
-        prompt_per_million: 1,
-        completion_per_million: 3,
-        input_cache_read_per_million: null,
-        input_cache_write_per_million: null,
-      },
+      input: 1,
+      output: 3,
     },
   ];
 
-  test('assumes a custom LLM may train on prompts by default', () => {
-    const model = convertCustomLlmToCatalogModel(
+  test('assumes a custom LLM may train on prompts by default', async () => {
+    const model = await convertCustomLlmToCatalogModel(
       'acme/priced-model',
       customLlmDefinition({ pricing })
     );
@@ -127,13 +121,23 @@ describe('convertCustomLlmToCatalogModel training', () => {
     expect(model.mayTrainOnYourPrompts).toBe(true);
   });
 
-  test('honors may_train_on_prompts: false', () => {
-    const model = convertCustomLlmToCatalogModel(
+  test('honors may_train_on_prompts: false', async () => {
+    const model = await convertCustomLlmToCatalogModel(
       'acme/priced-model',
       customLlmDefinition({ pricing, may_train_on_prompts: false })
     );
 
     expect(model.mayTrainOnYourPrompts).toBe(false);
+  });
+
+  test('treats a free id as training even when may_train_on_prompts: false', async () => {
+    const model = await convertCustomLlmToCatalogModel(
+      'acme/priced-model-free',
+      customLlmDefinition({ pricing, may_train_on_prompts: false })
+    );
+
+    expect(model.isFree).toBe(true);
+    expect(model.mayTrainOnYourPrompts).toBe(true);
   });
 });
 

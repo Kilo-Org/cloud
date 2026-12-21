@@ -1,18 +1,36 @@
 /* eslint-disable id-length, jest/no-conditional-in-test, jest/max-expects, max-lines, require-await, sort-keys, typescript-eslint/no-base-to-string, typescript-eslint/no-unsafe-assignment, typescript-eslint/no-unsafe-type-assertion, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake CDP session returns verbatim responses for assertions; masked-output tests assert many unrelated fields at once. */
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
+import { pngScanlinesOf, writeRgbPng } from './browser-png-test-images';
 import {
   READ_BROWSER_TOOL_NAMES,
   isReadBrowserToolName,
   runReadBrowserTool,
 } from './browser-tool-read-actions';
+import { captureBrowserAriaSnapshot } from './browser-tool-snapshot';
 import type { BrowserAriaNode, BrowserToolPageSession } from './browser-tool-snapshot';
+import { captureAgentSnapshotView } from './browser-agent-frames';
+import type { AgentFrameInventory, BrowserAgentFrame } from './browser-agent-frames';
 import type { BrowserConsoleMessage, BrowserNetworkRequest } from './browser-tool-session';
+import type { ScreenshotMaskInput, ScreenshotMaskResult } from './browser-screenshot-masking';
 
 interface RecordedCommand {
   readonly method: string;
   readonly params: Record<string, unknown> | undefined;
 }
+
+interface FakePageBody {
+  readonly innerText?: string | null;
+  readonly textContent?: string | null;
+}
+
+const evaluatePageExpression = (expression: string, body: FakePageBody | null): unknown => {
+  // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval -- evaluates the generated in-page predicate against a mock document
+  const run = new Function('document', `return (${expression});`) as (document: unknown) => unknown;
+
+  return run({ body });
+};
 
 const axNode = (node: {
   backendDOMNodeId?: number;
@@ -37,33 +55,60 @@ const SAMPLE_TREE: BrowserAriaNode[] = [
 const createSession = ({
   attachError,
   axNodes = SAMPLE_TREE,
+  axNodesByFrame,
   boxes = {},
   consoleMessages = [],
+  frameOwnerBackendNodeId = 99,
+  frameTree,
+  freshFrame,
+  layoutMetrics,
+  layoutMetricsError = false,
   requestsSinceLoad = [],
-  pageText = () => '',
+  pageBody = (): FakePageBody | null => ({ innerText: '' }),
   responseBody,
+  runtimeResult,
   screenshot = 'QUJD',
   timeOrigin,
-  webMcpTools,
 }: {
   attachError?: Error;
   axNodes?: BrowserAriaNode[];
+  axNodesByFrame?: Record<string, BrowserAriaNode[]>;
   boxes?: Record<number, { content: number[]; height: number; width: number }>;
   consoleMessages?: BrowserConsoleMessage[];
+  frameOwnerBackendNodeId?: number;
+  frameTree?: Record<string, unknown>;
+  /** The frame the tab's screencast would hand back; absent means the session could not force one. */
+  freshFrame?: string;
+  layoutMetrics?: Record<string, unknown>;
+  layoutMetricsError?: boolean;
   requestsSinceLoad?: BrowserNetworkRequest[];
-  pageText?: () => string;
+  pageBody?: () => FakePageBody | null;
   responseBody?: { base64Encoded?: boolean; body?: string };
+  runtimeResult?: (expression: string) => Record<string, unknown>;
   screenshot?: string;
   timeOrigin?: number;
-  webMcpTools?: { description?: string; name?: string; title?: string }[];
-} = {}): { commands: RecordedCommand[]; session: BrowserToolPageSession } => {
+} = {}): {
+  commands: RecordedCommand[];
+  freshRequests: string[];
+  /** The pixel size each forced frame asked the screencast for: undefined means the tab's own device pixels. */
+  freshSizes: ({ readonly height: number; readonly width: number } | undefined)[];
+  session: BrowserToolPageSession;
+} => {
   const commands: RecordedCommand[] = [];
+  const freshRequests: string[] = [];
+  const freshSizes: ({ readonly height: number; readonly width: number } | undefined)[] = [];
 
   const session: BrowserToolPageSession = {
     attach: async () => {
       if (attachError !== undefined) {
         throw attachError;
       }
+    },
+    captureViewportImage: async (format, options) => {
+      freshRequests.push(format);
+      freshSizes.push(options?.size);
+
+      return freshFrame;
     },
     consoleMessages: () => consoleMessages,
     networkRequestsSinceLoad: () => requestsSinceLoad,
@@ -79,7 +124,11 @@ const createSession = ({
       commands.push({ method, params });
 
       if (method === 'Accessibility.getFullAXTree') {
-        return { nodes: axNodes };
+        const frameId = params?.['frameId'];
+
+        return {
+          nodes: (typeof frameId === 'string' ? axNodesByFrame?.[frameId] : undefined) ?? axNodes,
+        };
       }
 
       if (method === 'DOM.getBoxModel') {
@@ -94,6 +143,22 @@ const createSession = ({
         return { data: screenshot };
       }
 
+      if (method === 'Page.getFrameTree') {
+        return frameTree ?? {};
+      }
+
+      if (method === 'Page.getLayoutMetrics') {
+        if (layoutMetricsError) {
+          throw new Error('layout metrics unavailable');
+        }
+
+        return layoutMetrics ?? {};
+      }
+
+      if (method === 'DOM.getFrameOwner') {
+        return { backendNodeId: frameOwnerBackendNodeId };
+      }
+
       if (method === 'Network.getResponseBody') {
         return responseBody ?? {};
       }
@@ -105,18 +170,25 @@ const createSession = ({
           return { result: { value: timeOrigin } };
         }
 
-        if (expression.includes('modelContext')) {
-          return { result: { value: JSON.stringify({ tools: webMcpTools ?? [] }) } };
+        if (runtimeResult !== undefined) {
+          return runtimeResult(expression);
         }
 
-        return { result: { value: pageText() } };
+        return { result: { value: evaluatePageExpression(expression, pageBody()) } };
       }
 
       return {};
     },
   };
 
-  return { commands, session };
+  return { commands, freshRequests, freshSizes, session };
+};
+
+const flushMicrotasks = async (): Promise<void> => {
+  for (let turn = 0; turn < 20; turn += 1) {
+    // eslint-disable-next-line no-await-in-loop -- each await drains one microtask turn of the handler chain
+    await Promise.resolve();
+  }
 };
 
 const consoleMessage = (
@@ -140,10 +212,10 @@ const networkRequest = (
 
 describe('read browser tool names', () => {
   it('covers the whole read-only surface and accepts the kilo_ prefix', () => {
-    expect(READ_BROWSER_TOOL_NAMES).toHaveLength(8);
+    expect(READ_BROWSER_TOOL_NAMES).toHaveLength(7);
     expect(isReadBrowserToolName('browser_snapshot')).toBe(true);
     expect(isReadBrowserToolName('browser_click')).toBe(false);
-    expect(READ_BROWSER_TOOL_NAMES).toContain('browser_webmcp_list');
+    expect(READ_BROWSER_TOOL_NAMES).not.toContain('browser_webmcp_list');
   });
 
   it('rejects an unknown tool without throwing', async () => {
@@ -153,6 +225,17 @@ describe('read browser tool names', () => {
     expect(result.ok).toBe(false);
     expect(result).toMatchObject({
       error: expect.stringContaining('Unknown read-only browser tool'),
+    });
+  });
+
+  it('rejects browser_webmcp_list because the page-actions family owns it', async () => {
+    const { session } = createSession();
+    const result = await runReadBrowserTool('browser_webmcp_list', {}, session);
+
+    expect(isReadBrowserToolName('browser_webmcp_list')).toBe(false);
+    expect(result).toStrictEqual({
+      error: 'Unknown read-only browser tool: browser_webmcp_list.',
+      ok: false,
     });
   });
 });
@@ -188,6 +271,293 @@ describe('browser_snapshot', () => {
     expect(result.ok).toBe(false);
     expect(result).toMatchObject({ error: expect.stringContaining('cannot be inspected') });
   });
+
+  it('reads a granted iframe through its own document when the call targets its ref', async () => {
+    const { session } = createSession({
+      axNodesByFrame: {
+        child: [
+          axNode({ childIds: ['2'], nodeId: '1', role: 'RootWebArea' }),
+          axNode({
+            backendDOMNodeId: 21,
+            name: 'card marker-42',
+            nodeId: '2',
+            role: 'StaticText',
+          }),
+        ],
+      },
+      frameOwnerBackendNodeId: 12,
+      frameTree: {
+        frameTree: {
+          childFrames: [
+            {
+              frame: {
+                id: 'child',
+                parentId: 'main',
+                securityOrigin: 'https://pay.example.com',
+                url: 'https://pay.example.com/widget',
+              },
+            },
+          ],
+          frame: {
+            id: 'main',
+            securityOrigin: 'https://app.example.com',
+            url: 'https://app.example.com/dashboard',
+          },
+        },
+      },
+    });
+
+    const result = await runReadBrowserTool('browser_snapshot', { target: 'e12' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com', 'https://pay.example.com'] },
+    });
+
+    expect(result.ok).toBe(true);
+    const text = result.ok ? String(result.value) : '';
+
+    expect(text).toContain('card marker-42');
+    expect(text).not.toContain('Submit');
+  });
+});
+
+describe('shared frame reader', () => {
+  const AGENT_FRAMES: readonly BrowserAgentFrame[] = [
+    { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/dashboard' },
+    {
+      id: 'child',
+      origin: 'https://pay.example.com',
+      parentId: 'main',
+      url: 'https://pay.example.com/widget',
+    },
+  ];
+  const frameInventory = (): AgentFrameInventory => ({
+    childSessions: new Map(),
+    complete: true,
+    frames: AGENT_FRAMES,
+  });
+  const MAIN_ONLY_FRAME_TREE = {
+    frameTree: {
+      frame: {
+        id: 'main',
+        securityOrigin: 'https://app.example.com',
+        url: 'https://app.example.com/dashboard',
+      },
+    },
+  };
+  const CHILD_FRAME_TREE = {
+    frameTree: {
+      childFrames: [
+        {
+          frame: {
+            id: 'child',
+            parentId: 'main',
+            securityOrigin: 'https://pay.example.com',
+            url: 'https://pay.example.com/widget',
+          },
+        },
+      ],
+      frame: {
+        id: 'main',
+        securityOrigin: 'https://app.example.com',
+        url: 'https://app.example.com/dashboard',
+      },
+    },
+  };
+  const getFrameTreeCalls = (commands: readonly RecordedCommand[]): number =>
+    commands.filter(command => command.method === 'Page.getFrameTree').length;
+  const trackReadFrames = (): {
+    readonly calls: () => number;
+    readonly readFrames: () => Promise<AgentFrameInventory>;
+  } => {
+    let calls = 0;
+
+    return {
+      calls: () => calls,
+      readFrames: async () => {
+        calls += 1;
+
+        return frameInventory();
+      },
+    };
+  };
+  const childSnapshotNodes = [
+    axNode({ childIds: ['2'], nodeId: '1', role: 'RootWebArea' }),
+    axNode({
+      backendDOMNodeId: 21,
+      name: 'card marker-42',
+      nodeId: '2',
+      role: 'StaticText',
+    }),
+  ];
+
+  it('reuses the provided frame reader for a targeted snapshot', async () => {
+    const { commands, session } = createSession({
+      axNodesByFrame: { child: childSnapshotNodes },
+      frameOwnerBackendNodeId: 12,
+      frameTree: MAIN_ONLY_FRAME_TREE,
+    });
+    const { calls, readFrames } = trackReadFrames();
+
+    const result = await runReadBrowserTool('browser_snapshot', { target: 'e12' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com', 'https://pay.example.com'] },
+      readFrames,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(String(result.ok ? result.value : '')).toContain('card marker-42');
+    expect(calls()).toBeGreaterThan(0);
+    expect(getFrameTreeCalls(commands)).toBe(0);
+  });
+
+  it('queries the frame tree once for a targeted snapshot without a provided reader', async () => {
+    const { commands, session } = createSession({
+      axNodesByFrame: { child: childSnapshotNodes },
+      frameOwnerBackendNodeId: 12,
+      frameTree: CHILD_FRAME_TREE,
+    });
+
+    const result = await runReadBrowserTool('browser_snapshot', { target: 'e12' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com', 'https://pay.example.com'] },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(String(result.ok ? result.value : '')).toContain('card marker-42');
+    expect(getFrameTreeCalls(commands)).toBe(1);
+  });
+
+  it('reuses the provided frame reader for browser_find', async () => {
+    const { commands, session } = createSession({ frameTree: MAIN_ONLY_FRAME_TREE });
+    const { calls, readFrames } = trackReadFrames();
+
+    const result = await runReadBrowserTool('browser_find', { text: 'submit' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      readFrames,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(String(result.ok ? result.value : '')).toContain('Submit');
+    expect(calls()).toBeGreaterThan(0);
+    expect(getFrameTreeCalls(commands)).toBe(0);
+  });
+
+  it('reuses the provided frame reader for browser_console_messages', async () => {
+    const { commands, session } = createSession({
+      consoleMessages: [
+        {
+          frameId: 'child',
+          level: 'info',
+          text: 'from child',
+          url: 'https://pay.example.com/widget.js',
+        },
+        {
+          frameId: 'main',
+          level: 'info',
+          text: 'from main',
+          url: 'https://app.example.com/app.js',
+        },
+      ],
+      frameTree: MAIN_ONLY_FRAME_TREE,
+      timeOrigin: 0,
+    });
+    const { calls, readFrames } = trackReadFrames();
+
+    const result = await runReadBrowserTool('browser_console_messages', {}, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      readFrames,
+    });
+
+    const text = String(result.ok ? result.value : '');
+    expect(text).toContain('from main');
+    expect(text).not.toContain('from child');
+    expect(calls()).toBeGreaterThan(0);
+    expect(getFrameTreeCalls(commands)).toBe(0);
+  });
+
+  it('reuses the provided frame reader for browser_network_requests', async () => {
+    const { commands, session } = createSession({
+      frameTree: MAIN_ONLY_FRAME_TREE,
+      requestsSinceLoad: [
+        networkRequest('child', {
+          frameId: 'child',
+          resourceType: 'XHR',
+          status: 200,
+          url: 'https://pay.example.com/charge',
+        }),
+        networkRequest('main', {
+          frameId: 'main',
+          resourceType: 'XHR',
+          status: 200,
+          url: 'https://app.example.com/api',
+        }),
+      ],
+    });
+    const { calls, readFrames } = trackReadFrames();
+
+    const result = await runReadBrowserTool('browser_network_requests', {}, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      readFrames,
+    });
+
+    const text = String(result.ok ? result.value : '');
+    expect(text).toContain('https://app.example.com/api');
+    expect(text).not.toContain('pay.example.com/charge');
+    expect(calls()).toBeGreaterThan(0);
+    expect(getFrameTreeCalls(commands)).toBe(0);
+  });
+
+  it('reuses the provided frame reader for browser_network_request', async () => {
+    const { commands, session } = createSession({
+      frameTree: MAIN_ONLY_FRAME_TREE,
+      requestsSinceLoad: [
+        networkRequest('child', {
+          frameId: 'child',
+          resourceType: 'XHR',
+          status: 200,
+          url: 'https://pay.example.com/charge',
+        }),
+        networkRequest('main', {
+          frameId: 'main',
+          resourceType: 'XHR',
+          status: 200,
+          url: 'https://app.example.com/api',
+        }),
+      ],
+    });
+    const { calls, readFrames } = trackReadFrames();
+
+    const result = await runReadBrowserTool('browser_network_request', { index: 1 }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      readFrames,
+    });
+
+    const text = String(result.ok ? result.value : '');
+    expect(text).toContain('Request #1: GET https://app.example.com/api');
+    expect(text).not.toContain('pay.example.com/charge');
+    expect(calls()).toBeGreaterThan(0);
+    expect(getFrameTreeCalls(commands)).toBe(0);
+  });
+
+  it('reuses the provided frame reader for browser_take_screenshot', async () => {
+    const { commands, session } = createSession({
+      frameTree: MAIN_ONLY_FRAME_TREE,
+      freshFrame: 'RlJFU0g=',
+      layoutMetrics: {
+        cssLayoutViewport: { clientHeight: 300, clientWidth: 400 },
+        cssVisualViewport: { pageX: 0, pageY: 0 },
+        layoutViewport: { clientHeight: 300, clientWidth: 400 },
+      },
+    });
+    const { calls, readFrames } = trackReadFrames();
+
+    const result = await runReadBrowserTool('browser_take_screenshot', { type: 'png' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      maskScreenshot: async () => ({ dataUrl: 'data:image/png;base64,TUFTS0VE', ok: true }),
+      readFrames,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(calls()).toBeGreaterThan(0);
+    expect(getFrameTreeCalls(commands)).toBe(0);
+  });
 });
 
 describe('browser_find', () => {
@@ -200,6 +570,25 @@ describe('browser_find', () => {
     expect(text).toContain('Found 1 match(es) for "submit"');
     expect(text).toContain("Path: button 'Submit'");
     expect(text).toContain('- button "Submit" [ref=e12]');
+  });
+
+  it('keeps the refs of the last snapshot: a find only adds to the registry', async () => {
+    const { session } = createSession();
+    const registrations: unknown[] = [];
+    const recording: BrowserToolPageSession = {
+      ...session,
+      registerRefs: (_refs, options) => {
+        registrations.push(options);
+      },
+    };
+
+    await runReadBrowserTool('browser_find', { text: 'submit' }, recording);
+    await runReadBrowserTool('browser_find', { text: 'submit' }, recording, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+    });
+    await runReadBrowserTool('browser_snapshot', {}, recording);
+
+    expect(registrations).toStrictEqual([{ merge: true }, { merge: true }, { merge: false }]);
   });
 
   it('finds by regex', async () => {
@@ -242,9 +631,717 @@ describe('browser_find', () => {
       runReadBrowserTool('browser_find', { regex: 'a', text: 'a' }, session)
     ).resolves.toMatchObject({ ok: false });
   });
+
+  // More printed lines than one snapshot shows, short enough that all of them fit one result: the needle is the 2,102nd line.
+  const LONG_TREE: BrowserAriaNode[] = [
+    axNode({
+      childIds: [
+        ...[...Array.from({ length: 2100 }).keys()].map(index => `i${String(index)}`),
+        'n',
+      ],
+      nodeId: 'root',
+      role: 'generic',
+    }),
+    ...[...Array.from({ length: 2100 }).keys()].map(index =>
+      axNode({
+        backendDOMNodeId: 1000 + index,
+        name: String(index),
+        nodeId: `i${String(index)}`,
+        role: 'button',
+      })
+    ),
+    axNode({ backendDOMNodeId: 99_999, name: 'Needle 777', nodeId: 'n', role: 'button' }),
+  ];
+  const MAIN_ONLY_FRAME_TREE = {
+    frameTree: {
+      frame: {
+        id: 'main',
+        securityOrigin: 'https://app.example.com',
+        url: 'https://app.example.com/dashboard',
+      },
+    },
+  };
+
+  it('finds a match past the lines one snapshot prints, with its ref', async () => {
+    const { session } = createSession({ axNodes: LONG_TREE });
+    const result = await runReadBrowserTool('browser_find', { text: 'Needle 777' }, session);
+
+    expect(String(result.ok ? result.value : '')).toContain('Found 1 match(es) for "Needle 777"');
+    expect(String(result.ok ? result.value : '')).toContain('- button "Needle 777" [ref=e99999]');
+  });
+
+  it('finds a match past the printed lines for an agent caller and registers its ref', async () => {
+    const registered: string[][] = [];
+    const { session } = createSession({ axNodes: LONG_TREE, frameTree: MAIN_ONLY_FRAME_TREE });
+    const result = await runReadBrowserTool(
+      'browser_find',
+      { text: 'Needle 777' },
+      {
+        ...session,
+        registerRefs: entries => {
+          registered.push(entries.map(entry => entry.ref));
+        },
+      },
+      { agentScope: { readableOrigins: ['https://app.example.com'] } }
+    );
+
+    expect(String(result.ok ? result.value : '')).toContain('- button "Needle 777" [ref=e99999]');
+    expect(registered.at(-1)).toContain('e99999');
+  });
+
+  it('leaves browser_snapshot capped at the printed-line limit', async () => {
+    const { session } = createSession({ axNodes: LONG_TREE, frameTree: MAIN_ONLY_FRAME_TREE });
+    const panel = await runReadBrowserTool('browser_snapshot', {}, session);
+    const agent = await runReadBrowserTool('browser_snapshot', {}, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+    });
+
+    for (const result of [panel, agent]) {
+      expect(String(result.ok ? result.value : '')).toContain('(snapshot truncated at 2000 lines)');
+      expect(String(result.ok ? result.value : '')).not.toContain('Needle 777');
+    }
+  });
+
+  it('walks the same number of lines on the DOM-walker fallback as on the accessibility tree', async () => {
+    // An empty accessibility tree sends the capture to the injected DOM walker.
+    const { commands, session } = createSession({ axNodes: [] });
+    await runReadBrowserTool('browser_find', { text: 'Needle' }, session);
+    const walker = commands.find(
+      command =>
+        command.method === 'Runtime.evaluate' &&
+        String(command.params?.['expression']).includes('"maxNameLength"')
+    );
+
+    expect(String(walker?.params?.['expression'])).toContain('"maxLines":50000');
+  });
+
+  it('names the line bound a capture actually stopped at', async () => {
+    const { session } = createSession({ axNodes: LONG_TREE, frameTree: MAIN_ONLY_FRAME_TREE });
+    const panel = await captureBrowserAriaSnapshot(session, { maxLines: 5 });
+    const agent = await captureAgentSnapshotView(
+      session,
+      { readableOrigins: ['https://app.example.com'] },
+      { maxLines: 5 }
+    );
+
+    for (const text of [panel.text, agent.text]) {
+      expect(text).toContain('(snapshot truncated at 5 lines)');
+    }
+  });
+
+  // More lines than a search reads: the needle sits past the search's line bound.
+  const PAST_FIND_BOUND_TREE: BrowserAriaNode[] = [
+    axNode({
+      childIds: [
+        ...[...Array.from({ length: 50_005 }).keys()].map(index => `b${String(index)}`),
+        'n',
+      ],
+      nodeId: 'root',
+      role: 'generic',
+    }),
+    ...[...Array.from({ length: 50_005 }).keys()].map(index =>
+      axNode({
+        backendDOMNodeId: 1000 + index,
+        name: `Item ${String(index)}`,
+        nodeId: `b${String(index)}`,
+        role: 'button',
+      })
+    ),
+    axNode({ backendDOMNodeId: 999_999, name: 'Needle 9', nodeId: 'n', role: 'button' }),
+  ];
+
+  it('says a search that hit its line bound stopped there, and where, instead of "No matches"', async () => {
+    const { session } = createSession({
+      axNodes: PAST_FIND_BOUND_TREE,
+      frameTree: MAIN_ONLY_FRAME_TREE,
+    });
+    const panel = await runReadBrowserTool('browser_find', { text: 'Needle 9' }, session);
+    const agent = await runReadBrowserTool('browser_find', { text: 'Needle 9' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+    });
+
+    for (const result of [panel, agent]) {
+      const text = String(result.ok ? result.value : '');
+
+      expect(text).not.toContain('No matches');
+      expect(text).toContain(
+        'No match for "Needle 9" in the first 50000 lines of the page snapshot. The search stopped there, after button \'Item 49999\'; the rest of the page was not searched.'
+      );
+    }
+  });
+
+  it('notes where a search that hit its line bound stopped when it still found matches', async () => {
+    const { session } = createSession({ axNodes: PAST_FIND_BOUND_TREE });
+    const result = await runReadBrowserTool('browser_find', { text: 'Item 4999' }, session);
+    const text = String(result.ok ? result.value : '');
+
+    expect(text).toContain('Found 11 match(es) for "Item 4999"');
+    expect(text).toContain(
+      "The search stopped after 50000 lines, at button 'Item 49999'; the rest of the page was not searched."
+    );
+  });
 });
 
 describe('browser_take_screenshot', () => {
+  const FRAME_TREE_WITH_PAY = {
+    frameTree: {
+      childFrames: [
+        {
+          frame: {
+            id: 'f1',
+            parentId: 'main',
+            securityOrigin: 'https://pay.example.com',
+            url: 'https://pay.example.com/widget',
+          },
+        },
+      ],
+      frame: {
+        id: 'main',
+        securityOrigin: 'https://app.example.com',
+        url: 'https://app.example.com/dashboard',
+      },
+    },
+  };
+
+  const recordMask = (): {
+    readonly inputs: ScreenshotMaskInput[];
+    readonly mask: (input: ScreenshotMaskInput) => Promise<ScreenshotMaskResult>;
+  } => {
+    const inputs: ScreenshotMaskInput[] = [];
+
+    return {
+      inputs,
+      mask: input => {
+        inputs.push(input);
+
+        return Promise.resolve({ dataUrl: 'data:image/png;base64,TUFTS0VE', ok: true });
+      },
+    };
+  };
+
+  it('starts mask-box probes while the screenshot capture is still pending', async () => {
+    const base = createSession({
+      frameTree: FRAME_TREE_WITH_PAY,
+      layoutMetrics: {
+        cssLayoutViewport: { clientHeight: 400, clientWidth: 800 },
+        cssVisualViewport: { pageX: 0, pageY: 0 },
+        layoutViewport: { clientHeight: 400, clientWidth: 800 },
+      },
+    });
+    const captureGate = Promise.withResolvers<void>();
+    const session: BrowserToolPageSession = {
+      ...base.session,
+      send: async (method, params) => {
+        if (method === 'Page.captureScreenshot') {
+          await captureGate.promise;
+        }
+
+        return base.session.send(method, params);
+      },
+    };
+    const pending = runReadBrowserTool('browser_take_screenshot', { type: 'png' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      maskScreenshot: async () => ({ dataUrl: 'data:image/png;base64,TUFTS0VE', ok: true }),
+    });
+
+    await flushMicrotasks();
+    const probesStarted = base.commands.some(command => command.method === 'Page.getFrameTree');
+    captureGate.resolve();
+    const result = await pending;
+
+    expect(probesStarted).toBe(true);
+    expect(result.ok).toBe(true);
+  });
+
+  it('measures an element box and layout metrics concurrently', async () => {
+    const base = createSession({
+      layoutMetrics: {
+        cssLayoutViewport: { clientHeight: 400, clientWidth: 800 },
+        cssVisualViewport: { pageX: 0, pageY: 0 },
+        layoutViewport: { clientHeight: 400, clientWidth: 800 },
+      },
+    });
+    const boxGate = Promise.withResolvers<void>();
+    const metricsGate = Promise.withResolvers<void>();
+    let boxStarted = false;
+    let metricsStarted = false;
+    const session: BrowserToolPageSession = {
+      ...base.session,
+      send: async (method, params) => {
+        if (method === 'DOM.getBoxModel') {
+          boxStarted = true;
+          await boxGate.promise;
+        }
+
+        if (method === 'Page.getLayoutMetrics') {
+          metricsStarted = true;
+          await metricsGate.promise;
+        }
+
+        return base.session.send(method, params);
+      },
+    };
+    const pending = runReadBrowserTool('browser_take_screenshot', { target: 'e12' }, session);
+
+    await flushMicrotasks();
+    const bothStarted = boxStarted && metricsStarted;
+    boxGate.resolve();
+    metricsGate.resolve();
+    const result = await pending;
+
+    expect(bothStarted).toBe(true);
+    expect(result.ok).toBe(true);
+  });
+
+  it('takes the frame the tab can force instead of waiting for the next presented one', async () => {
+    const { commands, freshRequests, session } = createSession({ freshFrame: 'RlJFU0g=' });
+
+    const result = await runReadBrowserTool('browser_take_screenshot', { type: 'png' }, session);
+
+    expect(result.ok).toBe(true);
+    expect(freshRequests).toStrictEqual(['png']);
+    // The forced frame is the image: no plain capture went out.
+    expect(commands.some(command => command.method === 'Page.captureScreenshot')).toBe(false);
+    expect(result.ok ? result.value : undefined).toMatchObject({
+      dataUrl: 'data:image/png;base64,RlJFU0g=',
+      mediaType: 'image/png',
+    });
+  });
+
+  it('re-deflates the forced frame for size without changing its scanlines', async () => {
+    const png = writeRgbPng({ level: 0, size: { height: 120, width: 200 } });
+    const frame = Buffer.from(png).toString('base64');
+    const { session } = createSession({ freshFrame: frame });
+
+    const result = await runReadBrowserTool('browser_take_screenshot', { type: 'png' }, session);
+    const { dataUrl } = z
+      .object({ dataUrl: z.string() })
+      .parse(result.ok ? result.value : undefined);
+    const base64 = dataUrl.replace('data:image/png;base64,', '');
+
+    expect(base64.length).toBeGreaterThan(0);
+    expect(base64.length).toBeLessThan(frame.length);
+    expect(pngScanlinesOf(Buffer.from(base64, 'base64')).equals(pngScanlinesOf(png))).toBe(true);
+  });
+
+  it('re-deflates a masked image the masker encoded for speed', async () => {
+    const png = writeRgbPng({ level: 0, size: { height: 120, width: 200 } });
+    const masked = Buffer.from(png).toString('base64');
+    const { session } = createSession({
+      frameTree: FRAME_TREE_WITH_PAY,
+      freshFrame: 'RlJFU0g=',
+      layoutMetrics: {
+        cssLayoutViewport: { clientHeight: 120, clientWidth: 200 },
+        cssVisualViewport: { pageX: 0, pageY: 0 },
+        layoutViewport: { clientHeight: 120, clientWidth: 200 },
+      },
+    });
+
+    const result = await runReadBrowserTool('browser_take_screenshot', { type: 'png' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      maskScreenshot: async () => ({ dataUrl: `data:image/png;base64,${masked}`, ok: true }),
+    });
+    const { dataUrl } = z
+      .object({ dataUrl: z.string() })
+      .parse(result.ok ? result.value : undefined);
+    const base64 = dataUrl.replace('data:image/png;base64,', '');
+
+    expect(base64.length).toBeLessThan(masked.length);
+    expect(pngScanlinesOf(Buffer.from(base64, 'base64')).equals(pngScanlinesOf(png))).toBe(true);
+  });
+
+  it('falls back to a plain capture when the tab cannot force a frame', async () => {
+    const { commands, session } = createSession({ screenshot: 'UExBSU4=' });
+
+    const result = await runReadBrowserTool('browser_take_screenshot', { type: 'png' }, session);
+
+    expect(result.ok ? result.value : undefined).toMatchObject({
+      dataUrl: 'data:image/png;base64,UExBSU4=',
+    });
+    expect(commands).toContainEqual({
+      method: 'Page.captureScreenshot',
+      params: { format: 'png', fromSurface: true },
+    });
+  });
+
+  it('never takes a forced frame for a full-page or an element capture', async () => {
+    const { freshRequests, session } = createSession({ freshFrame: 'RlJFU0g=' });
+
+    await runReadBrowserTool('browser_take_screenshot', { fullPage: true, type: 'png' }, session);
+    await runReadBrowserTool('browser_take_screenshot', { target: 'e12' }, session);
+
+    expect(freshRequests).toStrictEqual([]);
+  });
+
+  it('keeps a webp request off the forced frame, which has no webp format', async () => {
+    const { commands, freshRequests, session } = createSession({
+      freshFrame: 'RlJFU0g=',
+      screenshot: 'V0VCUA==',
+    });
+
+    const result = await runReadBrowserTool('browser_take_screenshot', { type: 'webp' }, session);
+
+    // `Page.startScreencast` would answer with png or jpeg bytes; the plain capture is the one that honours webp.
+    expect(freshRequests).toStrictEqual([]);
+    expect(commands).toContainEqual({
+      method: 'Page.captureScreenshot',
+      params: { format: 'webp', fromSurface: true },
+    });
+    expect(result.ok ? result.value : undefined).toMatchObject({
+      dataUrl: 'data:image/webp;base64,V0VCUA==',
+      mediaType: 'image/webp',
+    });
+  });
+
+  it('reads frame owners only for withheld frame chains when other readable children have no fields', async () => {
+    const { commands, session } = createSession({
+      frameTree: {
+        frameTree: {
+          childFrames: [
+            {
+              frame: {
+                id: 'f1',
+                parentId: 'main',
+                securityOrigin: 'https://pay.example.com',
+                url: 'https://pay.example.com/widget',
+              },
+            },
+            {
+              frame: {
+                id: 'f2',
+                parentId: 'main',
+                securityOrigin: 'https://app.example.com',
+                url: 'https://app.example.com/plain',
+              },
+            },
+          ],
+          frame: {
+            id: 'main',
+            securityOrigin: 'https://app.example.com',
+            url: 'https://app.example.com/dashboard',
+          },
+        },
+      },
+      layoutMetrics: {
+        cssLayoutViewport: { clientHeight: 400, clientWidth: 800 },
+        cssVisualViewport: { pageX: 0, pageY: 0 },
+        layoutViewport: { clientHeight: 400, clientWidth: 800 },
+      },
+    });
+    const { mask } = recordMask();
+
+    const result = await runReadBrowserTool('browser_take_screenshot', { type: 'png' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      maskScreenshot: mask,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(
+      commands
+        .filter(command => command.method === 'DOM.getFrameOwner')
+        .map(command => command.params?.['frameId'])
+    ).toStrictEqual(['f1']);
+  });
+
+  it('masks the forced frame with the viewport geometry, in the image the mask is applied to', async () => {
+    const { session } = createSession({
+      frameTree: FRAME_TREE_WITH_PAY,
+      freshFrame: 'RlJFU0g=',
+      // A masked css capture needs a proven scale: the CSS viewport is what makes the image CSS-sized.
+      layoutMetrics: {
+        cssLayoutViewport: { clientHeight: 400, clientWidth: 800 },
+        cssVisualViewport: { pageX: 0, pageY: 0 },
+        layoutViewport: { clientHeight: 400, clientWidth: 800 },
+      },
+    });
+    const { inputs, mask } = recordMask();
+
+    const result = await runReadBrowserTool('browser_take_screenshot', { type: 'png' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      maskScreenshot: mask,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]?.dataUrl).toBe('data:image/png;base64,RlJFU0g=');
+  });
+
+  it('masks a withheld frame inside an element capture in the clip coordinate space', async () => {
+    // The clip is the iframe's own rect, so its page-space box lands at the image origin.
+    const iframeRect = { content: [40, 120, 440, 120, 440, 320, 40, 320], height: 200, width: 400 };
+    const { session } = createSession({
+      boxes: { 12: iframeRect, 99: iframeRect },
+      frameTree: FRAME_TREE_WITH_PAY,
+    });
+    const { inputs, mask } = recordMask();
+
+    const result = await runReadBrowserTool('browser_take_screenshot', { target: 'e12' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      maskScreenshot: mask,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]?.boxes).toStrictEqual([{ height: 200, left: 0, top: 0, width: 400 }]);
+    expect(inputs[0]?.scale).toBe(1);
+  });
+
+  it('renders a device-scale element capture at the device pixel ratio', async () => {
+    const iframeRect = { content: [40, 120, 440, 120, 440, 320, 40, 320], height: 200, width: 400 };
+    const { commands, session } = createSession({
+      boxes: { 12: iframeRect, 99: iframeRect },
+      frameTree: FRAME_TREE_WITH_PAY,
+      layoutMetrics: {
+        cssLayoutViewport: { clientWidth: 400 },
+        layoutViewport: { clientWidth: 800 },
+      },
+    });
+    const { inputs, mask } = recordMask();
+
+    await runReadBrowserTool(
+      'browser_take_screenshot',
+      { scale: 'device', target: 'e12' },
+      session,
+      {
+        agentScope: { readableOrigins: ['https://app.example.com'] },
+        maskScreenshot: mask,
+      }
+    );
+
+    expect(commands).toContainEqual({
+      method: 'Page.captureScreenshot',
+      params: {
+        clip: { height: 200, scale: 2, width: 400, x: 40, y: 120 },
+        format: 'png',
+        fromSurface: true,
+      },
+    });
+    expect(inputs[0]?.scale).toBe(2);
+  });
+
+  it('renders a device-scale element capture for a panel caller too', async () => {
+    const { commands, session } = createSession({
+      boxes: { 12: { content: [10, 20, 110, 20, 110, 70, 10, 70], height: 50, width: 100 } },
+      layoutMetrics: {
+        cssLayoutViewport: { clientWidth: 400 },
+        layoutViewport: { clientWidth: 800 },
+      },
+    });
+
+    // The side panel and a workflow run have no agent scope, and still asked for device pixels.
+    await runReadBrowserTool(
+      'browser_take_screenshot',
+      { scale: 'device', target: 'e12' },
+      session
+    );
+
+    expect(commands).toContainEqual({
+      method: 'Page.captureScreenshot',
+      params: {
+        clip: { height: 50, scale: 2, width: 100, x: 10, y: 20 },
+        format: 'png',
+        fromSurface: true,
+      },
+    });
+  });
+
+  it('reports the masked image as PNG whatever the capture type was', async () => {
+    const iframeRect = { content: [40, 120, 440, 120, 440, 320, 40, 320], height: 200, width: 400 };
+    const { session } = createSession({
+      boxes: { 12: iframeRect, 99: iframeRect },
+      frameTree: FRAME_TREE_WITH_PAY,
+    });
+    const { mask } = recordMask();
+
+    const result = await runReadBrowserTool(
+      'browser_take_screenshot',
+      { scale: 'css', target: 'e12', type: 'jpeg' },
+      session,
+      { agentScope: { readableOrigins: ['https://app.example.com'] }, maskScreenshot: mask }
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      value: { dataUrl: 'data:image/png;base64,TUFTS0VE', mediaType: 'image/png' },
+    });
+  });
+
+  it('keeps the capture media type when nothing is masked', async () => {
+    const { session } = createSession({ frameTree: FRAME_TREE_WITH_PAY });
+
+    const result = await runReadBrowserTool(
+      'browser_take_screenshot',
+      { scale: 'css', type: 'jpeg' },
+      session,
+      {
+        agentScope: { readableOrigins: ['https://app.example.com', 'https://pay.example.com'] },
+        maskScreenshot: () =>
+          Promise.resolve({ dataUrl: 'data:image/png;base64,TUFTS0VE', ok: true }),
+      }
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      value: { dataUrl: 'data:image/jpeg;base64,QUJD', mediaType: 'image/jpeg' },
+    });
+  });
+
+  it('captures and masks a scrolled element in document space', async () => {
+    // The box model reports viewport coordinates; the clip the capture takes is document-space.
+    const viewportRect = {
+      content: [40, 120, 440, 120, 440, 320, 40, 320],
+      height: 200,
+      width: 400,
+    };
+    const { commands, session } = createSession({
+      boxes: { 12: viewportRect, 99: viewportRect },
+      frameTree: FRAME_TREE_WITH_PAY,
+      layoutMetrics: {
+        cssLayoutViewport: { clientWidth: 400 },
+        cssVisualViewport: { pageX: 100, pageY: 50 },
+        layoutViewport: { clientWidth: 400 },
+      },
+    });
+    const { inputs, mask } = recordMask();
+
+    await runReadBrowserTool('browser_take_screenshot', { scale: 'css', target: 'e12' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      maskScreenshot: mask,
+    });
+
+    expect(commands).toContainEqual({
+      method: 'Page.captureScreenshot',
+      params: {
+        clip: { height: 200, scale: 1, width: 400, x: 140, y: 170 },
+        format: 'png',
+        fromSurface: true,
+      },
+    });
+    expect(inputs[0]?.boxes).toStrictEqual([{ height: 200, left: 0, top: 0, width: 400 }]);
+  });
+
+  it('masks a scrolled viewport capture where the frame paints in the image', async () => {
+    const viewportRect = {
+      content: [40, 120, 440, 120, 440, 320, 40, 320],
+      height: 200,
+      width: 400,
+    };
+    const { session } = createSession({
+      boxes: { 99: viewportRect },
+      frameTree: FRAME_TREE_WITH_PAY,
+      layoutMetrics: {
+        cssLayoutViewport: { clientHeight: 200, clientWidth: 400 },
+        cssVisualViewport: { pageX: 100, pageY: 50 },
+        layoutViewport: { clientHeight: 200, clientWidth: 400 },
+      },
+    });
+    const { inputs, mask } = recordMask();
+
+    await runReadBrowserTool('browser_take_screenshot', { scale: 'css' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      maskScreenshot: mask,
+    });
+
+    // The withheld frame sits at viewport (40,120); the viewport image starts at the scroll position.
+    expect(inputs[0]?.boxes).toStrictEqual([{ height: 200, left: 40, top: 120, width: 400 }]);
+  });
+
+  it('takes a css-scale viewport capture at the CSS size on a 2x tab, and masks at that scale', async () => {
+    const { freshSizes, session } = createSession({
+      frameTree: FRAME_TREE_WITH_PAY,
+      freshFrame: 'RlJFU0g=',
+      layoutMetrics: {
+        cssLayoutViewport: { clientHeight: 400, clientWidth: 800 },
+        cssVisualViewport: { pageX: 0, pageY: 0 },
+        layoutViewport: { clientHeight: 800, clientWidth: 1600 },
+      },
+    });
+    const { inputs, mask } = recordMask();
+
+    await runReadBrowserTool('browser_take_screenshot', { scale: 'css', type: 'png' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      maskScreenshot: mask,
+    });
+
+    // The image is the viewport in CSS pixels: the screencast is asked for that size, not the tab's 2x pixels.
+    expect(freshSizes).toStrictEqual([{ height: 400, width: 800 }]);
+    // The mask boxes are CSS pixels, so they map onto that image one for one.
+    expect(inputs[0]?.scale).toBe(1);
+  });
+
+  it('refuses a masked css capture when the CSS viewport is unknown, instead of masking at a guess', async () => {
+    const { session } = createSession({
+      frameTree: FRAME_TREE_WITH_PAY,
+      layoutMetrics: {
+        // The layout viewport is in device pixels; without a CSS width there is neither a viewport nor a ratio.
+        layoutViewport: { clientHeight: 800, clientWidth: 1600 },
+      },
+    });
+    const { inputs, mask } = recordMask();
+
+    const result = await runReadBrowserTool(
+      'browser_take_screenshot',
+      { scale: 'css', type: 'png' },
+      session,
+      { agentScope: { readableOrigins: ['https://app.example.com'] }, maskScreenshot: mask }
+    );
+
+    // A 1x mask over a device-pixel image would leave a withheld frame's pixels visible: fail closed instead.
+    expect(result.ok).toBe(false);
+    expect(inputs).toStrictEqual([]);
+    expect(result.ok ? '' : result.error).toContain('viewport could not be measured');
+  });
+
+  it('clips a device-scale viewport capture at the tab\u2019s ratio and masks at the same scale', async () => {
+    const { commands, freshSizes, session } = createSession({
+      frameTree: FRAME_TREE_WITH_PAY,
+      layoutMetrics: {
+        cssLayoutViewport: { clientHeight: 400, clientWidth: 800 },
+        cssVisualViewport: { pageX: 0, pageY: 0 },
+        layoutViewport: { clientHeight: 800, clientWidth: 1600 },
+      },
+    });
+    const { inputs, mask } = recordMask();
+
+    await runReadBrowserTool('browser_take_screenshot', { scale: 'device', type: 'png' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      maskScreenshot: mask,
+    });
+
+    // A device-pixel capture is the viewport rendered at the tab's own ratio: no css size is asked for, and the
+    // Plain capture cuts exactly that region.
+    expect(freshSizes).toStrictEqual([undefined]);
+    expect(commands).toContainEqual({
+      method: 'Page.captureScreenshot',
+      params: {
+        clip: { height: 400, scale: 2, width: 800, x: 0, y: 0 },
+        format: 'png',
+        fromSurface: true,
+      },
+    });
+    expect(inputs[0]?.scale).toBe(2);
+  });
+
+  it('drops a withheld frame that the element clip does not overlap', async () => {
+    const { session } = createSession({
+      boxes: {
+        12: { content: [0, 0, 200, 0, 200, 100, 0, 100], height: 100, width: 200 },
+        99: { content: [300, 400, 500, 400, 500, 500, 300, 500], height: 100, width: 200 },
+      },
+      frameTree: FRAME_TREE_WITH_PAY,
+    });
+    const { inputs, mask } = recordMask();
+
+    const result = await runReadBrowserTool('browser_take_screenshot', { target: 'e12' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      maskScreenshot: mask,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(inputs).toHaveLength(0);
+    expect(result).toMatchObject({ value: { dataUrl: 'data:image/png;base64,QUJD' } });
+  });
+
   it('returns the image and a text line', async () => {
     const { commands, session } = createSession();
     const result = await runReadBrowserTool('browser_take_screenshot', { type: 'png' }, session);
@@ -255,7 +1352,7 @@ describe('browser_take_screenshot', () => {
     });
     expect(commands).toContainEqual({
       method: 'Page.captureScreenshot',
-      params: { format: 'png' },
+      params: { format: 'png', fromSurface: true },
     });
   });
 
@@ -265,7 +1362,7 @@ describe('browser_take_screenshot', () => {
 
     expect(commands).toContainEqual({
       method: 'Page.captureScreenshot',
-      params: { captureBeyondViewport: true, format: 'png' },
+      params: { captureBeyondViewport: true, format: 'png', fromSurface: true },
     });
   });
 
@@ -278,8 +1375,37 @@ describe('browser_take_screenshot', () => {
     expect(result.ok).toBe(true);
     expect(commands).toContainEqual({
       method: 'Page.captureScreenshot',
-      params: { clip: { height: 10, scale: 1, width: 10, x: 3, y: 4 }, format: 'png' },
+      params: {
+        clip: { height: 10, scale: 1, width: 10, x: 3, y: 4 },
+        format: 'png',
+        fromSurface: true,
+      },
     });
+  });
+
+  it('keeps a panel element capture working when layout metrics fail', async () => {
+    const { session } = createSession({ layoutMetricsError: true });
+
+    const result = await runReadBrowserTool(
+      'browser_take_screenshot',
+      { scale: 'css', target: 'e12', type: 'png' },
+      session
+    );
+
+    expect(result.ok).toBe(true);
+  });
+
+  it('fails an agent element capture closed when layout metrics fail', async () => {
+    const { session } = createSession({ layoutMetricsError: true });
+
+    const result = await runReadBrowserTool(
+      'browser_take_screenshot',
+      { scale: 'css', target: 'e12', type: 'png' },
+      session,
+      { agentScope: { readableOrigins: ['https://app.example.com'] } }
+    );
+
+    expect(result.ok).toBe(false);
   });
 
   it('rejects fullPage combined with a target', async () => {
@@ -324,7 +1450,7 @@ describe('browser_wait_for', () => {
   it('returns when the text appears', async () => {
     let nowMs = 0;
     let text = '';
-    const { session } = createSession({ pageText: () => text });
+    const { session, commands } = createSession({ pageBody: () => ({ innerText: text }) });
     const result = await runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
       now: () => nowMs,
       pollIntervalMs: 100,
@@ -336,12 +1462,21 @@ describe('browser_wait_for', () => {
     });
 
     expect(result.ok).toBe(true);
-    expect(String(result.ok ? result.value : '')).toContain('Text "Ready" appeared');
+    expect(result.ok ? result.value : '').toBe('Text "Ready" appeared after 0.1 seconds.');
+
+    const evaluations = commands.filter(command => command.method === 'Runtime.evaluate');
+
+    expect(evaluations.length).toBeGreaterThan(0);
+    for (const evaluation of evaluations) {
+      expect(evaluation.params?.['returnByValue']).toBe(true);
+      expect(String(evaluation.params?.['expression'])).toContain('normalized.includes(');
+      expect(String(evaluation.params?.['expression'])).not.toContain(text);
+    }
   });
 
   it('matches text case-insensitively and across whitespace, like the scripting backend', async () => {
     let nowMs = 0;
-    const { session } = createSession({ pageText: () => 'READY   to\nstart' });
+    const { session } = createSession({ pageBody: () => ({ innerText: 'READY   to\nstart' }) });
     const result = await runReadBrowserTool(
       'browser_wait_for',
       { text: 'ready to start' },
@@ -362,7 +1497,7 @@ describe('browser_wait_for', () => {
 
   it('matches textGone case-insensitively too', async () => {
     let nowMs = 0;
-    const { session } = createSession({ pageText: () => 'Loading' });
+    const { session } = createSession({ pageBody: () => ({ innerText: 'Loading' }) });
     const result = await runReadBrowserTool('browser_wait_for', { textGone: 'LOADING' }, session, {
       now: () => nowMs,
       pollIntervalMs: 100,
@@ -398,7 +1533,7 @@ describe('browser_wait_for', () => {
 
   it('reports a timed-out disappearance too', async () => {
     let nowMs = 0;
-    const { session } = createSession({ pageText: () => 'Still here' });
+    const { session } = createSession({ pageBody: () => ({ innerText: 'Still here' }) });
     const result = await runReadBrowserTool(
       'browser_wait_for',
       { textGone: 'Still here' },
@@ -417,6 +1552,108 @@ describe('browser_wait_for', () => {
     expect(result).toMatchObject({
       error: 'Timed out waiting for text "Still here" to disappear after 1.0 seconds.',
     });
+  });
+
+  it('matches special characters literally via the escaped in-page needle', async () => {
+    let nowMs = 0;
+    const needle = String.raw`She said "a\b".* [x]+ (y)`;
+    const { session } = createSession({ pageBody: () => ({ innerText: needle }) });
+    const result = await runReadBrowserTool('browser_wait_for', { text: needle }, session, {
+      now: () => nowMs,
+      pollIntervalMs: 100,
+      sleep: async milliseconds => {
+        nowMs += milliseconds;
+      },
+      waitTimeoutMs: 5000,
+    });
+
+    expect(result.ok).toBe(true);
+  });
+
+  it('matches an empty or whitespace-only text immediately and never waits for its disappearance', async () => {
+    let nowMs = 0;
+    const { session } = createSession({ pageBody: () => ({ innerText: 'content' }) });
+    const appeared = await runReadBrowserTool('browser_wait_for', { text: '   ' }, session, {
+      now: () => nowMs,
+      pollIntervalMs: 100,
+      sleep: async milliseconds => {
+        nowMs += milliseconds;
+      },
+      waitTimeoutMs: 1000,
+    });
+
+    expect(appeared.ok).toBe(true);
+
+    const stillThere = await runReadBrowserTool('browser_wait_for', { textGone: '' }, session, {
+      now: () => nowMs,
+      pollIntervalMs: 100,
+      sleep: async milliseconds => {
+        nowMs += milliseconds;
+      },
+      waitTimeoutMs: 1000,
+    });
+
+    expect(stillThere.ok).toBe(false);
+  });
+
+  it('falls back to textContent when innerText is empty and tolerates a missing body', async () => {
+    let nowMs = 0;
+    const { session } = createSession({
+      pageBody: () => ({ innerText: '', textContent: 'Ready' }),
+    });
+    const fallback = await runReadBrowserTool('browser_wait_for', { text: 'ready' }, session, {
+      now: () => nowMs,
+      pollIntervalMs: 100,
+      sleep: async milliseconds => {
+        nowMs += milliseconds;
+      },
+      waitTimeoutMs: 1000,
+    });
+
+    expect(fallback.ok).toBe(true);
+
+    const { session: noBodySession } = createSession({ pageBody: () => null });
+    const emptyWithNoBody = await runReadBrowserTool(
+      'browser_wait_for',
+      { text: '' },
+      noBodySession,
+      {
+        now: () => nowMs,
+        pollIntervalMs: 100,
+        sleep: async milliseconds => {
+          nowMs += milliseconds;
+        },
+        waitTimeoutMs: 1000,
+      }
+    );
+
+    expect(emptyWithNoBody.ok).toBe(true);
+  });
+
+  it('treats a non-boolean CDP evaluation result as the old empty-string fallback', async () => {
+    let nowMs = 0;
+    const { session } = createSession({ runtimeResult: () => ({ result: { value: 'Ready' } }) });
+    const notMatched = await runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
+      now: () => nowMs,
+      pollIntervalMs: 100,
+      sleep: async milliseconds => {
+        nowMs += milliseconds;
+      },
+      waitTimeoutMs: 1000,
+    });
+
+    expect(notMatched.ok).toBe(false);
+
+    const emptyMatched = await runReadBrowserTool('browser_wait_for', { text: '' }, session, {
+      now: () => nowMs,
+      pollIntervalMs: 100,
+      sleep: async milliseconds => {
+        nowMs += milliseconds;
+      },
+      waitTimeoutMs: 1000,
+    });
+
+    expect(emptyMatched.ok).toBe(true);
   });
 });
 
@@ -838,24 +2075,5 @@ describe('browser_network_request', () => {
 
     expect(result.ok).toBe(false);
     expect(result).toMatchObject({ error: expect.stringContaining('No request #9') });
-  });
-});
-
-describe('browser_webmcp_list', () => {
-  it('lists the tools the page registered', async () => {
-    const { session } = createSession({
-      webMcpTools: [{ description: 'Does a thing', name: 'do_thing', title: 'Do thing' }],
-    });
-
-    const result = await runReadBrowserTool('browser_webmcp_list', {}, session);
-
-    expect(String(result.ok ? result.value : '')).toContain('1. do_thing — Do thing: Does a thing');
-  });
-
-  it('returns the empty sentinel', async () => {
-    const { session } = createSession();
-    const result = await runReadBrowserTool('browser_webmcp_list', {}, session);
-
-    expect(result).toMatchObject({ ok: true, value: 'No WebMCP tools.' });
   });
 });

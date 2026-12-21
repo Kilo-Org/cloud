@@ -22,9 +22,8 @@ function violation(violations: string[], binding: string): Error {
   return new Error(`Benchmark isolation forbids ${binding}`);
 }
 
-// The real code reads secrets only through SecretsStore getters; return synthetic values so no
-// credential exists inside the Worker. Bindings that reach the database or the benchmark origin
-// are traps: a decision that touches them is reported, never silently degraded.
+// Both historical and current bundles get only synthetic values. Bindings that reach the
+// database or the benchmark origin are traps, so unsafe decisions fail the replay.
 function isolatedEnv(env: LocalRouterEnv, violations: string[]): RouterEnv {
   return new Proxy(env, {
     get(target, property) {
@@ -33,6 +32,30 @@ function isolatedEnv(env: LocalRouterEnv, violations: string[]): RouterEnv {
         return {
           fetch: async () => {
             throw violation(violations, 'BENCHMARK_SERVICE');
+          },
+        };
+      }
+      if (property === 'STS') {
+        return {
+          async getBundle() {
+            return {
+              status: 'ok',
+              workload: 'auto-routing',
+              environment: 'production',
+              etag: '"benchmark-isolation"',
+              stale: false,
+              fetchedAt: new Date().toISOString(),
+              secrets: {
+                INTERNAL_API_SECRET: { value: target.BENCHMARK_INTERNAL_TOKEN, version: 1 },
+                ...Object.fromEntries(
+                  Object.keys(syntheticSecretNames).map(name => [
+                    name,
+                    { value: `benchmark-synthetic-${name}`, version: 1 },
+                  ])
+                ),
+              },
+              missing: [],
+            };
           },
         };
       }
@@ -66,7 +89,9 @@ export default {
     const allowed =
       url.search === '' &&
       ((request.method === 'POST' && url.pathname === '/decide') ||
-        (request.method === 'GET' && url.pathname === '/health'));
+        (request.method === 'GET' &&
+          (url.pathname === '/health' ||
+            url.pathname === '/.well-known/oauth-protected-resource')));
     if (!allowed) return new Response('Not found', { status: 404 });
 
     const violations: string[] = [];

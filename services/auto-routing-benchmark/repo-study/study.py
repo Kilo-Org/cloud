@@ -463,6 +463,23 @@ def financial_prices(candidate):
 OPENROUTER_ENDPOINTS_URL = "https://openrouter.ai/api/v1/models/{model}/endpoints"
 
 
+def endpoint_price_evidence(out, model, mismatch_message, *, fetched_at=None):
+    """Fetch, validate, hash, and persist public endpoint price evidence for one model."""
+    import requests
+
+    endpoint_url = OPENROUTER_ENDPOINTS_URL.format(model=model)
+    response = requests.get(endpoint_url, timeout=60, allow_redirects=False)
+    response.raise_for_status()
+    body = response.json()
+    if not isinstance(body, dict) or not isinstance(body.get("data"), dict) or body["data"].get("id") != model or not isinstance(body["data"].get("endpoints"), list):
+        raise RuntimeError(mismatch_message)
+    if fetched_at is None:
+        fetched_at = time.time()
+    endpoint_hash = digest(body)
+    save(out / "pricing-endpoints" / f"{endpoint_hash}.json", {"source": endpoint_url, "fetched_at": fetched_at, "body_sha256": endpoint_hash, "body": body})
+    return endpoint_url, body, endpoint_hash, fetched_at
+
+
 def catalog(out, *, cfg=None):
     """Quote frozen candidates at the dearest public price. No credential is sent anywhere."""
     import requests
@@ -491,14 +508,7 @@ def catalog(out, *, cfg=None):
         model = entries[candidate["model"]]
         if model is None:
             raise RuntimeError(text_tariffs.MODEL_UNAVAILABLE)
-        endpoint_url = OPENROUTER_ENDPOINTS_URL.format(model=candidate["model"])
-        endpoint_response = requests.get(endpoint_url, timeout=60, allow_redirects=False)
-        endpoint_response.raise_for_status()
-        endpoint_body = endpoint_response.json()
-        if not isinstance(endpoint_body, dict) or not isinstance(endpoint_body.get("data"), dict) or endpoint_body["data"].get("id") != candidate["model"] or not isinstance(endpoint_body["data"].get("endpoints"), list):
-            raise RuntimeError("Public endpoint price evidence is missing or mismatched; the quote fails")
-        endpoint_hash = digest(endpoint_body)
-        save(out / "pricing-endpoints" / f"{endpoint_hash}.json", {"source": endpoint_url, "fetched_at": fetched_at, "body_sha256": endpoint_hash, "body": endpoint_body})
+        _, endpoint_body, endpoint_hash, _ = endpoint_price_evidence(out, candidate["model"], "Public endpoint price evidence is missing or mismatched; the quote fails", fetched_at=fetched_at)
         quote = {**catalog_quote(model, {**cfg, "candidate": candidate}, endpoints=endpoint_body["data"]["endpoints"]), "catalog_snapshot_sha256": snapshot_hash, "endpoint_snapshot_sha256": endpoint_hash, "source": KILO_CATALOG_URL}
         chosen.append({**candidate, "pricing": model["pricing"], "context_length": model["context_length"], "supported_parameters": model["supported_parameters"], "model_architecture": model.get("architecture"), "financial_quote": quote, "quote_fetched_at": fetched_at})
     new_pricing = {"fetched_at": fetched_at, "source": KILO_CATALOG_URL, "models": chosen, "financial_quote_policy": FINANCIAL_QUOTE_POLICY}
@@ -511,17 +521,7 @@ def catalog(out, *, cfg=None):
 
 def classifier_quote(out, model):
     """Quote the frozen classifier from its public endpoint prices. No credential is sent."""
-    import requests
-
-    endpoint_url = OPENROUTER_ENDPOINTS_URL.format(model=model)
-    response = requests.get(endpoint_url, timeout=60, allow_redirects=False)
-    response.raise_for_status()
-    body = response.json()
-    if not isinstance(body, dict) or not isinstance(body.get("data"), dict) or body["data"].get("id") != model or not isinstance(body["data"].get("endpoints"), list):
-        raise RuntimeError("Classifier endpoint price evidence is missing or mismatched; the router arm is not admissible")
-    fetched_at = time.time()
-    endpoint_hash = digest(body)
-    save(out / "pricing-endpoints" / f"{endpoint_hash}.json", {"source": endpoint_url, "fetched_at": fetched_at, "body_sha256": endpoint_hash, "body": body})
+    endpoint_url, body, endpoint_hash, fetched_at = endpoint_price_evidence(out, model, "Classifier endpoint price evidence is missing or mismatched; the router arm is not admissible")
     quote = {**text_tariffs.classifier_endpoint_quote(model, body["data"]["endpoints"]), "endpoint_snapshot_sha256": endpoint_hash, "source": endpoint_url}
     return {"model": model, "financial_quote": quote, "quote_fetched_at": fetched_at}
 
@@ -554,9 +554,9 @@ def blackhole_network(container):
 def isolated_create_container(test_spec, client, run_id, logger):
     container = client.containers.create(image=test_spec.image, name=f"repo-eval-{uuid.uuid4().hex}", user="root", detach=True, command="sleep 1800", network_mode="none", cap_drop=["ALL"], security_opt=["no-new-privileges"], pids_limit=256, mem_limit="6g", nano_cpus=2000000000)
     inspect = container.attrs
-    proof = {"container_id": container.id, "image": inspect["Image"], "requested_image": test_spec.image, "network": inspect["HostConfig"]["NetworkMode"], "mounts": inspect["Mounts"], "cap_drop": inspect["HostConfig"]["CapDrop"], "security_opt": inspect["HostConfig"]["SecurityOpt"]}
+    proof = {"container_id": container.id, "image": inspect["Image"], "requested_image": test_spec.image, "network": inspect["HostConfig"]["NetworkMode"], "mounts": inspect["Mounts"], "cap_drop": inspect["HostConfig"]["CapDrop"], "cap_add": inspect["HostConfig"].get("CapAdd"), "security_opt": inspect["HostConfig"]["SecurityOpt"]}
     save(Path(logger.log_file).parent / "isolation.json", proof)
-    if proof["network"] != "none" or proof["mounts"] or proof["cap_drop"] != ["ALL"] or proof["image"] != test_spec.image:
+    if proof["network"] != "none" or proof["mounts"] or proof["cap_drop"] != ["ALL"] or proof["cap_add"] not in (None, []) or proof["image"] != test_spec.image:
         container.remove(force=True)
         raise RuntimeError("Actual evaluator isolation differs from pinned contract")
     original_start = container.start
@@ -734,10 +734,10 @@ def solver_environment(task, out, *, cfg=None):
         raise RuntimeError("Could not establish commit-free base tree")
 
     inspect = docker.from_env().containers.get(env.container_id).attrs
-    if inspect["HostConfig"]["NetworkMode"] != "none" or inspect["Mounts"] or any("KEY=" in value or "TOKEN=" in value or "SECRET=" in value for value in inspect["Config"]["Env"]):
+    if inspect["HostConfig"]["NetworkMode"] != "none" or inspect["Mounts"] or inspect["HostConfig"].get("CapAdd") not in (None, []) or any("KEY=" in value or "TOKEN=" in value or "SECRET=" in value for value in inspect["Config"]["Env"]):
         env.cleanup()
         raise RuntimeError("Solver isolation audit failed")
-    save(out / "isolation" / f"{env.container_id}.json", {"container_id": env.container_id, "image": inspect["Image"], "network": inspect["HostConfig"]["NetworkMode"], "mounts": inspect["Mounts"], "cap_drop": inspect["HostConfig"]["CapDrop"], "security_opt": inspect["HostConfig"]["SecurityOpt"], "base_commit": task["base_commit"], "git_history_replaced": True, **network_proof})
+    save(out / "isolation" / f"{env.container_id}.json", {"container_id": env.container_id, "image": inspect["Image"], "network": inspect["HostConfig"]["NetworkMode"], "mounts": inspect["Mounts"], "cap_drop": inspect["HostConfig"]["CapDrop"], "cap_add": inspect["HostConfig"].get("CapAdd"), "security_opt": inspect["HostConfig"]["SecurityOpt"], "base_commit": task["base_commit"], "git_history_replaced": True, **network_proof})
     return env
 
 

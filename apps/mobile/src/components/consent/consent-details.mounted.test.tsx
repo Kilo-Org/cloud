@@ -1,27 +1,26 @@
 /* oxlint-disable @typescript-eslint/no-unsafe-member-access @typescript-eslint/no-unsafe-argument -- footer prop inspection walks raw React element tree */
 /* oxlint-disable eslint/max-lines -- loading and error state coverage grows the file past 300 lines */
 import { createElement } from 'react';
-import * as WebBrowser from 'expo-web-browser';
 import { TestRenderer } from '@/test/renderer';
 import { toast } from 'sonner-native';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '@/i18n';
 import {
+  FLOOR_BOX_MEASURED_DP,
   INLINE_LINK_BOX_CLASS,
-  MIN_TAP_TARGET_DP,
+  INLINE_LINK_NEIGHBOUR_RESERVE_CLASS,
   tapTargetReachDp,
   TOUCH_TARGET_DP,
 } from '@/lib/a11y/tap-target';
-import { ConsentDetails, VoiceTranscriptionControl } from './consent-details';
+import { ConsentDetails } from './consent-details';
+import { VoiceTranscriptionControl } from './voice-transcription-control';
 
 // ---- mocks ----
 
-vi.mock('expo-web-browser', () => ({
-  openBrowserAsync: vi.fn(),
-}));
+const mockedPush = vi.hoisted(() => vi.fn());
 
 vi.mock('expo-router', () => ({
-  useRouter: () => ({ replace: vi.fn(), push: vi.fn(), back: vi.fn() }),
+  useRouter: () => ({ replace: vi.fn(), push: mockedPush, back: vi.fn() }),
 }));
 
 vi.mock('react-native-safe-area-context', () => ({
@@ -55,7 +54,6 @@ vi.mock('@/components/ui/text', () => ({
 
 vi.mock('@/lib/config', () => ({
   WEB_BASE_URL: 'https://kilo.ai',
-  PRIVACY_URL: 'https://kilo.ai/privacy-app',
 }));
 
 const useCurrentUserIdMock = vi.hoisted(() => ({
@@ -224,8 +222,8 @@ describe('ConsentDetails copy', () => {
     expect(titles).toContain('Kilo Gateway (our backend)');
     expect(titles).toContain('Crash reporting');
     expect(titles).toContain('Product analytics');
-    expect(titles).toContain('Error screenshots and session replay');
-    expect(titles).toContain('Performance profiling');
+    expect(titles).not.toContain('Error screenshots and session replay');
+    expect(titles).not.toContain('Performance profiling');
     expect(titles).toContain('Install attribution');
     expect(titles).toContain('Voice transcription');
     expect(titles).toContain('Feature rollout');
@@ -283,44 +281,21 @@ describe('ConsentDetails copy', () => {
     expect(footer).toBeDefined();
 
     const texts = collectTextStrings(footer);
-    // Must state that screen capture is gated on optional sharing.
+    // Must state that crash reports never include screen captures or view hierarchy.
     expect(
-      texts.some((t: string) => t.includes('no screen capture unless optional sharing is on'))
+      texts.some((t: string) =>
+        t.includes("never include screen captures or your screen's view hierarchy")
+      )
     ).toBe(true);
     // Must NOT contain the analytics callout — it moved to Product analytics.
     expect(texts.some((t: string) => t.includes('No prompt or conversation content'))).toBe(false);
   });
 
-  it('replay section discloses on-device masking', () => {
+  it('does not disclose disabled replay, screenshot, or profiling sections', () => {
     const renderer = mount();
-    const sections = findAllSectionProps(renderer.root);
-    const replay = sections.find(s => s.title === 'Error screenshots and session replay');
-    expect(replay).toBeDefined();
-
-    const footer = replay?.footer;
-    expect(footer).toBeDefined();
-
-    const texts = collectTextStrings(footer);
-    expect(texts.some((t: string) => t.includes('masked on your device'))).toBe(true);
-  });
-
-  it('profiling disclosure names function names and call stacks', () => {
-    const renderer = mount();
-    const sections = findAllSectionProps(renderer.root);
-    const profiling = sections.find(s => s.title === 'Performance profiling');
-    expect(profiling).toBeDefined();
-
-    const footer = profiling?.footer;
-    expect(footer).toBeDefined();
-
-    const texts = collectTextStrings(footer);
-    expect(
-      texts.some(
-        (t: string) =>
-          t.includes('function names and call stacks') &&
-          t.includes('never your prompts or conversation content')
-      )
-    ).toBe(true);
+    const titles = findAllSectionProps(renderer.root).map(s => s.title);
+    expect(titles).not.toContain('Error screenshots and session replay');
+    expect(titles).not.toContain('Performance profiling');
   });
 
   it('names the gateway voice-transcription destination and what the gateway carries', () => {
@@ -339,7 +314,7 @@ describe('ConsentDetails copy', () => {
     );
   });
 
-  it('gives the retention sentence privacy link a full target and opens the policy', async () => {
+  it('gives the retention sentence privacy link a full target and opens the policy natively', async () => {
     const renderer = mount();
     const links = renderer.root.findAll(
       n =>
@@ -352,13 +327,14 @@ describe('ConsentDetails copy', () => {
     if (!link) {
       throw new Error('privacy link not found');
     }
-    // A real 28dp box plus the vertical slop: the control-size audit reads the
-    // node's own rect, and the 14dp text line alone was reported as too small
-    // to tap; the slop carries the 44pt region.
     // Test renderer props are untyped (`any` from the JSON tree); name them once.
     const props = link.props as { className?: string; hitSlop?: { top?: number; bottom?: number } };
     expect(String(props.className)).toContain(INLINE_LINK_BOX_CLASS);
-    expect(tapTargetReachDp(MIN_TAP_TARGET_DP, props.hitSlop?.top ?? 0)).toBeGreaterThanOrEqual(
+    // The sentence row carries the reserve that keeps a control below it out of
+    // the link's downward band.
+    expect(String(link.parent?.props.className)).toContain(INLINE_LINK_NEIGHBOUR_RESERVE_CLASS);
+    // Measured from the box's Android height, not the declared 28dp floor.
+    expect(tapTargetReachDp(FLOOR_BOX_MEASURED_DP, props.hitSlop?.top ?? 0)).toBeGreaterThanOrEqual(
       TOUCH_TARGET_DP
     );
     expect(props.hitSlop?.bottom).toBe(props.hitSlop?.top);
@@ -367,9 +343,10 @@ describe('ConsentDetails copy', () => {
       await Promise.resolve();
       (link.props as { onPress: () => void }).onPress();
     });
-    expect(vi.mocked(WebBrowser.openBrowserAsync)).toHaveBeenCalledWith(
-      'https://kilo.ai/privacy-app'
-    );
+    expect(mockedPush).toHaveBeenCalledWith({
+      pathname: '/(app)/legal/[document]',
+      params: { document: 'privacy' },
+    });
   });
 });
 
@@ -413,8 +390,6 @@ describe('Voice transcription section', () => {
 
     const strings = findTextStrings(renderer.root);
     expect(strings).toContain('On device');
-    // The row label is the neutral section name. "Online transcription" next
-    // to an "On device" value contradicted itself (vr1 review, 2026-09-07).
     expect(strings).toContain('Voice transcription');
     expect(strings).not.toContain('Online transcription');
     expect(findSwitches(renderer.root).length).toBe(0);
@@ -492,8 +467,6 @@ describe('Voice transcription section', () => {
     const renderer = mountVoiceControl();
 
     const strings = findTextStrings(renderer.root);
-    // Regression: the row printed "On device" from supportsOnDevice() while
-    // the gateway engine was the one that actually ran.
     expect(strings).toContain('Via the Kilo gateway');
     expect(strings).not.toContain('On device');
     expect(findSwitches(renderer.root).length).toBe(0);
@@ -512,9 +485,6 @@ describe('Voice transcription section', () => {
   });
 
   it('shows the loading placeholder while the stored voice-language read resolves', async () => {
-    // The SecureStore read can take seconds on a slow keychain; deriving from
-    // the app-language default in that window would claim a mode for a stored
-    // choice that may exist (vr2 review, 2026-10-19). The gate waits for it.
     voiceInputControllerMock.supportsOnDevice.mockReturnValue(true);
     voiceLanguageGateMock.languageLoaded = false;
     const renderer = mountVoiceControl();

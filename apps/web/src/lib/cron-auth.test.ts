@@ -1,4 +1,7 @@
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { cronAuthorizationRefusal, isCronAuthorizationValid } from '@/lib/cron-auth';
 
 describe('cron authorization', () => {
   it('accepts only the exact bearer secret', () => {
@@ -8,7 +11,77 @@ describe('cron authorization', () => {
     expect(isCronAuthorizationValid(null, 'cron-secret')).toBe(false);
   });
 
+  it('preserves exact legacy secret bytes without trimming or normalizing', () => {
+    expect(isCronAuthorizationValid('Bearer  café', ' café')).toBe(true);
+    expect(isCronAuthorizationValid('Bearer café', ' café')).toBe(false);
+    expect(isCronAuthorizationValid('Bearer cafe\u0301', 'café')).toBe(false);
+  });
+
   it('rejects every header when no secret is configured', () => {
     expect(isCronAuthorizationValid('Bearer ', '')).toBe(false);
   });
+});
+
+describe('cron authorization refusal', () => {
+  const request = (authorization: string) =>
+    new Request('http://localhost/api/cron/fixture', { headers: { authorization } });
+
+  afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
+  });
+
+  it('admits the exact bearer and refuses any other as unauthorized', async () => {
+    installServerSecretRead(async () => 'cron-secret');
+    expect(await cronAuthorizationRefusal(request('Bearer cron-secret'))).toBeNull();
+    const refusal = await cronAuthorizationRefusal(request('Bearer wrong-secret'));
+    expect(refusal?.status).toBe(401);
+    expect(refusal?.headers.get('WWW-Authenticate')).toBe('Bearer');
+    expect(refusal?.headers.get('Cache-Control')).toBe('no-store');
+    expect(refusal?.headers.get('Content-Type')).toContain('application/json');
+    expect(await refusal?.json()).toEqual({ error: 'Unauthorized' });
+  });
+
+  it('answers a retryable 503 when the secret cannot be read', async () => {
+    installServerSecretRead(Object.assign(async () => '', { fromSts: () => true }));
+    const refusal = await cronAuthorizationRefusal(request('Bearer cron-secret'));
+    expect(refusal?.status).toBe(503);
+    expect(refusal?.headers.get('Retry-After')).toBe('30');
+  });
+});
+
+it('authorizes every cron route and Discord gateway through cronAuthorizationRefusal', () => {
+  const sourceRoot = join(__dirname, '..');
+  const cronPath = 'app/api/cron';
+  const routes = [
+    ...readdirSync(join(sourceRoot, cronPath), { encoding: 'utf8', recursive: true })
+      .filter(file => /(?:^|[/\\])route\.ts$/.test(file))
+      .map(file => join(cronPath, file)),
+    'app/api/discord/gateway/route.ts',
+  ];
+  expect(routes.length).toBeGreaterThan(1);
+
+  // Route factories that authorize the request themselves before any work.
+  const factories = {
+    auditLogRetentionCron: 'lib/audit-log-retention.ts',
+    createUtsAccountImportCron: 'lib/uts-account-import-cron.ts',
+  };
+  const refuses = (source: string) =>
+    /\bcronAuthorizationRefusal\(\s*request\s*\)/.test(source) &&
+    !/['"`]CRON_SECRET['"`]|\bisCronAuthorizationValid\b|['"`]Bearer\s/.test(source);
+  const violations = [
+    ...routes.filter(file => {
+      const source = readFileSync(join(sourceRoot, file), 'utf8');
+      if (refuses(source)) return false;
+      return !Object.keys(factories).some(
+        factory =>
+          new RegExp(`\\b${factory}\\(`).test(source) &&
+          !/['"`]CRON_SECRET['"`]|\bisCronAuthorizationValid\b/.test(source)
+      );
+    }),
+    ...Object.values(factories).filter(
+      file => !refuses(readFileSync(join(sourceRoot, file), 'utf8'))
+    ),
+  ];
+
+  expect(violations).toEqual([]);
 });

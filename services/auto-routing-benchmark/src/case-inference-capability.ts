@@ -1,0 +1,172 @@
+import * as z from 'zod';
+import {
+  BENCHMARK_CASE_CAPABILITY_SCOPE,
+  BenchmarkCaseInvocationSchema,
+  benchmarkCaseCapabilityParts,
+  type BenchmarkCaseInvocation,
+} from '@kilocode/auto-routing-contracts';
+import { base64urlToBytes, bytesToBase64url } from '@kilocode/worker-utils/base64url';
+import { deriveCallbackToken, verifyCallbackToken } from '@kilocode/worker-utils/callback-token';
+
+export const BENCHMARK_CASE_HEADER = 'x-kilo-benchmark-case';
+export const BENCHMARK_CASE_CAPABILITY_TTL_MS = 15 * 60_000;
+const MAX_ENCODED_INVOCATION_LENGTH = 4096;
+const WORKER_CLOCK_SKEW_MS = 5_000;
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+export async function issueCaseInferenceCapability(
+  secret: string,
+  invocation: BenchmarkCaseInvocation
+): Promise<{ authorization: string; invocationHeader: string }> {
+  const token = await deriveCallbackToken({
+    secret,
+    scope: BENCHMARK_CASE_CAPABILITY_SCOPE,
+    resourceParts: benchmarkCaseCapabilityParts(invocation),
+  });
+  return {
+    authorization: `Bearer ${token}`,
+    invocationHeader: bytesToBase64url(new TextEncoder().encode(JSON.stringify(invocation))),
+  };
+}
+
+/**
+ * Verifies a capability against the configured signing secrets, skipping a blank value with the
+ * same check `verifyCallbackToken` applies. The route configures only the dedicated
+ * `BENCHMARK_CASE_CAPABILITY_SECRET`; the shared `INTERNAL_API_SECRET` is the non-production
+ * legacy gateway arm's assignment signing key and never a capability verifier.
+ */
+export async function verifyCaseInferenceCapability(
+  secrets: readonly string[],
+  headers: Headers,
+  now = Date.now()
+): Promise<BenchmarkCaseInvocation | null> {
+  const encoded = headers.get(BENCHMARK_CASE_HEADER);
+  const authorization = headers.get('authorization');
+  if (
+    !encoded ||
+    encoded.length > MAX_ENCODED_INVOCATION_LENGTH ||
+    !/^[A-Za-z0-9_-]+$/.test(encoded) ||
+    !authorization?.startsWith('Bearer ')
+  )
+    return null;
+
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(utf8.decode(base64urlToBytes(encoded)));
+  } catch {
+    return null;
+  }
+  const invocation = BenchmarkCaseInvocationSchema.safeParse(decoded);
+  if (!invocation.success) return null;
+  if (
+    invocation.data.startedAt > now + WORKER_CLOCK_SKEW_MS ||
+    now - invocation.data.startedAt >= BENCHMARK_CASE_CAPABILITY_TTL_MS
+  )
+    return null;
+
+  const token = authorization.slice('Bearer '.length);
+  for (const secret of secrets) {
+    // The same nonblank check `verifyCallbackToken` applies to a secret, on the exact bytes.
+    if (secret.trim().length === 0) continue;
+    if (
+      await verifyCallbackToken({
+        secret,
+        token,
+        scope: BENCHMARK_CASE_CAPABILITY_SCOPE,
+        resourceParts: benchmarkCaseCapabilityParts(invocation.data),
+      })
+    )
+      return invocation.data;
+  }
+  return null;
+}
+
+export const BENCHMARK_CASE_RESULT_HEADER = 'x-kilo-benchmark-case-result';
+export const BENCHMARK_CASE_RESULT_SCOPE = 'auto-routing-benchmark:case-result';
+
+export const BenchmarkCaseResultClaimSchema = z.object({
+  runId: z.string().min(1).max(256),
+  model: z.string().min(1).max(200),
+  variant: z.string().max(100),
+  rep: z.int().nonnegative(),
+  caseId: z.string().min(1).max(256),
+  token: z.string().min(1).max(4096),
+  attemptStartedAt: z.int().nonnegative(),
+});
+export type BenchmarkCaseResultClaim = z.infer<typeof BenchmarkCaseResultClaimSchema>;
+
+export function benchmarkCaseResultCapabilityParts(claim: BenchmarkCaseResultClaim): string[] {
+  return [
+    claim.runId,
+    claim.model,
+    claim.variant,
+    String(claim.rep),
+    claim.caseId,
+    claim.token,
+    String(claim.attemptStartedAt),
+  ];
+}
+
+export async function issueCaseResultCapability(
+  secret: string,
+  claim: BenchmarkCaseResultClaim
+): Promise<{ authorization: string; claimHeader: string }> {
+  const claimHeader = bytesToBase64url(new TextEncoder().encode(JSON.stringify(claim)));
+  if (claimHeader.length > MAX_ENCODED_INVOCATION_LENGTH) {
+    throw new Error('Case result claim exceeds the maximum encoded header length');
+  }
+  const token = await deriveCallbackToken({
+    secret,
+    scope: BENCHMARK_CASE_RESULT_SCOPE,
+    resourceParts: benchmarkCaseResultCapabilityParts(claim),
+  });
+  return {
+    authorization: `Bearer ${token}`,
+    claimHeader,
+  };
+}
+
+export async function verifyCaseResultCapability(
+  secrets: readonly string[],
+  headers: Headers,
+  now = Date.now()
+): Promise<BenchmarkCaseResultClaim | null> {
+  const encoded = headers.get(BENCHMARK_CASE_RESULT_HEADER);
+  const authorization = headers.get('authorization');
+  if (
+    !encoded ||
+    encoded.length > MAX_ENCODED_INVOCATION_LENGTH ||
+    !/^[A-Za-z0-9_-]+$/.test(encoded) ||
+    !authorization?.startsWith('Bearer ')
+  )
+    return null;
+
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(utf8.decode(base64urlToBytes(encoded)));
+  } catch {
+    return null;
+  }
+  const claim = BenchmarkCaseResultClaimSchema.safeParse(decoded);
+  if (!claim.success) return null;
+  if (
+    claim.data.attemptStartedAt > now + WORKER_CLOCK_SKEW_MS ||
+    now - claim.data.attemptStartedAt >= BENCHMARK_CASE_CAPABILITY_TTL_MS
+  )
+    return null;
+
+  const token = authorization.slice('Bearer '.length);
+  for (const secret of secrets) {
+    if (secret.trim().length === 0) continue;
+    if (
+      await verifyCallbackToken({
+        secret,
+        token,
+        scope: BENCHMARK_CASE_RESULT_SCOPE,
+        resourceParts: benchmarkCaseResultCapabilityParts(claim.data),
+      })
+    )
+      return claim.data;
+  }
+  return null;
+}

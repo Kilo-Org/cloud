@@ -15,7 +15,7 @@ import {
   type Message,
   type ReplyToMessageSnapshot,
 } from '@kilocode/kilo-chat';
-import { formatError, withDORetry } from '@kilocode/worker-utils';
+import { formatError } from '@kilocode/worker-utils';
 import { logger } from '../util/logger';
 import { contentBlocksToText } from '../util/content';
 import {
@@ -24,7 +24,6 @@ import {
   pushInstanceEvent,
   pushInstanceEventToUser,
 } from './event-push';
-import { sendConversationMessagePush } from './push-notifications';
 import type { ConversationInfo, GetMessageResult } from '../do/conversation-do';
 
 export type DeferCtx = { waitUntil: (p: Promise<unknown>) => void };
@@ -145,11 +144,9 @@ export async function postCommitFanOut(
   let replyParentPromise: Promise<GetMessageResult> | null = null;
   const getReplyParent = (): Promise<GetMessageResult> | null => {
     if (inReplyToMessageId === undefined) return null;
-    replyParentPromise ??= withDORetry(
-      () => env.CONVERSATION_DO.get(env.CONVERSATION_DO.idFromName(conversationId)),
-      stub => stub.getMessage(inReplyToMessageId),
-      'ConversationDO.getMessage'
-    );
+    replyParentPromise ??= env.CONVERSATION_DO.get(
+      env.CONVERSATION_DO.idFromName(conversationId)
+    ).getMessage(inReplyToMessageId);
     return replyParentPromise;
   };
 
@@ -175,24 +172,21 @@ export async function postCommitFanOut(
 
     await Promise.all(
       botMembers.map(bot =>
-        withDORetry(
-          () => env.CONVERSATION_DO.get(env.CONVERSATION_DO.idFromName(conversationId)),
-          stub =>
-            stub.enqueueMessageWebhook(
-              {
-                targetBotId: bot.id,
-                conversationId,
-                messageId,
-                from: callerId,
-                content,
-                sentAt,
-                ...(inReplyToMessageId !== undefined && { inReplyToMessageId }),
-                ...(inReplyToBody !== undefined && { inReplyToBody }),
-                ...(inReplyToSender !== undefined && { inReplyToSender }),
-              },
-              { humanMemberIds, sandboxId }
-            ),
-          'ConversationDO.enqueueMessageWebhook'
+        env.CONVERSATION_DO.get(
+          env.CONVERSATION_DO.idFromName(conversationId)
+        ).enqueueMessageWebhook(
+          {
+            targetBotId: bot.id,
+            conversationId,
+            messageId,
+            from: callerId,
+            content,
+            sentAt,
+            ...(inReplyToMessageId !== undefined && { inReplyToMessageId }),
+            ...(inReplyToBody !== undefined && { inReplyToBody }),
+            ...(inReplyToSender !== undefined && { inReplyToSender }),
+          },
+          { humanMemberIds, sandboxId }
         )
       )
     );
@@ -212,11 +206,9 @@ export async function postCommitFanOut(
   const conversationDoTitleWrite = async (): Promise<boolean> => {
     if (autoTitle === null) return false;
     try {
-      const result = await withDORetry(
-        () => env.CONVERSATION_DO.get(env.CONVERSATION_DO.idFromName(conversationId)),
-        stub => stub.updateTitleIfNullInternal(autoTitle),
-        'ConversationDO.updateTitleIfNullInternal'
-      );
+      const result = await env.CONVERSATION_DO.get(
+        env.CONVERSATION_DO.idFromName(conversationId)
+      ).updateTitleIfNullInternal(autoTitle);
       return result.applied;
     } catch (err) {
       logger.error('Failed to auto-title conversation on ConversationDO', formatError(err));
@@ -269,17 +261,12 @@ export async function postCommitFanOut(
   const postCommitUpdates = await Promise.allSettled(
     info.members.map(member => {
       const isSender = isSenderHuman && member.id === callerId;
-      return withDORetry(
-        () => env.MEMBERSHIP_DO.get(env.MEMBERSHIP_DO.idFromName(member.id)),
-        stub =>
-          stub.applyPostCommit({
-            conversationId,
-            ...(appliedAutoTitle !== null && { title: appliedAutoTitle }),
-            activityAt,
-            markRead: isSender,
-          }),
-        'MembershipDO.applyPostCommit'
-      );
+      return env.MEMBERSHIP_DO.get(env.MEMBERSHIP_DO.idFromName(member.id)).applyPostCommit({
+        conversationId,
+        ...(appliedAutoTitle !== null && { title: appliedAutoTitle }),
+        activityAt,
+        markRead: isSender,
+      });
     })
   );
   for (const r of postCommitUpdates) {
@@ -320,25 +307,6 @@ export async function postCommitFanOut(
       );
     }
     await Promise.allSettled(instanceEvents);
-  }
-
-  // ── Block E: Push notification fanout ─────────────────────────────────
-  // User-authored messages notify other human members. Bot-authored message
-  // notifications are gated by ConversationDO state because bot messages
-  // stream through create + edit operations.
-  if (sandboxId !== null && isSenderHuman) {
-    await sendConversationMessagePush(env, {
-      conversationId,
-      sandboxId,
-      title: info.title ?? appliedAutoTitle,
-      humanMemberIds,
-      senderId: callerId,
-      senderIsHuman: true,
-      messageId,
-      content,
-      recipientMode: 'exclude-sender-human',
-      logContext: 'message.created',
-    });
   }
 }
 
@@ -522,22 +490,19 @@ export async function executeActionFor(
       // relative to any message webhooks in the same conversation.
       const targetBotId = result.targetBotId;
       if (targetBotId) {
-        await withDORetry(
-          () => env.CONVERSATION_DO.get(env.CONVERSATION_DO.idFromName(conversationId)),
-          stub =>
-            stub.enqueueActionExecutedWebhook({
-              type: 'action.executed',
-              targetBotId,
-              conversationId,
-              messageId,
-              groupId,
-              value,
-              executedBy: callerId,
-              executedAt: new Date().toISOString(),
-              convContext,
-            }),
-          'ConversationDO.enqueueActionExecutedWebhook'
-        );
+        await env.CONVERSATION_DO.get(
+          env.CONVERSATION_DO.idFromName(conversationId)
+        ).enqueueActionExecutedWebhook({
+          type: 'action.executed',
+          targetBotId,
+          conversationId,
+          messageId,
+          groupId,
+          value,
+          executedBy: callerId,
+          executedAt: new Date().toISOString(),
+          convContext,
+        });
       }
     };
     ctx.waitUntil(fanOut());

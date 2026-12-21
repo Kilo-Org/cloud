@@ -4,14 +4,18 @@ import type { ClaudeBillingConnectionRow } from '@kilocode/db/schema';
 import { ClaudeBillingConnectionStatus } from '@kilocode/db/schema-types';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createClaudeUserProfile } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/operator';
-import { resolveClaudeBillingConnector } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/connector';
+import { runAfterResponse } from '@/lib/after-response';
+import { deleteUnlinkedClaudeUserProfile } from '@/lib/claude-billing/delete';
+import {
+  resolveConnectionConnector,
+  type ConnectionConnector,
+} from '@kilocode/web-shared/lib/ai-gateway/connector';
 import {
   claudeBillingOwnerKey,
   getGrantedClaudeBillingConnection,
   insertClaudeBillingProfile,
   type ClaudeBillingOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
-import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete';
 
 /** The state a connection row reports, which the card and the router share. */
 export type ClaudeBillingConnectionState =
@@ -23,21 +27,22 @@ export type ClaudeBillingConnectionState =
   | 'reconnect_required';
 
 /**
- * The row's own state, plus the reconnect requirement of a shared-services row.
- * The organization's shared connection bills its service runs on whoever linked
- * it, so a row whose connector cannot pass that check reads as needing a
- * reconnect instead of as connected. Every other row keeps its stored state.
+ * The row's own state, plus the reconnect requirement of an organization row.
+ * The organization's connection bills on whoever linked it, so a row whose
+ * connector cannot pass that check reads as needing a reconnect instead of as
+ * connected. A personal row keeps its stored state.
  */
 export async function claudeBillingConnectionState(
   owner: ClaudeBillingOwner,
-  row: ClaudeBillingConnectionRow | null
+  row: ClaudeBillingConnectionRow | null,
+  connector?: ConnectionConnector
 ): Promise<ClaudeBillingConnectionState> {
   if (!row || row.status === ClaudeBillingConnectionStatus.Removed) return 'not_connected';
   if (row.status === ClaudeBillingConnectionStatus.Pending) return 'pending';
   if (row.status === ClaudeBillingConnectionStatus.BillingUnavailable) return 'billing_unavailable';
-  if (owner.kind !== 'shared_services') return 'connected';
-  const connector = await resolveClaudeBillingConnector(row.created_by, db);
-  return connector.kind === 'gone' ? 'reconnect_required' : 'connected';
+  if (owner.kind !== 'organization') return 'connected';
+  const resolved = connector ?? (await resolveConnectionConnector(row.created_by, db));
+  return resolved.kind === 'gone' ? 'reconnect_required' : 'connected';
 }
 
 /**
@@ -49,22 +54,50 @@ export async function ensureClaudeBillingProfile(
   owner: ClaudeBillingOwner,
   createdBy: string
 ): Promise<{ userProfileId: string; connectionVersion: string }> {
-  await cleanupRemovedClaudeProfilesForUser(createdBy, { limit: 3, timeoutMs: 3_000 }).catch(
-    () => undefined
-  );
   const lockKey = claudeBillingOwnerKey(owner);
 
-  return await db.transaction(async tx => {
-    await tx.execute(
-      sql`select pg_advisory_xact_lock(hashtext(${`claude_billing_profile:${lockKey}`}))`
-    );
-    const active = await getGrantedClaudeBillingConnection(owner, tx);
-    if (active && active.status !== ClaudeBillingConnectionStatus.Removed) {
-      return { userProfileId: active.user_profile_id, connectionVersion: active.updated_at };
-    }
+  const active = await getGrantedClaudeBillingConnection(owner, db);
+  if (active && active.connection.status !== ClaudeBillingConnectionStatus.Removed) {
+    return {
+      userProfileId: active.connection.user_profile_id,
+      connectionVersion: active.connection.updated_at,
+    };
+  }
 
-    const userProfileId = await createClaudeUserProfile();
-    const row = await insertClaudeBillingProfile(owner, userProfileId, createdBy, tx);
-    return { userProfileId: row.user_profile_id, connectionVersion: row.updated_at };
-  });
+  const userProfileId = await createClaudeUserProfile();
+
+  const scheduleOrphanCleanup = () =>
+    runAfterResponse(async () => {
+      await deleteUnlinkedClaudeUserProfile(userProfileId).catch(() => undefined);
+    });
+
+  const outcome = await db
+    .transaction(async tx => {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtext(${`claude_billing_profile:${lockKey}`}))`
+      );
+      const granted = await getGrantedClaudeBillingConnection(owner, tx);
+      if (granted && granted.connection.status !== ClaudeBillingConnectionStatus.Removed) {
+        return {
+          orphaned: true,
+          result: {
+            userProfileId: granted.connection.user_profile_id,
+            connectionVersion: granted.connection.updated_at,
+          },
+        };
+      }
+
+      const row = await insertClaudeBillingProfile(owner, userProfileId, createdBy, tx);
+      return {
+        orphaned: false,
+        result: { userProfileId: row.user_profile_id, connectionVersion: row.updated_at },
+      };
+    })
+    .catch(async error => {
+      await scheduleOrphanCleanup();
+      throw error;
+    });
+
+  if (outcome.orphaned) await scheduleOrphanCleanup();
+  return outcome.result;
 }

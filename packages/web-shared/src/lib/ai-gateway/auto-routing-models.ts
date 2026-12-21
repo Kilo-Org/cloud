@@ -1,4 +1,4 @@
-import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import {
   AUTO_SMALL_TARGET_MODELS,
   customRouterAutoModel,
@@ -23,7 +23,8 @@ function visibleConcreteModelIds(models: Iterable<string>, availableModelIds: Re
 }
 
 export async function addAutoRoutingModels(
-  models: OpenRouterModelsResponse['data']
+  models: OpenRouterModelsResponse['data'],
+  revisionParts?: unknown[]
 ): Promise<OpenRouterModelsResponse['data']> {
   const availableModelIds = new Set(models.map(model => model.id));
   if (
@@ -41,6 +42,16 @@ export async function addAutoRoutingModels(
     getCachedRoutingTable('frontier'),
     getAutoFreeCandidates(null).catch(() => null),
   ]);
+  if (revisionParts !== undefined) {
+    revisionParts.push(
+      table,
+      frontierTable,
+      autoFreeCandidates === null ? null : autoFreeCandidates.length
+    );
+    if (autoFreeCandidates !== null) {
+      for (const modelId of autoFreeCandidates) revisionParts.push(modelId);
+    }
+  }
 
   const efficientModelIds = visibleConcreteModelIds(
     Object.values(table?.routes ?? {})

@@ -1,3 +1,4 @@
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
 import {
   buildScheduledJobFailureEvent,
@@ -5,39 +6,40 @@ import {
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
+import { cleanupExpiredDesktopProvenance } from '@/lib/device-auth/desktop-poll-token-provenance';
 import { cleanupExpiredDeviceAuthRequests } from '@/lib/device-auth/device-auth';
+import { flushPendingBotGrantRevocations } from '@/lib/bot-grants';
 import { cleanupExpiredAdmissionChallenges } from '@/lib/auth/native-admission';
+import { cleanupExpiredPendingAuthLinks } from '@/lib/auth/pending-link';
 import { cleanupExpiredDeviceRefreshTokens } from '@/lib/auth/device-sessions';
-import {
-  cleanupExpiredPasskeyChallenges,
-  cleanupExpiredPasskeySignInTickets,
-} from '@/lib/auth/passkey';
+import { cleanupExpiredPasskeyRows } from '@/lib/auth/passkey';
 import { cleanupExpiredAccessCodes } from '@/lib/kiloclaw/access-codes';
 import { cleanupExpiredSessionStepUpRows } from '@kilocode/web-shared/lib/admin/step-up-store';
+import {
+  cleanupExpiredWebSessionRevocations,
+  cleanupExpiredWebSessionSignOutAttempts,
+} from '@kilocode/web-shared/lib/web-session-revocation';
 import { cleanupExpiredInstallStates } from '@/lib/integrations/github/install-state';
+import { cleanupExpiredAppShellHandoffTokens } from '@/lib/app-shell/handoff-token';
+import { cleanupExpiredBrowserAuthorityRows } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { retireGitHubForgeGrants } from '@/lib/integrations/platforms/github/forge-grant';
+import { pruneProviderOAuthAttempts } from '@/lib/integrations/provider-oauth-attempts';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-
-const CRON_SECRET = process.env['CRON_SECRET'];
-if (!CRON_SECRET) {
-  throw new Error('CRON_SECRET is not configured in environment variables');
-}
 
 /**
  * Cron job endpoint to cleanup expired device authorization requests
  */
 export async function GET(request: Request) {
-  // Verify authorization
   const authHeader = request.headers.get('authorization');
-
-  // Check if authorization header matches the secret
-  // Vercel sends: Authorization: Bearer <CRON_SECRET>
-  const expectedAuth = `Bearer ${CRON_SECRET}`;
-  if (authHeader !== expectedAuth) {
-    sentryLogger(
-      'cron',
-      'warning'
-    )(`SECURITY: ${authHeader ? 'Invalid' : 'Missing'} CRON job authorization`);
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) {
+    if (refusal.status === 401) {
+      sentryLogger(
+        'cron',
+        'warning'
+      )(`SECURITY: ${authHeader ? 'Invalid' : 'Missing'} CRON job authorization`);
+    }
+    return refusal;
   }
 
   const run = createScheduledJobRun({
@@ -55,23 +57,44 @@ export async function GET(request: Request) {
     const challengesDeleted = await cleanupExpiredAdmissionChallenges();
     sentryLogger('cron', 'info')(`Cleaned up ${challengesDeleted} expired admission challenges`);
 
-    const passkeyChallengesDeleted = await cleanupExpiredPasskeyChallenges();
+    const pendingAuthLinksDeleted = await cleanupExpiredPendingAuthLinks();
     sentryLogger(
       'cron',
       'info'
-    )(`Cleaned up ${passkeyChallengesDeleted} expired passkey challenges`);
+    )(`Cleaned up ${pendingAuthLinksDeleted} expired pending auth links`);
 
-    const passkeySignInTicketsDeleted = await cleanupExpiredPasskeySignInTickets();
+    await cleanupExpiredBrowserAuthorityRows(new Date());
+    await retireGitHubForgeGrants();
+    await pruneProviderOAuthAttempts();
+    const passkeyRowsDeleted = await cleanupExpiredPasskeyRows();
     sentryLogger(
       'cron',
       'info'
-    )(`Cleaned up ${passkeySignInTicketsDeleted} expired passkey sign-in tickets`);
+    )(`Cleaned up ${passkeyRowsDeleted.challenges} expired passkey challenges`);
+
+    sentryLogger(
+      'cron',
+      'info'
+    )(`Cleaned up ${passkeyRowsDeleted.tickets} expired passkey sign-in tickets`);
+
+    sentryLogger(
+      'cron',
+      'info'
+    )(
+      `Cleaned up ${passkeyRowsDeleted.managementAuthorizations} expired passkey management authorizations`
+    );
 
     const accessCodesDeleted = await cleanupExpiredAccessCodes();
     sentryLogger('cron', 'info')(`Cleaned up ${accessCodesDeleted} expired access codes`);
 
     const installStatesDeleted = await cleanupExpiredInstallStates();
     sentryLogger('cron', 'info')(`Cleaned up ${installStatesDeleted} expired install states`);
+
+    const handoffTokensDeleted = await cleanupExpiredAppShellHandoffTokens();
+    sentryLogger(
+      'cron',
+      'info'
+    )(`Cleaned up ${handoffTokensDeleted} expired or consumed app-shell hand-off tokens`);
 
     const stepUpDeleted = await cleanupExpiredSessionStepUpRows();
     sentryLogger(
@@ -81,17 +104,48 @@ export async function GET(request: Request) {
       `Cleaned up ${stepUpDeleted.challenges} expired step-up challenges and ${stepUpDeleted.proofs} proofs`
     );
 
+    const revokedSessionsDeleted = await cleanupExpiredWebSessionRevocations();
+    sentryLogger(
+      'cron',
+      'info'
+    )(`Cleaned up ${revokedSessionsDeleted} expired revoked web sessions`);
+
+    const signoutAttemptsDeleted = await cleanupExpiredWebSessionSignOutAttempts();
+    sentryLogger(
+      'cron',
+      'info'
+    )(`Cleaned up ${signoutAttemptsDeleted} expired web session sign-out attempts`);
+
+    try {
+      await cleanupExpiredDesktopProvenance();
+    } catch {
+      console.warn(
+        JSON.stringify({
+          event: 'desktop_poll_token_provenance_failed',
+          operation: 'sweep',
+          count: 1,
+        })
+      );
+    }
+
+    await flushPendingBotGrantRevocations();
+
     emitScheduledJobEvent(
       buildScheduledJobSuccessEvent(run, {
         deleted_device_auth_request_count: deletedCount,
         deleted_refresh_token_count: refreshTokensDeleted,
         deleted_admission_challenge_count: challengesDeleted,
-        deleted_passkey_challenge_count: passkeyChallengesDeleted,
-        deleted_passkey_sign_in_ticket_count: passkeySignInTicketsDeleted,
+        deleted_pending_auth_link_count: pendingAuthLinksDeleted,
+        deleted_passkey_challenge_count: passkeyRowsDeleted.challenges,
+        deleted_passkey_sign_in_ticket_count: passkeyRowsDeleted.tickets,
+        deleted_passkey_management_authorization_count: passkeyRowsDeleted.managementAuthorizations,
         deleted_access_code_count: accessCodesDeleted,
         deleted_install_state_count: installStatesDeleted,
+        deleted_app_shell_handoff_token_count: handoffTokensDeleted,
         deleted_step_up_challenge_count: stepUpDeleted.challenges,
         deleted_step_up_proof_count: stepUpDeleted.proofs,
+        deleted_revoked_web_session_count: revokedSessionsDeleted,
+        deleted_web_session_signout_attempt_count: signoutAttemptsDeleted,
       })
     );
 
@@ -100,12 +154,17 @@ export async function GET(request: Request) {
       deletedCount,
       refreshTokensDeleted,
       challengesDeleted,
-      passkeyChallengesDeleted,
-      passkeySignInTicketsDeleted,
+      pendingAuthLinksDeleted,
+      passkeyChallengesDeleted: passkeyRowsDeleted.challenges,
+      passkeySignInTicketsDeleted: passkeyRowsDeleted.tickets,
+      passkeyManagementAuthorizationsDeleted: passkeyRowsDeleted.managementAuthorizations,
       accessCodesDeleted,
       installStatesDeleted,
+      handoffTokensDeleted,
       stepUpChallengesDeleted: stepUpDeleted.challenges,
       stepUpProofsDeleted: stepUpDeleted.proofs,
+      revokedWebSessionsDeleted: revokedSessionsDeleted,
+      webSessionSignoutAttemptsDeleted: signoutAttemptsDeleted,
       timestamp: new Date().toISOString(),
     });
   } catch (error) {

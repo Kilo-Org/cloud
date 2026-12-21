@@ -1,0 +1,3 @@
+CREATE INDEX `idx_events_kilo2_messages` ON `events` (`session_id`,json_extract(`payload`, '$.properties.sessionID'),json_extract(`payload`, '$.properties.message.time.created'),json_extract(`payload`, '$.properties.message.id'),`id`,`mutation_cursor`,octet_length(`payload`)) WHERE "events"."stream_event_type" = 'kilocode' AND "events"."entity_id" >= 'message/' AND "events"."entity_id" < 'message0' AND json_valid("events"."payload") AND json_extract("events"."payload", '$.event') = 'conversation.message.updated';
+--> statement-breakpoint
+CREATE INDEX `idx_events_malformed_messages` ON `events` (`session_id`) WHERE "events"."stream_event_type" = 'kilocode' AND "events"."entity_id" >= 'message/' AND "events"."entity_id" < 'message0' AND json_valid("events"."payload") = 0;

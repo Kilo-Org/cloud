@@ -1,14 +1,16 @@
 /**
  * Custom Instructions -> REVIEW.md conversion (PoC).
  *
- * GET route that spawns a cloud agent session which writes REVIEW.md and opens
+ * POST route that spawns a cloud agent session which writes REVIEW.md and opens
  * a PR/MR for one repository, then redirects the browser into that session's
  * chat. Mirrors /cloud-agent-fork/review/[reviewId], which does the same thing
- * for the "fix this review" button.
+ * for the "fix this review" button. GET only redirects to the settings page so
+ * link prefetchers, external apps, and top-level navigations cannot trigger a
+ * billable session.
  *
- * A GET + redirect (rather than a JSON POST) keeps each conversion a real
- * navigation from a real user click, so N repositories are N link clicks and
- * never hit popup blocking. See ReviewMdConversionDialog.
+ * A form POST + redirect (rather than a JSON POST) keeps each conversion a real
+ * navigation from a real user click, so N repositories are N form submissions
+ * and never hit popup blocking. See ReviewMdConversionDialog.
  *
  * The instructions text is NOT accepted from the caller — it is read server
  * side from the same config the settings page renders, so this endpoint cannot
@@ -22,7 +24,7 @@ import { TRPCError } from '@trpc/server';
 
 import { createCallerFactory, createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { rootRouter } from '@/routers/root-router';
-import { isSameOriginNavigation } from '@/lib/auth/same-origin';
+import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 import {
   DEFAULT_CODE_REVIEW_MODE,
   REVIEW_MD_CONVERSION_RATE_LIMIT,
@@ -90,35 +92,67 @@ function relativeRedirect(pathWithQuery: string, status: 302 | 303 = 302) {
   });
 }
 
-function redirectToError(organizationId: string | undefined, error: string) {
+function redirectToError(
+  organizationId: string | undefined,
+  error: string,
+  status: 302 | 303 = 302
+) {
   const params = new URLSearchParams({ error });
-  return relativeRedirect(`${settingsPath(organizationId)}?${params.toString()}`);
+  return relativeRedirect(`${settingsPath(organizationId)}?${params.toString()}`, status);
 }
 
+function formString(formData: FormData, name: string): string | undefined {
+  const value = formData.get(name);
+  return typeof value === 'string' ? value : undefined;
+}
+
+/**
+ * Read-only redirect to the settings page. Never authenticates, checks rate
+ * limits, lists repositories, or starts a cloud agent session — those happen
+ * only on a same-origin POST.
+ */
 export async function GET(request: NextRequest) {
-  const url = new URL(request.url);
+  const organizationIdParam = new URL(request.url).searchParams.get('organizationId');
+  if (organizationIdParam === null) {
+    return relativeRedirect(settingsPath(undefined));
+  }
 
-  const parsed = QuerySchema.safeParse({
-    platform: url.searchParams.get('platform') ?? undefined,
-    repo: url.searchParams.get('repo') ?? undefined,
-    organizationId: url.searchParams.get('organizationId') ?? undefined,
-  });
-
-  if (!parsed.success) {
+  const parsedOrganizationId = z.uuid().safeParse(organizationIdParam);
+  if (!parsedOrganizationId.success) {
     return redirectToError(undefined, 'invalid_conversion_request');
   }
 
-  const { platform, repo, organizationId } = parsed.data;
+  return relativeRedirect(settingsPath(parsedOrganizationId.data));
+}
 
-  // CSRF defense for this mutating, credit-spending GET. Fail CLOSED: accept only a navigation the
-  // app itself started (`Sec-Fetch-Site: same-origin`, or an `Origin` header that names this host)
-  // and a deliberate direct navigation (`Sec-Fetch-Site: none`, e.g. typing the URL or a
-  // bookmark). Every other value names a page outside this origin, and so does a MISSING header
-  // (older browsers, embedded webviews, header-stripping proxies): such a navigation carries the
-  // session cookie and would otherwise start a billable session on the user's behalf.
-  if (!isSameOriginNavigation(request)) {
-    return redirectToError(organizationId, 'invalid_conversion_request');
+export async function POST(request: NextRequest) {
+  // Origin guard for this credit-spending, PR-opening request. Fail CLOSED
+  // before parsing the body or authenticating: a browser form POST from this
+  // origin carries a host-matching `Origin` and `Sec-Fetch-Site: same-origin`,
+  // while a `Sec-Fetch-Site: none` submission (external app link, address bar
+  // navigation) or any missing/mismatched signal is refused.
+  if (!isSameOriginSubmission(request)) {
+    return relativeRedirect('/code-reviews?error=invalid_conversion_request', 303);
   }
+
+  let formData: FormData;
+  try {
+    formData = await request.formData();
+  } catch {
+    return redirectToError(undefined, 'invalid_conversion_request', 303);
+  }
+
+  const parsed = QuerySchema.safeParse({
+    platform: formString(formData, 'platform'),
+    repo: formString(formData, 'repo'),
+    organizationId: formString(formData, 'organizationId'),
+  });
+
+  if (!parsed.success) {
+    return redirectToError(undefined, 'invalid_conversion_request', 303);
+  }
+
+  const { platform, repo, organizationId } = parsed.data;
 
   let ctx: Awaited<ReturnType<typeof createTRPCContext>>;
   try {
@@ -126,24 +160,24 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     if (error instanceof TRPCError && error.code === 'UNAUTHORIZED') {
       const params = new URLSearchParams({
-        callbackPath: `/cloud-agent-fork/review-md${url.search}`,
+        callbackPath: settingsPath(organizationId),
       });
-      return relativeRedirect(`/users/sign_in?${params.toString()}`);
+      return relativeRedirect(`/users/sign_in?${params.toString()}`, 303);
     }
-    return redirectToError(organizationId, 'conversion_session_failed');
+    return redirectToError(organizationId, 'conversion_session_failed', 303);
   }
 
   const caller = createCaller(ctx);
 
   const userId = ctx.user?.id;
   if (!userId) {
-    return redirectToError(organizationId, 'conversion_session_failed');
+    return redirectToError(organizationId, 'conversion_session_failed', 303);
   }
 
   // Staged rollout + kill switch for this credit-spending flow (`...OrDevelopment` is always on
   // locally). The UI button reads the same flag; this is the enforcing check.
   if (!(await isFeatureFlagEnabledOrDevelopment(CODE_REVIEW_MD_CONVERSION_FLAG, userId))) {
-    return redirectToError(organizationId, 'conversion_not_available');
+    return redirectToError(organizationId, 'conversion_not_available', 303);
   }
 
   try {
@@ -158,7 +192,7 @@ export async function GET(request: NextRequest) {
     // counter. Keyed per-user within the org scope; enforced regardless of model/credits since
     // free-model sessions otherwise skip balance backpressure.
     if (await isConversionRateLimited(organizationId ?? 'personal', userId)) {
-      return redirectToError(organizationId, 'conversion_rate_limited');
+      return redirectToError(organizationId, 'conversion_rate_limited', 303);
     }
 
     // Authorize the repo against the caller's FETCHED integration repositories only. Manually-added
@@ -166,31 +200,47 @@ export async function GET(request: NextRequest) {
     // integration actually covers them), so they must NOT gate this credit-spending, PR-opening
     // action — otherwise a user could add an arbitrary full_name to their config and pass this
     // check. The worker enforces installation scope regardless; this keeps the fail-fast honest.
-    // forceRefresh keeps the allowlist off the cached snapshot: a synced-empty cache (connect-time
-    // sync stored zero repositories, then access was granted) would otherwise reject a repo the
-    // provider now reports, and GitLab never invalidates that cache.
-    const repositoryList = organizationId
-      ? platform === 'gitlab'
-        ? await caller.organizations.reviewAgent.listGitLabRepositories({
-            organizationId,
-            forceRefresh: true,
-          })
-        : await caller.organizations.reviewAgent.listGitHubRepositories({
-            organizationId,
-            forceRefresh: true,
-          })
-      : platform === 'gitlab'
-        ? await caller.personalReviewAgent.listGitLabRepositories({ forceRefresh: true })
-        : await caller.personalReviewAgent.listGitHubRepositories({ forceRefresh: true });
+    // Read the cached snapshot first so a repo the provider already reports costs no external
+    // pagination or Postgres JSONB rewrite. Only when the repo is missing from the cache do we
+    // fall back to a single forced refresh (a synced-empty cache or stale GitLab/GitHub snapshot
+    // after access was granted). If no integration is installed, a refresh cannot help.
+    const listRepositories = (forceRefresh: boolean) =>
+      organizationId
+        ? platform === 'gitlab'
+          ? caller.organizations.reviewAgent.listGitLabRepositories({
+              organizationId,
+              forceRefresh,
+            })
+          : caller.organizations.reviewAgent.listGitHubRepositories({
+              organizationId,
+              forceRefresh,
+            })
+        : platform === 'gitlab'
+          ? caller.personalReviewAgent.listGitLabRepositories({ forceRefresh })
+          : caller.personalReviewAgent.listGitHubRepositories({ forceRefresh });
 
-    const allowedRepoFullNames = buildAllowedRepositoryFullNames(repositoryList.repositories, []);
+    const cachedRepositoryList = await listRepositories(false);
+    let allowedRepoFullNames = buildAllowedRepositoryFullNames(
+      cachedRepositoryList.repositories,
+      []
+    );
     if (!allowedRepoFullNames.has(repo)) {
-      return redirectToError(organizationId, 'repository_not_allowed');
+      if (!cachedRepositoryList.integrationInstalled) {
+        return redirectToError(organizationId, 'repository_not_allowed', 303);
+      }
+      const refreshedRepositoryList = await listRepositories(true);
+      allowedRepoFullNames = buildAllowedRepositoryFullNames(
+        refreshedRepositoryList.repositories,
+        []
+      );
+      if (!allowedRepoFullNames.has(repo)) {
+        return redirectToError(organizationId, 'repository_not_allowed', 303);
+      }
     }
 
     const customInstructions = config.customInstructions?.trim();
     if (!customInstructions) {
-      return redirectToError(organizationId, 'no_custom_instructions');
+      return redirectToError(organizationId, 'no_custom_instructions', 303);
     }
 
     const sessionInput = {
@@ -226,12 +276,12 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     if (error instanceof TRPCError) {
       if (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN') {
-        return redirectToError(organizationId, 'access_denied');
+        return redirectToError(organizationId, 'access_denied', 303);
       }
       if (error.code === 'PAYMENT_REQUIRED') {
-        return redirectToError(organizationId, 'insufficient_credits');
+        return redirectToError(organizationId, 'insufficient_credits', 303);
       }
     }
-    return redirectToError(organizationId, 'conversion_session_failed');
+    return redirectToError(organizationId, 'conversion_session_failed', 303);
   }
 }

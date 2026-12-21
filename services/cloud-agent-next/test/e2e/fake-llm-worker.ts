@@ -31,19 +31,28 @@ import {
   type PersistedFakeLlmState,
 } from './fake-llm-core.js';
 import { verifyModelRouteBearer, type NextAuthSecretBinding } from './fake-llm-model-auth.js';
+import { type AccessGateEnv, refuseWithoutAccess } from '../../src/e2e-surface/access-gate.js';
+import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
+import { verifyLocalFakeControl, verifyLocalFakeInference } from './fake-llm-local-auth';
 
-export type FakeLlmWorkerEnv = {
+export type FakeLlmWorkerEnv = AccessGateEnv & {
   FAKE_LLM: DurableObjectNamespace<FakeLlmState>;
   /** Secrets Store binding in the deployed config; a plain string in tests. */
   NEXTAUTH_SECRET?: NextAuthSecretBinding;
   /** Admin bearer for `/test/*`. Absent means every `/test/*` request 401s. */
   FAKE_LLM_ADMIN_TOKEN?: string;
+  LOCAL_DEV_STS?: string;
+  UTS_FEED?: UtsFeedBinding;
 };
+
+// Marks the Worker's own refusal, as the e2e Worker does, so
+// test/e2e/deploy/check-access-closed.sh can tell it apart from an Access refusal.
+const REFUSAL_HEADER = 'X-Cloud-Agent-E2E-Refusal';
 
 function modelAuthError(status: number, message: string): Response {
   return Response.json(
     { error: { message, code: status, type: status === 500 ? 'server_error' : 'unauthorized' } },
-    { status }
+    { status, headers: { [REFUSAL_HEADER]: 'fake-llm' } }
   );
 }
 
@@ -282,9 +291,17 @@ export class FakeLlmState extends DurableObject<FakeLlmWorkerEnv> {
 
   async fetch(request: Request): Promise<Response> {
     const emit = createWorkerEmit(request);
-    const handler = handleFakeLlmRequest(toFakeRequest(request), emit, this.core, {
-      adminToken: this.env.FAKE_LLM_ADMIN_TOKEN,
-    });
+    const handler = handleFakeLlmRequest(
+      toFakeRequest(request),
+      emit,
+      this.core,
+      this.env.LOCAL_DEV_STS === 'true'
+        ? {
+            verifyAdmin: authorization =>
+              verifyLocalFakeControl(authorization, promise => this.ctx.waitUntil(promise)),
+          }
+        : { adminToken: this.env.FAKE_LLM_ADMIN_TOKEN }
+    );
     // No unobserved rejections: the dispatcher never rejects, `persist` gets its
     // own handler, and `emit.fail` wraps its body.
     void handler.catch(error => emit.fail(error));
@@ -303,7 +320,11 @@ export class FakeLlmState extends DurableObject<FakeLlmWorkerEnv> {
 }
 
 export default {
-  async fetch(request: Request, env: FakeLlmWorkerEnv): Promise<Response> {
+  async fetch(request: Request, env: FakeLlmWorkerEnv, ctx: ExecutionContext): Promise<Response> {
+    // The deployed fake sits behind its own Access application; a request that
+    // bypassed it is refused. The local dev config sets ENVIRONMENT=development.
+    const refusal = await refuseWithoutAccess(request, env, 'audience');
+    if (refusal !== null) return refusal;
     const url = new URL(request.url);
 
     if (request.method === 'GET' && url.pathname === '/health') {
@@ -319,11 +340,22 @@ export default {
     // presented. The local Node server deliberately leaves its model routes open
     // for the Next.js gateway's static credential; only this Worker verifies.
     if (!url.pathname.startsWith('/test/')) {
-      const auth = await verifyModelRouteBearer(
-        request.headers.get('authorization') ?? undefined,
-        env.NEXTAUTH_SECRET
-      );
-      if (!auth.ok) return modelAuthError(auth.status, auth.message);
+      if (env.LOCAL_DEV_STS === 'true') {
+        const organization = /^\/api\/organizations\/([^/]+)\//.exec(url.pathname)?.[1];
+        const result = await verifyLocalFakeInference(
+          request.headers.get('authorization'),
+          organization,
+          env.UTS_FEED,
+          promise => ctx.waitUntil(promise)
+        );
+        if (result !== null) return result;
+      } else {
+        const auth = await verifyModelRouteBearer(
+          request.headers.get('authorization') ?? undefined,
+          env.NEXTAUTH_SECRET
+        );
+        if (!auth.ok) return modelAuthError(auth.status, auth.message);
+      }
     }
 
     return env.FAKE_LLM.get(env.FAKE_LLM.idFromName('fake-llm')).fetch(request);

@@ -38,13 +38,14 @@ jest.mock('@/lib/impact/advocate', () => {
   };
 });
 
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     subscriptions: {
       update: jest.fn(async () => ({})),
     },
-  },
-}));
+  };
+  return { getStripeClient: async () => client };
+});
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
@@ -66,6 +67,7 @@ import {
 } from '@/lib/impact/kilo-pass-referrals';
 import {
   dispatchQueuedImpactAdvocateRewardRedemptions,
+  dispatchQueuedImpactConversionReports,
   queueImpactAdvocateRewardRedemption,
 } from '@/lib/impact/referral-delivery';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -443,20 +445,68 @@ describe('Kilo Pass Impact referral conversions', () => {
       { programKey: ImpactAdvocateProgramKey.KiloPass }
     );
 
-    const report = await db.query.impact_conversion_reports.findFirst({
+    expect(mockSendImpactConversionPayload).not.toHaveBeenCalled();
+
+    const queuedReport = await db.query.impact_conversion_reports.findFirst({
       where: eq(impact_conversion_reports.conversion_id, disposition.conversionId ?? ''),
     });
-    expect(report).toEqual(
+    expect(queuedReport).toEqual(
       expect.objectContaining({
         action_tracker_id: 71659,
         order_id: expect.stringMatching(/^inv_/),
-        state: ImpactConversionReportState.Delivered,
+        state: ImpactConversionReportState.Queued,
         request_payload: expect.objectContaining({
           ItemCategory1: 'kilo-pass-tier-49-monthly',
           ItemSubTotal1: '49.00',
         }),
       })
     );
+
+    const reportSummary = await dispatchQueuedImpactConversionReports();
+    expect(reportSummary).toEqual({ claimed: 1, delivered: 1, retried: 0, failed: 0 });
+    expect(mockSendImpactConversionPayload).toHaveBeenCalledTimes(1);
+    const report = await db.query.impact_conversion_reports.findFirst({
+      where: eq(impact_conversion_reports.conversion_id, disposition.conversionId ?? ''),
+    });
+    expect(report?.state).toBe(ImpactConversionReportState.Delivered);
+  });
+
+  test('webhook processing leaves the conversion report queued for the cron outbox and deduplicates redeliveries', async () => {
+    const referrer = await insertTestUser({ created_at: '2025-12-01T00:00:00.000Z' });
+    const referee = await insertTestUser({ created_at: '2026-01-02T00:00:00.000Z' });
+    const referralCode = await insertParticipant(referrer.id);
+    await insertTouch({ userId: referee.id, type: 'referral', referralCode });
+    const subscriptionId = await insertKiloPassSubscription({ userId: referee.id });
+    const invoiceId = `inv_${randomUUID()}`;
+
+    const first = await processInvoice({ refereeId: referee.id, subscriptionId, invoiceId });
+    const second = await processPersonalKiloPassStripePaidConversion({
+      userId: referee.id,
+      kiloPassSubscriptionId: subscriptionId,
+      sourcePaymentId: invoiceId,
+      orderId: invoiceId,
+      amount: 49,
+      currencyCode: 'usd',
+      itemCategory: 'kilo-pass-tier-49-monthly',
+      itemName: 'Kilo Pass Tier 49 Monthly',
+      sourceTier: KiloPassTier.Tier49,
+      cadence: KiloPassCadence.Monthly,
+      convertedAt: new Date('2026-01-03T00:00:00.000Z'),
+    });
+
+    expect(second.conversionId).toBe(first.conversionId);
+    expect(mockSendImpactConversionPayload).not.toHaveBeenCalled();
+    const queuedReports = await db
+      .select()
+      .from(impact_conversion_reports)
+      .where(eq(impact_conversion_reports.conversion_id, first.conversionId ?? ''));
+    expect(queuedReports).toEqual([
+      expect.objectContaining({ state: ImpactConversionReportState.Queued }),
+    ]);
+
+    const summary = await dispatchQueuedImpactConversionReports();
+    expect(summary).toEqual({ claimed: 1, delivered: 1, retried: 0, failed: 0 });
+    expect(mockSendImpactConversionPayload).toHaveBeenCalledTimes(1);
   });
 
   test('affiliate sale-attributed before referral wins and is marked sale-attributed for Kilo Pass', async () => {
@@ -830,6 +880,17 @@ describe('Kilo Pass Impact referral conversions', () => {
       .where(eq(impact_referral_rewards.conversion_id, first.conversionId ?? ''));
     expect(rewards).toHaveLength(1);
     expect(rewards[0]?.beneficiary_user_id).toBe(referee.id);
+    expect(mockSendImpactConversionPayload).not.toHaveBeenCalled();
+    const queuedReports = await db
+      .select()
+      .from(impact_conversion_reports)
+      .where(eq(impact_conversion_reports.conversion_id, first.conversionId ?? ''));
+    expect(queuedReports).toEqual([
+      expect.objectContaining({ state: ImpactConversionReportState.Queued }),
+    ]);
+
+    const reportSummary = await dispatchQueuedImpactConversionReports();
+    expect(reportSummary).toEqual({ claimed: 1, delivered: 1, retried: 0, failed: 0 });
     expect(mockSendImpactConversionPayload).toHaveBeenCalledTimes(1);
   });
 
@@ -882,6 +943,14 @@ describe('Kilo Pass Impact referral conversions', () => {
       subscriptionId: retrySubscriptionId,
     });
 
+    const queuedRetryReport = await db.query.impact_conversion_reports.findFirst({
+      where: eq(impact_conversion_reports.conversion_id, retryDisposition.conversionId ?? ''),
+    });
+    expect(queuedRetryReport?.state).toBe(ImpactConversionReportState.Queued);
+    expect(mockSendImpactConversionPayload).not.toHaveBeenCalled();
+
+    const reportSummary = await dispatchQueuedImpactConversionReports();
+    expect(reportSummary).toEqual({ claimed: 1, delivered: 0, retried: 1, failed: 0 });
     const retryReport = await db.query.impact_conversion_reports.findFirst({
       where: eq(impact_conversion_reports.conversion_id, retryDisposition.conversionId ?? ''),
     });
@@ -1004,6 +1073,289 @@ describe('Kilo Pass Impact referral conversions', () => {
     expect(mockSendImpactAdvocateRewardRedemptionPayload).toHaveBeenCalledWith(
       { rewardId: 'impact-kilo-pass-reward', amount: 24.5, unit: 'Kilo Pass Bonus Credits' },
       { programKey: ImpactAdvocateProgramKey.KiloPass }
+    );
+  });
+
+  test('excludes a persisted Impact reward on a backoff sibling row for the same advocate', async () => {
+    const first = await seedKiloPassReferralRewardsForAdversePayment({
+      statuses: [ImpactReferralRewardStatus.Pending],
+    });
+    const firstRewardId = first.rewardIds[0];
+    if (!firstRewardId) throw new Error('Missing first seeded reward');
+    const [firstReward] = await db
+      .select({
+        beneficiaryUserId: impact_referral_rewards.beneficiary_user_id,
+        conversionId: impact_referral_rewards.conversion_id,
+      })
+      .from(impact_referral_rewards)
+      .where(eq(impact_referral_rewards.id, firstRewardId));
+    if (!firstReward) throw new Error('Missing first reward row');
+
+    const [secondDecision] = await db
+      .insert(impact_referral_reward_decisions)
+      .values({
+        product: ImpactReferralProduct.KiloPass,
+        conversion_id: firstReward.conversionId,
+        beneficiary_user_id: firstReward.beneficiaryUserId,
+        beneficiary_role: ImpactReferralBeneficiaryRole.Referrer,
+        outcome: ImpactReferralDecisionOutcome.Granted,
+        reward_kind: ImpactReferralRewardKind.KiloPassBonus,
+        months_granted: 0,
+        reward_percent: 0.5,
+        source_tier: KiloPassTier.Tier49,
+        reward_amount_usd: 24.5,
+      })
+      .returning({ id: impact_referral_reward_decisions.id });
+    if (!secondDecision) throw new Error('Missing second decision');
+
+    const [secondReward] = await db
+      .insert(impact_referral_rewards)
+      .values({
+        product: ImpactReferralProduct.KiloPass,
+        conversion_id: firstReward.conversionId,
+        decision_id: secondDecision.id,
+        beneficiary_user_id: firstReward.beneficiaryUserId,
+        beneficiary_role: ImpactReferralBeneficiaryRole.Referrer,
+        reward_kind: ImpactReferralRewardKind.KiloPassBonus,
+        months_granted: 0,
+        reward_percent: 0.5,
+        source_tier: KiloPassTier.Tier49,
+        reward_amount_usd: 24.5,
+        status: ImpactReferralRewardStatus.Pending,
+        earned_at: '2026-01-03T00:00:00.000Z',
+        expires_at: '2027-01-03T00:00:00.000Z',
+      })
+      .returning({ id: impact_referral_rewards.id });
+    if (!secondReward) throw new Error('Missing second reward');
+
+    await queueImpactAdvocateRewardRedemption({ rewardId: firstRewardId, database: db });
+    await queueImpactAdvocateRewardRedemption({ rewardId: secondReward.id, database: db });
+    await db
+      .update(impact_advocate_reward_redemptions)
+      .set({
+        state: ImpactAdvocateRewardRedemptionState.Retrying,
+        impact_reward_id: 'impact-backoff-reserved',
+        next_retry_at: '2099-01-01T00:00:00.000Z',
+      })
+      .where(eq(impact_advocate_reward_redemptions.reward_id, firstRewardId));
+
+    mockSendImpactAdvocateRewardLookupPayload.mockResolvedValue({
+      ok: true,
+      statusCode: 200,
+      rewards: [
+        {
+          id: 'impact-backoff-reserved',
+          type: 'CREDIT',
+          status: 'AVAILABLE',
+          amount: 24.5,
+          unit: 'Kilo Pass Bonus Credits',
+        },
+        {
+          id: 'impact-fresh-sibling',
+          type: 'CREDIT',
+          status: 'AVAILABLE',
+          amount: 24.5,
+          unit: 'Kilo Pass Bonus Credits',
+        },
+      ],
+      responseBody: '{"rewards":[]}',
+    });
+
+    const summary = await dispatchQueuedImpactAdvocateRewardRedemptions();
+
+    expect(summary).toEqual({ claimed: 1, redeemed: 1, retried: 0, failed: 0 });
+    expect(mockSendImpactAdvocateRewardRedemptionPayload).toHaveBeenCalledTimes(1);
+    expect(mockSendImpactAdvocateRewardRedemptionPayload).toHaveBeenCalledWith(
+      { rewardId: 'impact-fresh-sibling', amount: 24.5, unit: 'Kilo Pass Bonus Credits' },
+      { programKey: ImpactAdvocateProgramKey.KiloPass }
+    );
+
+    const redemptions = await db.select().from(impact_advocate_reward_redemptions);
+    expect(redemptions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          reward_id: firstRewardId,
+          state: ImpactAdvocateRewardRedemptionState.Retrying,
+          impact_reward_id: 'impact-backoff-reserved',
+        }),
+        expect.objectContaining({
+          reward_id: secondReward.id,
+          state: ImpactAdvocateRewardRedemptionState.Redeemed,
+          impact_reward_id: 'impact-fresh-sibling',
+        }),
+      ])
+    );
+  });
+
+  test('serializes concurrent dispatch batches for the same advocate across distinct and single available rewards', async () => {
+    const seedTwoSiblingRedemptions = async () => {
+      const first = await seedKiloPassReferralRewardsForAdversePayment({
+        statuses: [ImpactReferralRewardStatus.Pending],
+      });
+      const firstRewardId = first.rewardIds[0];
+      if (!firstRewardId) throw new Error('Missing first seeded reward');
+      const [firstReward] = await db
+        .select({
+          beneficiaryUserId: impact_referral_rewards.beneficiary_user_id,
+          conversionId: impact_referral_rewards.conversion_id,
+        })
+        .from(impact_referral_rewards)
+        .where(eq(impact_referral_rewards.id, firstRewardId));
+      if (!firstReward) throw new Error('Missing first reward row');
+
+      const [secondDecision] = await db
+        .insert(impact_referral_reward_decisions)
+        .values({
+          product: ImpactReferralProduct.KiloPass,
+          conversion_id: firstReward.conversionId,
+          beneficiary_user_id: firstReward.beneficiaryUserId,
+          beneficiary_role: ImpactReferralBeneficiaryRole.Referrer,
+          outcome: ImpactReferralDecisionOutcome.Granted,
+          reward_kind: ImpactReferralRewardKind.KiloPassBonus,
+          months_granted: 0,
+          reward_percent: 0.5,
+          source_tier: KiloPassTier.Tier49,
+          reward_amount_usd: 24.5,
+        })
+        .returning({ id: impact_referral_reward_decisions.id });
+      if (!secondDecision) throw new Error('Missing second decision');
+
+      const [secondReward] = await db
+        .insert(impact_referral_rewards)
+        .values({
+          product: ImpactReferralProduct.KiloPass,
+          conversion_id: firstReward.conversionId,
+          decision_id: secondDecision.id,
+          beneficiary_user_id: firstReward.beneficiaryUserId,
+          beneficiary_role: ImpactReferralBeneficiaryRole.Referrer,
+          reward_kind: ImpactReferralRewardKind.KiloPassBonus,
+          months_granted: 0,
+          reward_percent: 0.5,
+          source_tier: KiloPassTier.Tier49,
+          reward_amount_usd: 24.5,
+          status: ImpactReferralRewardStatus.Pending,
+          earned_at: '2026-01-03T00:00:00.000Z',
+          expires_at: '2027-01-03T00:00:00.000Z',
+        })
+        .returning({ id: impact_referral_rewards.id });
+      if (!secondReward) throw new Error('Missing second reward');
+
+      await queueImpactAdvocateRewardRedemption({ rewardId: firstRewardId, database: db });
+      await queueImpactAdvocateRewardRedemption({ rewardId: secondReward.id, database: db });
+      return [firstRewardId, secondReward.id] as const;
+    };
+
+    // Case 1: Two concurrent limit:1 batches select distinct Impact rewards.
+    await seedTwoSiblingRedemptions();
+    let distinctLookupCount = 0;
+    let releaseDistinctLookup: () => void = () => undefined;
+    const distinctLookupBarrier = new Promise<void>(resolve => {
+      releaseDistinctLookup = resolve;
+    });
+    mockSendImpactAdvocateRewardLookupPayload.mockImplementation(async () => {
+      distinctLookupCount += 1;
+      if (distinctLookupCount === 2) releaseDistinctLookup();
+      await distinctLookupBarrier;
+      return {
+        ok: true,
+        statusCode: 200,
+        rewards: [
+          {
+            id: 'impact-concurrent-1',
+            type: 'CREDIT',
+            status: 'AVAILABLE',
+            amount: 24.5,
+            unit: 'Kilo Pass Bonus Credits',
+          },
+          {
+            id: 'impact-concurrent-2',
+            type: 'CREDIT',
+            status: 'AVAILABLE',
+            amount: 24.5,
+            unit: 'Kilo Pass Bonus Credits',
+          },
+        ],
+        responseBody: '{"rewards":[]}',
+      };
+    });
+
+    const distinctSummaries = await Promise.all([
+      dispatchQueuedImpactAdvocateRewardRedemptions({ limit: 1 }),
+      dispatchQueuedImpactAdvocateRewardRedemptions({ limit: 1 }),
+    ]);
+
+    expect(distinctSummaries).toEqual([
+      { claimed: 1, redeemed: 1, retried: 0, failed: 0 },
+      { claimed: 1, redeemed: 1, retried: 0, failed: 0 },
+    ]);
+    const distinctRedeemedIds = mockSendImpactAdvocateRewardRedemptionPayload.mock.calls
+      .map(([payload]) => payload.rewardId)
+      .sort();
+    expect(distinctRedeemedIds).toEqual(['impact-concurrent-1', 'impact-concurrent-2']);
+    const distinctRows = await db.select().from(impact_advocate_reward_redemptions);
+    expect(distinctRows.map(row => row.impact_reward_id).sort()).toEqual([
+      'impact-concurrent-1',
+      'impact-concurrent-2',
+    ]);
+
+    // Case 2: When only one Impact reward exists, the second concurrent batch
+    // retries instead of double-redeeming or permanently failing.
+    await cleanupDbForTest();
+    mockSendImpactAdvocateRewardRedemptionPayload.mockClear();
+    await seedTwoSiblingRedemptions();
+    let singleLookupCount = 0;
+    let releaseSingleLookup: () => void = () => undefined;
+    const singleLookupBarrier = new Promise<void>(resolve => {
+      releaseSingleLookup = resolve;
+    });
+    mockSendImpactAdvocateRewardLookupPayload.mockImplementation(async () => {
+      singleLookupCount += 1;
+      if (singleLookupCount === 2) releaseSingleLookup();
+      await singleLookupBarrier;
+      return {
+        ok: true,
+        statusCode: 200,
+        rewards: [
+          {
+            id: 'impact-single-only',
+            type: 'CREDIT',
+            status: 'AVAILABLE',
+            amount: 24.5,
+            unit: 'Kilo Pass Bonus Credits',
+          },
+        ],
+        responseBody: '{"rewards":[]}',
+      };
+    });
+
+    const singleSummaries = await Promise.all([
+      dispatchQueuedImpactAdvocateRewardRedemptions({ limit: 1 }),
+      dispatchQueuedImpactAdvocateRewardRedemptions({ limit: 1 }),
+    ]);
+
+    expect(singleSummaries.map(s => s.redeemed).sort()).toEqual([0, 1]);
+    expect(singleSummaries.map(s => s.retried).sort()).toEqual([0, 1]);
+    expect(singleSummaries.map(s => s.failed)).toEqual([0, 0]);
+    expect(mockSendImpactAdvocateRewardRedemptionPayload).toHaveBeenCalledTimes(1);
+    expect(mockSendImpactAdvocateRewardRedemptionPayload).toHaveBeenCalledWith(
+      { rewardId: 'impact-single-only', amount: 24.5, unit: 'Kilo Pass Bonus Credits' },
+      { programKey: ImpactAdvocateProgramKey.KiloPass }
+    );
+    const singleRows = await db.select().from(impact_advocate_reward_redemptions);
+    expect(singleRows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          state: ImpactAdvocateRewardRedemptionState.Redeemed,
+          impact_reward_id: 'impact-single-only',
+        }),
+        expect.objectContaining({
+          state: ImpactAdvocateRewardRedemptionState.Retrying,
+          impact_reward_id: null,
+          lookup_response_payload: expect.objectContaining({
+            error: 'impact_reward_not_found',
+          }),
+        }),
+      ])
     );
   });
 
@@ -1179,6 +1531,82 @@ describe('Kilo Pass Impact referral conversions', () => {
     expect(new Date(reward?.applied_at ?? '').toISOString()).toBe('2026-02-01T00:00:00.000Z');
   });
 
+  test('adverse Stripe payment resolves mixed rewards with one conditional update', async () => {
+    const { invoiceId, conversionId, rewardIds } =
+      await seedKiloPassReferralRewardsForAdversePayment({
+        statuses: [ImpactReferralRewardStatus.Pending, ImpactReferralRewardStatus.Applied],
+      });
+
+    const originalTransaction = db.transaction.bind(db);
+    let rewardUpdateCount = 0;
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementationOnce(async run => {
+      return originalTransaction(tx =>
+        run(
+          new Proxy(tx, {
+            get(target, prop) {
+              if (prop === 'update') {
+                return (...args: Parameters<typeof target.update>) => {
+                  rewardUpdateCount += 1;
+                  return target.update(...args);
+                };
+              }
+              const value = Reflect.get(target, prop, target);
+              return typeof value === 'function' ? value.bind(target) : value;
+            },
+          })
+        )
+      );
+    });
+
+    try {
+      const summary = await markPersonalKiloPassReferralPaymentAdverse({
+        sourcePaymentId: invoiceId,
+        reason: 'chargeback',
+        occurredAt: new Date('2026-01-12T00:00:00.000Z'),
+      });
+
+      expect(rewardUpdateCount).toBe(1);
+      expect(summary).toEqual({
+        conversionId,
+        canceledRewards: 1,
+        reviewRequiredRewards: 1,
+      });
+
+      const rewards = await db
+        .select()
+        .from(impact_referral_rewards)
+        .where(eq(impact_referral_rewards.conversion_id, conversionId));
+      expect(
+        rewards.map(reward => ({
+          id: reward.id,
+          status: reward.status,
+          reviewReason: reward.review_reason,
+          reversedAt: new Date(reward.reversed_at ?? '').toISOString(),
+          appliedAt: reward.applied_at ? new Date(reward.applied_at).toISOString() : null,
+        }))
+      ).toEqual(
+        expect.arrayContaining([
+          {
+            id: rewardIds[0],
+            status: ImpactReferralRewardStatus.Canceled,
+            reviewReason: 'referral_payment_chargeback',
+            reversedAt: '2026-01-12T00:00:00.000Z',
+            appliedAt: null,
+          },
+          {
+            id: rewardIds[1],
+            status: ImpactReferralRewardStatus.ReviewRequired,
+            reviewReason: 'referral_payment_chargeback',
+            reversedAt: '2026-01-12T00:00:00.000Z',
+            appliedAt: '2026-02-01T00:00:00.000Z',
+          },
+        ])
+      );
+    } finally {
+      transactionSpy.mockRestore();
+    }
+  });
+
   test('adverse Stripe dispute reports applied referral rewards with identifiers only', async () => {
     const { invoiceId, conversionId, rewardIds } =
       await seedKiloPassReferralRewardsForAdversePayment({
@@ -1289,5 +1717,53 @@ describe('Kilo Pass Impact referral conversions', () => {
         .from(impact_referral_rewards)
         .where(eq(impact_referral_rewards.conversion_id, disposition.conversionId ?? ''))
     ).toHaveLength(0);
+  });
+
+  test('annual invoices skip prior subscription and deleted-user lookups', async () => {
+    const referrer = await insertTestUser({ created_at: '2025-12-01T00:00:00.000Z' });
+    const referee = await insertTestUser({ created_at: '2026-01-02T00:00:00.000Z' });
+    const referralCode = await insertParticipant(referrer.id);
+    await insertTouch({ userId: referee.id, type: 'referral', referralCode });
+    const subscriptionId = await insertKiloPassSubscription({
+      userId: referee.id,
+      cadence: KiloPassCadence.Yearly,
+    });
+
+    const originalTransaction = db.transaction.bind(db);
+    let selectCount = 0;
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementationOnce(async run => {
+      return originalTransaction(tx =>
+        run(
+          new Proxy(tx, {
+            get(target, prop) {
+              if (prop === 'select') {
+                return (...args: Parameters<typeof target.select>) => {
+                  selectCount += 1;
+                  return target.select(...args);
+                };
+              }
+              const value = Reflect.get(target, prop, target);
+              return typeof value === 'function' ? value.bind(target) : value;
+            },
+          })
+        )
+      );
+    });
+
+    try {
+      const disposition = await processInvoice({
+        refereeId: referee.id,
+        subscriptionId,
+        cadence: KiloPassCadence.Yearly,
+        amount: 588,
+      });
+
+      expect(disposition.disqualificationReason).toBe(
+        'referral_non_monthly_kilo_pass_subscription'
+      );
+      expect(selectCount).toBe(3);
+    } finally {
+      transactionSpy.mockRestore();
+    }
   });
 });

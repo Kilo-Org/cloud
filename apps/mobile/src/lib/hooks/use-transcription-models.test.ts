@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
 
+import { MobileUtsError } from '@/lib/auth/uts-error';
 import { TELEMETRY_DESCRIPTION_KEY } from '@/lib/telemetry/error-sink';
 
+import { sortModelOptions } from './use-available-models';
 import { fetchTranscriptionModels } from './use-transcription-models';
 
 // Stub native/expo modules so pure-node Vitest can resolve the
@@ -10,10 +12,16 @@ import { fetchTranscriptionModels } from './use-transcription-models';
 // (same stub set as use-available-models.test.ts).
 vi.mock('expo-secure-store', () => ({}));
 vi.mock('@tanstack/react-query', () => ({}));
-vi.mock('@/lib/config', () => ({ API_BASE_URL: 'https://api.example.com' }));
+vi.mock('@/lib/config', () => ({
+  API_BASE_URL: 'https://api.example.com',
+  WEB_BASE_URL: 'https://api.example.com',
+}));
 
-const getAuthTokenForRequest = vi.hoisted(() => vi.fn<() => Promise<string | null>>());
-vi.mock('@/lib/auth/token-owner', () => ({ getAuthTokenForRequest }));
+const gatewayAccessToken = vi.hoisted(() => vi.fn<() => Promise<string>>());
+vi.mock('@/lib/auth/uts-api', () => ({
+  gatewayAccessToken,
+  gatewayOrigin: () => 'https://api.example.com',
+}));
 
 const fetchMock = vi.hoisted(() => vi.fn<typeof fetch>());
 vi.stubGlobal('fetch', fetchMock);
@@ -47,8 +55,8 @@ async function declarationOf(promise: Promise<unknown>): Promise<Error> {
 
 beforeEach(() => {
   fetchMock.mockReset();
-  getAuthTokenForRequest.mockReset();
-  getAuthTokenForRequest.mockResolvedValue('token-1');
+  gatewayAccessToken.mockReset();
+  gatewayAccessToken.mockResolvedValue('token-1');
 });
 
 afterEach(() => {
@@ -62,7 +70,7 @@ describe('fetchTranscriptionModels', () => {
     const models = await fetchTranscriptionModels();
 
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://api.example.com/api/gateway/transcription-models',
+      'https://api.example.com/api/v1/transcription-models',
       expect.objectContaining({ signal: expect.any(AbortSignal) })
     );
     expect(models).toHaveLength(2);
@@ -93,6 +101,30 @@ describe('fetchTranscriptionModels', () => {
     expect(models[0]?.isPreferred).toBe(true);
   });
 
+  it('re-sorts the cached list on the handed language without a refetch', async () => {
+    // The picker reads a `sortModelOptions` re-run over the cached rows, not a
+    // refetch: the two catalog names below disagree between `en` and `cs`
+    // collation (Czech treats the "ch" digraph in Schematron as a letter after
+    // "h", so "Seed" moves ahead), which is the observable shape of the
+    // language-switch re-sort on the mounted picker.
+    fetchMock.mockResolvedValue(
+      Response.json({
+        data: [
+          { id: 'c/schematron', name: 'Schematron V2 Turbo' },
+          { id: 'c/seed', name: 'Seed 2.1 Turbo' },
+        ],
+      })
+    );
+
+    const models = await fetchTranscriptionModels();
+    expect(models.map(model => model.id)).toEqual(['c/schematron', 'c/seed']);
+
+    const sorted = sortModelOptions([...models], 'cs');
+    expect(sorted.map(model => model.id)).toEqual(['c/seed', 'c/schematron']);
+    // The cached list itself is untouched: the sort works on a copy.
+    expect(models.map(model => model.id)).toEqual(['c/schematron', 'c/seed']);
+  });
+
   it('sends the auth token and the organization header only when set', async () => {
     // A fresh Response per call: a Response body can only be read once.
     fetchMock
@@ -115,7 +147,7 @@ describe('fetchTranscriptionModels', () => {
       Authorization: 'Bearer token-1',
     });
 
-    getAuthTokenForRequest.mockResolvedValue(null);
+    gatewayAccessToken.mockRejectedValue(new MobileUtsError('not_authenticated'));
     await fetchTranscriptionModels();
     const unauthenticatedCall = fetchMock.mock.calls[2];
     expect(unauthenticatedCall?.[1]?.headers).toEqual({ Accept: 'application/json' });

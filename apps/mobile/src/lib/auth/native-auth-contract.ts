@@ -1,6 +1,16 @@
 import * as z from 'zod';
 
 import { parseTimestamp } from '@kilocode/app-shared/utils';
+import {
+  ADMISSION_RECOVERY_UNKNOWN_KEY,
+  type AdmissionRecoveryHint,
+  parseAdmissionRecoveryHint,
+  parsePendingLinkFailureReason,
+  type PendingLinkFailureReason,
+} from '@kilocode/app-shared/auth';
+
+export { ADMISSION_RECOVERY_UNKNOWN_KEY };
+export type { AdmissionRecoveryHint, PendingLinkFailureReason };
 
 const tokenResponseSchema = z.object({ token: z.string().min(1) });
 const tokenPairSchema = z.object({
@@ -21,7 +31,11 @@ const errorResponseSchema = z.object({
   // Parsed on their own below: a malformed method list or link offer must not hide the error code.
   methods: z.unknown().optional(),
   pendingLink: z.unknown().optional(),
+  // Parsed on its own below: an unknown hint must be dropped, not hidden, and
+  // must never turn a refusal into a recovery.
+  recovery: z.unknown().optional(),
 });
+
 const signupMethodsSchema = z.array(z.string());
 
 const pendingLinkOfferSchema = z.object({
@@ -32,14 +46,6 @@ const pendingLinkOfferSchema = z.object({
   emailCode: z.boolean(),
   expiresAt: z.iso.datetime({ offset: true }),
 });
-
-const PENDING_LINK_FAILURE_REASONS = [
-  'EXPIRED',
-  'WRONG_ACCOUNT',
-  'ACCOUNT-ALREADY-LINKED',
-  'PROVIDER-ALREADY-LINKED',
-  'LINKING-FAILED',
-] as const;
 
 const pendingLinkResultSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('linked'), provider: z.string().min(1) }),
@@ -59,8 +65,6 @@ export type PendingLinkOffer = {
   emailCode: boolean;
   expiresAt: number;
 };
-
-export type PendingLinkFailureReason = (typeof PENDING_LINK_FAILURE_REASONS)[number];
 
 /** What happened to the pending link a successful sign-in carried. */
 export type PendingLinkResult =
@@ -89,8 +93,7 @@ export function parsePendingLinkResult(value: unknown): PendingLinkResult | unde
     return parsed;
   }
   // A reason this build does not know still tells the person the link did not happen.
-  const reason = PENDING_LINK_FAILURE_REASONS.find(known => known === parsed.reason);
-  return { status: 'failed', reason: reason ?? 'LINKING-FAILED' };
+  return { status: 'failed', reason: parsePendingLinkFailureReason(parsed.reason) };
 }
 
 type TokenPairExtras = { created?: boolean; pendingLink?: PendingLinkResult };
@@ -138,6 +141,7 @@ const deviceAuthCodeResponseSchema = z.object({
   user_code: z.string().min(1).optional(),
   device_code: z.string().min(1).optional(),
   verificationUrl: z.string().min(1),
+  expiresIn: z.number().positive().optional(),
 });
 
 export type DeviceAuthTokenResult =
@@ -161,6 +165,8 @@ export type DeviceAuthCodeResult = {
   userCode: string;
   deviceCode: string;
   verificationUrl: string;
+  /** Seconds until the server's code expires. */
+  expiresIn?: number;
 };
 
 export function buildDeviceAuthPollRequest(deviceCode: string) {
@@ -185,7 +191,12 @@ export function parseDeviceAuthCodeResponse(value: unknown): DeviceAuthCodeResul
   if (result.data.device_code && result.data.verificationUrl.includes(deviceCode)) {
     return null;
   }
-  return { userCode, deviceCode, verificationUrl: result.data.verificationUrl };
+  return {
+    userCode,
+    deviceCode,
+    verificationUrl: result.data.verificationUrl,
+    expiresIn: result.data.expiresIn,
+  };
 }
 
 export function parseDeviceAuthTokenResponse(value: unknown): DeviceAuthTokenResult | null {
@@ -222,6 +233,7 @@ export function parseAuthError(value: unknown):
       ssoOrganizationId?: string;
       signupMethods?: string[];
       pendingLink?: PendingLinkOffer;
+      recovery?: AdmissionRecoveryHint;
     }
   | undefined {
   const result = errorResponseSchema.safeParse(value);
@@ -230,11 +242,13 @@ export function parseAuthError(value: unknown):
   }
   const methods = signupMethodsSchema.safeParse(result.data.methods);
   const pendingLink = parsePendingLinkOffer(result.data.pendingLink);
+  const recovery = parseAdmissionRecoveryHint(result.data.recovery);
   return {
     code: result.data.error,
     ssoOrganizationId: result.data.ssoOrganizationId,
     signupMethods: methods.success ? methods.data : undefined,
     ...(pendingLink ? { pendingLink } : {}),
+    ...(recovery ? { recovery } : {}),
   };
 }
 

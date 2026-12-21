@@ -1,10 +1,14 @@
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
-import type { ModelPreferencesErrorKind } from '@/src/shared/model-preferences-client';
+import type {
+  ModelPreferencesErrorKind,
+  ModelPreferencesLastSelected,
+} from '@/src/shared/model-preferences-client';
 
 export type ModelPreferencesStatus = 'loading' | 'ready' | 'retryable' | 'terminal';
 
 export interface ModelPreferencesCache {
   readonly favorites: readonly string[];
+  readonly lastSelected?: ModelPreferencesLastSelected | null | undefined;
 }
 
 export type TerminalLatchEvent =
@@ -58,37 +62,6 @@ export const deriveModelPreferencesStatus = ({
   }
 
   return 'ready';
-};
-
-const awaitSettled = async (promise: Promise<unknown>): Promise<void> => {
-  try {
-    await promise;
-  } catch {
-    // Sequencing only — callers observe their own run outcome.
-  }
-};
-
-interface SerialAsyncChain {
-  readonly enqueue: <TValue>(work: () => Promise<TValue>) => Promise<TValue>;
-}
-
-export const createSerialAsyncChain = (): SerialAsyncChain => {
-  let chain: Promise<unknown> | undefined = undefined;
-
-  return {
-    enqueue: <TValue>(work: () => Promise<TValue>): Promise<TValue> => {
-      const previous = chain;
-      const run = (async (): Promise<TValue> => {
-        if (previous !== undefined) {
-          await awaitSettled(previous);
-        }
-
-        return work();
-      })();
-      chain = awaitSettled(run);
-      return run;
-    },
-  };
 };
 
 /** True when a toggle completion may write latch / toggle-error UI state. */
@@ -166,6 +139,7 @@ export const runOptimisticFavoriteToggle = async ({
   const previous = queryClient.getQueryData<ModelPreferencesCache>(queryKey);
   const snapshot = previous?.favorites ?? [];
   queryClient.setQueryData<ModelPreferencesCache>(queryKey, {
+    ...previous,
     favorites: applyFavoriteToggle(snapshot, modelId),
   });
 

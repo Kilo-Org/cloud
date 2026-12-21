@@ -6,6 +6,7 @@
  *   pnpm script src/scripts/mcp-catalog/dump.ts              # write or regenerate
  *   pnpm script src/scripts/mcp-catalog/dump.ts -- --check    # exit 0 iff regenerating is byte-identical
  *   pnpm script src/scripts/mcp-catalog/dump.ts -- --dry-run  # print row counts only
+ *   pnpm script src/scripts/mcp-catalog/dump.ts -- --require-committed-summaries
  *
  * Summaries come from the committed catalog when present (authors edit them
  * there; this script never clobbers them) and are generated via LLM for new
@@ -95,6 +96,7 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const check = args.includes('--check');
   const dryRun = args.includes('--dry-run');
+  const requireCommitted = args.includes('--require-committed-summaries');
   if (check && dryRun) {
     console.error('❌ --check and --dry-run are mutually exclusive');
     process.exit(1);
@@ -119,6 +121,12 @@ async function main(): Promise<void> {
   }
 
   if (missing.length > 0) {
+    if (requireCommitted) {
+      console.error(`Missing committed summaries in ${CATALOG_JSON_DISPLAY_PATH}:`);
+      for (const leaf of missing) console.error(`  ${leaf.path}`);
+      process.exitCode = 1;
+      return;
+    }
     console.log(`🧠 Generating ${missing.length} missing summaries via the Kilo CLI…`);
     const generated = await generateMissingSummaries(missing, runKiloCompletion, message =>
       console.log(message)

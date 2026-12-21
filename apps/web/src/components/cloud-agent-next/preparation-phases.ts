@@ -1,7 +1,9 @@
-import type {
-  PreparationAttempt,
-  PreparationStepSnapshot,
-  PreparationStepStatus,
+import {
+  PREPARATION_STEP_KEYS,
+  isNonFatalCommandPhaseKey,
+  type PreparationAttempt,
+  type PreparationStepSnapshot,
+  type PreparationStepStatus,
 } from '@kilocode/cloud-agent-sdk';
 
 export function humanizePhaseLabel(step: Pick<PreparationStepSnapshot, 'label'>): string {
@@ -18,7 +20,7 @@ export function commandsForPhase(
   // Legacy preparations did not set `parentStepId` on their command steps. Keep
   // showing those under the first setup phase so they are not dropped.
   const firstSetupPhase = steps.find(
-    step => step.kind === 'phase' && step.key === 'setup_commands'
+    step => step.kind === 'phase' && step.key === PREPARATION_STEP_KEYS.setupCommands
   );
   return steps.filter(
     step =>
@@ -41,8 +43,7 @@ export function phaseStatus(
 ): PreparationStepStatus {
   if (commands.length > 0) {
     if (
-      step.key !== 'session_setup_commands' &&
-      step.key !== 'start_commands' &&
+      !isNonFatalCommandPhaseKey(step.key) &&
       commands.some(command => command.status === 'failed')
     ) {
       return 'failed';

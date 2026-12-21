@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- Shared tool panel and per-state mappers for both conversation renderers */
 import { Loader2 } from 'lucide-react';
 import type { JSX, ReactNode } from 'react';
-import { isValidElement } from 'react';
+import { isValidElement, memo } from 'react';
 import type { Components } from 'react-markdown';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -11,9 +11,9 @@ import type {
   GroupedConversationItem,
 } from '@/src/shared/agent-conversation';
 import { BROWSER_TOOL_CONTRACT, toKiloBrowserToolName } from '@/src/shared/browser-tool-contract';
+import { SUMMARY_PREFIX } from '@/src/shared/agent-context-compaction';
 import { getViewportScreenshotDataUrl } from '@/src/shared/agent-tool-output';
-// Explicit .tsx: collapsible-code-block.ts (pure helpers) shadows the default resolution.
-import { CollapsibleCodeBlock } from './collapsible-code-block.tsx';
+import { CollapsibleCodeBlock } from './collapsible-code-block';
 import { ErrorNotice } from './error-notice';
 
 // Hoisted so the array reference is stable (react-perf) across renders.
@@ -89,15 +89,20 @@ const MarkdownLink: Components['a'] = ({ children, href }) =>
     <span>{children}</span>
   );
 
+// Markdown images would trigger zero-click cross-origin GET requests, so never emit an <img> for them.
+const MarkdownImage: Components['img'] = () => null;
+
 // Hoisted so the object reference is stable (react-perf) across renders.
 const linkMarkdownComponents: Components = {
   // eslint-disable-next-line id-length -- react-markdown keys its component map by HTML element name.
   a: MarkdownLink,
+  img: MarkdownImage,
 };
 
 const createAssistantMarkdownComponents = (forceExpanded: boolean): Components => ({
   // eslint-disable-next-line id-length -- react-markdown keys its component map by HTML element name.
   a: MarkdownLink,
+  img: MarkdownImage,
   pre: ({ children }) => {
     const extracted = extractCodeChild(children);
 
@@ -183,6 +188,25 @@ const MessageEvent = ({
     </div>
   );
 };
+
+const CompactionSummaryEvent = ({
+  event,
+}: {
+  event: Extract<AgentConversationEvent, { readonly type: 'compaction-summary' }>;
+}): JSX.Element => (
+  <div className="flex justify-start">
+    <div className="max-w-[88%] rounded-lg px-3 py-2 text-sm leading-5 text-foreground">
+      <div className="agent-message-markdown">
+        <ReactMarkdown
+          components={assistantMarkdownComponentsFinalized}
+          remarkPlugins={remarkPlugins}
+        >
+          {event.text.startsWith(SUMMARY_PREFIX) ? event.text : `${SUMMARY_PREFIX}${event.text}`}
+        </ReactMarkdown>
+      </div>
+    </div>
+  </div>
+);
 
 const ThinkingEvent = ({
   event,
@@ -309,10 +333,10 @@ const getToolExchangeResultText = (
 
 const ToolExchangeEvent = ({
   item,
-  tabLabels,
+  tabLabel,
 }: {
   item: Extract<GroupedConversationItem, { readonly type: 'tool-exchange' }>;
-  tabLabels?: ReadonlyMap<number, string> | undefined;
+  tabLabel?: string | undefined;
 }): JSX.Element => {
   const { result, toolCall } = item;
 
@@ -345,11 +369,6 @@ const ToolExchangeEvent = ({
 
   const screenshotDataUrl =
     result?.ok === true ? getViewportScreenshotDataUrl(toolCall.name, result.value) : undefined;
-  const tabLabel =
-    'tabId' in toolCall &&
-    (browserToolTitleByKiloName.has(toolCall.name) || toolCall.name === 'run_workflow')
-      ? tabLabels?.get(toolCall.tabId)
-      : undefined;
 
   return (
     <ToolExchangePanel
@@ -423,6 +442,25 @@ export const retryStartEvents = (
   return userIndex === -1 ? events.slice(0, errorIndex) : events.slice(0, userIndex + 1);
 };
 
+/*
+ * Events are immutable, so a superseded copy can be cached per original event
+ * and stays stable across streaming renders. The WeakMap releases entries once
+ * the original event is discarded.
+ */
+const supersededErrorCache = new WeakMap<ConversationErrorEvent, ConversationErrorEvent>();
+
+const stripErrorRetry = (event: ConversationErrorEvent): ConversationErrorEvent => {
+  const cached = supersededErrorCache.get(event);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const { retry: _retry, ...superseded } = event;
+  supersededErrorCache.set(event, superseded);
+  return superseded;
+};
+
 /** Drops the retry affordance from every error a later user message moved past. */
 export const withRetryOnlyOnLatestError = (
   events: readonly AgentConversationEvent[]
@@ -432,13 +470,56 @@ export const withRetryOnlyOnLatestError = (
   );
 
   return events.map((event, index) => {
-    if (event.type !== 'error' || index > lastUserIndex) {
+    if (event.type !== 'error' || index > lastUserIndex || event.retry === undefined) {
       return event;
     }
 
-    const { retry: _retry, ...superseded } = event;
-    return superseded;
+    return stripErrorRetry(event);
   });
+};
+
+/**
+ * O(1) structural identity for grouped items. `groupConversationEvents`
+ * allocates fresh wrapper objects on every chunk around unchanged events, so
+ * referential wrapper equality would defeat row memoization.
+ */
+export const isSameConversationItem = (
+  previous: GroupedConversationItem,
+  next: GroupedConversationItem
+): boolean => {
+  if (previous === next) {
+    return true;
+  }
+
+  if (previous.type === 'tool-exchange') {
+    return (
+      next.type === 'tool-exchange' &&
+      previous.toolCall === next.toolCall &&
+      previous.result === next.result
+    );
+  }
+
+  return next.type === 'event' && previous.event === next.event;
+};
+
+/** The single tab title a tool exchange displays, if any. */
+export const getConversationItemTabLabel = (
+  item: GroupedConversationItem,
+  tabLabels?: ReadonlyMap<number, string>
+): string | undefined => {
+  if (item.type !== 'tool-exchange') {
+    return undefined;
+  }
+
+  const { toolCall } = item;
+
+  if ('source' in toolCall || 'webMcpOrigin' in toolCall || !('tabId' in toolCall)) {
+    return undefined;
+  }
+
+  return browserToolTitleByKiloName.has(toolCall.name) || toolCall.name === 'run_workflow'
+    ? tabLabels?.get(toolCall.tabId)
+    : undefined;
 };
 
 const ErrorEvent = ({
@@ -457,27 +538,39 @@ const ErrorEvent = ({
   />
 );
 
-export const AgentConversationItemView = ({
+const AgentConversationItemViewImpl = ({
   item,
   onRetryError,
   streamingMessageId,
+  tabLabel,
   tabLabels,
 }: {
   item: GroupedConversationItem;
   /** Retries the failed turn or compaction the error event describes. */
   onRetryError?: ((event: ConversationErrorEvent) => void) | undefined;
   streamingMessageId?: string | undefined;
+  /** Resolved display label for the single tab this row acted on. */
+  tabLabel?: string | undefined;
   /** Display label per tab id, for the tab a tool call acted on. */
   tabLabels?: ReadonlyMap<number, string> | undefined;
 }): JSX.Element => {
   if (item.type === 'tool-exchange') {
-    return <ToolExchangeEvent item={item} tabLabels={tabLabels} />;
+    return (
+      <ToolExchangeEvent
+        item={item}
+        tabLabel={tabLabel ?? getConversationItemTabLabel(item, tabLabels)}
+      />
+    );
   }
 
   const { event } = item;
 
   if (event.type === 'message') {
     return <MessageEvent event={event} streamingMessageId={streamingMessageId} />;
+  }
+
+  if (event.type === 'compaction-summary') {
+    return <CompactionSummaryEvent event={event} />;
   }
 
   if (event.type === 'thinking') {
@@ -501,3 +594,13 @@ export const AgentConversationItemView = ({
 
   return <StandaloneToolEvent event={event} />;
 };
+
+export const AgentConversationItemView = memo(
+  AgentConversationItemViewImpl,
+  (previous, next) =>
+    previous.onRetryError === next.onRetryError &&
+    previous.streamingMessageId === next.streamingMessageId &&
+    previous.tabLabel === next.tabLabel &&
+    previous.tabLabels === next.tabLabels &&
+    isSameConversationItem(previous.item, next.item)
+);

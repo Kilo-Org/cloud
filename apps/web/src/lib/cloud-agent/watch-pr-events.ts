@@ -1,13 +1,11 @@
 import { z } from 'zod';
+import * as prObservations from '@kilocode/app-shared/cloud-agent';
 
 const id = z
   .union([z.number().int().positive().safe(), z.string().regex(/^\d{1,20}$/)])
   .transform(String);
-const sha = z
-  .string()
-  .regex(/^[a-f0-9]{40}$/i)
-  .transform(value => value.toLowerCase());
-const timestamp = z.string().datetime({ offset: true });
+const sha = prObservations.prObservationShaSchema;
+const timestamp = prObservations.prObservationTimestampSchema;
 const ref = z.string().min(1).max(1024);
 function truncateBody(value: string | null) {
   const withoutNulls = (value ?? '').replaceAll(String.fromCharCode(0), '');
@@ -69,7 +67,7 @@ const checkPayload = envelope.extend({
     name: z.string().min(1).max(512),
     app: z.object({ id }),
     check_suite: z.object({ id }).optional(),
-    status: z.enum(['queued', 'in_progress', 'completed', 'waiting', 'requested', 'pending']),
+    status: prObservations.prCheckRunStatusSchema,
     conclusion: z.string().max(100).nullable(),
     started_at: timestamp.nullable(),
     completed_at: timestamp.nullable(),
@@ -81,7 +79,7 @@ const statusPayload = envelope.extend({
   id,
   sha,
   context: z.string().min(1).max(512),
-  state: z.enum(['pending', 'success', 'failure', 'error']),
+  state: prObservations.prCommitStatusStateSchema,
   updated_at: timestamp,
   creator: actor.optional(),
 });

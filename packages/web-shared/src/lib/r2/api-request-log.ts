@@ -1,18 +1,17 @@
-import { GetObjectCommand, NoSuchKey, PutObjectCommand, type S3Client } from '@aws-sdk/client-s3';
-import { randomUUID } from 'node:crypto';
+import { GetObjectCommand, NoSuchKey, PutObjectCommand } from '@aws-sdk/client-s3';
 import { z } from 'zod';
-import type { ApiRequestLog } from '@kilocode/db/schema';
+import type { ApiRequestLog2 } from '@kilocode/db/schema';
 import {
   EnkryptScanKindSchema,
   EnkryptScanPartSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { createR2Client } from '@kilocode/web-shared/lib/r2/create-client';
-
-export type ApiRequestLogBlobUpload = {
-  columns: Pick<ApiRequestLog, 'request_r2_key' | 'response_r2_key'>;
-  uploadError: string | null;
-};
+import { createR2ClientReader } from '@kilocode/web-shared/lib/r2/create-client-reader';
+import {
+  sanitizedErrorDiagnostics,
+  type SanitizedErrorDiagnostics,
+} from '@kilocode/web-shared/lib/r2/error-diagnostics';
+import { readServerSecrets } from '@kilocode/web-shared/lib/server-secret';
 
 const enkryptRequestLogSchema = z.object({
   guardrail: z.enum(['input', 'output']),
@@ -34,21 +33,25 @@ const enkryptRequestLogSchema = z.object({
 export type EnkryptRequestLog = z.infer<typeof enkryptRequestLogSchema>;
 
 export const apiRequestLogBlobSchema = z.object({
-  version: z.literal(1),
+  version: z.literal(2),
   request: z.record(z.string(), z.unknown()),
   response: z.string().nullable(),
-  enkrypt: z
-    .array(
-      // Blobs written before scans were split into parts have no `part`, but still hold the
-      // request and response bodies.
-      enkryptRequestLogSchema.extend({ part: enkryptRequestLogSchema.shape.part.optional() })
-    )
-    .optional(),
+  error: z.record(z.string(), z.unknown()).nullable(),
+  enkrypt: z.array(enkryptRequestLogSchema).optional(),
 });
 
-type ApiRequestLogStorage = { client: S3Client; bucket: string };
+export type ApiRequestLogBlob = z.infer<typeof apiRequestLogBlobSchema>;
 
-let storage: ApiRequestLogStorage | undefined;
+/** `YYYY/MM/DD/<id>.json`, using the UTC date of `created_at`. */
+export function apiRequestLogBlobKey({
+  id,
+  created_at,
+}: Pick<ApiRequestLog2, 'id' | 'created_at'>): string {
+  const date = new Date(created_at).toISOString().slice(0, 10).replaceAll('-', '/');
+  return `${date}/${id}.json`;
+}
+
+let storageBucket: string | undefined;
 
 function requireEnvVariable(name: string): string {
   const value = getEnvVariable(name);
@@ -58,39 +61,46 @@ function requireEnvVariable(name: string): string {
   return value;
 }
 
+async function apiRequestLogCredentials() {
+  const [accessKeyId, secretAccessKey] = await readServerSecrets([
+    'R2_API_REQUEST_LOG_ACCESS_KEY_ID',
+    'R2_API_REQUEST_LOG_SECRET_ACCESS_KEY',
+  ]);
+  if (!accessKeyId) {
+    throw new Error('R2_API_REQUEST_LOG_ACCESS_KEY_ID environment variable is required');
+  }
+  if (!secretAccessKey) {
+    throw new Error('R2_API_REQUEST_LOG_SECRET_ACCESS_KEY environment variable is required');
+  }
+  return { accessKeyId, secretAccessKey };
+}
+
+const getRequestLogClient = createR2ClientReader(apiRequestLogCredentials);
+
 /**
  * Resolved on first use rather than at import, so missing configuration only
  * affects request logging instead of every module importing the gateway.
  */
-function getStorage(): ApiRequestLogStorage {
-  storage ??= {
-    bucket: requireEnvVariable('R2_API_REQUEST_LOG_BUCKET_NAME'),
-    client: createR2Client({
-      accessKeyId: requireEnvVariable('R2_API_REQUEST_LOG_ACCESS_KEY_ID'),
-      secretAccessKey: requireEnvVariable('R2_API_REQUEST_LOG_SECRET_ACCESS_KEY'),
-    }),
-  };
-  return storage;
+function getStorageBucket(): string {
+  storageBucket ??= requireEnvVariable('R2_API_REQUEST_LOG_BUCKET_NAME');
+  return storageBucket;
 }
 
-export async function uploadApiRequestLogBlobs({
-  request,
-  response,
-  enkrypt,
-}: {
-  request: Record<string, unknown>;
-  response: string | undefined;
-  enkrypt?: EnkryptRequestLog[];
-}): Promise<ApiRequestLogBlobUpload> {
+/** Returns sanitized upload failure diagnostics, or null when the blob was stored. */
+export async function uploadApiRequestLogBlob(
+  key: string,
+  { request, response, error, enkrypt }: Omit<ApiRequestLogBlob, 'version'>
+): Promise<SanitizedErrorDiagnostics | null> {
   try {
-    const { client, bucket } = getStorage();
-    const key = `${new Date().toISOString().slice(0, 10)}/${randomUUID()}/record.v1.json`;
+    const bucket = getStorageBucket();
+    const client = await getRequestLogClient();
     const body = {
-      version: 1,
+      version: 2,
       request,
-      response: response ?? null,
+      response,
+      error,
       ...(enkrypt?.length ? { enkrypt } : {}),
-    } satisfies z.infer<typeof apiRequestLogBlobSchema>;
+    } satisfies ApiRequestLogBlob;
     await client.send(
       new PutObjectCommand({
         Bucket: bucket,
@@ -99,22 +109,17 @@ export async function uploadApiRequestLogBlobs({
         ContentType: 'application/json; charset=utf-8',
       })
     );
-    return {
-      columns: { request_r2_key: key, response_r2_key: key },
-      uploadError: null,
-    };
-  } catch (error) {
-    return {
-      columns: { request_r2_key: null, response_r2_key: null },
-      uploadError: String(error),
-    };
+    return null;
+  } catch (uploadError) {
+    return sanitizedErrorDiagnostics(uploadError);
   }
 }
 
 /** Returns null when the object does not exist. */
 export async function getApiRequestLogBlob(key: string): Promise<string | null> {
   try {
-    const { client, bucket } = getStorage();
+    const bucket = getStorageBucket();
+    const client = await getRequestLogClient();
     const result = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
     return (await result.Body?.transformToString('utf-8')) ?? null;
   } catch (error) {

@@ -1,3 +1,4 @@
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { captureException } from '@sentry/nextjs';
@@ -7,18 +8,15 @@ import {
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { getEnkryptSyncHealth } from '@/lib/model-stats/enkrypt-status';
 import type { EnkryptSyncHealth } from '@/lib/model-stats/enkrypt-status';
 
 export const maxDuration = 60;
 
 export async function GET(request: NextRequest) {
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) return refusal;
   const headers = { 'Cache-Control': 'no-store' };
-  const authHeader = request.headers.get('authorization');
-  if (!CRON_SECRET || authHeader !== `Bearer ${CRON_SECRET}`) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers });
-  }
 
   const run = createScheduledJobRun({
     jobName: 'web.check_enkrypt_health',
@@ -42,11 +40,10 @@ export async function GET(request: NextRequest) {
     };
   }
 
-  const healthy = health.status === 'healthy' || health.status === 'disabled';
+  const healthy = health.status === 'healthy';
   const metadata = {
     status: health.status,
     reason: health.reason ?? undefined,
-    skipped: health.status === 'disabled',
     last_attempt_at: health.lastAttemptAt ?? undefined,
     last_success_at: health.lastSuccessAt ?? undefined,
     baseline_matched_count: health.baselineMatchedCount ?? undefined,

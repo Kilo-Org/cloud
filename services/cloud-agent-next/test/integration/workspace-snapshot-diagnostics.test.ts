@@ -10,8 +10,10 @@ import type { RouteDatabase, RouteRecord } from '../../src/control-plane/sandbox
 import { workspaceDiskSnapshots } from '../../src/control-plane/sandbox/sqlite-schema.js';
 import {
   captureIdleWorkspaceSnapshot,
+  clearWorkspaceSnapshotAllocation,
   deleteWorkspaceSnapshot,
   fenceWorkspaceSnapshot,
+  invalidateWorkspaceSnapshotCache,
   readWorkspaceSnapshot,
   readWorkspaceSnapshotAllocation,
   selectWorkspaceSnapshot,
@@ -20,9 +22,11 @@ import {
   workspaceSnapshotRoutesEligible,
   workspaceSnapshotRestoreSkip,
   workspaceSnapshotStatus,
+  writeWorkspaceSnapshot,
   writeWorkspaceSnapshotAllocation,
 } from '../../src/control-plane/sandbox/workspace-snapshot.js';
-import type { NativeCaptureResult } from '../../src/sandbox-containers/native-capture.js';
+import type { SnapshotCaptureResult } from '../../src/sandbox-control/snapshots.js';
+import { sandboxDb } from './helpers/sandbox-control.js';
 
 const IDENTITY = {
   sandboxId: `sbx-${'d'.repeat(48)}`,
@@ -78,7 +82,7 @@ const route = (): RouteRecord => ({
   attemptDeadlineAt: 0,
   reason: null,
 });
-const stored = (): NativeCaptureResult => ({
+const stored = (): SnapshotCaptureResult => ({
   status: 'stored',
   snapshotId: 'captured-private-handle',
   baseImage: 'image:1',
@@ -86,15 +90,17 @@ const stored = (): NativeCaptureResult => ({
   durationMs: 5,
 });
 
-async function withDatabase(operation: (db: RouteDatabase) => Promise<void> | void) {
+async function withDatabase(
+  operation: (db: RouteDatabase, ctx: DurableObjectState) => Promise<void> | void
+) {
   const namespace = (
     env as unknown as { SANDBOX_CONTROL: DurableObjectNamespace<SandboxControlV2> }
   ).SANDBOX_CONTROL;
   await runInDurableObject(
     namespace.getByName(`sbx-${crypto.randomUUID().replaceAll('-', '')}${'d'.repeat(16)}`),
-    async instance => {
+    async (instance, ctx) => {
       await instance.getAllocationState();
-      await operation(instance['db']);
+      await operation(sandboxDb(ctx), ctx);
     }
   );
 }
@@ -110,11 +116,15 @@ function captureInput(db: RouteDatabase) {
   let state = connected();
   let routes = [route()];
   let capable = true;
-  const capture = vi.fn(async (): Promise<NativeCaptureResult> => stored());
+  const capture = vi.fn(async (): Promise<SnapshotCaptureResult> => stored());
   const input: Parameters<typeof captureIdleWorkspaceSnapshot>[0] = {
     db,
     sandboxId: IDENTITY.sandboxId,
-    provider: { capture, currentImage: async () => 'image:1' },
+    provider: {
+      provider: 'cloudflare-containers',
+      capture,
+      compatibleBase: async () => ({ currentBaseImage: 'image:1' }),
+    },
     idleMs: 60_000,
     read: async () => ({ state, routes, capable }),
     enqueue: async operation => operation(),
@@ -144,6 +154,50 @@ afterEach(async () => {
 });
 
 describe('workspace snapshot diagnostics with durable SQLite', () => {
+  it('shares cached metadata across RouteDatabase wrappers for one DO storage', async () =>
+    withDatabase((first, ctx) => {
+      const second = sandboxDb(ctx);
+      const allocation = { ...disk(), lastMutationAt: 0 };
+      const initial = descriptor({
+        provider: 'cloudflare-containers',
+        snapshotId: 'snap-a',
+        capturedAt: 1,
+      });
+      const external = descriptor({
+        provider: 'cloudflare-containers',
+        snapshotId: 'snap-external',
+        capturedAt: 2,
+      });
+
+      writeWorkspaceSnapshotAllocation(first, allocation);
+      writeWorkspaceSnapshot(first, initial);
+      expect(readWorkspaceSnapshotAllocation(second)).toEqual(allocation);
+      expect(readWorkspaceSnapshot(second, IDENTITY.workspaceId)).toEqual(initial);
+
+      saveDescriptor(second, external);
+      expect(readWorkspaceSnapshot(second, IDENTITY.workspaceId)).toEqual(initial);
+      invalidateWorkspaceSnapshotCache(second, IDENTITY.workspaceId);
+      expect(readWorkspaceSnapshot(first, IDENTITY.workspaceId)).toEqual(external);
+
+      const updated = descriptor({
+        provider: 'cloudflare-containers',
+        snapshotId: 'snap-b',
+        capturedAt: 3,
+      });
+      writeWorkspaceSnapshot(second, updated);
+      expect(readWorkspaceSnapshot(first, IDENTITY.workspaceId)).toEqual(updated);
+
+      const changedDisk = { ...allocation, idleConnectionId: 'conn-2' };
+      writeWorkspaceSnapshotAllocation(second, changedDisk);
+      expect(readWorkspaceSnapshotAllocation(first)).toEqual(changedDisk);
+
+      expect(deleteWorkspaceSnapshot(second, IDENTITY.workspaceId)).toBe(true);
+      expect(readWorkspaceSnapshot(first, IDENTITY.workspaceId)).toBeNull();
+
+      clearWorkspaceSnapshotAllocation(second);
+      expect(readWorkspaceSnapshotAllocation(first)).toBeUndefined();
+    }));
+
   it('projects only persisted capture time for the complete matching identity', async () =>
     withDatabase(db => {
       expect(workspaceSnapshotStatus(db, IDENTITY)).toEqual({});
@@ -176,6 +230,7 @@ describe('workspace snapshot diagnostics with durable SQLite', () => {
       change: descriptor({ capturedAt: Date.now() - WORKSPACE_SNAPSHOT_TTL_MS - 1 }),
       reason: 'expired',
     },
+    { change: descriptor({ provider: 'aws-ec2' }), reason: 'provider_mismatch' },
     { change: descriptor({ baseImage: 'old-image' }), reason: 'selected' },
     { change: descriptor(), reason: 'selected' },
   ])('reports $reason without changing the descriptor', async ({ change, reason }) =>
@@ -187,7 +242,7 @@ describe('workspace snapshot diagnostics with durable SQLite', () => {
         db,
         IDENTITY,
         RUNTIME,
-        'image:1',
+        'cloudflare-containers',
         'workspace-requester'
       );
       expect(selected !== null).toBe(reason === 'selected');

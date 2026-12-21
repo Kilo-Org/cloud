@@ -1,15 +1,15 @@
-import type { EventSubscription } from 'expo';
+import { type EventSubscription } from 'expo';
 
-import type {
-  BackgroundSessionTexts,
-  ConnectOptions,
-  ExecOutput,
-  IdleNotificationTexts,
-  NativeAuth,
-  NativeConnectConfig,
-  ParsedKey,
-  ShellOptions,
-  SshEvents,
+import {
+  type BackgroundSessionTexts,
+  type ConnectOptions,
+  type ExecOutput,
+  type IdleNotificationTexts,
+  type NativeAuth,
+  type NativeConnectConfig,
+  type ParsedKey,
+  type ShellOptions,
+  type SshEvents,
 } from './ReactNativeSsh.types';
 import ReactNativeSsh from './ReactNativeSshModule';
 import { guard, isRetryableError, SshError, translate } from './errors';
@@ -108,8 +108,8 @@ export function notifyWhenIdle(
 export function parsePrivateKey(pem: string, passphrase?: string): ParsedKey {
   try {
     return ReactNativeSsh.parsePrivateKey(pem, passphrase ?? null);
-  } catch (cause) {
-    throw translate(cause);
+  } catch (error) {
+    throw translate(error);
   }
 }
 
@@ -163,16 +163,15 @@ function nativeConnectConfig(options: ConnectOptions): NativeConnectConfig {
 }
 
 function nativeAuth(auth: ConnectOptions['auth']): NativeAuth {
-  switch (auth.type) {
-    case 'password':
-      return { type: 'password', password: auth.password };
-    case 'key':
-      return {
-        type: 'key',
-        privateKeyOpenssh: auth.privateKeyOpenssh,
-        passphrase: auth.passphrase ?? null,
-      };
-    case 'keyboardInteractive':
-      return { type: 'keyboardInteractive' };
+  if (auth.type === 'password') {
+    return { type: 'password', password: auth.password };
   }
+  if (auth.type === 'key') {
+    return {
+      type: 'key',
+      privateKeyOpenssh: auth.privateKeyOpenssh,
+      passphrase: auth.passphrase ?? null,
+    };
+  }
+  return { type: 'keyboardInteractive' };
 }

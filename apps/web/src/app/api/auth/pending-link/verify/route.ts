@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
+import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
 import { eq } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { magic_link_tokens } from '@kilocode/db/schema';
@@ -13,6 +14,7 @@ import {
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { accountHasVerifiedPrimaryAddress } from '@/lib/user';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import {
@@ -22,7 +24,12 @@ import {
   readPendingLinkSecret,
 } from '@/lib/auth/pending-link';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
-import { isSameOrigin } from '@/lib/auth/same-origin';
+import { isSameOriginSubmission } from '@/lib/auth/same-origin';
+import {
+  auditAuthRoute,
+  authAuditRequestFromHeaders,
+  type AuthAuditAttempt,
+} from '@/lib/auth/auth-audit';
 
 const bodySchema = z.object({
   code: z.string().regex(/^\d{6}$/),
@@ -40,7 +47,21 @@ async function attemptsLeft(challengeId: string | null): Promise<number | undefi
 }
 
 export const POST = withRestTiming('/api/auth/pending-link/verify', async (request: Request) => {
-  if (!isSameOrigin(request)) {
+  // A refusal is recorded here; the link itself is recorded by
+  // recordSignInMethodChange when completePendingLink attaches it.
+  const attempt: AuthAuditAttempt = { action: 'auth.sign_in_method.link', skipSuccessRow: true };
+  return auditAuthRoute(
+    authAuditRequestFromHeaders(request.headers, '/api/auth/pending-link/verify'),
+    attempt,
+    () => verifyPendingLinkCode(request, attempt)
+  );
+});
+
+async function verifyPendingLinkCode(
+  request: Request,
+  attempt: AuthAuditAttempt
+): Promise<Response> {
+  if (!isSameOriginSubmission(request)) {
     return NextResponse.json({ error: 'INVALID_ORIGIN' }, { status: 403 });
   }
   const body: unknown = await request.json().catch(() => undefined);
@@ -52,18 +73,24 @@ export const POST = withRestTiming('/api/auth/pending-link/verify', async (reque
   const secret = await readPendingLinkSecret();
   const row = secret ? await getPendingLinkBySecret(secret) : null;
   if (!secret || !row) {
-    return NextResponse.json({ error: 'EXPIRED' }, { status: 404 });
+    return NextResponse.json({ error: PENDING_LINK_FAILURES.expired }, { status: 404 });
   }
+  attempt.userId = row.kilo_user_id;
+  attempt.method = row.provider;
   if (!row.email_code_allowed) {
     return NextResponse.json({ error: 'EMAIL_CODE_NOT_ALLOWED' }, { status: 403 });
   }
 
   const user = await findUserById(row.kilo_user_id);
   if (!user) {
-    return NextResponse.json({ error: 'EXPIRED' }, { status: 404 });
+    return NextResponse.json({ error: PENDING_LINK_FAILURES.expired }, { status: 404 });
   }
+  attempt.email = user.google_user_email;
   if (isBlockedAccount(user)) {
     return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
+  }
+  if (!(await accountHasVerifiedPrimaryAddress(row.kilo_user_id))) {
+    return NextResponse.json({ error: 'EMAIL_CODE_NOT_ALLOWED' }, { status: 403 });
   }
   const eligibility = await checkDomainSignInEligibility(user.google_user_email);
   if (!eligibility.ok) {
@@ -88,18 +115,34 @@ export const POST = withRestTiming('/api/auth/pending-link/verify', async (reque
     return NextResponse.json({ error: 'CODE_IN_PROGRESS' }, { status: 425 });
   }
 
-  const completed = await completePendingLink(secret, row.kilo_user_id);
-  if (completed.status === 'failed') {
+  // Settle the emailed code before attaching the provider link: a code that
+  // can no longer be settled (expired, superseded, or spent by a competing
+  // request after the reservation) must refuse without persisting the link,
+  // exactly as the sibling complete route spends its proof first.
+  let settled: boolean;
+  try {
+    const committed = await commitSignInCode(user.google_user_email, parsed.data.code, challengeId);
+    settled =
+      committed || (await consumeSignInCode(user.google_user_email, parsed.data.code, challengeId));
+  } catch (error) {
+    await releaseSignInCode(user.google_user_email, parsed.data.code, challengeId).catch(() => {});
+    throw error;
+  }
+  if (!settled) {
     await releaseSignInCode(user.google_user_email, parsed.data.code, challengeId);
-    if (completed.reason === 'EXPIRED') {
-      return NextResponse.json({ error: 'EXPIRED' }, { status: 404 });
-    }
-    return NextResponse.json({ error: completed.reason }, { status: 403 });
+    return NextResponse.json(
+      { error: 'INVALID_CODE', attemptsLeft: await attemptsLeft(row.email_code_challenge_id) },
+      { status: 401 }
+    );
   }
 
-  const committed = await commitSignInCode(user.google_user_email, parsed.data.code, challengeId);
-  if (!committed) {
-    await consumeSignInCode(user.google_user_email, parsed.data.code, challengeId);
+  const completed = await completePendingLink(secret, row.kilo_user_id);
+  if (completed.status === 'failed') {
+    // The code is already settled, so there is no reservation left to release.
+    if (completed.reason === PENDING_LINK_FAILURES.expired) {
+      return NextResponse.json({ error: PENDING_LINK_FAILURES.expired }, { status: 404 });
+    }
+    return NextResponse.json({ error: completed.reason }, { status: 403 });
   }
 
   const magicLink = await createMagicLinkToken(user.google_user_email);
@@ -113,4 +156,4 @@ export const POST = withRestTiming('/api/auth/pending-link/verify', async (reque
     callbackUrl,
     provider: completed.provider,
   });
-});
+}

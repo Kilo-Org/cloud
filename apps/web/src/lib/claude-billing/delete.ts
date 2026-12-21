@@ -7,8 +7,21 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   getClaudeOperatorToken,
   isClaudeOperatorConfigured,
+  unlinkClaudeUserProfile,
+  type ClaudeUserProfileUnlinkResult,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/operator';
-import type { UnreferencedClaudeBillingPayer } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import {
+  findRetiringClaudeBillingPayer,
+  liveClaudeBillingGrantWhere,
+  removeClaudeBillingGrant,
+  withClaudeBillingPayerLock,
+  type ClaudeBillingOwner,
+  type UnreferencedClaudeBillingPayer,
+} from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import {
+  ANTHROPIC_OAUTH_BETA,
+  ANTHROPIC_VERSION,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/request-headers';
 import { CLAUDE_API_BASE_URL } from '@kilocode/web-shared/lib/auth/claude/config';
 import { classifyHttpStatus } from '@/lib/user/deletion-queue/deletion-http';
 
@@ -33,8 +46,8 @@ async function deleteClaudeUserProfileRemote(
       method: 'DELETE',
       headers: {
         Authorization: `Bearer ${await getClaudeOperatorToken()}`,
-        'anthropic-beta': 'oauth-2025-04-20',
-        'anthropic-version': '2023-06-01',
+        'anthropic-beta': ANTHROPIC_OAUTH_BETA,
+        'anthropic-version': ANTHROPIC_VERSION,
       },
       redirect: 'manual',
       signal: AbortSignal.timeout(timeoutMs),
@@ -50,11 +63,43 @@ async function deleteClaudeUserProfileRemote(
   deleteResponseSchema.parse(await response.json());
 }
 
-export async function retireUnreferencedClaudeBillingPayer(
-  payer: UnreferencedClaudeBillingPayer,
+/**
+ * Ends Kilo's link at Anthropic before the profile behind it is deleted, because
+ * deleting the profile leaves the customer's Claude organization linked to Kilo.
+ * A retryable failure keeps the row and its profile identifier for a later run;
+ * a refusal that no retry can fix leaves the row in place for a later attempt
+ * instead of blocking the caller; a missing profile holds no link, so the delete
+ * goes ahead.
+ */
+async function unlinkBeforeProfileDelete(userProfileId: string, timeoutMs: number): Promise<void> {
+  const unlink = await unlinkClaudeUserProfile(userProfileId, timeoutMs);
+  if (unlink.kind === 'retry') throw new ClaudeProfileDeletionError(true);
+  if (unlink.kind === 'needs_console') throw new ClaudeProfileDeletionError(false);
+}
+
+/**
+ * Deletes a profile that never got linked to a billing connection row, directly
+ * at Anthropic. Unlike retiring a payer there is no link to end first.
+ */
+export async function deleteUnlinkedClaudeUserProfile(
+  userProfileId: string,
   timeoutMs = 15_000
 ): Promise<void> {
   if (!operatorConfigured()) return;
+  await deleteClaudeUserProfileRemote(userProfileId, timeoutMs);
+}
+
+export async function retireUnreferencedClaudeBillingPayer(
+  payer: UnreferencedClaudeBillingPayer,
+  options: {
+    timeoutMs?: number;
+    /** Set false when the caller already ended this payer's link. */
+    unlink?: boolean;
+  } = {}
+): Promise<void> {
+  if (!operatorConfigured()) return;
+  const timeoutMs = options.timeoutMs ?? 15_000;
+  if (options.unlink ?? true) await unlinkBeforeProfileDelete(payer.userProfileId, timeoutMs);
   await deleteClaudeUserProfileRemote(payer.userProfileId, timeoutMs);
   await db.delete(claude_billing_connections).where(
     and(
@@ -67,12 +112,130 @@ export async function retireUnreferencedClaudeBillingPayer(
           .where(
             and(
               eq(claude_billing_connection_grants.payer_connection_id, payer.id),
-              isNull(claude_billing_connection_grants.removed_at)
+              liveClaudeBillingGrantWhere()
             )
           )
       )
     )
   );
+}
+
+export type ClaudeBillingRemoval = {
+  unlink: ClaudeUserProfileUnlinkResult;
+  /** The payer to delete at Anthropic and locally, when no grant keeps it. */
+  unreferencedPayer: UnreferencedClaudeBillingPayer | null;
+};
+
+const NO_UNLINK: ClaudeUserProfileUnlinkResult = { kind: 'unlinked', revokedConnectionIds: [] };
+const RETRY_UNLINK: ClaudeUserProfileUnlinkResult = { kind: 'retry' };
+const MAX_CLAUDE_UNLINK_ATTEMPTS = 3;
+
+/**
+ * Ends Kilo's link at Anthropic for the payer this scope would retire, then
+ * removes the scope's grant. The remote unlink runs outside the payer lock so a
+ * slow Anthropic request never pins a pooled database connection or blocks other
+ * scopes using the payer. After re-acquiring the lock the grant and retiring
+ * profile are re-checked: a changed retiring profile is unlinked on a bounded
+ * retry, a payer is only reported unreferenced after this scope's unlink
+ * succeeded for that profile, and another live grant added during the unlink
+ * keeps the payer row but marks it billing_unavailable because its Anthropic
+ * link was already ended.
+ */
+export async function unlinkAndRemoveClaudeBillingGrant(
+  owner: ClaudeBillingOwner,
+  timeoutMs = 15_000
+): Promise<ClaudeBillingRemoval> {
+  if (!operatorConfigured()) {
+    return { unlink: NO_UNLINK, unreferencedPayer: await removeClaudeBillingGrant(owner) };
+  }
+
+  let unlink: ClaudeUserProfileUnlinkResult = NO_UNLINK;
+  let unlinkedPayer: UnreferencedClaudeBillingPayer | null = null;
+  let unlinkAttempts = 0;
+
+  while (true) {
+    const locked = await withClaudeBillingPayerLock(owner, async tx => {
+      const retiring = await findRetiringClaudeBillingPayer(owner, tx);
+      if (!retiring) {
+        const unreferencedPayer = await removeClaudeBillingGrant(owner, tx);
+        if (unlinkedPayer) {
+          // A scope that shared this payer while the remote unlink was in flight
+          // keeps its grant, but the payer's Anthropic link is already gone:
+          // mark the row unavailable so that scope reconnects instead of
+          // billing through a revoked profile.
+          await tx
+            .update(claude_billing_connections)
+            .set({
+              status: ClaudeBillingConnectionStatus.BillingUnavailable,
+              last_refusal_code: null,
+              last_refusal_at: null,
+            })
+            .where(
+              and(
+                eq(claude_billing_connections.id, unlinkedPayer.id),
+                eq(claude_billing_connections.user_profile_id, unlinkedPayer.userProfileId),
+                eq(claude_billing_connections.status, ClaudeBillingConnectionStatus.Connected),
+                exists(
+                  tx
+                    .select({ id: claude_billing_connection_grants.id })
+                    .from(claude_billing_connection_grants)
+                    .where(
+                      and(
+                        eq(claude_billing_connection_grants.payer_connection_id, unlinkedPayer.id),
+                        liveClaudeBillingGrantWhere()
+                      )
+                    )
+                )
+              )
+            );
+        }
+        return {
+          kind: 'removed' as const,
+          // A payer is only ever retired here after this scope's unlink.
+          unreferencedPayer:
+            unlinkedPayer &&
+            unreferencedPayer?.id === unlinkedPayer.id &&
+            unreferencedPayer.userProfileId === unlinkedPayer.userProfileId
+              ? unreferencedPayer
+              : null,
+        };
+      }
+      if (unlinkedPayer === null) {
+        return { kind: 'unlink' as const, retiring };
+      }
+      if (
+        retiring.id !== unlinkedPayer.id ||
+        retiring.userProfileId !== unlinkedPayer.userProfileId
+      ) {
+        return { kind: 'changed' as const, retiring };
+      }
+      const unreferencedPayer = await removeClaudeBillingGrant(owner, tx);
+      return {
+        kind: 'removed' as const,
+        // `unlinked` and `missing` both leave nothing to end at Anthropic.
+        unreferencedPayer:
+          unreferencedPayer &&
+          unreferencedPayer.id === retiring.id &&
+          unreferencedPayer.userProfileId === retiring.userProfileId
+            ? unreferencedPayer
+            : null,
+      };
+    });
+
+    if (locked.kind === 'removed') {
+      return { unlink, unreferencedPayer: locked.unreferencedPayer };
+    }
+    if (unlinkAttempts >= MAX_CLAUDE_UNLINK_ATTEMPTS) {
+      return { unlink: RETRY_UNLINK, unreferencedPayer: null };
+    }
+    unlinkAttempts += 1;
+    unlinkedPayer = null;
+    unlink = await unlinkClaudeUserProfile(locked.retiring.userProfileId, timeoutMs);
+    if (unlink.kind === 'retry' || unlink.kind === 'needs_console') {
+      return { unlink, unreferencedPayer: null };
+    }
+    unlinkedPayer = locked.retiring;
+  }
 }
 
 export async function cleanupRemovedClaudeProfilesForUser(
@@ -117,7 +280,7 @@ export async function cleanupRemovedClaudeProfilesForUser(
                   claude_billing_connection_grants.payer_connection_id,
                   claude_billing_connections.id
                 ),
-                isNull(claude_billing_connection_grants.removed_at)
+                liveClaudeBillingGrantWhere()
               )
             )
         )
@@ -125,12 +288,20 @@ export async function cleanupRemovedClaudeProfilesForUser(
     )
     .limit(options.limit ?? 10);
   const timeoutMs = options.timeoutMs ?? 15_000;
-  await Promise.allSettled(rows.map(row => retireUnreferencedClaudeBillingPayer(row, timeoutMs)));
+  await Promise.allSettled(
+    rows.map(row => retireUnreferencedClaudeBillingPayer(row, { timeoutMs }))
+  );
 }
 /**
- * Deletes the Anthropic user profiles behind connections the person created
- * when no other Kilo scope still uses them. A payer shared with another person
- * or shared services keeps its profile.
+ * Ends Kilo's link at Anthropic for every profile this person's connections own,
+ * before the profile is deleted, so the customer's Claude organization does not
+ * stay linked to Kilo after the account is gone. A payer shared with another
+ * person or shared services keeps its profile.
+ *
+ * A retryable unlink failure keeps the rows and their profile identifiers and
+ * reports a retryable `ClaudeProfileDeletionError`, so the deletion queue tries
+ * again. A refused unlink reports a non-retryable one: the rows stay for a later
+ * attempt rather than blocking the deletion forever.
  */
 export async function deleteUserClaudeProfiles(userId: string): Promise<void> {
   const rows = await db
@@ -173,7 +344,7 @@ export async function deleteUserClaudeProfiles(userId: string): Promise<void> {
                   claude_billing_connection_grants.payer_connection_id,
                   claude_billing_connections.id
                 ),
-                isNull(claude_billing_connection_grants.removed_at),
+                liveClaudeBillingGrantWhere(),
                 or(
                   isNull(claude_billing_connection_grants.kilo_user_id),
                   ne(claude_billing_connection_grants.kilo_user_id, userId)
@@ -193,6 +364,7 @@ export async function deleteUserClaudeProfiles(userId: string): Promise<void> {
         userProfileId: row.user_profile_id,
       });
     } else {
+      await unlinkBeforeProfileDelete(row.user_profile_id, 15_000);
       await deleteClaudeUserProfileRemote(row.user_profile_id);
       await db
         .update(claude_billing_connections)

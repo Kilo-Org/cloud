@@ -1,12 +1,17 @@
 import { TRPCError } from '@trpc/server';
+import { STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL } from '@kilocode/sts-contracts';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
 import {
+  isDefinitiveSecurityWorkerRejection,
   postSecurityWorkerJson,
+  postSecurityWorkerRoute,
   SECURITY_SERVICE_UNAVAILABLE_MESSAGE,
+  securityWorkerRejectionError,
 } from './security-worker-request';
+import { SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE } from '@kilocode/app-shared/security-agent';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-internal-secret',
+jest.mock('@kilocode/web-shared/lib/internal-api-secret', () => ({
+  readInternalApiSecret: async () => 'test-internal-secret',
 }));
 
 const mockFetch = jest.fn();
@@ -15,6 +20,12 @@ global.fetch = mockFetch;
 const params = {
   url: 'https://security-auto-analysis.test/internal/manual-analysis-start',
   service: 'analysis' as const,
+  worker: {
+    sender: { kind: 'legacy' as const },
+    variable: 'security auto-analysis sender',
+    label: 'security auto-analysis worker client',
+  },
+  scope: STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
   body: { schemaVersion: 1 },
 };
 
@@ -140,5 +151,211 @@ describe('postSecurityWorkerJson', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+describe('postSecurityWorkerRoute', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+  });
+
+  it('throws the not-configured precondition before any fetch when the Worker URL is empty', async () => {
+    const worker = {
+      ...params.worker,
+      url: '',
+    };
+
+    await expect(
+      postSecurityWorkerRoute({ ...params, worker, path: '/internal/test' })
+    ).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE,
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('posts to the Worker URL plus the route path', async () => {
+    mockFetch.mockResolvedValue(new Response(JSON.stringify({ success: true }), { status: 200 }));
+
+    await postSecurityWorkerRoute({
+      ...params,
+      worker: { ...params.worker, url: 'https://security-auto-analysis.test' },
+      path: '/internal/manual-analysis-start',
+    });
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://security-auto-analysis.test/internal/manual-analysis-start',
+      expect.anything()
+    );
+  });
+});
+
+describe('securityWorkerRejectionError', () => {
+  const base = {
+    route: 'analysis/manual-analysis-start',
+    service: 'analysis' as const,
+    rejectionMessage: 'Security analysis service request was rejected',
+    ambiguousMessage: 'Security analysis Worker request failed with 500. Try again.',
+    mapAuthRejectionToNotConfigured: true,
+    logRejection: true,
+  };
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('keeps an ambiguous 5xx as BAD_GATEWAY with the exact retry sentence', () => {
+    const error = securityWorkerRejectionError({ ...base, status: 500, body: { error: 'boom' } });
+
+    expect(error.code).toBe('BAD_GATEWAY');
+    expect(error.message).toBe(base.ambiguousMessage);
+  });
+
+  it('maps a 401 to the not-configured precondition and logs the capped body note', () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const notes = 'internal secret mismatch '.repeat(20);
+
+    const error = securityWorkerRejectionError({
+      ...base,
+      status: 401,
+      body: { error: notes },
+    });
+
+    expect(error.code).toBe('PRECONDITION_FAILED');
+    expect(error.message).toBe(SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE);
+    expect(errorSpy).toHaveBeenCalledWith('Security analysis Worker rejected the request', {
+      route: base.route,
+      status: 401,
+      notes: notes.slice(0, 200),
+    });
+  });
+
+  it('keeps a sync-shaped definitive rejection unlogged and unmapped', () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const message = 'Security sync service request failed (status 503).';
+
+    const error = securityWorkerRejectionError({
+      route: '/internal/sync',
+      service: 'sync',
+      status: 503,
+      body: { success: false, error: 'Sync Worker routing is disabled' },
+      disabledRoutingError: 'Sync Worker routing is disabled',
+      requireSuccessFalse: true,
+      rejectionMessage: message,
+      ambiguousMessage: `${message} Try again.`,
+    });
+
+    expect(error.code).toBe('PRECONDITION_FAILED');
+    expect(error.message).toBe(message);
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('isDefinitiveSecurityWorkerRejection', () => {
+  const disabledRoutingError = 'Sync Worker routing is disabled';
+
+  it('treats any 4xx as a definitive rejection', () => {
+    expect(
+      isDefinitiveSecurityWorkerRejection({ status: 400, body: { error: 'bad request' } })
+    ).toBe(true);
+  });
+
+  it('treats the known disabled-routing 503 as definitive without a success requirement', () => {
+    expect(
+      isDefinitiveSecurityWorkerRejection({
+        status: 503,
+        body: { error: disabledRoutingError },
+        disabledRoutingError,
+      })
+    ).toBe(true);
+  });
+
+  it('treats the disabled-routing 503 with success false as definitive when required', () => {
+    expect(
+      isDefinitiveSecurityWorkerRejection({
+        status: 503,
+        body: { success: false, error: disabledRoutingError },
+        disabledRoutingError,
+        requireSuccessFalse: true,
+      })
+    ).toBe(true);
+  });
+
+  it('keeps a disabled-routing 503 with success true ambiguous when success false is required', () => {
+    expect(
+      isDefinitiveSecurityWorkerRejection({
+        status: 503,
+        body: { success: true, error: disabledRoutingError },
+        disabledRoutingError,
+        requireSuccessFalse: true,
+      })
+    ).toBe(false);
+  });
+
+  it('keeps a disabled-routing 503 without a success field ambiguous when success false is required', () => {
+    expect(
+      isDefinitiveSecurityWorkerRejection({
+        status: 503,
+        body: { error: disabledRoutingError },
+        disabledRoutingError,
+        requireSuccessFalse: true,
+      })
+    ).toBe(false);
+  });
+
+  it('keeps a 503 with a non-matching error body ambiguous', () => {
+    expect(
+      isDefinitiveSecurityWorkerRejection({
+        status: 503,
+        body: { error: 'some other error' },
+        disabledRoutingError,
+      })
+    ).toBe(false);
+  });
+
+  it('keeps a 500 ambiguous even with the matching disabled-routing body', () => {
+    expect(
+      isDefinitiveSecurityWorkerRejection({
+        status: 500,
+        body: { error: disabledRoutingError },
+        disabledRoutingError,
+      })
+    ).toBe(false);
+  });
+
+  it('keeps every 5xx ambiguous without a named disabled-routing error', () => {
+    expect(
+      isDefinitiveSecurityWorkerRejection({
+        status: 503,
+        body: { success: false, error: disabledRoutingError },
+      })
+    ).toBe(false);
+  });
+
+  it('keeps a named disabled-routing 503 with a non-object body ambiguous', () => {
+    expect(
+      isDefinitiveSecurityWorkerRejection({
+        status: 503,
+        body: null,
+        disabledRoutingError,
+      })
+    ).toBe(false);
+    expect(
+      isDefinitiveSecurityWorkerRejection({
+        status: 503,
+        body: 'text',
+        disabledRoutingError,
+      })
+    ).toBe(false);
+  });
+
+  it('treats a 4xx with a named disabled-routing error as definitive', () => {
+    expect(
+      isDefinitiveSecurityWorkerRejection({
+        status: 404,
+        body: { error: 'not found' },
+        disabledRoutingError,
+      })
+    ).toBe(true);
   });
 });

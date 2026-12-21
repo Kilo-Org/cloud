@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const telemetryMock = vi.hoisted(() => ({
   captureTelemetry: vi.fn(),
+  addTelemetryBreadcrumb: vi.fn(),
 }));
 
 vi.mock('@/lib/telemetry/error-sink', () => telemetryMock);
@@ -17,6 +18,7 @@ function codedError(message: string, code: string): Error {
 
 beforeEach(() => {
   telemetryMock.captureTelemetry.mockReset();
+  telemetryMock.addTelemetryBreadcrumb.mockReset();
 });
 
 describe('reportSystemSearchFailure', () => {
@@ -56,6 +58,7 @@ describe('reportSystemSearchFailure', () => {
       error: failure,
       level: 'warning',
       tags: { 'error.subsystem': 'system-search', 'error.operation': 'sync' },
+      fingerprint: ['system-search', 'sync'],
     });
   });
 
@@ -68,6 +71,49 @@ describe('reportSystemSearchFailure', () => {
       error: failure,
       level: 'warning',
       tags: { 'error.subsystem': 'system-search', 'error.operation': 'clear' },
+      fingerprint: ['system-search', 'clear'],
+    });
+  });
+
+  it.each([
+    ['English', '(CSIndexErrorDomain error -1000.)'],
+    ['Russian', '(CSIndexErrorDomain, ошибка -1000)'],
+    ['Spanish', '(Error de CSIndexErrorDomain -1000)'],
+    ['wrapped', 'wrapper'],
+  ])('records only a breadcrumb for a localized CoreSpotlight -1000 (%s)', (_label, message) => {
+    const failure =
+      message === 'wrapper'
+        ? new Error('rejected', {
+            cause: new Error(
+              'The operation couldn’t be completed. (CSIndexErrorDomain error -1000.)'
+            ),
+          })
+        : new Error(`Call has been rejected. ${message}`);
+
+    reportSystemSearchFailure('sync', failure);
+
+    expect(telemetryMock.captureTelemetry).not.toHaveBeenCalled();
+    expect(telemetryMock.addTelemetryBreadcrumb).toHaveBeenCalledExactlyOnceWith({
+      category: 'system-search',
+      level: 'warning',
+      message: 'CoreSpotlight index unavailable',
+      data: { operation: 'sync' },
+    });
+  });
+
+  it('still reports another CoreSpotlight code under the stable fingerprint', () => {
+    const failure = new Error(
+      'The operation couldn’t be completed. (CSIndexErrorDomain error -1003.)'
+    );
+
+    reportSystemSearchFailure('sync', failure);
+
+    expect(telemetryMock.addTelemetryBreadcrumb).not.toHaveBeenCalled();
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledExactlyOnceWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'system-search', 'error.operation': 'sync' },
+      fingerprint: ['system-search', 'sync'],
     });
   });
 });

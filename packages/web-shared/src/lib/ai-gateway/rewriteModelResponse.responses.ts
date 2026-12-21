@@ -1,25 +1,28 @@
-import { getOutputHeaders } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
-import type { OpenRouterUsage } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
-import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { getOutputHeaders } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
+import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
 import {
-  createStreamProgressLogger,
-  logTerminalStreamEvent,
-  partialCapturedBody,
-  readResponseText,
+  ChatGptSharingLimitCodeSchema,
+  type ChatGptSharingLimitCode,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
+import type { UpstreamStreamError } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
+import type { OpenRouterUsage } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
+import {
+  rewriteJsonResponse,
   rewriteSseStream,
   rewriteUsage,
+  rewriteResponseId,
   rewriteResponseMetadata,
   type ResponseMetadata,
   type RewriteResponseParams,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
-import type { EventSourceMessage } from 'eventsource-parser';
-import { createParser } from 'eventsource-parser';
-import { NextResponse } from 'next/server';
 import type OpenAI from 'openai';
 
 type ResponsesApiEvent = {
   type: string;
   sequence_number?: number;
+  code?: OpenAI.Responses.ResponseErrorEvent['code'];
+  message?: OpenAI.Responses.ResponseErrorEvent['message'];
+  error?: UpstreamStreamError | null;
   response?: OpenAI.Responses.Response & ResponseMetadata & { usage?: OpenRouterUsage | null };
   item?: unknown;
 } & ResponseMetadata;
@@ -32,169 +35,109 @@ function restoreResponsesOutputItemId(item: unknown) {
   }
 }
 
-export async function rewriteModelResponse_Responses({
-  response,
-  usageContext,
-  capture,
-  reasoningEffort,
-  vercelRequestId,
-}: RewriteResponseParams) {
+export async function rewriteModelResponse_Responses(
+  params: RewriteResponseParams & { onUpstreamErrorCode?: (code: ChatGptSharingLimitCode) => void }
+) {
+  const {
+    response,
+    usageContext,
+    responseIds,
+    capture,
+    reasoningEffort,
+    vercelRequestId,
+    streamObserver,
+    onUpstreamErrorCode,
+  } = params;
   const headers = getOutputHeaders(response);
+  function captureErrorCode(value: UpstreamStreamError['code']) {
+    if (usageContext.provider !== OPENAI_CHATGPT_PROVIDER_ID) return;
+    const code = ChatGptSharingLimitCodeSchema.safeParse(value);
+    if (code.success) onUpstreamErrorCode?.(code.data);
+  }
 
   if (headers.get('content-type')?.includes('application/json')) {
-    const textResult = await readResponseText(
+    return rewriteJsonResponse<
+      OpenAI.Responses.Response & ResponseMetadata & { usage?: OpenRouterUsage | null }
+    >({
       response,
       headers,
       vercelRequestId,
       capture,
-      reasoningEffort
-    );
-    if ('errorResponse' in textResult) {
-      capture?.setReadError(textResult.error);
-      return textResult.errorResponse;
-    }
-    capture?.setBody(textResult.text);
-    const { text } = textResult;
-    let json: OpenAI.Responses.Response & ResponseMetadata & { usage?: OpenRouterUsage | null };
-    try {
-      json = JSON.parse(text) as OpenAI.Responses.Response &
-        ResponseMetadata & {
-          usage?: OpenRouterUsage | null;
-        };
-    } catch {
-      // Upstream returned invalid/empty JSON body — pass through as-is
-      return new NextResponse(text, {
-        status: response.status,
-        statusText: response.statusText,
-        headers,
-      });
-    }
-    if (json.usage) {
-      rewriteUsage(json.usage, usageContext, json.provider_metadata ?? json.providerMetadata);
-    }
-    rewriteResponseMetadata(json, usageContext);
-    for (const item of Array.isArray(json.output) ? json.output : []) {
-      restoreResponsesOutputItemId(item);
-    }
-    return NextResponse.json(json, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
+      reasoningEffort,
+      mutate: json => {
+        if (json.status === 'failed' || json.status == null) captureErrorCode(json.error?.code);
+        if (typeof json.id === 'string' && json.id) capture?.setGenerationId(json.id);
+        if (json.usage) {
+          rewriteUsage(json.usage, usageContext, json.provider_metadata ?? json.providerMetadata);
+        }
+        rewriteResponseMetadata(json, usageContext);
+        rewriteResponseId(json, responseIds);
+        for (const item of Array.isArray(json.output) ? json.output : []) {
+          restoreResponsesOutputItemId(item);
+        }
+      },
     });
   }
 
-  // Accumulate the raw upstream text for request logging while the stream is
-  // being processed anyway, so it doesn't have to be processed a second time.
-  // Shared with the stream's cancel() callback so a client disconnect still
-  // logs the partially received response body.
-  const capturedChunks: string[] | null = capture ? [] : null;
-  const stream = new ReadableStream<string>({
-    async start(controller) {
-      const reader = response.body?.getReader();
-      if (!reader) {
-        controller.close();
-        capture?.setBody('');
-        return;
-      }
-
-      let doneReceived = false;
-      let terminalEventReceived = false;
-      let generationId: string | undefined;
-      let providerMetadata: ResponseMetadata['provider_metadata'];
-      let nextSequenceNumber = 0;
-      const progress = createStreamProgressLogger();
-      const parser = createParser({
-        onEvent(event: EventSourceMessage) {
-          if (doneReceived || terminalEventReceived) {
-            return;
-          }
-          progress.eventProcessed();
-          if (event.data === '[DONE]') {
-            logTerminalStreamEvent('responses', event.data, generationId, vercelRequestId);
-            doneReceived = true;
-            return;
-          }
-          const json = JSON.parse(event.data) as ResponsesApiEvent;
-          if (json.sequence_number !== undefined) {
-            nextSequenceNumber = Math.max(nextSequenceNumber, json.sequence_number + 1);
-          }
-          restoreResponsesOutputItemId(json.item);
-          for (const item of json.response?.output ?? []) {
-            restoreResponsesOutputItemId(item);
-          }
-          if (json.response) {
-            providerMetadata =
-              json.response.provider_metadata ?? json.response.providerMetadata ?? providerMetadata;
-            if (generationId === undefined && json.response.id) {
-              generationId = json.response.id;
-              logExceptInTest('[rewriteModelResponse] received generation ID', {
-                kind: 'responses',
-                generationId,
-              });
-            }
-            if (json.response.usage) {
-              rewriteUsage(json.response.usage, usageContext, providerMetadata);
-            }
-            rewriteResponseMetadata(json.response, usageContext);
-          }
-          rewriteResponseMetadata(json, usageContext);
-          const eventLine = event.event ? 'event: ' + event.event + '\n' : '';
-          controller.enqueue(eventLine + 'data: ' + JSON.stringify(json) + '\n\n');
-          terminalEventReceived =
-            json.type === 'response.completed' ||
-            json.type === 'response.incomplete' ||
-            json.type === 'response.failed' ||
-            json.type === 'error';
-          if (terminalEventReceived) {
-            logTerminalStreamEvent('responses', json.type, generationId, vercelRequestId);
-          }
-        },
-        onComment() {
-          if (doneReceived || terminalEventReceived) {
-            return;
-          }
-          controller.enqueue(': KILO PROCESSING\n\n');
-        },
-      });
-
-      await rewriteSseStream(
-        reader,
-        parser,
-        controller,
-        () => doneReceived,
-        () => doneReceived || terminalEventReceived,
-        responseReadError =>
-          'event: error\n' +
-          'data: ' +
-          JSON.stringify({
-            ...(generationId ? { id: generationId } : {}),
-            type: 'error',
-            sequence_number: nextSequenceNumber,
-            error: {
-              type: responseReadError.errorType,
-              code: responseReadError.errorType === 'timeout' ? '504' : '503',
-              message: responseReadError.message,
-            },
-          }) +
-          '\n\n',
-        () => progress.stop(),
-        vercelRequestId,
-        capture,
-        capturedChunks,
-        reasoningEffort
-      );
-    },
-    cancel() {
-      capture?.setReadError(
-        new Error('response stream was cancelled'),
-        partialCapturedBody(capturedChunks)
-      );
-    },
-  });
-
-  return new NextResponse(stream, {
-    status: response.status,
-    statusText: response.statusText,
+  let providerMetadata: ResponseMetadata['provider_metadata'];
+  let nextSequenceNumber = 0;
+  return rewriteSseStream({
+    responseParams: params,
     headers,
+    kind: 'responses',
+    acceptsDone: true,
+    onEvent({ event }, { send, captureGenerationId }, parsed) {
+      const json = parsed as ResponsesApiEvent;
+      // The rewrite stops at the first terminal event, which can precede response.failed.
+      if (json.type === 'error') {
+        if (json.error != null || json.code != null || json.message != null) {
+          streamObserver?.onError(json.error ?? json);
+        }
+        captureErrorCode(json.error?.code ?? json.code);
+      }
+      if (json.type === 'response.failed') {
+        streamObserver?.onError(json.response?.error);
+        captureErrorCode(json.response?.error?.code);
+      }
+      if (json.sequence_number !== undefined) {
+        nextSequenceNumber = Math.max(nextSequenceNumber, json.sequence_number + 1);
+      }
+      restoreResponsesOutputItemId(json.item);
+      for (const item of json.response?.output ?? []) {
+        restoreResponsesOutputItemId(item);
+      }
+      if (json.response) {
+        providerMetadata =
+          json.response.provider_metadata ?? json.response.providerMetadata ?? providerMetadata;
+        captureGenerationId(json.response.id);
+        if (json.response.usage) {
+          rewriteUsage(json.response.usage, usageContext, providerMetadata);
+        }
+        rewriteResponseMetadata(json.response, usageContext);
+        rewriteResponseId(json.response, responseIds);
+      }
+      rewriteResponseMetadata(json, usageContext);
+      send(json, event);
+      if (
+        json.type === 'response.completed' ||
+        json.type === 'response.incomplete' ||
+        json.type === 'response.failed' ||
+        json.type === 'error'
+      ) {
+        return json.type;
+      }
+      return undefined;
+    },
+    readErrorEventName: 'error',
+    makeReadError: ({ message, errorType }, generationId) => ({
+      ...(generationId ? { id: responseIds.usageId } : {}),
+      type: 'error',
+      sequence_number: nextSequenceNumber,
+      error: {
+        type: errorType,
+        code: errorType === 'timeout' ? '504' : '503',
+        message,
+      },
+    }),
   });
 }

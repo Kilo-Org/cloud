@@ -21,7 +21,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
-import { parseAdminResponse } from './admin-fetch';
+import { adminRetryDelay, parseAdminResponse } from './admin-fetch';
 
 const SCHEDULER_CONFIG_URL = '/admin/api/auto-routing/benchmark-scheduler-config';
 const SCHEDULER_CONFIG_QUERY_KEY = ['auto-routing', 'benchmark-scheduler-config'];
@@ -29,8 +29,6 @@ const SCHEDULER_CONFIG_QUERY_KEY = ['auto-routing', 'benchmark-scheduler-config'
 const SETTING_LABELS: Record<BenchmarkSchedulerSettingKey, string> = {
   slots: 'Container slots',
   modelConcurrency: 'Per-model concurrency',
-  providerConcurrency: 'Per-provider concurrency',
-  unknownProviderConcurrency: 'Unknown-provider concurrency',
 };
 
 type SchedulerOverrideForm = Record<BenchmarkSchedulerSettingKey, string>;
@@ -63,8 +61,6 @@ function SchedulerConfigEditor({ data }: { data: BenchmarkSchedulerConfigRespons
   const [form, setForm] = useState<SchedulerOverrideForm>(() => ({
     slots: String(data.settings.slots.override ?? ''),
     modelConcurrency: String(data.settings.modelConcurrency.override ?? ''),
-    providerConcurrency: String(data.settings.providerConcurrency.override ?? ''),
-    unknownProviderConcurrency: String(data.settings.unknownProviderConcurrency.override ?? ''),
   }));
   const parsed = BenchmarkSchedulerOverridesSchema.safeParse(
     Object.fromEntries(
@@ -145,6 +141,7 @@ function SchedulerConfigEditor({ data }: { data: BenchmarkSchedulerConfigRespons
 
 export function SchedulerConfigCard() {
   const query = useQuery({
+    retryDelay: adminRetryDelay,
     queryKey: SCHEDULER_CONFIG_QUERY_KEY,
     queryFn: fetchSchedulerConfig,
   });

@@ -5,12 +5,47 @@
  * `_sample_interval` weighting for correct results under AE sampling.
  */
 
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
+import { readO11yAnalyticsToken, type O11ySecretsEnv } from '../secrets';
 
-export type AeQueryEnv = {
+export type AeQueryEnv = O11ySecretsEnv & {
   O11Y_CF_ACCOUNT_ID: string;
-  O11Y_CF_AE_API_TOKEN: SecretsStoreSecret;
 };
+
+const WeightedCount = z
+  .union([
+    z.number(),
+    z
+      .string()
+      .regex(/^\d+(?:\.\d+)?$/)
+      .transform(Number),
+  ])
+  .pipe(z.number().nonnegative());
+
+const WeightedDimension = z.object({
+  provider: z.string(),
+  model: z.string(),
+  client_name: z.string(),
+  weighted_total: WeightedCount,
+});
+
+const ErrorRateRowSchema = WeightedDimension.extend({ weighted_errors: WeightedCount });
+const TtfbExceedRowSchema = WeightedDimension.extend({ weighted_slow: WeightedCount });
+const ErrorRateBaselineRowSchema = z.object({
+  weighted_total_1d: WeightedCount,
+  weighted_errors_1d: WeightedCount,
+  weighted_total_3d: WeightedCount,
+  weighted_errors_3d: WeightedCount,
+  weighted_total_7d: WeightedCount,
+  weighted_errors_7d: WeightedCount,
+});
+const TtfbBaseline3dRowSchema = z.object({
+  p50_ttfb: WeightedCount,
+  p95_ttfb: WeightedCount,
+  p99_ttfb: WeightedCount,
+  weighted_total: WeightedCount,
+});
 
 export type ErrorRateRow = {
   provider: string;
@@ -32,8 +67,12 @@ export type ErrorRateBaselineRow = {
 // _sample_interval scales rows back to full volume when AE sampling is enabled.
 // https://developers.cloudflare.com/analytics/analytics-engine/sql-api/#sampling
 
-async function queryAnalyticsEngine<T>(sql: string, env: AeQueryEnv): Promise<T[]> {
-  const apiToken = await env.O11Y_CF_AE_API_TOKEN.get();
+async function queryAnalyticsEngine(
+  sql: string,
+  env: AeQueryEnv,
+  ctx?: SecretsExecutionContext
+): Promise<Record<string, unknown>[]> {
+  const apiToken = await readO11yAnalyticsToken(env, ctx);
   const url = `https://api.cloudflare.com/client/v4/accounts/${env.O11Y_CF_ACCOUNT_ID}/analytics_engine/sql`;
 
   const response = await fetch(url, {
@@ -50,17 +89,56 @@ async function queryAnalyticsEngine<T>(sql: string, env: AeQueryEnv): Promise<T[
   const { data } = z
     .object({ data: z.array(z.record(z.string(), z.unknown())) })
     .parse(await response.json());
-  return data as T[];
+  return data;
+}
+
+async function queryWeightedRows<T>(
+  sql: string,
+  schema: z.ZodType<T>,
+  env: AeQueryEnv,
+  ctx?: SecretsExecutionContext
+): Promise<T[]> {
+  const rows = await queryAnalyticsEngine(sql, env, ctx);
+  const result: T[] = [];
+  for (const row of rows) {
+    const sample = schema.safeParse(row);
+    if (sample.success) result.push(sample.data);
+  }
+  return result;
+}
+
+/**
+ * Build an Analytics Engine SQL predicate restricting rows to the given models.
+ * Returns an empty string when `models` is omitted, and `null` when it is
+ * provided but empty (callers then skip the query entirely).
+ */
+function buildModelFilterSql(models?: Iterable<string>): string | null {
+  if (models === undefined) return '';
+  const seen = new Set<string>();
+  const values: string[] = [];
+  for (const model of models) {
+    const validated = parseModelId(model);
+    if (seen.has(validated)) continue;
+    seen.add(validated);
+    values.push(escapeSqlString(validated));
+  }
+  if (values.length === 0) return null;
+  if (values.length === 1) return `AND blob2 = '${values[0]}'`;
+  return `AND blob2 IN (${values.map(value => `'${value}'`).join(', ')})`;
 }
 
 /**
  * Query error rates grouped by provider, model, and client for a given time window.
  */
-export function queryErrorRates(
+export async function queryErrorRates(
   windowMinutes: number,
   minRequests: number,
-  env: AeQueryEnv
+  env: AeQueryEnv,
+  ctx?: SecretsExecutionContext,
+  models?: Iterable<string>
 ): Promise<ErrorRateRow[]> {
+  const modelFilter = buildModelFilterSql(models);
+  if (modelFilter === null) return [];
   const sql = `
 		SELECT
 			blob1 AS provider,
@@ -71,11 +149,12 @@ export function queryErrorRates(
 		FROM o11y_api_metrics
 		WHERE timestamp > NOW() - INTERVAL '${windowMinutes}' MINUTE
 			AND blob6 = '0'
+			${modelFilter}
 		GROUP BY provider, model, client_name
 		HAVING weighted_total >= ${minRequests}
 		FORMAT JSON
 	`;
-  return queryAnalyticsEngine<ErrorRateRow>(sql, env);
+  return queryWeightedRows(sql, ErrorRateRowSchema, env, ctx);
 }
 
 const MODEL_ID_PATTERN = /^[A-Za-z0-9._:/@~-]+$/;
@@ -113,7 +192,8 @@ export function parseModelId(value: string): string {
 
 export async function queryErrorRateBaseline(
   model: string,
-  env: AeQueryEnv
+  env: AeQueryEnv,
+  ctx?: SecretsExecutionContext
 ): Promise<ErrorRateBaselineRow | null> {
   const modelValue = escapeSqlString(parseModelId(model));
   const sql = `
@@ -129,7 +209,7 @@ export async function queryErrorRateBaseline(
 		FORMAT JSON
 	`;
 
-  const rows = await queryAnalyticsEngine<ErrorRateBaselineRow>(sql, env);
+  const rows = await queryWeightedRows(sql, ErrorRateBaselineRowSchema, env, ctx);
   return rows[0] ?? null;
 }
 
@@ -144,34 +224,72 @@ export type TtfbExceedRow = {
 };
 
 /**
- * Query the fraction of successful requests where TTFB exceeds a threshold,
- * grouped by provider, model, and client for a given time window.
+ * Query TTFB exceed rates for many models at once, each evaluated against its
+ * own threshold. Threshold groups share one Analytics Engine query: models are
+ * combined into a single slow-request predicate and one model filter.
  *
- * Only considers successful requests (blob4 = '0') so errored requests
- * with meaningless TTFB values don't pollute the latency signal.
+ * Thresholds must be finite positive numbers and model ids must be valid before
+ * any request is issued.
  */
-export function queryTtfbExceedRates(
+export async function queryTtfbExceedRatesByThresholds(
   windowMinutes: number,
   minRequests: number,
-  thresholdMs: number,
-  env: AeQueryEnv
+  thresholdGroups: Iterable<[number, Iterable<string>]>,
+  env: AeQueryEnv,
+  ctx?: SecretsExecutionContext
 ): Promise<TtfbExceedRow[]> {
+  const groups: Array<{ thresholdMs: number; models: string[] }> = [];
+  const allModels: string[] = [];
+  const seenModels = new Set<string>();
+
+  for (const [thresholdMs, models] of thresholdGroups) {
+    if (!Number.isFinite(thresholdMs) || thresholdMs <= 0) {
+      throw new Error(`Invalid TTFB threshold: ${thresholdMs}`);
+    }
+    const validatedModels: string[] = [];
+    for (const model of models) {
+      const validated = parseModelId(model);
+      if (seenModels.has(validated)) continue;
+      seenModels.add(validated);
+      allModels.push(validated);
+      validatedModels.push(escapeSqlString(validated));
+    }
+    if (validatedModels.length > 0) {
+      groups.push({ thresholdMs, models: validatedModels });
+    }
+  }
+
+  if (allModels.length === 0) return [];
+
+  const modelFilter = buildModelFilterSql(allModels);
+  if (modelFilter === null) return [];
+
+  const predicates = groups.map(({ thresholdMs, models }) => {
+    const modelPredicate =
+      models.length === 1
+        ? `blob2 = '${models[0]}'`
+        : `blob2 IN (${models.map(value => `'${value}'`).join(', ')})`;
+    return `(${modelPredicate} AND double1 > ${thresholdMs})`;
+  });
+  const slowPredicate = predicates.length === 1 ? predicates[0] : `(${predicates.join(' OR ')})`;
+
   const sql = `
 		SELECT
 			blob1 AS provider,
 			blob2 AS model,
 			blob3 AS client_name,
-			SUM(_sample_interval * IF(double1 > ${thresholdMs}, 1, 0)) AS weighted_slow,
+			SUM(_sample_interval * IF(${slowPredicate}, 1, 0)) AS weighted_slow,
 			SUM(_sample_interval) AS weighted_total
 		FROM o11y_api_metrics
 		WHERE timestamp > NOW() - INTERVAL '${windowMinutes}' MINUTE
 			AND blob4 = '0'
 			AND blob6 = '0'
+			${modelFilter}
 		GROUP BY provider, model, client_name
 		HAVING weighted_total >= ${minRequests}
 		FORMAT JSON
 	`;
-  return queryAnalyticsEngine<TtfbExceedRow>(sql, env);
+  return queryWeightedRows(sql, TtfbExceedRowSchema, env, ctx);
 }
 
 export type TtfbBaselineRow = {
@@ -181,19 +299,16 @@ export type TtfbBaselineRow = {
   weighted_total_3d: number;
 };
 
-type TtfbBaseline3dRow = {
-  p50_ttfb: number;
-  p95_ttfb: number;
-  p99_ttfb: number;
-  weighted_total: number;
-};
-
 /**
  * Query p50/p95/p99 TTFB baselines and request count for a model over the last 3 days.
  * Uses quantileExactWeighted for correct results under AE sampling.
  * Only considers successful requests (blob4 = '0').
  */
-export async function queryTtfbBaseline(model: string, env: AeQueryEnv): Promise<TtfbBaselineRow> {
+export async function queryTtfbBaseline(
+  model: string,
+  env: AeQueryEnv,
+  ctx?: SecretsExecutionContext
+): Promise<TtfbBaselineRow> {
   const modelValue = escapeSqlString(parseModelId(model));
   const sql = `
 		SELECT
@@ -207,13 +322,13 @@ export async function queryTtfbBaseline(model: string, env: AeQueryEnv): Promise
 		FORMAT JSON
 	`;
 
-  const rows = await queryAnalyticsEngine<TtfbBaseline3dRow>(sql, env);
+  const rows = await queryWeightedRows(sql, TtfbBaseline3dRowSchema, env, ctx);
   const row = rows[0];
 
   return {
-    p50_ttfb_3d: Number(row?.p50_ttfb || 0),
-    p95_ttfb_3d: Number(row?.p95_ttfb || 0),
-    p99_ttfb_3d: Number(row?.p99_ttfb || 0),
-    weighted_total_3d: Number(row?.weighted_total || 0),
+    p50_ttfb_3d: row?.p50_ttfb ?? 0,
+    p95_ttfb_3d: row?.p95_ttfb ?? 0,
+    p99_ttfb_3d: row?.p99_ttfb ?? 0,
+    weighted_total_3d: row?.weighted_total ?? 0,
   };
 }

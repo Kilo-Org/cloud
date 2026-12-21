@@ -13,24 +13,53 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AccountLinkedSuccessHeader } from './AccountLinkedSuccessHeader';
 import { AuthProviderIdSchema, getProviderById } from '@/lib/auth/provider-metadata';
+import { CardLoadFailure } from '@/components/CardLoadFailure';
 import { DiscordGuildStatus } from './DiscordGuildStatus';
+import type { SignInMethodChallenge } from './SignInMethodCodeDialog';
+import { accountQueryRetryDelay, retryTransientAccountQuery } from './account-query-retry';
 
 type LoginMethodsWrapperProps = {
   primaryEmail: string;
+  /**
+   * Where a provider link round trip returns, and whether marketing links stay
+   * out of the page. The app shell passes its own page and sets `shell`.
+   */
+  callbackPath?: string;
+  shell?: boolean;
+  /** The UTS browser session reference for passkey enrollment re-authentication. */
+  sessionRef?: string | null;
+  claudeSignInConfigured?: boolean;
 };
 
-export function LoginMethodsWrapper({ primaryEmail }: LoginMethodsWrapperProps) {
+export function LoginMethodsWrapper({
+  primaryEmail,
+  callbackPath,
+  shell = false,
+  sessionRef = null,
+  claudeSignInConfigured = false,
+}: LoginMethodsWrapperProps) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [linkedProviderName, setLinkedProviderName] = useState<string | null>(null);
+  // The server keeps one live sign-in method code per account, so both cards
+  // read the same one: a code sent from one card ends the other's.
+  const [codeChallenge, setCodeChallenge] = useState<SignInMethodChallenge | null>(null);
   const trpc = useTRPC();
   const searchParams = useSearchParams();
 
   const {
     data: providersData,
-    isLoading: loading,
+    isPending,
+    isFetching,
+    error: providersError,
     refetch: refetchProviders,
-  } = useQuery(trpc.user.getAuthProviders.queryOptions());
+  } = useQuery(
+    trpc.user.getAuthProviders.queryOptions(undefined, {
+      trpc: { context: { skipBatch: true } },
+      retry: retryTransientAccountQuery,
+      retryDelay: accountQueryRetryDelay,
+    })
+  );
 
   useEffect(() => {
     const error = searchParams.get('error');
@@ -53,6 +82,26 @@ export function LoginMethodsWrapper({ primaryEmail }: LoginMethodsWrapperProps) 
 
   const providers = providersData?.providers || [];
   const hasDiscordLinked = providers.some(p => p.provider === 'discord');
+  // During SSR and the first client render an unhydrated query is pending but
+  // not fetching, so `isLoading` would emit empty cards and then swap to the
+  // skeleton on hydration. `isPending` keeps both renders on the skeleton.
+  const loading = isPending || (isFetching && !providersData);
+
+  // A failed read must not render as an account with no sign-in methods: that
+  // is a different answer, and on a shell page it is the only thing on screen.
+  if (providersError && !providersData && !loading) {
+    return (
+      <CardLoadFailure
+        title="Could not load your sign-in methods"
+        description={
+          shell
+            ? 'The request did not complete. Try again, or close this window and reopen it from the Kilo App.'
+            : 'The request did not complete. Try again.'
+        }
+        onRetry={() => void refetchProviders()}
+      />
+    );
+  }
 
   if (loading) {
     return (
@@ -168,16 +217,27 @@ export function LoginMethodsWrapper({ primaryEmail }: LoginMethodsWrapperProps) 
           primaryEmail={primaryEmail}
           providers={providers}
           onError={setErrorMessage}
+          callbackPath={callbackPath}
+          readOnly={shell}
+          codeChallenge={codeChallenge}
+          onCodeChallengeChange={setCodeChallenge}
+          claudeSignInConfigured={claudeSignInConfigured}
         />
         <ConnectedAccountsCard
           providers={providers}
           onRefetch={refetchProviders}
           onError={setErrorMessage}
+          readOnly={shell}
+          codeChallenge={codeChallenge}
+          onCodeChallengeChange={setCodeChallenge}
         />
-        <PasskeysCard />
+        {/* Passkeys are managed by the app's own Passkeys screen. Enrolling one
+            needs the web session's step-up route, which the shell cookie cannot
+            present, and the app already lists, adds, renames and deletes them. */}
+        {shell ? null : <PasskeysCard sessionRef={sessionRef} pathname={callbackPath} />}
       </div>
 
-      <DiscordGuildStatus hasDiscordLinked={hasDiscordLinked} />
+      <DiscordGuildStatus hasDiscordLinked={hasDiscordLinked} shell={shell} />
     </div>
   );
 }

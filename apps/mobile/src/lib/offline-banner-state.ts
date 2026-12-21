@@ -1,6 +1,12 @@
 import { type ConnectivityState, connectivityStatus } from '@/lib/connectivity-online';
 
-/** Wait out transient NetInfo reports before confirming offline with a probe. */
+/**
+ * Wait out transient NetInfo reports before confirming offline with a probe. A
+ * definite disconnect read before any state was committed (a cold start without
+ * a network) skips the wait: no painted state exists for a flap to disturb, and
+ * a banner that lands seconds after the first screen painted pushes every pinned
+ * header down by its height.
+ */
 const OFFLINE_BANNER_SHOW_DELAY_MS = 5000;
 
 /**
@@ -36,11 +42,47 @@ export type OfflineBannerStore = {
   subscribe: (listener: () => void) => () => void;
   isOffline: () => boolean;
   state: () => BannerState;
+  /** The phase behind the painted state, for the write gates. */
+  phase: () => ConnectivityPhase;
+  /**
+   * Commit offline now, without the confirmation window: for a caller that
+   * already knows the network is gone. A pending confirmation or an in-flight
+   * probe is dropped so it cannot publish over it; the next source report
+   * decides again as usual.
+   */
+  confirmOffline: () => void;
   destroy: () => void;
 };
 
 /** The banner's committed connectivity state. */
 export type BannerState = 'online' | 'offline' | 'unknown';
+
+/**
+ * What the app knows about connectivity. `starting` is the boot window before any report
+ * committed a state. `confirming-offline` is the window in which a disconnect report is
+ * being checked by the app's own probe; it is not evidence of a working transport, so a
+ * write is refused in it exactly as when confirmed offline, and it keeps painting the
+ * state it replaced.
+ */
+export type ConnectivityPhase =
+  | { readonly kind: 'starting' }
+  | { readonly kind: 'unknown' }
+  | { readonly kind: 'online' }
+  | { readonly kind: 'offline' }
+  | { readonly kind: 'confirming-offline'; readonly previous: BannerState };
+
+/** The banner state a phase shows. */
+export function projectBannerState(phase: ConnectivityPhase): BannerState {
+  if (phase.kind === 'starting') {
+    return 'unknown';
+  }
+  return phase.kind === 'confirming-offline' ? phase.previous : phase.kind;
+}
+
+/** True while a network write cannot complete: confirmed or being confirmed offline. */
+export function phaseBlocksWrites(phase: ConnectivityPhase): boolean {
+  return phase.kind === 'offline' || phase.kind === 'confirming-offline';
+}
 
 export function createOfflineBannerStore(options: {
   source: ConnectivitySource;
@@ -49,8 +91,8 @@ export function createOfflineBannerStore(options: {
 }): OfflineBannerStore {
   const { source, timer, probe } = options;
 
-  // Start unknown: neither NetInfo nor a probe has confirmed connectivity yet.
-  let state: BannerState = 'unknown';
+  // Start before any report: neither NetInfo nor a probe has confirmed connectivity yet.
+  let phase: ConnectivityPhase = { kind: 'starting' };
   let pending: { cancel(): void } | null = null;
   let generation = 0;
   let destroyed = false;
@@ -61,14 +103,17 @@ export function createOfflineBannerStore(options: {
     pending = null;
   }
 
-  function commit(next: BannerState): void {
-    if (state === next) {
+  function commit(next: ConnectivityPhase): void {
+    const before = projectBannerState(phase);
+    phase = next;
+    // Notify only when the painted state changes: a reconfirmed offline, or a
+    // disconnect report that keeps painting the state it found, adds no render.
+    if (projectBannerState(phase) === before) {
       return;
     }
-    state = next;
-    // Notify on every committed state change. The banner's `getSnapshot`
-    // (`isOffline`) is unchanged on an unknown → online edge, so it does not
-    // re-render there; the tri-state hook's `getSnapshot` (`state`) does.
+    // The banner's `getSnapshot` (`isOffline`) is unchanged on an unknown → online
+    // edge, so it does not re-render there; the tri-state hook's `getSnapshot`
+    // (`state`) does.
     for (const listener of listeners) {
       listener();
     }
@@ -82,19 +127,32 @@ export function createOfflineBannerStore(options: {
       // Synchronous throws and rejected probes both permit offline confirmation.
     }
     if (!destroyed && attempt === generation) {
-      commit(reachable ? 'online' : 'offline');
+      commit({ kind: reachable ? 'online' : 'offline' });
     }
   }
 
   function handleSourceState(sourceState: ConnectivityState): void {
+    const status = connectivityStatus(sourceState);
+    // A repeated disconnect report is the same evidence the confirmation window
+    // was opened for: the timer, or the probe that replaced it, owns the
+    // decision, so the deadline stays the one the first report set. Restarting
+    // it let a flapping source postpone the probe for as long as reports kept
+    // arriving.
+    if (status === 'offline' && phase.kind === 'confirming-offline') {
+      return;
+    }
     generation += 1;
     const attempt = generation;
     cancelPending();
     if (destroyed) {
       return;
     }
-    const status = connectivityStatus(sourceState);
     if (status === 'unknown') {
+      // A disconnect report that was still being confirmed is not evidence either
+      // way: the state it replaced stands, and a later report decides again.
+      if (phase.kind === 'confirming-offline') {
+        commit({ kind: phase.previous });
+      }
       // Unknown cancels confirmation but preserves the last committed state —
       // except committed-offline with the radio back up (e.g. airplane mode
       // switched to 3G while NetInfo's external reachability probe never
@@ -102,15 +160,24 @@ export function createOfflineBannerStore(options: {
       // because no further event may ever arrive; the app's own probe (its
       // backend, not an external URL) is the decider instead (uxs3 spot
       // check, e6-after-net). A failed probe re-commits offline unchanged.
-      if (state === 'offline' && sourceState.isConnected === true) {
+      if (projectBannerState(phase) === 'offline' && sourceState.isConnected === true) {
         void confirmConnectivity(attempt);
       }
       return;
     }
     if (status === 'online') {
-      commit('online');
+      commit({ kind: 'online' });
       return;
     }
+    // A cold start with the radio surely down: nothing is painted yet, so the
+    // banner commits with the first screen instead of after the flap delay.
+    if (phase.kind === 'starting' && sourceState.isConnected === false) {
+      commit({ kind: 'offline' });
+      return;
+    }
+    // The report is not evidence yet, but a write dispatched in the window would
+    // wait out its deadline on a transport that just went away.
+    commit({ kind: 'confirming-offline', previous: projectBannerState(phase) });
     pending = timer.set(() => {
       if (destroyed || attempt !== generation) {
         return;
@@ -131,9 +198,20 @@ export function createOfflineBannerStore(options: {
     };
   };
 
-  const isOffline = (): boolean => state === 'offline';
+  const isOffline = (): boolean => projectBannerState(phase) === 'offline';
 
-  const getState = (): BannerState => state;
+  const getState = (): BannerState => projectBannerState(phase);
+
+  const getPhase = (): ConnectivityPhase => phase;
+
+  const confirmOffline = (): void => {
+    if (destroyed) {
+      return;
+    }
+    generation += 1;
+    cancelPending();
+    commit({ kind: 'offline' });
+  };
 
   const destroy = (): void => {
     destroyed = true;
@@ -143,5 +221,5 @@ export function createOfflineBannerStore(options: {
     listeners.clear();
   };
 
-  return { subscribe, isOffline, state: getState, destroy };
+  return { subscribe, isOffline, state: getState, phase: getPhase, confirmOffline, destroy };
 }

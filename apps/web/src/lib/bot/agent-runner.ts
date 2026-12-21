@@ -1,16 +1,22 @@
 import { BOT_USER_AGENT, BOT_VERSION, MAX_ITERATIONS, SUMMARY_MODEL } from '@/lib/bot/constants';
 import { getGitHubRepositoryFullNameFromThread } from '@/lib/bot/github-thread';
-import { botPlatforms, type BotPlatform } from '@/lib/bot/platforms';
+import { getBotPlatform, type BotPlatform } from '@/lib/bot/platforms';
 import { composeBotAttachmentPromptContext, composeBotSystemPrompt } from '@/lib/bot/prompt';
 import { getGitHubRepositoryReference } from '@/lib/bot/platforms/github';
 import { buildPrSignature } from '@/lib/bot/pr-signature';
-import {
-  linkBotRequestToSession,
-  recordBotRequestCloudAgentSession,
-  updateBotRequest,
-} from '@/lib/bot/request-logging';
+import { recordBotRequestCloudAgentSession, updateBotRequest } from '@/lib/bot/request-logging';
 import { getNextBotCallbackStep, getRemainingBotIterations } from '@/lib/bot/step-budget';
 import { resolveBotRunModel } from '@/lib/bot/model';
+import {
+  botInferenceAuthorization,
+  BotInferenceReconnectRequired,
+} from '@/lib/bot/inference-authorization';
+import {
+  botCloudAgentToken,
+  BotCloudAgentReconnectRequired,
+} from '@/lib/bot/cloud-agent-authorization';
+import { getBotState } from '@/lib/bot/state';
+import { isBotUserAccountAvailable } from '@/lib/bot/platform-helpers';
 import spawnCloudAgentSession, {
   spawnCloudAgentInputSchema,
   type SpawnCloudAgentInput,
@@ -34,7 +40,7 @@ import {
   generateApiToken,
   generateCloudAgentWorkflowToken,
   TOKEN_EXPIRY,
-} from '@kilocode/web-shared/lib/tokens';
+} from '@/lib/auth/kilo-token-signing';
 import { captureException } from '@sentry/nextjs';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { PlatformIntegration, User } from '@kilocode/db';
@@ -57,6 +63,8 @@ type RunBotAgentParams = {
   message: BotAgentMessageLike;
   /** Full chat Message for PR signature (has `raw` for platform-specific fields). */
   rawMessage?: Message;
+  /** A callback's synthetic author is not a provider identity. */
+  callbackSourceMessage?: Message;
   platformIntegration: PlatformIntegration;
   user: User;
   botRequestId: string;
@@ -137,7 +145,7 @@ async function buildSystemPrompt(
 }
 
 async function pickSummaryModel(modelSlug: string): Promise<string> {
-  return isFreeModel(modelSlug) ? modelSlug : SUMMARY_MODEL;
+  return (await isFreeModel(modelSlug)) ? modelSlug : SUMMARY_MODEL;
 }
 
 async function summarizePrompt(
@@ -191,6 +199,35 @@ async function postSessionLinkEphemeral(params: {
 }
 
 export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentContinuation> {
+  const startedAt = Date.now();
+  if (!isBotUserAccountAvailable(params.user)) {
+    return {
+      finalText: 'Your Kilo account is unavailable. Mention Kilo again to reconnect your account.',
+      startedCloudAgentSession: false,
+      collectedSteps: params.initialSteps ?? [],
+      responseTimeMs: Date.now() - startedAt,
+    };
+  }
+  const sourceMessage = params.rawMessage ?? params.callbackSourceMessage;
+  const chatPlatform = params.thread.adapter.name;
+  const botPlatform = await getBotPlatform(params.thread.adapter);
+  const promptReconnect = async () => {
+    if (!sourceMessage) return;
+    await botPlatform.withAuthContext({
+      platformIntegration: params.platformIntegration,
+      fn: async () =>
+        botPlatform.promptLinkAccount({
+          thread: params.thread,
+          message: sourceMessage,
+          identity: await botPlatform.getIdentity({
+            thread: params.thread,
+            message: sourceMessage,
+          }),
+          platformIntegration: params.platformIntegration,
+          state: getBotState(),
+        }),
+    });
+  };
   const headers: Record<string, string> = {
     'X-KiloCode-Version': BOT_VERSION,
     'User-Agent': BOT_USER_AGENT,
@@ -201,41 +238,104 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
     headers['X-KiloCode-OrganizationId'] = params.platformIntegration.owned_by_organization_id;
   }
 
-  const authToken = generateApiToken(params.user, { internalApiUse: true });
-  const provider = createOpenAICompatible({
-    name: 'kilo-gateway',
-    baseURL: `${APP_URL}/api/openrouter`,
-    apiKey: authToken,
-    headers,
-  });
-
-  const modelSlug = await resolveBotRunModel(params.platformIntegration);
-  const owner = ownerFromIntegration(params.platformIntegration);
-  const chatPlatform = params.thread.adapter.name;
-  const botPlatform = botPlatforms.requireByAdapter(params.thread.adapter);
-
-  // Build PR signature from requester info (display name + message permalink)
-  let prSignature: string | undefined;
-  if (params.rawMessage) {
-    const rawMessage = params.rawMessage;
-    const displayName =
-      rawMessage.author.fullName || rawMessage.author.userName || rawMessage.author.userId;
-    try {
-      const requesterInfo = await botPlatform.getRequesterInfo({
-        message: rawMessage,
-        platformIntegration: params.platformIntegration,
-        displayName,
-      });
-      prSignature = buildPrSignature(requesterInfo);
-    } catch (error) {
-      console.warn('[KiloBot] Failed to build PR signature, continuing without it:', error);
-    }
-  }
-
-  const startedAt = Date.now();
   const initialSteps = params.initialSteps ?? [];
   const completedStepCount = Math.max(params.completedStepCount ?? 0, initialSteps.length);
   const remainingIterations = getRemainingBotIterations(completedStepCount);
+  const githubRepo =
+    chatPlatform === 'github'
+      ? getGitHubRepositoryReference(params.thread, params.rawMessage).fullName
+      : null;
+  const owner = ownerFromIntegration(params.platformIntegration);
+
+  // Start all independent setup reads together; each result captures its own
+  // failure so early returns and higher-precedence errors never leave a
+  // rejected promise unhandled.
+  const authorizationResultPromise = botInferenceAuthorization({
+    platform: params.platformIntegration.platform,
+    adapter: chatPlatform,
+    integrationId: params.platformIntegration.id,
+    providerAccountId: sourceMessage?.author.userId,
+    subject: params.user.id,
+    organizationId: params.platformIntegration.owned_by_organization_id,
+  }).then(
+    value => ({ ok: true as const, value }),
+    error => ({ ok: false as const, error })
+  );
+  const modelSlugResultPromise = resolveBotRunModel(params.platformIntegration).then(
+    value => ({ ok: true as const, value }),
+    error => ({ ok: false as const, error })
+  );
+  let prSignaturePromise: Promise<string | undefined> | undefined;
+  const resolvePrSignature = () => {
+    if (!prSignaturePromise) {
+      prSignaturePromise = (async () => {
+        if (!params.rawMessage) return undefined;
+        const rawMessage = params.rawMessage;
+        const displayName =
+          rawMessage.author.fullName || rawMessage.author.userName || rawMessage.author.userId;
+        try {
+          const requesterInfo = await botPlatform.getRequesterInfo({
+            message: rawMessage,
+            platformIntegration: params.platformIntegration,
+            displayName,
+          });
+          return buildPrSignature(requesterInfo);
+        } catch (error) {
+          console.warn('[KiloBot] Failed to build PR signature, continuing without it:', error);
+          return undefined;
+        }
+      })();
+    }
+    return prSignaturePromise;
+  };
+  const systemPromptResultPromise =
+    remainingIterations > 0 && !(chatPlatform === 'github' && !githubRepo)
+      ? buildSystemPrompt(
+          botPlatform,
+          params.platformIntegration,
+          params.thread,
+          params.message,
+          githubRepo
+        ).then(
+          value => ({ ok: true as const, value }),
+          error => ({ ok: false as const, error })
+        )
+      : null;
+
+  const authorizationResult = await authorizationResultPromise;
+  if (!authorizationResult.ok) {
+    const error = authorizationResult.error;
+    if (!(error instanceof BotInferenceReconnectRequired)) throw error;
+    await promptReconnect();
+    return {
+      finalText: sourceMessage
+        ? error.message
+        : 'Mention Kilo again to get a link to reconnect your Kilo account.',
+      startedCloudAgentSession: false,
+      collectedSteps: params.initialSteps ?? [],
+      responseTimeMs: Date.now() - startedAt,
+    };
+  }
+  const authorization = authorizationResult.value;
+  const provider = createOpenAICompatible({
+    name: 'kilo-gateway',
+    ...(authorization ?? {
+      baseURL: `${APP_URL}/api/openrouter`,
+      apiKey: await generateApiToken(
+        params.user,
+        { internalApiUse: true },
+        { expiresIn: TOKEN_EXPIRY.oneHour }
+      ),
+    }),
+    headers,
+  });
+
+  const modelSlugResult = await modelSlugResultPromise;
+  if (!modelSlugResult.ok) {
+    throw modelSlugResult.error;
+  }
+  const modelSlug = modelSlugResult.value;
+
   const spawnGroupId = randomUUID();
   const collectedSteps: BotRequestStep[] = [];
   let startedCloudAgentSession = false;
@@ -251,10 +351,6 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
     };
   }
 
-  const githubRepo =
-    chatPlatform === 'github'
-      ? getGitHubRepositoryReference(params.thread, params.rawMessage).fullName
-      : null;
   if (chatPlatform === 'github' && !githubRepo) {
     return {
       finalText:
@@ -265,15 +361,24 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
     };
   }
 
-  const agent = new ToolLoopAgent({
-    model: provider.chatModel(modelSlug),
-    instructions: await buildSystemPrompt(
+  const systemPromptResult = await (systemPromptResultPromise ??
+    buildSystemPrompt(
       botPlatform,
       params.platformIntegration,
       params.thread,
       params.message,
       githubRepo
-    ),
+    ).then(
+      value => ({ ok: true as const, value }),
+      error => ({ ok: false as const, error })
+    ));
+  if (!systemPromptResult.ok) {
+    throw systemPromptResult.error;
+  }
+
+  const agent = new ToolLoopAgent({
+    model: provider.chatModel(modelSlug),
+    instructions: systemPromptResult.value,
     stopWhen: isStepCount(remainingIterations),
     tools: {
       spawnCloudAgentSession: tool({
@@ -299,16 +404,35 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
             completedStepsInCurrentRun: collectedSteps.length,
           });
 
-          const cloudAgentToken = generateCloudAgentWorkflowToken(
-            await prepareCloudAgentWorkflowUser(params.user),
-            {
-              organizationId: owner.type === 'org' ? owner.id : undefined,
-              tokenSource: 'kilo-bot',
-              createdOnPlatform: chatPlatform,
-              expiresIn: TOKEN_EXPIRY.oneHour,
+          let cloudAgentToken: string;
+          try {
+            cloudAgentToken =
+              (await botCloudAgentToken({
+                platform: params.platformIntegration.platform,
+                integrationId: params.platformIntegration.id,
+                providerAccountId: sourceMessage?.author.userId,
+                subject: params.user.id,
+                organizationId: params.platformIntegration.owned_by_organization_id,
+                operation: 'launch',
+              })) ??
+              (await generateCloudAgentWorkflowToken(
+                await prepareCloudAgentWorkflowUser(params.user),
+                {
+                  organizationId: owner.type === 'org' ? owner.id : undefined,
+                  tokenSource: 'kilo-bot',
+                  createdOnPlatform: chatPlatform,
+                  expiresIn: TOKEN_EXPIRY.oneHour,
+                }
+              ));
+          } catch (error) {
+            if (error instanceof BotCloudAgentReconnectRequired) {
+              await promptReconnect();
+              return { response: error.message };
             }
-          );
+            throw error;
+          }
 
+          const prSignature = await resolvePrSignature();
           const result = await spawnCloudAgentSession(
             spawnArgs,
             modelSlug,
@@ -340,16 +464,16 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
               currentStep,
               attachments: params.attachments,
               payerUserId: params.user.id,
+              requesterUserId: params.user.id,
               actorLogin: params.actorLogin,
               threadRepository: getGitHubRepositoryFullNameFromThread(params.thread.id),
             }
           );
 
           // Persist the session link synchronously so callbacks can
-          // correlate immediately — must complete before we return.
+          // correlate immediately — must complete before we return. A failure
+          // propagates instead of leaving callbacks uncorrelated.
           if (resolvedCloudAgentSessionId) {
-            await linkBotRequestToSession(params.botRequestId, resolvedCloudAgentSessionId);
-
             await recordBotRequestCloudAgentSession({
               botRequestId: params.botRequestId,
               spawnGroupId,
@@ -380,10 +504,17 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
     ? `${params.prompt}\n\n${attachmentContext}`
     : params.prompt;
 
-  const result = await agent.generate({ prompt: promptWithAttachmentContext });
+  let finalText: string;
+  try {
+    finalText = (await agent.generate({ prompt: promptWithAttachmentContext })).text;
+  } catch (error) {
+    if (!(error instanceof BotInferenceReconnectRequired)) throw error;
+    await promptReconnect();
+    finalText = error.message;
+  }
 
   return {
-    finalText: result.text,
+    finalText,
     startedCloudAgentSession,
     collectedSteps,
     responseTimeMs: Date.now() - startedAt,

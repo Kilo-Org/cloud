@@ -8,7 +8,14 @@ Import contracts and usage enums directly from this package. Database/type
 alignment checks belong in web-shared
 (`usage-record-contract-alignment.ts`), outside this package. Preserve nullable
 fields, safe integer limits, ISO timestamps, optional bouncer data, and unknown-key
-stripping when changing the contract.
+stripping when changing the contract. The safe-integer rule covers every
+microdollar and token-count field in `UsageRecordRequest` and its metadata,
+including `market_cost`, `non_inference_cost`, and `prior_microdollar_usage`.
+
+Non-LLM usage messages are tagged envelopes built by the single
+`taggedQueueMessageSchema` factory in `queue-envelope.ts`:
+`{kind, v: 1, record}`. A new provider contributes only its kind literal and
+record schema; an LLM usage message stays untagged.
 
 ## Exa usage
 
@@ -16,6 +23,13 @@ stripping when changing the contract.
 that `/api/internal/exa-usage/record` accepts. It is separate from the LLM
 usage record and rejects unknown keys. `id` and `occurredAt` are the writer's
 idempotency key, so every resend must reuse them.
+
+`costMicrodollars` carries the documented per-call maximum
+`EXA_MAX_COST_MICRODOLLARS_PER_CALL`. One Exa call cannot cost more at the
+published rates, so a larger value is not one call's cost and is refused before
+the write. The writer answers `duplicate` for a replay of an idempotency key and
+`rejected` when it cannot resolve the payer the record names; `rejected` means
+nothing was written and the record must not be sent again.
 
 ## Enkrypt usage
 

@@ -129,14 +129,15 @@ export function currentWorktreeReviewCapture(
 }
 
 export function worktreeReviewSavedReadOptions<TQueryKey extends QueryKey>(
-  queryFn: QueryFunction<GetWorktreeChangesOutput, TQueryKey> | typeof skipToken | undefined
+  queryFn: QueryFunction<GetWorktreeChangesOutput, TQueryKey> | typeof skipToken | undefined,
+  { requireCapture = true }: { requireCapture?: boolean } = {}
 ) {
   return {
     structuralSharing: preserveNewerWorktreeChanges,
     queryFn: async (context: Parameters<QueryFunction<GetWorktreeChangesOutput, TQueryKey>>[0]) => {
       if (typeof queryFn !== 'function') throw new Error('The saved capture is unavailable.');
       const result = await queryFn(context);
-      if (!result.snapshot) throw new Error('The saved capture is unavailable.');
+      if (requireCapture && !result.snapshot) throw new Error('The saved capture is unavailable.');
       return result;
     },
   };

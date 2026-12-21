@@ -22,16 +22,11 @@ import {
 } from './session-cost-breakdown';
 import type { SessionModelUsage, SessionTokenUsage } from './session-token-usage';
 import { formatModelRefName, formatShortModelName } from '@/lib/format-model-name';
-import { skipToken, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
-import { formatComputePrice } from '@/lib/cloud-agent/compute-price';
+
 import { SessionComputeRuns } from './SessionComputeRuns';
-import { computeInstanceLabel } from './compute-runs';
-import {
-  sandboxComputeInstance,
-  sandboxObservationKey,
-  type SandboxObservation,
-} from './sandbox-status';
+
 import { useSessionSharing } from './hooks/useSessionSharing';
 
 type SessionInfoDialogProps = {
@@ -40,7 +35,7 @@ type SessionInfoDialogProps = {
   onCloseAutoFocus?: ComponentProps<typeof DialogContent>['onCloseAutoFocus'];
   sessionId: string;
   organizationId?: string;
-  sandboxScopeId: string;
+
   computeBillingEnabled: boolean;
   /** The Kilo session ID (UUID from cliSessions.session_id) */
   kiloSessionId?: string;
@@ -58,7 +53,7 @@ export function SessionInfoDialog({
   onCloseAutoFocus,
   sessionId,
   organizationId,
-  sandboxScopeId,
+
   computeBillingEnabled,
   model,
   modelDisplayName,
@@ -90,12 +85,6 @@ export function SessionInfoDialog({
       }
     )
   );
-  const sandbox = useQuery<SandboxObservation>({
-    queryKey: sandboxObservationKey(sandboxScopeId, organizationId),
-    queryFn: skipToken,
-    gcTime: 0,
-  });
-
   const totalCostUsd = sessionCostBreakdown?.totalCostUsd ?? 0;
   const rootCostUsd = sessionCostBreakdown?.rootCostUsd ?? 0;
   const subagentCostUsd = sessionCostBreakdown?.subagentCostUsd ?? 0;
@@ -118,18 +107,6 @@ export function SessionInfoDialog({
   const computeData = computeAccessDenied ? undefined : compute.data;
   const computeCostUsd = computeData ? computeData.amountMicrodollars / 1_000_000 : undefined;
   const showCombinedTotal = showTotalCost && computeBillingEnabled && computeCostUsd !== undefined;
-  const sandboxInstance = sandboxComputeInstance(sandbox.data?.snapshot);
-  const idleRates = useQuery(
-    trpc.computeBilling.rates.queryOptions(undefined, {
-      enabled: open && computeData?.runs.length === 0 && sandboxInstance !== null,
-    })
-  );
-  const idleHourlyUsd = idleRates.data?.find(rate => rate.instance === sandboxInstance)?.hourlyUsd;
-  const idleRate =
-    sandboxInstance !== null && idleHourlyUsd != null
-      ? `${computeInstanceLabel(sandboxInstance)} · ${formatComputePrice(idleHourlyUsd)}`
-      : undefined;
-
   return (
     <>
       <ShareSessionDialog
@@ -295,9 +272,7 @@ export function SessionInfoDialog({
                 ))}
               </section>
             )}
-            {computeBillingEnabled && computeData && (
-              <SessionComputeRuns charges={computeData} idleRate={idleRate} />
-            )}
+            {computeBillingEnabled && computeData && <SessionComputeRuns charges={computeData} />}
             <dl className="space-y-3 border-t pt-4 text-sm">
               <div className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-4">
                 <dt className="text-muted-foreground">Selected model</dt>

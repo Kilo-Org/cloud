@@ -13,8 +13,6 @@ import { alias } from 'drizzle-orm/pg-core';
 import type { Owner } from '@/lib/integrations/core/types';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 
-const parentOrganizations = alias(organizations, 'parent_organizations');
-
 /**
  * Organization roles whose members may start a Cloud Agent session from a
  * Discord guild. Billing managers are excluded: the role carries no code access.
@@ -27,6 +25,43 @@ const SESSION_ORGANIZATION_ROLES: OrganizationRole[] = ['owner', 'admin', 'membe
  * ORGANIZATION_PARENT_ACCESS_ROLES does not include it.
  */
 const SESSION_PARENT_ORGANIZATION_ROLES: OrganizationRole[] = ['owner', 'admin'];
+
+const parentOrganizations = alias(organizations, 'parent_organizations');
+const directMemberships = organization_memberships;
+const inheritedMemberships = alias(organization_memberships, 'inherited_organization_memberships');
+
+const DISCORD_PROVIDER_CONDITION = eq(user_auth_provider.provider, 'discord');
+const LINKED_USER_JOIN_CONDITION = eq(kilocode_users.id, user_auth_provider.kilo_user_id);
+const DIRECT_MEMBERSHIP_JOIN_CONDITION = and(
+  eq(directMemberships.organization_id, organizations.id),
+  eq(directMemberships.kilo_user_id, user_auth_provider.kilo_user_id),
+  inArray(directMemberships.role, SESSION_ORGANIZATION_ROLES)
+);
+const PARENT_ORGANIZATION_JOIN_CONDITION = and(
+  eq(parentOrganizations.id, organizations.parent_organization_id),
+  isNull(parentOrganizations.deleted_at)
+);
+const INHERITED_MEMBERSHIP_JOIN_CONDITION = and(
+  eq(inheritedMemberships.organization_id, parentOrganizations.id),
+  eq(inheritedMemberships.kilo_user_id, user_auth_provider.kilo_user_id),
+  inArray(inheritedMemberships.role, SESSION_PARENT_ORGANIZATION_ROLES)
+);
+
+const USER_OWNER_FIELDS = {
+  kiloUserId: user_auth_provider.kilo_user_id,
+  linkedUserId: kilocode_users.id,
+  blocked_at: kilocode_users.blocked_at,
+  blocked_reason: kilocode_users.blocked_reason,
+  personal_account_disabled: kilocode_users.personal_account_disabled,
+};
+
+const ORGANIZATION_FIELDS = {
+  ...USER_OWNER_FIELDS,
+  organizationId: organizations.id,
+  organizationDeletedAt: organizations.deleted_at,
+  directMembershipRole: directMemberships.role,
+  inheritedMembershipRole: inheritedMemberships.role,
+};
 
 export type DiscordSessionDenialReason =
   | 'unknown_requester'
@@ -66,6 +101,9 @@ export const DISCORD_SESSION_DENIAL_MESSAGES: Record<DiscordSessionDenialReason,
  * The author must be linked to a Kilo account, and that account must be the
  * installation owner for user-owned installations or an active member of the
  * owning organization for organization-owned installations.
+ *
+ * All required relations are joined in a single query so each authorization
+ * check costs one database round trip.
  */
 export async function authorizeDiscordSessionRequester(
   owner: Owner,
@@ -75,114 +113,74 @@ export async function authorizeDiscordSessionRequester(
     return { authorized: false, reason: 'unknown_requester' };
   }
 
-  const [provider] = await db
-    .select({ kiloUserId: user_auth_provider.kilo_user_id })
-    .from(user_auth_provider)
-    .where(
-      and(
-        eq(user_auth_provider.provider, 'discord'),
-        eq(user_auth_provider.provider_account_id, discordUserId)
-      )
-    )
-    .limit(1);
-
-  if (!provider) {
-    return { authorized: false, reason: 'unlinked_account', discordUserId };
-  }
-
-  const kiloUserId = provider.kiloUserId;
-
-  const [user] = await db
-    .select({
-      blocked_at: kilocode_users.blocked_at,
-      blocked_reason: kilocode_users.blocked_reason,
-      personal_account_disabled: kilocode_users.personal_account_disabled,
-    })
-    .from(kilocode_users)
-    .where(eq(kilocode_users.id, kiloUserId))
-    .limit(1);
-
-  if (!user) {
-    return { authorized: false, reason: 'unlinked_account', discordUserId };
-  }
-
-  if (isBlockedAccount(user) || user.personal_account_disabled) {
-    return { authorized: false, reason: 'account_unavailable', discordUserId };
-  }
+  const requesterCondition = and(
+    DISCORD_PROVIDER_CONDITION,
+    eq(user_auth_provider.provider_account_id, discordUserId)
+  );
 
   if (owner.type === 'user') {
-    return kiloUserId === owner.id
-      ? { authorized: true, discordUserId, kiloUserId }
+    const [row] = await db
+      .select(USER_OWNER_FIELDS)
+      .from(user_auth_provider)
+      .leftJoin(kilocode_users, LINKED_USER_JOIN_CONDITION)
+      .where(requesterCondition)
+      .limit(1);
+    const requester = checkLinkedRequester(row, discordUserId);
+    if (!requester.ok) {
+      return requester.result;
+    }
+    return requester.kiloUserId === owner.id
+      ? { authorized: true, discordUserId, kiloUserId: requester.kiloUserId }
       : { authorized: false, reason: 'not_installation_owner', discordUserId };
   }
 
-  const isMember = await isOrganizationSessionMember(owner.id, kiloUserId);
+  const [row] = await db
+    .select(ORGANIZATION_FIELDS)
+    .from(user_auth_provider)
+    .leftJoin(kilocode_users, LINKED_USER_JOIN_CONDITION)
+    .leftJoin(organizations, eq(organizations.id, owner.id))
+    .leftJoin(directMemberships, DIRECT_MEMBERSHIP_JOIN_CONDITION)
+    .leftJoin(parentOrganizations, PARENT_ORGANIZATION_JOIN_CONDITION)
+    .leftJoin(inheritedMemberships, INHERITED_MEMBERSHIP_JOIN_CONDITION)
+    .where(requesterCondition)
+    .limit(1);
+  const requester = checkLinkedRequester(row, discordUserId);
+  if (!requester.ok) {
+    return requester.result;
+  }
+
+  const organizationIsLive = row.organizationId !== null && row.organizationDeletedAt === null;
+  const isMember =
+    organizationIsLive &&
+    (row.directMembershipRole !== null || row.inheritedMembershipRole !== null);
   return isMember
-    ? { authorized: true, discordUserId, kiloUserId }
+    ? { authorized: true, discordUserId, kiloUserId: requester.kiloUserId }
     : { authorized: false, reason: 'not_organization_member', discordUserId };
 }
 
-async function isOrganizationSessionMember(
-  organizationId: string,
-  kiloUserId: string
-): Promise<boolean> {
-  const [organization] = await db
-    .select({
-      parentOrganizationId: organizations.parent_organization_id,
-      deletedAt: organizations.deleted_at,
-    })
-    .from(organizations)
-    .where(eq(organizations.id, organizationId))
-    .limit(1);
+type LinkedRequester = {
+  kiloUserId: string;
+  linkedUserId: string | null;
+  blocked_at: string | null;
+  blocked_reason: string | null;
+  personal_account_disabled: boolean | null;
+};
 
-  if (!organization || organization.deletedAt) {
-    return false;
+function checkLinkedRequester(
+  row: LinkedRequester | undefined,
+  discordUserId: string
+): { ok: true; kiloUserId: string } | { ok: false; result: DiscordSessionAuthorization } {
+  if (!row || !row.linkedUserId) {
+    return {
+      ok: false,
+      result: { authorized: false, reason: 'unlinked_account', discordUserId },
+    };
   }
-
-  const [membership] = await db
-    .select({ role: organization_memberships.role })
-    .from(organization_memberships)
-    .where(
-      and(
-        eq(organization_memberships.organization_id, organizationId),
-        eq(organization_memberships.kilo_user_id, kiloUserId),
-        inArray(organization_memberships.role, SESSION_ORGANIZATION_ROLES)
-      )
-    )
-    .limit(1);
-
-  if (membership) {
-    return true;
+  if (isBlockedAccount(row) || row.personal_account_disabled) {
+    return {
+      ok: false,
+      result: { authorized: false, reason: 'account_unavailable', discordUserId },
+    };
   }
-
-  const parentOrganizationId = organization.parentOrganizationId;
-  if (!parentOrganizationId) {
-    return false;
-  }
-
-  // A parent organization that is not live confers no inherited authority: the
-  // membership join carries the parent's `deleted_at IS NULL`, so a missing or
-  // soft-deleted parent row leaves no inherited role.
-  const [inheritedMembership] = await db
-    .select({ role: organization_memberships.role })
-    .from(organizations)
-    .innerJoin(
-      parentOrganizations,
-      and(
-        eq(parentOrganizations.id, organizations.parent_organization_id),
-        isNull(parentOrganizations.deleted_at)
-      )
-    )
-    .innerJoin(
-      organization_memberships,
-      and(
-        eq(organization_memberships.organization_id, parentOrganizations.id),
-        eq(organization_memberships.kilo_user_id, kiloUserId),
-        inArray(organization_memberships.role, SESSION_PARENT_ORGANIZATION_ROLES)
-      )
-    )
-    .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
-    .limit(1);
-
-  return inheritedMembership !== undefined;
+  return { ok: true, kiloUserId: row.kiloUserId };
 }

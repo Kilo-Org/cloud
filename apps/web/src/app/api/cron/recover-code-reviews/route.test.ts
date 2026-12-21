@@ -1,4 +1,6 @@
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({ CRON_SECRET: 'cron-secret' }));
+beforeEach(() => {
+  process.env.CRON_SECRET = 'cron-secret';
+});
 
 jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
   createScheduledJobRun: jest.fn(() => ({ runId: 'run-id' })),
@@ -41,12 +43,15 @@ const SUMMARY = {
   reviewsStarted: 1,
   reviewsRetried: 0,
   retriesExhausted: 0,
+  skippedRetryRefused: 0,
+  skippedRetrySpend: 0,
   skippedExisting: 2,
   skippedActiveReview: 0,
   unaddressableRepositories: 0,
   skippedStale: 1,
   skippedDraft: 0,
   skippedWithoutOwner: 0,
+  blockedRepositories: 0,
   skippedStartLimit: 0,
   refusedByHandler: 0,
   providerFailures: 0,
@@ -110,6 +115,7 @@ describe('GET /api/cron/recover-code-reviews', () => {
           retries_exhausted: 0,
           skipped_existing: 2,
           skipped_stale: 1,
+          blocked_repositories: 0,
           provider_failures: 0,
         }),
       })

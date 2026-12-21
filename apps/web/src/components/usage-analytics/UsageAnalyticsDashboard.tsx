@@ -15,10 +15,13 @@ import {
   formatIsoHourString_UsaHourFormat,
   formatLargeNumber,
 } from '@/lib/utils';
-import { Download, SlidersHorizontal } from 'lucide-react';
+import { Download } from 'lucide-react';
 import type { Organization } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { canManageOrganization } from '@kilocode/app-shared/organizations';
+import {
+  canManageOrganization,
+  canManageOrganizationBilling,
+} from '@kilocode/app-shared/organizations';
 import { SummarySection } from './SummarySection';
 import { PrimaryChart } from './PrimaryChart';
 import { BreakdownPieChart } from './BreakdownPieChart';
@@ -29,18 +32,25 @@ import { UsageDataErrorState } from './UsageDataErrorState';
 import { UsageDataPendingState } from './UsageDataPendingState';
 import { resolveUsageDashboardState, usageQueryOutcome } from './usageDataState';
 import {
-  PERSONAL_VIEW_ALL_USAGE,
-  PERSONAL_VIEW_PERSONAL_ONLY,
+  resolvePersonalView,
   UsageAnalyticsSidebar,
   type PersonalView,
+  type UsageAnalyticsSidebarProps,
 } from './UsageAnalyticsSidebar';
+import { PERSONAL_VIEW_ALL_USAGE, PERSONAL_VIEW_PERSONAL_ONLY } from './dashboard-state';
+import { USAGE_BREAKDOWN_LIMITS } from './usage-query-inputs';
+import { UsageAnalyticsMobileFilterBar, UsageAnalyticsToolbar } from './UsageAnalyticsToolbar';
 import {
   EMPTY_FILTERS,
   defaultGranularityForPeriod,
   granularityOptionsForPeriod,
   periodToDateRange,
+  rangeStartsBeforeCoverage,
+  useUsageCoverage,
   useResolveOrgUsers,
+  useBenchmarkCharges,
   useUsageBreakdown,
+  shouldRetryUsageQuery,
   useUsageSummary,
   useUsageTable,
   useUsageTimeseries,
@@ -66,9 +76,13 @@ import { exportUsageTableToCsv } from './csvExport';
 import { AIAdoptionSummaryCard } from './AIAdoptionSummaryCard';
 import { FeatureAdoptionView } from './FeatureAdoptionView';
 import { RecommendationsView } from './RecommendationsView';
-import { UsageViewNavigation } from './UsageViewNavigation';
+import { UsageViewNavigation, resolveUsageView, usageViewTabs } from './UsageViewNavigation';
 import { SpendAlertsPanel } from '@/components/spend-alerts/SpendAlertsPanel';
 import { ComputeUsageSection } from './ComputeUsageSection';
+import { UsageHistoryNotice } from './UsageHistoryNotice';
+import { BenchmarkChargesCard } from './BenchmarkChargesCard';
+import { UsageScopeIndicator } from './UsageScopeIndicator';
+import { projectDisplayLabel } from './project-labels';
 
 /**
  * Personal usage never targets a single organization, so org-only props
@@ -100,6 +114,8 @@ type UsageAnalyticsDashboardProps =
        * "My Usage / Entire Organization" toggle.
        */
       callerRole?: OrganizationRole;
+      /** The server admitted a support grant rather than an organization member. */
+      isSupport?: boolean;
       organizationPlan?: Organization['plan'];
       /** Renders the populated sales-demo default view and trims demo-only panels. */
       isSalesDemo?: boolean;
@@ -109,12 +125,11 @@ type UsageAnalyticsDashboardProps =
       notice?: ReactNode;
     };
 
-/** Sentinel written by DBT rollups for rows with NULL project_id. */
-const PROJECT_SENTINEL_NONE = '';
+/** Label for the sentinel DBT writes for rows with NULL project_id. */
 const PROJECT_UNATTRIBUTED_LABEL = 'Unattributed';
 
 function labelForProjectValue(value: string): string {
-  return value === PROJECT_SENTINEL_NONE ? PROJECT_UNATTRIBUTED_LABEL : value;
+  return projectDisplayLabel(value, PROJECT_UNATTRIBUTED_LABEL);
 }
 
 type ActiveFilter = {
@@ -148,7 +163,18 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const organizationId = org?.organizationId ?? null;
   const organizationName = org?.organizationName;
   const callerRole = org?.callerRole;
+  const isSupport = org?.isSupport === true;
   const isSalesDemo = org?.isSalesDemo === true;
+  // Owners/billing_managers are the only roles that may view org-wide usage and
+  // (via inheritance) child-org usage, so only they get the expanded scope list.
+  // Keep the narrowed org variant (not just a boolean) so a non-null `adminOrg`
+  // carries the concrete `organizationId`; downstream org-admin queries then
+  // read a guaranteed string id without re-checking it for null.
+  const adminOrg =
+    org && !isSupport && (org.callerRole === 'owner' || org.callerRole === 'billing_manager')
+      ? org
+      : null;
+  const isOrgAdmin = adminOrg !== null;
 
   const trpc = useTRPC();
   // Migrate legacy `?viewAs=org-wide` links (which meant page-org-wide) to the
@@ -160,8 +186,8 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     organizationId && searchParams.get('scope') == null && searchParams.get('viewAs') === 'org-wide'
       ? organizationId
       : undefined;
-  const salesDemoDefaults =
-    isSalesDemo && organizationId
+  const orgWideDefaults =
+    (isSalesDemo || isSupport) && organizationId
       ? {
           usageView: 'ai-usage' as const,
           period: '30d' as const,
@@ -169,8 +195,12 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
           orgScope: organizationId,
         }
       : undefined;
+  // Owners and billing managers open the page organization-wide by default.
+  // Explicit `?scope=` values still win inside `useUsageDashboardState`.
+  const adminDefaults =
+    isOrgAdmin && organizationId && !legacyOrgWideScope ? { orgScope: organizationId } : undefined;
   const { state, setState } = useUsageDashboardState(
-    salesDemoDefaults ?? (legacyOrgWideScope ? { orgScope: legacyOrgWideScope } : undefined)
+    orgWideDefaults ?? (legacyOrgWideScope ? { orgScope: legacyOrgWideScope } : adminDefaults)
   );
   const {
     period,
@@ -185,20 +215,27 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   } = state;
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const isOrgContext = context === 'organization';
-  // Owners/billing_managers are the only roles that may view org-wide usage and
-  // (via inheritance) child-org usage, so only they get the expanded scope list.
-  // Keep the narrowed org variant (not just a boolean) so a non-null `adminOrg`
-  // carries the concrete `organizationId`; downstream org-admin queries then
-  // read a guaranteed string id without re-checking it for null.
-  const adminOrg =
-    org && (org.callerRole === 'owner' || org.callerRole === 'billing_manager') ? org : null;
-  const isOrgAdmin = adminOrg !== null;
   // Enterprise orgs get the dedicated feature-adoption / AI-usage views. Same
   // pattern as `adminOrg`: a non-null `enterpriseOrg` carries the concrete org
   // id those views require, so callers don't re-check the nullable local.
   const enterpriseOrg = org?.organizationPlan === 'enterprise' ? org : null;
   const hasEnterpriseUsageViews = enterpriseOrg !== null;
-  const showDetailedUsage = !hasEnterpriseUsageViews || usageView === 'ai-usage';
+  // Mirrors SpendAlertsPanel, which renders nothing for organization roles that
+  // cannot manage billing.
+  const canManageSpendAlerts = callerRole === undefined || canManageOrganizationBilling(callerRole);
+  const tabs = useMemo(
+    () =>
+      usageViewTabs({
+        hasEnterpriseUsageViews,
+        isSalesDemo,
+        canManageSpendAlerts,
+        isSupport,
+      }),
+    [hasEnterpriseUsageViews, isSalesDemo, canManageSpendAlerts, isSupport]
+  );
+  const activeView = resolveUsageView(usageView, tabs);
+  const showDetailedUsage = activeView === (hasEnterpriseUsageViews ? 'ai-usage' : 'overview');
+  const showComputeCharges = activeView === 'compute';
 
   // `organizations.list` is always available to the caller and returns the
   // caller's role per org. We need it in both personal context (for the Scope
@@ -211,14 +248,32 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
 
   // Parent/child hierarchy for the org-context Scope selector. Only fetched for
   // owners/billing_managers; members never see the expanded scope list.
-  const scopeOrgsQuery = useQuery(
-    trpc.usageAnalytics.getScopeOrganizations.queryOptions(
-      adminOrg ? { organizationId: adminOrg.organizationId } : skipToken
-    )
-  );
+  const scopeOrgsQuery = useQuery({
+    ...trpc.usageAnalytics.getScopeOrganizations.queryOptions(
+      adminOrg ? { organizationId: adminOrg.organizationId } : skipToken,
+      { trpc: { context: { skipBatch: true } } }
+    ),
+    retry: shouldRetryUsageQuery,
+  });
   const scopeOrgs = scopeOrgsQuery.data;
   const childOrganizations = useMemo(() => scopeOrgs?.children ?? [], [scopeOrgs]);
   const isParentOrg = childOrganizations.length > 0;
+
+  // A personal-view org id that is absent from the loaded organization list
+  // (for example from a stale deep link) collapses to personal-only so the
+  // selector and the queries share the same scope.
+  const resolvedPersonalView = useMemo(
+    () =>
+      context === 'personal' && organizations
+        ? resolvePersonalView(personalView, organizations)
+        : personalView,
+    [context, organizations, personalView]
+  );
+  useEffect(() => {
+    if (resolvedPersonalView !== personalView) {
+      setState({ personalView: resolvedPersonalView });
+    }
+  }, [personalView, resolvedPersonalView, setState]);
 
   const dateRange = useMemo(() => periodToDateRange(period), [period]);
   const granularityOptions = useMemo(() => granularityOptionsForPeriod(period), [period]);
@@ -233,8 +288,9 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   // ---- Effective query scope ----------------------------------------------
   // Personal context: the org (if any) chosen in the personal Scope dropdown.
   const personalEffectiveOrgId =
-    personalView !== PERSONAL_VIEW_PERSONAL_ONLY && personalView !== PERSONAL_VIEW_ALL_USAGE
-      ? personalView
+    resolvedPersonalView !== PERSONAL_VIEW_PERSONAL_ONLY &&
+    resolvedPersonalView !== PERSONAL_VIEW_ALL_USAGE
+      ? resolvedPersonalView
       : null;
 
   // The set of scope values the caller is allowed to pick in org context:
@@ -258,11 +314,18 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   // Keyed off `isLoading` (not `!data`) so a failed scope-list fetch falls back
   // to clamping instead of honoring a stale/unknown scope indefinitely.
   const scopeListPending = adminOrg != null && scopeOrgsQuery.isLoading;
-  const resolvedOrgScope = !isOrgAdmin
-    ? ORG_SCOPE_SELF
-    : scopeListPending || validOrgScopeValues.has(orgScope)
-      ? orgScope
-      : ORG_SCOPE_SELF;
+  // A deep link to the all-orgs aggregate only knows its org list once the
+  // children load. Until then the queries would run for the parent alone and
+  // again for the final list, so they wait. A failed fetch ends the wait and
+  // falls back to clamping the scope.
+  const awaitingScopeOrgs = scopeListPending && isOrgContext && orgScope === ORG_SCOPE_ALL_ORGS;
+  // A grant applies to the page organization, regardless of bookmarked scope.
+  const resolvedOrgScope =
+    isSupport && organizationId
+      ? organizationId
+      : isOrgAdmin && (scopeListPending || validOrgScopeValues.has(orgScope))
+        ? orgScope
+        : ORG_SCOPE_SELF;
   const isAllOrgsScope = isOrgContext && resolvedOrgScope === ORG_SCOPE_ALL_ORGS;
   const isSelfOrgScope = resolvedOrgScope === ORG_SCOPE_SELF;
 
@@ -288,8 +351,20 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     return Array.from(ids);
   }, [isAllOrgsScope, organizationId, childOrganizations]);
 
+  const { data: coverageState } = useUsageCoverage({
+    organizationId: effectiveOrgId,
+    organizationIds: effectiveOrganizationIds,
+    enabled: !awaitingScopeOrgs,
+  });
+  const showHistoryNotice =
+    coverageState !== undefined &&
+    coverageState.historyIncomplete &&
+    rangeStartsBeforeCoverage(dateRange, coverageState.coverage);
+
   const effectivePersonalScope: 'personal-only' | 'include-orgs' =
-    isOrgContext || personalView === PERSONAL_VIEW_ALL_USAGE ? 'include-orgs' : 'personal-only';
+    isOrgContext || resolvedPersonalView === PERSONAL_VIEW_ALL_USAGE
+      ? 'include-orgs'
+      : 'personal-only';
 
   // Any non-self org scope (a specific org or the all-orgs aggregate) is
   // org-wide. Personal context is always 'self'.
@@ -315,16 +390,17 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
    * tile, and the `user` dimension in filters / groupBy. When the caller is
    * viewing only their own usage ('self' mode), none of that makes sense.
    */
-  const isOrgWideView = canViewAllOrgUsers && effectiveViewAs === 'org-wide';
+  const isOrgWideView = (canViewAllOrgUsers || isSupport) && effectiveViewAs === 'org-wide';
 
   // Orgs to resolve user ids against for display labels. For the all-orgs
   // aggregate this spans the parent and its children.
   const userResolutionOrgIds = useMemo<string[]>(() => {
+    if (awaitingScopeOrgs) return [];
     if (effectiveOrganizationIds && effectiveOrganizationIds.length > 0) {
       return effectiveOrganizationIds;
     }
     return effectiveOrgId ? [effectiveOrgId] : [];
-  }, [effectiveOrganizationIds, effectiveOrgId]);
+  }, [awaitingScopeOrgs, effectiveOrganizationIds, effectiveOrgId]);
 
   // When the scope changes, drop user-dimension state that no longer applies:
   // - 'self' has no other users, so reset `groupBy: 'user'` and clear user
@@ -359,6 +435,8 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
       filters,
       personalScope: effectivePersonalScope,
       viewAs: effectiveViewAs,
+      // The backfill notice at the top says when history is incomplete.
+      allowPartialHistory: true,
     }),
     [
       effectiveOrgId,
@@ -374,89 +452,152 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
 
   const {
     data: summary,
-    isLoading: summaryLoading,
+    isLoading: summaryQueryLoading,
     isError: summaryError,
+    error: summaryQueryError,
     refetch: refetchSummary,
   } = useUsageSummary({
     ...commonArgs,
-    enabled: showDetailedUsage,
+    enabled: showDetailedUsage && !awaitingScopeOrgs,
   });
 
   const splitByDimension = groupBy !== 'none' ? groupBy : undefined;
   const {
     data: timeseries,
-    isLoading: timeseriesLoading,
+    isLoading: timeseriesQueryLoading,
     isError: timeseriesError,
+    error: timeseriesQueryError,
     refetch: refetchTimeseries,
   } = useUsageTimeseries({
     ...commonArgs,
     metric: chartMetric,
     splitBy: splitByDimension,
-    enabled: showDetailedUsage,
+    enabled: showDetailedUsage && !awaitingScopeOrgs,
   });
 
   const {
     data: featureBreakdown,
-    isLoading: featureBreakdownLoading,
+    isLoading: featureBreakdownQueryLoading,
     isError: featureBreakdownError,
+    error: featureBreakdownQueryError,
     refetch: refetchFeatureBreakdown,
   } = useUsageBreakdown({
     ...commonArgs,
     dimension: 'feature',
     metric: 'cost',
-    limit: 20,
-    enabled: showDetailedUsage,
+    limit: USAGE_BREAKDOWN_LIMITS.feature,
+    enabled: showDetailedUsage && !awaitingScopeOrgs,
   });
   const {
     data: modelBreakdown,
-    isLoading: modelBreakdownLoading,
+    isLoading: modelBreakdownQueryLoading,
     isError: modelBreakdownError,
+    error: modelBreakdownQueryError,
     refetch: refetchModelBreakdown,
   } = useUsageBreakdown({
     ...commonArgs,
     dimension: 'model',
     metric: 'cost',
-    limit: 10,
-    enabled: showDetailedUsage,
+    limit: USAGE_BREAKDOWN_LIMITS.model,
+    enabled: showDetailedUsage && !awaitingScopeOrgs,
   });
   const {
     data: projectBreakdown,
-    isLoading: projectBreakdownLoading,
+    isLoading: projectBreakdownQueryLoading,
     isError: projectBreakdownError,
+    error: projectBreakdownQueryError,
     refetch: refetchProjectBreakdown,
   } = useUsageBreakdown({
     ...commonArgs,
     dimension: 'project',
     metric: 'cost',
-    limit: 10,
-    enabled: showDetailedUsage,
+    limit: USAGE_BREAKDOWN_LIMITS.project,
+    enabled: showDetailedUsage && !awaitingScopeOrgs,
   });
   const {
     data: userBreakdown,
-    isLoading: userBreakdownLoading,
+    isLoading: userBreakdownQueryLoading,
     isError: userBreakdownError,
+    error: userBreakdownQueryError,
     refetch: refetchUserBreakdown,
   } = useUsageBreakdown({
     ...commonArgs,
     dimension: 'user',
     metric: 'cost',
-    limit: 10,
-    enabled: isOrgWideView && showDetailedUsage,
+    limit: USAGE_BREAKDOWN_LIMITS.user,
+    enabled: isOrgWideView && showDetailedUsage && !awaitingScopeOrgs,
+  });
+
+  const {
+    data: benchmarkCharges,
+    isLoading: benchmarkChargesQueryLoading,
+    isError: benchmarkChargesError,
+    refetch: refetchBenchmarkCharges,
+  } = useBenchmarkCharges({
+    ...commonArgs,
+    enabled: showDetailedUsage && !awaitingScopeOrgs,
   });
 
   const tableGroupBy = useMemo<Dimension[]>(() => (groupBy === 'none' ? [] : [groupBy]), [groupBy]);
 
+  // Auth, validation, and step-up failures are non-retryable; surface them
+  // without a misleading retry action.
+  const featureBreakdownRetryable = shouldRetryUsageQuery(0, featureBreakdownQueryError);
+  const modelBreakdownRetryable = shouldRetryUsageQuery(0, modelBreakdownQueryError);
+  const projectBreakdownRetryable = shouldRetryUsageQuery(0, projectBreakdownQueryError);
+  const userBreakdownRetryable = shouldRetryUsageQuery(0, userBreakdownQueryError);
+
   const {
     data: tableData,
-    isLoading: tableLoading,
+    isLoading: tableQueryLoading,
     isError: tableError,
+    error: tableQueryError,
     refetch: refetchTable,
   } = useUsageTable({
     ...commonArgs,
     groupBy: tableGroupBy,
-    limit: 500,
-    enabled: showDetailedUsage,
+    limit: USAGE_BREAKDOWN_LIMITS.table,
+    enabled: showDetailedUsage && !awaitingScopeOrgs,
   });
+
+  const summaryRetryable = shouldRetryUsageQuery(0, summaryQueryError);
+  const timeseriesRetryable = shouldRetryUsageQuery(0, timeseriesQueryError);
+  const tableRetryable = shouldRetryUsageQuery(0, tableQueryError);
+
+  // The page-level error state renders only for fresh-load failures (a query
+  // with cached data keeps rendering after a failed background refetch). Offer
+  // Try again only when every blocking failure is transient; auth, validation,
+  // and step-up failures cannot be recovered by refetching.
+  const blockingQueryErrors: unknown[] = [];
+  if (summaryError && summary === undefined) blockingQueryErrors.push(summaryQueryError);
+  if (timeseriesError && timeseries === undefined) blockingQueryErrors.push(timeseriesQueryError);
+  if (featureBreakdownError && featureBreakdown === undefined) {
+    blockingQueryErrors.push(featureBreakdownQueryError);
+  }
+  if (modelBreakdownError && modelBreakdown === undefined) {
+    blockingQueryErrors.push(modelBreakdownQueryError);
+  }
+  if (projectBreakdownError && projectBreakdown === undefined) {
+    blockingQueryErrors.push(projectBreakdownQueryError);
+  }
+  if (isOrgWideView && userBreakdownError && userBreakdown === undefined) {
+    blockingQueryErrors.push(userBreakdownQueryError);
+  }
+  if (tableError && tableData === undefined) blockingQueryErrors.push(tableQueryError);
+  const usageDataRetryable =
+    blockingQueryErrors.length > 0 &&
+    blockingQueryErrors.every(error => shouldRetryUsageQuery(0, error));
+
+  // A query waiting on the scope's org list is loading even though it is not
+  // fetching yet, so sections keep their skeletons instead of rendering empty.
+  const summaryLoading = summaryQueryLoading || awaitingScopeOrgs;
+  const timeseriesLoading = timeseriesQueryLoading || awaitingScopeOrgs;
+  const featureBreakdownLoading = featureBreakdownQueryLoading || awaitingScopeOrgs;
+  const modelBreakdownLoading = modelBreakdownQueryLoading || awaitingScopeOrgs;
+  const projectBreakdownLoading = projectBreakdownQueryLoading || awaitingScopeOrgs;
+  const userBreakdownLoading = userBreakdownQueryLoading || awaitingScopeOrgs;
+  const benchmarkChargesLoading = benchmarkChargesQueryLoading || awaitingScopeOrgs;
+  const tableLoading = tableQueryLoading || awaitingScopeOrgs;
 
   // Resolve user ID -> email for labels whenever there is an effective org
   // scope. Key off `effectiveOrgId` (not the prop `organizationId`) so that
@@ -475,13 +616,17 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     return Array.from(new Set([...fromBreakdown, ...fromFilters, ...fromTable]));
   }, [userBreakdown, userResolutionOrgIds, filters.userIds, filters.excludedUserIds, tableData]);
   const { data: userResolution } = useResolveOrgUsers(userResolutionOrgIds, userIds);
+  const resolvedUsersById = useMemo(
+    () => new Map(userResolution?.users.map(user => [user.id, user])),
+    [userResolution]
+  );
   const userLabelFor = useCallback(
     (value: string) => {
-      const match = userResolution?.users.find(u => u.id === value);
+      const match = resolvedUsersById.get(value);
       if (isSalesDemo) return match?.name || match?.email || value;
       return match?.email || match?.name || value;
     },
-    [userResolution, isSalesDemo]
+    [resolvedUsersById, isSalesDemo]
   );
 
   const featureLabelFor = useCallback((value: string) => humanize(value), []);
@@ -569,18 +714,53 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   });
 
   const retryUsageQueries = useCallback(() => {
+    // Recover only the queries that failed so a partial failure does not fire
+    // another full burst of concurrent reads against the pool.
+    const erroredRefetches = [
+      ...(summaryError && summaryRetryable ? [refetchSummary] : []),
+      ...(timeseriesError && timeseriesRetryable ? [refetchTimeseries] : []),
+      ...(featureBreakdownError && featureBreakdownRetryable ? [refetchFeatureBreakdown] : []),
+      ...(modelBreakdownError && modelBreakdownRetryable ? [refetchModelBreakdown] : []),
+      ...(projectBreakdownError && projectBreakdownRetryable ? [refetchProjectBreakdown] : []),
+      ...(benchmarkChargesError ? [refetchBenchmarkCharges] : []),
+      ...(tableError && tableRetryable ? [refetchTable] : []),
+      ...(isOrgWideView && userBreakdownError && userBreakdownRetryable
+        ? [refetchUserBreakdown]
+        : []),
+    ];
+    if (erroredRefetches.length > 0) {
+      for (const refetch of erroredRefetches) void refetch();
+      return;
+    }
     void refetchSummary();
     void refetchTimeseries();
     void refetchFeatureBreakdown();
     void refetchModelBreakdown();
     void refetchProjectBreakdown();
+    void refetchBenchmarkCharges();
     void refetchTable();
     if (isOrgWideView) void refetchUserBreakdown();
   }, [
     isOrgWideView,
+    summaryError,
+    summaryRetryable,
+    timeseriesError,
+    timeseriesRetryable,
+    featureBreakdownError,
+    featureBreakdownRetryable,
+    modelBreakdownError,
+    modelBreakdownRetryable,
+    projectBreakdownError,
+    projectBreakdownRetryable,
+    benchmarkChargesError,
+    tableError,
+    tableRetryable,
+    userBreakdownError,
+    userBreakdownRetryable,
     refetchFeatureBreakdown,
     refetchModelBreakdown,
     refetchProjectBreakdown,
+    refetchBenchmarkCharges,
     refetchSummary,
     refetchTable,
     refetchTimeseries,
@@ -717,52 +897,56 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     });
   }, [tableData, tableGroupBy, granularity, period, costSource, labelForDimensionValue]);
 
-  const sidebar = (
-    <UsageAnalyticsSidebar
-      context={context}
-      organizationId={effectiveOrgId}
-      organizationIds={effectiveOrganizationIds}
-      dateRange={dateRange}
-      personalScope={effectivePersonalScope}
-      personalView={personalView}
-      onPersonalViewChange={(v: PersonalView) => setState({ personalView: v })}
-      organizations={organizations ?? []}
-      viewAs={effectiveViewAs}
-      orgScope={resolvedOrgScope}
-      onOrgScopeChange={(v: string) => setState({ orgScope: v })}
-      pageOrganizationId={organizationId}
-      pageOrganizationName={organizationName ?? null}
-      childOrganizations={childOrganizations}
-      isParentOrg={isParentOrg}
-      canViewAllOrgUsers={canViewAllOrgUsers}
-      isOrgWideView={isOrgWideView}
-      period={period}
-      onPeriodChange={handlePeriodChange}
-      granularity={granularity}
-      onGranularityChange={(v: Granularity) => setState({ granularity: v })}
-      granularityOptions={granularityOptions}
-      costSource={costSource}
-      onCostSourceChange={(v: CostSource) => setState({ costSource: v })}
-      chartMetric={chartMetric}
-      onChartMetricChange={(v: MetricKey) => setState({ chartMetric: v })}
-      metricOptions={METRIC_OPTIONS}
-      groupBy={groupBy}
-      onGroupByChange={(v: Dimension | 'none') => setState({ groupBy: v })}
-      filters={filters}
-      activeFilters={activeFilters}
-      onAddFilter={addFilter}
-      onRemoveFilter={removeFilter}
-      onClearAllFilters={clearAllFilters}
-      labelForDimensionValue={labelForDimensionValue}
-    />
-  );
+  const analyticsControlsProps: UsageAnalyticsSidebarProps = {
+    context,
+    organizationId: effectiveOrgId,
+    organizationIds: effectiveOrganizationIds,
+    dateRange,
+    personalScope: effectivePersonalScope,
+    personalView: resolvedPersonalView,
+    onPersonalViewChange: (v: PersonalView) => setState({ personalView: v }),
+    organizations: organizations ?? [],
+    viewAs: effectiveViewAs,
+    orgScope: resolvedOrgScope,
+    onOrgScopeChange: (v: string) => setState({ orgScope: v }),
+    pageOrganizationId: organizationId,
+    pageOrganizationName: organizationName ?? null,
+    childOrganizations,
+    isParentOrg,
+    canViewAllOrgUsers,
+    isOrgWideView,
+    period,
+    onPeriodChange: handlePeriodChange,
+    showUsageControls: showDetailedUsage,
+    coverage: coverageState?.coverage,
+    granularity,
+    onGranularityChange: (v: Granularity) => setState({ granularity: v }),
+    granularityOptions,
+    costSource,
+    onCostSourceChange: (v: CostSource) => setState({ costSource: v }),
+    chartMetric,
+    onChartMetricChange: (v: MetricKey) => setState({ chartMetric: v }),
+    metricOptions: METRIC_OPTIONS,
+    groupBy,
+    onGroupByChange: (v: Dimension | 'none') => setState({ groupBy: v }),
+    filters,
+    activeFilters,
+    onAddFilter: addFilter,
+    onRemoveFilter: removeFilter,
+    onClearAllFilters: clearAllFilters,
+    labelForDimensionValue,
+  };
+  const sidebar = <UsageAnalyticsSidebar {...analyticsControlsProps} />;
 
   const pageTitle = title ?? 'Usage Analytics';
 
-  const showUsageControls = !hasEnterpriseUsageViews || usageView === 'ai-usage';
+  // Compute charges follow the sidebar's scope and period; the other usage
+  // controls only apply to the detailed usage tab.
+  const showUsageControls = showDetailedUsage || showComputeCharges;
+  const showScopeIndicator = isOrgContext && !isSupport && isSelfOrgScope && showUsageControls;
 
   return (
-    <div className="flex h-[calc(100dvh-3.5rem)] w-full overflow-hidden">
+    <div className="flex w-full min-w-0 flex-col">
       {typeof pageTitle === 'string' && <SetPageTitle title={pageTitle} />}
 
       {showUsageControls && (
@@ -776,204 +960,283 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
         </Sheet>
       )}
 
-      {showUsageControls && <div className="hidden w-80 shrink-0 border-r lg:block">{sidebar}</div>}
-
-      <div className="flex h-full flex-1 flex-col overflow-hidden">
-        {showUsageControls && (
-          <div className="bg-background/90 flex items-center gap-3 border-b px-4 py-2 backdrop-blur lg:hidden">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setMobileSidebarOpen(true)}
-              className="gap-2"
-            >
-              <SlidersHorizontal className="h-4 w-4" />
-              Filters
-            </Button>
-          </div>
-        )}
-
-        <div className="flex-1 overflow-y-auto">
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="min-w-0">
           {props.notice}
-          <div className="m-auto flex w-full max-w-[1140px] flex-col gap-6 p-4 md:p-6">
-            {hasEnterpriseUsageViews && (
-              <div className="space-y-4">
-                <div>
-                  <h1 className="text-2xl font-bold">Usage</h1>
-                  <p className="text-muted-foreground mt-1 text-sm">
-                    {isSalesDemo
-                      ? `Track AI usage across ${organizationName}.`
-                      : `Track feature adoption and AI assisted work across ${organizationName}.`}
-                  </p>
-                </div>
-                <UsageViewNavigation
-                  value={usageView}
-                  onValueChange={nextView => setState({ usageView: nextView })}
-                  isSalesDemo={isSalesDemo}
-                />
-              </div>
-            )}
-
-            {enterpriseOrg && usageView === 'overview' ? (
+          <div className="m-auto flex w-full max-w-[1140px] min-w-0 flex-col gap-6 p-4 md:p-6">
+            {showUsageControls && (
               <>
-                <UsageWarning />
-                <div className="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(280px,1fr)]">
-                  <FeatureAdoptionView
-                    organizationId={enterpriseOrg.organizationId}
-                    compact
-                    onViewDetails={() => setState({ usageView: 'feature-adoption' })}
-                  />
-                  <AIAdoptionSummaryCard
-                    organizationId={enterpriseOrg.organizationId}
-                    dateRange={dateRange}
-                    onViewDetails={() => setState({ usageView: 'ai-usage' })}
-                  />
-                </div>
+                <UsageAnalyticsMobileFilterBar
+                  {...analyticsControlsProps}
+                  onOpenFilters={() => setMobileSidebarOpen(true)}
+                />
+                <UsageAnalyticsToolbar {...analyticsControlsProps} />
               </>
-            ) : enterpriseOrg && usageView === 'feature-adoption' ? (
-              <div className="space-y-6">
-                <FeatureAdoptionView organizationId={enterpriseOrg.organizationId} />
-                <RecommendationsView
-                  organizationId={enterpriseOrg.organizationId}
-                  canDismiss={canManageOrganization(callerRole)}
+            )}
+            <UsageViewNavigation
+              value={activeView}
+              tabs={tabs}
+              onValueChange={nextView => setState({ usageView: nextView })}
+              header={
+                hasEnterpriseUsageViews && (
+                  <div>
+                    <h1 className="text-2xl font-bold">Usage</h1>
+                    <p className="text-muted-foreground mt-1 text-sm">
+                      {isSalesDemo || isSupport
+                        ? `Track AI usage across ${organizationName}.`
+                        : `Track feature adoption and AI assisted work across ${organizationName}.`}
+                    </p>
+                  </div>
+                )
+              }
+            >
+              {showScopeIndicator && (
+                <UsageScopeIndicator
+                  organizationName={organizationName}
+                  canSwitchToOrganization={isOrgAdmin && organizationId != null}
+                  onSwitchToOrganization={() => {
+                    if (organizationId) setState({ orgScope: organizationId });
+                  }}
                 />
-              </div>
-            ) : (
-              <>
-                <UsageWarning />
-
-                {/* Spend-alert settings belong to this spend view's owner and
-                    are independent of the usage queries below: they render
-                    above the summary and stay put when a query fails. */}
-                {org ? (
+              )}
+              {activeView === 'spend-alerts' ? (
+                org ? (
                   <SpendAlertsPanel
                     organizationId={org.organizationId}
                     callerRole={org.callerRole}
                   />
                 ) : (
                   <SpendAlertsPanel />
-                )}
-
-                {!isSalesDemo &&
-                  (isOrgContext && effectiveOrgId === null ? (
-                    <p className="text-muted-foreground rounded-lg border p-4 text-sm">
-                      Select one organization to inspect its compute charges.
-                    </p>
-                  ) : (
-                    <ComputeUsageSection
-                      key={`${effectiveOrgId ?? 'personal'}:${effectiveViewAs}:${dateRange.startDate}:${dateRange.endDate}`}
-                      organizationId={effectiveOrgId}
-                      view={effectiveViewAs === 'org-wide' ? 'all' : 'self'}
-                      dateRange={dateRange}
-                    />
-                  ))}
-
-                {usageDashboardState === 'error' ? (
-                  <UsageDataErrorState onRetry={retryUsageQueries} />
-                ) : usageDashboardState === 'pending' ? (
-                  <UsageDataPendingState />
+                )
+              ) : activeView === 'compute' ? (
+                isOrgContext && effectiveOrgId === null ? (
+                  <p className="text-muted-foreground rounded-lg border p-4 text-sm">
+                    Select one organization to inspect its compute charges.
+                  </p>
                 ) : (
-                  <>
-                    {/* Org-level panels follow the selected single org so they
-                        don't mix scopes; hidden in the All Organizations aggregate
-                        (effectiveOrgId is null) which they cannot represent. */}
-                    {!isSalesDemo && isOrgContext && effectiveOrgId && (
-                      <AIAdoptionScoreCard organizationId={effectiveOrgId} dateRange={dateRange} />
-                    )}
+                  <ComputeUsageSection
+                    key={`${effectiveOrgId ?? 'personal'}:${effectiveViewAs}:${dateRange.startDate}:${dateRange.endDate}`}
+                    organizationId={effectiveOrgId}
+                    view={effectiveViewAs === 'org-wide' ? 'all' : 'self'}
+                    dateRange={dateRange}
+                  />
+                )
+              ) : enterpriseOrg && activeView === 'overview' ? (
+                <>
+                  <UsageWarning />
+                  <div className="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(280px,1fr)]">
+                    <FeatureAdoptionView
+                      organizationId={enterpriseOrg.organizationId}
+                      compact
+                      onViewDetails={() => setState({ usageView: 'feature-adoption' })}
+                    />
+                    <AIAdoptionSummaryCard
+                      organizationId={enterpriseOrg.organizationId}
+                      dateRange={dateRange}
+                      onViewDetails={() => setState({ usageView: 'ai-usage' })}
+                    />
+                  </div>
+                </>
+              ) : enterpriseOrg && activeView === 'feature-adoption' ? (
+                <div className="space-y-6">
+                  <FeatureAdoptionView organizationId={enterpriseOrg.organizationId} />
+                  <RecommendationsView
+                    organizationId={enterpriseOrg.organizationId}
+                    canDismiss={canManageOrganization(callerRole)}
+                  />
+                </div>
+              ) : (
+                <>
+                  {showHistoryNotice && coverageState && (
+                    <UsageHistoryNotice coverage={coverageState.coverage} />
+                  )}
+                  <UsageWarning />
 
-                    <SummarySection
-                      summary={summary}
-                      loading={summaryLoading}
-                      costSource={costSource}
-                      showActiveUsers={isOrgWideView}
-                    />
+                  {/* Org-level panels follow the selected single org so they
+                    don't mix scopes; hidden in the All Organizations aggregate
+                    (effectiveOrgId is null) which they cannot represent. They
+                    own independent queries, so keep them visible when the
+                    detailed usage report is loading or has failed. */}
+                  {!isSalesDemo && isOrgContext && effectiveOrgId && (
+                    <AIAdoptionScoreCard organizationId={effectiveOrgId} dateRange={dateRange} />
+                  )}
 
-                    <BreakdownPieChart
-                      title="Features"
-                      dimension="feature"
-                      data={featureBreakdown}
-                      loading={featureBreakdownLoading}
-                      labelFor={featureLabelFor}
+                  {usageDashboardState === 'error' ? (
+                    <UsageDataErrorState
+                      onRetry={usageDataRetryable ? retryUsageQueries : undefined}
                     />
-                    <BreakdownBarChart
-                      title="Models"
-                      dimension="model"
-                      data={modelBreakdown}
-                      loading={modelBreakdownLoading}
-                      metric="cost"
-                    />
-                    <BreakdownBarChart
-                      title="Top Projects"
-                      dimension="project"
-                      data={projectBreakdown}
-                      loading={projectBreakdownLoading}
-                      metric="cost"
-                      labelFor={projectLabelFor}
-                    />
-                    {isOrgWideView && (
-                      <BreakdownBarChart
-                        title="Users"
-                        dimension="user"
-                        data={userBreakdown}
-                        loading={userBreakdownLoading}
-                        metric="cost"
-                        labelFor={userLabelFor}
+                  ) : usageDashboardState === 'pending' ? (
+                    <UsageDataPendingState />
+                  ) : (
+                    <>
+                      <SummarySection
+                        summary={summary}
+                        loading={summaryLoading}
+                        costSource={costSource}
+                        showActiveUsers={isOrgWideView}
                       />
-                    )}
 
-                    <Card>
-                      <CardHeader className="pb-2">
-                        <CardTitle className="text-base">Trends</CardTitle>
-                      </CardHeader>
-                      <CardContent>
-                        <PrimaryChart
-                          metric={chartMetric}
-                          costSource={costSource}
-                          data={timeseries}
-                          loading={timeseriesLoading}
-                          splitByLabel={
-                            splitByDimension
-                              ? DIMENSION_LABELS[splitByDimension as Dimension]
-                              : undefined
-                          }
-                          seriesLabelFor={
-                            splitByDimension
-                              ? value => labelForDimensionValue(splitByDimension, value)
-                              : undefined
-                          }
-                          period={period}
-                          granularity={granularity}
+                      <BreakdownPieChart
+                        title="Features"
+                        dimension="feature"
+                        data={featureBreakdown}
+                        loading={featureBreakdownLoading}
+                        labelFor={featureLabelFor}
+                        period={period}
+                        hasActiveFilters={activeFilters.length > 0}
+                        onExpandPeriod={handlePeriodChange}
+                        onClearFilters={clearAllFilters}
+                        isError={featureBreakdownError}
+                        onRetry={
+                          featureBreakdownError && featureBreakdownRetryable
+                            ? () => void refetchFeatureBreakdown()
+                            : undefined
+                        }
+                      />
+                      <BreakdownBarChart
+                        title="Models"
+                        dimension="model"
+                        data={modelBreakdown}
+                        loading={modelBreakdownLoading}
+                        metric="cost"
+                        period={period}
+                        hasActiveFilters={activeFilters.length > 0}
+                        onExpandPeriod={handlePeriodChange}
+                        onClearFilters={clearAllFilters}
+                        isError={modelBreakdownError}
+                        onRetry={
+                          modelBreakdownError && modelBreakdownRetryable
+                            ? () => void refetchModelBreakdown()
+                            : undefined
+                        }
+                      />
+                      <BreakdownBarChart
+                        title="Top Projects"
+                        dimension="project"
+                        data={projectBreakdown}
+                        loading={projectBreakdownLoading}
+                        metric="cost"
+                        labelFor={projectLabelFor}
+                        period={period}
+                        hasActiveFilters={activeFilters.length > 0}
+                        onExpandPeriod={handlePeriodChange}
+                        onClearFilters={clearAllFilters}
+                        isError={projectBreakdownError}
+                        onRetry={
+                          projectBreakdownError && projectBreakdownRetryable
+                            ? () => void refetchProjectBreakdown()
+                            : undefined
+                        }
+                      />
+                      {/* Shown only when there is benchmark spend to report (or a
+                        failure to surface): most usage pages have none, and the
+                        reserved project still appears under Top Projects. */}
+                      {(benchmarkCharges?.status === 'ok' || benchmarkChargesError) && (
+                        <BenchmarkChargesCard
+                          data={benchmarkCharges}
+                          loading={benchmarkChargesLoading}
+                          isError={benchmarkChargesError}
+                          onRetry={() => void refetchBenchmarkCharges()}
                         />
-                      </CardContent>
-                    </Card>
+                      )}
+                      {isOrgWideView && (
+                        <BreakdownBarChart
+                          title="Users"
+                          dimension="user"
+                          data={userBreakdown}
+                          loading={userBreakdownLoading}
+                          metric="cost"
+                          labelFor={userLabelFor}
+                          period={period}
+                          hasActiveFilters={activeFilters.length > 0}
+                          onExpandPeriod={handlePeriodChange}
+                          onClearFilters={clearAllFilters}
+                          isError={userBreakdownError}
+                          onRetry={
+                            userBreakdownError && userBreakdownRetryable
+                              ? () => void refetchUserBreakdown()
+                              : undefined
+                          }
+                        />
+                      )}
 
-                    <UsageTableBase
-                      title="Detailed Breakdown"
-                      columns={tableColumns}
-                      data={tableRows}
-                      emptyMessage={tableLoading ? 'Loading…' : 'No usage data.'}
-                      sortable
-                      defaultSort={{ key: 'datetime', direction: 'desc' }}
-                      headerActions={
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          onClick={handleExportCsv}
-                          disabled={tableLoading || (tableData?.rows.length ?? 0) === 0}
-                        >
-                          <Download className="mr-1.5 h-3.5 w-3.5" />
-                          Download CSV
-                        </Button>
-                      }
-                    />
+                      <Card>
+                        <CardHeader className="pb-2">
+                          <CardTitle className="text-base">Trends</CardTitle>
+                        </CardHeader>
+                        <CardContent>
+                          <PrimaryChart
+                            metric={chartMetric}
+                            costSource={costSource}
+                            data={timeseries}
+                            dateRange={dateRange}
+                            coverage={coverageState?.coverage}
+                            loading={timeseriesLoading}
+                            splitByLabel={
+                              splitByDimension
+                                ? DIMENSION_LABELS[splitByDimension as Dimension]
+                                : undefined
+                            }
+                            seriesLabelFor={
+                              splitByDimension
+                                ? value => labelForDimensionValue(splitByDimension, value)
+                                : undefined
+                            }
+                            period={period}
+                            granularity={granularity}
+                          />
+                        </CardContent>
+                      </Card>
 
-                    {!isSalesDemo && isOrgAdmin && effectiveOrgId && (
-                      <ActiveKiloclawsTable organizationId={effectiveOrgId} />
-                    )}
-                  </>
-                )}
-              </>
-            )}
+                      {!tableLoading &&
+                        (tableData?.rows.length ?? 0) === 0 &&
+                        activeFilters.length > 0 && (
+                          <div className="bg-card border-border flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-sm">
+                            <p className="text-muted-foreground">
+                              No usage matches the active filters.
+                            </p>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              className="pointer-coarse:min-h-11"
+                              onClick={clearAllFilters}
+                            >
+                              Clear filters
+                            </Button>
+                          </div>
+                        )}
+
+                      <UsageTableBase
+                        title="Detailed Breakdown"
+                        columns={tableColumns}
+                        data={tableRows}
+                        loading={tableLoading}
+                        emptyMessage="No usage data."
+                        sortable
+                        defaultSort={{ key: 'datetime', direction: 'desc' }}
+                        headerActions={
+                          !isSupport && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={handleExportCsv}
+                              disabled={tableLoading || (tableData?.rows.length ?? 0) === 0}
+                            >
+                              <Download className="mr-1.5 h-3.5 w-3.5" />
+                              Download CSV
+                            </Button>
+                          )
+                        }
+                      />
+                    </>
+                  )}
+
+                  {!isSalesDemo && isOrgAdmin && effectiveOrgId && (
+                    <ActiveKiloclawsTable organizationId={effectiveOrgId} />
+                  )}
+                </>
+              )}
+            </UsageViewNavigation>
           </div>
         </div>
       </div>

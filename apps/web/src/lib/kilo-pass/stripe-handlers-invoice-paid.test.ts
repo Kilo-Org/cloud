@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, jest, test } from '@jest/globals';
+import '@/tests/setup/mock-device-session-realtime';
+import { beforeEach, describe, expect, test, jest } from '@jest/globals';
 
 import { db, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -40,7 +41,7 @@ import {
   KiloPassWelcomePromoPaymentFingerprintType,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import Stripe from 'stripe';
 import type * as affiliateEventsModule from '@/lib/impact/affiliate-events';
 import { randomUUID } from 'node:crypto';
@@ -54,6 +55,7 @@ import { createInvoiceServiceFeeAssessmentKey } from '@kilocode/web-shared/lib/s
 import { SERVICE_FEE_ACTIVATION_UNIX_SECONDS } from '@kilocode/web-shared/lib/service-fees/constants';
 import { createServiceFeeStores } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
 import { buildServiceFeeLineMetadata } from '@kilocode/web-shared/lib/service-fees/stripe-lines';
+import { runKiloPassYearlyMonthlyBaseCron } from '@/lib/kilo-pass/yearly-monthly-base-cron';
 
 jest.mock('@/lib/kilo-pass/posthog-tracking', () => ({
   runAfterResponse: async (work: () => Promise<void>) => {
@@ -119,6 +121,7 @@ function makeStripeInvoice(params: {
   id: string;
   amount_paid_cents: number;
   period_start_seconds?: number;
+  servicePeriodStartSeconds?: number;
   created_seconds?: number;
   paid_seconds?: number;
   currency?: string;
@@ -217,6 +220,15 @@ function makeStripeInvoice(params: {
                 pricing: {
                   price_details: { price: priceId },
                 },
+                ...(typeof params.servicePeriodStartSeconds === 'number'
+                  ? {
+                      period: {
+                        start: params.servicePeriodStartSeconds,
+                        end: params.servicePeriodStartSeconds + 365 * 86_400,
+                      },
+                      parent: { subscription_item_details: { proration: false } },
+                    }
+                  : {}),
               },
             ] as unknown as Stripe.InvoiceLineItem[]),
     },
@@ -578,6 +590,72 @@ beforeEach(async () => {
 });
 
 describe('handleKiloPassInvoicePaid', () => {
+  test('settles a routine paid invoice while the authority fence is active', async () => {
+    // Load the handler after beforeEach has installed the fixture price IDs.
+    const { handleKiloPassInvoicePaid } =
+      await import('@/lib/kilo-pass/stripe-handlers-invoice-paid');
+    const user = await insertTestUser();
+    const subscriptionId = `sub_routine_${randomUUID()}`;
+    const invoiceId = `in_routine_${randomUUID()}`;
+    const metadata = kiloPassMetadata({
+      kiloUserId: user.id,
+      tier: KiloPassTier.Tier19,
+      cadence: KiloPassCadence.Yearly,
+    });
+    const subscription = makeStripeSubscription({
+      id: subscriptionId,
+      start_date_seconds: 1_735_689_600,
+      metadata,
+    });
+    const priceId = await getKiloPassPriceId({
+      tier: KiloPassTier.Tier19,
+      cadence: KiloPassCadence.Yearly,
+    });
+    const flags = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_BROWSER_SESSIONS: 'on',
+      UTS_WEB_AUTHORITY_HOLD: 'on',
+    });
+    const renewalId = randomUUID();
+    try {
+      await db.execute(sql`
+        INSERT INTO web_uts_authority.uts_web_authority_sender_fences (renewal_id, held_until)
+        VALUES (${renewalId}::uuid, clock_timestamp() + interval '10 seconds')
+      `);
+      await handleKiloPassInvoicePaid({
+        eventId: `evt_routine_${randomUUID()}`,
+        invoice: makeStripeInvoice({
+          id: invoiceId,
+          amount_paid_cents: 22_800,
+          created_seconds: 1_735_689_600,
+          priceId,
+          subscriptionIdOrExpanded: subscriptionId,
+          metadata,
+          billingReason: 'subscription_cycle',
+        }),
+        stripe: {
+          subscriptions: { retrieve: jest.fn(async () => subscription) },
+        } as unknown as Stripe,
+      });
+      const { rows } = await db.execute<{ live: boolean }>(sql`
+        SELECT held_until > clock_timestamp() AS live
+        FROM web_uts_authority.uts_web_authority_sender_fences WHERE renewal_id = ${renewalId}::uuid
+      `);
+      expect(rows).toEqual([{ live: true }]);
+      await expect(
+        db.query.kilo_pass_issuances.findFirst({
+          where: eq(kilo_pass_issuances.stripe_invoice_id, invoiceId),
+        })
+      ).resolves.toMatchObject({ source: KiloPassIssuanceSource.StripeInvoice });
+    } finally {
+      flags.restore();
+      await db.execute(sql`
+        DELETE FROM web_uts_authority.uts_web_authority_sender_fences
+        WHERE renewal_id = ${renewalId}::uuid
+      `);
+    }
+  }, 15_000);
+
   describe('kilo_pass_purchase_completed tracking', () => {
     test('first invoice.paid emits one track call with stripe properties', async () => {
       const trackingMock = getPosthogTrackingMock();
@@ -1334,6 +1412,99 @@ describe('handleKiloPassInvoicePaid', () => {
     expect(new Date(pauseEvents[0]!.resumedAt!).toISOString()).toBe(
       new Date(subscription!.ended_at!).toISOString()
     );
+  });
+
+  test('duplicate-card cancellation rolls back when the selector-off account block fails', async () => {
+    // Load the handler after beforeEach has installed the fixture price IDs.
+    const { handleKiloPassInvoicePaid } =
+      await import('@/lib/kilo-pass/stripe-handlers-invoice-paid');
+    const user = await insertTestUser();
+    const subscriptionId = `sub_atomic_${randomUUID()}`;
+    const invoiceId = `in_atomic_${randomUUID()}`;
+    const eventId = `evt_atomic_${randomUUID()}`;
+    const metadata = kiloPassMetadata({
+      kiloUserId: user.id,
+      tier: KiloPassTier.Tier19,
+      cadence: KiloPassCadence.Monthly,
+    });
+    await db.insert(kilo_pass_subscriptions).values({
+      kilo_user_id: user.id,
+      payment_provider: KiloPassPaymentProvider.Stripe,
+      provider_subscription_id: subscriptionId,
+      stripe_subscription_id: subscriptionId,
+      tier: KiloPassTier.Tier19,
+      cadence: KiloPassCadence.Monthly,
+      status: 'active',
+    });
+    await db.insert(kilo_pass_audit_log).values({
+      action: KiloPassAuditLogAction.DuplicateCardSubscriptionCanceled,
+      result: KiloPassAuditLogResult.SkippedIdempotent,
+      kilo_user_id: user.id,
+      stripe_event_id: `evt_prior_block_${randomUUID()}`,
+      stripe_invoice_id: invoiceId,
+      stripe_subscription_id: subscriptionId,
+      payload_json: { outcome: 'duplicate_card_blocked' },
+    });
+    const priceId = await getKiloPassPriceId({
+      tier: KiloPassTier.Tier19,
+      cadence: KiloPassCadence.Monthly,
+    });
+    const flags = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_BROWSER_SESSIONS: 'off',
+    });
+    const cancel = jest.fn();
+    try {
+      await db.execute(sql`
+        ALTER TABLE ${kilocode_users} ADD CONSTRAINT fixture_reject_duplicate_card_block
+        CHECK (blocked_reason IS DISTINCT FROM 'kilo_pass_duplicate_card') NOT VALID
+      `);
+      await expect(
+        handleKiloPassInvoicePaid({
+          eventId,
+          invoice: makeStripeInvoice({
+            id: invoiceId,
+            amount_paid_cents: 1900,
+            created_seconds: 1_780_272_000,
+            priceId,
+            subscriptionIdOrExpanded: subscriptionId,
+            metadata,
+            billingReason: 'subscription_create',
+          }),
+          stripe: {
+            subscriptions: {
+              retrieve: jest.fn(async () =>
+                makeStripeSubscription({
+                  id: subscriptionId,
+                  start_date_seconds: 1_780_272_000,
+                  metadata,
+                })
+              ),
+              cancel,
+            },
+          } as unknown as Stripe,
+        })
+      ).rejects.toMatchObject({ cause: { constraint: 'fixture_reject_duplicate_card_block' } });
+      await expect(
+        db.query.kilo_pass_subscriptions.findFirst({
+          where: eq(kilo_pass_subscriptions.stripe_subscription_id, subscriptionId),
+        })
+      ).resolves.toMatchObject({ status: 'active', ended_at: null });
+      await expect(
+        db.query.kilo_pass_audit_log.findFirst({
+          where: and(
+            eq(kilo_pass_audit_log.stripe_event_id, eventId),
+            eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.DuplicateCardSubscriptionCanceled)
+          ),
+        })
+      ).resolves.toBeUndefined();
+      expect(cancel).not.toHaveBeenCalled();
+    } finally {
+      flags.restore();
+      await db.execute(sql`
+        ALTER TABLE ${kilocode_users} DROP CONSTRAINT IF EXISTS fixture_reject_duplicate_card_block
+      `);
+    }
   });
 
   test('duplicate-card replay retries refund when cancellation audit exists without refund audit', async () => {
@@ -3269,7 +3440,7 @@ describe('handleKiloPassInvoicePaid', () => {
     const nextYearlyIssueAt = subRow?.next_yearly_issue_at;
     expect(nextYearlyIssueAt).toBeTruthy();
     if (!nextYearlyIssueAt) throw new Error('Expected next_yearly_issue_at to be set');
-    expect(new Date(nextYearlyIssueAt).toISOString()).toBe('2026-02-08T00:00:00.000Z');
+    expect(new Date(nextYearlyIssueAt).toISOString()).toBe('2026-02-01T00:00:00.000Z');
 
     const issuance = await db.query.kilo_pass_issuances.findFirst({
       where: eq(kilo_pass_issuances.stripe_invoice_id, invoiceId),
@@ -3302,6 +3473,132 @@ describe('handleKiloPassInvoicePaid', () => {
     expect(baseTx[0]?.amountMicrodollars).toBe(49_000_000);
     // We treat the Stripe invoice ID as the canonical paid-credit idempotency key.
     expect(baseTx[0]?.stripePaymentId).toBe(invoiceId);
+  });
+
+  test('yearly: Dec 31 service period paid Jan 1 schedules next base grant in Jan and next annual renewal does not collide', async () => {
+    const { handleKiloPassInvoicePaid } =
+      await import('@/lib/kilo-pass/stripe-handlers-invoice-paid');
+
+    const user = await insertTestUser({
+      total_microdollars_acquired: 0,
+      microdollars_used: 0,
+    });
+    const stripeSubId = `sub_${Math.random()}`;
+
+    const meta = kiloPassMetadata({
+      kiloUserId: user.id,
+      tier: KiloPassTier.Tier49,
+      cadence: KiloPassCadence.Yearly,
+    });
+    const subscription = makeStripeSubscription({
+      id: stripeSubId,
+      start_date_seconds: Date.parse('2025-12-31T00:00:00.000Z') / 1000,
+      metadata: meta,
+    });
+    const retrieve = jest.fn(async () => subscription);
+    const stripe = { subscriptions: { retrieve } };
+    const priceId = await getKiloPassPriceId({
+      tier: KiloPassTier.Tier49,
+      cadence: KiloPassCadence.Yearly,
+    });
+
+    const initialPeriodStartSeconds = Date.parse('2025-12-31T00:00:00.000Z') / 1000;
+    const initialInvoiceId = `inv_yearly_new_year_${Math.random()}`;
+    const initialInvoice = makeStripeInvoice({
+      id: initialInvoiceId,
+      amount_paid_cents: 58_800,
+      period_start_seconds: initialPeriodStartSeconds,
+      servicePeriodStartSeconds: initialPeriodStartSeconds,
+      created_seconds: initialPeriodStartSeconds,
+      paid_seconds: Date.parse('2026-01-01T00:00:00.000Z') / 1000,
+      priceId,
+      subscriptionIdOrExpanded: stripeSubId,
+      metadata: meta,
+      invoicePaymentId: `inpay_${Math.random()}`,
+      invoicePayment: {
+        type: 'charge',
+        charge: makeFingerprintCharge(`ch_${Math.random()}`, 'card', `fp_${Math.random()}`),
+      },
+      billingReason: 'subscription_create',
+    });
+
+    await handleKiloPassInvoicePaid({
+      eventId: `evt_yearly_new_year_${Math.random()}`,
+      invoice: initialInvoice,
+      stripe: stripe as unknown as Stripe,
+    });
+
+    const afterInitial = await db.query.kilo_pass_subscriptions.findFirst({
+      where: eq(kilo_pass_subscriptions.stripe_subscription_id, stripeSubId),
+    });
+    expect(afterInitial?.next_yearly_issue_at).toBeTruthy();
+    if (!afterInitial?.next_yearly_issue_at) {
+      throw new Error('Expected next_yearly_issue_at to be set after initial invoice');
+    }
+    expect(new Date(afterInitial.next_yearly_issue_at).toISOString()).toBe(
+      '2026-01-31T00:00:00.000Z'
+    );
+
+    const initialIssuance = await db.query.kilo_pass_issuances.findFirst({
+      where: eq(kilo_pass_issuances.stripe_invoice_id, initialInvoiceId),
+    });
+    expect(initialIssuance?.issue_month).toBe('2025-12-01');
+
+    // Cron catch-up fills Jan–Nov 2026 and skips the capped Dec 2026 header, leaving
+    // December free for the next annual renewal's invoice issuance.
+    await runKiloPassYearlyMonthlyBaseCron(db, {
+      now: new Date('2026-12-31T00:00:00.000Z'),
+    });
+
+    const cronDecemberIssuance = await db.query.kilo_pass_issuances.findFirst({
+      where: and(
+        eq(kilo_pass_issuances.kilo_pass_subscription_id, afterInitial.id),
+        eq(kilo_pass_issuances.issue_month, '2026-12-01')
+      ),
+    });
+    expect(cronDecemberIssuance).toBeUndefined();
+
+    const renewalPeriodStartSeconds = Date.parse('2026-12-31T00:00:00.000Z') / 1000;
+    const renewalInvoiceId = `inv_yearly_renewal_${Math.random()}`;
+    const renewalInvoice = makeStripeInvoice({
+      id: renewalInvoiceId,
+      amount_paid_cents: 58_800,
+      period_start_seconds: renewalPeriodStartSeconds,
+      servicePeriodStartSeconds: renewalPeriodStartSeconds,
+      created_seconds: renewalPeriodStartSeconds,
+      paid_seconds: Date.parse('2027-01-01T00:00:00.000Z') / 1000,
+      priceId,
+      subscriptionIdOrExpanded: stripeSubId,
+      metadata: meta,
+      billingReason: 'subscription_cycle',
+    });
+
+    await handleKiloPassInvoicePaid({
+      eventId: `evt_yearly_renewal_${Math.random()}`,
+      invoice: renewalInvoice,
+      stripe: stripe as unknown as Stripe,
+    });
+
+    const renewalIssuance = await db.query.kilo_pass_issuances.findFirst({
+      where: eq(kilo_pass_issuances.stripe_invoice_id, renewalInvoiceId),
+    });
+    expect(renewalIssuance?.issue_month).toBe('2026-12-01');
+
+    const renewalBaseTx = await db.query.credit_transactions.findFirst({
+      where: eq(credit_transactions.stripe_payment_id, renewalInvoiceId),
+    });
+    expect(renewalBaseTx?.amount_microdollars).toBe(49_000_000);
+
+    const afterRenewal = await db.query.kilo_pass_subscriptions.findFirst({
+      where: eq(kilo_pass_subscriptions.stripe_subscription_id, stripeSubId),
+    });
+    expect(afterRenewal?.next_yearly_issue_at).toBeTruthy();
+    if (!afterRenewal?.next_yearly_issue_at) {
+      throw new Error('Expected next_yearly_issue_at to be set after renewal invoice');
+    }
+    expect(new Date(afterRenewal.next_yearly_issue_at).toISOString()).toBe(
+      '2027-01-31T00:00:00.000Z'
+    );
   });
 
   test.each(['none', 'fee', 'proration', 'monthly', 'wrong-tier', 'paginated'] as const)(

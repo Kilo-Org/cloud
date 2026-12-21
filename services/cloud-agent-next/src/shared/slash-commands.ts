@@ -1,10 +1,26 @@
+import type { SlashCommandCatalogStatus, SlashCommandInfo } from '@kilocode/app-shared/cloud-agent';
 import {
   DEFAULT_SLASH_COMMANDS,
   DEFAULT_SLASH_COMMANDS_SOURCE,
-  type SlashCommandInfo,
 } from './default-slash-commands.generated';
 
-export { DEFAULT_SLASH_COMMANDS, DEFAULT_SLASH_COMMANDS_SOURCE, type SlashCommandInfo };
+/**
+ * Catalog bounds shared with the remote CLI catalog
+ * (`packages/cloud-agent-sdk/src/schemas.ts`) and the shared contract in
+ * `@kilocode/app-shared/cloud-agent`. The wrapper build copies only
+ * `src/shared` and `wrapper`, so these values cannot come from a workspace
+ * package at runtime; a parity test in `slash-commands.test.ts` keeps them
+ * equal to the shared contract.
+ */
+export const SLASH_COMMAND_CATALOG_MAX_COMMANDS = 256;
+export const SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES = 512 * 1024;
+
+export {
+  DEFAULT_SLASH_COMMANDS,
+  DEFAULT_SLASH_COMMANDS_SOURCE,
+  type SlashCommandCatalogStatus,
+  type SlashCommandInfo,
+};
 
 const SESSION_SLASH_COMMANDS = [
   {
@@ -13,30 +29,6 @@ const SESSION_SLASH_COMMANDS = [
     hints: [],
   },
 ] satisfies SlashCommandInfo[];
-
-/** Parsed result of "/name rest of the line" from the chat composer. */
-export type SlashCommandInvocation = {
-  command: string;
-  arguments: string;
-};
-
-const SLASH_RE = /^\s*\/([\w.-]+)(?:\s+([\s\S]*))?\s*$/;
-
-/**
- * Parse a chat input string of the form "/<name> [args...]".
- * Returns null if the input is not a slash invocation. Args are joined back
- * into a single string and passed verbatim — kilo handles `$1/$2/$ARGUMENTS`
- * substitution against the command template.
- */
-export function parseSlashInvocation(text: string): SlashCommandInvocation | null {
-  const match = SLASH_RE.exec(text);
-  if (!match) return null;
-  const [, command, rest] = match;
-  return {
-    command,
-    arguments: rest?.trim() ?? '',
-  };
-}
 
 /**
  * Convert a kilo SDK `Command.Info` into the trimmed wire shape.
@@ -59,15 +51,6 @@ export function toSlashCommandInfo(raw: unknown): SlashCommandInfo | null {
   };
 }
 
-/**
- * Catalog bounds shared with the remote CLI catalog
- * (`packages/cloud-agent-sdk/src/schemas.ts`). The cloud-agent path builds its
- * own catalog in the wrapper and now carries skill rows too, so it must respect
- * the same 256-command / 512 KiB limits the composer is sized for.
- */
-export const SLASH_COMMAND_CATALOG_MAX_COMMANDS = 256;
-export const SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES = 512 * 1024;
-
 export type BoundedSlashCommandCatalog = {
   commands: SlashCommandInfo[];
   /** Non-skill rows removed to bring the catalog back inside its bounds. */
@@ -77,17 +60,6 @@ export type BoundedSlashCommandCatalog = {
    * alone are over it. Skills are never truncated, so the caller must report
    * the full catalog instead of hiding skills silently.
    */
-  overLimit: boolean;
-};
-
-/**
- * The bound status a client needs to tell the reader that the catalog the
- * wrapper sent is not the whole catalog: `dropped` non-skill rows are missing,
- * and `overLimit` means the rows kept still exceed a bound because the skill
- * rows alone are over it.
- */
-export type SlashCommandCatalogStatus = {
-  dropped: number;
   overLimit: boolean;
 };
 
@@ -115,44 +87,77 @@ export function slashCommandCatalogStatus(
  * the full catalog instead of hiding skills silently.
  */
 export function boundSlashCommandCatalog(commands: SlashCommandInfo[]): BoundedSlashCommandCatalog {
-  if (isWithinCatalogBounds(commands)) {
-    return { commands, dropped: 0, overLimit: false };
+  const entries: { command: SlashCommandInfo; bytes: number }[] = [];
+  let skillCount = 0;
+  for (const command of commands) {
+    if (command.source === 'skill') skillCount += 1;
+    entries.push({ command, bytes: serializedEntryBytes(command) });
   }
 
-  const skills = commands.filter(command => command.source === 'skill');
-  const nonSkills = commands.filter(command => command.source !== 'skill');
-  const countBudget = Math.max(0, SLASH_COMMAND_CATALOG_MAX_COMMANDS - skills.length);
-  const kept = new Set<SlashCommandInfo>([...skills, ...nonSkills.slice(0, countBudget)]);
-  const bounded = commands.filter(command => kept.has(command));
-
-  while (serializedCatalogBytes(bounded) > SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES) {
-    let dropIndex = -1;
-    for (let index = bounded.length - 1; index >= 0; index -= 1) {
-      if (bounded[index]?.source !== 'skill') {
-        dropIndex = index;
-        break;
-      }
+  const countBudget = Math.max(0, SLASH_COMMAND_CATALOG_MAX_COMMANDS - skillCount);
+  const kept = new Uint8Array(entries.length);
+  let keptCount = 0;
+  let nonSkillCount = 0;
+  // JSON array framing: `[]` is two bytes, and each comma between elements is one byte.
+  let totalBytes = 2;
+  for (const [index, entry] of entries.entries()) {
+    if (entry.command.source !== 'skill') {
+      if (nonSkillCount >= countBudget) continue;
+      nonSkillCount += 1;
     }
-    if (dropIndex === -1) break;
-    bounded.splice(dropIndex, 1);
+    kept[index] = 1;
+    totalBytes += entry.bytes + (keptCount > 0 ? 1 : 0);
+    keptCount += 1;
   }
 
+  for (
+    let scan = entries.length - 1;
+    scan >= 0 && totalBytes > SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES;
+    scan -= 1
+  ) {
+    const entry = entries[scan];
+    if (entry === undefined || kept[scan] === 0 || entry.command.source === 'skill') continue;
+    kept[scan] = 0;
+    totalBytes -= entry.bytes + (keptCount > 1 ? 1 : 0);
+    keptCount -= 1;
+  }
+
+  const bounded =
+    keptCount === commands.length ? commands : commands.filter((_, index) => kept[index] === 1);
   return {
     commands: bounded,
-    dropped: commands.length - bounded.length,
-    overLimit: !isWithinCatalogBounds(bounded),
+    dropped: commands.length - keptCount,
+    overLimit:
+      keptCount > SLASH_COMMAND_CATALOG_MAX_COMMANDS ||
+      totalBytes > SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES,
   };
 }
 
-function isWithinCatalogBounds(commands: SlashCommandInfo[]): boolean {
-  return (
-    commands.length <= SLASH_COMMAND_CATALOG_MAX_COMMANDS &&
-    serializedCatalogBytes(commands) <= SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES
-  );
+function serializedEntryBytes(command: SlashCommandInfo): number {
+  return utf8ByteLength(JSON.stringify(command) ?? 'null');
 }
 
-function serializedCatalogBytes(commands: SlashCommandInfo[]): number {
-  return new TextEncoder().encode(JSON.stringify(commands)).byteLength;
+function utf8ByteLength(value: string): number {
+  let bytes = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x7f) {
+      bytes += 1;
+    } else if (code <= 0x7ff) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+      const next = value.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        index += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
 }
 
 /**

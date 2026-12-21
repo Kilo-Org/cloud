@@ -1,9 +1,25 @@
 /* eslint-disable max-lines -- One module owns the page and lifecycle browser tools; the shared CDP helpers keep their shapes consistent. */
 import { z } from 'zod';
 import { createWebMcpToolCall } from './agent-conversation';
+import {
+  AGENT_TAB_OUTSIDE_GROUP_ERROR,
+  RUN_CODE_UNSUPPORTED_ERROR,
+  ambiguousSelectorError,
+  originPatternMatches,
+  toBrowserOrigin,
+  webMcpCallArgumentError,
+  webMcpCallArgumentsSchema,
+} from './browser-agent-checks';
+import type { AgentReadScope } from './browser-agent-frames';
 import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
-import { pressKeyChord } from './browser-tool-interact-actions';
-import type { BrowserToolDialog, BrowserToolResolvedTarget } from './browser-tool-session';
+import { BROWSER_TOOL_DIALOG_OPEN_ERROR } from './browser-tool-dialog';
+import type {
+  BrowserToolDialog,
+  BrowserToolPageLoadEvent,
+  BrowserToolResolvedTarget,
+  BrowserToolUniqueTarget,
+  BrowserToolViewportState,
+} from './browser-tool-session';
 import { listInspectableTabsWithTabsApi } from './tab-debugger';
 import type {
   BrowserTabInfo,
@@ -13,14 +29,14 @@ import type {
   WebMcpDiscoveryResult,
 } from './tab-debugger';
 import type { WebMcpToolCallEvent } from './agent-conversation';
-import { buildWebMcpToolDefinitions } from './web-mcp-tools';
+import { buildWebMcpToolDefinitions, readableWebMcpTools } from './web-mcp-tools';
 
 /**
- * The ten upstream Playwright MCP page and lifecycle tools the debugger
+ * The eleven upstream Playwright MCP page and lifecycle tools the debugger
  * backend implements. Names are upstream names (no `kilo_` prefix); the
  * executor maps a model-facing `kilo_browser_*` call onto one of these.
- * `browser_webmcp_list` is also handled by the read-only module; both read the
- * same page registration.
+ * `browser_webmcp_list` lives only here, so its discovery hook and origin
+ * scoping apply to every caller.
  */
 export const PAGE_BROWSER_TOOL_NAMES = [
   'browser_close',
@@ -57,8 +73,6 @@ export const BROWSER_TOOL_NO_DIALOG_ERROR = 'No dialog is currently open.';
  * enables `Page.setInterceptFileChooserEnabled`, so no chooser is ever
  * intercepted and this tool has none to answer. The message names that
  * platform limit so the model does not retry after clicking an upload control.
- * The `takeFileChooser` branch below stays for a session that later wires
- * interception; today it is unreachable in production.
  */
 export const BROWSER_TOOL_NO_FILE_CHOOSER_ERROR =
   'browser_file_upload is not available: the Kilo extension does not intercept the page file chooser, so there is no chooser to set files on. This tool cannot be backed by the extension in Chrome or Firefox.';
@@ -67,30 +81,9 @@ export const MAX_BROWSER_EVALUATE_STRING_LENGTH = 8000;
 const DEFAULT_PAGE_LOAD_TIMEOUT_MS = 15_000;
 const PAGE_LOAD_POLL_INTERVAL_MS = 100;
 
-/** The page methods browser_run_code_unsafe backs; anything else is a named tool error. */
-export const RUN_CODE_SUPPORTED_METHODS = [
-  'click',
-  'content',
-  'evaluate',
-  'fill',
-  'goto',
-  'press',
-  'screenshot',
-  'selectOption',
-  'title',
-  'type',
-  'waitForSelector',
-] as const;
-
-export interface BrowserToolFileChooser {
-  readonly backendNodeId?: number;
-  readonly nodeId?: number;
-}
-
 /**
  * The slice of `BrowserToolSession` the page and lifecycle tools need: the CDP
- * command channel, the snapshot ref registry, the buffered dialog and — when
- * the session intercepts one — the pending file chooser. A full
+ * command channel, the snapshot ref registry, and the buffered dialog. A full
  * `BrowserToolSession` satisfies it structurally.
  */
 export interface BrowserToolPageActionSession {
@@ -101,19 +94,55 @@ export interface BrowserToolPageActionSession {
     params?: Record<string, unknown>
   ) => Promise<Record<string, unknown> | undefined>;
   readonly takeDialog: () => BrowserToolDialog | undefined;
-  readonly takeFileChooser?: () => BrowserToolFileChooser | undefined;
+  /**
+   * Calls `listener` when the page opens a dialog. A navigation waits against
+   * it so a dialog that blocks the load ends the wait at once.
+   */
+  readonly watchDialogs?:
+    | ((listener: (dialog: BrowserToolDialog) => void) => () => void)
+    | undefined;
+  /**
+   * Calls `listener` for top-level CDP `Page` load lifecycle events. A session
+   * without it (a minimal fake) falls back to polling `document.readyState`.
+   */
+  readonly watchPageLoad?:
+    | ((listener: (event: BrowserToolPageLoadEvent) => void) => () => void)
+    | undefined;
+  /**
+   * The tab's viewport identity. Every caller view of a tab shares the tab
+   * session's object, so a resize override belongs to the tab. A session
+   * without it (a fake) is its own viewport.
+   */
+  readonly viewportState?: BrowserToolViewportState | undefined;
 }
 
 /** `chrome.tabs` plus the create/remove calls the browser_tabs actions need. */
 export interface BrowserToolPageTabsApi extends BrowserTabsApi {
-  readonly create?: (properties: {
-    readonly url?: string;
-  }) => Promise<BrowserTabInfo> | BrowserTabInfo;
-  readonly remove?: (tabId: number) => Promise<void> | void;
+  readonly create?:
+    | ((properties: {
+        readonly active?: boolean;
+        readonly url?: string;
+      }) => Promise<BrowserTabInfo> | BrowserTabInfo)
+    | undefined;
+  readonly remove?: ((tabId: number) => Promise<void> | void) | undefined;
+}
+
+/** What an agent caller may do with tabs: its grants and its session's group. */
+export interface BrowserAgentAccess {
+  readonly actOrigins: readonly string[];
+  readonly groupTabs?: readonly number[] | undefined;
+  readonly navigateOrigins: readonly string[];
+  readonly readableOrigins: readonly string[];
 }
 
 export interface BrowserToolPageActionOptions {
-  /** WebMCP discovery across frames; wired to the existing WebMCP runtime. */
+  /** Present only for a CLI agent caller: the tab actions enforce the D9 boundary, and the WebMCP list shows only what it may read. */
+  readonly agentScope?: AgentReadScope | undefined;
+  /** Present only for a CLI agent caller: the tab actions enforce the D9 boundary and per-origin grants. */
+  readonly agentAccess?: BrowserAgentAccess | undefined;
+  /** Records a tab the call opened, with the tab that opened it, so the session may use it later. */
+  readonly noteTabCreated?: ((tabId: number, openerTabId: number | undefined) => void) | undefined;
+  /** WebMCP discovery in the tab's top-level document; wired to the existing WebMCP runtime. */
   readonly webMcpDiscover?: (tabId: number) => Promise<WebMcpDiscoveryResult | undefined>;
   /** WebMCP execution by tool name; wired to the existing WebMCP runtime. */
   readonly webMcpExecute?: (event: WebMcpToolCallEvent) => Promise<EvalTabResult>;
@@ -126,8 +155,6 @@ export interface BrowserToolPageActionOptions {
 const stringSchema = z.string();
 const numberSchema = z.coerce.number();
 const booleanSchema = z.boolean();
-const stringArraySchema = z.array(z.string());
-const jsonRecordSchema = z.record(z.string(), z.unknown());
 const integerSchema = z.coerce.number().int();
 
 const cdpRemoteObjectSchema = z.object({
@@ -142,9 +169,15 @@ const cdpExceptionSchema = z.object({ text: z.string() });
 const cdpResolveNodeResponseSchema = z.object({
   object: z.object({ objectId: z.string().optional() }).optional(),
 });
-const cdpScreenshotResponseSchema = z.object({ data: z.string().optional() });
 /** `Page.navigate` sets `errorText` when the navigation could not start or resolve. */
-const cdpNavigateResponseSchema = z.object({ errorText: z.string().optional() });
+const cdpNavigateResponseSchema = z.object({
+  errorText: z.string().optional(),
+  frameId: z.string().optional(),
+  loaderId: z.string().optional(),
+});
+const cdpFrameTreeSchema = z.object({
+  frameTree: z.object({ frame: z.object({ id: z.string() }) }),
+});
 const navigationHistorySchema = z.object({
   currentIndex: z.number(),
   entries: z.array(
@@ -155,10 +188,14 @@ const pageIdentitySchema = z.object({
   title: z.string().optional(),
   url: z.string().optional(),
 });
-const pageScreenshotSchema = z.object({ base64: z.string(), mediaType: z.literal('image/png') });
 
 const fail = (error: string): EvalTabResult => ({ error, ok: false });
 const done = (value: unknown): EvalTabResult => ({ ok: true, value });
+
+const normalizeString = (value: unknown): string => {
+  const result = stringSchema.safeParse(value);
+  return result.success ? result.data : '';
+};
 
 const getStringArgument = (args: Record<string, unknown>, name: string): string | undefined => {
   const parsed = stringSchema.safeParse(args[name]);
@@ -197,24 +234,6 @@ const getIndexArgument = (args: Record<string, unknown>, name: string): number |
   return parsed.success && parsed.data >= 0 ? parsed.data : undefined;
 };
 
-const getStringArrayArgument = (
-  args: Record<string, unknown>,
-  name: string
-): string[] | undefined => {
-  const parsed = stringArraySchema.safeParse(args[name]);
-
-  return parsed.success ? parsed.data : undefined;
-};
-
-const getRecordArgument = (
-  args: Record<string, unknown>,
-  name: string
-): Record<string, unknown> | undefined => {
-  const parsed = jsonRecordSchema.safeParse(args[name]);
-
-  return parsed.success ? parsed.data : undefined;
-};
-
 const getExceptionMessage = (exceptionDetails: unknown): string => {
   const parsed = cdpExceptionSchema.safeParse(exceptionDetails);
 
@@ -229,24 +248,32 @@ const getExceptionMessage = (exceptionDetails: unknown): string => {
  * original length so the model can see how much it did not receive.
  */
 export const serializeBrowserEvaluateResult = (value: unknown): EvalTabResult => {
+  const stringValue = stringSchema.safeParse(value);
+
+  if (stringValue.success) {
+    if (stringValue.data.length > MAX_BROWSER_EVALUATE_STRING_LENGTH) {
+      return done({
+        originalLength: stringValue.data.length,
+        truncated: true,
+        type: 'string',
+        value: stringValue.data.slice(0, MAX_BROWSER_EVALUATE_STRING_LENGTH),
+      });
+    }
+
+    return done(stringValue.data);
+  }
+
+  if (value === undefined) {
+    return { ok: true };
+  }
+
   try {
     JSON.stringify(value);
   } catch {
     return fail('Eval result was not JSON-serializable.');
   }
 
-  const stringValue = stringSchema.safeParse(value);
-
-  if (stringValue.success && stringValue.data.length > MAX_BROWSER_EVALUATE_STRING_LENGTH) {
-    return done({
-      originalLength: stringValue.data.length,
-      truncated: true,
-      type: 'string',
-      value: stringValue.data.slice(0, MAX_BROWSER_EVALUATE_STRING_LENGTH),
-    });
-  }
-
-  return value === undefined ? { ok: true } : done(value);
+  return done(value);
 };
 
 const readEvaluateResponse = (response: Record<string, unknown> | undefined): EvalTabResult => {
@@ -326,6 +353,286 @@ const waitForPageLoad = async (
   }
 };
 
+interface PageLoadWaitResult {
+  readonly error?: string;
+}
+
+interface PageLoadWaiter {
+  readonly dispose: () => void;
+  readonly wait: (options?: {
+    readonly frameId?: string | undefined;
+    readonly ignorePreResponseStopped?: boolean | undefined;
+  }) => Promise<PageLoadWaitResult>;
+}
+
+/**
+ * Arms a `Page` load-event waiter before a navigation command is sent so a
+ * synchronous or fast event emitted while the command is in flight is kept.
+ * Main-frame `frameStartedLoading` resets an earlier completion (an aborted
+ * prior navigation's stop) so only the new load can satisfy the wait.
+ *
+ * Frame-scoped events never match until the target frame is known: a freshly
+ * attached session may not have learned its main frame id yet, and a subframe
+ * event must not complete the main frame's navigation. Completions seen while
+ * the target is unknown are kept per frame and only adopted once the target is
+ * known.
+ */
+const createPageLoadWaiter = (
+  session: BrowserToolPageActionSession,
+  now: () => number,
+  waiterOptions: {
+    readonly frameId?: string | undefined;
+    readonly timeoutMs?: number | undefined;
+  } = {}
+): PageLoadWaiter => {
+  const deadline = now() + (waiterOptions.timeoutMs ?? DEFAULT_PAGE_LOAD_TIMEOUT_MS);
+  let expectedFrameId: string | undefined = waiterOptions.frameId;
+  let mainFrameId: string | undefined = undefined;
+  // Per-frame start counts, so a subframe restart never hides a pre-response main-frame stop.
+  const frameStarts = new Map<string, number>();
+  // Start sequence so a `load` completed before the target frame is known can be invalidated later.
+  let frameStartSequence = 0;
+  const lastFrameStartSequence = new Map<string, number>();
+  const pendingFrameCompletions = new Map<
+    string,
+    { readonly generation: number; readonly kind: BrowserToolPageLoadEvent['kind'] }
+  >();
+  let completed = false;
+  let completedAtGeneration = 0;
+  let completedAtFrameStartSequence = 0;
+  let completedFrameId: string | undefined = undefined;
+  let completedKind: BrowserToolPageLoadEvent['kind'] | undefined = undefined;
+  let finished = false;
+  let finalResult: PageLoadWaitResult = {};
+  let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+  let resolveWait: ((result: PageLoadWaitResult) => void) | undefined = undefined;
+  let stopPageLoad: (() => void) | undefined = undefined;
+  let stopDialogs: (() => void) | undefined = undefined;
+
+  const targetFrameId = (): string | undefined => expectedFrameId ?? mainFrameId;
+
+  const matchesTarget = (
+    frameId: string | undefined,
+    kind: BrowserToolPageLoadEvent['kind']
+  ): boolean => {
+    if (kind === 'load' || kind === 'detached') {
+      return true;
+    }
+
+    if (frameId === undefined) {
+      return false;
+    }
+
+    const target = targetFrameId();
+
+    return target !== undefined && frameId === target;
+  };
+
+  const clearCompletion = (): void => {
+    completed = false;
+    completedAtGeneration = 0;
+    completedAtFrameStartSequence = 0;
+    completedFrameId = undefined;
+    completedKind = undefined;
+  };
+
+  const completionMatchesTarget = (): boolean => {
+    if (
+      !completed ||
+      completedKind === undefined ||
+      !matchesTarget(completedFrameId, completedKind)
+    ) {
+      return false;
+    }
+
+    if (completedKind === 'load' && completedFrameId === undefined) {
+      const target = targetFrameId();
+
+      if (
+        target !== undefined &&
+        (lastFrameStartSequence.get(target) ?? 0) > completedAtFrameStartSequence
+      ) {
+        return false;
+      }
+    }
+
+    return true;
+  };
+
+  const finish = (result: PageLoadWaitResult): void => {
+    if (finished) {
+      return;
+    }
+
+    finished = true;
+    finalResult = result;
+    frameStarts.clear();
+    lastFrameStartSequence.clear();
+    pendingFrameCompletions.clear();
+
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+
+    stopPageLoad?.();
+    stopDialogs?.();
+    stopPageLoad = undefined;
+    stopDialogs = undefined;
+    resolveWait?.(result);
+    resolveWait = undefined;
+  };
+
+  const maybeResolve = (): void => {
+    if (finished || resolveWait === undefined || !completionMatchesTarget()) {
+      return;
+    }
+
+    finish({});
+  };
+
+  const adoptPendingCompletion = (): void => {
+    if (completed && !completionMatchesTarget()) {
+      clearCompletion();
+    }
+
+    if (!completed) {
+      const target = targetFrameId();
+      const pending = target === undefined ? undefined : pendingFrameCompletions.get(target);
+
+      if (target !== undefined && pending !== undefined) {
+        pendingFrameCompletions.delete(target);
+        completed = true;
+        completedAtGeneration = pending.generation;
+        completedAtFrameStartSequence = frameStartSequence;
+        completedFrameId = target;
+        completedKind = pending.kind;
+      }
+    }
+
+    maybeResolve();
+  };
+
+  const onPageLoad = (event: BrowserToolPageLoadEvent): void => {
+    if (finished) {
+      return;
+    }
+
+    if (event.mainFrameId !== undefined) {
+      ({ mainFrameId } = event);
+    }
+
+    if (event.kind === 'detached') {
+      finish({});
+      return;
+    }
+
+    if (event.kind === 'frame-started-loading') {
+      if (event.frameId !== undefined) {
+        const starts = (frameStarts.get(event.frameId) ?? 0) + 1;
+        frameStarts.set(event.frameId, starts);
+        frameStartSequence += 1;
+        lastFrameStartSequence.set(event.frameId, frameStartSequence);
+        pendingFrameCompletions.delete(event.frameId);
+
+        if (
+          completed &&
+          (completedFrameId === event.frameId || matchesTarget(event.frameId, event.kind))
+        ) {
+          clearCompletion();
+        }
+      }
+
+      adoptPendingCompletion();
+      return;
+    }
+
+    const generation = event.frameId === undefined ? 0 : (frameStarts.get(event.frameId) ?? 0);
+
+    if (matchesTarget(event.frameId, event.kind)) {
+      completed = true;
+      completedAtGeneration = generation;
+      completedAtFrameStartSequence = frameStartSequence;
+      completedFrameId = event.frameId;
+      completedKind = event.kind;
+      maybeResolve();
+    } else if (targetFrameId() === undefined && event.frameId !== undefined) {
+      pendingFrameCompletions.set(event.frameId, { generation, kind: event.kind });
+    }
+
+    if (!finished) {
+      adoptPendingCompletion();
+    }
+  };
+
+  stopPageLoad = session.watchPageLoad?.(onPageLoad);
+  stopDialogs = session.watchDialogs?.(() => {
+    finish({ error: BROWSER_TOOL_DIALOG_OPEN_ERROR });
+  });
+
+  const dispose = (): void => {
+    if (finished) {
+      return;
+    }
+
+    finished = true;
+    frameStarts.clear();
+    lastFrameStartSequence.clear();
+    pendingFrameCompletions.clear();
+
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+
+    stopPageLoad?.();
+    stopDialogs?.();
+    stopPageLoad = undefined;
+    stopDialogs = undefined;
+    resolveWait = undefined;
+  };
+
+  const wait: PageLoadWaiter['wait'] = options => {
+    if (options?.frameId !== undefined) {
+      expectedFrameId = options.frameId;
+    }
+
+    adoptPendingCompletion();
+
+    if (finished) {
+      return Promise.resolve(finalResult);
+    }
+
+    if (
+      options?.ignorePreResponseStopped === true &&
+      completed &&
+      completedKind === 'frame-stopped-loading' &&
+      completedAtGeneration === 0
+    ) {
+      // A stop observed before the cross-document navigate response belongs to a prior aborted navigation.
+      clearCompletion();
+    }
+
+    if (completionMatchesTarget()) {
+      finish({});
+      return Promise.resolve({});
+    }
+
+    // eslint-disable-next-line promise/avoid-new -- a timeout race has no other primitive
+    return new Promise<PageLoadWaitResult>(resolve => {
+      resolveWait = resolve;
+      timer = setTimeout(
+        () => {
+          finish({});
+        },
+        Math.max(0, deadline - now())
+      );
+    });
+  };
+
+  return { dispose, wait };
+};
+
 const readPageIdentity = async (
   session: BrowserToolPageActionSession
 ): Promise<{ readonly title: string; readonly url: string }> => {
@@ -342,24 +649,53 @@ const readPageIdentity = async (
   }
 };
 
+interface NavigationResult {
+  readonly errorText?: string;
+  readonly frameId?: string;
+  readonly loaderId?: string;
+}
+
 /**
  * Starts a `Page.navigate` and returns its `errorText` when the browser could
  * not load the URL (a network or protocol-level failure). Upstream reports that
- * as a tool error instead of the previous page's identity.
+ * as a tool error instead of the previous page's identity. `loaderId` is empty
+ * for a same-document navigation; `frameId` names the frame the browser
+ * navigated.
  */
 const navigateToUrl = async (
   session: BrowserToolPageActionSession,
   url: string
-): Promise<string | undefined> => {
+): Promise<NavigationResult> => {
   const parsed = cdpNavigateResponseSchema.safeParse(await session.send('Page.navigate', { url }));
-  const errorText = parsed.success ? parsed.data.errorText : undefined;
 
-  return errorText === undefined || errorText.trim() === '' ? undefined : errorText;
+  if (!parsed.success) {
+    return {};
+  }
+
+  const { errorText, frameId, loaderId } = parsed.data;
+  const failed = errorText !== undefined && errorText.trim() !== '';
+
+  return {
+    ...(failed ? { errorText } : {}),
+    ...(frameId === undefined ? {} : { frameId }),
+    ...(loaderId === undefined ? {} : { loaderId }),
+  };
+};
+
+const resolveMainFrameId = async (
+  session: BrowserToolPageActionSession
+): Promise<string | undefined> => {
+  try {
+    const parsed = cdpFrameTreeSchema.safeParse(await session.send('Page.getFrameTree'));
+    return parsed.success ? parsed.data.frameTree.frame.id : undefined;
+  } catch {
+    return undefined;
+  }
 };
 
 const resolveElementObjectId = async (
   session: BrowserToolPageActionSession,
-  resolved: BrowserToolResolvedTarget
+  resolved: BrowserToolUniqueTarget
 ): Promise<string | undefined> => {
   const response = await session.send(
     'DOM.resolveNode',
@@ -389,6 +725,10 @@ const evaluateFunctionInPage = async (
 
   const resolved = await session.resolveTarget(target);
 
+  if (resolved?.kind === 'ambiguous') {
+    return fail(ambiguousSelectorError(resolved.matches));
+  }
+
   if (resolved === undefined) {
     return fail(`Element was not found for target: ${target}`);
   }
@@ -409,184 +749,15 @@ const evaluateFunctionInPage = async (
   );
 };
 
-const clickExpression = (selector: string): string =>
-  `(() => { const element = document.querySelector(${JSON.stringify(selector)}); if (element === null) { throw new Error('No element matches selector: ' + ${JSON.stringify(selector)}); } element.click(); return true; })()`;
-
-const fillExpression = (selector: string, value: string): string =>
-  `(() => { const element = document.querySelector(${JSON.stringify(selector)}); if (element === null) { throw new Error('No element matches selector: ' + ${JSON.stringify(selector)}); } const proto = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set; if (setter) { setter.call(element, ${JSON.stringify(value)}); } else { element.value = ${JSON.stringify(value)}; } element.dispatchEvent(new Event('input', { bubbles: true })); element.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`;
-
-const focusExpression = (selector: string): string =>
-  `(() => { const element = document.querySelector(${JSON.stringify(selector)}); if (element === null) { throw new Error('No element matches selector: ' + ${JSON.stringify(selector)}); } element.focus(); return true; })()`;
-
-const selectOptionExpression = (selector: string, values: readonly string[]): string =>
-  `(() => { const element = document.querySelector(${JSON.stringify(selector)}); if (!(element instanceof HTMLSelectElement)) { throw new Error('Element is not a select: ' + ${JSON.stringify(selector)}); } const wanted = ${JSON.stringify(values)}.map(String); for (const option of element.options) { option.selected = wanted.includes(option.value) || wanted.includes((option.textContent ?? '').trim()); } element.dispatchEvent(new Event('input', { bubbles: true })); element.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`;
-
-const waitForSelectorExpression = (selector: string): string =>
-  `document.querySelector(${JSON.stringify(selector)}) !== null`;
-
 /**
- * The `page` argument browser_run_code_unsafe hands the snippet, backed by the
- * session's CDP primitives. Every method the extension cannot back reports a
- * tool error naming the method instead of failing as an undefined call.
+ * Viewports a resize already overrode, so a later resize clears the old
+ * override first. The key is the tab's shared viewport identity, so a resize
+ * from one caller view and the tab's own session agree.
  */
-const createRunCodePage = (
-  session: BrowserToolPageActionSession,
-  now: () => number
-  // oxlint-disable-next-line anti-slop/no-unknown-returns -- the page facade surfaces the page's own untyped values to the snippet by contract.
-): Record<string, (...args: never[]) => Promise<unknown>> => {
-  const handlers = {
-    async click(selector: string): Promise<void> {
-      await runPageExpression(session, clickExpression(selector));
-    },
-    // oxlint-disable-next-line anti-slop/no-unknown-returns -- the page facade hands the snippet the page's own untyped value
-    content(): Promise<unknown> {
-      return runPageExpression(session, 'document.documentElement.outerHTML');
-    },
-    // oxlint-disable-next-line anti-slop/no-unknown-returns -- the page facade hands the snippet the page's own untyped value
-    evaluate(handler: unknown, argument?: unknown): Promise<unknown> {
-      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- the facade accepts a handler function or pre-stringified source; a function is serialized
-      const source = typeof handler === 'function' ? handler.toString() : String(handler);
+const resizedViewports = new WeakSet<object>();
 
-      return runPageExpression(
-        session,
-        `(${source})(${JSON.stringify(argument === undefined ? null : argument)})`
-      );
-    },
-    async fill(selector: string, value: string): Promise<void> {
-      await runPageExpression(session, fillExpression(selector, value));
-    },
-    async goto(url: string): Promise<{ readonly title: string; readonly url: string }> {
-      const navigationError = await navigateToUrl(session, url);
-
-      if (navigationError !== undefined) {
-        throw new Error(`page.goto could not load ${url}: ${navigationError}`);
-      }
-
-      await waitForPageLoad(session, now);
-
-      return readPageIdentity(session);
-    },
-    async press(key: string): Promise<void> {
-      const pressed = await pressKeyChord(session, key);
-
-      if (!pressed.ok) {
-        throw new Error(pressed.error);
-      }
-    },
-    async screenshot(): Promise<z.infer<typeof pageScreenshotSchema>> {
-      const response = await session.send('Page.captureScreenshot', { format: 'png' });
-      const parsed = cdpScreenshotResponseSchema.safeParse(response);
-
-      return { base64: parsed.success ? (parsed.data.data ?? '') : '', mediaType: 'image/png' };
-    },
-    async selectOption(selector: string, values: string | readonly string[]): Promise<void> {
-      await runPageExpression(
-        session,
-        selectOptionExpression(selector, Array.isArray(values) ? values : [values])
-      );
-    },
-    // oxlint-disable-next-line anti-slop/no-unknown-returns -- the page facade hands the snippet the page's own untyped value
-    title(): Promise<unknown> {
-      return runPageExpression(session, 'document.title');
-    },
-    async type(selector: string, text: string): Promise<void> {
-      await runPageExpression(session, focusExpression(selector));
-      await session.send('Input.insertText', { text });
-    },
-    async waitForSelector(
-      selector: string,
-      options?: { readonly timeout?: number }
-    ): Promise<void> {
-      const requested = options?.timeout;
-      const timeoutMs =
-        // oxlint-disable-next-line anti-slop/no-runtime-typeof -- snippet-authored options are untyped; validate the timeout before clamping it
-        typeof requested === 'number' && Number.isFinite(requested) && requested > 0
-          ? Math.min(requested, DEFAULT_PAGE_LOAD_TIMEOUT_MS)
-          : DEFAULT_PAGE_LOAD_TIMEOUT_MS;
-      const start = now();
-
-      for (;;) {
-        // eslint-disable-next-line no-await-in-loop -- polling a page condition is inherently sequential
-        if ((await runPageExpression(session, waitForSelectorExpression(selector))) === true) {
-          return;
-        }
-
-        if (now() - start >= timeoutMs) {
-          throw new Error(`Timed out waiting for selector: ${selector}`);
-        }
-
-        // eslint-disable-next-line no-await-in-loop -- polling a page condition is inherently sequential
-        await sleep(PAGE_LOAD_POLL_INTERVAL_MS);
-      }
-    },
-  };
-
-  // oxlint-disable-next-line anti-slop/no-known-value-widening -- the run-code page is a deliberately open facade; unknown members throw at access time.
-  return new Proxy(handlers, {
-    get: (target, property, receiver) => {
-      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- a Proxy get trap receives arbitrary string or symbol keys; there is no schema to parse
-      if (typeof property === 'symbol' || property === 'then') {
-        return;
-      }
-
-      if (Object.hasOwn(target, property)) {
-        // oxlint-disable-next-line anti-slop/no-reflect-get, typescript-eslint/no-unsafe-return -- a Proxy get trap has no direct member access for a runtime key
-        return Reflect.get(target, property, receiver);
-      }
-
-      throw new Error(
-        `page.${property} is not supported by the Kilo extension. Supported methods: ${RUN_CODE_SUPPORTED_METHODS.join(', ')}.`
-      );
-    },
-  });
-};
-
-// oxlint-disable-next-line anti-slop/no-unknown-returns -- the snippet resolves to the page's own JSON value; the shared serializer guards the result
-type RunCodeSnippet = (page: unknown) => Promise<unknown>;
-
-const runCodeUnsafe = async (
-  session: BrowserToolPageActionSession,
-  args: Record<string, unknown>,
-  now: () => number
-): Promise<EvalTabResult> => {
-  const code = getStringArgument(args, 'code');
-  const filename = getStringArgument(args, 'filename');
-
-  if (code === undefined || code.trim() === '') {
-    return filename === undefined || filename === ''
-      ? fail('browser_run_code_unsafe requires a code argument.')
-      : fail(
-          'browser_run_code_unsafe cannot load code from a file: the Kilo extension has no workspace filesystem. Pass the code inline as a function of `page`.'
-        );
-  }
-
-  let compiled: RunCodeSnippet | undefined = undefined;
-
-  try {
-    // The snippet is model-authored and RCE-equivalent by contract; it runs in the extension runtime with a page object backed by the session primitives.
-    // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval, typescript-eslint/no-unsafe-call, typescript-eslint/no-unsafe-member-access, typescript-eslint/no-unsafe-type-assertion
-    const AsyncFunctionConstructor = Object.getPrototypeOf(async () => {}).constructor as new (
-      ...parameters: string[]
-    ) => RunCodeSnippet;
-
-    compiled = new AsyncFunctionConstructor('page', `return await (${code})(page);`);
-  } catch (error) {
-    return fail(
-      `browser_run_code_unsafe could not compile the snippet: ${error instanceof Error ? error.message : 'unknown error'}`
-    );
-  }
-
-  try {
-    return serializeBrowserEvaluateResult(await compiled(createRunCodePage(session, now)));
-  } catch (error) {
-    return fail(
-      `browser_run_code_unsafe failed: ${error instanceof Error ? error.message : 'unknown error'}`
-    );
-  }
-};
-
-/** Sessions a resize already overrode, so a later resize clears the old override first. */
-const resizedSessions = new WeakSet<BrowserToolPageActionSession>();
+const viewportKeyOf = (session: BrowserToolPageActionSession): object =>
+  session.viewportState ?? session;
 
 const runNavigate = async (
   session: BrowserToolPageActionSession,
@@ -599,15 +770,39 @@ const runNavigate = async (
     return fail('browser_navigate needs a url.');
   }
 
-  const navigationError = await navigateToUrl(session, url);
+  const waiter =
+    session.watchPageLoad === undefined ? undefined : createPageLoadWaiter(session, now);
 
-  if (navigationError !== undefined) {
-    return fail(`browser_navigate could not load ${url}: ${navigationError}`);
+  try {
+    const navigation = await navigateToUrl(session, url);
+
+    if (navigation.errorText !== undefined) {
+      return fail(`browser_navigate could not load ${url}: ${navigation.errorText}`);
+    }
+
+    if (waiter === undefined) {
+      await waitForPageLoad(session, now);
+    } else {
+      // A loaderId-less response is usually a same-document navigation: the
+      // Previous document's readyState is already complete, so wait for the
+      // Navigation event instead of sampling it.
+      const frameId = navigation.frameId ?? (await resolveMainFrameId(session));
+      const waitResult = await waiter.wait({
+        frameId,
+        ...(navigation.loaderId !== undefined && navigation.loaderId !== ''
+          ? { ignorePreResponseStopped: true }
+          : {}),
+      });
+
+      if (waitResult.error !== undefined) {
+        return fail(waitResult.error);
+      }
+    }
+
+    return done(await readPageIdentity(session));
+  } finally {
+    waiter?.dispose();
   }
-
-  await waitForPageLoad(session, now);
-
-  return done(await readPageIdentity(session));
 };
 
 const runNavigateBack = async (
@@ -627,14 +822,35 @@ const runNavigateBack = async (
     return fail('There is no previous page in the history.');
   }
 
-  await session.send('Page.navigateToHistoryEntry', { entryId: previous.id });
-  await waitForPageLoad(session, now);
-  const identity = await readPageIdentity(session);
+  const mainFrameId =
+    session.watchPageLoad === undefined ? undefined : await resolveMainFrameId(session);
+  const waiter =
+    session.watchPageLoad === undefined
+      ? undefined
+      : createPageLoadWaiter(session, now, { frameId: mainFrameId });
 
-  return done({
-    title: identity.title === '' ? (previous.title ?? '') : identity.title,
-    url: identity.url === '' ? (previous.url ?? '') : identity.url,
-  });
+  try {
+    await session.send('Page.navigateToHistoryEntry', { entryId: previous.id });
+
+    if (waiter === undefined) {
+      await waitForPageLoad(session, now);
+    } else {
+      const waitResult = await waiter.wait({ frameId: mainFrameId });
+
+      if (waitResult.error !== undefined) {
+        return fail(waitResult.error);
+      }
+    }
+
+    const identity = await readPageIdentity(session);
+
+    return done({
+      title: identity.title === '' ? (previous.title ?? '') : identity.title,
+      url: identity.url === '' ? (previous.url ?? '') : identity.url,
+    });
+  } finally {
+    waiter?.dispose();
+  }
 };
 
 const runResize = async (
@@ -648,7 +864,9 @@ const runResize = async (
     return fail('browser_resize needs positive finite width and height.');
   }
 
-  if (resizedSessions.has(session)) {
+  const viewportKey = viewportKeyOf(session);
+
+  if (resizedViewports.has(viewportKey)) {
     await session.send('Emulation.clearDeviceMetricsOverride');
   }
 
@@ -658,7 +876,7 @@ const runResize = async (
     mobile: false,
     width,
   });
-  resizedSessions.add(session);
+  resizedViewports.add(viewportKey);
 
   return done({ height, width });
 };
@@ -681,36 +899,8 @@ const runHandleDialog = async (
     ...(promptText === undefined ? {} : { promptText }),
   });
 
-  return done({ accepted: accept, message: dialog.message, type: dialog.type });
-};
-
-const runFileUpload = async (
-  session: BrowserToolPageActionSession,
-  args: Record<string, unknown>
-): Promise<EvalTabResult> => {
-  const paths = getStringArrayArgument(args, 'paths');
-  const chooser = session.takeFileChooser?.();
-
-  if (chooser === undefined) {
-    return fail(BROWSER_TOOL_NO_FILE_CHOOSER_ERROR);
-  }
-
-  let reference: { readonly backendNodeId?: number; readonly nodeId?: number } | undefined =
-    undefined;
-
-  if (chooser.backendNodeId !== undefined) {
-    reference = { backendNodeId: chooser.backendNodeId };
-  } else if (chooser.nodeId !== undefined) {
-    reference = { nodeId: chooser.nodeId };
-  }
-
-  if (reference === undefined) {
-    return fail(BROWSER_TOOL_NO_FILE_CHOOSER_ERROR);
-  }
-
-  await session.send('DOM.setFileInputFiles', { files: paths ?? [], ...reference });
-
-  return paths === undefined ? done({ cancelled: true }) : done({ files: paths });
+  // The message was shown with the modal state, to a caller allowed to read it; echoing it here would show it to all.
+  return done({ accepted: accept, type: dialog.type });
 };
 
 const runEvaluate = async (
@@ -766,6 +956,57 @@ const closeTab = async (
   return done('Closed the tab.');
 };
 
+const grantsOrigin = (origins: readonly string[], url: string | undefined): boolean => {
+  const origin = toBrowserOrigin(url);
+
+  return origin !== undefined && origins.some(pattern => originPatternMatches(pattern, origin));
+};
+
+/**
+ * The tabs an agent caller can reach, which is the D9 boundary: its session's
+ * group (the tabs the user dragged in or shared). Acting on any other tab is
+ * refused, and a grant for that origin is not an allowance, so listing one
+ * would only report the user's other tabs — with their count — and hand out an
+ * index that select and close must refuse. A panel caller reaches every tab.
+ */
+const reachableTabs = (
+  tabs: readonly InspectableTab[],
+  access: BrowserAgentAccess | undefined
+): readonly InspectableTab[] =>
+  access === undefined ? tabs : tabs.filter(tab => access.groupTabs?.includes(tab.id) === true);
+
+type ReachableTabResolution =
+  | { readonly ok: true; readonly tab: InspectableTab }
+  | { readonly error: string; readonly ok: false };
+
+/**
+ * The tab at a listed index. `list` numbers only the reachable tabs, so select
+ * and close resolve the same way. Every index past that list is one refusal
+ * when the caller is an agent: a different answer for a browser tab the list
+ * omits would report how many tabs the browser holds. Without agent access
+ * the list is the browser's, so a past index names nothing.
+ */
+const reachableTabAt = (
+  tabs: readonly InspectableTab[],
+  access: BrowserAgentAccess | undefined,
+  index: number
+): ReachableTabResolution => {
+  const tab = reachableTabs(tabs, access)[index];
+
+  if (tab !== undefined) {
+    return { ok: true, tab };
+  }
+
+  return access === undefined
+    ? { error: `No tab at index ${String(index)}.`, ok: false }
+    : { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false };
+};
+
+/**
+ * The tab tools: `list` reports the tabs this caller may reach, `select` and
+ * `close` address that same list by index, and `new` opens a tab behind the
+ * user's.
+ */
 const runTabs = async (
   args: Record<string, unknown>,
   session: BrowserToolPageActionSession | undefined,
@@ -784,14 +1025,27 @@ const runTabs = async (
       return fail('The browser tab API is unavailable.');
     }
 
-    return done({
-      tabs: tabs.map((tab, index) => ({
-        index,
-        selected: tab.id === options.tabId,
-        title: tab.title,
-        url: tab.url,
-      })),
-    });
+    // The index counts only the tabs this caller can reach, so a listed index is always one it may select or close.
+    const listed = reachableTabs(tabs, options.agentAccess).map((tab, index) => ({
+      index,
+      selected: tab.id === options.tabId,
+      title: tab.title,
+      url: tab.url,
+    }));
+
+    // An agent reads Playwright MCP's own list shape, `- 1: (current) [Title](url)`.
+    // One prompt then works on either backend, and the list costs lines instead of JSON per tab.
+    // The panel keeps the tab objects it renders from.
+    return done(
+      options.agentAccess === undefined
+        ? { tabs: listed }
+        : listed
+            .map(
+              tab =>
+                `- ${String(tab.index)}: ${tab.selected ? '(current) ' : ''}[${tab.title}](${tab.url})`
+            )
+            .join('\n')
+    );
   }
 
   if (action === 'new') {
@@ -802,7 +1056,21 @@ const runTabs = async (
     }
 
     const url = getStringArgument(args, 'url');
-    const tab = await create(url === undefined ? {} : { url });
+
+    if (
+      options.agentAccess !== undefined &&
+      url !== undefined &&
+      !grantsOrigin(options.agentAccess.navigateOrigins, url)
+    ) {
+      return fail(`Opening a tab at ${url} needs a navigate grant for that origin (blocked).`);
+    }
+
+    // A tool call never takes the user's foreground: the tab opens behind the one they are looking at (D9).
+    const tab = await create(url === undefined ? { active: false } : { active: false, url });
+
+    if (tab?.id !== undefined) {
+      options.noteTabCreated?.(tab.id, options.tabId);
+    }
 
     return done({
       selected: true,
@@ -818,13 +1086,14 @@ const runTabs = async (
 
     if (index !== undefined) {
       const tabs = await listInspectableTabs(options.tabsApi);
-      const tab = tabs?.[index];
+      const found =
+        tabs === undefined ? undefined : reachableTabAt(tabs, options.agentAccess, index);
 
-      if (tab === undefined) {
-        return fail(`No tab at index ${String(index)}.`);
+      if (found === undefined || !found.ok) {
+        return fail(found?.error ?? `No tab at index ${String(index)}.`);
       }
 
-      tabId = tab.id;
+      tabId = found.tab.id;
     }
 
     if (tabId === undefined) {
@@ -847,11 +1116,13 @@ const runTabs = async (
     }
 
     const tabs = await listInspectableTabs(options.tabsApi);
-    const tab = tabs?.[index];
+    const found = tabs === undefined ? undefined : reachableTabAt(tabs, options.agentAccess, index);
 
-    if (tab === undefined) {
-      return fail(`No tab at index ${String(index)}.`);
+    if (found === undefined || !found.ok) {
+      return fail(found?.error ?? `No tab at index ${String(index)}.`);
     }
+
+    const { tab } = found;
 
     const update = options.tabsApi?.update?.bind(options.tabsApi);
 
@@ -888,7 +1159,7 @@ const runWebMcpList = async (options: BrowserToolPageActionOptions): Promise<Eva
   }
 
   return done({
-    tools: discovery.tools.map(tool => ({
+    tools: readableWebMcpTools(discovery.tools, options.agentScope?.readableOrigins).map(tool => ({
       description: tool.description,
       inputSchema: tool.inputSchema,
       name: tool.name,
@@ -906,11 +1177,13 @@ const runWebMcpCall = async (
     return fail('WebMCP API is unavailable.');
   }
 
-  const name = getStringArgument(args, 'name');
+  const parsed = webMcpCallArgumentsSchema.safeParse(args);
 
-  if (name === undefined || name === '') {
-    return fail('browser_webmcp_call needs a tool name.');
+  if (!parsed.success) {
+    return fail(webMcpCallArgumentError(parsed.error));
   }
+
+  const { name } = parsed.data;
 
   if (options.tabId === undefined) {
     return fail(BROWSER_TOOL_NO_SELECTED_TAB_ERROR);
@@ -922,20 +1195,56 @@ const runWebMcpCall = async (
     return fail('WebMCP discovery returned an invalid result.');
   }
 
+  // The route came from a listing this call made, so a descriptor registered since is judged here too: the page controls the descriptor, and execution happens in the tab's own document.
+  const getTab = options.tabsApi?.get?.bind(options.tabsApi);
+  let tab: BrowserTabInfo | undefined = undefined;
+
+  if (getTab !== undefined) {
+    try {
+      tab = await getTab(options.tabId);
+    } catch {
+      tab = undefined;
+    }
+  }
+
+  const tabOrigin = toBrowserOrigin(tab?.url);
   const { routes } = buildWebMcpToolDefinitions({
     documentId: discovery.documentId,
     tabId: options.tabId,
+    tabOrigin,
     tools: discovery.tools,
   });
   const route = routes.get(name);
 
   if (route === undefined) {
-    return fail(`WebMCP tool "${name}" is not available. Call kilo_browser_webmcp_list first.`);
+    const claimedTool = discovery.tools.find(tool => normalizeString(tool.name) === name);
+    const claimedOrigin = normalizeString(claimedTool?.origin);
+
+    // Discovery and execution run in the tab's top-level document, so a tool that names no origin is not one this call can safely bind to a page.
+    if (claimedTool !== undefined && claimedOrigin.trim() === '') {
+      return fail(
+        `WebMCP tool "${name}" does not name the origin it belongs to, so the call was refused.`
+      );
+    }
+
+    if (claimedTool !== undefined && tabOrigin === undefined) {
+      return fail(
+        `WebMCP tool "${name}" reports origin ${claimedOrigin}, but the tab's own origin cannot be read, so the call was refused.`
+      );
+    }
+
+    if (claimedTool !== undefined && tabOrigin !== claimedOrigin) {
+      return fail(
+        `WebMCP tool "${name}" reports origin ${claimedOrigin} but runs in the tab's own document (${tabOrigin}), so the call was refused.`
+      );
+    }
+
+    return fail(`WebMCP tool "${name}" is not available. List the page's WebMCP tools first.`);
   }
 
   const result = await options.webMcpExecute(
     createWebMcpToolCall({
-      arguments: getRecordArgument(args, 'params') ?? {},
+      arguments: parsed.data.params ?? {},
       definitionSignature: route.definitionSignature,
       documentId: route.documentId,
       name,
@@ -1015,13 +1324,13 @@ export const runPageBrowserTool = async (
         return await runHandleDialog(session, args);
       }
       case 'browser_file_upload': {
-        return await runFileUpload(session, args);
+        return fail(BROWSER_TOOL_NO_FILE_CHOOSER_ERROR);
       }
       case 'browser_evaluate': {
         return await runEvaluate(session, args);
       }
       case 'browser_run_code_unsafe': {
-        return await runCodeUnsafe(session, args, now);
+        return fail(RUN_CODE_UNSUPPORTED_ERROR);
       }
       default: {
         return fail(`${name} is not a page browser tool.`);
@@ -1035,18 +1344,24 @@ export const runPageBrowserTool = async (
 };
 
 /**
- * Clears the device-metrics override a resize applied to this session. The
- * wiring calls it when it disposes a session so a resized tab returns to its
+ * Clears the device-metrics override a resize applied to this tab. The wiring
+ * calls it when it disposes a tab's session so a resized tab returns to its
  * natural viewport.
  */
 export const clearBrowserToolResize = async (
   session: BrowserToolPageActionSession | undefined
 ): Promise<void> => {
-  if (session === undefined || !resizedSessions.has(session)) {
+  if (session === undefined) {
     return;
   }
 
-  resizedSessions.delete(session);
+  const viewportKey = viewportKeyOf(session);
+
+  if (!resizedViewports.has(viewportKey)) {
+    return;
+  }
+
+  resizedViewports.delete(viewportKey);
 
   try {
     await session.send('Emulation.clearDeviceMetricsOverride');

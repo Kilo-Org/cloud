@@ -2,19 +2,23 @@ import 'server-only';
 
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { pool } from '@kilocode/web-shared/lib/drizzle';
+import { isSecretUnavailableError } from '@kilocode/web-shared/lib/server-secret';
 import { getVercelExecutionRegion } from '@kilocode/worker-utils/vercel-execution-region';
-import type { MicrodollarUsage } from '@kilocode/db/schema';
-import type { UsageRecordWriteOutcome } from './processUsage.types';
+import { CLASSIFICATION_SOURCE_CODES, ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
+import type { RoutingUsageMetadata } from '@kilocode/usage-contracts';
+import type { CoreUsage, UsageMetaData, UsageRecordWriteOutcome } from './processUsage.types';
+import { autoModelTier } from './auto-model';
+import { routingLookupFields } from './routing-usage-lookups';
 
 export type UsageRecordObservationContext = {
   entrypoint: 'gateway' | 'writer_endpoint' | 'unknown';
-  writer_caller: 'queue' | 'queue_vercel' | 'region_handoff' | 'unknown';
+  writer_caller: 'queue' | 'region_handoff' | 'unknown';
 };
 
 function completionSuccessSampleRate(): number {
   const vercelEnv = process.env.VERCEL_ENV;
   if (vercelEnv !== 'production') {
-    if (process.env.VERCEL_TARGET_ENV === 'staging' || vercelEnv) return 1;
+    if (vercelEnv) return 1;
     if (process.env.NODE_ENV !== 'production') return 1;
   }
   const raw = process.env.USAGE_RECORD_COMPLETION_SAMPLE_RATE;
@@ -23,11 +27,118 @@ function completionSuccessSampleRate(): number {
   return Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : 1;
 }
 
+type RoutingCoverageMetadata = RoutingUsageMetadata & Pick<UsageMetaData, 'auto_model'>;
+type RoutingField = keyof RoutingUsageMetadata;
+
+const classifierFields = [
+  'context_complexity',
+  'reasoning_complexity',
+  'risk_level',
+  'execution_mode',
+  'requires_tools',
+] as const satisfies readonly RoutingField[];
+
+const rankingFields = [
+  'fresh_pick_mode',
+  'routing_mode_setting',
+  'routing_mode_source',
+  'fresh_pick_model',
+  'routing_candidates',
+  'routing_candidate_count',
+] as const satisfies readonly RoutingField[];
+
+function routingFieldCoverage(model: CoreUsage['model'], metadata: RoutingCoverageMetadata) {
+  const { auto_model, routing_outcome, classification_source, model_switched, switch_reason } =
+    metadata;
+  const tier = autoModelTier(auto_model);
+  if (
+    tier === null ||
+    model === 'auto-routing/classifier' ||
+    routing_outcome === ROUTING_OUTCOME_CODES.unavailable
+  )
+    return {};
+
+  // Use the same bounds as the persisted dictionary keys, including for HTTP-writer input.
+  const fields = { ...metadata, ...routingLookupFields(metadata) };
+  const hasDecision =
+    routing_outcome === ROUTING_OUTCOME_CODES.auto ||
+    fields.picked_model !== null ||
+    fields.picked_variant !== null ||
+    fields.routing_table_version !== null ||
+    fields.fresh_pick_variant !== null ||
+    fields.routing_mode_override !== null ||
+    classification_source !== null ||
+    model_switched !== null ||
+    switch_reason !== null ||
+    rankingFields.some(field => fields[field] !== null);
+  const hasLabels = fields.task_type !== null || fields.subtask_type !== null;
+  const hasClassification =
+    classification_source !== CLASSIFICATION_SOURCE_CODES.sticky &&
+    (classification_source === CLASSIFICATION_SOURCE_CODES.fresh ||
+      classification_source === CLASSIFICATION_SOURCE_CODES.cache ||
+      classifierFields.some(field => fields[field] !== null) ||
+      (routing_outcome === ROUTING_OUTCOME_CODES.fallback && !hasDecision && hasLabels));
+
+  // All-null routing metadata cannot establish coverage for legacy deliveries.
+  if (routing_outcome === null && !hasDecision && !hasClassification && !hasLabels) return {};
+
+  const expected: RoutingField[] = ['routing_outcome'];
+  if (hasDecision || hasClassification || hasLabels) expected.push('task_type', 'subtask_type');
+  if (hasDecision) {
+    expected.push(
+      'picked_model',
+      'routing_table_version',
+      'classification_source',
+      ...rankingFields
+    );
+  }
+  if (hasClassification) expected.push(...classifierFields);
+  const { picked_model, fresh_pick_model, picked_variant, fresh_pick_variant, routing_candidates } =
+    fields;
+  const retainedIncumbent =
+    (picked_model !== null && fresh_pick_model !== null && picked_model !== fresh_pick_model) ||
+    (picked_variant !== null &&
+      fresh_pick_variant !== null &&
+      picked_variant !== fresh_pick_variant);
+  if (
+    model_switched !== null ||
+    switch_reason !== null ||
+    retainedIncumbent ||
+    classification_source === CLASSIFICATION_SOURCE_CODES.sticky
+  )
+    expected.push('model_switched');
+  if (model_switched === true || switch_reason !== null) expected.push('switch_reason');
+  // An omitted candidate could be the winner. The list can prove a variant is expected
+  // only when it covers the full ranking and every candidate has a variant.
+  if (
+    fresh_pick_variant !== null ||
+    (routing_candidates !== null &&
+      routing_candidates.length > 0 &&
+      routing_candidates.length === fields.routing_candidate_count &&
+      routing_candidates.every(candidate => candidate.variant !== null))
+  )
+    expected.push('fresh_pick_variant');
+  if (
+    fields.routing_mode_override !== null ||
+    (fields.routing_mode_setting !== null &&
+      fields.fresh_pick_mode !== null &&
+      fields.routing_mode_setting !== fields.fresh_pick_mode)
+  )
+    expected.push('routing_mode_override');
+
+  return {
+    auto_routing_tier: tier,
+    routing_fields_expected: expected,
+    routing_fields_missing: expected.filter(field => fields[field] === null),
+  };
+}
+
 /** Persistence completion signals shared by direct gateway writes and the HTTP writer. */
 export async function observeUsageRecordCompletion(
-  usage: Pick<MicrodollarUsage, 'id' | 'created_at'>,
+  usage: Pick<CoreUsage, 'id' | 'created_at' | 'model'>,
   write: () => Promise<UsageRecordWriteOutcome | null>,
-  context: UsageRecordObservationContext = { entrypoint: 'unknown', writer_caller: 'unknown' }
+  context: UsageRecordObservationContext = { entrypoint: 'unknown', writer_caller: 'unknown' },
+  metadata?: RoutingCoverageMetadata
 ): Promise<UsageRecordWriteOutcome | null> {
   const startedAt = performance.now();
   let outcome: 'recorded' | 'duplicate' | 'not_recorded' | 'error' = 'error';
@@ -56,6 +167,9 @@ export async function observeUsageRecordCompletion(
               ? { event_age_ms: Math.max(0, Date.now() - createdAt) }
               : {}),
             execution_region: getVercelExecutionRegion(),
+            ...(outcome === 'recorded' && metadata
+              ? routingFieldCoverage(usage.model, metadata)
+              : {}),
           })
         );
       }
@@ -68,25 +182,18 @@ export async function observeUsageRecordCompletion(
 /**
  * Diagnostics for the Frankfurt-local usage write.
  *
- * `POST /api/internal/usage/record` shows a strongly bimodal latency profile —
- * p50 around 5ms against a p95 near 50s — while the database is idle: zero
- * blocked sessions, sub-second oldest transaction, and only a handful of
- * `log_lock_waits` entries per hour. Supavisor is equally idle, reporting
- * `client_waiting: 0` against a pool size of 320. So the time is being spent
- * inside the Node process, and nothing currently emitted can say where.
+ * `POST /api/internal/usage/record` records validation, queue admission (when
+ * applicable), and awaited write phase durations. Its `usage_record_timing` line
+ * includes total duration, the usage ID and outcome, in-process `pg` pool gauges
+ * before and after the write, the sampled peak waiting count, pool capacity, and
+ * process-lifetime event-loop delay. Pool gauges describe this runtime, not
+ * Supavisor or fleet-wide capacity; event-loop delay is not request-scoped.
  *
- * The two candidate explanations need different fixes, so they have to be
- * separated by measurement rather than argument:
- *
- * - Waiting on the in-process `pg` pool, which is capped at 10 connections per
- *   instance. `/api/cron/db-pool-metrics` reports Supavisor's counters, not this
- *   pool's, so its saturation is currently invisible. `waitingCount` settles it.
- * - Event-loop starvation, which would inflate every phase including ones that do
- *   no I/O at all. The delay histogram settles that one.
- *
- * Detailed phase/pool diagnostics are read-only and allocation-light. Their emission is gated on
- * a duration threshold plus a small random sample, and replaces a log line that
- * serialized ~30KB of interpolated SQL per failure, so net log volume falls.
+ * The endpoint emits detailed timing for completed writes taking at least one
+ * second, plus a 1% baseline sample of faster writes. These phase/pool diagnostics
+ * are separate from `usage_record_completion` and its configurable success sample
+ * rate. They measure local writer work, not queue delivery or full HTTP latency.
+ * Timing emission must not change the write result or cause a retry.
  */
 
 /**
@@ -150,7 +257,7 @@ function eventLoopLagMs() {
 
 export type UsageRecordTiming = {
   usageId: string;
-  outcome: 'recorded' | 'duplicate' | 'not_recorded';
+  outcome: 'recorded' | 'duplicate' | 'not_recorded' | 'unavailable';
   totalMs: number;
   phases: UsageRecordPhase[];
   poolBefore: PoolGauges;
@@ -199,10 +306,10 @@ function poolMax(): number | null {
  * Redacted description of a database error.
  *
  * A drizzle failure stringifies to `Failed query: <SQL>\nparams: <values>`. For
- * the usage write that is ~30KB and the values include `user_prompt_prefix`,
- * `system_prompt_prefix`, the client IP, city and JA4 digest — real end-user
- * prompt text in a log line that fired thousands of times per minute. Never log
- * or capture the raw error from this path; log this instead.
+ * the usage write that is ~30KB and the values include the client IP, city, user
+ * agent and JA4 digest — real end-user data in a log line that fired thousands of
+ * times per minute. Never log or capture the raw error from this path; log this
+ * instead.
  *
  * `detail` is also omitted: PostgreSQL puts the conflicting key values in it.
  */
@@ -225,6 +332,60 @@ type PostgresErrorShape = {
 
 function stringOrNull(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+const DATABASE_UNAVAILABLE_CODES: Record<string, true> = {
+  // PostgreSQL connection exception class (`08xxx`) is matched by prefix below.
+  // Server shutdown, cannot-connect-now, and connection-limit failures.
+  '57P01': true,
+  '57P02': true,
+  '57P03': true,
+  '57P04': true,
+  '57P05': true,
+  '57P06': true,
+  '53300': true,
+  '53400': true,
+  // Node network errors surfaced through `pg`.
+  ECONNREFUSED: true,
+  ECONNRESET: true,
+  ECONNABORTED: true,
+  EPIPE: true,
+  ETIMEDOUT: true,
+  ENOTFOUND: true,
+  EAI_AGAIN: true,
+  EHOSTUNREACH: true,
+  ENETUNREACH: true,
+};
+
+const DATABASE_UNAVAILABLE_MESSAGE =
+  /timeout exceeded when trying to connect|connection terminated unexpectedly|connection terminated due to connection timeout/i;
+
+/**
+ * Whether a usage write failed because a required dependency (STS for the database
+ * URL, or the PostgreSQL connection itself) is unavailable. Such a failure is not
+ * resolvable by an immediate in-handler retry; the HTTP writer reports it as a
+ * retryable 503 so the queue applies backoff instead of burning retry budget.
+ */
+export function isDependencyUnavailableError(error: unknown): boolean {
+  if (isSecretUnavailableError(error)) return true;
+  let current: unknown = error;
+  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
+    const candidate = current as Error & { code?: unknown };
+    if (
+      typeof candidate.code === 'string' &&
+      (candidate.code.startsWith('08') || DATABASE_UNAVAILABLE_CODES[candidate.code] === true)
+    ) {
+      return true;
+    }
+    // Drizzle wraps driver failures in `Failed query: <SQL>\nparams: <values>`, whose
+    // message includes user-controlled prompt and parameter text. Only the cause or
+    // another non-wrapper error may match on message.
+    const isDrizzleWrapper =
+      candidate.name === 'DrizzleQueryError' || candidate.message.startsWith('Failed query:');
+    if (!isDrizzleWrapper && DATABASE_UNAVAILABLE_MESSAGE.test(candidate.message)) return true;
+    current = candidate.cause;
+  }
+  return false;
 }
 
 export function describeDatabaseError(error: unknown): DatabaseErrorDescription {
@@ -257,21 +418,21 @@ export function describeDatabaseError(error: unknown): DatabaseErrorDescription 
  *
  * V8 renders `error.stack` as `${name}: ${message}` followed by the frames, so
  * copying a stack verbatim onto a redacted error re-embeds the message it was
- * redacting — for this path, ~30KB of interpolated statement including prompt
- * prefixes and the client IP. Dropping the header keeps the throw site, which
+ * redacting — for this path, ~30KB of interpolated statement including the
+ * client IP and user agent. Dropping the header keeps the throw site, which
  * `Error.captureStackTrace` on the replacement would lose.
  *
  * The header is removed by exact `${name}: ${message}` prefix, never by searching
  * for the first frame-shaped line. That search is unsafe here because the message
- * embeds `user_prompt_prefix`: a user pasting a stack trace into their prompt —
- * routine for a coding assistant — puts a line matching `/^\s+at\s/` inside the
- * message, and slicing from it carries the rest of the parameters, client IP
- * included, into the result.
+ * embeds client-controlled values such as `http_user_agent`: one containing a
+ * stack trace puts a line matching `/^\s+at\s/` inside the message, and slicing
+ * from it carries the rest of the parameters, client IP included, into the
+ * result.
  *
  * Fails closed. If the stack does not start with the expected header the message
  * boundary is unknown, so no frames are emitted at all; `describeDatabaseError`
  * still supplies the actionable code and constraint. Losing a throw site is
- * cheaper than leaking a prompt.
+ * cheaper than leaking end-user data.
  */
 export function stackFramesUnderHeader(error: unknown, header: string): string {
   if (!(error instanceof Error) || typeof error.stack !== 'string') return header;

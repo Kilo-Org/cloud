@@ -1,5 +1,6 @@
 'use client';
 
+import { findModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Arrow as PopoverArrow } from '@radix-ui/react-popover';
@@ -24,6 +25,7 @@ import {
 } from 'lucide-react';
 import { startOfDay, subDays } from 'date-fns';
 import { useTRPC } from '@/lib/trpc/utils';
+import { sidebarUserQueryKey } from './hooks/sidebar-queries';
 import { useStackedWorkspaceSource } from './hooks/useStackedWorkspaceSource';
 import { SetPageTitle } from '@/components/SetPageTitle';
 import { Badge } from '@/components/ui/badge';
@@ -36,7 +38,9 @@ import { useProfiles, useCombinedProfiles, useProfile } from '@/hooks/useCloudAg
 import { useRefreshRepositories } from '@/hooks/useRefreshRepositories';
 import { useSlashCommandAutocomplete } from '@/hooks/useSlashCommandAutocomplete';
 import { commandsOrDefault } from '@cloud-agent-shared';
+import { isReservedAgentSlug } from '@kilocode/app-shared/agent-profile';
 import { useOrganizationDefaults } from '@/app/api/organizations/hooks';
+import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import {
   selectedProfileIdAtom,
@@ -109,15 +113,11 @@ import {
   CLOUD_AGENT_PROMPT_MAX_LENGTH,
 } from '@/lib/cloud-agent/constants';
 import {
-  getLastUsedModel,
   getLastUsedRepo,
-  getLastUsedVariant,
   getPreferredInitialModel,
   getPreferredInitialRepo,
   getPreferredInitialVariant,
-  setLastUsedModel,
   setLastUsedRepo,
-  setLastUsedVariant,
 } from '@/components/cloud-agent-next/model-preferences';
 import { safeLocalStorage } from '@/lib/localStorage';
 import {
@@ -149,6 +149,7 @@ type Repository = {
 
 type NewSessionPanelProps = {
   organizationId?: string;
+  userId?: string;
 };
 
 type ContextualTipProps = {
@@ -158,7 +159,7 @@ type ContextualTipProps = {
   onDismiss: () => void;
 };
 
-export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
+export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps) {
   const router = useRouter();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -199,28 +200,41 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     !isEligibilityLoading && eligibilityData && !eligibilityData.isEligible;
   const hasLimitedAccess = !isEligibilityLoading && eligibilityData?.accessLevel === 'limited';
 
-  const { data: modelsData } = useModelSelectorList(organizationId, true, 'member', {
-    staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
-    gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
-  });
-  const { lastSelected: serverLastSelected, setLastSelected: persistServerLastSelected } =
-    useModelPreferences(organizationId);
+  const { data: modelsData, error: modelsError } = useModelSelectorList(
+    organizationId,
+    true,
+    'member',
+    {
+      staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+      gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
+    }
+  );
+  const {
+    lastSelected: serverLastSelected,
+    isLoading: isLoadingModelPreferences,
+    setLastSelected: persistServerLastSelected,
+  } = useModelPreferences(organizationId);
   const { data: defaultsData } = useOrganizationDefaults(organizationId);
 
   const allModels = modelsData?.data || [];
 
+  const allModelOptions = useMemo<ModelOption[]>(
+    () =>
+      allModels.map(model => ({
+        id: model.id,
+        name: modelNameWithRetirement(model),
+        isFree: model.isFree,
+        mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
+        hasUserByokAvailable: model.hasUserByokAvailable,
+        variants: findModelVariantKeys(model.opencode, model.id),
+      })),
+    [allModels]
+  );
+
   const modelOptions = useMemo<ModelOption[]>(() => {
-    const options = allModels.map(model => ({
-      id: model.id,
-      name: model.name,
-      isFree: model.isFree,
-      mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
-      hasUserByokAvailable: model.hasUserByokAvailable,
-      variants: model.opencode?.variants ? Object.keys(model.opencode.variants) : undefined,
-    }));
-    if (!hasLimitedAccess) return options;
-    return options.filter(option => option.isFree || option.hasUserByokAvailable);
-  }, [allModels, hasLimitedAccess]);
+    if (!hasLimitedAccess) return allModelOptions;
+    return allModelOptions.filter(option => option.isFree || option.hasUserByokAvailable);
+  }, [allModelOptions, hasLimitedAccess]);
 
   const [prompt, setPrompt] = useState(() => discardedPrompt ?? '');
   useEffect(() => {
@@ -252,6 +266,9 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     enabled: Boolean(stackedTarget),
   });
   const stackedSource = stackedSourceQuery.data;
+  const stackIpAllowListMessage = stackedTarget ? stackedSourceQuery.ipAllowListMessage : null;
+  // A failed refetch keeps the last source, so a refusal shows even while one is still held.
+  const stackRefusalMessage = stackedTarget ? stackedSourceQuery.refusalMessage : null;
   const [mode, setMode] = useState<AgentMode>('code');
   const [model, setModel] = useState<string>('');
   const [variant, setVariant] = useState<string | undefined>(undefined);
@@ -334,12 +351,13 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
       return;
     }
 
+    if (isLoadingModelPreferences) return;
+
     const isCurrentModelAvailable = modelOptions.some(m => m.id === model);
     if (!isCurrentModelAvailable || !model || !isModelUserSelected) {
-      const serverLastModelId = serverLastSelected?.model;
       const newModel = getPreferredInitialModel({
         modelOptions,
-        lastUsedModel: serverLastModelId ?? getLastUsedModel(organizationId),
+        lastUsedModel: serverLastSelected?.model ?? null,
         defaultModel: defaultsData?.defaultModel,
       });
 
@@ -347,15 +365,14 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
         setModel(newModel);
         setIsModelUserSelected(false);
         // Restore the server-synced variant when seeding the server's model,
-        // then the last-used variant, otherwise fall back to the first
-        // available variant (typically "none").
+        // otherwise fall back to the first available variant (typically "none").
         const serverVariant =
           newModel === serverLastSelected?.model ? serverLastSelected.variant : undefined;
         const newVariants = modelOptions.find(m => m.id === newModel)?.variants ?? [];
         setVariant(
           getPreferredInitialVariant({
             availableVariants: newVariants,
-            lastUsedVariant: serverVariant ?? getLastUsedVariant(newModel, organizationId),
+            lastUsedVariant: serverVariant ?? null,
           })
         );
       }
@@ -365,7 +382,7 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     modelOptions,
     model,
     isModelUserSelected,
-    organizationId,
+    isLoadingModelPreferences,
     serverLastSelected,
   ]);
 
@@ -373,32 +390,34 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     (newModel: string) => {
       setModel(newModel);
       setIsModelUserSelected(true);
-      setLastUsedModel(newModel, organizationId);
-      persistServerLastSelected({ model: newModel });
+      const serverVariant =
+        newModel === serverLastSelected?.model ? serverLastSelected.variant : undefined;
       const newVariants = modelOptions.find(m => m.id === newModel)?.variants ?? [];
-      setVariant(
-        getPreferredInitialVariant({
-          availableVariants: newVariants,
-          lastUsedVariant: getLastUsedVariant(newModel, organizationId),
-          currentVariant: variant,
-        })
-      );
+      const newVariant = getPreferredInitialVariant({
+        availableVariants: newVariants,
+        lastUsedVariant: serverVariant ?? null,
+        currentVariant: variant,
+      });
+      setVariant(newVariant);
+      persistServerLastSelected({
+        model: newModel,
+        ...(newVariant ? { variant: newVariant } : {}),
+      });
     },
-    [modelOptions, organizationId, variant, persistServerLastSelected]
+    [modelOptions, variant, persistServerLastSelected, serverLastSelected]
   );
 
   const handleVariantChange = useCallback(
     (newVariant: string) => {
       setVariant(newVariant);
       if (model) {
-        setLastUsedVariant(model, newVariant, organizationId);
         persistServerLastSelected({
           model,
           ...(newVariant ? { variant: newVariant } : {}),
         });
       }
     },
-    [model, organizationId, persistServerLastSelected]
+    [model, persistServerLastSelected]
   );
 
   const { data: combinedProfilesData } = useCombinedProfiles({
@@ -484,12 +503,14 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
   });
 
   const repoUpdatedSince = useMemo(() => startOfDay(subDays(new Date(), 5)).toISOString(), []);
-  const { data: recentRepoData } = useQuery(
-    trpc.cliSessionsV2.recentRepositories.queryOptions({
-      organizationId: organizationId ?? null,
-      updatedSince: repoUpdatedSince,
-    })
-  );
+  const recentRepositoriesOptions = trpc.cliSessionsV2.recentRepositories.queryOptions({
+    organizationId: organizationId ?? null,
+    updatedSince: repoUpdatedSince,
+  });
+  const { data: recentRepoData } = useQuery({
+    ...recentRepositoriesOptions,
+    queryKey: sidebarUserQueryKey(recentRepositoriesOptions.queryKey, userId),
+  });
 
   const isLoadingRepos =
     isLoadingGitHubRepos && isLoadingGitLabRepos && (!organizationId || isLoadingBitbucketRepos);
@@ -595,10 +616,15 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     enabled: !!effectiveAgentProfileId,
   });
   // Expose only agents that would actually surface in the chat picker:
-  // not disabled, not hidden, and not subagent-only. Matches the
-  // extension's `session.agents().filter(a => a.mode !== 'subagent' && !a.hidden)`.
+  // not disabled, not hidden, not subagent-only, and carrying an id of its own,
+  // because the profile read keeps reserved ids out of a session.
+  // Matches the extension's `session.agents().filter(a => a.mode !== 'subagent' && !a.hidden)`.
   const visibleCustomAgents = (selectedProfileDetails?.agents ?? []).filter(
-    a => !a.config.disable && !a.config.hidden && a.config.mode !== 'subagent'
+    a =>
+      !a.config.disable &&
+      !a.config.hidden &&
+      a.config.mode !== 'subagent' &&
+      !isReservedAgentSlug(a.slug)
   );
   const customModeOptions: ModeOption<AgentMode>[] = visibleCustomAgents.map(a => ({
     value: a.slug as AgentMode,
@@ -617,7 +643,9 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     ? selectedCustomAgent?.config.variant?.trim() || undefined
     : undefined;
   const displayModel = agentModelOverride ?? model;
-  const displayModelOption = modelOptions.find(m => m.id === displayModel);
+  // The submitted model drives the label and the start-readiness check, so it
+  // resolves in the full catalog.
+  const displayModelOption = allModelOptions.find(m => m.id === displayModel);
   const displayModelLabel = displayModelOption
     ? formatShortModelDisplayName(displayModelOption.name)
     : displayModel;
@@ -1108,14 +1136,21 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
 
   const isPromptTooLong = prompt.length > CLOUD_AGENT_PROMPT_MAX_LENGTH;
 
-  const selectedModelOption = modelOptions.find(m => m.id === model);
-  // Limited-access users can submit when they've picked a free or BYOK-capable
-  // model from the filtered picker; the server still gates paid models behind
-  // the minimum balance, but the submit button shouldn't pretend otherwise.
+  // Submit readiness follows the submitted model and the composer's catalog
+  // rules, matching what the session creation request sends.
   const limitedAccessModelIsAllowed =
     hasLimitedAccess &&
-    !!selectedModelOption &&
-    (selectedModelOption.isFree || selectedModelOption.hasUserByokAvailable);
+    !!displayModelOption &&
+    (displayModelOption.isFree || displayModelOption.hasUserByokAvailable);
+  const isModelCatalogLoaded = modelsData !== undefined;
+  // Both notes require the catalog: it decides what a model costs, and the
+  // failed case has its own note.
+  const submittedModelNeedsCredits =
+    hasLimitedAccess &&
+    isModelCatalogLoaded &&
+    displayModel.length > 0 &&
+    !limitedAccessModelIsAllowed;
+  const modelCatalogUnavailable = hasLimitedAccess && !isModelCatalogLoaded && !!modelsError;
 
   const creationInput = useMemo(() => {
     const trimmed = prompt.trim();
@@ -1134,7 +1169,6 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
         ? { requireEnvironmentChoice: true as const }
         : {}),
       ...(requestedEnvironment ? { requestedEnvironment } : {}),
-      autoCommit: true,
       autoInitiate: true,
       attachments: buildCloudAgentAttachments(attachmentMessageUuid, attachmentUpload.attachments),
       ...(slashCommand
@@ -1164,7 +1198,8 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     sessionEnvironment.selection.status !== 'loading' &&
     !isPromptTooLong &&
     !publicRepoUrlError &&
-    model.length > 0 &&
+    displayModel.length > 0 &&
+    !stackIpAllowListMessage &&
     (!stackedTarget ||
       (Boolean(stackedSource) &&
         (stackedSource?.platform === 'git' ? hasPublicRepo : selectedRepo.length > 0))) &&
@@ -1174,6 +1209,12 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
   const handleStartSession = useCallback(() => {
     const guard = creationGuardRef.current;
     if (!guard || !guard.tryBegin()) return;
+
+    if (stackIpAllowListMessage) {
+      toast.error(stackIpAllowListMessage);
+      guard.end();
+      return;
+    }
 
     if (
       !prompt.trim() ||
@@ -1206,7 +1247,7 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
       return;
     }
     if (stackedTarget && stackedSourceQuery.isError) {
-      toast.error('That workspace is no longer available to stack on.');
+      toast.error(stackRefusalMessage ?? 'That workspace is no longer available to stack on.');
       setStackedWorkspaceTarget(null);
       guard.end();
       return;
@@ -1270,8 +1311,12 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
                 : { githubRepo: selectedRepo }),
           },
         };
-    if (!hasAgentModelOverride) setLastUsedModel(model, organizationId);
-    if (!hasAgentModelOverride && variant) setLastUsedVariant(model, variant, organizationId);
+    if (!hasAgentModelOverride) {
+      persistServerLastSelected({
+        model,
+        ...(variant ? { variant } : {}),
+      });
+    }
 
     // The chat opens at once from local data; the store owns the request, so it
     // continues after this panel unmounts and the chat page shows its outcome.
@@ -1304,6 +1349,7 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     hasAgentModelOverride,
     hasPublicRepo,
     model,
+    persistServerLastSelected,
     variant,
     organizationId,
     prompt,
@@ -1312,6 +1358,8 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     selectedRepo,
     selectedGitHubIntegrationId,
     sessionEnvironment.selection,
+    stackIpAllowListMessage,
+    stackRefusalMessage,
     stackedTarget,
     stackedSource,
     stackedSourceQuery.isError,
@@ -1379,9 +1427,6 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     setIsGitHubIdentityHintDismissed(true);
   }, []);
 
-  // ---------------------------------------------------------------------------
-  // Integration missing view
-  // ---------------------------------------------------------------------------
   // Dev-only: with the public-repo path enabled, render the composer without an
   // integration so a public repository URL can be used instead.
   if (isIntegrationMissing && !isPublicRepoDevEnabled) {
@@ -1403,9 +1448,6 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     );
   }
 
-  // ---------------------------------------------------------------------------
-  // Render
-  // ---------------------------------------------------------------------------
   return (
     <div className="relative flex h-full flex-col items-center px-4 pt-16">
       <SetPageTitle title="Cloud Agent">
@@ -1575,6 +1617,7 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
               }
               className="md:hidden"
               customModeOptions={customModeOptions}
+              favorites
             />
             {/* Desktop: individual pickers */}
             <div className="hidden md:contents">
@@ -1607,6 +1650,7 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
                   isLoading={!modelsData}
                   variant="compact"
                   className="min-w-0"
+                  favorites
                 />
               )}
               {hasAgentModelOverride
@@ -1691,6 +1735,20 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
             </Popover>
           </div>
         </div>
+
+        {submittedModelNeedsCredits && (
+          <p className="text-muted-foreground px-1 text-xs" role="status">
+            {hasAgentModelOverride
+              ? `Agent "${selectedCustomAgent?.name}" uses a model that needs credits. Pick another agent or add credits.`
+              : 'This model needs credits. Pick a free model or add credits.'}
+          </p>
+        )}
+
+        {modelCatalogUnavailable && (
+          <p className="text-muted-foreground px-1 text-xs" role="status">
+            The model list did not load, so start is unavailable. Reload the page to try again.
+          </p>
+        )}
 
         {/* Session context (outside prompt box): code source left, sandbox setup right */}
         <div className="@container/context flex flex-col gap-1.5">
@@ -1968,18 +2026,22 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
               />
             </div>
           </div>
-          {stackedTarget && !stackedSource && stackedSourceQuery.isError && (
+          {(stackIpAllowListMessage ||
+            stackRefusalMessage ||
+            (stackedTarget && !stackedSource && stackedSourceQuery.isError)) && (
             <p className="text-status-destructive text-xs" role="status">
-              This workspace is being deleted or no longer exists. Remove the stack target and start
-              a normal session.
+              {stackIpAllowListMessage ??
+                stackRefusalMessage ??
+                'This workspace is being deleted or no longer exists. Remove the stack target and start a normal session.'}
             </p>
           )}
-          {!organizationId && (
+          {
             <NewSessionComputePrice
+              organizationId={organizationId ?? undefined}
               repository={environmentRepository}
               environment={repositoryEnvironment}
             />
-          )}
+          }
         </div>
 
         {githubNotices.length > 0 && (

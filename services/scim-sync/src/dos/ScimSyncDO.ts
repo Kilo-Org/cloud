@@ -1,7 +1,14 @@
 import { DurableObject } from 'cloudflare:workers';
+import { retryable } from 'cloudflare:durable-objects';
 import { WorkOS } from '@workos-inc/node';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
+import { isStalePastAlarm } from '@kilocode/worker-utils';
+import {
+  STS_WEB_SCIM_SYNC,
+  webInternalSender,
+  webInternalCredential,
+} from '@kilocode/worker-utils/web-internal-credential';
 
 import migrations from '../../drizzle/migrations';
 import * as state from '../db/state';
@@ -20,7 +27,7 @@ import {
 } from '../util/constants';
 import { clampPollIntervalSeconds } from '../util/interval';
 import { logger } from '../util/logger';
-import { resolveSecret } from '../util/secret';
+import { stsBrokerProof, readScimSyncSecret, type ScimSyncSecretName } from '../secrets';
 
 /**
  * A failure the loop steps over, and what it records for it.
@@ -35,6 +42,12 @@ type ParkDecision = {
 };
 
 export class ScimSyncDO extends DurableObject<Env> {
+  static {
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    retryable(this.prototype.getStatus);
+    /* oxlint-enable typescript/unbound-method */
+  }
+
   private db: state.Db;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -45,13 +58,19 @@ export class ScimSyncDO extends DurableObject<Env> {
     });
   }
 
+  private async secret(name: ScimSyncSecretName): Promise<string> {
+    const secret = await readScimSyncSecret(this.env, name, this.ctx);
+    if (!secret) throw new Error(`Secret '${name}' is not configured`);
+    return secret;
+  }
+
   /**
    * Arms the poll loop unless it is already armed. Idempotent, because the cron
    * watchdog calls it every five minutes and must never disturb a live alarm.
    */
   async ensureScheduled(): Promise<{ armed: boolean; nextAlarmAt: number }> {
     const existing = await this.ctx.storage.getAlarm();
-    if (existing !== null) {
+    if (existing !== null && !isStalePastAlarm(existing)) {
       return { armed: false, nextAlarmAt: existing };
     }
 
@@ -70,20 +89,32 @@ export class ScimSyncDO extends DurableObject<Env> {
       cursor,
       cursorSource: source,
       eventFailure: state.currentFailure(this.db),
-      parkedCount: state.parkedCount(this.db),
+      parkedCount: state.parkedCount(this.db, Date.now()),
       nextAlarmAt: await this.ctx.storage.getAlarm(),
       lastPoll: (await this.ctx.storage.get<PollResult>(LAST_POLL_KEY)) ?? null,
     };
   }
 
   override async alarm(): Promise<void> {
+    // Retention rides on the poll loop rather than a second schedule: the alarm
+    // already ticks here, so expiry needs no cron entry and no extra timer, and
+    // running it before the poll means it cannot delay or replace the
+    // reschedule below. A failed prune is logged and retried on the next tick,
+    // whose cutoff is later.
+    try {
+      this.pruneParkedEvents();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.error('SCIM sync parked-event prune failed', { error: message });
+    }
+
     // `poll` reports failures rather than throwing, so the chain survives a
     // WorkOS outage: Cloudflare retries a failed alarm a bounded number of
     // times and then stops, which would strand the loop until the next cron.
     // Persisted rather than held in a field: the object hibernates between
     // ticks, which discards in-memory state, and a `/status` read right after
     // a successful poll would then report nothing.
-    const result = await this.poll();
+    const result = await this.#drain();
     await this.ctx.storage.put(LAST_POLL_KEY, result);
     await this.ctx.storage.setAlarm(Date.now() + this.nextDelaySeconds(result) * 1000);
   }
@@ -104,6 +135,10 @@ export class ScimSyncDO extends DurableObject<Env> {
    * `workerd` build constructs the HTTP client without forwarding it.
    */
   async poll(): Promise<PollResult> {
+    return this.#drain();
+  }
+
+  async #drain(): Promise<PollResult> {
     const at = new Date().toISOString();
     const seed = this.configuredCursor();
     // Resolved before the `try` so the failure path can report the source, but
@@ -127,8 +162,11 @@ export class ScimSyncDO extends DurableObject<Env> {
       cursor = resolved.cursor;
       cursorSource = resolved.source;
 
-      const workos = new WorkOS(await resolveSecret(this.env.WORKOS_API_KEY, 'WORKOS_API_KEY'), {
-        clientId: await resolveSecret(this.env.WORKOS_CLIENT_ID, 'WORKOS_CLIENT_ID'),
+      const apiKey = await this.secret('WORKOS_API_KEY');
+      // A public identifier, not a credential: production pins it in `vars`.
+      const clientId = this.env.WORKOS_CLIENT_ID;
+      const workos = new WorkOS(apiKey, {
+        clientId,
         // The SDK retries 4xx-adjacent and 5xx responses internally. Leaving
         // that on would stretch a single alarm across several attempts and hide
         // the failure; the alarm interval is the retry.
@@ -136,13 +174,18 @@ export class ScimSyncDO extends DurableObject<Env> {
       });
       const app: AppCallContext = {
         origin: this.env.BACKEND_API_URL,
-        apiKey: await resolveSecret(this.env.INTERNAL_API_SECRET, 'INTERNAL_API_SECRET'),
-        // A plain Worker secret rather than a Secrets Store binding, because
-        // only the protected origin needs one: a `secrets_store_secrets` entry
-        // for a secret that does not exist fails the deploy, so production
-        // could not simply omit it. `usage-ingest` holds its equivalent the
-        // same way. Undefined when unset, which omits the header.
-        protectionBypass: this.env.SCIM_PROTECTION_BYPASS,
+        credential: () =>
+          // Production pins `sts`.
+          webInternalCredential(
+            webInternalSender(this.env, this.env.ENVIRONMENT === 'production'),
+            STS_WEB_SCIM_SYNC,
+            {
+              header: 'x-internal-api-key',
+              secret: () => this.secret('INTERNAL_API_SECRET'),
+            },
+            this.env.BACKEND_API_URL,
+            { brokerProof: () => stsBrokerProof(this.env) }
+          ),
       };
 
       const deadline = Date.now() + DRAIN_BUDGET_MS;
@@ -161,11 +204,12 @@ export class ScimSyncDO extends DurableObject<Env> {
 
         for (const event of page.data) {
           // Per event, not only per page: a page is up to `PAGE_LIMIT` events
-          // and one `dsync.group.user_added` issues three sequential calls,
-          // each bounded by `REQUEST_TIMEOUT_MS`, so checking only in the
-          // outer `while` lets one page run minutes past the budget the alarm
-          // schedule is built on. Stopping here leaves the cursor where the
-          // last applied event put it, and the next alarm resumes from there.
+          // and one `dsync.group.user_added` issues three calls, each bounded
+          // by `REQUEST_TIMEOUT_MS` — its group and user upserts concurrently,
+          // then the membership add — so checking only in the outer `while`
+          // lets one page run minutes past the budget the alarm schedule is
+          // built on. Stopping here leaves the cursor where the last applied
+          // event put it, and the next alarm resumes from there.
           if (Date.now() >= deadline) {
             budgetSpent = true;
             // Not caught up, whatever this page's length said: it still has
@@ -183,12 +227,15 @@ export class ScimSyncDO extends DurableObject<Env> {
             state.commitCursor(this.db, event.id, seed);
             state.clearFailure(this.db, event.id);
             if (directoryId !== null) {
-              // The window belongs to this event: it closes when the event
-              // that opened it applies, and an activation that applies binds the
-              // directory's organization, so both records are stale.
+              // The window belongs to the event that opened it, so only that
+              // event's success closes it. Every other event of the directory
+              // applying leaves it open, because the window records stream time
+              // the directory has already spent.
               state.closeConflictWindow(this.db, directoryId, event.id);
               if (event.event === 'dsync.activated') {
-                state.clearDirectoryLimits(this.db, directoryId);
+                // The binding makes the parked-activation marker stale, so it
+                // goes. The conflict window is unrelated to the binding.
+                state.clearParkedActivation(this.db, directoryId);
               }
             }
             cursor = event.id;
@@ -283,6 +330,19 @@ export class ScimSyncDO extends DurableObject<Env> {
         error: message,
       };
     }
+  }
+
+  /**
+   * Expires the parked rows past `PARKED_EVENT_RETENTION_MS`.
+   *
+   * The helper counts and then deletes, both inside this synchronous turn, so
+   * nothing can park a row between them. A throw during either leaves the rows
+   * in place for the next tick, which retries with a later cutoff; the alarm's
+   * guard owns the logging.
+   */
+  private pruneParkedEvents(): void {
+    const removed = state.pruneParkedEvents(this.db, Date.now());
+    if (removed > 0) logger.info('SCIM sync expired parked events', { removed });
   }
 
   /**

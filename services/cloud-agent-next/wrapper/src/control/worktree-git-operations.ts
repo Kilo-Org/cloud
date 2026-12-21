@@ -6,13 +6,158 @@ import type {
   WorktreeBranchOperationResult,
 } from '../../../src/shared/worktree-git-operations.js';
 import { git, type ExecResult, type ProcessOptions } from '../utils.js';
+import { isMissingRemoteRef } from '../git-errors.js';
 
 const COMMIT_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const DURABLE_REF_PREFIX = 'refs/kilo/last-known-remote/';
 const DEFAULT_GIT_TIMEOUT_MS = 60_000;
 const NETWORK_GIT_TIMEOUT_MS = 120_000;
-const MISSING_REMOTE_REF =
-  /(?:couldn't find remote ref|remote ref .* not found|no such remote ref|fatal: couldn't find remote ref)/i;
+
+export const CHANGES_REMOTE_REFRESH_TTL_MS = 15_000;
+export const CHANGES_REMOTE_REFRESH_CACHE_MAX_ENTRIES = 64;
+
+type ChangesRemoteResolution = { kind: 'ok' } | { kind: 'fallback'; branch: string };
+
+type ChangesRemoteCacheEntry = {
+  directory: string;
+  branch: string;
+  resolution: ChangesRemoteResolution;
+  expiresAt: number;
+  generation: number;
+};
+
+type ChangesRemoteInFlight = {
+  directory: string;
+  branch: string;
+  coalescable: boolean;
+  invalidated: boolean;
+  generation: number;
+  branchInvalidationEpoch: number;
+  resolution: Promise<ChangesRemoteResolution>;
+};
+
+const changesRemoteCache = new Map<string, ChangesRemoteCacheEntry>();
+const changesRemoteInFlight = new Map<string, ChangesRemoteInFlight[]>();
+let nextChangesRemoteGeneration = 0;
+let changesRemoteBranchInvalidationEpoch = 0;
+
+function canonicalDirectory(directory: string): string {
+  return path.resolve(directory);
+}
+
+function changesRemoteCacheKey(directory: string, branch: string): string {
+  return `${directory}\0${branch}`;
+}
+
+function addInFlightChangesRemote(key: string, entry: ChangesRemoteInFlight): void {
+  const entries = changesRemoteInFlight.get(key);
+  if (entries === undefined) {
+    changesRemoteInFlight.set(key, [entry]);
+    return;
+  }
+  entries.push(entry);
+}
+
+function removeInFlightChangesRemote(key: string, entry: ChangesRemoteInFlight): void {
+  const entries = changesRemoteInFlight.get(key);
+  if (entries === undefined) return;
+  const index = entries.indexOf(entry);
+  if (index === -1) return;
+  entries.splice(index, 1);
+  if (entries.length === 0) changesRemoteInFlight.delete(key);
+}
+
+function readChangesRemoteCache(key: string, now: number): ChangesRemoteResolution | undefined {
+  const entry = changesRemoteCache.get(key);
+  if (entry === undefined) return undefined;
+  if (now >= entry.expiresAt) {
+    changesRemoteCache.delete(key);
+    return undefined;
+  }
+  // Refresh recency so the least recently used entry is evicted first.
+  changesRemoteCache.delete(key);
+  changesRemoteCache.set(key, entry);
+  return entry.resolution;
+}
+
+function changesRemoteEntryMatches(
+  directory: string,
+  branch: string,
+  resolution: ChangesRemoteResolution | undefined,
+  targetDirectory: string | undefined,
+  targetBranch: string | undefined
+): boolean {
+  if (targetDirectory !== undefined && directory !== targetDirectory) return false;
+  if (targetBranch === undefined) return true;
+  if (branch === targetBranch) return true;
+  return resolution?.kind === 'fallback' && resolution.branch === targetBranch;
+}
+
+function writeChangesRemoteCache(
+  directory: string,
+  branch: string,
+  key: string,
+  resolution: ChangesRemoteResolution,
+  now: number,
+  generation: number
+): void {
+  const existing = changesRemoteCache.get(key);
+  if (existing !== undefined) {
+    if (now >= existing.expiresAt) changesRemoteCache.delete(key);
+    else if (existing.generation > generation) return;
+  }
+  changesRemoteCache.delete(key);
+  changesRemoteCache.set(key, {
+    directory,
+    branch,
+    resolution,
+    expiresAt: now + CHANGES_REMOTE_REFRESH_TTL_MS,
+    generation,
+  });
+  if (changesRemoteCache.size <= CHANGES_REMOTE_REFRESH_CACHE_MAX_ENTRIES) return;
+  for (const [entryKey, entry] of changesRemoteCache) {
+    if (now >= entry.expiresAt) changesRemoteCache.delete(entryKey);
+  }
+  while (changesRemoteCache.size > CHANGES_REMOTE_REFRESH_CACHE_MAX_ENTRIES) {
+    const oldest = changesRemoteCache.keys().next().value;
+    if (oldest === undefined) break;
+    changesRemoteCache.delete(oldest);
+  }
+}
+
+/**
+ * Evict cached base-refresh outcomes for a directory and/or branch, and fence
+ * any matching in-flight fetch so it cannot repopulate stale cache entries or
+ * coalesce with post-invalidation callers.
+ */
+export function invalidateChangesRemoteRefreshCache(directory?: string, branch?: string): void {
+  const targetDirectory = directory === undefined ? undefined : canonicalDirectory(directory);
+  if (branch !== undefined) changesRemoteBranchInvalidationEpoch += 1;
+  for (const [key, entry] of changesRemoteCache) {
+    if (
+      changesRemoteEntryMatches(
+        entry.directory,
+        entry.branch,
+        entry.resolution,
+        targetDirectory,
+        branch
+      )
+    ) {
+      changesRemoteCache.delete(key);
+    }
+  }
+  for (const [key, entries] of changesRemoteInFlight) {
+    const first = entries[0];
+    if (first === undefined) continue;
+    if (
+      !changesRemoteEntryMatches(first.directory, first.branch, undefined, targetDirectory, branch)
+    ) {
+      continue;
+    }
+    for (const entry of entries) entry.invalidated = true;
+    changesRemoteInFlight.delete(key);
+  }
+}
 
 export class WorktreeGitError extends Error {
   constructor(
@@ -25,6 +170,17 @@ export class WorktreeGitError extends Error {
   }
 }
 
+type RemoteFetch = { kind: 'ok' } | { kind: 'missing' } | { kind: 'failed'; message: string };
+
+type SyncPrefetch = {
+  branch: string;
+  originalHead: string;
+  previousDurable: string | null;
+  remoteSha: string;
+  remoteAncestorOfHead?: boolean;
+  baseFetch?: RemoteFetch;
+};
+
 export type WorktreeGitOptions = {
   directory: string;
   /** The prepared per-worktree environment. Never the raw wrapper environment. */
@@ -33,6 +189,8 @@ export type WorktreeGitOptions = {
   configArgs?: readonly string[];
   runGit?: (args: string[], options?: ProcessOptions) => Promise<ExecResult>;
   signal?: AbortSignal;
+  /** Clock used for bounded cache expiry; defaults to the current time. */
+  now?: () => number;
 };
 
 export type WorktreeGitExecutor = ReturnType<typeof createWorktreeGitExecutor>;
@@ -57,6 +215,8 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
   const runGit = options.runGit ?? git;
   const prefix = ['--no-pager', '-c', 'color.ui=false', ...(options.configArgs ?? [])];
   const baseEnv = options.env;
+  const directory = canonicalDirectory(options.directory);
+  const now = options.now ?? (() => Date.now());
 
   async function exec(args: string[], limitMs = DEFAULT_GIT_TIMEOUT_MS): Promise<ExecResult> {
     return runGit([...prefix, ...args], {
@@ -93,6 +253,7 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
   }
 
   async function isAncestor(ancestor: string, descendant: string): Promise<boolean> {
+    if (ancestor === descendant) return true;
     const result = await exec(['merge-base', '--is-ancestor', ancestor, descendant]);
     if (result.exitCode === 0) return true;
     if (result.exitCode === 1) return false;
@@ -124,17 +285,30 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
   }
 
   async function rebaseInProgress(): Promise<boolean> {
-    for (const directory of ['rebase-merge', 'rebase-apply']) {
-      const gitPath = await exec(['rev-parse', '--git-path', directory]);
-      if (gitPath.exitCode !== 0) continue;
-      try {
-        await access(path.resolve(options.directory, gitPath.stdout.trim()));
-        return true;
-      } catch {
-        // The path does not exist.
-      }
-    }
-    return false;
+    const result = await exec([
+      'rev-parse',
+      '--git-path',
+      'rebase-merge',
+      '--git-path',
+      'rebase-apply',
+    ]);
+    if (result.exitCode !== 0 || result.terminationReason !== undefined) return false;
+    const paths = result.stdout
+      .split('\n')
+      .map(value => value.trim())
+      .filter(value => value.length > 0)
+      .map(value => path.resolve(options.directory, value));
+    const present = await Promise.all(
+      paths.map(async gitPath => {
+        try {
+          await access(gitPath);
+          return true;
+        } catch {
+          return false;
+        }
+      })
+    );
+    return present.some(Boolean);
   }
 
   async function conflictedFiles(): Promise<string[]> {
@@ -172,15 +346,36 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
     await exec(['update-ref', '-d', lastKnownRemoteRef(branch)]);
   }
 
-  type RemoteFetch = { kind: 'ok' } | { kind: 'missing' } | { kind: 'failed'; message: string };
-
   async function fetchBranch(branch: string): Promise<RemoteFetch> {
     assertBranch(branch);
     const result = await exec(['fetch', '--no-tags', 'origin', branch], NETWORK_GIT_TIMEOUT_MS);
     if (result.exitCode === 0 && result.terminationReason === undefined) return { kind: 'ok' };
-    const message = `${result.stderr}\n${result.stdout}`;
-    if (MISSING_REMOTE_REF.test(message)) return { kind: 'missing' };
+    if (isMissingRemoteRef(result)) return { kind: 'missing' };
     return { kind: 'failed', message: result.stderr.trim() || result.stdout.trim() };
+  }
+
+  async function fetchBranches(branches: readonly string[]): Promise<Map<string, RemoteFetch>> {
+    const unique = [...new Set(branches)];
+    for (const branch of unique) assertBranch(branch);
+    if (unique.length === 0) return new Map();
+    if (unique.length === 1) {
+      const branch = unique[0];
+      return new Map([[branch, await fetchBranch(branch)]]);
+    }
+    const result = await exec(['fetch', '--no-tags', 'origin', ...unique], NETWORK_GIT_TIMEOUT_MS);
+    if (result.exitCode === 0 && result.terminationReason === undefined) {
+      return new Map(unique.map((branch): [string, RemoteFetch] => [branch, { kind: 'ok' }]));
+    }
+    if (!isMissingRemoteRef(result)) {
+      const failure: RemoteFetch = {
+        kind: 'failed',
+        message: result.stderr.trim() || result.stdout.trim(),
+      };
+      return new Map(unique.map((branch): [string, RemoteFetch] => [branch, failure]));
+    }
+    const outcomes = new Map<string, RemoteFetch>();
+    for (const branch of unique) outcomes.set(branch, await fetchBranch(branch));
+    return outcomes;
   }
 
   async function fetchAll(): Promise<void> {
@@ -226,10 +421,18 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
     branch: string,
     remoteBranch = branch
   ): Promise<string | null> {
-    const remote = await tryResolve(`refs/remotes/origin/${remoteBranch}`);
-    const value = remote ?? (await head());
-    await writeLastKnownRemote(branch, value);
-    return value;
+    try {
+      const remote = await tryResolve(`refs/remotes/origin/${remoteBranch}`);
+      const value = remote ?? (await head());
+      await writeLastKnownRemote(branch, value);
+      return value;
+    } finally {
+      // A stacked worktree compares against this branch from a different
+      // directory, so evict every cached resolution for the branch even when
+      // recording the durable ref fails.
+      invalidateChangesRemoteRefreshCache(undefined, branch);
+      if (remoteBranch !== branch) invalidateChangesRemoteRefreshCache(undefined, remoteBranch);
+    }
   }
 
   return {
@@ -248,14 +451,35 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
     writeLastKnownRemote,
     deleteLastKnownRemote,
     fetchBranch,
+    fetchBranches,
     fetchAll,
     defaultRemoteBranch,
     seedLastKnownRemoteFromOrigin,
     rememberPushedRemote,
+    directory,
+    signal: options.signal,
+    now,
   };
 }
 
 export type WorktreeGitExecutorInternal = ReturnType<typeof createWorktreeGitExecutor>;
+
+type WorktreePreflight = {
+  branch: string | null;
+  headSha: string | null;
+  dirty: boolean;
+  rebaseInProgress: boolean;
+};
+
+async function readPreflight(executor: WorktreeGitExecutorInternal): Promise<WorktreePreflight> {
+  const [branch, headSha, dirty, rebaseInProgress] = await Promise.all([
+    executor.currentBranch(),
+    executor.tryResolve('HEAD'),
+    executor.isDirty(),
+    executor.rebaseInProgress(),
+  ]);
+  return { branch, headSha, dirty, rebaseInProgress };
+}
 
 /** Quote a ref for a shell command that the agent may run. Branch names can contain `$(...)`. */
 function shellArg(value: string): string {
@@ -388,69 +612,111 @@ export async function runWorktreeSync(
   request: { baseBranch?: string; upstreamSha?: string },
   options: SyncOptions = {}
 ): Promise<WorktreeBranchOperationResult> {
-  const branch = await executor.currentBranch();
-  if (branch === null) {
-    return refused('sync', null, 'branch_mismatch', 'HEAD is detached', {
-      headSha: (await executor.tryResolve('HEAD')) ?? '0'.repeat(40),
-    });
+  invalidateChangesRemoteRefreshCache(executor.directory);
+  try {
+    return await runWorktreeSyncBody(executor, request, options);
+  } finally {
+    invalidateChangesRemoteRefreshCache(executor.directory);
   }
-  const originalHead = await executor.head();
-  if (options.expectedBranch !== undefined && options.expectedBranch !== branch) {
-    return refused(
-      'sync',
-      branch,
-      'branch_mismatch',
-      `The worktree is on ${branch}, not ${options.expectedBranch}`,
-      { headSha: originalHead }
-    );
-  }
-  if (await executor.isDirty()) {
-    return refused(
-      'sync',
-      branch,
-      'dirty_worktree',
-      'Commit or discard the worktree changes before syncing the branch',
-      { headSha: originalHead }
-    );
-  }
-  if (await executor.rebaseInProgress()) {
-    return refused('sync', branch, 'rebase_in_progress', 'A rebase is already in progress', {
-      headSha: originalHead,
-    });
-  }
+}
 
-  const previousDurable = await executor.resolveLastKnownRemote(branch);
-  const ownFetch = await executor.fetchBranch(branch);
-  if (ownFetch.kind === 'missing') {
-    return refused(
-      'sync',
-      branch,
-      'remote_branch_missing',
-      `The remote branch origin/${branch} does not exist`,
-      { previousRemoteSha: previousDurable, headSha: originalHead }
+async function runWorktreeSyncBody(
+  executor: WorktreeGitExecutorInternal,
+  request: { baseBranch?: string; upstreamSha?: string },
+  options: SyncOptions = {},
+  prefetched?: SyncPrefetch
+): Promise<WorktreeBranchOperationResult> {
+  let branch: string;
+  let originalHead: string;
+  let previousDurable: string | null;
+  let remoteSha: string;
+  let baseFetch: RemoteFetch | undefined;
+  if (prefetched === undefined) {
+    const preflight = await readPreflight(executor);
+    if (preflight.branch === null) {
+      return refused('sync', null, 'branch_mismatch', 'HEAD is detached', {
+        headSha: preflight.headSha ?? '0'.repeat(40),
+      });
+    }
+    branch = preflight.branch;
+    if (preflight.headSha === null) {
+      throw new WorktreeGitError('Unknown git revision HEAD');
+    }
+    originalHead = preflight.headSha;
+    if (options.expectedBranch !== undefined && options.expectedBranch !== branch) {
+      return refused(
+        'sync',
+        branch,
+        'branch_mismatch',
+        `The worktree is on ${branch}, not ${options.expectedBranch}`,
+        { headSha: originalHead }
+      );
+    }
+    if (preflight.dirty) {
+      return refused(
+        'sync',
+        branch,
+        'dirty_worktree',
+        'Commit or discard the worktree changes before syncing the branch',
+        { headSha: originalHead }
+      );
+    }
+    if (preflight.rebaseInProgress) {
+      return refused('sync', branch, 'rebase_in_progress', 'A rebase is already in progress', {
+        headSha: originalHead,
+      });
+    }
+
+    previousDurable = await executor.resolveLastKnownRemote(branch);
+    const requestedBaseBranch = request.baseBranch ?? null;
+    const fetches = await executor.fetchBranches(
+      requestedBaseBranch === null ? [branch] : [branch, requestedBaseBranch]
     );
-  }
-  if (ownFetch.kind === 'failed') {
-    throw new WorktreeGitError(
-      `git fetch origin ${branch} failed: ${ownFetch.message}`,
-      'git_network_failed',
-      true
-    );
-  }
-  const remoteSha = await executor.tryResolve(`refs/remotes/origin/${branch}`);
-  if (remoteSha === null) {
-    return refused(
-      'sync',
-      branch,
-      'remote_branch_missing',
-      `The remote branch origin/${branch} does not exist`,
-      { previousRemoteSha: previousDurable, headSha: originalHead }
-    );
+    const ownFetch = fetches.get(branch);
+    if (ownFetch?.kind === 'missing') {
+      return refused(
+        'sync',
+        branch,
+        'remote_branch_missing',
+        `The remote branch origin/${branch} does not exist`,
+        { previousRemoteSha: previousDurable, headSha: originalHead }
+      );
+    }
+    if (ownFetch?.kind === 'failed') {
+      throw new WorktreeGitError(
+        `git fetch origin ${branch} failed: ${ownFetch.message}`,
+        'git_network_failed',
+        true
+      );
+    }
+    const resolvedRemote = await executor.tryResolve(`refs/remotes/origin/${branch}`);
+    if (resolvedRemote === null) {
+      return refused(
+        'sync',
+        branch,
+        'remote_branch_missing',
+        `The remote branch origin/${branch} does not exist`,
+        { previousRemoteSha: previousDurable, headSha: originalHead }
+      );
+    }
+    remoteSha = resolvedRemote;
+    baseFetch = requestedBaseBranch === null ? undefined : fetches.get(requestedBaseBranch);
+  } else {
+    branch = prefetched.branch;
+    originalHead = prefetched.originalHead;
+    previousDurable = prefetched.previousDurable;
+    remoteSha = prefetched.remoteSha;
+    baseFetch = prefetched.baseFetch;
   }
 
   let previousRemoteSha = previousDurable;
+  let remoteAncestorOfHead = prefetched?.remoteAncestorOfHead;
+  if (remoteSha === originalHead) remoteAncestorOfHead = true;
   if (previousRemoteSha === null) {
-    if (await executor.isAncestor(remoteSha, originalHead)) {
+    if (remoteAncestorOfHead === undefined) {
+      remoteAncestorOfHead = await executor.isAncestor(remoteSha, originalHead);
+    }
+    if (remoteAncestorOfHead) {
       previousRemoteSha = remoteSha;
       await executor.writeLastKnownRemote(branch, remoteSha);
     }
@@ -458,15 +724,15 @@ export async function runWorktreeSync(
 
   let baseBranch: string | null = request.baseBranch ?? null;
   if (baseBranch !== null) {
-    const baseFetch = await executor.fetchBranch(baseBranch);
-    if (baseFetch.kind === 'failed') {
+    const resolvedBaseFetch = baseFetch ?? (await executor.fetchBranch(baseBranch));
+    if (resolvedBaseFetch.kind === 'failed') {
       throw new WorktreeGitError(
-        `git fetch origin ${baseBranch} failed: ${baseFetch.message}`,
+        `git fetch origin ${baseBranch} failed: ${resolvedBaseFetch.message}`,
         'git_network_failed',
         true
       );
     }
-    if (baseFetch.kind === 'missing') {
+    if (resolvedBaseFetch.kind === 'missing') {
       const fallback = await executor.defaultRemoteBranch();
       if (fallback === null) {
         throw new WorktreeGitError(
@@ -480,25 +746,30 @@ export async function runWorktreeSync(
   }
 
   // The durable ref proves nothing after HEAD was rewound, so HEAD must also contain the remote tip.
-  if (previousRemoteSha === remoteSha && (await executor.isAncestor(remoteSha, originalHead))) {
-    const effective = await effectiveSyncBase(
-      executor,
-      originalHead,
-      baseBranch,
-      request.upstreamSha
-    );
-    return {
-      status: 'unchanged',
-      operation: 'sync',
-      branch,
-      ...effective,
-      previousRemoteSha,
-      remoteSha,
-      headSha: originalHead,
-    };
+  if (previousRemoteSha === remoteSha) {
+    if (remoteAncestorOfHead === undefined) {
+      remoteAncestorOfHead = await executor.isAncestor(remoteSha, originalHead);
+    }
+    if (remoteAncestorOfHead) {
+      const effective = await effectiveSyncBase(
+        executor,
+        originalHead,
+        baseBranch,
+        request.upstreamSha
+      );
+      return {
+        status: 'unchanged',
+        operation: 'sync',
+        branch,
+        ...effective,
+        previousRemoteSha,
+        remoteSha,
+        headSha: originalHead,
+      };
+    }
   }
 
-  if (await executor.isAncestor(originalHead, remoteSha)) {
+  if (originalHead === remoteSha || (await executor.isAncestor(originalHead, remoteSha))) {
     const reset = await executor.exec(['reset', '--hard', remoteSha]);
     if (reset.exitCode !== 0 || reset.terminationReason !== undefined) {
       throw new WorktreeGitError(
@@ -597,13 +868,30 @@ export async function runWorktreeRestack(
   request: { baseBranch?: string; upstreamSha?: string },
   options: RestackOptions = {}
 ): Promise<WorktreeBranchOperationResult> {
-  const branch = await executor.currentBranch();
-  if (branch === null) {
+  invalidateChangesRemoteRefreshCache(executor.directory);
+  try {
+    return await runWorktreeRestackBody(executor, request, options);
+  } finally {
+    invalidateChangesRemoteRefreshCache(executor.directory);
+  }
+}
+
+async function runWorktreeRestackBody(
+  executor: WorktreeGitExecutorInternal,
+  request: { baseBranch?: string; upstreamSha?: string },
+  options: RestackOptions = {}
+): Promise<WorktreeBranchOperationResult> {
+  const preflight = await readPreflight(executor);
+  if (preflight.branch === null) {
     return refused('restack', null, 'branch_mismatch', 'HEAD is detached', {
-      headSha: (await executor.tryResolve('HEAD')) ?? '0'.repeat(40),
+      headSha: preflight.headSha ?? '0'.repeat(40),
     });
   }
-  const originalHead = await executor.head();
+  const branch = preflight.branch;
+  if (preflight.headSha === null) {
+    throw new WorktreeGitError('Unknown git revision HEAD');
+  }
+  const originalHead = preflight.headSha;
   if (options.expectedBranch !== undefined && options.expectedBranch !== branch) {
     return refused(
       'restack',
@@ -613,7 +901,7 @@ export async function runWorktreeRestack(
       { headSha: originalHead }
     );
   }
-  if (await executor.isDirty()) {
+  if (preflight.dirty) {
     return refused(
       'restack',
       branch,
@@ -622,14 +910,55 @@ export async function runWorktreeRestack(
       { headSha: originalHead }
     );
   }
-  if (await executor.rebaseInProgress()) {
+  if (preflight.rebaseInProgress) {
     return refused('restack', branch, 'rebase_in_progress', 'A rebase is already in progress', {
       headSha: originalHead,
     });
   }
 
-  // Restack requires a complete fetch; any failure is a retryable error.
-  await executor.fetchAll();
+  // Restack only needs the current branch and target base branch. Fall back to a
+  // full fetch when no default branch can be resolved from local refs first.
+  let baseBranch: string | null = request.baseBranch ?? null;
+  let fetches: Map<string, RemoteFetch> | undefined;
+  if (baseBranch === null) {
+    const localDefault = await executor.defaultRemoteBranch();
+    if (localDefault === null) {
+      await executor.fetchAll();
+      baseBranch = await executor.defaultRemoteBranch();
+    } else {
+      baseBranch = localDefault;
+      fetches = await executor.fetchBranches([branch, baseBranch]);
+    }
+  } else {
+    fetches = await executor.fetchBranches([branch, baseBranch]);
+  }
+  const ownFetch = fetches?.get(branch);
+  const baseFetch =
+    fetches === undefined || baseBranch === null ? undefined : fetches.get(baseBranch);
+  if (ownFetch?.kind === 'failed') {
+    throw new WorktreeGitError(
+      `git fetch origin failed: ${ownFetch.message}`,
+      'git_network_failed',
+      true
+    );
+  }
+  if (baseFetch?.kind === 'failed') {
+    throw new WorktreeGitError(
+      `git fetch origin failed: ${baseFetch.message}`,
+      'git_network_failed',
+      true
+    );
+  }
+  if (ownFetch?.kind === 'missing') {
+    return refused(
+      'restack',
+      branch,
+      'remote_branch_missing',
+      `The remote branch origin/${branch} does not exist`,
+      { headSha: originalHead }
+    );
+  }
+
   const remoteSha = await executor.tryResolve(`refs/remotes/origin/${branch}`);
   if (remoteSha === null) {
     return refused(
@@ -651,18 +980,22 @@ export async function runWorktreeRestack(
     // Bring in commits this worktree has not seen before ever force-pushing over
     // them. Sync is safe (no force push), and the caller must not claim the
     // branch was restacked onto the new base.
-    const synced = await runWorktreeSync(
-      executor,
-      {
-        ...(request.baseBranch === undefined ? {} : { baseBranch: request.baseBranch }),
-        ...(request.upstreamSha === undefined ? {} : { upstreamSha: request.upstreamSha }),
-      },
-      options
-    );
-    return { ...synced, operation: 'sync' };
+    invalidateChangesRemoteRefreshCache(executor.directory);
+    try {
+      const synced = await runWorktreeSyncBody(executor, request, options, {
+        branch,
+        originalHead,
+        previousDurable,
+        remoteSha,
+        remoteAncestorOfHead: false,
+        ...(request.baseBranch !== undefined && baseFetch !== undefined ? { baseFetch } : {}),
+      });
+      return { ...synced, operation: 'sync' };
+    } finally {
+      invalidateChangesRemoteRefreshCache(executor.directory);
+    }
   }
 
-  const baseBranch = request.baseBranch ?? (await executor.defaultRemoteBranch());
   if (baseBranch === null) {
     return refused(
       'restack',
@@ -670,6 +1003,15 @@ export async function runWorktreeRestack(
       'remote_branch_missing',
       'No base branch was provided and no default branch exists',
       { previousRemoteSha: previousDurable, remoteSha, headSha: originalHead }
+    );
+  }
+  if (baseFetch?.kind === 'missing') {
+    return refused(
+      'restack',
+      branch,
+      'remote_branch_missing',
+      `The base branch origin/${baseBranch} does not exist`,
+      { baseBranch, previousRemoteSha: previousDurable, remoteSha, headSha: originalHead }
     );
   }
   const newBaseRef = `refs/remotes/origin/${baseBranch}`;
@@ -791,6 +1133,10 @@ export async function runWorktreeRestack(
     );
   }
 
+  // The force-push replaced origin/<branch>; a stacked worktree compares
+  // against it from a different directory, so evict it everywhere before the
+  // durable-ref write can fail.
+  invalidateChangesRemoteRefreshCache(undefined, branch);
   await executor.writeLastKnownRemote(branch, rebasedHead);
   return {
     status: 'changed',
@@ -822,20 +1168,11 @@ function remoteBranchFromRef(ref: string): string | null {
  * Refresh the base branch the Changes panel compares. A missing base branch
  * falls back to the default branch; other fetch failures are retryable errors.
  */
-export async function refreshChangesRemotes(
+async function resolveChangesRemoteRefresh(
   executor: WorktreeGitExecutorInternal,
-  request: { baseRef?: string }
-): Promise<ChangesRemoteRefresh> {
-  if (request.baseRef === undefined) {
-    return { request };
-  }
-  const baseBranch = remoteBranchFromRef(request.baseRef);
-  if (baseBranch === null || baseBranch === 'HEAD') {
-    return { request };
-  }
+  baseBranch: string
+): Promise<ChangesRemoteResolution> {
   const base = await executor.fetchBranch(baseBranch);
-  let effectiveBaseRef = request.baseRef;
-  let baseRefFallback: ChangesRemoteRefresh['baseRefFallback'];
   if (base.kind === 'failed') {
     throw new WorktreeGitError(
       `git fetch origin ${baseBranch} failed: ${base.message}`,
@@ -852,13 +1189,86 @@ export async function refreshChangesRemotes(
         true
       );
     }
-    effectiveBaseRef = `refs/remotes/origin/${fallback}`;
-    baseRefFallback = { requested: request.baseRef, used: effectiveBaseRef };
+    return { kind: 'fallback', branch: fallback };
   }
-  return {
-    request: { ...request, baseRef: effectiveBaseRef },
-    ...(baseRefFallback === undefined ? {} : { baseRefFallback }),
-  };
+  return { kind: 'ok' };
+}
+
+export async function refreshChangesRemotes(
+  executor: WorktreeGitExecutorInternal,
+  request: { baseRef?: string }
+): Promise<ChangesRemoteRefresh> {
+  if (request.baseRef === undefined) {
+    return { request };
+  }
+  const baseBranch = remoteBranchFromRef(request.baseRef);
+  if (baseBranch === null || baseBranch === 'HEAD') {
+    return { request };
+  }
+  assertBranch(baseBranch);
+  const directory = canonicalDirectory(executor.directory);
+  const key = changesRemoteCacheKey(directory, baseBranch);
+  const cached = readChangesRemoteCache(key, executor.now());
+  let resolution: ChangesRemoteResolution;
+  if (cached !== undefined) {
+    resolution = cached;
+  } else {
+    const coalescable = executor.signal === undefined;
+    const existing = coalescable ? changesRemoteInFlight.get(key) : undefined;
+    // A branch-scoped invalidation may not know that this in-flight request
+    // will fall back to the invalidated branch, so never coalesce post-invalidation
+    // callers with a fetch that started before the invalidation.
+    const inFlight = existing?.find(
+      entry =>
+        entry.coalescable &&
+        !entry.invalidated &&
+        entry.branchInvalidationEpoch === changesRemoteBranchInvalidationEpoch
+    );
+    if (inFlight !== undefined) {
+      resolution = await inFlight.resolution;
+    } else {
+      const entry: ChangesRemoteInFlight = {
+        directory,
+        branch: baseBranch,
+        coalescable,
+        invalidated: false,
+        generation: nextChangesRemoteGeneration++,
+        branchInvalidationEpoch: changesRemoteBranchInvalidationEpoch,
+        resolution: Promise.resolve({ kind: 'ok' }),
+      };
+      addInFlightChangesRemote(key, entry);
+      entry.resolution = (async () => {
+        try {
+          const result = await resolveChangesRemoteRefresh(executor, baseBranch);
+          const fallbackInvalidated =
+            result.kind === 'fallback' &&
+            entry.branchInvalidationEpoch !== changesRemoteBranchInvalidationEpoch;
+          if (!entry.invalidated && !fallbackInvalidated) {
+            writeChangesRemoteCache(
+              directory,
+              baseBranch,
+              key,
+              result,
+              executor.now(),
+              entry.generation
+            );
+          }
+          return result;
+        } finally {
+          removeInFlightChangesRemote(key, entry);
+        }
+      })();
+      resolution = await entry.resolution;
+    }
+  }
+  if (resolution.kind === 'fallback') {
+    const effectiveBaseRef = `refs/remotes/origin/${resolution.branch}`;
+    return {
+      request: { ...request, baseRef: effectiveBaseRef },
+      baseRefFallback: { requested: request.baseRef, used: effectiveBaseRef },
+    };
+  }
+  return { request: { ...request, baseRef: request.baseRef } };
 }
 
 /** Auto-commit's safe classification of a rejected push. */

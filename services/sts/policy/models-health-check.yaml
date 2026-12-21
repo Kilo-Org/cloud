@@ -1,0 +1,8 @@
+workload: models-health-check
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets: []
+scopes:
+  - web:models-health.read

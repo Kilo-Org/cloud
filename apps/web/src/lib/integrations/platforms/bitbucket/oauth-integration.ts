@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { TRPCError } from '@trpc/server';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, exists, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
@@ -12,7 +12,9 @@ import {
 } from './repository-cache';
 import { BitbucketIntegrationMetadataSchema, type BitbucketWorkspace } from './metadata';
 import { BitbucketRepositorySchema } from './token-service-client';
+import type { ForgeBrowserSession } from './forge-token-mint';
 import { platform_integrations, platform_oauth_credentials } from '@kilocode/db/schema';
+import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 
 const CachedRepositorySchema = z
   .object({
@@ -59,7 +61,10 @@ function readCachedRepositories(
   workspace: BitbucketWorkspace
 ) {
   if (value === null || syncedAt === null) return emptyRepositoryCache();
-  const repositories = z.array(CachedRepositorySchema).safeParse(value);
+  const repositories = z
+    .array(CachedRepositorySchema)
+    .max(BITBUCKET_MAX_REPOSITORY_ITEMS)
+    .safeParse(value);
   if (!repositories.success) return emptyRepositoryCache();
 
   return {
@@ -93,6 +98,7 @@ async function findBitbucketOAuthIntegration(owner: Owner) {
       repositories: platform_integrations.repositories,
       repositoriesSyncedAt: platform_integrations.repositories_synced_at,
       nickname: platform_oauth_credentials.provider_subject_login,
+      authorizedByUserId: platform_oauth_credentials.authorized_by_user_id,
       revokedAt: platform_oauth_credentials.revoked_at,
       credentialId: platform_oauth_credentials.id,
     })
@@ -106,7 +112,11 @@ async function findBitbucketOAuthIntegration(owner: Owner) {
   return row ?? null;
 }
 
-export async function getBitbucketOAuthIntegrationStatus(owner: Owner, canManage: boolean) {
+export async function getBitbucketOAuthIntegrationStatus(
+  owner: Owner,
+  canManage: boolean,
+  kiloUserId: string
+) {
   const row = await findBitbucketOAuthIntegration(owner);
   if (!row) return null;
 
@@ -138,13 +148,16 @@ export async function getBitbucketOAuthIntegrationStatus(owner: Owner, canManage
     row.integrationStatus === INTEGRATION_STATUS.PENDING &&
     metadata.data.state === 'workspace_selection_required'
   ) {
+    const canSelectWorkspace =
+      canManage && row.authorizedByUserId !== null && row.authorizedByUserId === kiloUserId;
     return {
       ...base,
       status: 'workspace_selection_required' as const,
       recoveryAction: null,
       workspace: null,
-      authorizingNickname: canManage ? authorizingNickname : null,
-      availableWorkspaces: canManage ? metadata.data.availableWorkspaces : [],
+      authorizingNickname: canSelectWorkspace ? authorizingNickname : null,
+      availableWorkspaces: canSelectWorkspace ? metadata.data.availableWorkspaces : [],
+      canSelectWorkspace,
     };
   }
 
@@ -177,10 +190,18 @@ export async function selectBitbucketOAuthWorkspace(input: {
   kiloUserId: string;
   workspaceUuid: string;
   workspaceSlug: string;
+  /** The triggering request's browser authority; present only when that request used UTS. */
+  mint?: ForgeBrowserSession;
 }) {
   const row = await findBitbucketOAuthIntegration(input.owner);
   if (!row || row.integrationStatus !== INTEGRATION_STATUS.PENDING || row.revokedAt) {
     throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Reconnect Bitbucket first' });
+  }
+  if (row.authorizedByUserId === null || row.authorizedByUserId !== input.kiloUserId) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Only the user who authorized Bitbucket can select a workspace',
+    });
   }
 
   const metadata = BitbucketIntegrationMetadataSchema.safeParse(row.metadata);
@@ -212,7 +233,19 @@ export async function selectBitbucketOAuthWorkspace(input: {
       and(
         eq(platform_integrations.id, row.integrationId),
         oauthIntegrationCondition(input.owner),
-        eq(platform_integrations.integration_status, INTEGRATION_STATUS.PENDING)
+        eq(platform_integrations.integration_status, INTEGRATION_STATUS.PENDING),
+        exists(
+          db
+            .select({ id: platform_oauth_credentials.id })
+            .from(platform_oauth_credentials)
+            .where(
+              and(
+                eq(platform_oauth_credentials.platform_integration_id, platform_integrations.id),
+                eq(platform_oauth_credentials.authorized_by_user_id, input.kiloUserId),
+                isNull(platform_oauth_credentials.revoked_at)
+              )
+            )
+        )
       )
     )
     .returning({ id: platform_integrations.id });
@@ -223,6 +256,7 @@ export async function selectBitbucketOAuthWorkspace(input: {
     owner: input.owner,
     kiloUserId: input.kiloUserId,
     integrationId: row.integrationId,
+    ...(input.mint === undefined ? {} : { mint: input.mint }),
   });
   return { success: true, workspace: selectedWorkspace };
 }
@@ -245,12 +279,15 @@ export async function refreshBitbucketOAuthRepositories(input: {
   owner: Owner;
   kiloUserId: string;
   expectedIntegrationId: string;
+  /** Present only when the call arrived through a UTS browser session. */
+  mint?: ForgeBrowserSession;
 }) {
   return listBitbucketRepositories({
     owner: input.owner,
     kiloUserId: input.kiloUserId,
     forceRefresh: true,
     expectedIntegrationId: input.expectedIntegrationId,
+    mint: input.mint,
   });
 }
 
@@ -258,7 +295,7 @@ export const BitbucketOrganizationRepositoryListResultSchema = z.discriminatedUn
   z
     .object({
       status: z.literal('available'),
-      repositories: z.array(BitbucketRepositorySchema),
+      repositories: z.array(BitbucketRepositorySchema).max(BITBUCKET_MAX_REPOSITORY_ITEMS),
       syncedAt: z.iso.datetime(),
     })
     .strict(),

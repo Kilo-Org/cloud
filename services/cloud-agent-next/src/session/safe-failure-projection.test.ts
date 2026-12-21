@@ -7,6 +7,8 @@ import {
   classifyCloudAgentFailure,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import { describe, expect, it } from 'vitest';
+import { nativeTurnError } from '../../wrapper/src/control-plane/kilo2-native-error.js';
+import { publicEventProperties } from '../sandbox-session/sandbox-control-event.js';
 import { assistantErrorDetail, missingAgentSlug } from '../shared/assistant-failure.js';
 import type { AssistantMessage } from '@kilocode/sdk/v2';
 import { sdkAssistantErrorSchema } from '@kilocode/session-ingest-contracts';
@@ -27,6 +29,520 @@ import {
 } from './safe-failure-projection.js';
 
 const NESTED_PROVIDER_TIMEOUT_BODY = '{"type":"error","error":{"type":"timeout","code":504}}';
+const catalogFailure = (detail: string) =>
+  `Failed to load the Kilo model catalog (${detail}). Check your connection and credentials.`;
+
+describe('native v2 failure attribution', () => {
+  it.each([
+    [
+      { type: 'provider.internal', message: 'internal' },
+      'provider_unavailable',
+      'provider',
+      'managed_provider_unavailable',
+    ],
+    [
+      { type: 'provider.timeout', message: 'Request failed' },
+      'timeout',
+      'provider',
+      'request_timeout',
+    ],
+    [
+      {
+        type: 'output-limit',
+        message: 'Response still truncated after two output token limit continuations',
+      },
+      'output_limit',
+      'provider',
+      'assistant_output_limit',
+    ],
+    [
+      { type: 'tool.result-missing', message: 'Provider did not return a tool result' },
+      'provider_unavailable',
+      'provider',
+      'managed_provider_unavailable',
+    ],
+    [
+      // The response stream had already started, so its status is 200 and the
+      // message is the only evidence that a model frame did not decode.
+      {
+        type: 'provider.invalid-output',
+        message: 'Invalid kilo/openai-responses stream event',
+        status: 200,
+      },
+      'provider_unavailable',
+      'provider',
+      'managed_provider_unavailable',
+    ],
+    [
+      { type: 'unknown', message: 'Request failed', name: 'ContextOverflowError' },
+      'context_limit',
+      'provider',
+      'assistant_context_limit',
+    ],
+    [
+      { type: 'unknown', message: 'Request failed', name: 'MessageOutputLengthError' },
+      'output_limit',
+      'provider',
+      'assistant_output_limit',
+    ],
+    [
+      { type: 'unknown', message: 'Prompt is too long' },
+      'context_limit',
+      'provider',
+      'assistant_context_limit',
+    ],
+    [
+      { type: 'unknown', message: 'Tool calls cutoff by max_tokens' },
+      'output_limit',
+      'provider',
+      'assistant_output_limit',
+    ],
+    [
+      { type: 'provider.invalid-request', message: 'Prompt is too long' },
+      'context_limit',
+      'provider',
+      'assistant_context_limit',
+    ],
+    [
+      { type: 'provider.invalid-request', message: 'Prompt is too long', status: 400 },
+      'context_limit',
+      'provider',
+      'assistant_context_limit',
+    ],
+    [
+      { type: 'provider.invalid-request', message: 'Prompt is too long', status: 413 },
+      'context_limit',
+      'provider',
+      'assistant_context_limit',
+    ],
+    [
+      { type: 'provider.invalid-request', message: 'Tool calls cutoff by max_tokens' },
+      'output_limit',
+      'provider',
+      'assistant_output_limit',
+    ],
+    [
+      { type: 'provider.invalid-request', message: 'Tool calls cutoff by max_tokens', status: 400 },
+      'output_limit',
+      'provider',
+      'assistant_output_limit',
+    ],
+    [
+      { type: 'provider.invalid-request', message: 'Tool calls cutoff by max_tokens', status: 413 },
+      'output_limit',
+      'provider',
+      'assistant_output_limit',
+    ],
+    [
+      { type: 'provider.invalid-request', message: 'Prompt is too long', status: 429 },
+      'rate_limited',
+      'provider',
+      'rate_limited',
+    ],
+    [{ type: 'tool.execution', message: 'failed' }, 'unknown', 'unknown', 'assistant_unknown'],
+    [
+      // The runtime's catalog-load sentence with a detail no earlier rule owns.
+      // These are the native provider.no-route events that settled as unknown.
+      { type: 'provider.no-route', message: catalogFailure('schema') },
+      'model_catalog_unavailable',
+      'platform',
+      'model_catalog_unavailable',
+    ],
+    [
+      { type: 'provider.no-route', message: catalogFailure('HTTP 500') },
+      'model_catalog_unavailable',
+      'platform',
+      'model_catalog_unavailable',
+    ],
+    [
+      // A catalog status with its own cause keeps it.
+      { type: 'provider.no-route', message: catalogFailure('HTTP 503') },
+      'provider_unavailable',
+      'provider',
+      'managed_provider_unavailable',
+    ],
+    [
+      { type: 'provider.no-route', message: catalogFailure('HTTP 401') },
+      'provider_authentication',
+      'platform',
+      'managed_provider_authentication',
+    ],
+    [
+      // A construction error that quotes the catalog sentence keeps its own
+      // unknown cause; only the whole runtime sentence is a catalog load.
+      {
+        type: 'provider.no-route',
+        message: `Cannot initialize kilo/example: ${catalogFailure('schema')}`,
+      },
+      'unknown',
+      'unknown',
+      'assistant_unknown',
+    ],
+    [
+      { type: 'provider.rate-limit', message: 'timeout', status: 503 },
+      'provider_unavailable',
+      'provider',
+      'managed_provider_unavailable',
+    ],
+    [
+      { type: 'provider.auth', message: 'Rate limit reached' },
+      'provider_authentication',
+      'platform',
+      'managed_provider_authentication',
+    ],
+    [
+      { type: 'unknown', message: '[BYOK] Rate limit reached', name: 'ProviderAuthError' },
+      'provider_authentication',
+      'user',
+      'provider_authentication',
+    ],
+  ] as const)('attributes native %j', (error, assistantReason, responsibility, reason) => {
+    const failure = classifyAssistantFailure(nativeTurnError(error), 'managed');
+    expect(failure.reason).toBe(assistantReason);
+    expect(
+      classifyCloudAgentFailure({
+        source: 'run',
+        stage: 'agent_activity',
+        code: 'assistant_error',
+        assistantReason: failure.reason,
+        providerOwnership: failure.providerOwnership,
+      })
+    ).toEqual({ responsibility, reason });
+  });
+
+  it('keeps v1 message precedence and the existing raw native type diagnostic', () => {
+    expect(
+      classifyAssistantFailure({ name: 'APIError', data: { statusCode: 503, message: 'timeout' } })
+        .reason
+    ).toBe('timeout');
+    const error = { type: 'tool.execution', message: 'failed' };
+    expect(
+      publicEventProperties({
+        type: 'conversation.event',
+        properties: { event: { type: 'session.execution.failed', data: { error } } },
+      })
+    ).toMatchObject({ event: { data: { error: { type: 'tool.execution' } } } });
+    expect(classifyAssistantFailure(nativeTurnError(error)).reason).toBe('unknown');
+  });
+});
+
+describe('malformed provider stream', () => {
+  const MALFORMED_STREAM_MESSAGE = 'Invalid kilo/openai-responses stream event';
+
+  // The runtime's reason message, another managed route, and the error-class
+  // prefix its cause chain adds. All of them name a model frame the runtime
+  // could not decode, so the cause is the model-serving path.
+  it.each([
+    ['the observed reason message', MALFORMED_STREAM_MESSAGE],
+    ['another managed route', 'Invalid kilo/openrouter stream event'],
+    [
+      'the runtime error-class prefix',
+      `AI.Error.InvalidProviderOutput: ${MALFORMED_STREAM_MESSAGE}`,
+    ],
+  ])('classifies %s as a provider failure', (_label, text) => {
+    for (const source of [
+      text,
+      { name: 'APIError', data: { statusCode: 200, message: text } },
+      nativeTurnError({ type: 'provider.invalid-output', message: text, status: 200 }),
+    ]) {
+      const failure = classifyAssistantFailure(source, 'managed');
+      expect(failure).toEqual({
+        reason: 'provider_unavailable',
+        providerOwnership: 'managed',
+        safeMessage: 'Assistant service is unavailable',
+      });
+      expect(projectSafeAssistantError(source)).toBe('Assistant service is unavailable');
+      expect(classifyAssistantFailure(failure.safeMessage, 'managed')).toEqual(failure);
+      expect(
+        classifyCloudAgentFailure({
+          source: 'run',
+          stage: 'agent_activity',
+          code: 'assistant_error',
+          assistantReason: failure.reason,
+          providerOwnership: failure.providerOwnership,
+        })
+      ).toEqual({ responsibility: 'provider', reason: 'managed_provider_unavailable' });
+    }
+  });
+
+  // A message that only quotes the sentence, or names a stream event without a
+  // runtime route, keeps its own unattributed cause.
+  it.each([
+    `Request failed: ${MALFORMED_STREAM_MESSAGE}`,
+    `${MALFORMED_STREAM_MESSAGE} from the upstream gateway`,
+    'Invalid stream event',
+    'Invalid kilo/openai-responses stream events',
+  ])('keeps the quoted or partial text %s unknown', text => {
+    expect(
+      classifyAssistantFailure({ name: 'APIError', data: { statusCode: 200, message: text } })
+        .reason
+    ).toBe('unknown');
+  });
+});
+
+describe('ChatGPT usage limit', () => {
+  const CHATGPT_USAGE_LIMIT_MESSAGE =
+    'The ChatGPT usage limit was reached; check usage in ChatGPT settings';
+
+  // The OpenAI stream text (gateway logs), and the two Kilo v2 0.0.0-v2-141 texts
+  // for `subscription_sharing_usage_limit_exceeded` and the workspace-admin limit.
+  it.each([
+    'The ChatGPT user has reached their Subscription Sharing usage limit',
+    'ChatGPT usage limit reached. Check ChatGPT Settings → Usage for details.',
+    "You've reached the usage limit your ChatGPT workspace admin set for you. Ask them to raise it in the OpenAI Admin Console.",
+  ])('classifies %s with a specific safe message', text => {
+    for (const source of [
+      text,
+      { name: 'APIError', data: { message: text } },
+      { name: 'APIError', data: { statusCode: 200, message: text } },
+      { name: 'APIError', data: { statusCode: 429, message: text } },
+      { name: 'APIError', data: { statusCode: 402, message: text } },
+    ]) {
+      const failure = classifyAssistantFailure(source);
+      expect(failure).toEqual({
+        reason: 'chatgpt_usage_limit',
+        providerOwnership: 'unknown',
+        safeMessage: CHATGPT_USAGE_LIMIT_MESSAGE,
+      });
+      const safeError = projectSafeAssistantError(source);
+      expect(safeError).toBe(CHATGPT_USAGE_LIMIT_MESSAGE);
+      expect(classifyAssistantFailure(safeError)).toEqual(failure);
+    }
+  });
+
+  it.each([
+    ['Usage limit exceeded', 'rate_limited'],
+    ['You have reached your usage limit', 'unknown'],
+    ["ChatGPT usage can't be checked right now. Try again later.", 'unknown'],
+  ] as const)('does not claim the unrelated text %s', (text, reason) => {
+    expect(classifyAssistantFailure(text).reason).toBe(reason);
+  });
+
+  it('keeps the gateway credit 402 as insufficient credits', () => {
+    expect(
+      classifyAssistantFailure({
+        name: 'APIError',
+        data: {
+          statusCode: 402,
+          message: 'Add credits to continue, or switch to a free model',
+          responseBody: JSON.stringify({ error_type: 'usage_limit_exceeded' }),
+        },
+      }).reason
+    ).toBe('insufficient_credits');
+  });
+});
+
+describe('confirmed account quota', () => {
+  const ACCOUNT_QUOTA_MESSAGE = 'The usage limit for this account is reached. Try again later';
+
+  it.each([
+    ['the native free-limit type', { type: 'provider.free-limit', message: 'Request failed' }],
+    ['the native budget-limit type', { type: 'provider.budget-limit', message: 'Request failed' }],
+    [
+      'the native model-budget-limit type',
+      { type: 'provider.model-budget-limit', message: 'Request failed' },
+    ],
+    ['the native go-limit type', { type: 'provider.go-limit', message: 'Request failed' }],
+    [
+      'the gateway account-quota marker',
+      {
+        name: 'APIError',
+        data: {
+          statusCode: 429,
+          message:
+            'Free model usage limit reached. Please try again later, or switch to a paid model or your own API key.',
+          responseBody: JSON.stringify({
+            error: 'Rate limit exceeded',
+            error_type: 'rate_limit_exceeded',
+            message:
+              'Free model usage limit reached. Please try again later, or switch to a paid model or your own API key.',
+            account_quota: true,
+          }),
+        },
+      },
+    ],
+  ] as const)('classifies %s as a confirmed account quota', (_label, source) => {
+    const failure = classifyAssistantFailure(source);
+    expect(failure).toEqual({
+      reason: 'account_quota_exceeded',
+      providerOwnership: 'unknown',
+      safeMessage: ACCOUNT_QUOTA_MESSAGE,
+    });
+    const safeError = projectSafeAssistantError(source);
+    expect(safeError).toBe(ACCOUNT_QUOTA_MESSAGE);
+    expect(classifyAssistantFailure(safeError)).toEqual(failure);
+  });
+
+  it('reads an explicit provider quota code from the error body', () => {
+    expect(
+      classifyAssistantFailure({
+        name: 'APIError',
+        data: {
+          statusCode: 429,
+          responseBody: JSON.stringify({
+            error: {
+              message:
+                'You exceeded your current quota, please check your plan and billing details.',
+              type: 'insufficient_quota',
+              code: 'insufficient_quota',
+            },
+          }),
+        },
+      })
+    ).toEqual({
+      reason: 'account_quota_exceeded',
+      providerOwnership: 'unknown',
+      safeMessage: ACCOUNT_QUOTA_MESSAGE,
+    });
+  });
+
+  it('accepts the gateway marker without a known status when the body shape matches', () => {
+    expect(
+      classifyAssistantFailure({
+        name: 'APIError',
+        data: {
+          responseBody: JSON.stringify({
+            account_quota: true,
+            error_type: 'rate_limit_exceeded',
+          }),
+        },
+      })
+    ).toMatchObject({ reason: 'account_quota_exceeded' });
+  });
+
+  it.each([
+    [
+      'a known 500 status',
+      { statusCode: 500 },
+      { account_quota: true, error_type: 'rate_limit_exceeded' },
+      'provider_unavailable',
+    ],
+    [
+      'a body status of 500',
+      {},
+      { account_quota: true, error_type: 'rate_limit_exceeded', status: 500 },
+      'rate_limited',
+    ],
+    [
+      'another error_type',
+      { statusCode: 400 },
+      { account_quota: true, error_type: 'context_length_exceeded' },
+      'invalid_request',
+    ],
+  ] as const)(
+    'does not read the gateway marker with %s as quota evidence',
+    (_label, data, body, expected) => {
+      expect(
+        classifyAssistantFailure({
+          name: 'APIError',
+          data: { ...data, responseBody: JSON.stringify(body) },
+        })
+      ).toMatchObject({ reason: expected });
+    }
+  );
+
+  it.each([
+    ['a bare 429', { name: 'APIError', data: { statusCode: 429 } }],
+    [
+      'a gateway body without the marker',
+      {
+        name: 'APIError',
+        data: {
+          statusCode: 429,
+          responseBody: JSON.stringify({
+            error_type: 'rate_limit_exceeded',
+            account_quota: false,
+          }),
+        },
+      },
+    ],
+  ] as const)('leaves %s unattributed', (_label, source) => {
+    const failure = classifyAssistantFailure(source);
+    expect(failure.reason).toBe('rate_limited');
+    expect(failure.safeMessage).toBe('Assistant request was rate limited');
+  });
+});
+
+describe('Kilo team catalog failures', () => {
+  // Fixed Kilo v2 0.0.0-v2-141 catalog texts. They hold no identifiers, but
+  // their advice to select another team does not apply to a Cloud Agent session.
+  const ORGANIZATION_MISSING_TEXT =
+    'The selected Kilo team is no longer available. Select another team or clear the team selection.';
+
+  it.each(['', 'SessionRunnerModel.ModelUnavailableError: '])(
+    'classifies the missing organization text with prefix %j',
+    prefix => {
+      const source = {
+        name: 'UnknownError',
+        data: { message: `${prefix}${ORGANIZATION_MISSING_TEXT}` },
+      };
+      const failure = classifyAssistantFailure(source);
+      expect(failure).toEqual({
+        reason: 'organization_unavailable',
+        providerOwnership: 'unknown',
+        safeMessage: 'The organization for this session is not available to this account',
+      });
+      const safeError = projectSafeAssistantError(source);
+      expect(safeError).toBe(failure.safeMessage);
+      expect(classifyAssistantFailure(safeError)).toEqual(failure);
+    }
+  );
+
+  it.each([
+    'Not signed in to Kilo Gateway. Sign in to load the team model catalog.',
+    "The selected Kilo team conflicts with the team of the Kilo token. Select the token's team or use another token.",
+    'This Kilo account has no personal account. Select a team to load its model catalog.',
+  ])('classifies the runtime catalog text %s as a catalog failure', text => {
+    for (const message of [text, `SessionRunnerModel.ModelUnavailableError: ${text}`]) {
+      const failure = classifyAssistantFailure({ name: 'UnknownError', data: { message } });
+      expect(failure).toEqual({
+        reason: 'model_catalog_unavailable',
+        providerOwnership: 'unknown',
+        safeMessage: 'The Kilo model catalog could not be loaded',
+      });
+    }
+  });
+
+  it('does not claim a team text inside another failure', () => {
+    expect(classifyAssistantFailure(`Request failed: ${ORGANIZATION_MISSING_TEXT}`).reason).toBe(
+      'unknown'
+    );
+  });
+});
+
+describe('Unsupported model variant', () => {
+  const GENERIC_VARIANT_MESSAGE = 'The selected model does not support the selected variant';
+
+  it.each([
+    'Variant unavailable for kilo/example/model-1: thinking',
+    'SessionRunnerModel.VariantUnavailableError: Variant unavailable for kilo/example/model-2:free: instant',
+    'Variant unavailable for kilo/example/model-1: thinking. Private detail',
+  ])('keeps the failure reason without copying details from %s', text => {
+    const source = { name: 'UnknownError', data: { message: text } };
+    const failure = classifyAssistantFailure(source);
+    expect(failure).toEqual({
+      reason: 'variant_unsupported',
+      providerOwnership: 'unknown',
+      safeMessage: GENERIC_VARIANT_MESSAGE,
+    });
+    const safeError = projectSafeAssistantError(source);
+    expect(safeError).toBe(failure.safeMessage);
+    expect(classifyAssistantFailure(safeError)).toEqual(failure);
+  });
+
+  it('keeps BYOK ownership through the safe message round trip', () => {
+    const source = '[BYOK] Variant unavailable for kilo/example/model-1: thinking';
+    const failure = classifyAssistantFailure(source);
+    expect(failure).toEqual({
+      reason: 'variant_unsupported',
+      providerOwnership: 'byok',
+      safeMessage: GENERIC_VARIANT_MESSAGE,
+    });
+    const safeError = projectSafeAssistantError(source);
+    expect(safeError).toBe(`[BYOK] ${failure.safeMessage}`);
+    expect(classifyAssistantFailure(safeError)).toEqual(failure);
+  });
+});
 
 describe('projectSafeAssistantError', () => {
   it('preserves a specific missing-agent failure without exposing the CLI agent list', () => {
@@ -63,6 +579,29 @@ describe('projectSafeAssistantError', () => {
     expect(projectSafeAssistantError(error)).toBe(message);
     expect(projectSafeSessionError(message, undefined)).toBe(message);
     expect(projectSafeAssistantError(message)).not.toContain('private-agent-name');
+  });
+
+  it('recognizes the Kilo v2 execution text without the trailing period', () => {
+    const error = {
+      name: 'UnknownError',
+      data: { message: 'Agent not found: "foreman"' },
+    };
+    const message = 'Agent "foreman" was not found in the repository or profile';
+    expect(missingAgentSlug(error)).toBe('foreman');
+    expect(classifyAssistantFailure(error)).toMatchObject({
+      reason: 'invalid_request',
+      safeMessage: message,
+    });
+    expect(projectSafeAssistantError(error)).toBe(message);
+  });
+
+  it('does not treat a slug followed by other text as a missing agent', () => {
+    const error = {
+      name: 'UnknownError',
+      data: { message: 'Agent not found: "foreman" is not registered' },
+    };
+    expect(missingAgentSlug(error)).toBeUndefined();
+    expect(projectSafeAssistantError(error)).toBe('Assistant request failed');
   });
 
   it.each(['', 'Foreman', 'fore_man', 'a'.repeat(51), 'foreman\npoison'])(
@@ -579,6 +1118,14 @@ describe('projectSafeFailure', () => {
     });
   });
 
+  it('explains a compute account quota limit with the account action', () => {
+    expect(projectSafeFailure({ failureCode: 'compute_account_limit_reached' })).toEqual({
+      code: 'compute_account_limit_reached',
+      message:
+        'The compute account reached its quota limit. Free unused resources or request a quota increase in the compute account, then try again.',
+    });
+  });
+
   it('describes no-output failures as a lack of execution progress during the watchdog window', () => {
     expect(projectSafeFailure({ failureCode: 'wrapper_no_output' })?.message).toBe(
       'Agent wrapper made no execution progress during the watchdog window'
@@ -598,6 +1145,16 @@ describe('projectSafeFailure', () => {
       subtype: failureSubtype,
       message,
     });
+  });
+
+  it('names the IP allow list and AWS compute for a blocked clone', () => {
+    const failure = projectSafeFailure({
+      failureCode: 'workspace_setup_failed',
+      failureSubtype: 'git_ip_allow_list_blocked',
+    });
+
+    expect(failure?.message).toContain('IP allow list');
+    expect(failure?.message).toContain('AWS compute');
   });
 
   it('includes bounded safe detail without duplicating the generic message', () => {

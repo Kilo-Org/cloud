@@ -13,9 +13,9 @@ import {
   thinking,
 } from './exchange.js';
 import type { ModelError, ModelEvent, ModelRequest } from './model.js';
-import { sinceSummary } from './session.js';
+import { sessionRequest } from './request.js';
 import type { StoreError } from './storage.js';
-import { definitionsOf, type ToolCall } from './tool.js';
+import type { ToolCall } from './tool.js';
 import { callsIn, resultsTurn, runCalls } from './tools.js';
 import type { Wiring } from './wiring.js';
 
@@ -71,7 +71,13 @@ interface Round {
   readonly wiring: Wiring;
   readonly exchange: Exchange;
   readonly options: AskOptions | undefined;
+  /** How many rounds this exchange completed before this one. */
+  readonly completed: number;
+  /** The calls the round ending set up for the next one, once its `done` arrives. */
+  readonly calls: Ref.Ref<readonly ToolCall[]>;
 }
+
+type RoundStart = Pick<Round, 'wiring' | 'exchange' | 'options'>;
 
 /**
  * The request for one round. `offer` is false on the round that has to end the
@@ -80,20 +86,9 @@ interface Round {
 const requestFor = (round: Round, offer: boolean): Effect.Effect<ModelRequest> =>
   Effect.gen(function* () {
     const { wiring } = round;
-    const { turns } = yield* Ref.get(wiring.state);
-    /* Everything from the last summary onward. Before the first compaction
-       that is every turn, and the call costs one scan of a list already held. */
-    const asked = sinceSummary(turns);
+    const session = yield* Ref.get(wiring.state);
     const maxTokens = yield* ceilingOf(wiring, round.options);
-    const tools = offer ? definitionsOf(wiring.tools, wiring.inlineFor) : [];
-    return {
-      prompt: wiring.assembler.assemble({ system: wiring.system, turns: asked }),
-      model: wiring.model,
-      maxTokens,
-      ...(wiring.effort === undefined ? {} : { effort: wiring.effort }),
-      cacheKey: wiring.id,
-      ...(tools.length === 0 ? {} : { tools }),
-    };
+    return sessionRequest(wiring, session, { maxTokens, offerTools: offer });
   });
 
 /** Everything one round hears, kept where it belongs. */
@@ -116,9 +111,14 @@ const heard = (
       return called(round.exchange.spoken, event.call);
     }
     case 'done': {
-      return Effect.andThen(endRound(round.wiring, round.exchange, event), () =>
-        closedRound(round, offered)
-      );
+      return Effect.gen(function* () {
+        const turn = yield* endRound(round.wiring, round.exchange, event);
+        const calls = offered && event.stop === 'tools' ? callsIn(turn) : [];
+        yield* Ref.set(round.calls, calls);
+        if (calls.length === 0) {
+          yield* commit(round.wiring, round.exchange);
+        }
+      });
     }
     /* Made here, from a tool, and never by the model. It is on the stream for
        the caller to show, and there is nothing to collect. */
@@ -132,42 +132,23 @@ const heard = (
 const mayContinue = (wiring: Wiring, rounds: number): Effect.Effect<boolean> =>
   Effect.map(isFull(wiring), full => !full && rounds < (wiring.maxRounds ?? defaultMaxRounds));
 
-/** Whether the round that just ended was the last one this exchange gets. */
-const endsRound = (
-  round: Round,
-  offered: boolean
-): Effect.Effect<readonly ToolCall[], StoreError> =>
-  Effect.gen(function* () {
-    const stop = yield* Ref.get(round.exchange.stop);
-    const written = yield* Ref.get(round.exchange.written);
-    const last = written.at(-1);
-    const calls = last === undefined ? [] : callsIn(last);
-    return !offered || stop !== 'tools' || calls.length === 0 ? [] : calls;
-  });
-
-/**
- * Writes the exchange as soon as the round that ends it has ended.
- *
- * The write happens while the `done` event is still being handled, so a caller
- * that closes the session on the last event cannot lose the exchange between
- * the event and the end of the stream.
- */
-const closedRound = (round: Round, offered: boolean): Effect.Effect<void, StoreError> =>
-  Effect.gen(function* () {
-    const next = yield* endsRound(round, offered);
-    if (next.length === 0) {
-      yield* commit(round.wiring, round.exchange);
-    }
-  });
-
-const roundsFrom = (round: Round, offer: boolean): Answer =>
+const roundsFrom = (start: RoundStart, offer: boolean, completed = 0): Answer =>
   Stream.unwrap(
-    Effect.map(Effect.andThen(nextRound(round.exchange), requestFor(round, offer)), request =>
-      round.wiring.client.stream(request).pipe(
+    Effect.gen(function* () {
+      const round: Round = {
+        wiring: start.wiring,
+        exchange: start.exchange,
+        options: start.options,
+        completed,
+        calls: yield* Ref.make<readonly ToolCall[]>([]),
+      };
+      yield* nextRound(round.exchange);
+      const request = yield* requestFor(round, offer);
+      return round.wiring.client.stream(request).pipe(
         Stream.tap(event => heard(round, offer, event)),
-        Stream.concat(Stream.unwrap(afterRound(round, offer)))
-      )
-    )
+        Stream.concat(Stream.unwrap(afterRound(round)))
+      );
+    })
   );
 
 /**
@@ -180,19 +161,27 @@ const answering = (round: Round, calls: ReturnType<typeof callsIn>): Effect.Effe
   Effect.gen(function* () {
     const results = yield* runCalls(round.wiring, calls);
     yield* collect(round.wiring, round.exchange, yield* resultsTurn(round.wiring, results));
-    const rounds = yield* Ref.get(round.exchange.rounds);
-    const again = yield* mayContinue(round.wiring, rounds);
+    const completed = round.completed + 1;
+    yield* Ref.set(round.wiring.rounds, completed);
+    const again = yield* mayContinue(round.wiring, completed);
     const events = results.map((result): ModelEvent => ({ kind: 'toolResult', result }));
-    return Stream.concat(Stream.fromIterable(events), roundsFrom(round, again));
+    return Stream.concat(
+      Stream.fromIterable(events),
+      roundsFrom(
+        { wiring: round.wiring, exchange: round.exchange, options: round.options },
+        again,
+        completed
+      )
+    );
   });
 
 /**
  * What happens when a round's stream ends: either the exchange is written, or
  * the tools run and the model is asked again.
  */
-const afterRound = (round: Round, offered: boolean): Effect.Effect<Answer, StoreError> =>
+const afterRound = (round: Round): Effect.Effect<Answer, StoreError> =>
   Effect.gen(function* () {
-    const calls = yield* endsRound(round, offered);
+    const calls = yield* Ref.get(round.calls);
     if (calls.length === 0) {
       /* The `done` handler writes it, so a stream that ends without one still
          has this path to fall back on. */

@@ -1,3 +1,10 @@
 # Local alert delivery uses this worktree's web app.
 # @url nextjs
 KILOCODE_BACKEND_BASE_URL=http://localhost:3000
+
+# Local enrollment resets on sync. Set * after sync to test both payer types.
+# @override
+CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS=""
+
+# @override
+WORKER_ENV=development

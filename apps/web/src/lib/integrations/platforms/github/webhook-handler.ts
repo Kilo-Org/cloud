@@ -36,7 +36,15 @@ import {
 import { PLATFORM, GITHUB_EVENT, GITHUB_ACTION } from '@/lib/integrations/core/constants';
 import { handleGitHubReviewCommentReply } from '@/lib/code-reviews/review-memory/github-feedback';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { logWebhookEvent, updateWebhookEvent } from '@/lib/integrations/db/webhook-events';
+import {
+  isSecretUnavailableError,
+  secretUnavailableResponse,
+} from '@kilocode/web-shared/lib/server-secret';
+import {
+  logWebhookEvent,
+  releaseWebhookEvent,
+  updateWebhookEvent,
+} from '@/lib/integrations/db/webhook-events';
 import type { Owner } from '@/lib/integrations/core/types';
 import type { GitHubAppType } from './app-selector';
 import { revokeStoredGitHubUserAuthorization } from './user-authorization';
@@ -44,6 +52,7 @@ import { redactSensitiveHeaders } from '@kilocode/worker-utils/redact-headers';
 import {
   assertGitHubInstallationRuntimeAuthorized,
   GitHubRuntimeAuthorizationError,
+  type GitHubRuntimePurpose,
 } from '@/lib/integrations/github/runtime-authorization';
 import {
   claimGitHubInstallationDelivery,
@@ -53,7 +62,10 @@ import {
   releaseGitHubInstallationDelivery,
 } from '@/lib/integrations/db/github-installations';
 import { observeWatchPrWebhook } from '@/lib/cloud-agent/watch-pr-webhook';
+import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
+import { resolveReviewRoutingIntegration } from '@/lib/integrations/github/review-repository-assignments';
 import { observePrWebhook } from './pr-observations-webhook';
+import { isGitHubIpAllowListDenial } from './ip-allow-list';
 
 /**
  * A retained but unhealthy association (locally disconnected, suspended, or
@@ -73,11 +85,15 @@ function isRoutableGitHubIntegration(
   return isPlatformIntegrationHealthy(integration);
 }
 
-async function isAvailableForDeferredGitHubDispatch(integration: {
-  id: string;
-  platform_installation_id: string | null;
-  github_app_type: GitHubAppType | null;
-}): Promise<boolean> {
+async function isAvailableForDeferredGitHubDispatch(
+  integration: {
+    id: string;
+    platform_installation_id: string | null;
+    github_app_type: GitHubAppType | null;
+  },
+  purpose: GitHubRuntimePurpose = 'workflow',
+  repositoryId?: number
+): Promise<boolean> {
   if (!integration.platform_installation_id) return false;
   try {
     // Pass the exact selected association: installation-wide authorization
@@ -86,7 +102,9 @@ async function isAvailableForDeferredGitHubDispatch(integration: {
     await assertGitHubInstallationRuntimeAuthorized(
       integration.platform_installation_id,
       integration.github_app_type ?? 'standard',
-      integration.id
+      integration.id,
+      purpose,
+      repositoryId
     );
     return true;
   } catch (error) {
@@ -118,9 +136,25 @@ function reportUnconfiguredWebhookSecret(appType: GitHubAppType): void {
   });
 }
 
-export async function handleGitHubWebhook(
+export type GitHubWebhookRuntimeAuthorization = 'authorized' | 'unauthorized' | 'unchecked';
+
+export interface GitHubWebhookContext {
+  response: Response;
+  rawBody: string;
+  installationId: string | null;
+  runtimeAuthorization: GitHubWebhookRuntimeAuthorization;
+}
+
+interface GitHubWebhookState {
+  rawBody: string;
+  installationId: string | null;
+  runtimeAuthorization: GitHubWebhookRuntimeAuthorization;
+}
+
+async function processGitHubWebhook(
   request: NextRequest,
-  appType: GitHubAppType
+  appType: GitHubAppType,
+  state: GitHubWebhookState
 ): Promise<Response> {
   const logSuffix = appType === 'lite' ? ' (lite app)' : '';
   const sentryPrefix = appType === 'lite' ? 'github_lite_' : 'github_';
@@ -135,9 +169,25 @@ export async function handleGitHubWebhook(
 
   try {
     const rawBody = await request.text();
+    state.rawBody = rawBody;
     const signature = request.headers.get('x-hub-signature-256') || '';
 
-    const signatureStatus = verifyGitHubWebhookSignature(rawBody, signature, appType);
+    let signatureStatus;
+    try {
+      signatureStatus = await verifyGitHubWebhookSignature(rawBody, signature, appType);
+    } catch (error) {
+      if (
+        isSecretUnavailableError(error) &&
+        error instanceof Error &&
+        'reason' in error &&
+        error.reason === 'unavailable' &&
+        'retryable' in error &&
+        error.retryable === true
+      ) {
+        return secretUnavailableResponse();
+      }
+      throw error;
+    }
     if (signatureStatus !== 'valid') {
       if (signatureStatus === 'unconfigured') {
         logExceptInTest(`GitHub ${appType} app webhook secret is not configured${logSuffix}`);
@@ -178,6 +228,7 @@ export async function handleGitHubWebhook(
       typeof envelopeInstallationId === 'number' || typeof envelopeInstallationId === 'string'
         ? envelopeInstallationId.toString()
         : undefined;
+    state.installationId = deliveryInstallationId ?? null;
 
     if (!eventType) {
       return NextResponse.json({ error: 'Missing x-github-event header' }, { status: 400 });
@@ -214,7 +265,7 @@ export async function handleGitHubWebhook(
           ? { type: 'org' as const, id: integration.owned_by_organization_id }
           : ({ type: 'user' as const, id: integration.owned_by_user_id } as Owner);
 
-        const { id, isDuplicate } = await logWebhookEvent({
+        const { event, isDuplicate } = await logWebhookEvent({
           owner,
           platform: PLATFORM.GITHUB,
           event_type: eventType,
@@ -226,16 +277,16 @@ export async function handleGitHubWebhook(
 
         if (isDuplicate) {
           logExceptInTest(`Duplicate webhook event detected${logSuffix}`);
-          return { isDuplicate: true, webhookEventId: id };
+          return { isDuplicate: true, webhookEvent: event };
         }
-        return { isDuplicate: false, webhookEventId: id };
+        return { isDuplicate: false, webhookEvent: event };
       } catch (error) {
         logExceptInTest(`Error logging webhook event${logSuffix}:`, error);
         captureException(error, {
           tags: { source: 'webhook_event_logging', ...(appType === 'lite' ? { app: 'lite' } : {}) },
           extra: { event_type: eventType, event_action: action },
         });
-        return { isDuplicate: false, webhookEventId: undefined };
+        return { isDuplicate: false, webhookEvent: undefined };
       }
     };
     const dispatchSharedOnce = async (
@@ -388,9 +439,9 @@ export async function handleGitHubWebhook(
 
           const result = await handleInstallationSuspend(parseResult.data, appType);
 
-          if (logResult.webhookEventId) {
+          if (logResult.webhookEvent) {
             try {
-              await updateWebhookEvent(logResult.webhookEventId, {
+              await updateWebhookEvent(logResult.webhookEvent, {
                 processed: true,
                 processed_at: new Date().toISOString(),
                 handlers_triggered: ['installation_suspend'],
@@ -443,9 +494,9 @@ export async function handleGitHubWebhook(
 
           const result = await handleInstallationUnsuspend(parseResult.data, appType);
 
-          if (logResult.webhookEventId) {
+          if (logResult.webhookEvent) {
             try {
-              await updateWebhookEvent(logResult.webhookEventId, {
+              await updateWebhookEvent(logResult.webhookEvent, {
                 processed: true,
                 processed_at: new Date().toISOString(),
                 handlers_triggered: ['installation_unsuspend'],
@@ -518,9 +569,9 @@ export async function handleGitHubWebhook(
         return NextResponse.json({ message: 'Duplicate event' }, { status: 200 });
       }
 
-      if (logResult.webhookEventId) {
+      if (logResult.webhookEvent) {
         try {
-          await updateWebhookEvent(logResult.webhookEventId, {
+          await updateWebhookEvent(logResult.webhookEvent, {
             processed: true,
             processed_at: new Date().toISOString(),
             handlers_triggered: ['installation_target_renamed'],
@@ -580,9 +631,9 @@ export async function handleGitHubWebhook(
       const result = await handleInstallationRepositories(parseResult.data, appType);
 
       // Mark webhook event as processed
-      if (logResult.webhookEventId) {
+      if (logResult.webhookEvent) {
         try {
-          await updateWebhookEvent(logResult.webhookEventId, {
+          await updateWebhookEvent(logResult.webhookEvent, {
             processed: true,
             processed_at: new Date().toISOString(),
             handlers_triggered: ['installation_repositories'],
@@ -636,8 +687,27 @@ export async function handleGitHubWebhook(
     }
 
     if (!(await isAvailableForDeferredGitHubDispatch(integration))) {
+      state.runtimeAuthorization = 'unauthorized';
       logExceptInTest(`Integration unavailable, skipping event${logSuffix}`);
       return NextResponse.json({ message: 'Integration unavailable' }, { status: 200 });
+    }
+    state.runtimeAuthorization = 'authorized';
+
+    let rejectedPushError:
+      | Extract<ReturnType<typeof PushEventPayloadSchema.safeParse>, { success: false }>['error']
+      | null = null;
+    if (eventType === GITHUB_EVENT.PUSH) {
+      const parseResult = PushEventPayloadSchema.safeParse(payload);
+      if (parseResult.success) {
+        return NextResponse.json({ message: 'Event received' }, { status: 200 });
+      }
+      rejectedPushError = parseResult.error;
+    } else if (
+      eventType !== GITHUB_EVENT.PULL_REQUEST &&
+      eventType !== GITHUB_EVENT.PULL_REQUEST_REVIEW &&
+      eventType !== GITHUB_EVENT.PULL_REQUEST_REVIEW_COMMENT
+    ) {
+      return NextResponse.json({ message: 'Event received' }, { status: 200 });
     }
 
     const primaryIntegration = integration.owned_by_organization_id
@@ -652,18 +722,13 @@ export async function handleGitHubWebhook(
       return NextResponse.json({ message: 'Event received' }, { status: 200 });
     }
 
-    if (eventType === GITHUB_EVENT.PUSH) {
-      const parseResult = PushEventPayloadSchema.safeParse(payload);
-      if (!parseResult.success) {
-        logExceptInTest(`Invalid push event payload${logSuffix}:`, parseResult.error);
-        captureException(parseResult.error, {
-          tags: { source: `${sentryPrefix}webhook_validation`, event: 'push' },
-          extra: { errors: parseResult.error.issues },
-        });
-        return NextResponse.json({ error: 'Invalid push event payload' }, { status: 400 });
-      }
-
-      return NextResponse.json({ message: 'Event received' }, { status: 200 });
+    if (rejectedPushError) {
+      logExceptInTest(`Invalid push event payload${logSuffix}:`, rejectedPushError);
+      captureException(rejectedPushError, {
+        tags: { source: `${sentryPrefix}webhook_validation`, event: 'push' },
+        extra: { errors: rejectedPushError.issues },
+      });
+      return NextResponse.json({ error: 'Invalid push event payload' }, { status: 400 });
     }
 
     if (eventType === GITHUB_EVENT.PULL_REQUEST) {
@@ -716,9 +781,9 @@ export async function handleGitHubWebhook(
           after(async () => {
             if (!(await isAvailableForDeferredGitHubDispatch(integration))) return;
             await upsertCliSessionPullRequestsFromWebhook(parseResult.data, upsertOwner);
-            if (logResult.webhookEventId) {
+            if (logResult.webhookEvent) {
               try {
-                await updateWebhookEvent(logResult.webhookEventId, {
+                await updateWebhookEvent(logResult.webhookEvent, {
                   processed: true,
                   processed_at: new Date().toISOString(),
                   handlers_triggered: ['cli_session_pr_upsert'],
@@ -748,15 +813,54 @@ export async function handleGitHubWebhook(
         });
       }
 
-      const result = await handlePullRequest(parseResult.data, integration);
+      const repositoryId = parseResult.data.repository.id;
+      const assignedReview = await resolveReviewRoutingIntegration(integration, repositoryId);
+      if (
+        assignedReview.status === 'unavailable' ||
+        (assignedReview.status === 'assigned' &&
+          !(await isAvailableForDeferredGitHubDispatch(
+            assignedReview.integration,
+            'code_review',
+            repositoryId
+          )))
+      ) {
+        logExceptInTest('Assigned Code Review organization connection unavailable', {
+          integration_id: integration.id,
+          repository_id: repositoryId,
+        });
+        return NextResponse.json(
+          { message: 'Assigned Code Review organization connection unavailable' },
+          { status: 200 }
+        );
+      }
+
+      const result = await handlePullRequest(
+        parseResult.data,
+        assignedReview.status === 'assigned' ? assignedReview.integration : integration
+      );
+
+      // The review path answers 503 only when GitHub could not confirm the
+      // pull request head, and it has made no change by then. Release the
+      // delivery claim so GitHub's retry is processed instead of being
+      // answered as a duplicate.
+      if (result.status === 503) {
+        if (logResult.webhookEvent) {
+          try {
+            await releaseWebhookEvent(logResult.webhookEvent, eventSignature);
+          } catch (error) {
+            logExceptInTest(`Error releasing webhook event${logSuffix}:`, error);
+          }
+        }
+        return result;
+      }
 
       // Mark webhook event as processed. `cli_session_pr_upsert` is logged
       // optimistically — the upsert runs in after() so it may not have
       // completed yet, but errors are swallowed internally and the dedup entry
       // was already committed by logWebhook above.
-      if (logResult.webhookEventId) {
+      if (logResult.webhookEvent) {
         try {
-          await updateWebhookEvent(logResult.webhookEventId, {
+          await updateWebhookEvent(logResult.webhookEvent, {
             processed: true,
             processed_at: new Date().toISOString(),
             handlers_triggered: ['code_review', 'cli_session_pr_upsert'],
@@ -798,8 +902,8 @@ export async function handleGitHubWebhook(
           try {
             if (!(await isAvailableForDeferredGitHubDispatch(integration))) return;
             await upsertCliSessionPullRequestReviewFromWebhook(parseResult.data, upsertOwner);
-            if (logResult.webhookEventId) {
-              await updateWebhookEvent(logResult.webhookEventId, {
+            if (logResult.webhookEvent) {
+              await updateWebhookEvent(logResult.webhookEvent, {
                 processed: true,
                 processed_at: new Date().toISOString(),
                 handlers_triggered: ['cli_session_pr_review_upsert'],
@@ -811,9 +915,9 @@ export async function handleGitHubWebhook(
             captureException(error, {
               tags: { source: `${sentryPrefix}webhook_pr_review` },
             });
-            if (logResult.webhookEventId) {
+            if (logResult.webhookEvent) {
               try {
-                await updateWebhookEvent(logResult.webhookEventId, {
+                await updateWebhookEvent(logResult.webhookEvent, {
                   processed: true,
                   processed_at: new Date().toISOString(),
                   handlers_triggered: ['cli_session_pr_review_upsert'],
@@ -872,22 +976,44 @@ export async function handleGitHubWebhook(
       after(async () => {
         const handlersTriggered: string[] = [];
         try {
-          if (!(await isAvailableForDeferredGitHubDispatch(integration))) return;
+          const repositoryId = parseResult.data.repository.id;
+          const assignedReview = await resolveReviewRoutingIntegration(integration, repositoryId);
+          if (assignedReview.status === 'unavailable') return;
+          const reviewIntegration =
+            assignedReview.status === 'assigned' ? assignedReview.integration : integration;
+          if (
+            !(await isAvailableForDeferredGitHubDispatch(
+              reviewIntegration,
+              assignedReview.status === 'assigned' ? 'code_review' : 'workflow',
+              repositoryId
+            ))
+          ) {
+            return;
+          }
           try {
             const reviewMemoryResult = await handleGitHubReviewCommentReply({
               payload: parseResult.data,
-              integration,
+              integration: reviewIntegration,
               deliveryId: eventSignature,
             });
             if (reviewMemoryResult.recorded) handlersTriggered.push('review_memory_feedback');
           } catch (error) {
-            logExceptInTest(`Error handling review memory feedback${logSuffix}:`, error);
-            captureException(error, {
-              tags: { source: `${sentryPrefix}webhook_review_memory_feedback` },
-            });
+            if (isGitHubIpAllowListDenial(error)) {
+              logExceptInTest(
+                JSON.stringify({
+                  event: 'github.review_memory_feedback_ip_allow_list_denied',
+                  reason: GITHUB_IP_ALLOW_LIST_ERROR,
+                })
+              );
+            } else {
+              logExceptInTest(`Error handling review memory feedback${logSuffix}:`, error);
+              captureException(error, {
+                tags: { source: `${sentryPrefix}webhook_review_memory_feedback` },
+              });
+            }
           }
-          if (logResult.webhookEventId) {
-            await updateWebhookEvent(logResult.webhookEventId, {
+          if (logResult.webhookEvent) {
+            await updateWebhookEvent(logResult.webhookEvent, {
               processed: true,
               processed_at: new Date().toISOString(),
               handlers_triggered: handlersTriggered,
@@ -899,9 +1025,9 @@ export async function handleGitHubWebhook(
           captureException(error, {
             tags: { source: `${sentryPrefix}webhook_pr_review_comment` },
           });
-          if (logResult.webhookEventId) {
+          if (logResult.webhookEvent) {
             try {
-              await updateWebhookEvent(logResult.webhookEventId, {
+              await updateWebhookEvent(logResult.webhookEvent, {
                 processed: true,
                 processed_at: new Date().toISOString(),
                 handlers_triggered: handlersTriggered,
@@ -938,4 +1064,30 @@ export async function handleGitHubWebhook(
     });
     return new NextResponse('Internal Server Error', { status: 500 });
   }
+}
+
+export async function handleGitHubWebhookWithContext(
+  request: NextRequest,
+  appType: GitHubAppType
+): Promise<GitHubWebhookContext> {
+  const state: GitHubWebhookState = {
+    rawBody: '',
+    installationId: null,
+    runtimeAuthorization: 'unchecked',
+  };
+  const response = await processGitHubWebhook(request, appType, state);
+  return {
+    response,
+    rawBody: state.rawBody,
+    installationId: state.installationId,
+    runtimeAuthorization: state.runtimeAuthorization,
+  };
+}
+
+export async function handleGitHubWebhook(
+  request: NextRequest,
+  appType: GitHubAppType
+): Promise<Response> {
+  const { response } = await handleGitHubWebhookWithContext(request, appType);
+  return response;
 }

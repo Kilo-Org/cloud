@@ -1,8 +1,13 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { kilocode_users, user_deletion_steps } from '@kilocode/db/schema';
-import { UserDeletionStepKey, type UserDeletionTaskProgress } from '@kilocode/db/schema-types';
+import {
+  UserDeletionStepKey,
+  UserDeletionStepStatus,
+  type UserDeletionTaskProgress,
+} from '@kilocode/db/schema-types';
 import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { writeDeletionActivity } from '@/lib/user/deletion-queue/deletion-audit';
 import {
@@ -11,6 +16,7 @@ import {
   USER_DELETION_POSTHOG_MAX_VERIFY_ATTEMPTS,
 } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import {
+  DeletionCryptoError,
   decryptDeletionResourceIds,
   encryptDeletionResourceIds,
 } from '@/lib/user/deletion-queue/deletion-crypto';
@@ -140,25 +146,34 @@ function classifyPosthogResponse(response: Response): DeletionHandlerOutcome {
   return classifyResponse(response);
 }
 
-function decryptCheckpoint(progress: UserDeletionTaskProgress): string[] | null {
+async function decryptCheckpoint(progress: UserDeletionTaskProgress): Promise<string[] | null> {
   if (!progress.encrypted_resource_ids) return null;
   try {
-    return decryptDeletionResourceIds(progress.encrypted_resource_ids);
-  } catch {
-    return null;
+    return await decryptDeletionResourceIds(progress.encrypted_resource_ids);
+  } catch (error) {
+    if (error instanceof DeletionCryptoError) return null;
+    throw error;
   }
 }
 
-async function saveProgress(requestId: string, progress: UserDeletionTaskProgress): Promise<void> {
-  await db
+async function saveProgress(
+  context: DeletionHandlerContext,
+  progress: UserDeletionTaskProgress
+): Promise<DeletionHandlerOutcome | null> {
+  const [updated] = await db
     .update(user_deletion_steps)
     .set({ progress_json: progress })
     .where(
       and(
-        eq(user_deletion_steps.request_id, requestId),
-        eq(user_deletion_steps.step_key, UserDeletionStepKey.Posthog)
+        eq(user_deletion_steps.request_id, context.requestId),
+        eq(user_deletion_steps.step_key, context.stepKey),
+        eq(user_deletion_steps.claim_token, context.claimToken),
+        eq(user_deletion_steps.status, UserDeletionStepStatus.Running)
       )
-    );
+    )
+    .returning({ id: user_deletion_steps.id });
+  if (updated) return null;
+  return { kind: 'retry', errorCode: 'claim_lost', httpStatusClass: 'error' };
 }
 
 async function recordPosthogActivity(
@@ -183,25 +198,26 @@ async function extraKiloUserIds(
 ): Promise<string[]> {
   const extraEmails = [
     ...new Set(
-      persons.flatMap(person =>
-        person.emails.filter(
-          email => targetEmail === null || !deletionEmailsEqual(email, targetEmail)
+      persons
+        .flatMap(person =>
+          person.emails.filter(
+            email => targetEmail === null || !deletionEmailsEqual(email, targetEmail)
+          )
         )
-      )
+        .map(normalizeDeletionEmail)
     ),
   ];
+  if (extraEmails.length === 0) return [];
+  const users = (
+    await db
+      .select({ id: kilocode_users.id, blocked_reason: kilocode_users.blocked_reason })
+      .from(kilocode_users)
+      .where(inArray(sql`lower(${kilocode_users.google_user_email})`, extraEmails))
+  ).filter(user => !isSoftDeletedBlockedReason(user.blocked_reason));
   const ids = new Set<string>();
-  for (const email of extraEmails) {
-    const users = (
-      await db
-        .select({ id: kilocode_users.id, blocked_reason: kilocode_users.blocked_reason })
-        .from(kilocode_users)
-        .where(eq(sql`lower(${kilocode_users.google_user_email})`, normalizeDeletionEmail(email)))
-    ).filter(user => !isSoftDeletedBlockedReason(user.blocked_reason));
-    for (const user of users) {
-      if (subjectUserId && user.id === subjectUserId) continue;
-      ids.add(user.id);
-    }
+  for (const user of users) {
+    if (subjectUserId && user.id === subjectUserId) continue;
+    ids.add(user.id);
   }
   return [...ids];
 }
@@ -335,9 +351,8 @@ async function verifyPersonsGone(
   const nextCount = (progress.verify_attempt_count ?? 0) + 1;
   if (nextCount <= USER_DELETION_POSTHOG_MAX_VERIFY_ATTEMPTS) {
     const nextProgress = { ...progress, verify_attempt_count: nextCount };
-    const lost = await assertCurrentClaim(context);
+    const lost = await saveProgress(context, nextProgress);
     if (lost) return lost;
-    await saveProgress(requestId, nextProgress);
     return { kind: 'continue', progress: nextProgress };
   }
 
@@ -364,7 +379,7 @@ export const handlePosthog: DeletionHandler = async ({ request, step, context })
     identity = { kind: 'email', value: emailOrOutcome };
   }
 
-  const apiKey = getEnvVariable('POSTHOG_PERSONAL_API_KEY').trim();
+  const apiKey = (await readServerSecret('POSTHOG_PERSONAL_API_KEY').catch(() => '')).trim();
   const environmentId = getEnvVariable('POSTHOG_ENVIRONMENT_ID').trim();
   if (!apiKey || !environmentId) return posthogManual();
 
@@ -373,7 +388,7 @@ export const handlePosthog: DeletionHandler = async ({ request, step, context })
   let progress = step.progress_json;
 
   if (progress.provider_ref && progress.provider_ref !== 'reserved') {
-    const personIds = decryptCheckpoint(progress);
+    const personIds = await decryptCheckpoint(progress);
     if (!personIds) {
       return { kind: 'needs_attention', errorCode: 'posthog_checkpoint_invalid' };
     }
@@ -390,7 +405,7 @@ export const handlePosthog: DeletionHandler = async ({ request, step, context })
 
   let personIds: string[] = [];
   if (progress.encrypted_resource_ids) {
-    const decrypted = decryptCheckpoint(progress);
+    const decrypted = await decryptCheckpoint(progress);
     if (!decrypted) {
       return { kind: 'needs_attention', errorCode: 'posthog_checkpoint_invalid' };
     }
@@ -424,21 +439,23 @@ export const handlePosthog: DeletionHandler = async ({ request, step, context })
     lookup.persons
   );
   for (const userId of extraUserIds) {
-    await recordPosthogActivity(request.id, 'posthog_shared_identity', hmacResourceRef(userId));
+    await recordPosthogActivity(
+      request.id,
+      'posthog_shared_identity',
+      await hmacResourceRef(userId)
+    );
   }
 
   personIds = [...new Set(lookup.persons.map(person => person.uuid))];
 
-  const lostBeforeReserve = await assertCurrentClaim(context);
-  if (lostBeforeReserve) return lostBeforeReserve;
-
   progress = {
     ...progress,
     provider_ref: 'reserved',
-    encrypted_resource_ids: encryptDeletionResourceIds(personIds),
+    encrypted_resource_ids: await encryptDeletionResourceIds(personIds),
     checkpoint_at: progress.checkpoint_at ?? new Date().toISOString(),
   };
-  await saveProgress(request.id, progress);
+  const lostAfterReserve = await saveProgress(context, progress);
+  if (lostAfterReserve) return lostAfterReserve;
 
   const submitStop = continueIfLowTime(context);
   if (submitStop) return submitStop;
@@ -482,15 +499,14 @@ export const handlePosthog: DeletionHandler = async ({ request, step, context })
       : isRecord(accepted) && typeof accepted.request_id === 'string'
         ? accepted.request_id
         : 'submitted';
-  const lostBeforeConfirm = await assertCurrentClaim(context);
-  if (lostBeforeConfirm) return lostBeforeConfirm;
   progress = {
     ...progress,
     provider_ref: providerRef,
-    encrypted_resource_ids: encryptDeletionResourceIds(personIds),
+    encrypted_resource_ids: await encryptDeletionResourceIds(personIds),
     checkpoint_at: checkpointAt,
   };
-  await saveProgress(request.id, progress);
+  const lostAfterConfirm = await saveProgress(context, progress);
+  if (lostAfterConfirm) return lostAfterConfirm;
 
   return verifyPersonsGone(context, request.id, host, environmentId, headers, progress, personIds);
 };

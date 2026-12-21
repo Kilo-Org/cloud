@@ -48,7 +48,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 1.5. MiniMax Token Plan Plus, Token Plan Max, and Token Plan Ultra are no longer supported and are being removed from the Plan Catalog. The system **MUST NOT** create a new MiniMax subscription or accept a new MiniMax Availability Notification Intent; customer-facing catalog and purchase surfaces **MUST NOT** offer these plans for a new purchase. A live MiniMax subscription created before closure **MAY** continue under its existing terms while removal is in progress. Plan pricing, naming, and provider ID data for these plans **MAY** remain resolvable for existing subscribers and administrative inventory and remediation surfaces until removal is complete. Any MiniMax token offering that remains resolvable **MUST** continue to share the ordinary MiniMax BYOK provider ID, `minimax`.
 
-1.6. The catalog **MUST** contain BytePlus Enterprise Coding Plan Lite with Plan ID `byteplus-coding-plan-team-lite`, provider ID `byteplus-coding`, a price of $20 in Kilo Credits, and a 30-day billing period. Its displayed limits **MUST** be described as approximately 1,900 requests every 5 hours, 12,000 requests per week, and 24,000 requests per subscription period. The plan's supported model IDs are `dola-seed-2.0-pro`, `dola-seed-2.0-lite`, `dola-seed-2.0-code`, `bytedance-seed-code`, `kimi-k2.5`, `glm-5.1`, `glm-5.2`, `deepseek-v4-flash`, `deepseek-v4-pro`, and `gpt-oss-120b`. Upstream Auto, Kimi-K2-Thinking, and GLM-4.7 **MUST NOT** be exposed.
+1.6. The catalog **MUST** contain BytePlus Enterprise Coding Plan Lite with Plan ID `byteplus-coding-plan-team-lite`, provider ID `byteplus-coding`, a price of $20 in Kilo Credits, and a 30-day billing period. Its displayed limits **MUST** be described as approximately 1,900 requests every 5 hours, 12,000 requests per week, and 24,000 requests per subscription period. The plan's supported model IDs are `dola-seed-2.0-pro`, `dola-seed-2.0-lite`, `dola-seed-2.0-code`, `glm-5.2`, `glm-5.3-flash`, `deepseek-v4-flash`, `deepseek-v4-pro`, and `deepseek-v4.1-flash`. Upstream Auto, Kimi-K2-Thinking, and GLM-4.7 **MUST NOT** be exposed.
 
 1.7. The catalog **MUST** contain BytePlus Enterprise Coding Plan Pro with Plan ID `byteplus-coding-plan-team-pro`, provider ID `byteplus-coding`, a price of $100 in Kilo Credits, and a 30-day billing period. Its displayed limits **MUST** be described as approximately 9,500 requests every 5 hours, 60,000 requests per week, and 120,000 requests per subscription period. Pro **MUST** support exactly the same model IDs as Lite and **MUST NOT** expose Upstream Auto, Kimi-K2-Thinking, or GLM-4.7.
 
@@ -106,7 +106,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 4.9. Administrative upload tooling **MUST** prevent accidental duplicate credential assignment without exposing raw credential values in list responses, for example through a secure, non-reversible fingerprint comparison.
 
-4.10. Before a credential becomes `available` inventory, administrative upload tooling **MUST** validate it through the selected provider's approved ordinary routing and test model. BytePlus credentials **MUST** be validated through the ordinary direct `byteplus-coding` provider with `bytedance-seed-code`. An invalid or incompatible credential **MUST NOT** become assignable inventory.
+4.10. Before a credential becomes `available` inventory, administrative upload tooling **MUST** validate it through the selected provider's approved ordinary routing and test model. BytePlus credentials **MUST** be validated through the ordinary direct `byteplus-coding` provider with `dola-seed-2.0-lite`. An invalid or incompatible credential **MUST NOT** become assignable inventory.
 
 ## 5. Subscription lifecycle
 
@@ -189,3 +189,8 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 - Updated §6.4 so Kilo Auto no longer prefers the Coding Plan default model.
 - Coding Plan users are routed through ordinary Kilo Auto routing.
+
+### 2026-12-08 -- BytePlus Coding Plan supported models
+
+- Updated 1.6 to the models BytePlus currently supports: removed `bytedance-seed-code`, `kimi-k2.5`, `glm-5.1`, and `gpt-oss-120b`, which BytePlus deprecated, and added `glm-5.3-flash` and `deepseek-v4.1-flash`.
+- Updated 4.10 so BytePlus credentials are validated with `dola-seed-2.0-lite`.

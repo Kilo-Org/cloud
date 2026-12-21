@@ -3,7 +3,6 @@ import {
   CustomRoutingTableSchema,
   EfficientModelPoolSchema,
   MAX_POOL_ENTRIES,
-  poolEntryKey,
   benchmarkPairKey,
   rankCandidates,
   RankedCandidateSchema,
@@ -208,6 +207,58 @@ describe('rankCandidates', () => {
     expect(order(ranked)).toEqual(['priced', 'unpriced']);
     expect(ranked[0].estimatedRequestCostUsd).toBeCloseTo(0.11);
     expect(ranked[1].estimatedRequestCostUsd).toBe(0.5);
+  });
+
+  it('retains the published estimate for unpriced candidates when requestTokens is null or omitted', () => {
+    const candidates = [
+      { ...rankInput('unpriced', 1, 0, 500), estimatedRequestCostUsd: 0.5 },
+      rankInput('paid', 1, 0.01, 500),
+    ];
+    for (const options of [undefined, { requestTokens: null }, { profile: null }]) {
+      const ranked = rankCandidates(candidates, 0.9, options);
+      expect(order(ranked)).toEqual(['paid', 'unpriced']);
+      expect(ranked[1].estimatedRequestCostUsd).toBe(0.5);
+    }
+    const withProfile = rankCandidates(candidates, 0.9, {
+      profile: { uncachedInputTokens: 100, cachedInputTokens: 0 },
+    });
+    expect(withProfile[1].estimatedRequestCostUsd).toBe(0.5);
+  });
+
+  it('ranks unpriced candidates identically for requestTokens and a cold profile', () => {
+    const candidates = [
+      { ...rankInput('unpriced', 1, 0.001), estimatedRequestCostUsd: 0.5 },
+      {
+        ...rankInput('priced', 1, 0.01),
+        pricing: {
+          promptUsdPerToken: 0.001,
+          completionUsdPerToken: 0.003,
+          cacheReadUsdPerToken: 0.1,
+        },
+      },
+    ];
+    for (const requestTokens of [0, 100]) {
+      const byTokens = rankCandidates(candidates, 0.9, { requestTokens });
+      const byProfile = rankCandidates(candidates, 0.9, {
+        profile: { uncachedInputTokens: requestTokens, cachedInputTokens: 0 },
+      });
+      expect(order(byTokens)).toEqual(order(byProfile));
+      expect(byTokens.map(c => c.estimatedRequestCostUsd)).toEqual(
+        byProfile.map(c => c.estimatedRequestCostUsd)
+      );
+    }
+  });
+
+  it('keeps a published $0 unpriced estimate free without requestTokens', () => {
+    const ranked = rankCandidates(
+      [
+        rankInput('paid', 1, 0.0001, 500),
+        { ...rankInput('unpriced-free', 0.99, 0.5, 20_000), estimatedRequestCostUsd: 0 },
+      ],
+      0.95
+    );
+    expect(order(ranked)).toEqual(['unpriced-free', 'paid']);
+    expect(ranked[0].estimatedRequestCostUsd).toBe(0);
   });
 
   it('keeps a $0 candidate free at an actual request size', () => {
@@ -540,9 +591,17 @@ describe('CustomRoutingTableSchema', () => {
 
 describe('EfficientModelPoolSchema', () => {
   it('rejects duplicate models', () => {
-    expect(EfficientModelPoolSchema.safeParse([{ model: 'a/b' }, { model: 'a/b' }]).success).toBe(
-      false
-    );
+    const result = EfficientModelPoolSchema.safeParse([{ model: 'a/b' }, { model: 'a/b' }]);
+
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues).toContainEqual(
+        expect.objectContaining({
+          path: [1],
+          message: 'Duplicate pool entry: ["a/b"]',
+        })
+      );
+    }
   });
 
   it('rejects the same model with different legacy variants', () => {
@@ -587,15 +646,4 @@ describe('benchmarkPairKey', () => {
     ];
     expect(new Set(keys).size).toBe(3);
   });
-
-  it('round-trips through JSON as a collision-safe encoding', () => {
-    const entry = { model: 'provider/model', variant: 'xhigh' as string | null };
-    const key = benchmarkPairKey(entry);
-    expect(JSON.parse(key)).toEqual([entry.model, entry.variant]);
-    expect(benchmarkPairKey(entry)).toBe(key);
-  });
-});
-
-it('keys pool membership by model alone', () => {
-  expect(JSON.parse(poolEntryKey({ model: 'provider/model' }))).toEqual(['provider/model']);
 });

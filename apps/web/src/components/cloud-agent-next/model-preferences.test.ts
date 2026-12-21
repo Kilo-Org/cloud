@@ -1,8 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import {
-  getLastUsedModelStorageKey,
   getLastUsedRepoStorageKey,
-  getLastUsedVariantsStorageKey,
   getPreferredInitialModel,
   getPreferredInitialRepo,
   getPreferredInitialVariant,
@@ -55,24 +53,6 @@ describe('getPreferredInitialModel', () => {
         defaultModel: 'anthropic/claude-sonnet-4.5',
       })
     ).toBeUndefined();
-  });
-});
-
-describe('getLastUsedModelStorageKey', () => {
-  it('uses separate keys for personal and organization contexts', () => {
-    expect(getLastUsedModelStorageKey()).toBe('cloud-agent:last-used-model:personal');
-    expect(getLastUsedModelStorageKey('org_123')).toBe(
-      'cloud-agent:last-used-model:organization:org_123'
-    );
-  });
-});
-
-describe('getLastUsedVariantsStorageKey', () => {
-  it('uses separate keys for personal and organization contexts', () => {
-    expect(getLastUsedVariantsStorageKey()).toBe('cloud-agent:last-used-variants:personal');
-    expect(getLastUsedVariantsStorageKey('org_123')).toBe(
-      'cloud-agent:last-used-variants:organization:org_123'
-    );
   });
 });
 

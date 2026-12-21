@@ -1,10 +1,16 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Test configuration - stripped down for vitest-pool-workers
+  // Test configuration - stripped down for @cloudflare/vitest-plugin
   "name": "session-ingest-test",
   "main": "test/test-worker.ts",
-  "compatibility_date": "2026-01-27",
-  "compatibility_flags": ["nodejs_compat", "service_binding_extra_handlers"],
+  "compatibility_date": "2026-06-03",
+  "compatibility_flags": [
+    "nodejs_compat",
+    "service_binding_extra_handlers",
+    "webcrypto_modern_algorithms",
+  ],
+
+  "vars": { "STS_BROKER_CALLER_HMAC_KEY": "synthetic-sts-worker-test-broker-key" },
 
   "rules": [
     {
@@ -32,6 +38,10 @@
         "name": "CONNECTION_TICKET_DO",
         "class_name": "ConnectionTicketDO",
       },
+      {
+        "name": "TENANT_CONNECTION_DO",
+        "class_name": "TenantConnectionDO",
+      },
     ],
   },
 
@@ -47,6 +57,10 @@
     {
       "tag": "v3",
       "new_sqlite_classes": ["UserConnectionDO"],
+    },
+    {
+      "tag": "v4",
+      "new_sqlite_classes": ["TenantConnectionDO"],
     },
   ],
 

@@ -2,58 +2,112 @@ import type { Organization, User } from '@kilocode/db/schema';
 import {
   cli_sessions_v2,
   external_side_effect_outbox,
+  kiloclaw_instances,
   kilocode_users,
   organization_invitations,
   organization_membership_removals,
   organization_memberships,
+  shared_cloud_agent_sessions,
 } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { db, sql } from '@kilocode/web-shared/lib/drizzle';
+import { sql } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, gt, isNull } from 'drizzle-orm';
-import {
-  removeClaudeBillingGrant,
-  type UnreferencedClaudeBillingPayer,
-} from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
-import { runAfterResponse } from '@/lib/after-response';
-import { retireUnreferencedClaudeBillingPayer } from '@/lib/claude-billing/delete';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
-import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-client';
-import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
+import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
+import { KiloClawInternalClient } from '@/lib/kiloclaw/kiloclaw-internal-client';
+import {
+  bumpOrganizationGroupPolicyRevision,
+  lockOrganizationGroupPolicy,
+} from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { lockOrganizationMembershipMutation } from '@kilocode/web-shared/lib/organizations/organizations';
+import {
+  enqueueMembershipRemoved,
+  membershipRemovedEvent,
+  userAuthorityActor,
+  withWebAuthorityWriter,
+  type MembershipRemoval,
+  type UserAuthorityEvent,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  requiresWebAuthorityHold,
+  runHeldWebAuthorityMutation,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 
+export type RemovedMemberInstance = { instanceId: string; sandboxId: string };
+type MembershipRemovalResult = {
+  rowCount: number;
+  effects: readonly UserAuthorityEvent[];
+  destroyedInstances: readonly RemovedMemberInstance[];
+};
+
+/**
+ * The `removed` change `removeUserFromOrganization` records. A held plan names the same change
+ * before the write, so both sides must derive it here.
+ */
+export function organizationMembershipRemoval(
+  organizationId: Organization['id'],
+  userId: User['id'],
+  removedBy?: User['id']
+): MembershipRemoval {
+  return {
+    subject: userId,
+    organizationId,
+    change: 'removed',
+    actor: userAuthorityActor(removedBy, 'organization-membership'),
+  };
+}
+
+/**
+ * Deletes the membership and, when a row was deleted, records the subject's `membership-removed`
+ * authority event in the same transaction.
+ *
+ * A caller-supplied `txn` keeps the caller's boundary. With `held`, the caller applies the removal
+ * inside a prepared hold for `userId`: the event is returned in `effects` for the hold to commit,
+ * never enqueued. Without it, an enrolled subject's enqueue refuses and rolls the removal back.
+ */
 export async function removeUserFromOrganization(
   organizationId: Organization['id'],
   userId: User['id'],
   removedBy?: User['id'],
-  txn?: DrizzleTransaction
-): Promise<{ rowCount: number | null }> {
-  let unreferencedClaudePayer: UnreferencedClaudeBillingPayer | null = null;
-  const run = async (tx: DrizzleTransaction) => {
+  txn?: DrizzleTransaction,
+  held = false
+): Promise<MembershipRemovalResult> {
+  const memberWhere = and(
+    eq(organization_memberships.organization_id, organizationId),
+    eq(organization_memberships.kilo_user_id, userId)
+  );
+  const run = async (
+    tx: DrizzleTransaction,
+    holding: boolean
+  ): Promise<MembershipRemovalResult> => {
     await lockOrganizationMembershipMutation(tx, organizationId, userId);
     await bumpOrganizationGroupPolicyRevision(tx, organizationId, removedBy ?? userId);
-    const [membership] = await tx
-      .select({ role: organization_memberships.role })
-      .from(organization_memberships)
-      .where(
-        and(
-          eq(organization_memberships.organization_id, organizationId),
-          eq(organization_memberships.kilo_user_id, userId)
-        )
-      );
-
-    const result = await tx
-      .delete(organization_memberships)
-      .where(
-        and(
-          eq(organization_memberships.organization_id, organizationId),
-          eq(organization_memberships.kilo_user_id, userId)
-        )
-      );
+    const [membership] = await tx.delete(organization_memberships).where(memberWhere).returning({
+      role: organization_memberships.role,
+      organizationId: organization_memberships.organization_id,
+    });
 
     // Record the removal so webhook handlers don't re-add the user (Subscription Lifecycle 2)
-    if (membership && (result.rowCount ?? 0) > 0) {
+    if (membership) {
+      // Soft-delete the member's org-scoped instances in the same transaction so a
+      // failure cannot leave an active instance behind a committed removal whose
+      // replay no longer finds a membership row. Worker teardown stays best-effort.
+      const destroyedInstances = await tx
+        .update(kiloclaw_instances)
+        .set({ destroyed_at: new Date().toISOString() })
+        .where(
+          and(
+            eq(kiloclaw_instances.user_id, userId),
+            eq(kiloclaw_instances.organization_id, organizationId),
+            isNull(kiloclaw_instances.destroyed_at)
+          )
+        )
+        .returning({
+          instanceId: kiloclaw_instances.id,
+          sandboxId: kiloclaw_instances.sandbox_id,
+        });
       await tx
         .update(cli_sessions_v2)
         .set({ public_id: null })
@@ -64,10 +118,18 @@ export async function removeUserFromOrganization(
           )
         );
 
-      unreferencedClaudePayer = await removeClaudeBillingGrant(
-        { kind: 'member', kiloUserId: userId, organizationId },
-        tx
-      );
+      // Public links are also recorded in the share table, so removal revokes them in the same
+      // transaction. A later rejoin must not restore a link the removed member had published.
+      await tx
+        .update(shared_cloud_agent_sessions)
+        .set({ revoked_at: sql`now()` })
+        .where(
+          and(
+            eq(shared_cloud_agent_sessions.kilo_user_id, userId),
+            eq(shared_cloud_agent_sessions.organization_id, organizationId),
+            isNull(shared_cloud_agent_sessions.revoked_at)
+          )
+        );
 
       await tx
         .insert(organization_membership_removals)
@@ -137,37 +199,106 @@ export async function removeUserFromOrganization(
             .where(eq(external_side_effect_outbox.invitation_id, invitation.id));
         }
       }
+
+      const removal = organizationMembershipRemoval(membership.organizationId, userId, removedBy);
+      if (holding) {
+        return {
+          rowCount: 1,
+          effects: [await membershipRemovedEvent(tx, removal)],
+          destroyedInstances,
+        };
+      }
+      await enqueueMembershipRemoved(tx, removal);
+      return { rowCount: 1, effects: [], destroyedInstances };
     }
 
-    return result;
+    return { rowCount: 0, effects: [], destroyedInstances: [] };
   };
 
-  const result = txn ? await run(txn) : await db.transaction(run);
+  if (txn) return run(txn, held);
 
-  // Session access invalidation is a best-effort network call and must not run
-  // inside a caller-provided transaction; the caller handles it after commit.
-  if (!txn && (result.rowCount ?? 0) > 0) {
+  const result = (await requiresWebAuthorityHold(userId))
+    ? ((await runHeldWebAuthorityMutation({
+        subject: userId,
+        async plan(tx) {
+          await lockOrganizationMembershipMutation(tx, organizationId, userId);
+          await lockOrganizationGroupPolicy(tx, organizationId);
+          const [membership] = await tx
+            .select({
+              role: organization_memberships.role,
+              organizationId: organization_memberships.organization_id,
+            })
+            .from(organization_memberships)
+            .where(memberWhere)
+            .for('update');
+          if (!membership) return null;
+          return {
+            mutation: ['membership-removed', membership.organizationId, membership.role],
+            effects: [
+              await membershipRemovedEvent(
+                tx,
+                organizationMembershipRemoval(membership.organizationId, userId, removedBy)
+              ),
+            ],
+          };
+        },
+        async apply(tx) {
+          const value = await run(tx, true);
+          return { value, effects: value.effects };
+        },
+      })) ?? { rowCount: 0, effects: [], destroyedInstances: [] })
+    : await withWebAuthorityWriter(tx => run(tx, false));
+
+  // Session access invalidation and KiloClaw worker teardown are best-effort
+  // network calls and must not run inside a caller-provided transaction; the
+  // caller handles them after commit. Instance rows were soft-deleted in the
+  // transaction above.
+  if (result.rowCount > 0) {
     await invalidateMemberSessionAccess(organizationId, userId);
-    if (unreferencedClaudePayer) {
-      const payerToRetire = unreferencedClaudePayer;
-      await runAfterResponse(async () => {
-        try {
-          await retireUnreferencedClaudeBillingPayer(payerToRetire);
-        } catch (error) {
-          errorExceptInTest(
-            'Failed to retire unreferenced Claude billing profile for removed member',
-            {
-              organizationId,
-              userId,
-              error: error instanceof Error ? error.name : 'unknown',
-            }
-          );
-        }
-      });
-    }
+    await cleanupRemovedMemberInstances(userId, organizationId, result.destroyedInstances);
   }
 
   return result;
+}
+
+/**
+ * Best-effort worker teardown for instances already soft-deleted in the
+ * membership removal transaction.
+ */
+export async function cleanupRemovedMemberInstances(
+  memberId: string,
+  organizationId: string,
+  destroyedInstances: readonly RemovedMemberInstance[]
+): Promise<void> {
+  if (destroyedInstances.length === 0) return;
+
+  // Worker calls are best-effort: the Postgres rows are already soft-deleted,
+  // so even if a worker call fails the instance is "dead" from the platform
+  // perspective and reconciliation will clean up.
+  try {
+    const client = new KiloClawInternalClient();
+    const results = await Promise.allSettled(
+      destroyedInstances.map(({ instanceId }) =>
+        client.destroy(memberId, instanceId, { reason: 'org_member_cleanup' })
+      )
+    );
+    for (const [i, result] of results.entries()) {
+      if (result.status === 'rejected') {
+        console.error(
+          `[kiloclaw-org] Failed to destroy worker instance ${destroyedInstances[i].instanceId} for removed member ${memberId}:`,
+          result.reason
+        );
+      }
+    }
+    console.log(
+      `[kiloclaw-org] Destroyed ${destroyedInstances.length} instance(s) for removed member ${memberId} in org ${organizationId}`
+    );
+  } catch (err) {
+    console.error(
+      `[kiloclaw-org] Failed to clean up KiloClaw instances for removed member ${memberId}:`,
+      err
+    );
+  }
 }
 
 /**
@@ -179,7 +310,8 @@ export async function invalidateMemberSessionAccess(
   userId: User['id']
 ): Promise<void> {
   try {
-    await invalidateOrganizationSessionAccess(userId, organizationId);
+    // The parent membership can also authorize sessions cached under child organizations.
+    await invalidateOrganizationSessionAccess(userId, organizationId, { allSessions: true });
   } catch (error) {
     errorExceptInTest('Failed to invalidate cached session access for organization member', {
       organizationId,

@@ -3,12 +3,22 @@
   "name": "cloud-agent-test",
   "main": "test/test-worker.ts",
   "compatibility_date": "2026-10-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "vars": {
+    // Not production: this fixture binds no STS bundle. Only `development` changes a runtime
+    // token's env claim, so `test` keeps production semantics while reading the plain secret below.
+    "ENVIRONMENT": "test",
+    "STS_BROKER_CALLER_HMAC_KEY": "synthetic-cloud-agent-next-test-broker-key",
+    "CLOUD_WAKEUP_ORG_IDS": "",
     "CLOUD_AGENT_CONTAINER_CONCURRENCY_DISABLED": "true",
     "WORKER_URL": "https://worker.example.com",
     "NEXTAUTH_SECRET": "cloud-agent-integration-test-secret",
+    "RUNTIME_PROXY_ORIGIN_ENFORCE_IDS": "*",
+    // The feed Worker's own environment var, read by the locally bound FeedReader probe.
+    "UTS_ENVIRONMENT": "development",
   },
+  // The feed Worker's cache segment, read by the locally bound FeedReader probe.
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
   "durable_objects": {
     "bindings": [
@@ -29,8 +39,16 @@
         "name": "SANDBOX_SESSION",
       },
       {
+        "class_name": "CloudAgentWorkspaceDO",
+        "name": "CLOUD_AGENT_WORKSPACE",
+      },
+      {
         "class_name": "PreviewPortTestDO",
         "name": "PREVIEW_PORT_TEST",
+      },
+      {
+        "class_name": "LegacyOutcomeSessionProbe",
+        "name": "LEGACY_OUTCOME_SESSION_PROBE",
       },
       {
         "class_name": "EnvironmentBuild",
@@ -39,6 +57,30 @@
       {
         "class_name": "SandboxContainers",
         "name": "SANDBOX_CONTAINERS",
+      },
+      { "class_name": "SentrySessionProbe", "name": "SENTRY_SESSION_PROBE" },
+      { "class_name": "SentryLegacySessionProbe", "name": "SENTRY_LEGACY_SESSION_PROBE" },
+      { "class_name": "SentrySandboxControlProbe", "name": "SENTRY_SANDBOX_CONTROL_PROBE" },
+      { "class_name": "SentrySandboxContainerProbe", "name": "SENTRY_SANDBOX_CONTAINER_PROBE" },
+      {
+        "class_name": "SentryBillingAdmissionContainer",
+        "name": "SENTRY_BILLING_ADMISSION_CONTAINER",
+      },
+      { "class_name": "SentryDisabledProbe", "name": "SENTRY_DISABLED_PROBE" },
+      { "class_name": "SentryDownFeedProbe", "name": "SENTRY_DOWN_FEED_PROBE" },
+      {
+        "class_name": "PreviewTunnel",
+        "name": "PREVIEW_TUNNEL",
+      },
+      { "class_name": "AwsStackProxy", "name": "AWS_STACK_PROXY" },
+      { "class_name": "VercelSnapshotBuild", "name": "VERCEL_SNAPSHOT_BUILD" },
+      {
+        "class_name": "SentrySessionStreamProbe",
+        "name": "SENTRY_SESSION_STREAM_PROBE",
+      },
+      {
+        "class_name": "SentrySessionStreamDownProbe",
+        "name": "SENTRY_SESSION_STREAM_DOWN_PROBE",
       },
     ],
   },
@@ -60,6 +102,10 @@
       "tag": "v10",
     },
     {
+      "new_sqlite_classes": ["CloudAgentWorkspaceDO"],
+      "tag": "v10-workspace",
+    },
+    {
       "new_classes": ["PreviewPortTestDO"],
       "tag": "v11",
     },
@@ -71,9 +117,48 @@
       "new_sqlite_classes": ["SandboxContainers"],
       "tag": "v13",
     },
+    {
+      "new_sqlite_classes": [
+        "SentrySessionProbe",
+        "SentryLegacySessionProbe",
+        "SentrySandboxControlProbe",
+        "SentrySandboxContainerProbe",
+        "SentryBillingAdmissionContainer",
+        "SentryDisabledProbe",
+      ],
+      "tag": "sentry-probes",
+    },
+    {
+      "new_sqlite_classes": ["PreviewTunnel"],
+      "tag": "v14",
+    },
+    {
+      "new_sqlite_classes": ["AwsStackProxy"],
+      "tag": "v15",
+    },
+    {
+      "new_sqlite_classes": ["VercelSnapshotBuild"],
+      "tag": "v16",
+    },
+    {
+      "new_sqlite_classes": ["LegacyOutcomeSessionProbe"],
+      "tag": "legacy-outcome-probe",
+    },
+    {
+      "new_sqlite_classes": ["SentrySessionStreamProbe", "SentrySessionStreamDownProbe"],
+      "tag": "sentry-stream-probes",
+    },
+    {
+      "new_sqlite_classes": ["SentryDownFeedProbe"],
+      "tag": "sentry-down-feed-probe",
+    },
   ],
   "r2_buckets": [
     { "binding": "RUNTIME_RELEASE_BUCKET", "bucket_name": "cloud-agent-runtime-test" },
+    {
+      "binding": "WORKSPACE_ARTIFACTS_BUCKET",
+      "bucket_name": "cloud-agent-workspace-artifacts-test",
+    },
   ],
   "queues": {
     "producers": [
@@ -90,4 +175,32 @@
       },
     ],
   },
+  "services": [
+    {
+      "binding": "GIT_COMMIT_SIGNER",
+      "service": "git-token-service-dev",
+      "entrypoint": "GitCommitSigningRPCEntrypoint",
+    },
+    // The feed Worker's own FeedReader entrypoint and its two upstream reads, bound locally so
+    // the stream tests read a real signed feed over a real service binding.
+    {
+      "binding": "UTS_FEED",
+      "service": "cloud-agent-test",
+      "entrypoint": "ProductionFeedReader",
+      "props": { "caller": "cloud-agent-next" },
+    },
+    {
+      "binding": "UTS_FEED_DOWN",
+      "service": "cloud-agent-test",
+      "entrypoint": "ProductionFeedReaderDown",
+      "props": { "caller": "cloud-agent-next" },
+    },
+    { "binding": "UTS_MINT", "service": "cloud-agent-test", "entrypoint": "SignerKeysProbe" },
+    { "binding": "UTS_FEED_READS", "service": "cloud-agent-test", "entrypoint": "FeedReadsProbe" },
+    {
+      "binding": "UTS_FEED_READS_DOWN",
+      "service": "cloud-agent-test",
+      "entrypoint": "FeedReadsDownProbe",
+    },
+  ],
 }

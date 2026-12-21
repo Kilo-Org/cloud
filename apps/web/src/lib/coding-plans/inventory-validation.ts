@@ -9,17 +9,16 @@ import { UserByokTestModels } from '@kilocode/web-shared/lib/ai-gateway/provider
 import { createAiSdkProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import byteplusCoding from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/byteplus-coding';
 import { getVercelInferenceProviderConfigForUserByok } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
-import {
-  BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID,
-  BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY,
-} from '@kilocode/web-shared/lib/config.server';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import {
   BytePlusControlPlaneError,
+  hasBytePlusManagementCredentials,
   listBytePlusSeatsByUsername,
 } from '@/lib/coding-plans/byteplus-control-plane';
 import type { CodingPlanId, CodingPlanProviderId } from '@/lib/coding-plans/pricing';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
+import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 const logWarning = sentryLogger('coding-plans-inventory-validation', 'warning');
@@ -71,10 +70,9 @@ async function validateMiniMaxCodingPlanCredential(
     decryptedAPIKey: apiKey,
   });
 
+  const platformKey = await resolveProviderApiKey(VERCEL_AI_GATEWAY.apiKey);
   const output = await generateText({
-    model: createGateway({ apiKey: VERCEL_AI_GATEWAY.apiKey })(
-      UserByokTestModels[MINIMAX_PROVIDER_ID]
-    ),
+    model: createGateway({ apiKey: platformKey })(UserByokTestModels[MINIMAX_PROVIDER_ID]),
     prompt: 'Say hi',
     maxOutputTokens: 1,
     providerOptions: {
@@ -95,22 +93,39 @@ async function validateBytePlusCodingPlanCredential(
   planId: CodingPlanId,
   upstreamUsername: string
 ): Promise<CodingPlanCredentialValidationResult> {
-  if (!BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID || !BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY) {
+  if (!hasBytePlusManagementCredentials()) {
     logBytePlusValidationFailure('configuration', 'missing_management_credentials', {
       code: 'configuration',
     });
     return { valid: false };
   }
 
-  let output: Awaited<ReturnType<typeof generateText>>;
+  const model = UserByokTestModels[byteplusCoding.id];
+  let apiKeyHeaderValue: string;
   try {
-    output = await generateText({
-      model: (await createAiSdkProvider(byteplusCoding, apiKey, 'bytedance-seed-code'))(
-        'bytedance-seed-code'
-      ),
+    apiKeyHeaderValue = providerApiKeyHeaderValue(apiKey, 'raw');
+  } catch {
+    logBytePlusValidationFailure('inference', 'inference_request_failed');
+    return { valid: false };
+  }
+  const inferencePromise = (async () =>
+    generateText({
+      model: (await createAiSdkProvider(byteplusCoding, apiKeyHeaderValue, model))(model),
       prompt: 'Say hi',
       maxOutputTokens: 1,
-    });
+    }))();
+  const seatLookupPromise = resolveBytePlusSeatId({
+    apiKey,
+    planId,
+    upstreamUsername,
+  });
+  // Inference failures return before awaiting the seat lookup; swallow a later
+  // seat rejection so it does not surface as an unhandled rejection.
+  void seatLookupPromise.catch(() => {});
+
+  let output: Awaited<ReturnType<typeof generateText>>;
+  try {
+    output = await inferencePromise;
   } catch {
     logBytePlusValidationFailure('inference', 'inference_request_failed');
     return { valid: false };
@@ -123,11 +138,7 @@ async function validateBytePlusCodingPlanCredential(
 
   let upstreamUsageId: string | null;
   try {
-    upstreamUsageId = await resolveBytePlusSeatId({
-      apiKey,
-      planId,
-      upstreamUsername,
-    });
+    upstreamUsageId = await seatLookupPromise;
   } catch (error) {
     logBytePlusValidationFailure('seat_lookup', 'seat_lookup_failed', {
       code: error instanceof BytePlusControlPlaneError ? error.code : 'unexpected',

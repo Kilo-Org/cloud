@@ -42,6 +42,16 @@ const plugins = [
         const subpath = source.slice('@kilocode/web-shared/'.length);
         return resolveDts(path.resolve(tscOut, 'packages/web-shared/src', subpath));
       }
+      if (
+        source === '@kilocode/cloud-agent-profile' ||
+        source.startsWith('@kilocode/cloud-agent-profile/')
+      ) {
+        const subpath =
+          source === '@kilocode/cloud-agent-profile'
+            ? 'index'
+            : source.slice('@kilocode/cloud-agent-profile/'.length);
+        return resolveDts(path.resolve(tscOut, 'packages/cloud-agent-profile/src', subpath));
+      }
       // Resolve @kilocode/db sub-path imports
       if (source === '@kilocode/db' || source.startsWith('@kilocode/db/')) {
         const subpath = source === '@kilocode/db' ? 'index' : source.replace('@kilocode/db/', '');
@@ -69,7 +79,24 @@ function makeConfig(inputRel, outputFile) {
   };
 }
 
-export default [
-  makeConfig('index.d.ts', './dist/index.d.ts'),
-  makeConfig('mobile.d.ts', './dist/mobile.d.ts'),
-];
+const entries = {
+  index: makeConfig('index.d.ts', './dist/index.d.ts'),
+  mobile: makeConfig('mobile.d.ts', './dist/mobile.d.ts'),
+};
+
+// TRPC_ROLLUP_ENTRY selects one entry so CI can bundle both outputs in
+// separate processes. Unset keeps the full array for existing callers.
+const selectedEntry = process.env.TRPC_ROLLUP_ENTRY;
+let config;
+if (selectedEntry) {
+  config = Object.hasOwn(entries, selectedEntry) ? entries[selectedEntry] : undefined;
+  if (!config) {
+    throw new Error(
+      `Unknown TRPC_ROLLUP_ENTRY ${JSON.stringify(selectedEntry)}; expected "index" or "mobile"`
+    );
+  }
+} else {
+  config = [entries.index, entries.mobile];
+}
+
+export default config;

@@ -7,6 +7,8 @@ import {
   ClientEvalPlanResponseSchema,
   ClientEvalResultResponseSchema,
   CustomRouterBenchmarkContextSchema,
+  CustomRouterStatusBatchRequestSchema,
+  CustomRouterStatusBatchResponseSchema,
   InternalClientEvalResultRequestSchema,
   CreateCustomRouterRequestSchema,
   CustomRouterDecideRequestSchema,
@@ -15,28 +17,35 @@ import {
   CustomRouterEntriesSchema,
   CustomRouterErrorCodeSchema,
   CustomRouterErrorResponseSchema,
+  CustomRouterPoolPinsRequestSchema,
+  CustomRouterServingPinSchema,
   CustomRouterSummarySchema,
   GatewayCustomRouterEntrySchema,
   MAX_CLIENT_CONTEXT_LENGTH,
   MAX_CLIENT_INPUT_MODALITIES,
   MAX_CLIENT_INPUT_MODALITY_LENGTH,
   MAX_CLIENT_PRICE_PER_MTOK_USD,
+  MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE,
   MAX_CLIENT_VARIANTS,
   MAX_CLIENT_VARIANT_LENGTH,
   MAX_CUSTOM_ROUTER_ENTRY_KEY_LENGTH,
   MAX_CUSTOM_ROUTER_MODEL_ID_LENGTH,
   MAX_CUSTOM_ROUTER_PROVIDER_ID_LENGTH,
+  MAX_DECIDE_METADATA_LENGTH,
+  MeasuredAsModelIdSchema,
   RegisterClientEntryRequestSchema,
   UpdateCustomRouterRequestSchema,
+  customRouterAvailabilityWithRequest,
   customRouterCandidateModel,
   customRouterClientEntriesPath,
+  customRouterEntryDispatch,
   customRouterEntryKey,
-  customRouterEntryRef,
   customRouterModelId,
   customRouterPath,
   parseCustomRouterCandidateModel,
   parseCustomRouterModelId,
   signAutoDecision,
+  toCustomRouterEntryRef,
   verifyAutoDecision,
   type AutoDecisionPayload,
   type ClientCustomRouterEntry,
@@ -97,6 +106,15 @@ describe('custom router model IDs', () => {
   });
 });
 
+describe('MeasuredAsModelIdSchema', () => {
+  it('accepts a concrete platform model and refuses the reserved auto namespace', () => {
+    expect(MeasuredAsModelIdSchema.safeParse('anthropic/claude-sonnet-4').success).toBe(true);
+    expect(MeasuredAsModelIdSchema.safeParse(' KILO-AUTO/balanced ').success).toBe(false);
+    expect(MeasuredAsModelIdSchema.safeParse('kilo-auto/custom/mine').success).toBe(false);
+    expect(MeasuredAsModelIdSchema.safeParse('client:ollama/qwen3:32b').success).toBe(false);
+  });
+});
+
 describe('custom router entry keys', () => {
   it('keys gateway and client entries and converts them to candidate models', () => {
     expect(customRouterEntryKey(gatewayEntry)).toBe('gateway:anthropic/claude-sonnet-4');
@@ -137,7 +155,7 @@ describe('custom router entry keys', () => {
   });
 
   it('strips client fields when building an entry ref', () => {
-    expect(customRouterEntryRef(clientEntry)).toEqual({
+    expect(toCustomRouterEntryRef(clientEntry)).toEqual({
       kind: 'client',
       provider: 'ollama',
       model: 'qwen3:32b',
@@ -147,7 +165,17 @@ describe('custom router entry keys', () => {
 
 describe('custom router entries', () => {
   it('rejects duplicate keys, over-long pools, and client providers with a slash', () => {
-    expect(CustomRouterEntriesSchema.safeParse([gatewayEntry, gatewayEntry]).success).toBe(false);
+    const duplicate = CustomRouterEntriesSchema.safeParse([gatewayEntry, gatewayEntry]);
+
+    expect(duplicate.success).toBe(false);
+    if (!duplicate.success) {
+      expect(duplicate.error.issues).toContainEqual(
+        expect.objectContaining({
+          path: [1],
+          message: 'Duplicate entry gateway:anthropic/claude-sonnet-4',
+        })
+      );
+    }
     expect(
       CustomRouterEntriesSchema.safeParse(
         Array.from({ length: 21 }, (_, index) => ({ kind: 'gateway', model: `model-${index}` }))
@@ -414,6 +442,24 @@ describe('public decide API', () => {
     ).toBe(false);
   });
 
+  it('bounds decide metadata fields at the gateway header limit', () => {
+    const request = {
+      model: 'kilo-auto/custom/org/my-router',
+      messages: [{ role: 'user', content: 'hi' }],
+      sessionId: null,
+      clientEntries: [],
+    };
+    const atLimit = 'x'.repeat(MAX_DECIDE_METADATA_LENGTH);
+    for (const field of ['sessionId', 'machineId', 'clientRequestId', 'mode'] as const) {
+      expect(
+        CustomRouterDecideRequestSchema.safeParse({ ...request, [field]: atLimit }).success
+      ).toBe(true);
+      expect(
+        CustomRouterDecideRequestSchema.safeParse({ ...request, [field]: `${atLimit}x` }).success
+      ).toBe(false);
+    }
+  });
+
   it('rejects a response whose model does not name its entry', () => {
     const response = {
       decision: {
@@ -506,6 +552,51 @@ describe('auto decision tokens', () => {
     await expect(
       verifyAutoDecision(`${version}.${payload}.${signature}=`, DECISION_SECRET, 1_000)
     ).resolves.toEqual({ ok: false, reason: 'malformed' });
+  });
+
+  it('round trips the signed pool identity a retirement fallback needs', async () => {
+    const pinned = {
+      ...decisionPayload,
+      entryModel: 'anthropic/claude-sonnet-4',
+      servingFallback: true as const,
+      servingPinModel: 'anthropic/claude-sonnet-4.5',
+      servingFallbackTarget: 'anthropic/claude-sonnet-4.6',
+    };
+    await expect(
+      verifyAutoDecision(await signAutoDecision(pinned, DECISION_SECRET), DECISION_SECRET, 1_000)
+    ).resolves.toEqual({ ok: true, payload: pinned });
+  });
+
+  it('refuses a fallback marker without the entry, pin and target it retires', async () => {
+    const signed = (overrides: Record<string, unknown>) =>
+      signAutoDecision({ ...decisionPayload, ...overrides }, DECISION_SECRET);
+
+    await expect(signed({ servingFallback: true })).rejects.toThrow(/entryModel/);
+    await expect(
+      signed({
+        entryModel: 'anthropic/claude-sonnet-4',
+        servingFallback: true,
+      })
+    ).rejects.toThrow(/servingPinModel/);
+    await expect(
+      signed({
+        entryModel: 'anthropic/claude-sonnet-4',
+        servingFallback: true,
+        servingPinModel: 'anthropic/claude-sonnet-4.5',
+      })
+    ).rejects.toThrow(/servingFallbackTarget/);
+  });
+
+  it('refuses a fallback proof without the marker that scopes it', async () => {
+    const signed = (overrides: Record<string, unknown>) =>
+      signAutoDecision({ ...decisionPayload, ...overrides }, DECISION_SECRET);
+
+    await expect(signed({ servingPinModel: 'anthropic/claude-sonnet-4.5' })).rejects.toThrow(
+      /servingPinModel/
+    );
+    await expect(signed({ servingFallbackTarget: 'anthropic/claude-sonnet-4.6' })).rejects.toThrow(
+      /servingFallbackTarget/
+    );
   });
 
   it('rejects a signature from another secret', async () => {
@@ -609,10 +700,46 @@ describe('internal custom router context', () => {
       ...context,
       clientEvalEntryKeys: [clientKey, clientKey, 'gateway:other/model'],
     });
-    expect(result.error?.issues.map(issue => issue.path)).toEqual([
-      ['clientEvalEntryKeys', 1],
-      ['clientEvalEntryKeys', 2],
+    // The membership pass runs first, then the duplicate pass over the whole array.
+    expect(result.error?.issues.map(issue => [issue.path, issue.message])).toEqual([
+      [['clientEvalEntryKeys', 2], 'clientEvalEntryKeys must name a pool entry'],
+      [['clientEvalEntryKeys', 1], `Duplicate client eval entry ${clientKey}`],
     ]);
+  });
+
+  it('bounds and positionally shapes batch status requests and results', () => {
+    expect(CustomRouterStatusBatchRequestSchema.safeParse({ requests: [context] }).success).toBe(
+      true
+    );
+    expect(CustomRouterStatusBatchRequestSchema.safeParse({ requests: [] }).success).toBe(false);
+    expect(
+      CustomRouterStatusBatchRequestSchema.safeParse({
+        requests: Array.from({ length: MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE + 1 }, () => context),
+      }).success
+    ).toBe(false);
+    const response = CustomRouterStatusBatchResponseSchema.safeParse({
+      results: [
+        {
+          ok: true,
+          entries: [
+            {
+              key: clientKey,
+              variants: [
+                {
+                  variant: null,
+                  status: 'missing',
+                  failureReason: null,
+                  linked: false,
+                  availability: 'unbenchmarked',
+                },
+              ],
+            },
+          ],
+        },
+        { ok: false, error: 'benchmark config not set for the frontier router' },
+      ],
+    });
+    expect(response.success).toBe(true);
   });
 
   it('accepts uploads only for entries the owner CLI measures', () => {
@@ -633,7 +760,7 @@ describe('internal custom router context', () => {
     expect(
       InternalClientEvalResultRequestSchema.safeParse({
         ...upload,
-        entry: customRouterEntryRef(clientEntry),
+        entry: toCustomRouterEntryRef(clientEntry),
       }).success
     ).toBe(true);
     const platformMeasured = InternalClientEvalResultRequestSchema.safeParse({
@@ -641,5 +768,144 @@ describe('internal custom router context', () => {
       entry: gatewayEntry,
     });
     expect(platformMeasured.error?.issues.map(issue => issue.path)).toEqual([['entry']]);
+  });
+});
+
+describe('custom router serving pins', () => {
+  const ALIAS = '~vendor/latest';
+  const PINNED = 'vendor/current';
+  const pin = {
+    model: PINNED,
+    pinnedAt: '2026-11-20T00:00:00.000Z',
+    requestId: '33333333-3333-4333-8333-333333333333',
+    confirmedAt: '2026-11-20T00:00:00.000Z',
+  };
+  const aliasEntry = { kind: 'gateway' as const, model: ALIAS, servingPin: pin };
+
+  it('accepts a saved pin on a read entry and refuses a virtual target', () => {
+    expect(GatewayCustomRouterEntrySchema.safeParse(aliasEntry).success).toBe(true);
+    expect(
+      GatewayCustomRouterEntrySchema.safeParse({
+        kind: 'gateway',
+        model: ALIAS,
+        servingPin: { ...pin, model: 'kilo-auto/efficient' },
+      }).success
+    ).toBe(false);
+  });
+
+  it('ignores a client-sent pin on write so only the settlement can set one', () => {
+    const parsed = CustomRouterEntriesSchema.parse([aliasEntry]);
+    expect(parsed[0]).toMatchObject({ servingPin: pin });
+    const written = CreateCustomRouterRequestSchema.parse({
+      scope: 'user',
+      slug: 'mine',
+      name: 'Mine',
+      baseRouter: 'efficient',
+      mode: 'cost_per_accuracy',
+      entries: [aliasEntry],
+      defaultEntryKey: `gateway:${ALIAS}`,
+    });
+    expect(written.entries[0]).toEqual({ kind: 'gateway', model: ALIAS });
+  });
+
+  it('parses an observed pin and still refuses a virtual target', () => {
+    const observed = {
+      model: PINNED,
+      pinnedAt: '2026-11-20T00:00:00.000Z',
+      source: 'observed' as const,
+    };
+    const aliasWithObserved = { kind: 'gateway' as const, model: ALIAS, servingPin: observed };
+    expect(GatewayCustomRouterEntrySchema.safeParse(aliasWithObserved).success).toBe(true);
+    expect(
+      GatewayCustomRouterEntrySchema.safeParse({
+        ...aliasWithObserved,
+        servingPin: { ...observed, model: 'kilo-auto/efficient' },
+      }).success
+    ).toBe(false);
+    expect(
+      CustomRouterServingPinSchema.safeParse({ ...observed, source: 'confirmed' }).success
+    ).toBe(false);
+  });
+
+  it('accepts a decision that dispatches the pin and refuses one that does not', () => {
+    const decision = {
+      entry: { kind: 'gateway' as const, model: ALIAS },
+      model: PINNED,
+      servingPin: pin,
+      variant: null,
+      stale: false,
+      fallback: false,
+      sticky: false,
+      taskType: 'implementation',
+      subtaskType: 'feature_development',
+      tableVersion: 'v1',
+    };
+    expect(CustomRouterDecideResponseSchema.shape.decision.safeParse(decision).success).toBe(true);
+    expect(
+      CustomRouterDecideResponseSchema.shape.decision.safeParse({
+        ...decision,
+        model: 'vendor/other',
+      }).success
+    ).toBe(false);
+    expect(
+      CustomRouterDecideResponseSchema.shape.decision.safeParse({
+        ...decision,
+        servingPin: undefined,
+      }).success
+    ).toBe(false);
+  });
+
+  it('dispatches the pin only when it is usable and not denied', () => {
+    const usablePins = new Map([[`gateway:${ALIAS}`, PINNED]]);
+    expect(customRouterEntryDispatch(aliasEntry, { usablePins })).toEqual({
+      model: PINNED,
+      pinned: true,
+    });
+    expect(
+      customRouterEntryDispatch(aliasEntry, { usablePins, deniedModelIds: new Set([PINNED]) })
+    ).toBeNull();
+    expect(
+      customRouterEntryDispatch(aliasEntry, { usablePins, deniedModelIds: new Set([ALIAS]) })
+    ).toBeNull();
+    expect(customRouterEntryDispatch(aliasEntry)).toEqual({ model: ALIAS, pinned: false });
+    expect(customRouterEntryDispatch(clientEntry, { usablePins })).toEqual({
+      model: customRouterCandidateModel(clientEntry),
+      pinned: false,
+    });
+  });
+
+  it('lets a globally ready measurement win over any owner request state', () => {
+    const global = ['ready', 'stale', 'permanent_failure', 'alias_rebenchmark_needed'] as const;
+    for (const availability of global) {
+      expect(
+        customRouterAvailabilityWithRequest(availability, { status: 'paused', reason: 'no_funds' })
+      ).toBe(availability);
+    }
+    expect(customRouterAvailabilityWithRequest('unbenchmarked', { status: 'active' })).toBe(
+      'benchmarking'
+    );
+    expect(
+      customRouterAvailabilityWithRequest('unbenchmarked', { status: 'paused', reason: 'no_funds' })
+    ).toBe('paused');
+    expect(customRouterAvailabilityWithRequest('unbenchmarked', null)).toBe('unbenchmarked');
+  });
+
+  it('refuses a pin request whose target is not a concrete gateway model', () => {
+    const request = {
+      routerId: '11111111-1111-4111-8111-111111111111',
+      ownerType: 'user',
+      ownerId: 'user-1',
+      poolVersion: 'v1',
+      requestId: '33333333-3333-4333-8333-333333333333',
+      confirmedAt: '2026-11-20T00:00:00.000Z',
+      aliases: [{ model: ALIAS, target: 'kilo-auto/custom/mine' }],
+    };
+    expect(CustomRouterPoolPinsRequestSchema.safeParse(request).success).toBe(false);
+    expect(
+      CustomRouterPoolPinsRequestSchema.safeParse({
+        ...request,
+        aliases: [{ model: ALIAS, target: PINNED }],
+      }).success
+    ).toBe(true);
   });
 });

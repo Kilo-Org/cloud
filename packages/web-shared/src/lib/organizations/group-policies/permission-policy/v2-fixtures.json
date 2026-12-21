@@ -1,0 +1,623 @@
+{
+  "authored": [
+    {
+      "id": "shared-permissions",
+      "kind": "agent_permissions",
+      "accepted": true,
+      "document": {
+        "unrestricted_mode": "deny",
+        "tools": {
+          "websearch": "deny",
+          "external_directory": { "rules": [], "fallback": "ask" },
+          "catalog_private": "deny"
+        },
+        "shell": {
+          "allowed_shells": ["bash", "powershell", "zsh"],
+          "fallback": "allow",
+          "rules": [
+            { "pattern": "git *", "action": "ask" },
+            { "pattern": "git status *", "action": "allow" },
+            { "pattern": "git diff *", "action": "deny" },
+            { "pattern": "gci *", "action": "allow" },
+            { "pattern": "Get-ChildItem *", "action": "allow" },
+            { "pattern": "Get-ChildItem Internal *", "action": "deny" },
+            { "pattern": "Get-Help *", "action": "ask" },
+            { "pattern": "printf *", "action": "allow" }
+          ]
+        },
+        "mcp_tools": {
+          "fallback": "deny",
+          "rules": [
+            {
+              "pattern": "catalog_*",
+              "action": "ask",
+              "server": { "url": "https://mcp.example.com/api/*" }
+            },
+            {
+              "pattern": "catalog_search",
+              "action": "allow",
+              "server": { "url": "https://mcp.example.com/api/readonly" }
+            },
+            {
+              "pattern": "catalog_private",
+              "action": "allow",
+              "server": { "url": "https://mcp.example.com/api/readonly" }
+            }
+          ]
+        },
+        "custom_tools": {
+          "fallback": "deny",
+          "rules": [
+            { "pattern": "lint_*", "action": "allow", "source": "plugin" },
+            { "pattern": "lint_report", "action": "ask", "source": "project" }
+          ]
+        },
+        "by_os": { "windows": { "tools": { "browser_open": "deny" } }, "linux": {} }
+      }
+    },
+    { "id": "empty-agent", "kind": "agent_permissions", "accepted": true, "document": {} },
+    {
+      "id": "empty-maps-and-rules",
+      "kind": "agent_permissions",
+      "accepted": true,
+      "document": {
+        "tools": {},
+        "shell": { "allowed_shells": [], "fallback": "ask", "rules": [] },
+        "mcp_tools": { "fallback": "deny", "rules": [] },
+        "custom_tools": { "fallback": "allow", "rules": [] },
+        "by_os": {}
+      }
+    },
+    {
+      "id": "client-config",
+      "kind": "client_configuration",
+      "accepted": true,
+      "document": {
+        "disable_auto_approve": true,
+        "disable_telemetry": false,
+        "hide_session_dollar_values": true,
+        "disable_client_byok": true
+      }
+    },
+    {
+      "id": "empty-client-config",
+      "kind": "client_configuration",
+      "accepted": true,
+      "document": {}
+    },
+    {
+      "id": "metadata-in-document",
+      "kind": "agent_permissions",
+      "accepted": false,
+      "document": { "schema_version": 2 }
+    },
+    {
+      "id": "future-shell-in-authoring",
+      "kind": "agent_permissions",
+      "accepted": false,
+      "document": {
+        "shell": { "allowed_shells": ["future-shell"], "fallback": "ask", "rules": [] }
+      }
+    },
+    {
+      "id": "missing-category-fallback",
+      "kind": "agent_permissions",
+      "accepted": false,
+      "document": { "mcp_tools": { "rules": [] } }
+    },
+    {
+      "id": "remote-pattern-with-query",
+      "kind": "agent_permissions",
+      "accepted": false,
+      "document": {
+        "mcp_tools": {
+          "fallback": "deny",
+          "rules": [
+            {
+              "pattern": "catalog_*",
+              "action": "allow",
+              "server": { "url": "https://mcp.example.com/api?view=public" }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "unrecognized-custom-origin",
+      "kind": "agent_permissions",
+      "accepted": false,
+      "document": {
+        "custom_tools": {
+          "fallback": "deny",
+          "rules": [{ "pattern": "lint_*", "action": "allow", "source": "unknown" }]
+        }
+      }
+    }
+  ],
+  "stored": [
+    {
+      "id": "v2-client-config",
+      "accepted": true,
+      "data": {
+        "kind": "client_configuration",
+        "schema_version": 2,
+        "document": { "disable_auto_approve": true }
+      }
+    },
+    {
+      "id": "attached-v1",
+      "accepted": false,
+      "data": { "kind": "agent_permissions", "schema_version": 1, "document": {} }
+    },
+    {
+      "id": "attached-legacy-shell-in-v2-row",
+      "accepted": false,
+      "data": {
+        "kind": "agent_permissions",
+        "schema_version": 2,
+        "document": { "shell": { "bash": { "fallback": "ask", "rules": [] } } }
+      }
+    }
+  ],
+  "responses": [
+    {
+      "id": "shared-managed",
+      "accepted": true,
+      "data": {
+        "schema_version": 2,
+        "organization_id": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
+        "managed": true,
+        "revision": 14,
+        "max_age_seconds": 300,
+        "policy": {
+          "agent_permissions": {
+            "layers": [
+              {
+                "schema_version": 2,
+                "unrestricted_mode": "deny",
+                "tools": {
+                  "websearch": "deny",
+                  "external_directory": { "rules": [], "fallback": "ask" },
+                  "catalog_private": "deny"
+                },
+                "shell": {
+                  "allowed_shells": ["bash", "powershell", "zsh"],
+                  "fallback": "allow",
+                  "rules": [
+                    { "pattern": "git *", "action": "ask" },
+                    { "pattern": "git status *", "action": "allow" },
+                    { "pattern": "git diff *", "action": "deny" },
+                    { "pattern": "gci *", "action": "allow" },
+                    { "pattern": "Get-ChildItem *", "action": "allow" },
+                    { "pattern": "Get-ChildItem Internal *", "action": "deny" },
+                    { "pattern": "Get-Help *", "action": "ask" },
+                    { "pattern": "printf *", "action": "allow" }
+                  ]
+                },
+                "mcp_tools": {
+                  "fallback": "deny",
+                  "rules": [
+                    {
+                      "pattern": "catalog_*",
+                      "action": "ask",
+                      "server": { "url": "https://mcp.example.com/api/*" }
+                    },
+                    {
+                      "pattern": "catalog_search",
+                      "action": "allow",
+                      "server": { "url": "https://mcp.example.com/api/readonly" }
+                    },
+                    {
+                      "pattern": "catalog_private",
+                      "action": "allow",
+                      "server": { "url": "https://mcp.example.com/api/readonly" }
+                    }
+                  ]
+                },
+                "custom_tools": {
+                  "fallback": "deny",
+                  "rules": [
+                    { "pattern": "lint_*", "action": "allow", "source": "plugin" },
+                    { "pattern": "lint_report", "action": "ask", "source": "project" }
+                  ]
+                }
+              },
+              { "schema_version": 2, "tools": { "browser_open": "deny" } },
+              { "schema_version": 2, "tools": { "websearch": "allow", "browser_open": "allow" } }
+            ]
+          },
+          "client_configuration": {
+            "disable_auto_approve": true,
+            "hide_session_dollar_values": true,
+            "disable_client_byok": true
+          }
+        }
+      }
+    },
+    {
+      "id": "future-wire-shell",
+      "accepted": true,
+      "data": {
+        "schema_version": 2,
+        "organization_id": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
+        "managed": true,
+        "revision": 15,
+        "max_age_seconds": 300,
+        "policy": {
+          "agent_permissions": {
+            "layers": [
+              {
+                "schema_version": 2,
+                "shell": { "allowed_shells": ["future-shell"], "fallback": "allow", "rules": [] }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "deny-shell-fallback",
+      "accepted": true,
+      "data": {
+        "schema_version": 2,
+        "organization_id": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
+        "managed": true,
+        "revision": 16,
+        "max_age_seconds": 300,
+        "policy": {
+          "agent_permissions": {
+            "layers": [
+              {
+                "schema_version": 2,
+                "shell": {
+                  "allowed_shells": ["bash"],
+                  "fallback": "deny",
+                  "rules": [{ "pattern": "git status *", "action": "allow" }]
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "ask-shell-fallback",
+      "accepted": true,
+      "data": {
+        "schema_version": 2,
+        "organization_id": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
+        "managed": true,
+        "revision": 17,
+        "max_age_seconds": 300,
+        "policy": {
+          "agent_permissions": {
+            "layers": [
+              {
+                "schema_version": 2,
+                "shell": {
+                  "allowed_shells": ["bash", "zsh"],
+                  "fallback": "ask",
+                  "rules": [{ "pattern": "printf *", "action": "allow" }]
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "managed-empty",
+      "accepted": true,
+      "data": {
+        "schema_version": 2,
+        "organization_id": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
+        "managed": true,
+        "revision": 14,
+        "max_age_seconds": 300,
+        "policy": {}
+      }
+    },
+    {
+      "id": "unmanaged-v1",
+      "accepted": true,
+      "data": {
+        "schema_version": 1,
+        "organization_id": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
+        "managed": false,
+        "revision": 14,
+        "max_age_seconds": 300,
+        "policy": {}
+      }
+    },
+    {
+      "id": "managed-v1",
+      "accepted": false,
+      "data": {
+        "schema_version": 1,
+        "organization_id": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
+        "managed": true,
+        "revision": 14,
+        "max_age_seconds": 300,
+        "policy": {}
+      }
+    },
+    {
+      "id": "managed-future-version",
+      "accepted": false,
+      "data": {
+        "schema_version": 3,
+        "organization_id": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
+        "managed": true,
+        "revision": 14,
+        "max_age_seconds": 300,
+        "policy": {}
+      }
+    },
+    {
+      "id": "unmanaged-v2",
+      "accepted": false,
+      "data": {
+        "schema_version": 2,
+        "organization_id": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
+        "managed": false,
+        "revision": 14,
+        "max_age_seconds": 300,
+        "policy": {}
+      }
+    },
+    {
+      "id": "managed-mixed-layer-version",
+      "accepted": false,
+      "data": {
+        "schema_version": 2,
+        "organization_id": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
+        "managed": true,
+        "revision": 14,
+        "max_age_seconds": 300,
+        "policy": {
+          "agent_permissions": { "layers": [{ "schema_version": 2 }, { "schema_version": 1 }] }
+        }
+      }
+    }
+  ],
+  "encoded": [
+    {
+      "id": "authored-plain-json",
+      "kind": "client_configuration",
+      "accepted": true,
+      "json": "{\"disable_telemetry\":true}"
+    },
+    {
+      "id": "authored-duplicate-decoded-key",
+      "kind": "client_configuration",
+      "accepted": false,
+      "json": "{\"disable_telemetry\":true,\"disable_\\u0074elemetry\":false}"
+    },
+    {
+      "id": "authored-trailing-comma",
+      "kind": "agent_permissions",
+      "accepted": false,
+      "json": "{\"tools\":{},}"
+    },
+    {
+      "id": "authored-reserved-tool-key",
+      "kind": "agent_permissions",
+      "accepted": false,
+      "json": "{\"tools\":{\"__proto__\":\"deny\"}}"
+    },
+    {
+      "id": "wire-duplicate-managed",
+      "accepted": false,
+      "json": "{\"schema_version\":1,\"organization_id\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"managed\":true,\"managed\":false,\"revision\":14,\"max_age_seconds\":300,\"policy\":{}}"
+    }
+  ],
+  "decisions": [
+    {
+      "id": "bash-last-match",
+      "response": "shared-managed",
+      "input": { "path": "shell", "interpreter": "bash", "command": "git status" },
+      "expected": "allow"
+    },
+    {
+      "id": "bash-understood-nonmatch",
+      "response": "shared-managed",
+      "input": { "path": "shell", "interpreter": "bash", "command": "pwd" },
+      "expected": "allow"
+    },
+    {
+      "id": "bash-uncertain-cannot-allow",
+      "response": "shared-managed",
+      "input": {
+        "path": "shell",
+        "interpreter": "bash",
+        "command": "git status",
+        "uncertain": true
+      },
+      "expected": "ask"
+    },
+    {
+      "id": "bash-uncertain-preserves-known-deny",
+      "response": "shared-managed",
+      "input": { "path": "shell", "interpreter": "bash", "command": "git diff", "uncertain": true },
+      "expected": "deny"
+    },
+    {
+      "id": "bash-uncertain-deny-fallback",
+      "response": "deny-shell-fallback",
+      "input": {
+        "path": "shell",
+        "interpreter": "bash",
+        "command": "git status",
+        "uncertain": true
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "bash-external-path-remains-ask",
+      "response": "shared-managed",
+      "input": {
+        "path": "shell",
+        "interpreter": "bash",
+        "command": "git status",
+        "external_directory": "/outside/reference"
+      },
+      "expected": "ask"
+    },
+    {
+      "id": "powershell-blocked-default",
+      "response": "deny-shell-fallback",
+      "input": {
+        "path": "shell",
+        "interpreter": "powershell",
+        "command": "Get-ChildItem",
+        "default_shell": true
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "powershell-builtin-alias",
+      "response": "shared-managed",
+      "input": { "path": "shell", "interpreter": "powershell", "command": "GCI Internal" },
+      "expected": "deny"
+    },
+    {
+      "id": "powershell-case-insensitive-cmdlet",
+      "response": "shared-managed",
+      "input": { "path": "shell", "interpreter": "powershell", "command": "GET-HELP" },
+      "expected": "ask"
+    },
+    {
+      "id": "zsh-shared-list",
+      "response": "ask-shell-fallback",
+      "input": { "path": "shell", "interpreter": "zsh", "command": "printf %s sample" },
+      "expected": "allow"
+    },
+    {
+      "id": "bash-same-list-as-zsh",
+      "response": "ask-shell-fallback",
+      "input": { "path": "shell", "interpreter": "bash", "command": "printf %s sample" },
+      "expected": "allow"
+    },
+    {
+      "id": "zsh-understood-nonmatch-asks",
+      "response": "ask-shell-fallback",
+      "input": { "path": "shell", "interpreter": "zsh", "command": "pwd" },
+      "expected": "ask"
+    },
+    {
+      "id": "future-id-does-not-enable-bash",
+      "response": "future-wire-shell",
+      "input": { "path": "shell", "interpreter": "bash", "command": "git status" },
+      "expected": "deny"
+    },
+    {
+      "id": "future-id-does-not-enable-unknown-shell",
+      "response": "future-wire-shell",
+      "input": { "path": "shell", "interpreter": "future-shell", "command": "git status" },
+      "expected": "deny"
+    },
+    {
+      "id": "mcp-direct-last-match",
+      "response": "shared-managed",
+      "input": {
+        "path": "mcp-direct",
+        "key": "catalog_search",
+        "remote_url": "https://mcp.example.com/api/readonly"
+      },
+      "expected": "allow"
+    },
+    {
+      "id": "mcp-code-mode-same-match",
+      "response": "shared-managed",
+      "input": {
+        "path": "mcp-code-mode",
+        "key": "catalog_search",
+        "remote_url": "https://mcp.example.com/api/readonly"
+      },
+      "expected": "allow"
+    },
+    {
+      "id": "mcp-local-never-matches-url",
+      "response": "shared-managed",
+      "input": { "path": "mcp-direct", "key": "catalog_search" },
+      "expected": "deny"
+    },
+    {
+      "id": "mcp-constrained-rule-miss",
+      "response": "shared-managed",
+      "input": {
+        "path": "mcp-direct",
+        "key": "catalog_search",
+        "remote_url": "https://mcp.example.com/api/other"
+      },
+      "expected": "ask"
+    },
+    {
+      "id": "mcp-exact-deny-wins",
+      "response": "shared-managed",
+      "input": {
+        "path": "mcp-direct",
+        "key": "catalog_private",
+        "remote_url": "https://mcp.example.com/api/readonly"
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "mcp-resource-server-key",
+      "response": "shared-managed",
+      "input": {
+        "path": "mcp-resource",
+        "key": "catalog_*",
+        "remote_url": "https://mcp.example.com/api/readonly"
+      },
+      "expected": "ask"
+    },
+    {
+      "id": "mcp-resource-read-denial-wins",
+      "response": "shared-managed",
+      "input": {
+        "path": "mcp-resource",
+        "key": "catalog_*",
+        "remote_url": "https://mcp.example.com/api/readonly",
+        "hard": "deny"
+      },
+      "expected": "deny"
+    },
+    {
+      "id": "custom-plugin",
+      "response": "shared-managed",
+      "input": { "path": "custom", "key": "lint_report", "source": "plugin" },
+      "expected": "allow"
+    },
+    {
+      "id": "custom-verified-project",
+      "response": "shared-managed",
+      "input": { "path": "custom", "key": "lint_report", "source": "project" },
+      "expected": "ask"
+    },
+    {
+      "id": "custom-unverified-origin",
+      "response": "shared-managed",
+      "input": { "path": "custom", "key": "lint_report" },
+      "expected": "deny"
+    },
+    {
+      "id": "built-in-not-a-custom-tool",
+      "response": "shared-managed",
+      "input": { "path": "builtin", "key": "lint_other" },
+      "expected": null
+    },
+    {
+      "id": "built-in-later-layer-allow-cannot-relax",
+      "response": "shared-managed",
+      "input": { "path": "builtin", "key": "websearch", "local": "allow" },
+      "expected": "deny"
+    },
+    {
+      "id": "managed-allow-cannot-relax-local",
+      "response": "shared-managed",
+      "input": { "path": "custom", "key": "lint_report", "source": "plugin", "local": "ask" },
+      "expected": "ask"
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 import 'server-only';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { captureException } from '@sentry/nextjs';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { after } from 'next/server';
 import {
   bot_request_cloud_agent_sessions,
@@ -78,6 +78,9 @@ type MarkBotRequestCloudAgentSessionTerminalParams = {
   kiloSessionId?: string;
   errorMessage?: string;
   terminalAt?: string;
+  finalMessage?: string;
+  resultError?: string;
+  fetchedAt?: string;
 };
 
 type RecordBotRequestCloudAgentSessionResultParams = {
@@ -121,57 +124,153 @@ async function performUpdate(id: string, params: UpdateBotRequestParams): Promis
   }
 }
 
+type PendingBotRequestUpdate = {
+  params: UpdateBotRequestParams;
+  active: boolean;
+};
+
+const pendingBotRequestUpdates = new Map<string, PendingBotRequestUpdate>();
+
+function mergeBotRequestUpdateParams(
+  target: UpdateBotRequestParams,
+  params: UpdateBotRequestParams
+): void {
+  if (params.status !== undefined) target.status = params.status;
+  if (params.errorMessage !== undefined) target.errorMessage = params.errorMessage;
+  if (params.modelUsed !== undefined) target.modelUsed = params.modelUsed;
+  if (params.steps !== undefined) target.steps = params.steps;
+  if (params.responseTimeMs !== undefined) target.responseTimeMs = params.responseTimeMs;
+}
+
+function hasBotRequestUpdateParams(params: UpdateBotRequestParams): boolean {
+  return (
+    params.status !== undefined ||
+    params.errorMessage !== undefined ||
+    params.modelUsed !== undefined ||
+    params.steps !== undefined ||
+    params.responseTimeMs !== undefined
+  );
+}
+
+async function flushBotRequestUpdates(id: string, state: PendingBotRequestUpdate): Promise<void> {
+  try {
+    while (hasBotRequestUpdateParams(state.params)) {
+      const params = state.params;
+      state.params = {};
+      await performUpdate(id, params);
+    }
+  } finally {
+    // Only remove the entry if it is still ours; a patch arriving during the
+    // final update is either drained above or dropped here on error.
+    if (pendingBotRequestUpdates.get(id) === state) {
+      pendingBotRequestUpdates.delete(id);
+    }
+  }
+}
+
 /**
  * Schedule an update to an existing bot_requests row via `after()`.
  * The write is deferred so it never blocks bot message processing.
+ * Multiple patches for the same row are coalesced and serialized per id so
+ * concurrent `after()` callbacks never contend on the same row.
  */
 export function updateBotRequest(id: string, params: UpdateBotRequestParams): void {
-  after(() => performUpdate(id, params));
+  let state = pendingBotRequestUpdates.get(id);
+  if (!state) {
+    state = { params: {}, active: false };
+    pendingBotRequestUpdates.set(id, state);
+  }
+
+  mergeBotRequestUpdateParams(state.params, params);
+  if (state.active) {
+    return;
+  }
+
+  state.active = true;
+  try {
+    after(() => flushBotRequestUpdates(id, state));
+  } catch (error) {
+    if (pendingBotRequestUpdates.get(id) === state) {
+      pendingBotRequestUpdates.delete(id);
+    }
+    throw error;
+  }
 }
 
+const RECORD_BOT_REQUEST_CLOUD_AGENT_SESSION_ATTEMPTS = 2;
+const RECORD_BOT_REQUEST_CLOUD_AGENT_SESSION_RETRY_DELAY_MS = 100;
+
+function waitForSessionInsertRetry(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function insertBotRequestCloudAgentSession(
+  params: RecordBotRequestCloudAgentSessionParams
+): Promise<void> {
+  await db
+    .insert(bot_request_cloud_agent_sessions)
+    .values({
+      bot_request_id: params.botRequestId,
+      spawn_group_id: params.spawnGroupId,
+      cloud_agent_session_id: params.cloudAgentSessionId,
+      kilo_session_id: params.kiloSessionId ?? null,
+      mode: params.mode ?? null,
+      github_repo: params.githubRepo ?? null,
+      gitlab_project: params.gitlabProject ?? null,
+      callback_step: params.callbackStep ?? 0,
+    })
+    .onConflictDoUpdate({
+      target: bot_request_cloud_agent_sessions.cloud_agent_session_id,
+      set: {
+        bot_request_id: params.botRequestId,
+        spawn_group_id: params.spawnGroupId,
+        ...(params.kiloSessionId !== undefined && { kilo_session_id: params.kiloSessionId }),
+        ...(params.mode !== undefined && { mode: params.mode }),
+        ...(params.githubRepo !== undefined && { github_repo: params.githubRepo }),
+        ...(params.gitlabProject !== undefined && { gitlab_project: params.gitlabProject }),
+        ...(params.callbackStep !== undefined && { callback_step: params.callbackStep }),
+      },
+    });
+}
+
+/**
+ * Persist the child Cloud Agent session link synchronously so callbacks can
+ * correlate immediately. The callback route only recognizes tracked child
+ * sessions, so a transient insert failure is retried once and persistent
+ * failures propagate to the caller instead of leaving the request pending.
+ */
 export async function recordBotRequestCloudAgentSession(
   params: RecordBotRequestCloudAgentSessionParams
 ): Promise<void> {
-  try {
-    await db
-      .insert(bot_request_cloud_agent_sessions)
-      .values({
-        bot_request_id: params.botRequestId,
-        spawn_group_id: params.spawnGroupId,
-        cloud_agent_session_id: params.cloudAgentSessionId,
-        kilo_session_id: params.kiloSessionId ?? null,
-        mode: params.mode ?? null,
-        github_repo: params.githubRepo ?? null,
-        gitlab_project: params.gitlabProject ?? null,
-        callback_step: params.callbackStep ?? 0,
-      })
-      .onConflictDoUpdate({
-        target: bot_request_cloud_agent_sessions.cloud_agent_session_id,
-        set: {
-          bot_request_id: params.botRequestId,
-          spawn_group_id: params.spawnGroupId,
-          ...(params.kiloSessionId !== undefined && { kilo_session_id: params.kiloSessionId }),
-          ...(params.mode !== undefined && { mode: params.mode }),
-          ...(params.githubRepo !== undefined && { github_repo: params.githubRepo }),
-          ...(params.gitlabProject !== undefined && { gitlab_project: params.gitlabProject }),
-          ...(params.callbackStep !== undefined && { callback_step: params.callbackStep }),
-        },
-      });
-  } catch (error) {
-    captureException(error, {
-      tags: { component: 'bot-request-log', op: 'record-child-session' },
-      extra: {
-        botRequestId: params.botRequestId,
-        spawnGroupId: params.spawnGroupId,
-        cloudAgentSessionId: params.cloudAgentSessionId,
-      },
-    });
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await insertBotRequestCloudAgentSession(params);
+      return;
+    } catch (error) {
+      if (attempt >= RECORD_BOT_REQUEST_CLOUD_AGENT_SESSION_ATTEMPTS) {
+        captureException(error, {
+          tags: { component: 'bot-request-log', op: 'record-child-session' },
+          extra: {
+            botRequestId: params.botRequestId,
+            spawnGroupId: params.spawnGroupId,
+            cloudAgentSessionId: params.cloudAgentSessionId,
+          },
+        });
+        throw error;
+      }
+      await waitForSessionInsertRetry(RECORD_BOT_REQUEST_CLOUD_AGENT_SESSION_RETRY_DELAY_MS);
+    }
   }
 }
 
 export async function markBotRequestCloudAgentSessionTerminalStrict(
   params: MarkBotRequestCloudAgentSessionTerminalParams
 ): Promise<boolean> {
+  const resultError = params.resultError ? truncateFinalMessageError(params.resultError) : null;
+  const resultFetchCondition = sql`
+    ${bot_request_cloud_agent_sessions.final_message} IS NULL
+    AND ${bot_request_cloud_agent_sessions.final_message_error} IS NULL
+  `;
   const [row] = await db
     .update(bot_request_cloud_agent_sessions)
     .set({
@@ -180,6 +279,26 @@ export async function markBotRequestCloudAgentSessionTerminalStrict(
       error_message: params.errorMessage ?? null,
       ...(params.executionId !== undefined && { execution_id: params.executionId }),
       ...(params.kiloSessionId !== undefined && { kilo_session_id: params.kiloSessionId }),
+      ...(params.finalMessage !== undefined && {
+        final_message: sql<string>`
+          CASE WHEN ${resultFetchCondition}
+          THEN ${params.finalMessage}::text
+          ELSE ${bot_request_cloud_agent_sessions.final_message}
+          END
+        `,
+        final_message_fetched_at: sql<string | null>`
+          CASE WHEN ${resultFetchCondition}
+          THEN ${params.fetchedAt ?? new Date().toISOString()}::timestamptz
+          ELSE ${bot_request_cloud_agent_sessions.final_message_fetched_at}
+          END
+        `,
+        final_message_error: sql<string | null>`
+          CASE WHEN ${resultFetchCondition}
+          THEN ${resultError}::text
+          ELSE ${bot_request_cloud_agent_sessions.final_message_error}
+          END
+        `,
+      }),
     })
     .where(
       and(
@@ -281,29 +400,6 @@ export async function recordBotRequestCloudAgentSessionResultError(
         botRequestId: params.botRequestId,
         cloudAgentSessionId: params.cloudAgentSessionId,
       },
-    });
-  }
-}
-
-/**
- * Persist `cloud_agent_session_id` synchronously so callback routes can
- * correlate on it immediately. Unlike `updateBotRequest`, this awaits
- * the DB write — use it only for fields that external systems depend on
- * before the current request finishes.
- */
-export async function linkBotRequestToSession(
-  botRequestId: string,
-  cloudAgentSessionId: string
-): Promise<void> {
-  try {
-    await db
-      .update(bot_requests)
-      .set({ cloud_agent_session_id: cloudAgentSessionId })
-      .where(eq(bot_requests.id, botRequestId));
-  } catch (error) {
-    captureException(error, {
-      tags: { component: 'bot-request-log', op: 'link-session' },
-      extra: { botRequestId, cloudAgentSessionId },
     });
   }
 }

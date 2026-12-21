@@ -3,27 +3,87 @@ import { drizzle } from 'drizzle-orm/pg-proxy';
 
 const { getPgDb } = vi.hoisted(() => ({ getPgDb: vi.fn() }));
 vi.mock('../../db/pg.js', () => ({ getPgDb }));
-import { readOwnedHistoryLineage } from './history-lineage.js';
+import { checkOwnedHistoryLineage } from './history-lineage.js';
 
-it('looks up child history through its user and Cloud session scope', async () => {
+it('resolves child history lineage in a single scoped recursive query', async () => {
   const statements: { sql: string; params: unknown[] }[] = [];
   getPgDb.mockReturnValue(
     drizzle(async (sql, params) => {
       statements.push({ sql, params });
-      return { rows: [['ses_root']] };
+      return { rows: [['ses_root', true, true]] };
     })
   );
   expect(
-    await readOwnedHistoryLineage({
+    await checkOwnedHistoryLineage({
       env: {} as Env,
       userId: 'oauth/history-user',
+      organizationId: 'org_history',
       sessionId: 'workspace_history',
       rootKiloSessionId: 'ses_root',
       kiloSessionId: 'ses_child',
     })
-  ).toEqual({ parentID: 'ses_root' });
+  ).toEqual({ status: 'owned', parentID: 'ses_root' });
   expect(statements).toHaveLength(1);
-  expect(statements[0].sql).toContain('"cloud_agent_session_scope_id" =');
-  expect(statements[0].sql).not.toContain('"cloud_agent_session_id" =');
-  expect(statements[0].params).toEqual(['oauth/history-user', 'ses_child', 'workspace_history', 1]);
+  const [{ sql: query, params }] = statements;
+  expect(query).toContain('WITH RECURSIVE lineage AS');
+  expect(query.match(/"cloud_agent_session_scope_id" =/g)).toHaveLength(2);
+  expect(query).toContain('parent."cloud_agent_session_scope_id" IS NULL');
+  expect(query.match(/organization_id IS NOT DISTINCT FROM/g)).toHaveLength(2);
+  expect(query).toContain('AND parent.kilo_user_id =');
+  expect(query).toContain('WHERE lineage.scoped');
+  expect(query).toContain('lineage.depth < 64');
+  expect(query).toContain('NOT (parent.session_id = ANY(lineage.path))');
+  expect(params).toEqual([
+    'oauth/history-user',
+    'org_history',
+    'workspace_history',
+    'ses_child',
+    'workspace_history',
+    'oauth/history-user',
+    'org_history',
+    'ses_root',
+    'ses_root',
+  ]);
+});
+
+it('reports a non-owned stored row as foreign, never unregistered', async () => {
+  getPgDb.mockReturnValue(drizzle(async () => ({ rows: [['ses_other_root', true, false]] })));
+  await expect(
+    checkOwnedHistoryLineage({
+      env: {} as Env,
+      userId: 'oauth/history-user',
+      organizationId: null,
+      sessionId: 'workspace_history',
+      rootKiloSessionId: 'ses_root',
+      kiloSessionId: 'ses_child',
+    })
+  ).resolves.toEqual({ status: 'foreign' });
+});
+
+it('reports an owned flag without a usable parent as foreign', async () => {
+  getPgDb.mockReturnValue(drizzle(async () => ({ rows: [[null, true, true]] })));
+  await expect(
+    checkOwnedHistoryLineage({
+      env: {} as Env,
+      userId: 'oauth/history-user',
+      organizationId: null,
+      sessionId: 'workspace_history',
+      rootKiloSessionId: 'ses_root',
+      kiloSessionId: 'ses_child',
+    })
+  ).resolves.toEqual({ status: 'foreign' });
+});
+
+it('reports an absent row as unregistered', async () => {
+  getPgDb.mockReturnValue(drizzle(async () => ({ rows: [[null, false, false]] })));
+  await expect(
+    checkOwnedHistoryLineage({
+      env: {} as Env,
+      userId: 'oauth/history-user',
+      organizationId: null,
+      sessionId: 'workspace_history',
+      rootKiloSessionId: 'ses_root',
+      kiloSessionId: 'ses_child',
+    })
+  ).resolves.toEqual({ status: 'unregistered' });
 });

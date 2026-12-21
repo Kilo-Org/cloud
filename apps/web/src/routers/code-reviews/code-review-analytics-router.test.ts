@@ -1,8 +1,15 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, organizations, platform_integrations } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import {
+  CodeReviewAnalyticsClassificationConfidence,
+  CodeReviewAnalyticsImpactLevel,
+} from '@kilocode/db/schema-types';
+import { eq, sql } from 'drizzle-orm';
 
-import { finalizeCompletedCodeReviewWithAnalytics } from '@/lib/code-reviews/analytics/db';
+import {
+  buildCodeReviewAnalyticsImpactScoringSql,
+  finalizeCompletedCodeReviewWithAnalytics,
+} from '@/lib/code-reviews/analytics/db';
 import { setReviewAnalyticsEnabled } from '@/lib/code-reviews/analytics/settings';
 import {
   createCodeReview,
@@ -13,6 +20,7 @@ import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/or
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createCallerForUser } from '@/routers/test-utils';
+import * as analyticsContracts from '@/lib/code-reviews/analytics/contracts';
 import type { CodeReviewAnalyticsManifest } from '@/lib/code-reviews/analytics/contracts';
 
 function manifest(input: {
@@ -275,6 +283,16 @@ describe('Code Reviewer analytics router', () => {
       high: 2,
       unclassified: 1,
     });
+    expect(dashboard.impactBreakdown.complexity).toEqual([
+      { value: 'medium', count: 5, lowConfidenceCount: 1 },
+    ]);
+    expect(dashboard.impactBreakdown.changeTypes).toEqual(
+      expect.arrayContaining([
+        { value: 'bug_fix', count: 3, lowConfidenceCount: 0 },
+        { value: 'feature', count: 1, lowConfidenceCount: 0 },
+        { value: 'maintenance', count: 1, lowConfidenceCount: 1 },
+      ])
+    );
     expect(dashboard.modelBreakdown).toEqual([
       {
         model: claudeModel,
@@ -298,6 +316,7 @@ describe('Code Reviewer analytics router', () => {
         repository,
         trackedPrsOrMrs: 5,
         estimatedImpactPoints: 9,
+        highImpactChanges: 2,
         criticalFindings: 1,
         warningFindings: 2,
         suggestionFindings: 2,
@@ -310,9 +329,68 @@ describe('Code Reviewer analytics router', () => {
         limitedData: false,
         trackedPrs: 5,
         estimatedImpactPoints: 9,
+        highImpactPrs: 2,
         prsWithoutCriticalFindings: 4,
       }),
     ]);
+  });
+
+  it('derives dashboard impact scoring SQL from the shared analytics contract', async () => {
+    const scoring = buildCodeReviewAnalyticsImpactScoringSql();
+    const impactLevels = Object.values(CodeReviewAnalyticsImpactLevel);
+    const confidenceLevels = Object.values(CodeReviewAnalyticsClassificationConfidence);
+    const combinations = impactLevels.flatMap(impact =>
+      confidenceLevels.map(confidence => ({ impact, confidence }))
+    );
+    const valuesSql = sql.join(
+      combinations.map(({ impact, confidence }) => sql`(${impact}::text, ${confidence}::text)`),
+      sql`, `
+    );
+    const result = await db.execute<{
+      impact_level: string;
+      classification_confidence: string;
+      impact_points: number;
+      is_high_impact: boolean;
+      is_low_eligible: boolean;
+      is_medium_eligible: boolean;
+      is_low_confidence: boolean;
+    }>(sql`
+      SELECT
+        impact_level,
+        classification_confidence,
+        ${scoring.impactPointsSql} AS impact_points,
+        ${scoring.isHighImpactSql} AS is_high_impact,
+        ${scoring.impactEligibilitySql(CodeReviewAnalyticsImpactLevel.Low)} AS is_low_eligible,
+        ${scoring.impactEligibilitySql(CodeReviewAnalyticsImpactLevel.Medium)} AS is_medium_eligible,
+        ${scoring.lowConfidenceSql} AS is_low_confidence
+      FROM (VALUES ${valuesSql}) AS rows(impact_level, classification_confidence)
+    `);
+
+    expect(result.rows).toHaveLength(combinations.length);
+    for (const row of result.rows) {
+      const impact = row.impact_level as CodeReviewAnalyticsImpactLevel;
+      const confidence =
+        row.classification_confidence as CodeReviewAnalyticsClassificationConfidence;
+      const expectedPoints = analyticsContracts.getCodeReviewAnalyticsImpactPoints(
+        impact,
+        confidence
+      );
+      expect(row.impact_points).toBe(expectedPoints);
+      expect(row.is_high_impact).toBe(
+        impact === CodeReviewAnalyticsImpactLevel.High && expectedPoints > 0
+      );
+      expect(row.is_low_eligible).toBe(
+        impact === CodeReviewAnalyticsImpactLevel.Low && expectedPoints > 0
+      );
+      expect(row.is_medium_eligible).toBe(
+        impact === CodeReviewAnalyticsImpactLevel.Medium && expectedPoints > 0
+      );
+      expect(row.is_low_confidence).toBe(
+        impactLevels.every(
+          level => analyticsContracts.getCodeReviewAnalyticsImpactPoints(level, confidence) === 0
+        )
+      );
+    }
   });
 
   it('counts an enrolled completion without a result as missing coverage', async () => {

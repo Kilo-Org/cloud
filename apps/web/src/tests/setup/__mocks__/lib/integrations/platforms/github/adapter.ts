@@ -19,6 +19,21 @@ export async function deleteGitHubInstallation(_installationId: string): Promise
   return;
 }
 
+/**
+ * Tests that confirm the pull request head configure this mock. Throwing by
+ * default keeps an unconfigured test from reaching the network and makes the
+ * caller take its "head unconfirmed" path.
+ */
+export async function getPRHeadCommit(
+  _installationId: string,
+  _owner: string,
+  _repo: string,
+  _prNumber: number,
+  _appType: GitHubAppType = 'standard'
+): Promise<string> {
+  throw new Error('getPRHeadCommit is not configured in this test');
+}
+
 export async function exchangeGitHubOAuthCode(
   _code: string,
   _appType: GitHubAppType = 'standard'
@@ -50,13 +65,26 @@ export async function getCheckRunConclusion(): Promise<'success' | undefined> {
   return undefined;
 }
 
+export type GitHubInstallationClientScope = {
+  get(installationId: string, appType: GitHubAppType): Promise<never>;
+};
+
+export function createGitHubInstallationClientScope(): GitHubInstallationClientScope {
+  return {
+    get() {
+      throw new Error('createGitHubInstallationClientScope is not configured in this test');
+    },
+  };
+}
+
 export async function addReactionToPR(
   _installationId: string,
   _owner: string,
   _repo: string,
   _issueNumber: number,
   _reaction: string,
-  _appType: GitHubAppType = 'standard'
+  _appType: GitHubAppType = 'standard',
+  _clientScope?: GitHubInstallationClientScope
 ): Promise<void> {
   return;
 }
@@ -67,7 +95,8 @@ export async function createCheckRun(
   _repo: string,
   _headSha: string,
   _options: unknown,
-  _appType: GitHubAppType = 'standard'
+  _appType: GitHubAppType = 'standard',
+  _clientScope?: GitHubInstallationClientScope
 ): Promise<number> {
   return 0;
 }
@@ -133,6 +162,23 @@ export class GitHubRateLimitError extends Error {
 }
 
 /**
+ * Mirrors the real adapter's typed credential rejection so
+ * `isGitHubCredentialRejection` classifies it in tests that run against this
+ * mock.
+ */
+export class GitHubCredentialRejectionError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'GitHubCredentialRejectionError';
+    this.cause = cause;
+  }
+}
+
+export function isGitHubCredentialRejection(error: unknown): boolean {
+  return error instanceof GitHubCredentialRejectionError;
+}
+
+/**
  * Mirrors the adapter's rule: 429, `x-ratelimit-remaining: 0`, or a 403 whose
  * Retry-After header or message names a rate limit or abuse. Keep in step with
  * `isGitHubRateLimitError` in the real adapter.
@@ -192,6 +238,17 @@ export function toGitHubRateLimitError(error: unknown): GitHubRateLimitError | n
   return new GitHubRateLimitError(parseRateLimitResetAt(error));
 }
 
+export async function fetchOpenPullRequestByNumber(_params: {
+  installationId: string;
+  owner: string;
+  repo: string;
+  number: number;
+  appType?: GitHubAppType;
+  signal?: AbortSignal;
+}): Promise<null> {
+  return null;
+}
+
 export async function fetchPullRequestByNumber(_params: {
   installationId: number;
   owner: string;
@@ -246,5 +303,16 @@ export async function fetchGitHubRootTextFileAtRef(_params: {
   path: string;
   ref: string;
 }): Promise<string | null> {
+  return null;
+}
+
+export type GitHubHeadPullRequest = { number: number; url: string };
+
+export async function fetchGitHubPullRequestForHeadBranch(_params: {
+  token: string;
+  owner: string;
+  repo: string;
+  headBranch: string;
+}): Promise<GitHubHeadPullRequest | null> {
   return null;
 }

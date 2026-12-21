@@ -16,8 +16,9 @@ import {
 import { resetTokenMutationQueue } from './token-mutation-queue';
 
 const mocks = vi.hoisted(() => ({
-  register: vi.fn<(input: Record<string, unknown>) => Promise<void>>(),
-  unregister: vi.fn<(input: Record<string, unknown>) => Promise<void>>(),
+  register: vi.fn<(input: Record<string, unknown>) => Promise<{ success: boolean }>>(),
+  unregister: vi.fn<(input: Record<string, unknown>) => Promise<{ success: boolean }>>(),
+  lookup: vi.fn(),
   deviceToken: 'ExponentPushToken[device]' as string | null,
 }));
 
@@ -26,6 +27,7 @@ vi.mock('@/lib/trpc', () => ({
     user: {
       registerActivityToken: { mutate: mocks.register },
       unregisterActivityToken: { mutate: mocks.unregister },
+      lookupDeliveryRegistrations: { query: mocks.lookup },
     },
   },
 }));
@@ -43,12 +45,8 @@ vi.mock('@/lib/auth/logout-reconciliation', () => ({
   }),
 }));
 
-vi.mock('@/lib/auth/token-owner', () => ({
-  getAuthTokenForRequest: vi.fn(async () => {
-    await Promise.resolve();
-    return 'auth-token';
-  }),
-}));
+// A delete mints its authorization from the grant, which a Node test has none of.
+vi.mock('@/lib/auth/uts-api', () => ({ kiloApiAccessToken: () => Promise.resolve('auth-token') }));
 
 const CTX = { userId: 'user-1', organizationId: null };
 const FOLLOW = { sessionId: 'session-1', ...CTX };
@@ -56,8 +54,22 @@ const FOLLOW = { sessionId: 'session-1', ...CTX };
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.deviceToken = 'ExponentPushToken[device]';
-  mocks.register.mockResolvedValue(undefined);
-  mocks.unregister.mockResolvedValue(undefined);
+  mocks.register.mockResolvedValue({ success: true });
+  mocks.unregister.mockResolvedValue({ success: true });
+  mocks.lookup.mockImplementation(async ({ activityTokens }: { activityTokens: string[] }) => {
+    await Promise.resolve();
+    const activity = activityTokens.map(token => {
+      const registered = mocks.register.mock.calls
+        .map(([input]) => input)
+        .find(input => input.token === token);
+      let sessionId: string | null = 'session-9';
+      if (registered !== undefined) {
+        sessionId = typeof registered.sessionId === 'string' ? registered.sessionId : null;
+      }
+      return { id: `reg:${token}:${sessionId ?? ''}`, updatedAt: '1', token, sessionId };
+    });
+    return { expo: null, activity };
+  });
   _resetAndroidSessionTokensForTests();
   resetTokenMutationQueue();
   setAndroidSessionScope(CTX);
@@ -134,7 +146,7 @@ describe('registerAndroidSessionToken', () => {
 
 describe('a release while the registration is in flight', () => {
   it('does not claim the row it deleted, so a re-follow upserts it again', async () => {
-    const { promise: upsert, resolve: answer } = Promise.withResolvers<undefined>();
+    const { promise: upsert, resolve: answer } = Promise.withResolvers<{ success: boolean }>();
     mocks.register.mockReturnValueOnce(upsert);
 
     const first = registerAndroidSessionToken(FOLLOW);
@@ -145,7 +157,7 @@ describe('a release while the registration is in flight', () => {
     const release = releaseAndroidSessionToken('session-1');
     // Follow again before the first upsert answers.
     const second = registerAndroidSessionToken(FOLLOW);
-    answer(undefined);
+    answer({ success: true });
     await Promise.all([first, release, second]);
 
     // The re-follow is the later call, so the release's delete is superseded
@@ -157,14 +169,14 @@ describe('a release while the registration is in flight', () => {
   });
 
   it('leaves no row claimed when nothing follows the session afterwards', async () => {
-    const { promise: upsert, resolve: answer } = Promise.withResolvers<undefined>();
+    const { promise: upsert, resolve: answer } = Promise.withResolvers<{ success: boolean }>();
     mocks.register.mockReturnValueOnce(upsert);
     const first = registerAndroidSessionToken(FOLLOW);
     await vi.waitFor(() => {
       expect(mocks.register).toHaveBeenCalledTimes(1);
     });
     const release = releaseAndroidSessionToken('session-1');
-    answer(undefined);
+    answer({ success: true });
     await Promise.all([first, release]);
 
     // A later follow must upsert: the row was deleted after the first upsert.
@@ -223,8 +235,7 @@ describe('a release and a re-follow commute: the later call wins', () => {
     expect(mocks.register).toHaveBeenCalledTimes(1);
     // Only the latest release deletes; the superseded first one does nothing.
     expect(mocks.unregister).toHaveBeenCalledExactlyOnceWith({
-      token: 'ExponentPushToken[device]',
-      sessionId: 'session-1',
+      registrations: [{ id: 'reg:ExponentPushToken[device]:session-1', updatedAt: '1' }],
     });
     const upsertAt = mocks.register.mock.invocationCallOrder[0] ?? 0;
     const deleteAt = mocks.unregister.mock.invocationCallOrder[0] ?? 0;
@@ -290,7 +301,7 @@ describe('the per-session generation map', () => {
     // The release is the later call, so its delete must run. The registration
     // that was on the wire finishes first and prunes what it can; pruning the
     // release's generation then would make its delete look superseded.
-    const { promise: upsert, resolve: answer } = Promise.withResolvers<undefined>();
+    const { promise: upsert, resolve: answer } = Promise.withResolvers<{ success: boolean }>();
     mocks.register.mockReturnValueOnce(upsert);
     const first = registerAndroidSessionToken(FOLLOW);
     await vi.waitFor(() => {
@@ -304,14 +315,13 @@ describe('the per-session generation map', () => {
       return mocks.deviceToken;
     });
     const release = releaseAndroidSessionToken('session-1');
-    answer(undefined);
+    answer({ success: true });
     await first;
     openTokenRead(undefined);
     await release;
 
     expect(mocks.unregister).toHaveBeenCalledExactlyOnceWith({
-      token: 'ExponentPushToken[device]',
-      sessionId: 'session-1',
+      registrations: [{ id: 'reg:ExponentPushToken[device]:session-1', updatedAt: '1' }],
     });
     expect(_androidSessionGenerationCountForTests()).toBe(0);
   });
@@ -353,8 +363,7 @@ describe('releaseAndroidSessionToken', () => {
     await releaseAndroidSessionToken('session-1');
 
     expect(mocks.unregister).toHaveBeenCalledExactlyOnceWith({
-      token: 'ExponentPushToken[device]',
-      sessionId: 'session-1',
+      registrations: [{ id: 'reg:ExponentPushToken[device]:session-1', updatedAt: '1' }],
     });
   });
 
@@ -363,8 +372,7 @@ describe('releaseAndroidSessionToken', () => {
     await releaseAndroidSessionToken('session-9');
 
     expect(mocks.unregister).toHaveBeenCalledExactlyOnceWith({
-      token: 'ExponentPushToken[device]',
-      sessionId: 'session-9',
+      registrations: [{ id: 'reg:ExponentPushToken[device]:session-9', updatedAt: '1' }],
     });
   });
 });

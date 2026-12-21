@@ -3,8 +3,12 @@ import {
   getPrObservationSummary,
   normalizePrObservationEvent,
   PR_OBSERVATION_LIMIT,
+  prCheckRunStatusSchema,
+  prCommitStatusStateSchema,
   prMergeabilitySchema,
+  prObservationShaSchema,
   reducePrObservation,
+  reducePrObservations,
   type PrObservationEvent,
 } from './pr-observations';
 
@@ -78,6 +82,38 @@ function checkCounts(
 }
 
 describe('webhook-only PR observations', () => {
+  it('uses the canonical shared status, state, and SHA schemas', () => {
+    for (const status of prCheckRunStatusSchema.options) {
+      expect(
+        normalizePrObservationEvent('check_run', {
+          ...envelope,
+          check_run: {
+            id: 1,
+            app: { id: 1 },
+            name: 'test',
+            head_sha: head,
+            status,
+            conclusion: null,
+            started_at: at,
+            completed_at: null,
+          },
+        })
+      ).not.toBeNull();
+    }
+    for (const state of prCommitStatusStateSchema.options) {
+      expect(
+        normalizePrObservationEvent('status', {
+          ...envelope,
+          id: 1,
+          sha: head,
+          context: 'test',
+          state,
+          updated_at: at,
+        })
+      ).not.toBeNull();
+    }
+    expect(prObservationShaSchema.safeParse('A'.repeat(40)).success).toBe(true);
+  });
   it('keeps missing and invalid evidence unknown', () => {
     expect(getPrObservationSummary(null, head)).toBeNull();
     expect(getPrObservationSummary({}, head)).toBeNull();
@@ -514,5 +550,20 @@ describe('webhook-only PR observations', () => {
       state = apply(state, comment(100 + index));
     expect(state?.threads).toHaveLength(PR_OBSERVATION_LIMIT);
     expect(getPrObservationSummary(apply(state, comment()), head)?.truncated).toBe(true);
+  });
+  it('matches sequential reduction when events are applied as a batch', () => {
+    const events = [
+      check(1, 'build'),
+      check(2, 'lint'),
+      comment(100),
+      thread('resolved'),
+      check(1, 'build', 1, 'success'),
+      check(3, 'stale', 1, 'failure', oldHead),
+      thread('unresolved'),
+    ].filter((event): event is PrObservationEvent => event !== null);
+    let sequential: ReturnType<typeof reducePrObservation> = null;
+    for (const event of events) sequential = reducePrObservation(sequential, head, event);
+    expect(reducePrObservations(null, head, events)).toEqual(sequential);
+    expect(reducePrObservations(sequential, head, [])).toEqual(sequential);
   });
 });

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { createElement } from 'react';
+import { createRequire } from 'node:module';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   QueryClient,
@@ -11,7 +13,10 @@ import { createTRPCClient, type TRPCClient } from '@trpc/client';
 import { observable } from '@trpc/server/observable';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import type { RootRouter } from '@/routers/root-router';
-import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import {
+  useCloudAgentModelSelectorList,
+  useModelSelectorList,
+} from '@/lib/hooks/use-openrouter-models';
 import { TRPCProvider } from '@/lib/trpc/utils';
 import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 import { useBuiltinAgentSettings } from './useCloudAgentSettings';
@@ -61,6 +66,69 @@ function renderHook(useMetadata: () => unknown) {
       createElement(TRPCProvider, { trpcClient, queryClient, children: createElement(Metadata) })
     )
   );
+}
+
+type LinkedomModule = {
+  parseHTML: (html: string) => { window: Record<string, any>; document: Document };
+};
+
+function installDom(): { container: HTMLElement; cleanup: () => void } {
+  const linkedom = createRequire(__filename)('linkedom') as LinkedomModule;
+  const { window, document } = linkedom.parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>'
+  );
+  const installed = {
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Text: window.Text,
+    Comment: window.Comment,
+    DocumentFragment: window.DocumentFragment,
+    Document: window.Document,
+    SVGElement: window.SVGElement,
+    Event: window.Event,
+    CustomEvent: window.CustomEvent,
+    navigator: window.navigator,
+    requestAnimationFrame: (callback: FrameRequestCallback) =>
+      setTimeout(() => callback(Date.now()), 0),
+    cancelAnimationFrame: (id: number) => clearTimeout(id),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const saved = Object.keys(installed).map(
+    name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+  );
+  Object.assign(globalThis, installed);
+  const container = document.getElementById('root');
+  if (!container) throw new Error('linkedom root missing');
+  return {
+    container: container as HTMLElement,
+    cleanup: () => {
+      for (const [name, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    },
+  };
+}
+
+function renderHookResult<T>(useHook: () => T): T {
+  let result: T | undefined;
+  function Hook() {
+    result = useHook();
+    return null;
+  }
+
+  renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(TRPCProvider, { trpcClient, queryClient, children: createElement(Hook) })
+    )
+  );
+  if (result === undefined) throw new Error('Hook did not return a result');
+  return result;
 }
 
 function readQueryOptions(useMetadata: () => unknown): QueryObserverOptions {
@@ -204,6 +272,202 @@ it('keeps personal, organization, model-audience, and profile caches separate', 
 it('preserves the default model cache policy outside Cloud Agent', () => {
   const options = readQueryOptions(() => useModelSelectorList('org-1'));
   expect(options.staleTime).toBe(60_000);
+});
+
+it('shares one gateway catalog cache entry across sessions and selected models', () => {
+  const selectionOptions = (model: string | undefined, chatKey: string) =>
+    readQueryOptions(() =>
+      useCloudAgentModelSelectorList({
+        organizationId: 'org-1',
+        enabled: true,
+        model,
+        chatKey,
+        cacheTime: CLOUD_AGENT_METADATA_STALE_TIME,
+      })
+    );
+  const first = selectionOptions('test/first', 'session-1');
+  const otherModel = selectionOptions('test/other', 'session-1');
+  const otherChat = selectionOptions('test/first', 'session-2');
+  const noModel = selectionOptions(undefined, 'session-1');
+  const selectorList = readQueryOptions(() =>
+    useModelSelectorList('org-1', true, 'member', {
+      staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+      gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
+    })
+  );
+  const keys = [first, otherModel, otherChat, noModel, selectorList].map(options =>
+    JSON.stringify(options.queryKey)
+  );
+
+  expect(new Set(keys).size).toBe(1);
+  for (const options of [first, otherModel, otherChat, noModel]) {
+    expect(options.staleTime).toBe(CLOUD_AGENT_METADATA_STALE_TIME);
+    expect(options.gcTime).toBe(CLOUD_AGENT_METADATA_STALE_TIME);
+  }
+});
+
+it('reuses a single shared gateway catalog fetch across session and model switches', async () => {
+  const selectionOptions = (model: string, chatKey: string) =>
+    readQueryOptions(() =>
+      useCloudAgentModelSelectorList({
+        organizationId: 'org-1',
+        enabled: true,
+        model,
+        chatKey,
+        cacheTime: CLOUD_AGENT_METADATA_STALE_TIME,
+      })
+    );
+  const request = jest.fn(async () => ({ data: [{ id: 'test/first' }] }));
+  const first = { ...selectionOptions('test/first', 'session-1'), queryFn: request };
+  const otherModel = { ...selectionOptions('test/other', 'session-1'), queryFn: request };
+  const otherChat = { ...selectionOptions('test/first', 'session-2'), queryFn: request };
+
+  await queryClient.query(first);
+  expect(request).toHaveBeenCalledTimes(1);
+
+  const observer = new QueryObserver(queryClient, otherModel);
+  const unsubscribe = observer.subscribe(() => {});
+  expect(observer.getCurrentResult()).toMatchObject({
+    isFetching: false,
+    data: { data: [{ id: 'test/first' }] },
+  });
+  observer.setOptions(otherChat);
+  expect(observer.getCurrentResult()).toMatchObject({
+    isFetching: false,
+    data: { data: [{ id: 'test/first' }] },
+  });
+  expect(request).toHaveBeenCalledTimes(1);
+  unsubscribe();
+});
+
+it('does not refetch the shared catalog when the selected model changes while disabled', async () => {
+  const request = jest.fn(() => ({ data: [] }));
+  const client = createTRPCClient<RootRouter>({
+    links: [
+      () => () =>
+        observable(observer => {
+          request();
+          observer.next({ result: { data: { data: [] } } });
+          observer.complete();
+        }),
+    ],
+  });
+  const optionsProxy = createTRPCOptionsProxy<RootRouter>({ client, queryClient });
+  const queryKey = optionsProxy.models.selectorList.queryKey({
+    organizationId: 'org-1',
+    audience: 'member',
+  });
+  await expect(
+    queryClient.fetchQuery({
+      queryKey,
+      queryFn: async () => {
+        throw new Error('catalog unavailable');
+      },
+    })
+  ).rejects.toThrow('catalog unavailable');
+  expect(queryClient.getQueryState(queryKey)?.status).toBe('error');
+
+  const dom = installDom();
+  const root = createRoot(dom.container);
+  function Harness({ model, enabled }: { model?: string; enabled: boolean }) {
+    useCloudAgentModelSelectorList({
+      organizationId: 'org-1',
+      enabled,
+      model,
+      chatKey: 'session-1',
+      cacheTime: CLOUD_AGENT_METADATA_STALE_TIME,
+    });
+    return null;
+  }
+  const render = (model: string) =>
+    act(async () => {
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(TRPCProvider, {
+            trpcClient: client,
+            queryClient,
+            children: createElement(Harness, { enabled: false, model }),
+          })
+        )
+      );
+    });
+  try {
+    await render('test/first');
+    await render('test/second');
+    expect(request).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    dom.cleanup();
+  }
+});
+
+it('stores only the model-free catalog in the shared cache while forwarding selected model', async () => {
+  const inputs: unknown[] = [];
+  trpcClient = createTRPCClient<RootRouter>({
+    links: [
+      () => opts => {
+        inputs.push(opts.op.input);
+        return observable(observer => {
+          observer.next({
+            result: {
+              data: {
+                data: [{ id: 'test/replacement' }],
+                cloudAgentModelAvailable: false,
+              },
+            },
+          });
+          observer.complete();
+        });
+      },
+    ],
+  });
+  const options = readQueryOptions(() =>
+    useCloudAgentModelSelectorList({
+      organizationId: 'org-1',
+      enabled: true,
+      model: 'kilo/test/saved',
+      chatKey: 'session-1',
+      cacheTime: CLOUD_AGENT_METADATA_STALE_TIME,
+    })
+  );
+  const cached = await queryClient.query(options);
+  expect(inputs).toEqual([
+    { organizationId: 'org-1', audience: 'member', cloudAgentSelectedModel: 'kilo/test/saved' },
+  ]);
+  expect(cached).toEqual({ data: [{ id: 'test/replacement' }] });
+  expect(cached).not.toHaveProperty('cloudAgentModelAvailable');
+});
+
+it('derives cloud agent model availability from the shared catalog', () => {
+  const catalog = { data: [{ id: 'test/replacement' }] };
+  const options = readQueryOptions(() =>
+    useCloudAgentModelSelectorList({
+      organizationId: 'org-1',
+      enabled: true,
+      model: 'kilo/test/replacement',
+      chatKey: 'session-1',
+      cacheTime: CLOUD_AGENT_METADATA_STALE_TIME,
+    })
+  );
+  queryClient.setQueryData(options.queryKey, catalog);
+  const availability = (model?: string) =>
+    renderHookResult(() =>
+      useCloudAgentModelSelectorList({
+        organizationId: 'org-1',
+        enabled: true,
+        model,
+        chatKey: 'session-1',
+        cacheTime: CLOUD_AGENT_METADATA_STALE_TIME,
+      })
+    ).cloudAgentModelAvailable;
+
+  expect(availability('kilo/test/replacement')).toBe(true);
+  expect(availability('test/replacement')).toBe(true);
+  expect(availability('  kilo/test/replacement  ')).toBe(true);
+  expect(availability('kilo/test/missing')).toBe(false);
+  expect(availability(undefined)).toBeUndefined();
 });
 
 it.each(['personal', 'organization'] as const)(

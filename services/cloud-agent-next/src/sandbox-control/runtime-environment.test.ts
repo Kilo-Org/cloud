@@ -1,0 +1,129 @@
+import { generateKeyPairSync } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import { buildFrameEnv } from '../control-plane/sandbox/frame-env.js';
+import { validateControlSessionOptions } from '../sandbox-session/attach-payload.js';
+import { envVarsSchema } from '../types.js';
+import { encryptWithPublicKey } from '../utils/encryption.js';
+import { cloudAgentEnvelopeKeys } from '../kms-envelope.js';
+import {
+  CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
+  CONTROL_RUNTIME_RESERVED_ENV_VARS,
+  GIT_COMMITTER_EMAIL_ENV,
+  KILO_GIT_SIGN_URL_ENV,
+  buildSystemGitConfigEnv,
+  commitReadTimeoutSubtypeEnabled,
+  gitSigningEnvironmentActive,
+} from '../shared/runtime-environment.js';
+
+describe('cloud-agent Sentry reserved environment names', () => {
+  it.each(['CLOUD_AGENT_SENTRY_DSN', 'CLOUD_AGENT_SENTRY_ENVIRONMENT'])(
+    'rejects user profile configuration for %s',
+    key => {
+      expect(CONTROL_RUNTIME_RESERVED_ENV_VARS).toContain(key);
+      expect(envVarsSchema.safeParse({ [key]: 'forged' }).success).toBe(false);
+      expect(() =>
+        validateControlSessionOptions({ profile: { envVars: { [key]: 'forged' } } })
+      ).toThrow(`Reserved control runtime environment variable: ${key}`);
+      expect(() =>
+        validateControlSessionOptions({
+          profile: {
+            encryptedSecrets: {
+              [key]: {
+                encryptedData: 'not-decrypted',
+                encryptedDEK: 'not-decrypted',
+                algorithm: 'rsa-aes-256-gcm',
+                version: 1,
+              },
+            },
+          },
+        })
+      ).toThrow(`Reserved control runtime environment variable: ${key}`);
+    }
+  );
+
+  it('reserves the commit-read launch gate from profile configuration', () => {
+    const key = CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV;
+    expect(CONTROL_RUNTIME_RESERVED_ENV_VARS).toContain(key);
+    expect(envVarsSchema.safeParse({ [key]: '1' }).success).toBe(false);
+    expect(() => validateControlSessionOptions({ profile: { envVars: { [key]: '1' } } })).toThrow(
+      `Reserved control runtime environment variable: ${key}`
+    );
+    // One predicate owns the gate decision for the Worker and the wrapper.
+    expect(commitReadTimeoutSubtypeEnabled({ [key]: '1' })).toBe(true);
+    expect(commitReadTimeoutSubtypeEnabled({ [key]: '0' })).toBe(false);
+    expect(commitReadTimeoutSubtypeEnabled({})).toBe(false);
+  });
+
+  it('keeps generic Sentry environment variables available to the user application', () => {
+    expect(
+      envVarsSchema.safeParse({
+        SENTRY_DSN: 'https://application@application.example.com/123',
+        SENTRY_ENVIRONMENT: 'application',
+        SENTRY_AUTH_TOKEN: 'application-upload-token',
+      }).success
+    ).toBe(true);
+  });
+
+  it('strips decrypted persisted overrides without injecting telemetry into the session spec', async () => {
+    const { publicKey, privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const result = await buildFrameEnv({
+      specEnv: { PUBLIC_VALUE: 'preserved' },
+      encryptedSecrets: {
+        CLOUD_AGENT_SENTRY_DSN: encryptWithPublicKey(
+          'https://forged@evil.example.com/123',
+          publicKey
+        ),
+        CLOUD_AGENT_SENTRY_ENVIRONMENT: encryptWithPublicKey('forged', publicKey),
+        SENTRY_DSN: encryptWithPublicKey('application-dsn', publicKey),
+      },
+      keys: cloudAgentEnvelopeKeys({ AGENT_ENV_VARS_PRIVATE_KEY: privateKey }, 'cloud-agent-env'),
+    });
+
+    expect(result.env).toEqual({ PUBLIC_VALUE: 'preserved', SENTRY_DSN: 'application-dsn' });
+    expect(result.secretEnvKeys).toEqual(['SENTRY_DSN']);
+  });
+});
+
+describe('personal commit signing Git environment', () => {
+  const signing = {
+    publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample',
+    email: 'user-1+user-1@users.noreply.github.com',
+    signUrl: 'https://worker.example.com/api/git-sign',
+  };
+
+  it('keeps the platform credential helper alone without signing', () => {
+    const env = buildSystemGitConfigEnv(undefined);
+    expect(env).toEqual({
+      GIT_CONFIG_COUNT: '2',
+      GIT_CONFIG_KEY_0: 'credential.helper',
+      GIT_CONFIG_VALUE_0: '/opt/kilo-cloud/kilo-git-credential',
+      GIT_CONFIG_KEY_1: 'credential.useHttpPath',
+      GIT_CONFIG_VALUE_1: 'false',
+    });
+    expect(gitSigningEnvironmentActive(env)).toBe(false);
+  });
+
+  it('pins signing last with the verified identity and the facade endpoint', () => {
+    const env = buildSystemGitConfigEnv(signing);
+    expect(env).toMatchObject({
+      GIT_CONFIG_COUNT: '6',
+      GIT_CONFIG_KEY_0: 'credential.helper',
+      GIT_CONFIG_KEY_1: 'credential.useHttpPath',
+      GIT_CONFIG_KEY_2: 'gpg.format',
+      GIT_CONFIG_VALUE_2: 'ssh',
+      GIT_CONFIG_KEY_3: 'user.signingkey',
+      GIT_CONFIG_VALUE_3: `key::${signing.publicKey}`,
+      GIT_CONFIG_KEY_4: 'commit.gpgsign',
+      GIT_CONFIG_VALUE_4: 'true',
+      GIT_CONFIG_KEY_5: 'gpg.ssh.program',
+      GIT_CONFIG_VALUE_5: '/opt/kilo-cloud/kilo-git-sign',
+      [GIT_COMMITTER_EMAIL_ENV]: signing.email,
+      [KILO_GIT_SIGN_URL_ENV]: signing.signUrl,
+    });
+    expect(gitSigningEnvironmentActive(env)).toBe(true);
+  });
+});

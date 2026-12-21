@@ -6,6 +6,7 @@ import {
   type WorktreeRecovery,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
+  classifyWorktreeChangesEvent,
   createWorktreeChanges,
   WORKTREE_CHANGES_KEY,
   WORKTREE_FILE_PREFIX,
@@ -49,20 +50,36 @@ function record(summary: WorktreeChangesFile, revision: number, text: string): W
 
 function fixture() {
   const values = new Map<string, unknown>();
+  let kvReads = 0;
+  let kvLists = 0;
+  const puts: string[] = [];
   let summaries = [file('uncommitted'), file('against-base-branch')];
   let texts = ['working', 'committed'];
   let invalidRecords = false;
   let omittedRecords = false;
   let recovery: WorktreeRecovery | undefined;
+  const waitUntilTasks: Promise<unknown>[] = [];
+  const flush = async () => {
+    while (waitUntilTasks.length > 0) {
+      await Promise.all(waitUntilTasks.splice(0));
+    }
+  };
   const manager = createWorktreeChanges({
     storage: {
       kv: {
-        get: key => values.get(key),
+        get: key => {
+          kvReads++;
+          return values.get(key);
+        },
         put: (key, value) => {
+          puts.push(key);
           values.set(key, value);
         },
         delete: key => values.delete(key),
-        list: ({ prefix }) => [...values].filter(([key]) => key.startsWith(prefix)),
+        list: ({ prefix }) => {
+          kvLists++;
+          return [...values].filter(([key]) => key.startsWith(prefix));
+        },
       },
       transactionSync: callback => callback(),
     },
@@ -88,11 +105,14 @@ function fixture() {
         ...(recovery === undefined ? {} : { recovery }),
       },
     }),
-    waitUntil: () => undefined,
+    waitUntil: promise => {
+      waitUntilTasks.push(promise);
+    },
   });
   return {
     manager,
     values,
+    flush,
     setRecovery: (next: WorktreeRecovery | undefined) => {
       recovery = next;
     },
@@ -104,6 +124,9 @@ function fixture() {
     omitPayloads: (next: boolean) => {
       omittedRecords = next;
     },
+    kvReads: () => kvReads,
+    kvLists: () => kvLists,
+    puts,
   };
 }
 
@@ -282,6 +305,68 @@ describe('scoped worktree snapshot persistence', () => {
   });
 });
 
+describe('worktree change event triggers', () => {
+  it('classifies each trigger kind in one canonical place', () => {
+    expect(classifyWorktreeChangesEvent('session.worktree.changed')).toBe('worktree-change');
+    expect(classifyWorktreeChangesEvent('session.turn.close')).toBe('terminal');
+    expect(classifyWorktreeChangesEvent('session.error')).toBe('terminal');
+    expect(classifyWorktreeChangesEvent('session.message.outcome')).toBe('terminal');
+    expect(classifyWorktreeChangesEvent('session.idle')).toBe('idle');
+    expect(classifyWorktreeChangesEvent('session.status')).toBe('status');
+    expect(classifyWorktreeChangesEvent('session.part.delta')).toBeNull();
+  });
+
+  it('does not consume a pending interruption on a worktree change', async () => {
+    const { manager, flush } = fixture();
+    manager.markInterrupted(context);
+
+    manager.onEvent(context, 'kilo_test', 'session.worktree.changed', {});
+    await flush();
+    expect(manager.saved()?.snapshot.revision).toBe(1);
+
+    manager.onEvent(context, 'kilo_test', 'session.idle', {});
+    await flush();
+    expect(manager.saved()?.snapshot.revision).toBe(2);
+
+    manager.onEvent(context, 'kilo_test', 'session.idle', {});
+    await flush();
+    expect(manager.saved()?.snapshot.revision).toBe(2);
+  });
+
+  it('requires a valid nested idle status and matching context to settle an interruption', async () => {
+    const { manager, flush } = fixture();
+    manager.markInterrupted(context);
+
+    manager.onEvent(context, 'kilo_test', 'session.status', { status: { type: 'busy' } });
+    manager.onEvent(context, 'kilo_test', 'session.status', {});
+    manager.onEvent(context, 'kilo_child', 'session.idle', {});
+    manager.onEvent(context, undefined, 'session.idle', {});
+    await flush();
+    expect(manager.saved()).toBeUndefined();
+
+    manager.onEvent(context, 'kilo_test', 'session.status', { status: { type: 'idle' } });
+    await flush();
+    expect(manager.saved()?.snapshot.revision).toBe(1);
+
+    manager.onEvent(context, 'kilo_test', 'session.status', { status: { type: 'idle' } });
+    await flush();
+    expect(manager.saved()?.snapshot.revision).toBe(1);
+  });
+
+  it('schedules terminal outcomes without an interruption and clears one', async () => {
+    const { manager, flush } = fixture();
+    manager.markInterrupted(context);
+
+    manager.onEvent(context, 'kilo_test', 'session.message.outcome', {});
+    await flush();
+    expect(manager.saved()?.snapshot.revision).toBe(1);
+
+    manager.onEvent(context, 'kilo_test', 'session.idle', {});
+    await flush();
+    expect(manager.saved()?.snapshot.revision).toBe(1);
+  });
+});
+
 describe('saved workspace change states', () => {
   it('projects diff and content availability without returning payloads', async () => {
     const { manager } = fixture();
@@ -344,5 +429,62 @@ describe('saved workspace change states', () => {
   it('returns no snapshot when nothing has been captured', () => {
     const { manager } = fixture();
     expect(manager.savedStates()).toEqual({ snapshot: null, states: [] });
+  });
+
+  it('loads all manifest file records with one KV prefix scan when deriving saved state and recovery', async () => {
+    const { manager, update, kvReads, kvLists } = fixture();
+    const files = Array.from({ length: 64 }, (_, index) => file(undefined, `file-${index}.txt`));
+    update(
+      files,
+      files.map((_, index) => `text ${index}`)
+    );
+    await manager.refresh();
+
+    const beforeReads = kvReads();
+    const beforeLists = kvLists();
+    const saved = manager.saved();
+
+    expect(saved?.files).toHaveLength(files.length);
+    expect(saved?.recovery?.files).toHaveLength(files.length);
+    expect(kvReads() - beforeReads).toBe(2);
+    expect(kvLists() - beforeLists).toBe(1);
+  });
+
+  it('skips rewriting verified unchanged file records during capture', async () => {
+    const { manager, puts, omitPayloads } = fixture();
+    await manager.refresh();
+    expect(puts.filter(key => key.startsWith(WORKTREE_FILE_PREFIX))).toHaveLength(2);
+
+    puts.length = 0;
+    const unchanged = await manager.refresh();
+    expect(unchanged.status).toBe('refreshed');
+    expect(puts.filter(key => key.startsWith(WORKTREE_FILE_PREFIX))).toEqual([]);
+    expect(puts).toEqual([WORKTREE_CHANGES_KEY]);
+
+    puts.length = 0;
+    await manager.refresh();
+    expect(puts.filter(key => key.startsWith(WORKTREE_FILE_PREFIX))).toEqual([]);
+
+    puts.length = 0;
+    omitPayloads(true);
+    await manager.refresh();
+    expect(puts.filter(key => key.startsWith(WORKTREE_FILE_PREFIX))).toHaveLength(2);
+
+    puts.length = 0;
+    await manager.refresh();
+    expect(puts.filter(key => key.startsWith(WORKTREE_FILE_PREFIX))).toHaveLength(2);
+  });
+
+  it('rewrites a corrupt stored file record even when the captured payload is unchanged', async () => {
+    const { manager, values, puts } = fixture();
+    await manager.refresh();
+    const key = `${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(file('uncommitted'))}`;
+    values.set(key, { schemaVersion: 1 });
+
+    puts.length = 0;
+    const refreshed = await manager.refresh();
+
+    expect(refreshed.snapshot?.files.map(file => file.revision)).toEqual([2, 1]);
+    expect(puts).toContain(key);
   });
 });

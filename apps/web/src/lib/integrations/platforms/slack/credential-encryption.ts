@@ -1,13 +1,27 @@
 import 'server-only';
 
-import { decryptKeyedEnvelope, encryptKeyedEnvelope } from '@kilocode/encryption';
+import {
+  classifyEnvelope,
+  decryptKeyedEnvelope,
+  encryptKeyedEnvelope,
+  GcpKmsError,
+  type ActiveEnvelopePublicKey,
+  type EnvelopePrivateKeySlots,
+  type GcpKmsDecrypter,
+} from '@kilocode/encryption';
 import {
   SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   buildSlackOAuthCredentialAad,
   type SlackOAuthCredentialAadInput,
   type SlackOAuthSecretKind,
 } from '@kilocode/worker-utils/slack-credential';
-import { requireSlackCredentialKeyset } from './credential-keyset';
+import {
+  createWebSlackKmsDecrypter,
+  isWebGcpKmsEnabled,
+  resolveWebKmsEncrypter,
+  type WebKmsEncrypter,
+} from '@/lib/gcp/kms-envelope';
+import { requireSlackCredentialKeyset, SlackCredentialKeysetReadError } from './credential-keyset';
 
 /**
  * Encrypt/decrypt for `slack_oauth_credentials` ciphertext columns.
@@ -28,44 +42,97 @@ import { requireSlackCredentialKeyset } from './credential-keyset';
 export type SlackCredentialIdentity = Omit<SlackOAuthCredentialAadInput, 'kind'>;
 
 export class SlackCredentialDecryptionError extends Error {
-  constructor(
-    readonly kind: SlackOAuthSecretKind,
-    options?: { cause?: unknown }
-  ) {
+  constructor(readonly kind: SlackOAuthSecretKind) {
     super(`Failed to decrypt Slack ${kind} token`);
     this.name = 'SlackCredentialDecryptionError';
-    if (options?.cause !== undefined) this.cause = options.cause;
   }
 }
 
-export function encryptSlackCredentialSecret(
+/**
+ * The writer for one Slack credential write: a Cloud KMS encrypter on `slack-oauth`
+ * in Vercel production (or when injected), otherwise the legacy RSA active key.
+ */
+export type SlackCredentialWriter =
+  | { kmsEncrypter: WebKmsEncrypter; activeKey?: never }
+  | { activeKey: ActiveEnvelopePublicKey; kmsEncrypter?: never };
+
+/**
+ * Resolves the writer once per credential write. The KMS path never reads the RSA
+ * keyset, so a production write succeeds without `SLACK_CREDENTIAL_KEYSET_JSON`.
+ */
+export async function resolveSlackCredentialWriter(
+  override?: WebKmsEncrypter
+): Promise<SlackCredentialWriter> {
+  const kmsEncrypter = resolveWebKmsEncrypter('slack-oauth', override);
+  if (kmsEncrypter) return { kmsEncrypter };
+  return { activeKey: (await requireSlackCredentialKeyset()).active };
+}
+
+/**
+ * A KMS failure propagates as-is and never falls back to RSA: a production write
+ * either seals under `slack-oauth` or fails.
+ */
+export async function encryptSlackCredentialSecret(
   value: string,
   identity: SlackCredentialIdentity,
-  kind: SlackOAuthSecretKind
-): string {
+  kind: SlackOAuthSecretKind,
+  writer?: SlackCredentialWriter
+): Promise<string> {
+  const aad = buildSlackOAuthCredentialAad({ ...identity, kind });
+  const resolved = writer ?? (await resolveSlackCredentialWriter());
+  if (resolved.kmsEncrypter) return resolved.kmsEncrypter.encrypt(value, aad);
   return encryptKeyedEnvelope(
     value,
     SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
-    requireSlackCredentialKeyset().active,
-    buildSlackOAuthCredentialAad({ ...identity, kind })
+    resolved.activeKey,
+    aad
   );
 }
 
-export function decryptSlackCredentialSecret(
+/**
+ * Production reads only KMS envelopes on `slack-oauth` and never loads the RSA keyset.
+ * A Cloud KMS outage throws `SlackCredentialKeysetReadError`, the same retryable
+ * signal as a keyset read outage; other KMS failures are `SlackCredentialDecryptionError`.
+ * Outside Vercel production no WIF identity exists, so without an injected decrypter a
+ * KMS row fails as unreadable instead of attempting a Vercel OIDC exchange.
+ */
+export async function decryptSlackCredentialSecret(
   ciphertext: string,
   identity: SlackCredentialIdentity,
-  kind: SlackOAuthSecretKind
-): string {
+  kind: SlackOAuthSecretKind,
+  privateKeys?: EnvelopePrivateKeySlots,
+  kmsDecrypter?: Pick<GcpKmsDecrypter, 'decrypt'>
+): Promise<string> {
+  if (classifyEnvelope(ciphertext) === 'gcp-kms') {
+    if (!kmsDecrypter && !isWebGcpKmsEnabled()) throw new SlackCredentialDecryptionError(kind);
+    try {
+      return await (kmsDecrypter ?? createWebSlackKmsDecrypter()).decrypt(
+        ciphertext,
+        buildSlackOAuthCredentialAad({ ...identity, kind })
+      );
+    } catch (error) {
+      if (error instanceof GcpKmsError && error.kind === 'transient') {
+        throw new SlackCredentialKeysetReadError();
+      }
+      // Do not retain provider-controlled envelope internals in the cause chain.
+      throw new SlackCredentialDecryptionError(kind);
+    }
+  }
+
+  if (privateKeys === undefined && isWebGcpKmsEnabled()) {
+    throw new SlackCredentialDecryptionError(kind);
+  }
+
+  const keys = privateKeys ?? (await requireSlackCredentialKeyset()).privateKeys;
   try {
     return decryptKeyedEnvelope(
       ciphertext,
       SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
-      requireSlackCredentialKeyset().privateKeys,
+      keys,
       buildSlackOAuthCredentialAad({ ...identity, kind })
     );
-  } catch (error) {
-    // Never surface the underlying message: it can carry key IDs and envelope
-    // internals. Callers distinguish "cannot read" from "no credential" by type.
-    throw new SlackCredentialDecryptionError(kind, { cause: error });
+  } catch {
+    // Do not retain provider-controlled envelope internals in the cause chain.
+    throw new SlackCredentialDecryptionError(kind);
   }
 }

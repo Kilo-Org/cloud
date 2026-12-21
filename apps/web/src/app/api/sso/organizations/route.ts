@@ -3,7 +3,7 @@ import { captureException } from '@sentry/nextjs';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { verifyTurnstileJWT } from '@/lib/auth/verify-turnstile-jwt';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
-import { getAllUserProviders, getWorkOSOrganization } from '@/lib/user';
+import { getAllUserProviders } from '@/lib/user';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   SignInDiscoveryRequestSchema,
@@ -13,8 +13,8 @@ import {
 import { isNewAccountEligibleForMagicLink } from '@/lib/auth/email-signin-eligibility';
 import { isEmailSignupDisabled } from '@/lib/auth/email-signup-switch';
 import { ProdNonSSOAuthProviders } from '@/lib/auth/provider-metadata';
-import { withLaunchedClaudeSignIn } from '@/lib/auth/claude/access';
-import { isClaudePlatformOAuthEnabled } from '@kilocode/web-shared/lib/auth/claude/feature-flag.server';
+import { CLAUDE_SIGN_IN_CLIENT_ID } from '@kilocode/web-shared/lib/auth/claude/config';
+import { resolveSsoDiscoveryWorkosOrganization } from '@/lib/auth/sso-discovery-workos-fallback';
 
 const warnInSentry = sentryLogger('sso-organizations', 'warning');
 
@@ -65,7 +65,9 @@ export async function POST(request: Request): Promise<NextResponse> {
       userProviders = userProviderInfo.providers;
 
       // User already has WorkOS linked → enforce SSO via their linked domain
+      let checkedHostedDomain: string | null = null;
       if (userProviderInfo.workosHostedDomain) {
+        checkedHostedDomain = userProviderInfo.workosHostedDomain.trim().toLowerCase();
         const ssoResponse = await tryGetSSOResponse(userProviderInfo.workosHostedDomain);
         if (ssoResponse) return ssoResponse;
 
@@ -77,7 +79,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       // Check if PRIMARY email domain has SSO configured → force WorkOS
       // This prevents SSO bypass via linked personal accounts (gmail, etc.)
       const primaryEmailDomain = getLowerDomainFromEmail(userProviderInfo.primaryEmail);
-      if (primaryEmailDomain) {
+      if (primaryEmailDomain && primaryEmailDomain !== checkedHostedDomain) {
         const ssoResponse = await tryGetSSOResponse(primaryEmailDomain);
         if (ssoResponse) {
           return ssoResponse;
@@ -86,14 +88,10 @@ export async function POST(request: Request): Promise<NextResponse> {
 
       // Return the matched account even when its methods are unsupported. The
       // client presents a recoverable error rather than broadening to signup.
-      const providers = userProviderInfo.providers;
-      return discoveryResponse({
-        kind: 'existing',
-        providers: withLaunchedClaudeSignIn(
-          providers,
-          !providers.includes('claude') || (await isClaudePlatformOAuthEnabled(email))
-        ),
-      });
+      const providers = userProviderInfo.providers.filter(
+        provider => provider !== 'claude' || Boolean(CLAUDE_SIGN_IN_CLIENT_ID)
+      );
+      return discoveryResponse({ kind: 'existing', providers });
     }
 
     // ─── New User Flow ────────────────────────────────────────────────────
@@ -109,9 +107,8 @@ export async function POST(request: Request): Promise<NextResponse> {
     // No organization or provider found → new user signup flow. Resolve the
     // email option on the server so account-creation rules remain authoritative
     // without spending the magic-link rate-limit allowance during discovery.
-    const offeredProviders = withLaunchedClaudeSignIn(
-      ProdNonSSOAuthProviders,
-      await isClaudePlatformOAuthEnabled(email)
+    const offeredProviders = ProdNonSSOAuthProviders.filter(
+      provider => provider !== 'claude' || Boolean(CLAUDE_SIGN_IN_CLIENT_ID)
     );
     const providers = (await isNewAccountEligibleForMagicLink(email))
       ? offeredProviders
@@ -153,7 +150,11 @@ async function tryGetSSOResponse(domain: string): Promise<NextResponse | null> {
     );
   }
 
-  const organization = await getWorkOSOrganization(domain);
+  if (authority.workosOrganizationId && authority.workosOrganizationId.trim() !== '') {
+    return discoveryResponse({ kind: 'sso', organizationId: authority.workosOrganizationId });
+  }
+
+  const organization = await resolveSsoDiscoveryWorkosOrganization(domain);
   if (organization) {
     return discoveryResponse({ kind: 'sso', organizationId: organization.id });
   }

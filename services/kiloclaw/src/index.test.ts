@@ -37,6 +37,10 @@ vi.mock('./auth', () => ({
     await next();
   },
   internalApiMiddleware: async (_c: unknown, next: () => Promise<void>) => next(),
+  kiloclawServiceReceiver: {
+    metadataPath: '/.well-known/oauth-protected-resource/api/platform',
+    protectedResourceMetadata: () => null,
+  },
 }));
 
 vi.mock('./middleware/analytics', () => ({
@@ -90,6 +94,7 @@ describe('platform route env validation', () => {
         body: JSON.stringify({ userId: 'user-1' }),
       }),
       {
+        WORKER_ENV: 'development',
         HYPERDRIVE: { connectionString: 'postgresql://fake' },
         NEXTAUTH_SECRET: 'nextauth-secret',
         GATEWAY_TOKEN_SECRET: 'gateway-secret',

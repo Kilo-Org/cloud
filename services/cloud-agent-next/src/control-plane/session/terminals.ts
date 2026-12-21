@@ -8,6 +8,7 @@ import {
 import {
   createSandboxTerminalBridge,
   terminalWrapperIdSchema,
+  type SandboxTerminalLookup,
   type SandboxTerminalRecord,
 } from '../../sandbox-session/terminal-bridge.js';
 import {
@@ -25,13 +26,23 @@ import {
 import type {
   ControlPlaneControlResult,
   ControlPlaneControlSession,
+  ControlPlaneRequestError,
   ControlPlaneTerminalInput,
 } from '../../shared/control-plane-protocol.js';
+import {
+  TERMINAL_ERROR_CODES,
+  TERMINAL_SESSION_NOT_FOUND_MESSAGE,
+  TERMINAL_WORKSPACE_NOT_READY_MESSAGE,
+  classifyTerminalErrorMessage,
+  terminalErrorRetryable,
+  type TerminalErrorCode,
+} from '../../shared/terminal-errors.js';
 import { isTerminalSessionEligible } from '../../terminal/access.js';
+import type { UtsSocketRevocationChecker } from '../../uts-socket-revocation.js';
 
 const TERMINAL_PREFIX = 'control_terminal:';
 const TERMINAL_OPERATION_PREFIX = 'control_terminal_operation:';
-const TERMINAL_UNAVAILABLE = 'Terminal unavailable until the workspace is prepared';
+const TERMINAL_UNAVAILABLE = TERMINAL_WORKSPACE_NOT_READY_MESSAGE;
 const TERMINAL_SLEEPING = SANDBOX_STATUS_DETAIL_MESSAGES.sandbox_stopped;
 
 const terminalRecordSchema = z
@@ -87,25 +98,43 @@ export type ControlPlaneTerminalsDeps = {
     sandboxId: string,
     input: ControlPlaneTerminalInput
   ) => Promise<ControlPlaneControlResult>;
+  /** Rechecks a UTS-opened terminal socket's grant against the revocation feed. */
+  checkUtsRevoked?: UtsSocketRevocationChecker;
+  armUtsSocketAlarm?: () => Promise<void>;
 };
 
+function failed<T>(error: string, errorCode: TerminalErrorCode): OperationResult<T> {
+  return { success: false, error, errorCode, retryable: terminalErrorRetryable(errorCode) };
+}
+
+function failedFrom<T>(result: OperationResult<unknown>): OperationResult<T> {
+  return {
+    success: false,
+    ...(result.error === undefined ? {} : { error: result.error }),
+    ...(result.errorCode === undefined ? {} : { errorCode: result.errorCode }),
+    ...(result.retryable === undefined ? {} : { retryable: result.retryable }),
+  };
+}
+
 function denied<T>(reason: string): OperationResult<T> {
-  return { success: false, error: `Terminal access denied: ${reason}` };
+  return failed(`Terminal access denied: ${reason}`, TERMINAL_ERROR_CODES.ACCESS_DENIED);
 }
 
 function unavailable<T>(): OperationResult<T> {
-  return { success: false, error: TERMINAL_UNAVAILABLE };
+  return failed(TERMINAL_UNAVAILABLE, TERMINAL_ERROR_CODES.WORKSPACE_NOT_READY);
 }
 
 function sleeping<T>(): OperationResult<T> {
-  return { success: false, error: TERMINAL_SLEEPING };
+  return failed(TERMINAL_SLEEPING, TERMINAL_ERROR_CODES.SANDBOX_SLEEPING);
 }
 
 function thrownFailure<T>(error: unknown): OperationResult<T> {
-  return {
-    success: false,
-    error: error instanceof Error && error.message ? error.message : 'Terminal request failed',
-  };
+  const message =
+    error instanceof Error && error.message ? error.message : 'Terminal request failed';
+  return failed(
+    message,
+    classifyTerminalErrorMessage(message) ?? TERMINAL_ERROR_CODES.REQUEST_FAILED
+  );
 }
 
 function sameTerminalIdentity(left: SandboxTerminalRecord, right: SandboxTerminalRecord): boolean {
@@ -168,11 +197,12 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
     await clearCompleted(current.ptyId);
   }
 
-  async function getTerminal(ptyId: string): Promise<SandboxTerminalRecord | undefined> {
+  async function getTerminal(ptyId: string): Promise<SandboxTerminalLookup> {
     const record = await readRecord(ptyId);
     if (!record) return undefined;
     const wrapperId = await deps.getWrapperId();
-    if (wrapperId === undefined || record.wrapperId !== wrapperId) return undefined;
+    if (wrapperId === undefined) return 'wrapper-unavailable';
+    if (record.wrapperId !== wrapperId) return undefined;
     return record;
   }
 
@@ -187,7 +217,9 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
 
   async function readyContext(): Promise<OperationResult<ReadyTerminalContext>> {
     const metadata = deps.getMetadata();
-    if (metadata === null) return { success: false, error: 'Session not found' };
+    if (metadata === null) {
+      return failed(TERMINAL_SESSION_NOT_FOUND_MESSAGE, TERMINAL_ERROR_CODES.SESSION_NOT_FOUND);
+    }
     if (!isTerminalSessionEligible(metadata)) {
       return denied('terminals are only available for interactive Cloud Agent sessions');
     }
@@ -252,8 +284,18 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
     ]);
   }
 
+  function wrapperFailureCode(error: ControlPlaneRequestError): TerminalErrorCode {
+    if (error.code === 'unauthorized') return TERMINAL_ERROR_CODES.ACCESS_DENIED;
+    if (error.code === 'protocol_error') return TERMINAL_ERROR_CODES.PROTOCOL_ERROR;
+    const messageCode = classifyTerminalErrorMessage(error.message);
+    if (messageCode === TERMINAL_ERROR_CODES.WORKSPACE_NOT_READY) return messageCode;
+    if (error.retryable) return TERMINAL_ERROR_CODES.UNAVAILABLE;
+    return messageCode ?? TERMINAL_ERROR_CODES.REQUEST_FAILED;
+  }
+
   function requestFailure<T>(result: ControlPlaneControlResult): OperationResult<T> {
-    return { success: false, error: result.ok ? TERMINAL_UNAVAILABLE : result.error.message };
+    if (result.ok) return unavailable();
+    return failed(result.error.message, wrapperFailureCode(result.error));
   }
 
   /**
@@ -269,6 +311,15 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
       });
     } catch {
       // The original rejection is the result the caller needs.
+    }
+  }
+
+  /** Best-effort delete of the keys a creation attempt wrote. */
+  async function deleteCreationKeys(keys: string[]): Promise<void> {
+    try {
+      await deps.state.storage.delete(keys);
+    } catch {
+      // The returned failure is what the caller needs.
     }
   }
 
@@ -289,7 +340,7 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
     allowEnded = false
   ): Promise<OperationResult<{ context: ReadyTerminalContext; record: SandboxTerminalRecord }>> {
     const ready = await readyContext();
-    if (!ready.success || !ready.data) return { success: false, error: ready.error };
+    if (!ready.success || !ready.data) return failedFrom(ready);
     const context = ready.data;
     const record = await readRecord(input.ptyId);
     if (!record || record.sessionId !== context.metadata.identity.sessionId) {
@@ -299,7 +350,7 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
       return denied('terminal does not belong to the current runtime');
     }
     if (!allowEnded && record.state !== 'running') {
-      return { success: false, error: 'PTY session ended' };
+      return failed('PTY session ended', TERMINAL_ERROR_CODES.REQUEST_FAILED);
     }
     return { success: true, data: { context, record } };
   }
@@ -312,7 +363,7 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
     const parsed = sessionTerminalCreatePayloadSchema.safeParse(input);
     if (!parsed.success) return denied('invalid terminal creation request');
     const ready = await readyContext();
-    if (!ready.success || !ready.data) return { success: false, error: ready.error };
+    if (!ready.success || !ready.data) return failedFrom(ready);
     const context = ready.data;
 
     const completed = await readCompleted(parsed.data.operationId);
@@ -368,7 +419,9 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
     }
     if (!response.ok) return requestFailure(response);
     const result = sessionTerminalCreateResultSchema.safeParse(response.result);
-    if (!result.success) return { success: false, error: 'Terminal is unavailable' };
+    if (!result.success) {
+      return failed('Terminal is unavailable', TERMINAL_ERROR_CODES.UNAVAILABLE);
+    }
     const pty = result.data.pty;
     if (pty.cwd !== context.session.directory || pty.status !== 'running') {
       await closeWrapperTerminal(context, pty.id);
@@ -399,8 +452,21 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
       ...(payload.cols === undefined ? {} : { cols: payload.cols }),
       ...(payload.rows === undefined ? {} : { rows: payload.rows }),
     };
-    await deps.state.storage.put(`${TERMINAL_PREFIX}${pty.id}`, record);
-    await deps.state.storage.put(`${TERMINAL_OPERATION_PREFIX}${payload.operationId}`, completion);
+    try {
+      await deps.state.storage.put(`${TERMINAL_PREFIX}${pty.id}`, record);
+      await deps.state.storage.put(
+        `${TERMINAL_OPERATION_PREFIX}${payload.operationId}`,
+        completion
+      );
+    } catch (error) {
+      // The shell is closed below, so no record may stay `running`. A record this
+      // attempt wrote is dropped; one that already existed is marked ended.
+      await closeWrapperTerminal(context, pty.id);
+      if (existing !== null) await markEnded(existing).catch(() => undefined);
+      else await deleteCreationKeys([`${TERMINAL_PREFIX}${pty.id}`]);
+      await deleteCreationKeys([`${TERMINAL_OPERATION_PREFIX}${payload.operationId}`]);
+      return thrownFailure(error);
+    }
     return { success: true, data: result.data };
   }
 
@@ -413,7 +479,7 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
     if (!parsed.success) return denied('invalid terminal resize request');
     const ownership = await requiredRecord(parsed.data);
     if (!ownership.success || !ownership.data) {
-      return { success: false, error: ownership.error };
+      return failedFrom(ownership);
     }
     const { context, record } = ownership.data;
     let response: ControlPlaneControlResult;
@@ -447,7 +513,7 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
     if (!parsed.success) return denied('invalid terminal close request');
     const ownership = await requiredRecord(parsed.data, true);
     if (!ownership.success || !ownership.data) {
-      return { success: false, error: ownership.error };
+      return failedFrom(ownership);
     }
     const { context, record } = ownership.data;
     let response: ControlPlaneControlResult;
@@ -463,7 +529,7 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
     if (!response.ok) return requestFailure(response);
     const result = sessionTerminalCloseResultSchema.safeParse(response.result);
     if (!result.success || !result.data.success) {
-      return { success: false, error: 'Terminal closure failed; please retry' };
+      return failed('Terminal closure failed; please retry', TERMINAL_ERROR_CODES.REQUEST_FAILED);
     }
     await markEnded(record);
     bridge.closeTerminal(record.ptyId, 1000, 'PTY session ended');
@@ -542,6 +608,8 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
     reportActivity: async () => undefined,
     markEnded,
     resolveDirectory: () => deps.getDirectory(),
+    ...(deps.checkUtsRevoked === undefined ? {} : { checkUtsRevoked: deps.checkUtsRevoked }),
+    ...(deps.armUtsSocketAlarm === undefined ? {} : { armUtsSocketAlarm: deps.armUtsSocketAlarm }),
   });
 
   return {

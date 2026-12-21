@@ -1,11 +1,32 @@
 import {
+  agentConfigOwnerValues,
   getAgentConfigForOwner,
   setAgentEnabledForOwner,
 } from '@/lib/agent-config/db/agent-configs';
+import {
+  addPreEnrolledWorkGrants,
+  committedPreEnrolledTargets,
+  enrollWorkGrants,
+  lockWorkGrantAuthorizer,
+  MissingPreEnrolledWorkGrantsError,
+  previewWorkGrantAuthorizer,
+  publishWorkGrantRetirements,
+  reconcileWorkGrants,
+  retireUnusedWorkGrants,
+  type EnrollWorkGrant,
+  type PreEnrolledWorkGrants,
+  type WorkGrantTarget,
+} from '@/lib/agent-config/db/unattended-work-grants';
+import { randomUUID } from 'node:crypto';
 import type { Owner } from '@/lib/code-reviews/core';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import { createSecurityAgentCommand, type SecurityAgentCommandOwner } from '@kilocode/db';
 import { agent_configs } from '@kilocode/db/schema';
+import type { WorkGrantRetirement } from '@kilocode/db/unattended-work-grants';
 import {
   SECURITY_CONFIG_CONFLICT_CODE,
   type SecurityCommandType,
@@ -28,6 +49,11 @@ import {
 
 const AGENT_TYPE = 'security_scan';
 const DEFAULT_PLATFORM = 'github';
+const workGrantColumns = {
+  id: agent_configs.id,
+  enabled: agent_configs.is_enabled,
+  runtimeState: agent_configs.runtime_state,
+};
 
 const SECURITY_CONFIG_CONFLICT_MESSAGE =
   'This configuration changed in another tab. Review the latest settings and save again.';
@@ -57,6 +83,7 @@ export async function getSecurityAgentConfigWithStatus(
   owner: Owner,
   platform: string = DEFAULT_PLATFORM
 ): Promise<{
+  id: string;
   config: SecurityAgentConfig;
   storedConfig: Partial<SecurityAgentConfig>;
   isEnabled: boolean;
@@ -69,6 +96,7 @@ export async function getSecurityAgentConfigWithStatus(
   }
 
   return {
+    id: agentConfig.id,
     storedConfig: agentConfig.config as Partial<SecurityAgentConfig>,
     config: parseSecurityAgentConfig(agentConfig.config),
     isEnabled: agentConfig.is_enabled,
@@ -137,20 +165,16 @@ async function writeSecurityAgentConfigWithRevision(
     expectedRevision: number | null;
     platform: string;
     isEnabled?: boolean;
+    id?: string;
   }
-): Promise<number> {
-  if (params.platform === 'github') {
-    await assertGitHubAutomationCanBeEnabled(params.owner, tx);
-  }
-  const ownerValues =
-    params.owner.type === 'org'
-      ? { owned_by_organization_id: params.owner.id, owned_by_user_id: null }
-      : { owned_by_organization_id: null, owned_by_user_id: params.owner.id };
+) {
+  const ownerValues = agentConfigOwnerValues(params.owner);
 
   if (params.expectedRevision === null) {
-    const inserted = await tx
+    const [inserted] = await tx
       .insert(agent_configs)
       .values({
+        ...(params.id ? { id: params.id } : {}),
         ...ownerValues,
         agent_type: AGENT_TYPE,
         platform: params.platform,
@@ -160,12 +184,12 @@ async function writeSecurityAgentConfigWithRevision(
         config_revision: 1,
       })
       .onConflictDoNothing()
-      .returning({ id: agent_configs.id });
+      .returning(workGrantColumns);
 
-    if (inserted.length === 0) {
+    if (!inserted) {
       throw securityConfigConflictError();
     }
-    return 1;
+    return { row: inserted, revision: 1 };
   }
 
   const ownerCondition =
@@ -173,7 +197,7 @@ async function writeSecurityAgentConfigWithRevision(
       ? eq(agent_configs.owned_by_organization_id, params.owner.id)
       : eq(agent_configs.owned_by_user_id, params.owner.id);
 
-  const updated = await tx
+  const [updated] = await tx
     .update(agent_configs)
     .set({
       config: params.fullConfig,
@@ -189,12 +213,12 @@ async function writeSecurityAgentConfigWithRevision(
         eq(agent_configs.config_revision, params.expectedRevision)
       )
     )
-    .returning({ id: agent_configs.id });
+    .returning(workGrantColumns);
 
-  if (updated.length === 0) {
+  if (!updated) {
     throw securityConfigConflictError();
   }
-  return params.expectedRevision + 1;
+  return { row: updated, revision: params.expectedRevision + 1 };
 }
 
 export type SecurityConfigSaveOutcome = {
@@ -222,6 +246,11 @@ export async function saveSecurityAgentConfigWithRevision(params: {
   expectedRevision: number | null;
   platform?: string;
   isEnabled?: boolean;
+  workGrant?: {
+    enroll: EnrollWorkGrant;
+    preflight?: (connection: DrizzleConnection, config: SecurityAgentConfig) => Promise<void>;
+    integration: (tx: DrizzleTransaction, config: SecurityAgentConfig) => Promise<string>;
+  };
   enqueueAnalysis?: { owner: SecurityReviewOwner; minSeverity: AutoAnalysisMinSeverity };
   enqueueRemediation?: { owner: SecurityReviewOwner };
 }): Promise<SecurityConfigSaveOutcome> {
@@ -231,60 +260,133 @@ export async function saveSecurityAgentConfigWithRevision(params: {
 
   const wasAutoAnalysisEnabled = existingConfig?.config.auto_analysis_enabled ?? false;
   const isNowAutoAnalysisEnabled = fullConfig.auto_analysis_enabled;
+  const previous = existingConfig?.config;
+  const previousIds = new Set(previous?.selected_repository_ids);
+  const currentIds = new Set(fullConfig.selected_repository_ids);
+  const selectionChanged =
+    previous?.repository_selection_mode !== fullConfig.repository_selection_mode ||
+    (fullConfig.repository_selection_mode === 'selected' &&
+      (previousIds.size !== currentIds.size || [...previousIds].some(id => !currentIds.has(id))));
+  const authorizesWork = params.isEnabled === true || !wasAutoAnalysisEnabled || selectionChanged;
 
   const securityOwner =
     params.owner.type === 'org' ? { organizationId: params.owner.id } : { userId: params.owner.id };
+  const workGrant =
+    platform === 'github' &&
+    (params.isEnabled ?? existingConfig?.isEnabled) &&
+    isNowAutoAnalysisEnabled &&
+    authorizesWork
+      ? params.workGrant
+      : undefined;
+  const preflightWorkGrant = async () => {
+    if (!workGrant) return;
+    await assertGitHubAutomationCanBeEnabled(params.owner, db);
+    await previewWorkGrantAuthorizer(db, params.createdBy);
+    await workGrant.preflight?.(db, fullConfig);
+  };
+  await preflightWorkGrant();
+  const targetConfigId = existingConfig?.id ?? randomUUID();
+  const workGrantTarget: WorkGrantTarget = `security-config:${targetConfigId}`;
+  const preEnrolled: PreEnrolledWorkGrants | undefined = workGrant
+    ? await enrollWorkGrants(workGrant.enroll, [workGrantTarget])
+    : undefined;
 
-  const outcome = await db.transaction(async tx => {
-    const newRevision = await writeSecurityAgentConfigWithRevision(tx, {
-      owner: params.owner,
-      fullConfig,
-      createdBy: params.createdBy,
-      expectedRevision: params.expectedRevision,
-      platform,
-      isEnabled: params.isEnabled,
+  const runTransaction = (preEnrolledGrants?: PreEnrolledWorkGrants) =>
+    db.transaction(async tx => {
+      if (platform === 'github') await assertGitHubAutomationCanBeEnabled(params.owner, tx);
+      if (workGrant) await lockWorkGrantAuthorizer(tx, params.createdBy);
+      const integrationId = await workGrant?.integration(tx, fullConfig);
+      const { row, revision: newRevision } = await writeSecurityAgentConfigWithRevision(tx, {
+        owner: params.owner,
+        fullConfig,
+        createdBy: params.createdBy,
+        expectedRevision: params.expectedRevision,
+        platform,
+        isEnabled: params.isEnabled,
+        id: targetConfigId,
+      });
+      const shouldAuthorize = row.enabled && isNowAutoAnalysisEnabled && platform === 'github';
+      const retirements: WorkGrantRetirement[] =
+        shouldAuthorize && workGrant && integrationId
+          ? await reconcileWorkGrants(
+              tx,
+              row.id,
+              'security-config:',
+              [{ target: `security-config:${row.id}`, integrationId, authorize: true }],
+              preEnrolledGrants
+            )
+          : (!shouldAuthorize || selectionChanged) && row.runtimeState?.uts_work_grants
+            ? await reconcileWorkGrants(tx, row.id, 'security-config:', [])
+            : [];
+      const used = preEnrolledGrants
+        ? await committedPreEnrolledTargets(tx, row.id, preEnrolledGrants)
+        : undefined;
+
+      // Record the activation boundary in the same transaction as the enqueue
+      // below: a worker that claims a queued row must never see a null boundary
+      // and skip the finding as ineligible.
+      if (isNowAutoAnalysisEnabled) {
+        if (!wasAutoAnalysisEnabled) {
+          await resetOwnerAutoAnalysisEnabledAt(securityOwner, tx);
+        } else {
+          await setOwnerAutoAnalysisEnabledAtNow(securityOwner, tx);
+        }
+      }
+
+      let existingFindingsQueuedCount: number | undefined;
+      if (params.enqueueAnalysis) {
+        existingFindingsQueuedCount = await enqueueBacklogFindings({
+          tx,
+          owner: params.enqueueAnalysis.owner,
+          autoAnalysisMinSeverity: params.enqueueAnalysis.minSeverity,
+          admittedConfigRevision: newRevision,
+        });
+      }
+
+      let existingRemediationCommandId: string | undefined;
+      // Approval-required mode skips the include-existing bulk command: the
+      // worker policy would reject every candidate with `approval_required`, and
+      // the manual startRemediation path is the approval flow.
+      if (params.enqueueRemediation && !fullConfig.auto_remediation_require_approval) {
+        const command = await createSecurityAgentCommand(tx, {
+          commandType: 'apply_auto_remediation' satisfies SecurityCommandType,
+          origin: 'settings_include_existing',
+          owner: toCommandOwner(params.enqueueRemediation.owner),
+        });
+        existingRemediationCommandId = command.id;
+      }
+
+      return {
+        retirements,
+        newRevision,
+        existingFindingsQueuedCount,
+        existingRemediationCommandId,
+        used,
+      };
     });
 
-    // Record the activation boundary in the same transaction as the enqueue
-    // below: a worker that claims a queued row must never see a null boundary
-    // and skip the finding as ineligible.
-    if (isNowAutoAnalysisEnabled) {
-      if (!wasAutoAnalysisEnabled) {
-        await resetOwnerAutoAnalysisEnabledAt(securityOwner, tx);
+  let outcome;
+  try {
+    try {
+      outcome = await runTransaction(preEnrolled);
+    } catch (error) {
+      if (error instanceof MissingPreEnrolledWorkGrantsError && workGrant && preEnrolled) {
+        await preflightWorkGrant();
+        await addPreEnrolledWorkGrants(workGrant.enroll, preEnrolled, error.targets);
+        outcome = await runTransaction(preEnrolled);
       } else {
-        await setOwnerAutoAnalysisEnabledAtNow(securityOwner, tx);
+        throw error;
       }
     }
+  } catch (error) {
+    if (preEnrolled) await retireUnusedWorkGrants(preEnrolled, new Set());
+    throw error;
+  }
 
-    let existingFindingsQueuedCount: number | undefined;
-    if (params.enqueueAnalysis) {
-      existingFindingsQueuedCount = await enqueueBacklogFindings({
-        tx,
-        owner: params.enqueueAnalysis.owner,
-        autoAnalysisMinSeverity: params.enqueueAnalysis.minSeverity,
-        admittedConfigRevision: newRevision,
-      });
-    }
-
-    let existingRemediationCommandId: string | undefined;
-    // Approval-required mode skips the include-existing bulk command: the
-    // worker policy would reject every candidate with `approval_required`, and
-    // the manual startRemediation path is the approval flow.
-    if (params.enqueueRemediation && !fullConfig.auto_remediation_require_approval) {
-      const command = await createSecurityAgentCommand(tx, {
-        commandType: 'apply_auto_remediation' satisfies SecurityCommandType,
-        origin: 'settings_include_existing',
-        owner: toCommandOwner(params.enqueueRemediation.owner),
-      });
-      existingRemediationCommandId = command.id;
-    }
-
-    return { newRevision, existingFindingsQueuedCount, existingRemediationCommandId };
-  });
-
-  return {
-    ...outcome,
-  };
+  const { retirements, used, ...saved } = outcome;
+  await publishWorkGrantRetirements(retirements);
+  if (preEnrolled) await retireUnusedWorkGrants(preEnrolled, used ?? new Set());
+  return saved;
 }
 
 export async function setSecurityAgentEnabled(
@@ -292,6 +394,31 @@ export async function setSecurityAgentEnabled(
   isEnabled: boolean,
   platform: string = DEFAULT_PLATFORM
 ): Promise<void> {
+  if (!isEnabled) {
+    const retirements = await db.transaction(async tx => {
+      const [row] = await tx
+        .update(agent_configs)
+        .set({
+          is_enabled: false,
+          updated_at: new Date().toISOString(),
+        })
+        .where(
+          and(
+            owner.type === 'org'
+              ? eq(agent_configs.owned_by_organization_id, owner.id)
+              : eq(agent_configs.owned_by_user_id, owner.id),
+            eq(agent_configs.agent_type, AGENT_TYPE),
+            eq(agent_configs.platform, platform)
+          )
+        )
+        .returning(workGrantColumns);
+      return row?.runtimeState?.uts_work_grants
+        ? reconcileWorkGrants(tx, row.id, 'security-config:', [])
+        : [];
+    });
+    await publishWorkGrantRetirements(retirements);
+    return;
+  }
   await setAgentEnabledForOwner(owner, AGENT_TYPE, platform, isEnabled);
 }
 

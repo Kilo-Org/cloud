@@ -1,3 +1,4 @@
+import { readProviderSecret } from '../secrets';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
@@ -23,6 +24,14 @@ import {
   updateGoogleOAuthConnectionTokenData,
 } from '../db';
 import { capturePostHogEvent } from '../lib/posthog';
+import { STS_WEB_KILOCLAW_INSTANCE_READY_WRITE } from '@kilocode/sts-contracts';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
+import {
+  hasWebInternalCredential,
+  webInternalHeaders,
+  type WaitUntilContext,
+} from '../web-internal-auth';
+import type { KiloClawEnv } from '../types';
 
 const ProductTelemetrySchema = z.object({
   openclawVersion: z.string().nullable(),
@@ -164,23 +173,49 @@ function backendApiOrigin(backendApiUrl: string | undefined): string {
  */
 async function notifyInstanceReady(
   backendOrigin: string,
-  internalSecret: string,
+  env: KiloClawEnv,
   userId: string,
   sandboxId: string,
   instanceId?: string,
-  shouldNotify?: boolean
-): Promise<void> {
-  const res = await fetch(`${backendOrigin}/api/internal/kiloclaw/instance-ready`, {
+  shouldNotify?: boolean,
+  ctx?: WaitUntilContext
+): Promise<boolean> {
+  if (!hasWebInternalCredential(env)) {
+    console.warn('[controller] instance-ready: no web internal credential configured; skipping');
+    return false;
+  }
+  const url = `${backendOrigin}/api/internal/kiloclaw/instance-ready`;
+  const auth = await webInternalHeaders(env, STS_WEB_KILOCLAW_INSTANCE_READY_WRITE, url, { ctx });
+  if (auth.kind === 'unavailable') {
+    console.error(
+      `[controller] instance-ready: web internal credential unavailable: ${auth.reason}`
+    );
+    return false;
+  }
+  const res = await fetch(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'X-Internal-Secret': internalSecret,
+      ...auth.headers,
     },
     body: JSON.stringify({ userId, sandboxId, instanceId, shouldNotify }),
   });
   if (!res.ok) {
     console.error('[controller] instance-ready notification failed:', res.status, await res.text());
+    return false;
   }
+  const body = await res.json().catch((): unknown => null);
+  if (
+    typeof body === 'object' &&
+    body !== null &&
+    'sent' in body &&
+    'reason' in body &&
+    body.sent === false &&
+    body.reason === 'instance_unresolved'
+  ) {
+    return false;
+  }
+  return true;
 }
 
 const controller = new Hono<AppEnv>();
@@ -449,20 +484,43 @@ controller.post('/checkin', async (c: Context<AppEnv>) => {
       const apiOrigin = backendApiOrigin(c.env.BACKEND_API_URL);
       const { shouldNotify } = await stub.tryMarkInstanceReady();
 
-      if (c.env.INTERNAL_API_SECRET) {
-        waitUntil(
-          notifyInstanceReady(
+      const notificationPromise = (async () => {
+        let delivered = false;
+        try {
+          delivered = await notifyInstanceReady(
             apiOrigin,
-            c.env.INTERNAL_API_SECRET,
+            c.env,
             userId,
             data.sandboxId,
             isInstanceKeyedSandboxId(data.sandboxId) ? doKey : undefined,
-            shouldNotify
-          ).catch(err => {
-            console.error('[controller] instance-ready notification error:', err);
-          })
-        );
-      }
+            shouldNotify,
+            honoExecutionCtx(c)
+          );
+        } catch (err) {
+          console.error('[controller] instance-ready notification error:', err);
+        }
+
+        if (!shouldNotify) {
+          return;
+        }
+
+        try {
+          if (delivered) {
+            await stub.confirmInstanceReadyEmailSent();
+          } else {
+            await stub.releaseInstanceReadyEmailClaim();
+          }
+        } catch (err) {
+          console.error('[controller] instance-ready: failed to persist email state:', err);
+          if (delivered) {
+            await stub.releaseInstanceReadyEmailClaim().catch(releaseErr => {
+              console.error('[controller] instance-ready: release claim failed:', releaseErr);
+            });
+          }
+        }
+      })();
+
+      waitUntil(notificationPromise);
     } catch (err) {
       // Best-effort: never fail checkin on readiness notification errors
       console.error('[controller] instance-ready: tryMarkInstanceReady failed:', err);
@@ -510,7 +568,10 @@ controller.post('/google/token', async (c: Context<AppEnv>) => {
     return c.json({ error: 'Requested capabilities are not granted for this instance' }, 412);
   }
 
-  const encryptionKey = c.env.GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY;
+  const encryptionKey = await readProviderSecret(
+    c.env,
+    'GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY'
+  );
   if (!encryptionKey) {
     return c.json({ error: 'Google OAuth broker is not configured' }, 503);
   }
@@ -521,7 +582,7 @@ controller.post('/google/token', async (c: Context<AppEnv>) => {
   let clientSecret =
     profile === 'legacy'
       ? (connection.oauth_client_secret_encrypted ?? '')
-      : (c.env.GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET ?? '');
+      : ((await readProviderSecret(c.env, 'GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET')) ?? '');
 
   if (!clientId || !clientSecret) {
     return c.json({ error: `Google OAuth broker profile ${profile} is not configured` }, 503);
@@ -661,7 +722,10 @@ controller.post('/google/migrate-legacy', async (c: Context<AppEnv>) => {
   const { db, instance, stub } = authorized;
   const existing = await getGoogleOAuthConnectionByInstanceId(db, instance.id);
 
-  const encryptionKey = c.env.GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY;
+  const encryptionKey = await readProviderSecret(
+    c.env,
+    'GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY'
+  );
   if (!encryptionKey) {
     return c.json({ error: 'Google OAuth broker is not configured' }, 503);
   }

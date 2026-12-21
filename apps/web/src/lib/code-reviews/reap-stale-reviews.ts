@@ -7,28 +7,23 @@ import { and, asc, count, eq, inArray, sql } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { settleCodeReviewLedgerRowOn } from '@/lib/code-reviews/code-review-ledger';
-import { CodeReviewPlatformSchema } from '@/lib/code-reviews/core/schemas';
-import { NON_TERMINAL_CODE_REVIEW_STATUSES } from '@/lib/code-reviews/dispatch/dispatch-constants';
-import { shouldPublishCodeReviewToProvider } from '@/lib/code-reviews/manual-config';
 import {
-  getGitLabInstanceUrl,
-  resolveGitLabAccessToken,
-} from '@/lib/code-reviews/platform/gitlab-access';
-import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
-import { PLATFORM } from '@/lib/integrations/core/constants';
-import { updateCheckRun } from '@/lib/integrations/platforms/github/adapter';
-import { setCommitStatus } from '@/lib/integrations/platforms/gitlab/adapter';
+  codeReviewActivityTimestampSql,
+  CRON_PENDING_CODE_REVIEW_MAX_AGE_HOURS,
+  NON_TERMINAL_CODE_REVIEW_STATUSES,
+} from '@/lib/code-reviews/dispatch/dispatch-constants';
+import { closeReviewProviderGate } from '@/lib/code-reviews/provider-gate';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 /**
  * How long a review may sit in a non-terminal state before the reaper closes it.
  *
  * Far past anything legitimate: capacity waits resolve in minutes to hours, and
- * the cron drain already stops reconsidering pending work after 75 minutes.
+ * the cron drain stops reconsidering pending work at this age so the row can
+ * reach this backstop. The reaper closes work nothing else can finish.
  */
-export const REAP_STALE_REVIEW_HOURS = 48;
+export const REAP_STALE_REVIEW_HOURS = CRON_PENDING_CODE_REVIEW_MAX_AGE_HOURS;
 
 /**
  * Upper bound on rows closed per invocation.
@@ -41,10 +36,32 @@ export const REAP_STALE_REVIEW_HOURS = 48;
  */
 export const REAP_DEFAULT_BATCH_SIZE = 25;
 
+/**
+ * Time after which the run stops claiming new rows.
+ *
+ * The cron route that calls the reaper has a 300 s `maxDuration`. A row is
+ * terminal in the database before its provider cleanup, so a run cut off by
+ * that limit would leave the row's check open until a later run. This budget
+ * leaves room for every claimed row's cleanup to finish. Rows that are not
+ * claimed stay selectable for the next cron run.
+ */
+const REAP_CLAIM_BUDGET_MS = 180_000;
+
+/**
+ * Worst provider work one claimed row can add: a merge request read, a second
+ * read only when its pipelines are needed, and the status post, each bounded by
+ * the 30 s GitLab request timeout. A row is claimed only while the rest of the
+ * budget can cover this.
+ */
+const REAP_ROW_PROVIDER_WORST_CASE_MS = 90_000;
+
 const REAP_TERMINAL_REASON = 'abandoned';
 const REAP_ERROR_MESSAGE = 'Stopped by Kilo after the review never reached a terminal state';
-const REAP_CHECK_TITLE = 'Kilo Code Review stopped';
-const REAP_CHECK_SUMMARY = 'This review did not finish and was closed by Kilo.';
+const REAP_GATE_CLOSURE = {
+  checkConclusion: 'timed_out',
+  checkTitle: 'Kilo Code Review stopped',
+  summary: 'This review did not finish and was closed by Kilo.',
+} as const;
 
 export type ReapStaleReviewsSummary = {
   selected: number;
@@ -61,10 +78,7 @@ export type ReapStaleReviewsSummary = {
 };
 
 /**
- * Reviews whose last sign of life is older than the reap threshold.
- *
- * The COALESCE mirrors the one the dispatcher uses for staleness, so a row that
- * was updated recently is not reaped purely because it was created long ago.
+ * Reviews older than the reap threshold by the shared review activity timestamp.
  *
  * Oldest first: with no notification attached to a reap, there is no freshness
  * window to protect, and the rows that have been spinning a provider-side check
@@ -73,11 +87,7 @@ export type ReapStaleReviewsSummary = {
 function staleReviewCondition() {
   return and(
     inArray(cloud_agent_code_reviews.status, [...NON_TERMINAL_CODE_REVIEW_STATUSES]),
-    sql`COALESCE(
-      ${cloud_agent_code_reviews.started_at},
-      ${cloud_agent_code_reviews.updated_at},
-      ${cloud_agent_code_reviews.created_at}
-    ) < now() - interval '${sql.raw(String(REAP_STALE_REVIEW_HOURS))} hours'`
+    sql`${codeReviewActivityTimestampSql()} < now() - interval '${sql.raw(String(REAP_STALE_REVIEW_HOURS))} hours'`
   );
 }
 
@@ -180,57 +190,6 @@ async function terminalizeReview(review: CloudAgentCodeReview): Promise<boolean>
 }
 
 /**
- * Close the provider-side gate so the pull request stops showing a check that
- * will never finish. Runs regardless of whether the pull request is still open:
- * a spinning check on a closed pull request is still wrong.
- */
-async function closeProviderGate(review: CloudAgentCodeReview): Promise<boolean> {
-  // A manual review configured as dashboard-only never published anything to the
-  // pull request, so there is nothing to close and nothing may be created now.
-  // Every other provider-publish site gates on this; the reaper is no exception.
-  if (!shouldPublishCodeReviewToProvider(review)) return false;
-
-  const platform = CodeReviewPlatformSchema.parse(review.platform);
-  if (platform === PLATFORM.BITBUCKET) return false;
-
-  if (!review.platform_integration_id) return false;
-  const integration = await getIntegrationById(review.platform_integration_id);
-  if (!integration) return false;
-
-  const detailsUrl = `${APP_URL}/code-reviews/${review.id}`;
-
-  if (platform === PLATFORM.GITHUB) {
-    if (!review.check_run_id || !integration.platform_installation_id) return false;
-    const [repoOwner, repoName] = review.repo_full_name.split('/');
-    await updateCheckRun(
-      integration.platform_installation_id,
-      repoOwner,
-      repoName,
-      review.check_run_id,
-      {
-        status: 'completed',
-        conclusion: 'timed_out',
-        detailsUrl,
-        output: { title: REAP_CHECK_TITLE, summary: REAP_CHECK_SUMMARY },
-      },
-      integration.github_app_type ?? 'standard'
-    );
-    return true;
-  }
-
-  const accessToken = await resolveGitLabAccessToken(integration, review.platform_project_id);
-  await setCommitStatus(
-    accessToken,
-    review.platform_project_id ?? review.repo_full_name,
-    review.head_sha,
-    'canceled',
-    { targetUrl: detailsUrl, description: REAP_CHECK_SUMMARY },
-    getGitLabInstanceUrl(integration)
-  );
-  return true;
-}
-
-/**
  * Close out reviews that have sat in a non-terminal state past the threshold.
  *
  * Deliberately janitorial: it does not diagnose why a review stranded, only
@@ -243,6 +202,7 @@ async function closeProviderGate(review: CloudAgentCodeReview): Promise<boolean>
 export async function reapStaleCodeReviews(
   batchSize: number = REAP_DEFAULT_BATCH_SIZE
 ): Promise<ReapStaleReviewsSummary> {
+  const startedAt = Date.now();
   const stale = await selectStaleReviews(batchSize);
   const summary: ReapStaleReviewsSummary = {
     selected: stale.length,
@@ -253,6 +213,10 @@ export async function reapStaleCodeReviews(
   };
 
   for (const review of stale) {
+    // Stop before claiming when this row's cleanup might not fit the budget.
+    // An unclaimed row stays selectable, so the next run picks it up.
+    if (Date.now() - startedAt + REAP_ROW_PROVIDER_WORST_CASE_MS > REAP_CLAIM_BUDGET_MS) break;
+
     // Claim first. Everything after this is best-effort cleanup, and a provider
     // call that fails must not leave the row selectable forever. The ledger
     // settle runs inside the claim transaction (see `terminalizeReview`).
@@ -260,7 +224,7 @@ export async function reapStaleCodeReviews(
     summary.terminalized += 1;
 
     try {
-      if (await closeProviderGate(review)) summary.checksClosed += 1;
+      if (await closeReviewProviderGate(review, REAP_GATE_CLOSURE)) summary.checksClosed += 1;
     } catch (error) {
       summary.providerFailures += 1;
       logExceptInTest('[reap-stale-reviews] Failed to close provider gate', {

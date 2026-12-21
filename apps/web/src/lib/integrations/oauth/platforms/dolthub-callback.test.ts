@@ -3,7 +3,7 @@ import { TRPCError } from '@trpc/server';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { NextRequest } from 'next/server';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { createOAuthState } from '@/lib/integrations/oauth-state';
 import {
   exchangeDoltHubOAuthCode,
@@ -12,15 +12,25 @@ import {
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { handleDoltHubOAuthCallback } from '@/lib/integrations/oauth/platforms/dolthub-callback';
 
+const mockAssertOrganizationSso = jest.fn(
+  async (_context: unknown, _organizationId: unknown) => undefined
+);
 jest.mock('@kilocode/web-shared/lib/user/server');
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/organizations/organization-sso-policy'),
+  assertOrganizationSso: (context: unknown, organizationId: unknown) =>
+    mockAssertOrganizationSso(context, organizationId),
+}));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
-  ensureOrganizationAccess: jest.fn(),
+  ...jest.requireActual<object>('@kilocode/web-shared/routers/organizations/utils'),
+  ensureMemberOrganizationAccess: jest.fn(),
 }));
 jest.mock('@/lib/integrations/dolthub-service', () => ({
   exchangeDoltHubOAuthCode: jest.fn(),
   upsertDoltHubInstallation: jest.fn(),
 }));
 jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<object>('@sentry/nextjs'),
   captureException: jest.fn(),
   captureMessage: jest.fn(),
 }));
@@ -30,7 +40,7 @@ const mockedCaptureException = jest.mocked(captureException);
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedExchangeDoltHubOAuthCode = jest.mocked(exchangeDoltHubOAuthCode);
 const mockedUpsertDoltHubInstallation = jest.mocked(upsertDoltHubInstallation);
-const mockedEnsureOrganizationAccess = jest.mocked(ensureOrganizationAccess);
+const mockedEnsureMemberOrganizationAccess = jest.mocked(ensureMemberOrganizationAccess);
 
 const USER_ID = 'e0c2bd2a-4d1e-4c33-9a2f-6f0f2f3a5b11';
 const ORGANIZATION_ID = 'org-fixture-for-connect-route-test';
@@ -72,7 +82,7 @@ describe('handleDoltHubOAuthCallback', () => {
   });
 
   test('rejects a state minted for another integration flow', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'github',
     });
 
@@ -90,7 +100,7 @@ describe('handleDoltHubOAuthCallback', () => {
   });
 
   test('reports the cross-flow rejection with the shared callback context', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'github',
     });
 
@@ -110,7 +120,7 @@ describe('handleDoltHubOAuthCallback', () => {
   });
 
   test('reports a rejected state signature with the shared callback context', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'dolthub',
     });
     const tampered = `${state.slice(0, -1)}${state.endsWith('A') ? 'B' : 'A'}`;
@@ -147,14 +157,14 @@ describe('handleDoltHubOAuthCallback owner authorization', () => {
   }
 
   test('an organization connect requires the billing role that governs integrations', async () => {
-    const state = createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
       provider: 'dolthub',
     });
 
     const response = await handleDoltHubOAuthCallback(makeRequest(state));
 
-    expect(mockedEnsureOrganizationAccess).toHaveBeenCalledWith(
-      expect.objectContaining({ user: expect.objectContaining({ id: USER_ID }) }),
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
       ORGANIZATION_ID,
       ORGANIZATION_BILLING_ROLES
     );
@@ -167,14 +177,42 @@ describe('handleDoltHubOAuthCallback owner authorization', () => {
     );
   });
 
+  test('refuses an organization completion when the live SSO policy denies a non-SSO session', async () => {
+    mockedEnsureMemberOrganizationAccess.mockResolvedValue('owner');
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+      provider: 'dolthub',
+    });
+
+    const response = await handleDoltHubOAuthCallback(makeRequest(state));
+
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
+      ORGANIZATION_ID,
+      ORGANIZATION_BILLING_ROLES
+    );
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+      expect.objectContaining({ browserSso: {} }),
+      ORGANIZATION_ID
+    );
+    expect(mockedExchangeDoltHubOAuthCode).not.toHaveBeenCalled();
+    expect(mockedUpsertDoltHubInstallation).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+    expect(redirectPath(response)).toBe(
+      `/organizations/${ORGANIZATION_ID}/integrations/dolthub?error=sso_required`
+    );
+  });
+
   test('a rejected organization role stops before the token exchange and the write', async () => {
-    mockedEnsureOrganizationAccess.mockRejectedValueOnce(
+    mockedEnsureMemberOrganizationAccess.mockRejectedValueOnce(
       new TRPCError({
         code: 'UNAUTHORIZED',
         message: 'You do not have the required organizational role to access this feature',
       })
     );
-    const state = createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
       provider: 'dolthub',
     });
 
@@ -189,17 +227,55 @@ describe('handleDoltHubOAuthCallback owner authorization', () => {
   });
 
   test('a personal connect stays at owner level', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'dolthub',
     });
 
     const response = await handleDoltHubOAuthCallback(makeRequest(state));
 
-    expect(mockedEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
     expect(mockedUpsertDoltHubInstallation).toHaveBeenCalledWith({
       owner: { type: 'user', id: USER_ID },
       tokens: TOKENS,
     });
     expect(redirectPath(response)).toBe('/integrations/dolthub?success=installed');
+  });
+
+  test('refuses an organization-scoped bearer token completing a personal flow', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORGANIZATION_ID,
+    } as never);
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+      provider: 'dolthub',
+    });
+
+    const response = await handleDoltHubOAuthCallback(makeRequest(state));
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedExchangeDoltHubOAuthCode).not.toHaveBeenCalled();
+    expect(mockedUpsertDoltHubInstallation).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('refuses a personal-scope-only bearer token completing an organization flow', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      utsPersonalScopeOnly: true,
+    } as never);
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+      provider: 'dolthub',
+    });
+
+    const response = await handleDoltHubOAuthCallback(makeRequest(state));
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockedExchangeDoltHubOAuthCode).not.toHaveBeenCalled();
+    expect(mockedUpsertDoltHubInstallation).not.toHaveBeenCalled();
   });
 });

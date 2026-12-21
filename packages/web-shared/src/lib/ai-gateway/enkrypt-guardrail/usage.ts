@@ -1,37 +1,48 @@
 import 'server-only';
 
-import { randomUUID } from 'crypto';
+import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { after } from 'next/server';
-import { eq, inArray } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import {
-  api_kind,
-  enkrypt_usage,
   enkrypt_usage_decision,
   enkrypt_usage_detector,
   enkrypt_usage_guardrail,
+  enkrypt_usage_v2,
+  kilocode_users,
+  organizations,
+  usage_model,
+  usage_project,
+  usage_session,
 } from '@kilocode/db/schema';
 import type {
   EnkryptDetectorId,
-  EnkryptGuardrailApiKind,
   EnkryptGuardrailDecision,
   EnkryptGuardrailDirection,
 } from '@kilocode/db/schema-types';
-import { ENKRYPT_USAGE_QUEUE_ENABLED } from '@kilocode/web-shared/lib/config.server';
 import { db, isUSRegion, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { recordOrganizationConsumption } from '@kilocode/web-shared/lib/kilo-pass-org/consumption';
 import {
   scheduleOrganizationLowBalanceAlert,
   scheduleOrganizationUsageAutoTopUp,
 } from '@kilocode/web-shared/lib/organizations/organization-usage';
-import { recordEnkryptUsageInPrimaryRegion } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage-primary-region';
+import {
+  recordEnkryptUsageBatchInPrimaryRegion,
+  recordEnkryptUsageInPrimaryRegion,
+} from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage-primary-region';
 import {
   enqueueEnkryptUsage,
-  type UsageEnqueueOutcome,
+  enqueueEnkryptUsageBatch,
 } from '@kilocode/web-shared/lib/ai-gateway/usage-publisher';
-import type {
-  EnkryptUsageWrite,
-  EnkryptUsageWriteInput,
-  EnkryptUsageWriteResponse,
+import {
+  unexpectedRejection,
+  type PublicationOutcome,
+} from '@kilocode/web-shared/lib/ai-gateway/usage-publication-outcome';
+import {
+  ENKRYPT_REQUESTED_MODEL_MAX_LENGTH,
+  MAX_ENKRYPT_USAGE_BATCH_SIZE,
+  type EnkryptUsageWrite,
+  type EnkryptUsageWriteInput,
+  type EnkryptUsageWriteResponse,
 } from '@kilocode/usage-contracts';
 
 /**
@@ -45,8 +56,12 @@ export type EnkryptGuardrailCall = {
   organizationId: string;
   kiloUserId: string;
   sessionId: string | null;
-  microdollarUsageId?: string;
-  apiKind: EnkryptGuardrailApiKind;
+  microdollarUsageId: string;
+  /** The model id the client requested, lowercased. */
+  requestedModel: string;
+  projectId: string | null;
+  /** A benchmark case: its guardrail spend must never trigger an automatic top-up. */
+  benchmarkCase?: boolean;
   decision: EnkryptGuardrailDecision;
   /** Enkrypt's `X-Enkrypt-Credits-Cost` header, or null when the call returned none. */
   creditsCost: number | null;
@@ -57,13 +72,11 @@ export type EnkryptGuardrailCall = {
   detectorsFired?: EnkryptDetectorId[];
   /** The text this call sent to Enkrypt, in UTF-16 code units; see the ledger column. */
   scannedCharacters: number;
-  /** The text the scan covers, including what the verdict cache covered; see the ledger column. */
-  totalCharacters: number;
+  /** How long this Enkrypt call took, in milliseconds; see the ledger column. */
+  addedLatencyMs: number;
 };
 
 export type EnkryptUsageRecord = EnkryptGuardrailCall & {
-  /** The request's wait for the verdict, on one call per request only; see the ledger column. */
-  addedLatencyMs: number | null;
   /** Defaults to the input guardrail. */
   guardrail?: EnkryptGuardrailDirection;
 };
@@ -73,42 +86,137 @@ export function enkryptCreditsToMicrodollars(creditsCost: number | null): number
   return Math.round(creditsCost * MICRODOLLARS_PER_ENKRYPT_CREDIT);
 }
 
+function buildUsageWrite(usageRecord: EnkryptUsageRecord): {
+  usageWrite: EnkryptUsageWriteInput;
+  guardrail: EnkryptGuardrailDirection;
+} {
+  const { guardrail = 'input', detectorsFired = [], requestedModel, ...call } = usageRecord;
+  const [firstDetector, ...otherDetectors] = detectorsFired;
+  const model = boundedRequestedModel(requestedModel);
+  return {
+    guardrail,
+    usageWrite: {
+      ...call,
+      ...(model ? { requestedModel: model } : {}),
+      // Input calls and calls without a detection omit these fields, so a web app deployed before
+      // them still accepts the write.
+      ...(guardrail === 'output' ? { guardrail } : {}),
+      ...(firstDetector ? { detectorsFired: [firstDetector, ...otherDetectors] } : {}),
+      id: createUsageId(),
+      occurredAt: new Date().toISOString(),
+    },
+  };
+}
+
 /**
- * With `ENKRYPT_USAGE_QUEUE_ENABLED`, the write goes only to the usage queue, in every region, like
- * queued LLM accounting: it is written directly only when nothing was sent, and is dropped after a
- * failed send because the queue may already hold it.
+ * The write goes only to the usage queue, in every region, like queued LLM accounting: it is
+ * written directly only when nothing was sent, and is dropped after a failed send because the
+ * queue may already hold it.
  *
- * Otherwise, in a US region the write is handed to Frankfurt, next to the primary, so its
- * transaction neither pays cross-region round trips nor holds a primary pool connection for them.
- * A failed handoff falls back to a local write; the usage id makes a repeated delivery a no-op.
- * Gateway callers must defer it with `after()`.
+ * When nothing was sent — a missing/unparseable publisher configuration, a failed request-
+ * lifetime registration, or `not_sent` (no STS token before any request) — the write takes the
+ * direct path: in a US region it is handed to Frankfurt, next to the primary, so its transaction
+ * neither pays cross-region round trips nor holds a primary pool connection for them. A failed
+ * handoff falls back to a local write; the usage id makes a repeated delivery a no-op. Gateway
+ * callers must defer it with `after()`.
  */
 export async function recordEnkryptUsage(usageRecord: EnkryptUsageRecord): Promise<void> {
-  const { guardrail = 'input', detectorsFired = [], ...call } = usageRecord;
-  const [firstDetector, ...otherDetectors] = detectorsFired;
-  const usageWrite: EnkryptUsageWriteInput = {
-    ...call,
-    // Input calls and calls without a detection omit these fields, so a web app deployed before
-    // them still accepts the write.
-    ...(guardrail === 'output' ? { guardrail } : {}),
-    ...(firstDetector ? { detectorsFired: [firstDetector, ...otherDetectors] } : {}),
-    id: randomUUID(),
-    occurredAt: new Date().toISOString(),
-  };
-  if (ENKRYPT_USAGE_QUEUE_ENABLED) {
-    const outcome = await enqueueWithinRequestLifetime(usageWrite);
-    if (outcome.kind === 'accepted') return;
-    if (!NOTHING_SENT_REASONS.has(outcome.reason)) {
-      console.error('[enkrypt-guardrail] usage queue publication failed; record dropped', {
-        usage_id: usageWrite.id,
-        reason: outcome.reason,
-        ...('errorName' in outcome && { error_name: outcome.errorName }),
-      });
-      return;
-    }
+  const { usageWrite, guardrail } = buildUsageWrite(usageRecord);
+  await recordUsageWrite(usageWrite, guardrail);
+}
+
+/**
+ * Records one already-built write through the single-write path, keeping its id and occurredAt
+ * so a retry or a batch fallback remains idempotent on the writer.
+ */
+async function recordUsageWrite(
+  usageWrite: EnkryptUsageWriteInput,
+  guardrail: EnkryptGuardrailDirection
+): Promise<void> {
+  const outcome = await enqueueWithinRequestLifetime(
+    () => enqueueEnkryptUsage(usageWrite),
+    usageWrite.id
+  );
+  if (outcome.kind === 'accepted') return;
+  if (outcome.kind !== 'not_sent' && !NOTHING_SENT_REASONS.has(outcome.reason)) {
+    console.error('[enkrypt-guardrail] usage queue publication failed; record dropped', {
+      usage_id: usageWrite.id,
+      reason: outcome.reason,
+      ...('errorName' in outcome && { error_name: outcome.errorName }),
+    });
+    return;
   }
   if (isUSRegion() && (await recordEnkryptUsageInPrimaryRegion(usageWrite))) return;
   await recordEnkryptUsageLocally({ ...usageWrite, guardrail });
+}
+
+/**
+ * Records several Enkrypt calls made by one request. A single record keeps the existing bare wire
+ * path; a multi-record request chunks to the bounded batch size and publishes, hands off, and
+ * writes each chunk together.
+ */
+export async function recordEnkryptUsageBatch(usageRecords: EnkryptUsageRecord[]): Promise<void> {
+  if (usageRecords.length === 0) return;
+  if (usageRecords.length === 1) {
+    await recordEnkryptUsage(usageRecords[0]);
+    return;
+  }
+  for (let start = 0; start < usageRecords.length; start += MAX_ENKRYPT_USAGE_BATCH_SIZE) {
+    await recordEnkryptUsageBatchChunk(
+      usageRecords.slice(start, start + MAX_ENKRYPT_USAGE_BATCH_SIZE)
+    );
+  }
+}
+
+async function recordEnkryptUsageBatchChunk(usageRecords: EnkryptUsageRecord[]): Promise<void> {
+  const built = usageRecords.map(buildUsageWrite);
+  const usageWrites = built.map(each => each.usageWrite);
+  const recordSingles = () =>
+    Promise.all(built.map(({ usageWrite, guardrail }) => recordUsageWrite(usageWrite, guardrail)));
+  const outcome = await enqueueWithinRequestLifetime(
+    () => enqueueEnkryptUsageBatch(usageWrites),
+    usageWrites[0].id
+  );
+  if (outcome.kind === 'accepted') return;
+  if (isPreBatchIngressRejection(outcome)) {
+    // An ingress deployed before batches rejected the body without enqueueing anything; an older
+    // ingress's 8 KiB body cap answers 413, and the existing ids keep any ambiguous retry
+    // idempotent on the writer.
+    await recordSingles();
+    return;
+  }
+  if (outcome.kind !== 'not_sent' && !NOTHING_SENT_REASONS.has(outcome.reason)) {
+    console.error('[enkrypt-guardrail] usage batch queue publication failed; records dropped', {
+      usage_id: usageWrites[0].id,
+      record_count: usageWrites.length,
+      reason: outcome.reason,
+      ...('errorName' in outcome && { error_name: outcome.errorName }),
+    });
+    return;
+  }
+  if (isUSRegion()) {
+    const handoff = await recordEnkryptUsageBatchInPrimaryRegion(usageWrites);
+    if (handoff === 'recorded') return;
+    if (handoff === 'http_400') {
+      // A primary-region writer deployed before batches rejected the body without writing.
+      await recordSingles();
+      return;
+    }
+  }
+  await recordEnkryptUsageBatchLocally(
+    built.map(({ usageWrite, guardrail }) => ({ ...usageWrite, guardrail }))
+  );
+}
+
+/**
+ * The client's model id, taken from the request body before the model is validated, so it can be
+ * arbitrarily long or hold NUL bytes, which PostgreSQL text rejects. Bounding it before publishing
+ * keeps the write under the usage ingress size limit.
+ */
+function boundedRequestedModel(requestedModel: string): string | undefined {
+  return (
+    requestedModel.replaceAll('\0', '').slice(0, ENKRYPT_REQUESTED_MODEL_MAX_LENGTH) || undefined
+  );
 }
 
 const NOTHING_SENT_REASONS: ReadonlySet<string> = new Set([
@@ -116,35 +224,29 @@ const NOTHING_SENT_REASONS: ReadonlySet<string> = new Set([
   'registration_failed',
 ]);
 
-type PublicationOutcome =
-  | UsageEnqueueOutcome
-  | { kind: 'unavailable'; reason: 'unexpected_rejection'; errorName: string };
-
 /**
- * The publisher reports every transport failure as an outcome, so a rejection is unexpected and may
- * follow a send; it takes the same drop path, keeping only the error's name.
+ * A body rejected before enqueue by an ingress deployed before batches: 400 for the unknown batch
+ * shape, or 413 from its old 8,192-byte cap. Neither queued anything, so single writes are safe.
  */
-function unexpectedRejection(error: unknown): PublicationOutcome {
-  return {
-    kind: 'unavailable',
-    reason: 'unexpected_rejection',
-    errorName: error instanceof Error ? error.name : typeof error,
-  };
+function isPreBatchIngressRejection(outcome: PublicationOutcome): boolean {
+  return (
+    outcome.kind === 'unavailable' &&
+    (outcome.reason === 'http_400' || outcome.reason === 'http_413')
+  );
 }
 
 /** Without a request lifetime the publication would not be kept alive, so it is never started. */
 async function enqueueWithinRequestLifetime(
-  usageWrite: EnkryptUsageWriteInput
+  enqueue: () => Promise<PublicationOutcome>,
+  usageId: string
 ): Promise<PublicationOutcome> {
   const registered = Promise.withResolvers<void>();
-  const publication = registered.promise
-    .then(() => enqueueEnkryptUsage(usageWrite))
-    .catch(unexpectedRejection);
+  const publication = registered.promise.then(enqueue).catch(unexpectedRejection);
   try {
     after(publication);
   } catch (error) {
     console.warn('[enkrypt-guardrail] usage queue has no request lifetime; writing directly', {
-      usage_id: usageWrite.id,
+      usage_id: usageId,
       error: error instanceof Error ? error.message : String(error),
     });
     return { kind: 'unavailable', reason: 'registration_failed' };
@@ -161,8 +263,6 @@ async function lookupId(
   select: () => Promise<{ id: number }[]>,
   insert: () => Promise<{ id: number }[]>
 ): Promise<number> {
-  const [row] = await select();
-  if (row) return row.id;
   const [inserted] = await insert();
   if (inserted) return inserted.id;
   const [concurrent] = await select();
@@ -171,29 +271,37 @@ async function lookupId(
 }
 
 /**
- * The lookup ids of the detectors, in their order, inserting the new ones. An insert that conflicts
- * with a concurrent one waits for it, so reading again afterwards finds every detector. New
- * detectors are inserted sorted, so concurrent inserts of the same detectors cannot deadlock.
+ * The lookup ids of the detectors, in their order, inserting only the missing ones. An insert that
+ * conflicts with a concurrent one waits for it, so the still-missing detectors are read again.
+ * New detectors are inserted sorted, so concurrent inserts of the same detectors cannot deadlock.
  */
 async function detectorIds(
   tx: DrizzleTransaction,
   detectors: readonly EnkryptDetectorId[]
 ): Promise<number[]> {
-  const select = () =>
+  const distinct = [...new Set(detectors)].sort();
+  const select = (keys: readonly EnkryptDetectorId[]) =>
     tx
       .select({ id: enkrypt_usage_detector.detector_id, detector: enkrypt_usage_detector.detector })
       .from(enkrypt_usage_detector)
-      .where(inArray(enkrypt_usage_detector.detector, [...detectors]));
-  const distinct = [...new Set(detectors)].sort();
-  let rows = await select();
-  if (rows.length < distinct.length) {
-    await tx
+      .where(inArray(enkrypt_usage_detector.detector, [...keys]));
+  const ids = new Map((await select(distinct)).map(row => [row.detector, row.id] as const));
+  const missing = distinct.filter(detector => !ids.has(detector));
+  if (missing.length > 0) {
+    const inserted = await tx
       .insert(enkrypt_usage_detector)
-      .values(distinct.map(detector => ({ detector })))
-      .onConflictDoNothing({ target: enkrypt_usage_detector.detector });
-    rows = await select();
+      .values(missing.map(detector => ({ detector })))
+      .onConflictDoNothing({ target: enkrypt_usage_detector.detector })
+      .returning({
+        id: enkrypt_usage_detector.detector_id,
+        detector: enkrypt_usage_detector.detector,
+      });
+    for (const row of inserted) ids.set(row.detector, row.id);
+    const unresolved = missing.filter(detector => !ids.has(detector));
+    if (unresolved.length > 0) {
+      for (const row of await select(unresolved)) ids.set(row.detector, row.id);
+    }
   }
-  const ids = new Map(rows.map(row => [row.detector, row.id]));
   return detectors.map(detector => {
     const id = ids.get(detector);
     if (id === undefined) throw new Error('Enkrypt usage detector lookup resolution failed');
@@ -201,34 +309,82 @@ async function detectorIds(
   });
 }
 
-/**
- * Writes the ledger row and debits the organization in one transaction, apart from inference
- * usage accounting. The debit is an atomic increment, so concurrent debits cannot lose updates,
- * and the ledger row's id is the consumption source id that makes a Kilo Pass debit idempotent.
- * A ledger row that already exists means this record was delivered before, so nothing is debited.
- * Runs on the primary; gateway code calls `recordEnkryptUsage` instead.
- */
-export async function recordEnkryptUsageLocally(
-  usageWrite: EnkryptUsageWrite
-): Promise<EnkryptUsageWriteResponse['status']> {
-  const { id, occurredAt } = usageWrite;
-  const chargedMicrodollars = enkryptCreditsToMicrodollars(usageWrite.creditsCost);
+/** `usage_model` and `usage_project` values are capped like the `usage_hourly` rollup caps them. */
+const USAGE_DIMENSION_MAX_LENGTH = ENKRYPT_REQUESTED_MODEL_MAX_LENGTH;
+/** Session ids come from a header capped at `GATEWAY_HEADER_VALUE_MAX_LENGTH`. */
+const USAGE_SESSION_MAX_LENGTH = 500;
 
-  const outcome = await db.transaction(async tx => {
-    const apiKindId = await lookupId(
-      () =>
-        tx
-          .select({ id: api_kind.api_kind_id })
-          .from(api_kind)
-          .where(eq(api_kind.api_kind, usageWrite.apiKind)),
-      () =>
-        tx
-          .insert(api_kind)
-          .values({ api_kind: usageWrite.apiKind })
-          .onConflictDoNothing({ target: api_kind.api_kind })
-          .returning({ id: api_kind.api_kind_id })
-    );
-    const decisionId = await lookupId(
+type UsageDimensions = {
+  requestedModel: string | null;
+  projectId: string | null;
+  sessionId: string | null;
+};
+
+function usageDimensions(usageWrite: EnkryptUsageWrite): UsageDimensions {
+  return {
+    requestedModel: usageWrite.requestedModel?.slice(0, USAGE_DIMENSION_MAX_LENGTH) || null,
+    projectId: usageWrite.projectId?.slice(0, USAGE_DIMENSION_MAX_LENGTH) || null,
+    sessionId: usageWrite.sessionId?.slice(0, USAGE_SESSION_MAX_LENGTH) || null,
+  };
+}
+
+type UsageDictionaryIds = {
+  organizationNumericId: number;
+  userNumericId: number;
+  decisionId: number;
+  guardrailId: number;
+  requestedModelId: number | null;
+  projectId: number | null;
+  sessionNumericId: number | null;
+};
+
+/**
+ * The numeric ids of the organization and user, and the dictionary ids of one write. A warm write
+ * resolves all of them in one parameterized statement; a missing dictionary value keeps the
+ * ordered insert-if-absent and fresh read after a lost concurrent insert, as `lookupId`
+ * documents. New values are inserted in a fixed order (decision, guardrail, model, project,
+ * session), the order the `enkrypt_usage_v2` migration also uses, so concurrent writers cannot
+ * deadlock on them. A missing dimension is null.
+ */
+async function usageDictionaryIds(
+  tx: DrizzleTransaction,
+  usageWrite: EnkryptUsageWrite,
+  dimensions: UsageDimensions
+): Promise<UsageDictionaryIds> {
+  const { requestedModel, projectId, sessionId } = dimensions;
+  const [warm] = await tx
+    .select({
+      organizationNumericId: sql<
+        number | null
+      >`(select ${organizations.organization_numeric_id} from ${organizations} where ${organizations.id} = ${usageWrite.organizationId})`,
+      userNumericId: sql<
+        number | null
+      >`(select ${kilocode_users.user_numeric_id} from ${kilocode_users} where ${kilocode_users.id} = ${usageWrite.kiloUserId})`,
+      decisionId: sql<
+        number | null
+      >`(select ${enkrypt_usage_decision.decision_id} from ${enkrypt_usage_decision} where ${enkrypt_usage_decision.decision} = ${usageWrite.decision})`,
+      guardrailId: sql<
+        number | null
+      >`(select ${enkrypt_usage_guardrail.guardrail_id} from ${enkrypt_usage_guardrail} where ${enkrypt_usage_guardrail.guardrail} = ${usageWrite.guardrail})`,
+      requestedModelId: sql<
+        number | null
+      >`(select ${usage_model.usage_model_id} from ${usage_model} where ${usage_model.usage_model} = ${requestedModel})`,
+      projectId: sql<
+        number | null
+      >`(select ${usage_project.usage_project_id} from ${usage_project} where ${usage_project.usage_project} = ${projectId})`,
+      sessionNumericId: sql<
+        string | number | null
+      >`(select ${usage_session.session_numeric_id} from ${usage_session} where ${usage_session.session_id} = ${sessionId})`,
+    })
+    .from(sql`(select 1) as usage_dictionary`);
+  // A ledger row without its organization or user could never be attributed, so the write fails
+  // and the sender retries it.
+  if (warm?.organizationNumericId == null || warm.userNumericId == null) {
+    throw new Error('Enkrypt usage organization or user not found');
+  }
+  const decisionId =
+    warm.decisionId ??
+    (await lookupId(
       () =>
         tx
           .select({ id: enkrypt_usage_decision.decision_id })
@@ -240,8 +396,10 @@ export async function recordEnkryptUsageLocally(
           .values({ decision: usageWrite.decision })
           .onConflictDoNothing({ target: enkrypt_usage_decision.decision })
           .returning({ id: enkrypt_usage_decision.decision_id })
-    );
-    const guardrailId = await lookupId(
+    ));
+  const guardrailId =
+    warm.guardrailId ??
+    (await lookupId(
       () =>
         tx
           .select({ id: enkrypt_usage_guardrail.guardrail_id })
@@ -253,32 +411,117 @@ export async function recordEnkryptUsageLocally(
           .values({ guardrail: usageWrite.guardrail })
           .onConflictDoNothing({ target: enkrypt_usage_guardrail.guardrail })
           .returning({ id: enkrypt_usage_guardrail.guardrail_id })
-    );
+    ));
+  const requestedModelId =
+    requestedModel === null
+      ? null
+      : (warm.requestedModelId ??
+        (await lookupId(
+          () =>
+            tx
+              .select({ id: usage_model.usage_model_id })
+              .from(usage_model)
+              .where(eq(usage_model.usage_model, requestedModel)),
+          () =>
+            tx
+              .insert(usage_model)
+              .values({ usage_model: requestedModel })
+              .onConflictDoNothing({ target: usage_model.usage_model })
+              .returning({ id: usage_model.usage_model_id })
+        )));
+  const projectLookupId =
+    projectId === null
+      ? null
+      : (warm.projectId ??
+        (await lookupId(
+          () =>
+            tx
+              .select({ id: usage_project.usage_project_id })
+              .from(usage_project)
+              .where(eq(usage_project.usage_project, projectId)),
+          () =>
+            tx
+              .insert(usage_project)
+              .values({ usage_project: projectId })
+              .onConflictDoNothing({ target: usage_project.usage_project })
+              .returning({ id: usage_project.usage_project_id })
+        )));
+  const sessionNumericId =
+    sessionId === null
+      ? null
+      : warm.sessionNumericId !== null
+        ? Number(warm.sessionNumericId)
+        : await lookupId(
+            () =>
+              tx
+                .select({ id: usage_session.session_numeric_id })
+                .from(usage_session)
+                .where(eq(usage_session.session_id, sessionId)),
+            () =>
+              tx
+                .insert(usage_session)
+                .values({ session_id: sessionId })
+                .onConflictDoNothing({ target: usage_session.session_id })
+                .returning({ id: usage_session.session_numeric_id })
+          );
+  return {
+    organizationNumericId: warm.organizationNumericId,
+    userNumericId: warm.userNumericId,
+    decisionId,
+    guardrailId,
+    requestedModelId,
+    projectId: projectLookupId,
+    sessionNumericId,
+  };
+}
+
+/**
+ * Writes the ledger row and debits the organization in one transaction, apart from inference
+ * usage accounting. The debit is an atomic increment, so concurrent debits cannot lose updates,
+ * and the ledger row's id is the consumption source id that makes a Kilo Pass debit idempotent.
+ * A ledger row that already exists means this record was delivered before, so nothing is debited.
+ * Runs on the primary; gateway code calls `recordEnkryptUsage` instead.
+ */
+export async function recordEnkryptUsageLocally(
+  usageWrite: EnkryptUsageWrite,
+  fromDb: typeof db = db
+): Promise<EnkryptUsageWriteResponse['status']> {
+  const { id, occurredAt } = usageWrite;
+  // A benchmark case's policy scans run before the signed permit callback, so the payer is not
+  // yet admitted and may never be the one that pays this request. Kilo bears that policy-check
+  // overhead: the guardrail still scans, blocks and records telemetry and credits, but the write
+  // is non-billable, so no payer is debited and no top-up can start. Ordinary calls are unchanged.
+  const chargedMicrodollars = usageWrite.benchmarkCase
+    ? 0
+    : enkryptCreditsToMicrodollars(usageWrite.creditsCost);
+
+  const outcome = await fromDb.transaction(async tx => {
+    const ids = await usageDictionaryIds(tx, usageWrite, usageDimensions(usageWrite));
     const firedDetectorIds = usageWrite.detectorsFired?.length
       ? await detectorIds(tx, usageWrite.detectorsFired)
       : null;
 
     const [inserted] = await tx
-      .insert(enkrypt_usage)
+      .insert(enkrypt_usage_v2)
       .values({
         id,
-        organization_id: usageWrite.organizationId,
-        kilo_user_id: usageWrite.kiloUserId,
-        session_id: usageWrite.sessionId,
-        microdollar_usage_id: usageWrite.microdollarUsageId ?? null,
-        api_kind_id: apiKindId,
-        decision_id: decisionId,
+        organization_numeric_id: ids.organizationNumericId,
+        user_numeric_id: ids.userNumericId,
+        requested_model_id: ids.requestedModelId,
+        project_id: ids.projectId,
+        session_numeric_id: ids.sessionNumericId,
+        microdollar_usage_id: usageWrite.microdollarUsageId,
+        decision_id: ids.decisionId,
         enkrypt_credits_cost: usageWrite.creditsCost,
         charged_microdollars: chargedMicrodollars,
-        added_latency_ms: usageWrite.addedLatencyMs,
-        guardrail_id: guardrailId,
+        latency_ms: usageWrite.addedLatencyMs,
+        guardrail_id: ids.guardrailId,
         fired_detector_ids: firedDetectorIds,
         scanned_characters: usageWrite.scannedCharacters ?? null,
-        total_characters: usageWrite.totalCharacters ?? null,
         created_at: occurredAt,
       })
-      .onConflictDoNothing({ target: [enkrypt_usage.id, enkrypt_usage.created_at] })
-      .returning({ id: enkrypt_usage.id });
+      .onConflictDoNothing({ target: [enkrypt_usage_v2.id, enkrypt_usage_v2.created_at] })
+      .returning({ id: enkrypt_usage_v2.id });
     if (!inserted) return { status: 'duplicate' as const, organizationUsage: null };
     if (chargedMicrodollars === 0) return { status: 'recorded' as const, organizationUsage: null };
     const consumption = await recordOrganizationConsumption(tx, {
@@ -297,4 +540,349 @@ export async function recordEnkryptUsageLocally(
     scheduleOrganizationUsageAutoTopUp(outcome.organizationUsage);
   }
   return outcome.status;
+}
+
+type LookupRow<K extends string> = { key: K; id: number };
+
+type OrganizationUsageResult = NonNullable<
+  Awaited<ReturnType<typeof recordOrganizationConsumption>>['organizationUsage']
+>;
+
+/**
+ * Canonicalizes a wire ISO timestamp and a PostgreSQL timestamptz value to the same six-digit
+ * UTC representation, so a batch's conflict key matches the returned row exactly.
+ */
+function canonicalUsageTimestamp(value: string | Date): string {
+  if (value instanceof Date) return `${value.toISOString().slice(0, 23)}000Z`;
+  const match =
+    /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-]\d{2}(?::?\d{2})?)$/i.exec(
+      value
+    );
+  if (!match) return value;
+  const [, year, month, day, hour, minute, second, fraction, zone] = match;
+  const zoneMatch = /^([+-])(\d{2})(?::?(\d{2}))?$/.exec(zone);
+  const offsetMinutes = zoneMatch
+    ? (zoneMatch[1] === '-' ? -1 : 1) * (Number(zoneMatch[2]) * 60 + Number(zoneMatch[3] ?? '0'))
+    : 0;
+  let epochMs = Date.UTC(+year, +month - 1, +day, +hour, +minute, +second) - offsetMinutes * 60_000;
+  if (Number.isNaN(epochMs)) return value;
+  let micros = Number((fraction ?? '').padEnd(6, '0').slice(0, 6));
+  if (fraction && fraction.length > 6 && fraction[6] >= '5') {
+    micros += 1;
+    if (micros === 1_000_000) {
+      micros = 0;
+      epochMs += 1_000;
+    }
+  }
+  return `${new Date(epochMs).toISOString().slice(0, 19)}.${String(micros).padStart(6, '0')}Z`;
+}
+
+function usageConflictKey(id: string, createdAt: string | Date): string {
+  return `${id.toLowerCase()}\0${canonicalUsageTimestamp(createdAt)}`;
+}
+
+/**
+ * Combines the results of several debits for one organization: a crossing alert is never lost by
+ * a later non-crossing debit, and the latest auto-top-up snapshot wins.
+ */
+function mergeOrganizationUsage(
+  previous: OrganizationUsageResult,
+  next: OrganizationUsageResult
+): OrganizationUsageResult {
+  const crossing = previous.crossedMinimumBalance ? previous : next;
+  const autoTopUpOrganization = next.autoTopUpOrganization ?? previous.autoTopUpOrganization;
+  return {
+    crossedMinimumBalance: previous.crossedMinimumBalance || next.crossedMinimumBalance,
+    recipients: crossing.recipients,
+    minimumBalanceMicrodollars: crossing.minimumBalanceMicrodollars,
+    ...(autoTopUpOrganization ? { autoTopUpOrganization } : {}),
+  };
+}
+
+/**
+ * Resolves the ids of a set of dictionary values, inserting only the missing values in sorted
+ * order. A concurrent insert waits on the unique index, so the still-missing values are read
+ * again.
+ */
+async function lookupIds<K extends string>(
+  keys: readonly K[],
+  select: (keys: K[]) => Promise<LookupRow<K>[]>,
+  insert: (keys: K[]) => Promise<LookupRow<K>[]>
+): Promise<Map<K, number>> {
+  const distinct = [...new Set(keys)].sort();
+  const ids = new Map<K, number>();
+  if (distinct.length === 0) return ids;
+  for (const row of await select(distinct)) ids.set(row.key, row.id);
+  const missing = distinct.filter(key => !ids.has(key));
+  if (missing.length > 0) {
+    for (const row of await insert(missing)) ids.set(row.key, row.id);
+    const unresolved = missing.filter(key => !ids.has(key));
+    if (unresolved.length > 0) {
+      for (const row of await select(unresolved)) ids.set(row.key, row.id);
+    }
+  }
+  for (const key of distinct) {
+    if (!ids.has(key)) throw new Error('Enkrypt usage lookup resolution failed');
+  }
+  return ids;
+}
+
+function resolved<K, V>(map: Map<K, V>, key: K, name: string): V {
+  const value = map.get(key);
+  if (value === undefined) throw new Error(`Enkrypt usage ${name} lookup resolution failed`);
+  return value;
+}
+
+/**
+ * Writes a bounded batch of Enkrypt usage rows in one transaction. Dictionary values are inserted
+ * in the same deadlock-free table order as a single write (decision, guardrail, model, project,
+ * session, detector), sorted within each table. Only rows returned by the idempotent insert are
+ * marked recorded and debited; debits are aggregated per debited (organization, user) pair.
+ */
+export async function recordEnkryptUsageBatchLocally(
+  usageWrites: EnkryptUsageWrite[],
+  fromDb: typeof db = db
+): Promise<EnkryptUsageWriteResponse['status'][]> {
+  if (usageWrites.length === 0) return [];
+  const chargedMicrodollars = usageWrites.map(usageWrite =>
+    usageWrite.benchmarkCase ? 0 : enkryptCreditsToMicrodollars(usageWrite.creditsCost)
+  );
+  const dimensions = usageWrites.map(usageDimensions);
+
+  const outcome = await fromDb.transaction(async tx => {
+    const organizationIds = [...new Set(usageWrites.map(write => write.organizationId))];
+    const userIds = [...new Set(usageWrites.map(write => write.kiloUserId))];
+    const organizationRows = await tx
+      .select({ id: organizations.id, numericId: organizations.organization_numeric_id })
+      .from(organizations)
+      .where(inArray(organizations.id, organizationIds));
+    const userRows = await tx
+      .select({ id: kilocode_users.id, numericId: kilocode_users.user_numeric_id })
+      .from(kilocode_users)
+      .where(inArray(kilocode_users.id, userIds));
+    const organizationIdsByKey = new Map(organizationRows.map(row => [row.id, row.numericId]));
+    const userIdsByKey = new Map(userRows.map(row => [row.id, row.numericId]));
+    if (
+      organizationIds.some(id => !organizationIdsByKey.has(id)) ||
+      userIds.some(id => !userIdsByKey.has(id))
+    ) {
+      throw new Error('Enkrypt usage organization or user not found');
+    }
+
+    const decisions = await lookupIds(
+      usageWrites.map(write => write.decision),
+      async keys =>
+        tx
+          .select({ key: enkrypt_usage_decision.decision, id: enkrypt_usage_decision.decision_id })
+          .from(enkrypt_usage_decision)
+          .where(inArray(enkrypt_usage_decision.decision, keys)),
+      async keys =>
+        tx
+          .insert(enkrypt_usage_decision)
+          .values(keys.map(decision => ({ decision })))
+          .onConflictDoNothing({ target: enkrypt_usage_decision.decision })
+          .returning({
+            key: enkrypt_usage_decision.decision,
+            id: enkrypt_usage_decision.decision_id,
+          })
+    );
+    const guardrails = await lookupIds(
+      usageWrites.map(write => write.guardrail),
+      async keys =>
+        tx
+          .select({
+            key: enkrypt_usage_guardrail.guardrail,
+            id: enkrypt_usage_guardrail.guardrail_id,
+          })
+          .from(enkrypt_usage_guardrail)
+          .where(inArray(enkrypt_usage_guardrail.guardrail, keys)),
+      async keys =>
+        tx
+          .insert(enkrypt_usage_guardrail)
+          .values(keys.map(guardrail => ({ guardrail })))
+          .onConflictDoNothing({ target: enkrypt_usage_guardrail.guardrail })
+          .returning({
+            key: enkrypt_usage_guardrail.guardrail,
+            id: enkrypt_usage_guardrail.guardrail_id,
+          })
+    );
+    const requestedModels = await lookupIds(
+      dimensions.flatMap(each => (each.requestedModel === null ? [] : [each.requestedModel])),
+      async keys =>
+        tx
+          .select({ key: usage_model.usage_model, id: usage_model.usage_model_id })
+          .from(usage_model)
+          .where(inArray(usage_model.usage_model, keys)),
+      async keys =>
+        tx
+          .insert(usage_model)
+          .values(keys.map(requestedModel => ({ usage_model: requestedModel })))
+          .onConflictDoNothing({ target: usage_model.usage_model })
+          .returning({ key: usage_model.usage_model, id: usage_model.usage_model_id })
+    );
+    const projects = await lookupIds(
+      dimensions.flatMap(each => (each.projectId === null ? [] : [each.projectId])),
+      async keys =>
+        tx
+          .select({ key: usage_project.usage_project, id: usage_project.usage_project_id })
+          .from(usage_project)
+          .where(inArray(usage_project.usage_project, keys)),
+      async keys =>
+        tx
+          .insert(usage_project)
+          .values(keys.map(projectId => ({ usage_project: projectId })))
+          .onConflictDoNothing({ target: usage_project.usage_project })
+          .returning({ key: usage_project.usage_project, id: usage_project.usage_project_id })
+    );
+    const sessions = await lookupIds(
+      dimensions.flatMap(each => (each.sessionId === null ? [] : [each.sessionId])),
+      async keys =>
+        tx
+          .select({
+            key: usage_session.session_id,
+            id: usage_session.session_numeric_id,
+          })
+          .from(usage_session)
+          .where(inArray(usage_session.session_id, keys))
+          .then(rows => rows.map(row => ({ key: row.key, id: Number(row.id) }))),
+      async keys =>
+        tx
+          .insert(usage_session)
+          .values(keys.map(sessionId => ({ session_id: sessionId })))
+          .onConflictDoNothing({ target: usage_session.session_id })
+          .returning({ key: usage_session.session_id, id: usage_session.session_numeric_id })
+          .then(rows => rows.map(row => ({ key: row.key, id: Number(row.id) })))
+    );
+    const detectors = await lookupIds(
+      usageWrites.flatMap(write => write.detectorsFired ?? []),
+      async keys =>
+        tx
+          .select({ key: enkrypt_usage_detector.detector, id: enkrypt_usage_detector.detector_id })
+          .from(enkrypt_usage_detector)
+          .where(inArray(enkrypt_usage_detector.detector, keys)),
+      async keys =>
+        tx
+          .insert(enkrypt_usage_detector)
+          .values(keys.map(detector => ({ detector })))
+          .onConflictDoNothing({ target: enkrypt_usage_detector.detector })
+          .returning({
+            key: enkrypt_usage_detector.detector,
+            id: enkrypt_usage_detector.detector_id,
+          })
+    );
+
+    const rows = usageWrites.map((usageWrite, index) => {
+      const dims = dimensions[index];
+      return {
+        id: usageWrite.id,
+        organization_numeric_id: resolved(
+          organizationIdsByKey,
+          usageWrite.organizationId,
+          'organization'
+        ),
+        user_numeric_id: resolved(userIdsByKey, usageWrite.kiloUserId, 'user'),
+        requested_model_id:
+          dims.requestedModel === null
+            ? null
+            : resolved(requestedModels, dims.requestedModel, 'model'),
+        project_id: dims.projectId === null ? null : resolved(projects, dims.projectId, 'project'),
+        session_numeric_id:
+          dims.sessionId === null ? null : resolved(sessions, dims.sessionId, 'session'),
+        microdollar_usage_id: usageWrite.microdollarUsageId,
+        decision_id: resolved(decisions, usageWrite.decision, 'decision'),
+        enkrypt_credits_cost: usageWrite.creditsCost,
+        charged_microdollars: chargedMicrodollars[index],
+        latency_ms: usageWrite.addedLatencyMs,
+        guardrail_id: resolved(guardrails, usageWrite.guardrail, 'guardrail'),
+        fired_detector_ids: usageWrite.detectorsFired?.length
+          ? usageWrite.detectorsFired.map(detector => resolved(detectors, detector, 'detector'))
+          : null,
+        scanned_characters: usageWrite.scannedCharacters ?? null,
+        created_at: usageWrite.occurredAt,
+      };
+    });
+
+    const inserted = await tx
+      .insert(enkrypt_usage_v2)
+      .values(rows)
+      .onConflictDoNothing({ target: [enkrypt_usage_v2.id, enkrypt_usage_v2.created_at] })
+      .returning({
+        id: enkrypt_usage_v2.id,
+        createdAt: enkrypt_usage_v2.created_at,
+      });
+    const insertedCounts = new Map<string, number>();
+    for (const row of inserted) {
+      const key = usageConflictKey(row.id, row.createdAt);
+      insertedCounts.set(key, (insertedCounts.get(key) ?? 0) + 1);
+    }
+    const statuses = rows.map(row => {
+      const key = usageConflictKey(row.id, row.created_at);
+      const remaining = insertedCounts.get(key) ?? 0;
+      if (remaining === 0) return 'duplicate' as const;
+      insertedCounts.set(key, remaining - 1);
+      return 'recorded' as const;
+    });
+
+    const debits = new Map<
+      string,
+      {
+        organizationId: string;
+        kiloUserId: string;
+        amountMicrodollars: number;
+        occurredAt: string;
+        sourceId: string;
+      }
+    >();
+    usageWrites.forEach((usageWrite, index) => {
+      if (statuses[index] !== 'recorded' || chargedMicrodollars[index] === 0) return;
+      const key = `${usageWrite.organizationId}\0${usageWrite.kiloUserId}`;
+      const existing = debits.get(key);
+      if (existing) {
+        existing.amountMicrodollars += chargedMicrodollars[index];
+      } else {
+        debits.set(key, {
+          organizationId: usageWrite.organizationId,
+          kiloUserId: usageWrite.kiloUserId,
+          amountMicrodollars: chargedMicrodollars[index],
+          occurredAt: usageWrite.occurredAt,
+          sourceId: usageWrite.id,
+        });
+      }
+    });
+
+    const organizationUsages = new Map<string, OrganizationUsageResult>();
+    // Lock rows in a deterministic (organization, user) order so concurrent multi-pair batches
+    // cannot deadlock, and merge per-organization results so no debit's alert is overwritten.
+    const sortedDebits = [...debits.values()].sort((a, b) => {
+      if (a.organizationId !== b.organizationId)
+        return a.organizationId < b.organizationId ? -1 : 1;
+      if (a.kiloUserId !== b.kiloUserId) return a.kiloUserId < b.kiloUserId ? -1 : 1;
+      return 0;
+    });
+    for (const debit of sortedDebits) {
+      const consumption = await recordOrganizationConsumption(tx, {
+        organizationId: debit.organizationId,
+        kiloUserId: debit.kiloUserId,
+        amountMicrodollars: debit.amountMicrodollars,
+        occurredAt: debit.occurredAt,
+        source: 'enkrypt-guardrail',
+        sourceId: debit.sourceId,
+      });
+      if (!consumption.organizationUsage) continue;
+      const previous = organizationUsages.get(debit.organizationId);
+      organizationUsages.set(
+        debit.organizationId,
+        previous
+          ? mergeOrganizationUsage(previous, consumption.organizationUsage)
+          : consumption.organizationUsage
+      );
+    }
+    return { statuses, organizationUsages };
+  });
+
+  for (const [organizationId, organizationUsage] of outcome.organizationUsages) {
+    scheduleOrganizationLowBalanceAlert(organizationId, organizationUsage);
+    scheduleOrganizationUsageAutoTopUp(organizationUsage);
+  }
+  return outcome.statuses;
 }

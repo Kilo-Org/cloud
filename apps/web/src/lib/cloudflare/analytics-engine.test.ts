@@ -39,20 +39,48 @@ describe('queryAnalyticsEngine', () => {
     });
   });
 
-  it('rejects rows that do not match the schema', async () => {
-    jest.spyOn(global, 'fetch').mockResolvedValue(Response.json({ data: [{ model: 1 }] }));
+  it.each([
+    ['invalid JSON', () => new Response('synthetic-analytics-provider-detail')],
+    ['invalid envelope', () => Response.json({ data: 'synthetic-analytics-provider-detail' })],
+    [
+      'invalid rows',
+      () => Response.json({ data: [{ model: 'synthetic-analytics-provider-detail' }] }),
+    ],
+  ] as const)('discards provider details for %s', async (_name, response) => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(response());
+    const error = await queryAnalyticsEngine(
+      'SELECT 1 FORMAT JSON',
+      z.object({ model: z.literal('expected-model') }),
+      { timeoutMs: 1000 }
+    ).catch((e: unknown) => e);
+    expect(error).toHaveProperty('message', 'Analytics Engine returned an invalid response');
+    expect(error).not.toHaveProperty('cause');
+  });
+
+  it('reports the failed status without echoing the upstream body', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(new Response('ae-token', { status: 422 }));
+
+    await expect(queryAnalyticsEngine('SELEC', RowSchema, { timeoutMs: 1000 })).rejects.toEqual(
+      new Error('Analytics Engine query failed (422)')
+    );
+  });
+
+  it('rejects a malformed bearer value before dispatch', async () => {
+    process.env.CF_ANALYTICS_ENGINE_TOKEN = 'fixture\r\ninvalid';
+    const fetchSpy = jest.spyOn(global, 'fetch');
 
     await expect(
       queryAnalyticsEngine('SELECT 1 FORMAT JSON', RowSchema, { timeoutMs: 1000 })
-    ).rejects.toThrow();
+    ).rejects.toThrow('Invalid provider credential header');
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('includes the status and body when the query fails', async () => {
-    jest.spyOn(global, 'fetch').mockResolvedValue(new Response('syntax error', { status: 422 }));
+  it('does not surface transport error details', async () => {
+    jest.spyOn(global, 'fetch').mockRejectedValue(new Error('transport exposed ae-token'));
 
-    await expect(queryAnalyticsEngine('SELEC', RowSchema, { timeoutMs: 1000 })).rejects.toThrow(
-      'Analytics Engine query failed (422): syntax error'
-    );
+    await expect(
+      queryAnalyticsEngine('SELECT 1 FORMAT JSON', RowSchema, { timeoutMs: 1000 })
+    ).rejects.toHaveProperty('message', 'Analytics Engine request failed');
   });
 
   it('fails without calling the API when configuration is missing', async () => {

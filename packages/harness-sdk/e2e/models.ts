@@ -1,5 +1,5 @@
 import { Effect, Stream } from 'effect';
-import type { ApiKind } from '../src/core/catalog.js';
+import { apiKinds, type ApiKind } from '../src/core/catalog.js';
 import type { Effort, ModelUsage } from '../src/core/model.js';
 import { openSession } from '../src/core/run.js';
 import type { SessionHandle } from '../src/core/handle.js';
@@ -84,9 +84,8 @@ const converse = (model: string, kinds: readonly ApiKind[]) =>
     })
   ).pipe(Effect.provide(kilo({ apiKinds: kinds })));
 
-const preferred: readonly ApiKind[] = (process.env['KILO_KINDS']?.split(',') as
-  | ApiKind[]
-  | undefined) ?? ['messages', 'responses', 'chat_completions'];
+const preferred: readonly ApiKind[] =
+  (process.env['KILO_KINDS']?.split(',') as ApiKind[] | undefined) ?? apiKinds;
 
 /** The five answers, what the session kept, and what the provider counted. */
 interface Conversation {

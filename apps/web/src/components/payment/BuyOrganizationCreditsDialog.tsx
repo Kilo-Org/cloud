@@ -7,7 +7,6 @@ import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
 import CreditPurchaseOptions from './CreditPurchaseOptions';
 import { OrganizationAutoTopUpToggle } from '@/components/organizations/OrganizationAutoTopUpToggle';
 import { RefreshCw } from 'lucide-react';
-import { useIsAutoTopUpEnabled } from '@/components/organizations/OrganizationContext';
 
 type BuyOrganizationCreditsDialogProps = {
   organizationId: string;
@@ -23,7 +22,6 @@ export default function BuyOrganizationCreditsDialog({
   amounts = DEFAULT_ORG_AMOUNTS,
 }: BuyOrganizationCreditsDialogProps) {
   const [buyCreditsOpen, setBuyCreditsOpen] = useState(false);
-  const isAutoTopUpEnabled = useIsAutoTopUpEnabled();
 
   return (
     <>
@@ -39,19 +37,17 @@ export default function BuyOrganizationCreditsDialog({
           </DialogHeader>
           <div className="space-y-4">
             <CreditPurchaseOptions amounts={amounts} organizationId={organizationId} />
-            {isAutoTopUpEnabled && (
-              <Card>
-                <CardHeader className="pb-3">
-                  <CardTitle className="flex items-center gap-2 text-base font-semibold">
-                    <RefreshCw className="h-5 w-5" />
-                    Automatic Top-Up
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <OrganizationAutoTopUpToggle organizationId={organizationId} />
-                </CardContent>
-              </Card>
-            )}
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="flex items-center gap-2 text-base font-semibold">
+                  <RefreshCw className="h-5 w-5" />
+                  Automatic Top-Up
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <OrganizationAutoTopUpToggle organizationId={organizationId} />
+              </CardContent>
+            </Card>
           </div>
         </DialogContent>
       </Dialog>

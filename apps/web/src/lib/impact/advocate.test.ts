@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import jwt from 'jsonwebtoken';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 describe('impact advocate', () => {
   const originalEnv = {
@@ -16,6 +17,7 @@ describe('impact advocate', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
+    globalThis.__kilocodeServerSecretRead = undefined;
     process.env.IMPACT_ADVOCATE_ACCOUNT_SID = originalEnv.IMPACT_ADVOCATE_ACCOUNT_SID;
     process.env.IMPACT_ADVOCATE_AUTH_TOKEN = originalEnv.IMPACT_ADVOCATE_AUTH_TOKEN;
     process.env.IMPACT_ADVOCATE_DEBUG_LOGGING = originalEnv.IMPACT_ADVOCATE_DEBUG_LOGGING;
@@ -85,12 +87,12 @@ describe('impact advocate', () => {
     expect(isImpactAdvocateConfigured()).toBe(false);
     expect(getImpactAdvocateProgramId()).toBeNull();
     expect(getImpactAdvocateWidgetId()).toBeNull();
-    expect(
+    await expect(
       issueImpactAdvocateVerifiedAccessToken(
         { id: 'user_123', google_user_email: 'referrer@example.com' },
         new Date('2026-04-23T12:00:00.000Z')
       )
-    ).toBeNull();
+    ).resolves.toBeNull();
   });
 
   it('never configures the retired KiloClaw Advocate program', async () => {
@@ -109,13 +111,13 @@ describe('impact advocate', () => {
     for (const scope of [{ product: 'kiloclaw' as const }, { programKey: 'kiloclaw' as const }]) {
       expect(isImpactAdvocateConfigured(scope)).toBe(false);
       expect(getImpactAdvocateWidgetId(scope)).toBeNull();
-      expect(
+      await expect(
         issueImpactAdvocateVerifiedAccessToken(
           { id: 'user_123', google_user_email: 'referrer@example.com' },
           new Date('2026-04-23T12:00:00.000Z'),
           scope
         )
-      ).toBeNull();
+      ).resolves.toBeNull();
     }
   });
 
@@ -136,7 +138,7 @@ describe('impact advocate', () => {
     expect(getImpactAdvocateProgramId(scope)).toBe('52766');
     expect(getImpactAdvocateWidgetId(scope)).toBe('p/52766/w/referrerWidget');
 
-    const token = issueImpactAdvocateVerifiedAccessToken(
+    const token = await issueImpactAdvocateVerifiedAccessToken(
       { id: 'user_123', google_user_email: 'referrer@example.com' },
       new Date('2026-04-23T12:00:00.000Z'),
       scope
@@ -146,6 +148,70 @@ describe('impact advocate', () => {
       'shared-account'
     );
   });
+
+  it('signs with the exact STS token and identifies it with the STS account SID', async () => {
+    process.env.IMPACT_ADVOCATE_ACCOUNT_SID = 'shared-account';
+    process.env.IMPACT_ADVOCATE_AUTH_TOKEN = 'legacy-secret';
+    process.env.IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID = '52766';
+    process.env.IMPACT_ADVOCATE_TENANT_ALIAS = 'shared-tenant';
+    process.env.IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID = 'p/52766/w/referrerWidget';
+    const read = jest.fn(async (name: string, fallback: string) => {
+      if (name === 'IMPACT_ADVOCATE_ACCOUNT_SID') return 'sts-advocate-account';
+      if (name === 'IMPACT_ADVOCATE_AUTH_TOKEN') return ' sts-advocate-token ';
+      return fallback;
+    });
+    installServerSecretRead(
+      Object.assign(read, {
+        fromSts: (name: string) =>
+          name === 'IMPACT_ADVOCATE_ACCOUNT_SID' || name === 'IMPACT_ADVOCATE_AUTH_TOKEN',
+      })
+    );
+
+    const { getImpactAdvocateWidgetId, issueImpactAdvocateVerifiedAccessToken } =
+      await import('@/lib/impact/advocate');
+    expect(getImpactAdvocateWidgetId()).toBe('p/52766/w/referrerWidget');
+    expect(read).not.toHaveBeenCalled();
+    const now = new Date('2026-04-23T12:00:00.000Z');
+    const token = await issueImpactAdvocateVerifiedAccessToken(
+      { id: 'user_123', google_user_email: 'referrer@example.com' },
+      now
+    );
+
+    expect(jwt.decode(token ?? '', { complete: true })?.header.kid).toBe('sts-advocate-account');
+    expect(
+      jwt.verify(token ?? '', ' sts-advocate-token ', {
+        clockTimestamp: now.getTime() / 1000,
+      })
+    ).toMatchObject({ user: { id: 'referrer@example.com' } });
+  });
+
+  it.each(['denied', 'blank'])(
+    'does not sign with the legacy token when the selected token is %s',
+    async failure => {
+      process.env.IMPACT_ADVOCATE_ACCOUNT_SID = 'shared-account';
+      process.env.IMPACT_ADVOCATE_AUTH_TOKEN = 'legacy-secret';
+      process.env.IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID = '52766';
+      process.env.IMPACT_ADVOCATE_TENANT_ALIAS = 'shared-tenant';
+      process.env.IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID = 'p/52766/w/referrerWidget';
+      const read = jest.fn(async (name: string, fallback: string) => {
+        if (name !== 'IMPACT_ADVOCATE_AUTH_TOKEN') return fallback;
+        if (failure === 'denied') throw new Error('provider diagnostics must not escape');
+        return ' \t';
+      });
+      installServerSecretRead(
+        Object.assign(read, { fromSts: (name: string) => name === 'IMPACT_ADVOCATE_AUTH_TOKEN' })
+      );
+
+      const { issueImpactAdvocateVerifiedAccessToken } = await import('@/lib/impact/advocate');
+      await expect(
+        issueImpactAdvocateVerifiedAccessToken({
+          id: 'user_123',
+          google_user_email: 'referrer@example.com',
+        })
+      ).rejects.toThrow(/^Impact Advocate API auth token is unavailable$/);
+      expect(read).toHaveBeenCalledWith('IMPACT_ADVOCATE_AUTH_TOKEN', '');
+    }
+  );
 
   it('rejects Kilo Pass Advocate config that reuses the retired KiloClaw program or widget IDs', async () => {
     process.env.IMPACT_ADVOCATE_ACCOUNT_SID = 'shared-account';
@@ -189,7 +255,7 @@ describe('impact advocate', () => {
       user: { id: 'user_123', google_user_email: 'referee@example.com' },
       referralCookieValue: 'opaque-cookie-value',
     });
-    issueImpactAdvocateVerifiedAccessToken(
+    await issueImpactAdvocateVerifiedAccessToken(
       { id: 'user_456', google_user_email: 'referrer@example.com' },
       new Date('2026-04-23T12:00:00.000Z')
     );
@@ -200,7 +266,8 @@ describe('impact advocate', () => {
     expect(loggedData).toContain('[omitted: email identity is PII]');
     expect(loggedData).not.toContain('referee@example.com');
     expect(loggedData).not.toContain('referrer@example.com');
-    expect(loggedData).toContain('impact-account-sid');
+    expect(loggedData).not.toContain('impact-account-sid');
+    expect(loggedData).toContain('"kid":"omitted"');
     expect(loggedData).toContain('segmentLengths');
     expect(loggedData).toContain('[omitted: cookie value is sensitive]');
     expect(loggedData).not.toContain('opaque-cookie-value');
@@ -217,7 +284,7 @@ describe('impact advocate', () => {
     const { getImpactAdvocateWidgetId, issueImpactAdvocateVerifiedAccessToken } =
       await import('@/lib/impact/advocate');
 
-    const token = issueImpactAdvocateVerifiedAccessToken(
+    const token = await issueImpactAdvocateVerifiedAccessToken(
       { id: 'user_123', google_user_email: 'referrer@example.com' },
       new Date('2026-04-23T12:00:00.000Z')
     );
@@ -318,6 +385,164 @@ describe('impact advocate', () => {
         'Content-Type': 'application/json',
       }),
       body: '{"amount":1,"unit":"MONTH"}',
+    });
+  });
+
+  it('sends register participant requests with sanitized payloads and logs before serialization', async () => {
+    process.env.IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID = '52766';
+    process.env.IMPACT_ADVOCATE_TENANT_ALIAS = 'tenant-alias';
+    process.env.IMPACT_ADVOCATE_AUTH_TOKEN = 'secret';
+    process.env.IMPACT_ADVOCATE_ACCOUNT_SID = 'impact-account-sid';
+    process.env.IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID = 'p/52766/w/referrerWidget';
+    process.env.IMPACT_ADVOCATE_DEBUG_LOGGING = 'true';
+    const events: string[] = [];
+    const logSpy = jest.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      events.push(`log:${typeof args[1] === 'string' ? args[1] : ''}`);
+    });
+    const fetchMock = jest
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response('{"ok":true}', { status: 201 }));
+    global.fetch = fetchMock;
+
+    const { sendImpactAdvocateRegisterParticipantPayload } = await import('@/lib/impact/advocate');
+    const payload = {
+      id: 'referee@example.com',
+      accountId: 'referee@example.com',
+      email: 'referee@example.com',
+      cookies: 'opaque-cookie-value',
+      locale: 'en-US',
+      programId: '51699',
+      customFields: {
+        toJSON: () => {
+          events.push('stringify');
+          return {};
+        },
+      },
+    } as unknown as Parameters<typeof sendImpactAdvocateRegisterParticipantPayload>[0];
+    const result = await sendImpactAdvocateRegisterParticipantPayload(payload);
+
+    expect(result).toEqual({ ok: true, statusCode: 201, responseBody: '{"ok":true}' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'https://app.referralsaasquatch.com/api/v1/tenant-alias/open/account/referee%40example.com/user/referee%40example.com'
+    );
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({
+      method: 'PUT',
+      headers: {
+        Authorization: 'Basic ' + Buffer.from('impact-account-sid:secret').toString('base64'),
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        id: 'referee@example.com',
+        accountId: 'referee@example.com',
+        email: 'referee@example.com',
+        cookies: 'opaque-cookie-value',
+        locale: 'en_US',
+        customFields: {},
+      }),
+    });
+    const requestLogIndex = events.findIndex(event =>
+      event.includes('[impact-advocate] sending register participant request')
+    );
+    expect(requestLogIndex).toBeGreaterThanOrEqual(0);
+    expect(events.indexOf('stringify')).toBeGreaterThan(requestLogIndex);
+    const loggedData = JSON.stringify(logSpy.mock.calls);
+    expect(loggedData).not.toContain('referee@example.com');
+    expect(loggedData).not.toContain('opaque-cookie-value');
+    expect(loggedData).not.toContain('impact-account-sid');
+  });
+
+  it('classifies unconfigured, HTTP, and network failures through the shared dispatch pipeline', async () => {
+    process.env.IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID = '';
+    process.env.IMPACT_ADVOCATE_TENANT_ALIAS = '';
+    process.env.IMPACT_ADVOCATE_AUTH_TOKEN = '';
+    process.env.IMPACT_ADVOCATE_ACCOUNT_SID = '';
+    process.env.IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID = '';
+    const fetchMock = jest.fn<typeof fetch>();
+    global.fetch = fetchMock;
+
+    const {
+      sendImpactAdvocateRegisterParticipantPayload,
+      sendImpactAdvocateRewardLookupPayload,
+      sendImpactAdvocateRewardRedemptionPayload,
+    } = await import('@/lib/impact/advocate');
+
+    await expect(
+      sendImpactAdvocateRewardLookupPayload({ accountId: 'user@example.com' })
+    ).resolves.toEqual({
+      ok: false,
+      failureKind: 'http_4xx',
+      error: 'Impact Advocate is unconfigured',
+    });
+    await expect(
+      sendImpactAdvocateRegisterParticipantPayload({
+        id: 'referee@example.com',
+        accountId: 'referee@example.com',
+        email: 'referee@example.com',
+        cookies: 'opaque-cookie-value',
+      })
+    ).resolves.toEqual({
+      ok: false,
+      failureKind: 'http_4xx',
+      error: 'Impact Advocate is unconfigured',
+    });
+    await expect(
+      sendImpactAdvocateRewardRedemptionPayload({
+        rewardId: 'reward-123',
+        amount: 1,
+        unit: 'MONTH',
+      })
+    ).resolves.toEqual({
+      ok: false,
+      failureKind: 'http_4xx',
+      error: 'Impact Advocate is unconfigured',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    process.env.IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID = '52766';
+    process.env.IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID = 'p/52766/w/referrerWidget';
+    process.env.IMPACT_ADVOCATE_TENANT_ALIAS = 'tenant-alias';
+    process.env.IMPACT_ADVOCATE_AUTH_TOKEN = 'secret';
+    process.env.IMPACT_ADVOCATE_ACCOUNT_SID = 'impact-account-sid';
+    jest.resetModules();
+    const configured = await import('@/lib/impact/advocate');
+    fetchMock
+      .mockResolvedValueOnce(new Response('server error', { status: 500 }))
+      .mockResolvedValueOnce(new Response('not found', { status: 404 }))
+      .mockRejectedValueOnce(new Error('socket hang up'));
+
+    await expect(
+      configured.sendImpactAdvocateRewardLookupPayload({ accountId: 'user@example.com' })
+    ).resolves.toEqual({
+      ok: false,
+      failureKind: 'http_5xx',
+      statusCode: 500,
+      responseBody: 'server error',
+    });
+    await expect(
+      configured.sendImpactAdvocateRewardRedemptionPayload({
+        rewardId: 'reward-123',
+        amount: 1,
+        unit: 'MONTH',
+      })
+    ).resolves.toEqual({
+      ok: false,
+      failureKind: 'http_4xx',
+      statusCode: 404,
+      responseBody: 'not found',
+    });
+    await expect(
+      configured.sendImpactAdvocateRegisterParticipantPayload({
+        id: 'referee@example.com',
+        accountId: 'referee@example.com',
+        email: 'referee@example.com',
+        cookies: 'opaque-cookie-value',
+      })
+    ).resolves.toEqual({
+      ok: false,
+      failureKind: 'network',
+      error: 'socket hang up',
     });
   });
 

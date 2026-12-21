@@ -680,7 +680,10 @@ client transport and every request and response schema, so nothing here
 hand-rolls JSON-RPC over SSE. The plugin is
 `@kilocode/harness-sdk/plugins/remote-mcp`, and `remoteMcpTools(server, deps)`
 turns one server into tools a session can offer, each named
-`mcp_<server>_<tool>` so a transcript says which server answered.
+`mcp_<server>_<tool>` so a transcript says which server answered. A server id
+that contains an underscore (or is empty) uses a length-prefixed form instead,
+`mcp__<length>_<server>_<tool>`, so the server and tool boundary stays
+unambiguous.
 
 The one thing a runtime must supply is its `fetch`, passed in and never read off
 a global. Every request is bounded by a deadline built from `AbortController`
@@ -708,7 +711,10 @@ A server that refuses the credential, has gone away, or answers an error is a
 failed tool result rather than the end of the conversation: the model reads what
 happened and decides what to do about it. A caller wiring the client by hand
 gets the same failures as a tagged `RemoteMcpError`, whose `kind` tells
-`unreachable`, `unauthorized`, `missing` and `protocol` apart.
+`unreachable`, `unauthorized`, `missing` and `protocol` apart. A runtime that
+resolves hostnames supplies `deps.resolveHostAddresses`; every address a
+hostname answers with is checked against the same destination policy before a
+request is sent, and a failed lookup or any non-public answer rejects it.
 
 A tool may carry an MCP Apps view: the server names a `ui://` resource in the
 tool's `_meta`, and the host renders it beside the conversation. Discovery
@@ -740,9 +746,11 @@ context updates, messages and downloads are not advertised, so a view does not
 offer them.
 
 The View side of the Apps metadata is the official
-`@modelcontextprotocol/ext-apps` bridge package, pinned to the 1.x line that
-speaks this package's `@modelcontextprotocol/sdk`; its 2.x peers on the v2 SDK
-split and moves when the client does.
+`@modelcontextprotocol/ext-apps` bridge package, now on the 2.x line, over an MCP
+client that is still `@modelcontextprotocol/sdk` 1.x; that client's move to the
+v2 SDK split is the next, larger change. The wire protocol versions and the view
+interop are unchanged across the ext-apps major, so a 1.x view and a 2.x view
+both drive this host bridge over the same messages.
 
 ## Entry points
 

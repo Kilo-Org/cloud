@@ -166,6 +166,9 @@ export function addReflectionReasoningPlaceholders(model: string, request: Gatew
         return addMessagesReasoningPlaceholders(request.body);
       case 'responses':
         return addResponsesReasoningPlaceholders(request.body);
+      case 'generate_content':
+        // Only upstreams that translate to Reflection's own API serve it over `generateContent`.
+        return 0;
     }
   })();
   if (placeholderCount > 0) {

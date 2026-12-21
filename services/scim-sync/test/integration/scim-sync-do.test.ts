@@ -1,14 +1,28 @@
+import { STALE_ALARM_GRACE_MS } from '@kilocode/worker-utils';
 import { env, runInDurableObject } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { drizzle } from 'drizzle-orm/durable-sqlite';
+import { describe, expect, it, vi } from 'vitest';
 
+import {
+  directoryConflicts,
+  eventFailures,
+  parkedActivations,
+  parkedEvents,
+  syncState,
+} from '../../src/db/sqlite-schema';
+import type { ScimSyncDO } from '../../src/dos/ScimSyncDO';
 import {
   CONFLICT_RETRY_BUDGET_MS,
   CURSOR_KEY,
   DRAIN_BUDGET_MS,
+  LAST_POLL_KEY,
   PAGE_LIMIT,
+  PARKED_EVENT_RETENTION_MS,
   SEED_CURSOR_KEY,
 } from '../../src/util/constants';
-import { resolveSecret } from '../../src/util/secret';
+import { logger } from '../../src/util/logger';
+import { testBundle } from '../../../sts/test/worker-bundle-fixture';
+import { scimTestSecrets } from './secrets';
 import {
   activationWithNonListDomains,
   activationWithRejectedBody,
@@ -98,6 +112,45 @@ describe('cursor', () => {
     expect(io.cursors).toEqual([null]);
     expect(result.cursor).toBeNull();
     expect(result.cursorSource).toBe('none');
+  });
+
+  it('uses the rotated WorkOS key on the next poll after the STS bundle expires', async () => {
+    const target = stub('rotated-workos-key');
+    harness({ pages: [[], []] });
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    const clock = steppingClock(0);
+    const configured = env as Env;
+    const originalSts = configured.STS;
+    let apiKey = 'first-workos-key';
+    configured.STS = {
+      async getBundle() {
+        return {
+          ...testBundle('cloudflare-scim-sync', { ...scimTestSecrets, WORKOS_API_KEY: apiKey }),
+          etag: `"${apiKey}"`,
+        };
+      },
+      async mintTokens() {
+        throw new Error('WorkOS polling does not mint service tokens');
+      },
+      fetch: async () => new Response(null),
+      connect: () => {
+        throw new Error('the fake STS binding has no sockets');
+      },
+    };
+    try {
+      await runInDurableObject(target, async instance => {
+        await instance.poll();
+        apiKey = 'rotated-workos-key';
+        clock.advanceBy(60 * 60_000);
+        await instance.poll();
+      });
+
+      expect(
+        fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get('authorization'))
+      ).toEqual(['Bearer first-workos-key', 'Bearer rotated-workos-key']);
+    } finally {
+      configured.STS = originalSts;
+    }
   });
 });
 
@@ -190,13 +243,7 @@ describe('event mapping', () => {
       directoryGroupId: 'dir_grp_01',
       externalId: 'dir_usr_01',
     });
-    // Every call carries the internal secret; the endpoints refuse without it.
-    // Compared against the binding rather than a literal: `.dev.vars` overrides
-    // `wrangler.test.jsonc`'s vars, so a developer who has run `pnpm dev:env`
-    // supplies their real secret here and a hardcoded expectation would fail
-    // for them and pass in CI.
-    const configured = await resolveSecret(env.INTERNAL_API_SECRET, 'INTERNAL_API_SECRET');
-    expect(io.calls.every(c => c.apiKey === configured)).toBe(true);
+    expect(io.calls.every(c => c.apiKey === scimTestSecrets.INTERNAL_API_SECRET)).toBe(true);
   });
 
   it('revokes every membership for a deletion and for an inactive update', async () => {
@@ -314,8 +361,13 @@ describe('response classes', () => {
     expect((await readState(target)).parked).toEqual([]);
   });
 
-  it('parks a terminal conflict code immediately and moves the cursor past it', async () => {
-    const target = stub('terminal-409');
+  it.each([
+    'sub_organization_cannot_nest',
+    'held_organization_rebind_unsupported',
+    'held_membership_removal_limit_exceeded',
+    'held_mailbox_requires_captured_domain',
+  ])('parks %s immediately and moves the cursor past it', async code => {
+    const target = stub(`terminal-409-${code}`);
     harness({
       pages: [[groupEvent('evt_1'), groupEvent('evt_2')]],
       routes: [
@@ -323,7 +375,7 @@ describe('response classes', () => {
           method: 'PUT',
           path: '/sub-organizations/dir_grp_01',
           replies: [
-            { status: 409, code: 'sub_organization_cannot_nest' },
+            { status: 409, code },
             { status: 200, body: { id: 'org_2', created: true } },
           ],
         },
@@ -530,39 +582,105 @@ describe('response classes', () => {
     expect(result.eventsParked).toBe(0);
   });
 
-  it('omits the Vercel bypass header when no bypass is configured', async () => {
-    const target = stub('no-bypass');
-    const io = harness({ pages: [[directoryEvent('evt_1')]] });
-
-    await runInDurableObject(target, instance => instance.poll());
-
-    // Production's origin is unprotected, and an empty bypass is a *rejected*
-    // bypass rather than no bypass, so the header must be absent entirely.
-    expect(io.calls).toHaveLength(1);
-    expect(io.calls[0]?.protectionBypass).toBeNull();
-  });
-
-  it('sends the Vercel bypass header when one is configured', async () => {
-    const target = stub('with-bypass');
-    const io = harness({ pages: [[directoryEvent('evt_1')]] });
-
-    // Staging's origin sits behind Deployment Protection: without this header
-    // Vercel's edge answers every call before the app runs, so no
-    // `x-internal-api-key` can authenticate. The binding is read per poll, so
-    // setting it on the test env is what the deployed secret does.
-    const configured = env as Env;
-    configured.SCIM_PROTECTION_BYPASS = 'bypass-token';
-    try {
-      await runInDurableObject(target, instance => instance.poll());
-
-      expect(io.calls).toHaveLength(1);
-      expect(io.calls[0]?.protectionBypass).toBe('bypass-token');
-      // The internal secret still travels with it; the bypass only gets past
-      // the edge, it does not authenticate.
-      expect(io.calls[0]?.apiKey).not.toBeNull();
-    } finally {
-      delete configured.SCIM_PROTECTION_BYPASS;
+  describe('STS credential', () => {
+    type StsEnv = Omit<Env, 'STS'> & {
+      STS_ISSUER?: string;
+      STS?: Pick<NonNullable<Env['STS']>, 'getBundle'> & {
+        mintTokens?(request: unknown): Promise<unknown>;
+      };
+    };
+    function stsFixture() {
+      const minted: unknown[] = [];
+      const fakeSts = {
+        getBundle: async () => testBundle('cloudflare-scim-sync', scimTestSecrets),
+        async mintTokens(request: unknown) {
+          minted.push(request);
+          return {
+            status: 'ok',
+            tokens: [
+              {
+                status: 'issued',
+                audience: 'web',
+                scope: 'web:scim.sync',
+                token: 'sts-scim-token',
+                jti: 'jti-scim',
+                expiresAt: Math.floor(Date.now() / 1000) + 300,
+              },
+            ],
+          };
+        },
+      };
+      return { fakeSts, minted };
     }
+
+    it('sends a web:scim.sync STS token on the local stack and never the internal secret', async () => {
+      const target = stub('sts-credential');
+      const io = harness({ pages: [[membershipEvent('evt_1', 'dsync.group.user_added')]] });
+      const configured = env as unknown as StsEnv;
+      const originalSts = configured.STS;
+      const originalIssuer = configured.STS_ISSUER;
+      const { fakeSts, minted } = stsFixture();
+      configured.STS_ISSUER = 'http://localhost:8825';
+      configured.STS = fakeSts;
+      try {
+        const result = await runInDurableObject(target, instance => instance.poll());
+
+        expect(result.eventsApplied).toBe(1);
+        expect(io.calls.length).toBeGreaterThan(0);
+        expect(io.calls.every(c => c.authorization === 'Bearer sts-scim-token')).toBe(true);
+        expect(io.calls.every(c => c.apiKey === null)).toBe(true);
+        // Several calls of one event share the one held token.
+        expect(minted).toEqual([{ tokens: [{ audience: 'web', scope: 'web:scim.sync' }] }]);
+      } finally {
+        configured.STS_ISSUER = originalIssuer;
+        configured.STS = originalSts;
+      }
+    });
+
+    it('sends a web:scim.sync STS token in production', async () => {
+      const target = stub('sts-production-pin');
+      const io = harness({ pages: [[membershipEvent('evt_1', 'dsync.group.user_added')]] });
+      const configured = env as unknown as StsEnv;
+      const originalSts = configured.STS;
+      const originalEnvironment = configured.ENVIRONMENT;
+      const { fakeSts } = stsFixture();
+      configured.ENVIRONMENT = 'production';
+      configured.STS = fakeSts;
+      try {
+        const result = await runInDurableObject(target, instance => instance.poll());
+
+        expect(result.eventsApplied).toBe(1);
+        expect(io.calls.length).toBeGreaterThan(0);
+        expect(io.calls.every(c => c.authorization === 'Bearer sts-scim-token')).toBe(true);
+        expect(io.calls.every(c => c.apiKey === null)).toBe(true);
+      } finally {
+        configured.ENVIRONMENT = originalEnvironment;
+        configured.STS = originalSts;
+      }
+    });
+
+    it('holds the cursor without calling the app when production STS cannot mint', async () => {
+      const target = stub('sts-no-binding');
+      const io = harness({ pages: [[directoryEvent('evt_1')]] });
+      const configured = env as unknown as StsEnv;
+      const originalSts = configured.STS;
+      const originalEnvironment = configured.ENVIRONMENT;
+      const { fakeSts } = stsFixture();
+      configured.ENVIRONMENT = 'production';
+      configured.STS = { getBundle: fakeSts.getBundle };
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const result = await runInDurableObject(target, instance => instance.poll());
+
+        expect(io.calls).toEqual([]);
+        expect(result.heldFailure).toMatchObject({ lastClass: 'unavailable', lastStatus: null });
+        expect(result.eventsParked).toBe(0);
+        expect(result.eventsApplied).toBe(0);
+      } finally {
+        configured.ENVIRONMENT = originalEnvironment;
+        configured.STS = originalSts;
+      }
+    });
   });
 
   it('never parks a network failure', async () => {
@@ -626,7 +744,7 @@ describe('response classes', () => {
     expect((await readState(target)).parked).toEqual(['evt_1']);
   });
 
-  it('stops an event at its first failed call, so later calls do not run', async () => {
+  it('does not issue the membership add when a prerequisite upsert fails', async () => {
     const target = stub('partial-event');
     const io = harness({
       pages: [[membershipEvent('evt_1', 'dsync.group.user_added')]],
@@ -641,7 +759,10 @@ describe('response classes', () => {
 
     const result = await runInDurableObject(target, instance => instance.poll());
 
-    expect(io.calls.map(c => c.path)).toEqual(['/api/internal/scim/sub-organizations/dir_grp_01']);
+    expect(io.calls.map(c => c.path).sort()).toEqual([
+      '/api/internal/scim/sub-organizations/dir_grp_01',
+      '/api/internal/scim/users/dir_usr_01',
+    ]);
     expect(result.heldFailure?.eventId).toBe('evt_1');
   });
 });
@@ -786,6 +907,43 @@ describe('directory conflict bounds', () => {
     expect(result.eventsApplied).toBe(2);
     expect(result.cursor).toBe('evt_4');
     expect((await readState(target)).parked).toEqual(['evt_1', 'evt_3']);
+  });
+
+  it('keeps a spent window spent once an activation of that directory applies', async () => {
+    const target = stub('activation-does-not-rearm');
+    const clock = steppingClock(0);
+    const routes = [MISSING_DIRECTORY('dir_grp_01'), MISSING_DIRECTORY('dir_grp_02')];
+
+    // The directory's first conflict opens its window.
+    harness({ pages: [[groupEvent('evt_1')]], routes });
+    const held = await runInDurableObject(target, instance => instance.poll());
+    expect(held.heldFailure?.eventId).toBe('evt_1');
+
+    // A budget later the window is spent. The event that opened it parks, the
+    // activation behind it applies and binds the directory's organization, and
+    // the directory's next conflict parks at once: only the event that opened
+    // the window closes it, so the window stays spent across that activation.
+    clock.advanceBy(CONFLICT_RETRY_BUDGET_MS);
+    harness({
+      pages: [
+        [
+          groupEvent('evt_1'),
+          directoryEvent('evt_2'),
+          groupEvent('evt_3', 'dsync.group.created', { groupId: 'dir_grp_02' }),
+        ],
+      ],
+      routes,
+    });
+    const result = await runInDurableObject(target, instance => instance.poll());
+
+    expect(result.eventsApplied).toBe(1);
+    expect(result.eventsParked).toBe(2);
+    expect(result.heldFailure).toBeNull();
+    expect(result.cursor).toBe('evt_3');
+
+    const state = await readState(target);
+    expect(state.parked).toEqual(['evt_1', 'evt_3']);
+    expect(state.parkedReasons['evt_3']).toContain('spent its conflict window');
   });
 
   it('gives a directory a fresh window once the event that opened it applies', async () => {
@@ -950,6 +1108,22 @@ describe('scheduling', () => {
     expect(again.nextAlarmAt).toBe(armed.nextAlarmAt);
   });
 
+  it('replaces a stale past alarm instead of treating it as armed', async () => {
+    const target = stub('schedule-stale');
+    const stale = Date.now() - STALE_ALARM_GRACE_MS - 1_000;
+    const armed = await runInDurableObject(target, async (instance, state) => {
+      const spy = vi.spyOn(state.storage, 'getAlarm').mockResolvedValueOnce(stale);
+      try {
+        return await instance.ensureScheduled();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+    expect(armed.armed).toBe(true);
+    expect(armed.nextAlarmAt).toBeGreaterThan(Date.now());
+    expect(await target.getStatus()).toMatchObject({ nextAlarmAt: armed.nextAlarmAt });
+  });
+
   it('always reschedules, even when the poll fails', async () => {
     const target = stub('alarm-reschedule');
     harness({
@@ -971,6 +1145,392 @@ describe('scheduling', () => {
 });
 
 /**
+ * `getStatus` is marked retryable, which permits the runtime to run it a
+ * second time after an ambiguous delivery. That is only safe while the whole
+ * read leaves no effect behind: the same answer, the same rows, the same KV
+ * entries, and the same alarm.
+ */
+describe('getStatus', () => {
+  it('repeats identically on an empty object and writes nothing', async () => {
+    const target = stub('status-empty');
+    const before = await storageSnapshot(target);
+
+    const first = await target.getStatus();
+    const second = await target.getStatus();
+
+    expect(second).toEqual(first);
+    expect(first).toMatchObject({
+      cursor: null,
+      cursorSource: 'none',
+      eventFailure: null,
+      parkedCount: 0,
+      nextAlarmAt: null,
+      lastPoll: null,
+    });
+    expect(await storageSnapshot(target)).toEqual(before);
+  });
+
+  it('repeats identically on populated state and writes nothing', async () => {
+    const target = stub('status-populated');
+    harness({ pages: [[directoryEvent('evt_1')]] });
+    await runInDurableObject(target, instance => instance.alarm());
+
+    const before = await storageSnapshot(target);
+    const first = await target.getStatus();
+    const second = await target.getStatus();
+
+    expect(second).toEqual(first);
+    expect(first).toMatchObject({
+      cursor: 'evt_1',
+      cursorSource: 'stored',
+      eventFailure: null,
+      parkedCount: 0,
+      nextAlarmAt: expect.any(Number),
+    });
+    expect(first.lastPoll?.cursor).toBe('evt_1');
+    expect(await storageSnapshot(target)).toEqual(before);
+  });
+
+  it('reports seeded state under a differing cursor var without resetting it', async () => {
+    const target = stub('status-seeded');
+    const now = Date.now();
+    await seedStatusRows(target, now);
+    await target.ensureScheduled();
+
+    // The var differs from the stored seed, which is the operator-reset path:
+    // `resolveCursor` would rewrite both cursor rows, drop the held failure and
+    // clear every directory window, while `pruneParkedEvents` would delete the
+    // expired row. This read only reports them.
+    await withCursorVar('evt_override', async () => {
+      const before = await storageSnapshot(target);
+
+      const first = await target.getStatus();
+      const second = await target.getStatus();
+
+      expect(second).toEqual(first);
+      expect(first).toMatchObject({
+        cursor: 'evt_override',
+        cursorSource: 'var',
+        eventFailure: { eventId: 'evt_held', attempts: 2, lastClass: 'conflict' },
+        parkedCount: 1,
+        nextAlarmAt: expect.any(Number),
+        lastPoll: null,
+      });
+      expect(await storageSnapshot(target)).toEqual(before);
+    });
+  });
+});
+
+/**
+ * Retention is decided by `parked_at`, so these tests seed rows through the
+ * Durable Object's own drizzle handle: only a seeded date puts a row outside
+ * the window without waiting 30 days, and the loop's park path always writes
+ * `Date.now()`.
+ */
+describe('parked-event retention', () => {
+  it('removes only the rows strictly older than the window', async () => {
+    const target = stub('retention-boundary');
+    // Frozen so the alarm's `Date.now()` is the same instant the rows are
+    // measured from: a few milliseconds of real time between seeding and the
+    // tick would otherwise expire the row parked exactly on the cutoff.
+    steppingClock(0);
+    const now = Date.now();
+    const retention = PARKED_EVENT_RETENTION_MS;
+    const infoSpy = vi.spyOn(logger, 'info');
+
+    await seedParked(target, [
+      { eventId: 'expired', parkedAt: now - retention - 1 },
+      // Exactly on the cutoff: the comparison is strict, so this row survives
+      // this tick and the next one removes it.
+      { eventId: 'at_cutoff', parkedAt: now - retention },
+      { eventId: 'inside', parkedAt: now - retention + 1 },
+    ]);
+    harness({ pages: [[]] });
+
+    await runInDurableObject(target, instance => instance.alarm());
+
+    const state = await readState(target);
+    expect(state.parked.sort()).toEqual(['at_cutoff', 'inside']);
+    // `/status` counts what is retained, so the expired row is not in it.
+    expect((await target.getStatus()).parkedCount).toBe(2);
+    // The count the operator sees in the log is the one row this fixture put
+    // outside the window, not the three the table held.
+    expect(infoSpy).toHaveBeenCalledWith('SCIM sync expired parked events', { removed: 1 });
+  });
+
+  it('reports only the rows inside the window before a tick deletes the rest', async () => {
+    const target = stub('retention-count-window');
+    // Frozen, so the expired row is still past the window when `/status` reads
+    // its own `Date.now()`, not only when the seeded row was written.
+    steppingClock(0);
+    const now = Date.now();
+    const retention = PARKED_EVENT_RETENTION_MS;
+
+    await seedParked(target, [
+      { eventId: 'expired', parkedAt: now - retention - 1 },
+      { eventId: 'retained', parkedAt: now - 1_000 },
+    ]);
+    harness({ pages: [[]] });
+
+    // Read before any tick: the expired row is still in storage, because the
+    // delete rides on the alarm, and `/status` must not report it anyway.
+    expect((await readState(target)).parked.sort()).toEqual(['expired', 'retained']);
+    expect((await target.getStatus()).parkedCount).toBe(1);
+
+    await runInDurableObject(target, instance => instance.alarm());
+
+    // The tick removes the expired row from storage and the count is unchanged.
+    expect((await readState(target)).parked).toEqual(['retained']);
+    expect((await target.getStatus()).parkedCount).toBe(1);
+  });
+
+  it('is a no-op on an empty table and safe to repeat', async () => {
+    const target = stub('retention-empty');
+    harness({ pages: [[]] });
+
+    await runInDurableObject(target, async (instance, instanceState) => {
+      await instance.alarm();
+      expect(await instanceState.storage.getAlarm()).not.toBeNull();
+
+      // A second tick deletes nothing either, and the loop is still armed
+      // afterwards: an empty prune must not look like a failed one.
+      await instance.alarm();
+      expect(await instanceState.storage.getAlarm()).not.toBeNull();
+    });
+
+    const state = await readState(target);
+    expect(state.parked).toEqual([]);
+    expect((await target.getStatus()).parkedCount).toBe(0);
+  });
+
+  it('leaves the cursor and every other table untouched', async () => {
+    const target = stub('retention-live-state');
+    const now = Date.now();
+    harness({ pages: [[]] });
+
+    await runInDurableObject(target, (_instance, instanceState) => {
+      const db = drizzle(instanceState.storage);
+      db.insert(syncState)
+        .values([
+          { key: CURSOR_KEY, value: 'evt_cursor' },
+          // An empty seed is what a poll under the unset `WORKOS_EVENT_CURSOR`
+          // writes, so the alarm's poll reads these rows as live state instead
+          // of treating the cursor as an operator override.
+          { key: SEED_CURSOR_KEY, value: '' },
+        ])
+        .run();
+      db.insert(eventFailures)
+        .values({
+          event_id: 'evt_held',
+          event_type: 'dsync.group.created',
+          attempts: 2,
+          last_class: 'conflict',
+          last_status: 409,
+          last_error: 'directory_not_found',
+          first_failed_at: now - 1_000,
+          last_attempt_at: now - 500,
+        })
+        .run();
+      db.insert(directoryConflicts)
+        .values({
+          directory_id: 'directory_01',
+          event_id: 'evt_held',
+          first_conflict_at: now - 1_000,
+        })
+        .run();
+      db.insert(parkedActivations)
+        .values({ directory_id: 'directory_02', parked_at: now - 1_000 })
+        .run();
+      db.insert(parkedEvents)
+        .values([
+          {
+            event_id: 'evt_fresh',
+            event_type: 'dsync.user.created',
+            class: 'terminal',
+            status: 400,
+            error: 'seeded',
+            attempts: 1,
+            parked_at: now - 1_000,
+          },
+          {
+            event_id: 'evt_expired',
+            event_type: 'dsync.user.created',
+            class: 'terminal',
+            status: 400,
+            error: 'seeded',
+            attempts: 1,
+            parked_at: now - PARKED_EVENT_RETENTION_MS - 1,
+          },
+        ])
+        .run();
+    });
+
+    await runInDurableObject(target, instance => instance.alarm());
+
+    const survivors = await runInDurableObject(target, (_instance, instanceState) => {
+      const db = drizzle(instanceState.storage);
+      const rows = db.select().from(syncState).all();
+      return {
+        cursor: rows.find(row => row.key === CURSOR_KEY)?.value,
+        seed: rows.find(row => row.key === SEED_CURSOR_KEY)?.value,
+        held: db
+          .select()
+          .from(eventFailures)
+          .all()
+          .map(row => row.event_id),
+        conflicts: db
+          .select()
+          .from(directoryConflicts)
+          .all()
+          .map(row => row.directory_id),
+        activations: db
+          .select()
+          .from(parkedActivations)
+          .all()
+          .map(row => row.directory_id),
+      };
+    });
+
+    expect(survivors).toEqual({
+      cursor: 'evt_cursor',
+      seed: '',
+      held: ['evt_held'],
+      conflicts: ['directory_01'],
+      activations: ['directory_02'],
+    });
+    const state = await readState(target);
+    expect(state.parked).toEqual(['evt_fresh']);
+    expect((await target.getStatus()).parkedCount).toBe(1);
+  });
+
+  it('logs a failed prune and still polls and reschedules', async () => {
+    const target = stub('retention-prune-failure');
+    const io = harness({ pages: [[directoryEvent('evt_1')]] });
+    const errorSpy = vi.spyOn(logger, 'error');
+    const message = 'sqlite did not answer';
+
+    await runInDurableObject(target, async (instance, instanceState) => {
+      // `state.pruneParkedEvents` is an ESM namespace export, and workerd makes
+      // those bindings read-only, so `vi.spyOn` cannot patch it. Overriding the
+      // instance's own method is the narrow seam that fails one tick's prune;
+      // the prototype method is untouched, and the original is put back.
+      const seam = instance as unknown as { pruneParkedEvents: () => void };
+      const original = seam.pruneParkedEvents;
+      seam.pruneParkedEvents = () => {
+        throw new Error(message);
+      };
+      try {
+        await instance.alarm();
+      } finally {
+        seam.pruneParkedEvents = original;
+      }
+
+      expect(await instanceState.storage.getAlarm()).not.toBeNull();
+      expect(await instanceState.storage.get(LAST_POLL_KEY)).not.toBeNull();
+    });
+
+    expect(errorSpy).toHaveBeenCalledWith('SCIM sync parked-event prune failed', {
+      error: message,
+    });
+    // The poll ran anyway, so nothing was lost to the failed delete: the next
+    // tick retries it with a later cutoff.
+    expect(io.calls).toHaveLength(1);
+    expect((await readState(target)).rows[CURSOR_KEY]).toBe('evt_1');
+  });
+
+  it('keeps a parked row readable while the stream replays inside the window', async () => {
+    const target = stub('retention-replay');
+
+    // The shared request contract rejects this activation's body, so it parks
+    // without an HTTP call and the row appears deterministically.
+    harness({ pages: [[activationWithRejectedBody('evt_parked')]] });
+    const parked = await runInDurableObject(target, instance => instance.poll());
+    expect(parked.eventsParked).toBe(1);
+    expect((await readState(target)).parked).toEqual(['evt_parked']);
+
+    // A tick inside the window keeps it.
+    harness({ pages: [[]] });
+    await runInDurableObject(target, instance => instance.alarm());
+    expect((await readState(target)).parked).toEqual(['evt_parked']);
+    expect((await target.getStatus()).parkedCount).toBe(1);
+
+    // An operator rewinds to before it and the replay applies the same event
+    // id: a successful apply removes the held failure, never the park record.
+    await withCursorVar('evt_0', async () => {
+      harness({ pages: [[directoryEvent('evt_parked')]] });
+      const replay = await runInDurableObject(target, instance => instance.poll());
+
+      expect(replay.cursorSource).toBe('var');
+      expect(replay.eventsApplied).toBe(1);
+      expect(replay.cursor).toBe('evt_parked');
+      const state = await readState(target);
+      expect(state.rows[CURSOR_KEY]).toBe('evt_parked');
+      expect(state.parked).toEqual(['evt_parked']);
+    });
+  });
+
+  it('refreshes a re-parked row so the record and the window follow the latest park', async () => {
+    const target = stub('retention-repark');
+    // Frozen, so the seeded row is 40 days old at the instant the loop parks.
+    // That is outside the window: only a refresh of `parked_at` keeps the row.
+    steppingClock(0);
+    const now = Date.now();
+
+    await seedParked(target, [
+      {
+        eventId: 'evt_reparked',
+        parkedAt: now - 40 * 24 * 60 * 60 * 1_000,
+        error: 'stale first park',
+      },
+    ]);
+
+    // A rewind replays the event and it parks again, so the decision made now
+    // is the one the row has to carry.
+    harness({ pages: [[activationWithRejectedBody('evt_reparked')]] });
+    const parked = await runInDurableObject(target, instance => instance.poll());
+    expect(parked.eventsParked).toBe(1);
+
+    // The alarm prunes before it polls. A row still carrying the seeded date is
+    // deleted on this tick; a refreshed `parked_at` is inside the window.
+    harness({ pages: [[]] });
+    await runInDurableObject(target, instance => instance.alarm());
+
+    const state = await readState(target);
+    expect(state.parked).toEqual(['evt_reparked']);
+    expect((await target.getStatus()).parkedCount).toBe(1);
+    expect(state.parkedReasons['evt_reparked']).toContain('body rejected by the request contract');
+    expect(state.parkedReasons['evt_reparked']).not.toBe('stale first park');
+  });
+});
+
+/**
+ * Writes `parked_events` rows at the dates the retention test needs. The loop
+ * itself always parks at `Date.now()`, so a row outside the window can only be
+ * seeded.
+ */
+async function seedParked(
+  target: DurableObjectStub<ScimSyncDO>,
+  rows: { eventId: string; parkedAt: number; error?: string }[]
+): Promise<void> {
+  await runInDurableObject(target, (_instance, instanceState) => {
+    const db = drizzle(instanceState.storage);
+    db.insert(parkedEvents)
+      .values(
+        rows.map(row => ({
+          event_id: row.eventId,
+          event_type: 'dsync.user.created',
+          class: 'terminal',
+          status: 400,
+          error: row.error ?? 'seeded',
+          attempts: 1,
+          parked_at: row.parkedAt,
+        }))
+      )
+      .run();
+  });
+}
+
+/**
  * `WORKOS_EVENT_CURSOR` is a var, so overriding it is how an operator resets
  * the stream. The binding object the Durable Object reads is the one the test
  * holds, so it is set and restored around the assertion.
@@ -986,4 +1546,84 @@ async function withCursorVar(value: string, body: () => Promise<void>): Promise<
   } finally {
     vars.WORKOS_EVENT_CURSOR = previous;
   }
+}
+
+/**
+ * Everything a status read must not change: the alarm, the KV entries (which
+ * carry `lastPoll`), and every table. SQLite-backed storage keeps the tables
+ * outside `list()`, so both are read through the object's own handle.
+ */
+async function storageSnapshot(target: DurableObjectStub<ScimSyncDO>) {
+  return runInDurableObject(target, async (_instance, state) => {
+    const db = drizzle(state.storage);
+    const keys = [...(await state.storage.list()).entries()].sort(([a], [b]) => a.localeCompare(b));
+    return {
+      alarm: await state.storage.getAlarm(),
+      keys,
+      sync: db.select().from(syncState).all(),
+      failures: db.select().from(eventFailures).all(),
+      parked: db.select().from(parkedEvents).all(),
+      conflicts: db.select().from(directoryConflicts).all(),
+      activations: db.select().from(parkedActivations).all(),
+    };
+  });
+}
+
+/**
+ * A held event, its directory's conflict window, and one parked row on each
+ * side of the retention cutoff, so a status read that resolved the cursor or
+ * pruned would visibly change stored state.
+ */
+async function seedStatusRows(target: DurableObjectStub<ScimSyncDO>, now: number): Promise<void> {
+  await runInDurableObject(target, (_instance, state) => {
+    const db = drizzle(state.storage);
+
+    db.insert(syncState)
+      .values([
+        { key: CURSOR_KEY, value: 'evt_stored' },
+        { key: SEED_CURSOR_KEY, value: 'evt_seed' },
+      ])
+      .run();
+    db.insert(eventFailures)
+      .values({
+        event_id: 'evt_held',
+        event_type: 'dsync.user.created',
+        attempts: 2,
+        last_class: 'conflict',
+        last_status: 409,
+        last_error: 'directory not found',
+        first_failed_at: now - 1_000,
+        last_attempt_at: now,
+      })
+      .run();
+    db.insert(directoryConflicts)
+      .values({
+        directory_id: 'directory_01',
+        event_id: 'evt_held',
+        first_conflict_at: now - 60_000,
+      })
+      .run();
+    db.insert(parkedEvents)
+      .values([
+        {
+          event_id: 'evt_retained',
+          event_type: 'dsync.user.created',
+          class: 'terminal',
+          status: 400,
+          error: 'parked',
+          attempts: 1,
+          parked_at: now,
+        },
+        {
+          event_id: 'evt_expired',
+          event_type: 'dsync.user.created',
+          class: 'terminal',
+          status: 400,
+          error: 'parked',
+          attempts: 1,
+          parked_at: now - PARKED_EVENT_RETENTION_MS - 1,
+        },
+      ])
+      .run();
+  });
 }

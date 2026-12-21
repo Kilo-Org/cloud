@@ -5,7 +5,7 @@ import {
   verifyKiloTokenForPolicy,
   verifyKiloTokenForResource,
 } from '@kilocode/worker-utils/kilo-token-policy';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   deleteSession,
   fetchSessionMessagesPage,
@@ -26,8 +26,6 @@ beforeEach(() => {
   global.fetch = mockFetch;
 });
 
-const boundedTokenFlag = 'BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED';
-const originalBoundedTokenFlag = process.env[boundedTokenFlag];
 const userId = 'user_session_ingest_test';
 const sessionId = 'ses_12345678901234567890123456';
 
@@ -82,7 +80,7 @@ function bearerToken(init: RequestInit | undefined): string {
 }
 
 function verifiedClaims(token: string): jwt.JwtPayload {
-  const claims = jwt.verify(token, NEXTAUTH_SECRET, { algorithms: ['HS256'] });
+  const claims = jwt.verify(token, getEnvVariable('NEXTAUTH_SECRET'), { algorithms: ['HS256'] });
   if (typeof claims === 'string') throw new Error('Expected JWT payload claims');
   return claims;
 }
@@ -90,24 +88,10 @@ function verifiedClaims(token: string): jwt.JwtPayload {
 afterEach(() => {
   global.fetch = originalFetch;
   mockFetch.mockReset();
-  if (originalBoundedTokenFlag === undefined) {
-    delete process.env[boundedTokenFlag];
-  } else {
-    process.env[boundedTokenFlag] = originalBoundedTokenFlag;
-  }
 });
 
 describe('session-ingest client token issuance', () => {
-  it.each([
-    ['bounded issuance disabled', false],
-    ['bounded issuance enabled', true],
-  ])('uses real bounded tokens for every session-ingest flow when %s', async (_name, enabled) => {
-    if (enabled) {
-      process.env[boundedTokenFlag] = 'true';
-    } else {
-      delete process.env[boundedTokenFlag];
-    }
-
+  it('uses real bounded tokens for every session-ingest flow', async () => {
     const snapshot = snapshotFixture();
     const messagesPage = messagesPageFixture();
     mockFetch
@@ -125,17 +109,21 @@ describe('session-ingest client token issuance', () => {
     });
     await expect(shareSession(sessionId, userId)).resolves.toEqual({
       share_token: 'opaque-share-token',
+      public_id: null,
     });
     await expect(unshareSession(sessionId, userId)).resolves.toBeUndefined();
-    await expect(deleteSession(sessionId, userId)).resolves.toBeUndefined();
+    await expect(deleteSession(sessionId, userId)).resolves.toBe('complete');
     await expect(
-      notifyCliSessionRenamed({ sessionId, title: 'Renamed session', userId })
+      notifyCliSessionRenamed({
+        sessionId,
+        title: 'Renamed session',
+        organizationId: null,
+        credential: userId,
+      })
     ).resolves.toEqual({ delivered: false });
 
     expect(mockFetch).toHaveBeenCalledTimes(6);
     const tokens = mockFetch.mock.calls.map(([, init]) => bearerToken(init));
-    expect(tokens).toHaveLength(6);
-
     for (const token of tokens) {
       const claims = verifiedClaims(token);
       expect(claims.version).toBe(3);
@@ -149,35 +137,29 @@ describe('session-ingest client token issuance', () => {
       expect(claims.organizationId).toBeUndefined();
 
       await expect(
-        verifyKiloTokenForResource(token, NEXTAUTH_SECRET, {
+        verifyKiloTokenForResource(token, getEnvVariable('NEXTAUTH_SECRET'), {
           audience: SESSION_INGEST_AUDIENCE,
-          mode: 'allow-legacy',
+          mode: 'required',
         })
       ).resolves.toMatchObject({ kiloUserId: userId });
 
-      const policyAuth = await verifyKiloTokenForPolicy(token, NEXTAUTH_SECRET, {
+      const policyAuth = await verifyKiloTokenForPolicy(token, getEnvVariable('NEXTAUTH_SECRET'), {
         audience: SESSION_INGEST_AUDIENCE,
-        mode: 'allow-legacy',
+        mode: 'required',
       });
       expect(isKiloCredentialExchangeEligible(policyAuth, { legacy: 'five-year-api' })).toBe(false);
 
-      if (enabled) {
-        expect(claims).toMatchObject({
-          aud: SESSION_INGEST_AUDIENCE,
-          tokenPurpose: 'internal-service',
-          credentialExchange: false,
-        });
-        await expect(
-          verifyKiloTokenForResource(token, NEXTAUTH_SECRET, {
-            audience: 'session-ingest:user-deletion',
-            mode: 'required',
-          })
-        ).rejects.toThrow();
-      } else {
-        expect(claims.aud).toBeUndefined();
-        expect(claims.tokenPurpose).toBeUndefined();
-        expect(claims.credentialExchange).toBeUndefined();
-      }
+      expect(claims).toMatchObject({
+        aud: SESSION_INGEST_AUDIENCE,
+        tokenPurpose: 'internal-service',
+        credentialExchange: false,
+      });
+      await expect(
+        verifyKiloTokenForResource(token, getEnvVariable('NEXTAUTH_SECRET'), {
+          audience: 'session-ingest:user-deletion',
+          mode: 'required',
+        })
+      ).rejects.toThrow();
     }
 
     expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([

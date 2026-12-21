@@ -2,6 +2,7 @@ import { describe, test, expect } from '@jest/globals';
 import { eq, and, isNull } from 'drizzle-orm';
 import {
   admin_action_audit_logs,
+  internal_read_proxy_revocations,
   kilocode_users,
   support_access_grants,
   passkey_credentials,
@@ -12,7 +13,7 @@ import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
-import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { createSessionCallerForUser } from '@/routers/test-utils';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 
 const KILO_DOMAIN = hosted_domain_specials.kilocode_admin;
@@ -107,7 +108,7 @@ async function proofRevocation(userId: string, proofId: string) {
 describe('admin.users.listPlatformAdmins', () => {
   test('non-admin callers cannot list admins', async () => {
     const nonAdmin = await insertTestUser({ is_admin: false });
-    const caller = await createCallerForUser(nonAdmin.id);
+    const caller = await createSessionCallerForUser(nonAdmin.id);
 
     await expect(caller.admin.users.listPlatformAdmins()).rejects.toMatchObject({
       code: 'FORBIDDEN',
@@ -119,7 +120,7 @@ describe('admin.users.listPlatformAdmins', () => {
     const grandfathered = await insertGrandfatheredAdmin();
     await insertTestUser({ is_admin: false });
 
-    const caller = await createCallerForUser(qualifying.id);
+    const caller = await createSessionCallerForUser(qualifying.id);
     const result = await caller.admin.users.listPlatformAdmins();
 
     const adminIds = result.admins.map(admin => admin.id);
@@ -129,7 +130,7 @@ describe('admin.users.listPlatformAdmins', () => {
 
   test('reports canManageAdmins true for a superadmin', async () => {
     const qualifying = await insertQualifyingAdmin();
-    const caller = await createCallerForUser(qualifying.id);
+    const caller = await createSessionCallerForUser(qualifying.id);
 
     const result = await caller.admin.users.listPlatformAdmins();
     expect(result.canManageAdmins).toBe(true);
@@ -138,7 +139,7 @@ describe('admin.users.listPlatformAdmins', () => {
 
   test('reports canManageAdmins false for an ordinary admin', async () => {
     const ordinaryAdmin = await insertGrandfatheredAdmin({ is_super_admin: false });
-    const caller = await createCallerForUser(ordinaryAdmin.id);
+    const caller = await createSessionCallerForUser(ordinaryAdmin.id);
 
     const result = await caller.admin.users.listPlatformAdmins();
     expect(result.canManageAdmins).toBe(false);
@@ -148,7 +149,7 @@ describe('admin.users.listPlatformAdmins', () => {
 describe('admin.users.searchPlatformAdminCandidates', () => {
   test('non-admin callers cannot search candidates', async () => {
     const nonAdmin = await insertTestUser({ is_admin: false });
-    const caller = await createCallerForUser(nonAdmin.id);
+    const caller = await createSessionCallerForUser(nonAdmin.id);
 
     await expect(
       caller.admin.users.searchPlatformAdminCandidates({ query: 'candidate' })
@@ -157,7 +158,7 @@ describe('admin.users.searchPlatformAdminCandidates', () => {
 
   test('an ordinary admin cannot search candidates', async () => {
     const ordinaryAdmin = await insertGrandfatheredAdmin({ is_super_admin: false });
-    const caller = await createCallerForUser(ordinaryAdmin.id);
+    const caller = await createSessionCallerForUser(ordinaryAdmin.id);
 
     await expect(
       caller.admin.users.searchPlatformAdminCandidates({ query: 'candidate' })
@@ -215,7 +216,7 @@ describe('admin.users.searchPlatformAdminCandidates', () => {
       is_admin: false,
     });
 
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
     const results = await caller.admin.users.searchPlatformAdminCandidates({
       query: searchToken,
     });
@@ -246,7 +247,7 @@ describe('admin.users.searchPlatformAdminCandidates', () => {
       google_user_email: `${token}Xprobe@kilocode.ai`,
     });
 
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
     const results = await caller.admin.users.searchPlatformAdminCandidates({
       query: `${token}_probe`,
     });
@@ -265,7 +266,7 @@ describe('admin.users.setPlatformAdminAccess — grant', () => {
       web_session_pepper: 'before-grant-pepper',
       api_token_pepper: 'before-grant-api-pepper',
     });
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
 
     const result = await caller.admin.users.setPlatformAdminAccess({
       userId: target.id,
@@ -281,6 +282,8 @@ describe('admin.users.setPlatformAdminAccess — grant', () => {
     expect(updated.can_view_sessions).toBe(false);
     expect(updated.can_manage_credits).toBe(false);
     expect(updated.can_export_api_request_logs).toBe(false);
+    expect(updated.can_use_internal_read_proxy).toBe(false);
+    expect(updated.can_access_factory).toBe(false);
     expect(updated.web_session_pepper).not.toBe('before-grant-pepper');
     // Grant must rotate api_token_pepper so pre-grant bearer tokens can't
     // inherit admin capability.
@@ -295,7 +298,7 @@ describe('admin.users.setPlatformAdminAccess — grant', () => {
   test('a superadmin can grant an eligible anaconda.com target', async () => {
     const admin = await insertQualifyingAdmin();
     const target = await insertAnacondaEligibleCandidate();
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
 
     const result = await caller.admin.users.setPlatformAdminAccess({
       userId: target.id,
@@ -313,7 +316,7 @@ describe('admin.users.setPlatformAdminAccess — grant', () => {
       hosted_domain: hosted_domain_specials.non_workspace_google_account,
       is_admin: false,
     });
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
 
     await expect(
       caller.admin.users.setPlatformAdminAccess({ userId: ineligibleTarget.id, isAdmin: true })
@@ -326,7 +329,7 @@ describe('admin.users.setPlatformAdminAccess — grant', () => {
   test('an ordinary admin cannot grant', async () => {
     const grandfathered = await insertGrandfatheredAdmin({ is_super_admin: false });
     const target = await insertEligibleCandidate();
-    const caller = await createCallerForUser(grandfathered.id);
+    const caller = await createSessionCallerForUser(grandfathered.id);
 
     await expect(
       caller.admin.users.setPlatformAdminAccess({ userId: target.id, isAdmin: true })
@@ -339,7 +342,7 @@ describe('admin.users.setPlatformAdminAccess — grant', () => {
   test('repeated grant is an idempotent no-op with no second note or session rotation', async () => {
     const admin = await insertQualifyingAdmin();
     const target = await insertEligibleCandidate();
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
 
     await caller.admin.users.setPlatformAdminAccess({ userId: target.id, isAdmin: true });
     const afterFirstGrant = await getUser(target.id);
@@ -365,7 +368,7 @@ describe('admin.users.setPlatformAdminAccess — grant', () => {
       web_session_pepper: 'before-redundant-grant-pepper',
       api_token_pepper: 'before-redundant-grant-api-pepper',
     });
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
 
     const result = await caller.admin.users.setPlatformAdminAccess({
       userId: grandfatheredTarget.id,
@@ -386,7 +389,7 @@ describe('admin.users.setPlatformAdminAccess — grant', () => {
   test('non-admin callers cannot grant', async () => {
     const nonAdmin = await insertTestUser({ is_admin: false });
     const target = await insertEligibleCandidate();
-    const caller = await createCallerForUser(nonAdmin.id);
+    const caller = await createSessionCallerForUser(nonAdmin.id);
 
     await expect(
       caller.admin.users.setPlatformAdminAccess({ userId: target.id, isAdmin: true })
@@ -395,7 +398,7 @@ describe('admin.users.setPlatformAdminAccess — grant', () => {
 
   test('unknown target returns NOT_FOUND', async () => {
     const admin = await insertQualifyingAdmin();
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
 
     await expect(
       caller.admin.users.setPlatformAdminAccess({
@@ -413,10 +416,12 @@ describe('admin.users.setPlatformAdminAccess — revoke', () => {
       can_manage_credits: true,
       can_view_sessions: true,
       can_export_api_request_logs: true,
+      can_use_internal_read_proxy: true,
+      can_access_factory: true,
       web_session_pepper: 'before-revoke-pepper',
       api_token_pepper: 'before-revoke-api-pepper',
     });
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
 
     const result = await caller.admin.users.setPlatformAdminAccess({
       userId: target.id,
@@ -431,6 +436,20 @@ describe('admin.users.setPlatformAdminAccess — revoke', () => {
     expect(updated.can_view_sessions).toBe(false);
     expect(updated.can_manage_credits).toBe(false);
     expect(updated.can_export_api_request_logs).toBe(false);
+    expect(updated.can_use_internal_read_proxy).toBe(false);
+    expect(updated.can_access_factory).toBe(false);
+    expect(updated.internal_read_proxy_generation).toBe(2);
+    const revocations = await db
+      .select()
+      .from(internal_read_proxy_revocations)
+      .where(eq(internal_read_proxy_revocations.user_id, target.id));
+    expect(revocations).toEqual([
+      expect.objectContaining({
+        target_generation: 2,
+        reason: 'admin_demoted',
+        delivered_at: null,
+      }),
+    ]);
     expect(updated.web_session_pepper).not.toBe('before-revoke-pepper');
     // Revoke must rotate api_token_pepper so pre-revoke bearer tokens lose
     // their admin capability immediately.
@@ -440,12 +459,18 @@ describe('admin.users.setPlatformAdminAccess — revoke', () => {
     expect(notes).toHaveLength(1);
     expect(notes[0]?.note_content).toBe('Revoked platform admin access.');
     expect(notes[0]?.admin_kilo_user_id).toBe(admin.id);
+
+    const restored = await caller.admin.users.setPlatformAdminAccess({
+      userId: target.id,
+      isAdmin: true,
+    });
+    expect(restored.user.can_access_factory).toBe(false);
   });
 
   test('a grandfathered outside-domain superadmin can revoke another admin', async () => {
     const grandfathered = await insertGrandfatheredAdmin();
     const target = await insertQualifyingAdmin();
-    const caller = await createCallerForUser(grandfathered.id);
+    const caller = await createSessionCallerForUser(grandfathered.id);
 
     const result = await caller.admin.users.setPlatformAdminAccess({
       userId: target.id,
@@ -459,7 +484,7 @@ describe('admin.users.setPlatformAdminAccess — revoke', () => {
 
   test('self-revocation is forbidden', async () => {
     const admin = await insertQualifyingAdmin();
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
 
     await expect(
       caller.admin.users.setPlatformAdminAccess({ userId: admin.id, isAdmin: false })
@@ -472,7 +497,7 @@ describe('admin.users.setPlatformAdminAccess — revoke', () => {
   test('repeated revoke is an idempotent no-op with no new note or session rotation', async () => {
     const admin = await insertQualifyingAdmin();
     const target = await insertQualifyingAdmin();
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
 
     await caller.admin.users.setPlatformAdminAccess({ userId: target.id, isAdmin: false });
     const afterFirstRevoke = await getUser(target.id);
@@ -494,7 +519,7 @@ describe('admin.users.setPlatformAdminAccess — revoke', () => {
   test('non-admin callers cannot revoke', async () => {
     const nonAdmin = await insertTestUser({ is_admin: false });
     const target = await insertQualifyingAdmin();
-    const caller = await createCallerForUser(nonAdmin.id);
+    const caller = await createSessionCallerForUser(nonAdmin.id);
 
     await expect(
       caller.admin.users.setPlatformAdminAccess({ userId: target.id, isAdmin: false })
@@ -508,8 +533,8 @@ describe('admin.users.setPlatformAdminAccess — revoke', () => {
       .where(eq(kilocode_users.is_super_admin, true));
     const first = await insertQualifyingAdmin();
     const second = await insertQualifyingAdmin();
-    const firstCaller = await createCallerForUser(first.id);
-    const secondCaller = await createCallerForUser(second.id);
+    const firstCaller = await createSessionCallerForUser(first.id);
+    const secondCaller = await createSessionCallerForUser(second.id);
 
     const results = await Promise.allSettled([
       firstCaller.admin.users.setPlatformAdminAccess({ userId: second.id, isAdmin: false }),
@@ -533,23 +558,27 @@ describe('admin.users.setPlatformAdminAccess — revoke', () => {
 });
 
 describe('admin.users.setAdminPermissions', () => {
-  test('ordinary admins cannot manage permissions', async () => {
-    const ordinaryAdmin = await insertQualifyingAdmin({ is_super_admin: false });
+  test('ordinary admins cannot manage permissions even if they have Factory access', async () => {
+    const ordinaryAdmin = await insertQualifyingAdmin({
+      is_super_admin: false,
+      can_access_factory: true,
+    });
     const target = await insertQualifyingAdmin();
-    const caller = await createCallerForUser(ordinaryAdmin.id);
+    const caller = await createSessionCallerForUser(ordinaryAdmin.id);
 
     await expect(
       caller.admin.users.setAdminPermissions({
         userId: target.id,
-        permissions: { canViewSessions: true },
+        permissions: { canViewSessions: true, canAccessFactory: true },
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect((await getUser(target.id)).can_access_factory).toBe(false);
   });
 
   test('requires at least one permission in the patch', async () => {
     const admin = await insertQualifyingAdmin();
     const target = await insertQualifyingAdmin();
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
 
     await expect(
       caller.admin.users.setAdminPermissions({ userId: target.id, permissions: {} })
@@ -565,7 +594,7 @@ describe('admin.users.setAdminPermissions', () => {
       web_session_pepper: 'before-permissions-web',
       api_token_pepper: 'before-permissions-api',
     });
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
 
     const result = await caller.admin.users.setAdminPermissions({
       userId: target.id,
@@ -592,7 +621,7 @@ describe('admin.users.setAdminPermissions', () => {
 
   test('permits self session-viewer and credit-manager changes but not self-superadmin changes', async () => {
     const admin = await insertQualifyingAdmin();
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
 
     await expect(
       caller.admin.users.setAdminPermissions({
@@ -619,7 +648,7 @@ describe('admin.users.setAdminPermissions', () => {
   test('grants and revokes API request log export access independently of session viewing', async () => {
     const admin = await insertQualifyingAdmin();
     const target = await insertQualifyingAdmin({ can_view_sessions: true });
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
 
     const granted = await caller.admin.users.setAdminPermissions({
       userId: target.id,
@@ -643,6 +672,56 @@ describe('admin.users.setAdminPermissions', () => {
     expect(notes.map(note => note.note_content).sort()).toEqual([
       'Granted API request log export access.',
       'Revoked API request log export access.',
+    ]);
+  });
+
+  test('grants and revokes internal read proxy access, enqueueing a revocation only on revoke', async () => {
+    const admin = await insertQualifyingAdmin();
+    const target = await insertQualifyingAdmin({ can_export_api_request_logs: true });
+    const caller = await createSessionCallerForUser(admin.id);
+
+    const granted = await caller.admin.users.setAdminPermissions({
+      userId: target.id,
+      permissions: { canUseInternalReadProxy: true },
+    });
+
+    expect(granted).toMatchObject({
+      changed: true,
+      user: { can_use_internal_read_proxy: true, can_export_api_request_logs: true },
+    });
+    expect((await getUser(target.id)).internal_read_proxy_generation).toBe(1);
+    expect(
+      await db
+        .select()
+        .from(internal_read_proxy_revocations)
+        .where(eq(internal_read_proxy_revocations.user_id, target.id))
+    ).toEqual([]);
+
+    await caller.admin.users.setAdminPermissions({
+      userId: target.id,
+      permissions: { canUseInternalReadProxy: false },
+    });
+
+    const updated = await getUser(target.id);
+    expect(updated.can_use_internal_read_proxy).toBe(false);
+    expect(updated.can_export_api_request_logs).toBe(true);
+    expect(updated.internal_read_proxy_generation).toBe(2);
+    expect(
+      await db
+        .select()
+        .from(internal_read_proxy_revocations)
+        .where(eq(internal_read_proxy_revocations.user_id, target.id))
+    ).toEqual([
+      expect.objectContaining({
+        target_generation: 2,
+        reason: 'permission_revoked',
+        delivered_at: null,
+      }),
+    ]);
+    const notes = await getUserAdminNotes(target.id);
+    expect(notes.map(note => note.note_content).sort()).toEqual([
+      'Granted internal read proxy access.',
+      'Revoked internal read proxy access.',
     ]);
   });
 
@@ -670,7 +749,7 @@ describe('admin.users.setAdminPermissions', () => {
       })
       .returning();
 
-    const caller = await createCallerForUser(superadmin.id);
+    const caller = await createSessionCallerForUser(superadmin.id);
     await caller.admin.users.setPlatformAdminAccess({ userId: target.id, isAdmin: false });
 
     const updated = await getUser(target.id);
@@ -681,15 +760,70 @@ describe('admin.users.setAdminPermissions', () => {
     expect(revoked?.status).toBe('revoked');
   });
 
+  test('revoking superadmin access revokes its emergency grants and keeps standard ones', async () => {
+    const superadmin = await insertQualifyingAdmin();
+    const target = await insertQualifyingAdmin();
+    const owner = await insertTestUser({ is_admin: false });
+    const organization = await createTestOrganization(
+      `support-superadmin-demotion-${crypto.randomUUID()}`,
+      owner.id,
+      0
+    );
+    const now = new Date();
+    const live = {
+      requested_duration_seconds: 600,
+      status: 'active' as const,
+      issued_at: now.toISOString(),
+      expires_at: new Date(now.getTime() + 10 * 60 * 1000).toISOString(),
+    };
+    const [emergency] = await db
+      .insert(support_access_grants)
+      .values({
+        ...live,
+        actor_kilo_user_id: target.id,
+        organization_id: organization.id,
+        action_class: 'support_write',
+        grant_kind: 'emergency',
+        review_required: true,
+        reason: 'production incident mitigation',
+      })
+      .returning();
+    const [standard] = await db
+      .insert(support_access_grants)
+      .values({
+        ...live,
+        actor_kilo_user_id: target.id,
+        organization_id: organization.id,
+        action_class: 'support_read',
+        reason: 'investigating a customer report',
+      })
+      .returning();
+
+    const caller = await createSessionCallerForUser(superadmin.id);
+    await caller.admin.users.setAdminPermissions({
+      userId: target.id,
+      permissions: { isSuperadmin: false },
+    });
+
+    const statusOf = async (id: string) =>
+      (
+        await db.query.support_access_grants.findFirst({
+          where: eq(support_access_grants.id, id),
+        })
+      )?.status;
+    expect(await statusOf(emergency!.id)).toBe('revoked');
+    expect(await statusOf(standard!.id)).toBe('active');
+  });
+
   test('rejects targets that are not platform admins', async () => {
     const admin = await insertQualifyingAdmin();
     const target = await insertEligibleCandidate();
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
 
     await expect(
       caller.admin.users.setAdminPermissions({
         userId: target.id,
-        permissions: { canViewSessions: true },
+        permissions: { canAccessFactory: true },
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
@@ -701,7 +835,7 @@ describe('admin.users.setAdminPermissions', () => {
       web_session_pepper: 'no-op-web',
       api_token_pepper: 'no-op-api',
     });
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
 
     const result = await caller.admin.users.setAdminPermissions({
       userId: target.id,
@@ -721,7 +855,7 @@ describe('admin.users.setAdminPermissions', () => {
       can_view_sessions: true,
       can_manage_credits: true,
     });
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
 
     await caller.admin.users.setAdminPermissions({
       userId: target.id,
@@ -742,7 +876,7 @@ describe('admin.users.setAdminPermissions', () => {
   test('records granted credit-manager and revoked superadmin notes', async () => {
     const admin = await insertQualifyingAdmin();
     const target = await insertQualifyingAdmin({ is_super_admin: false });
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
 
     await caller.admin.users.setAdminPermissions({
       userId: target.id,
@@ -765,7 +899,7 @@ describe('admin.users.setAdminPermissions', () => {
   test('blocked superadmins cannot manage permissions', async () => {
     const blocked = await insertQualifyingAdmin({ blocked_reason: 'security review' });
     const target = await insertQualifyingAdmin();
-    const caller = await createCallerForUser(blocked.id);
+    const caller = await createSessionCallerForUser(blocked.id);
 
     await expect(
       caller.admin.users.setAdminPermissions({
@@ -782,8 +916,8 @@ describe('admin.users.setAdminPermissions', () => {
       .where(eq(kilocode_users.is_super_admin, true));
     const first = await insertQualifyingAdmin();
     const second = await insertQualifyingAdmin();
-    const firstCaller = await createCallerForUser(first.id);
-    const secondCaller = await createCallerForUser(second.id);
+    const firstCaller = await createSessionCallerForUser(first.id);
+    const secondCaller = await createSessionCallerForUser(second.id);
 
     const results = await Promise.allSettled([
       firstCaller.admin.users.setAdminPermissions({
@@ -818,8 +952,8 @@ describe('admin.users.setAdminPermissions', () => {
       .where(eq(kilocode_users.is_super_admin, true));
     const first = await insertQualifyingAdmin();
     const second = await insertQualifyingAdmin();
-    const firstCaller = await createCallerForUser(first.id);
-    const secondCaller = await createCallerForUser(second.id);
+    const firstCaller = await createSessionCallerForUser(first.id);
+    const secondCaller = await createSessionCallerForUser(second.id);
 
     const results = await Promise.allSettled([
       firstCaller.admin.users.setPlatformAdminAccess({ userId: second.id, isAdmin: false }),
@@ -855,7 +989,7 @@ test('candidate search and grant eligibility never disagree for a hosted-domain-
     hosted_domain: hosted_domain_specials.non_workspace_google_account,
     is_admin: false,
   });
-  const caller = await createCallerForUser(admin.id);
+  const caller = await createSessionCallerForUser(admin.id);
 
   const searchResults = await caller.admin.users.searchPlatformAdminCandidates({
     query: target.google_user_email,
@@ -871,7 +1005,7 @@ test('candidate search and grant eligibility never disagree for a hosted-domain-
 test('user_admin_notes rows are scoped to the target user, not the actor', async () => {
   const admin = await insertQualifyingAdmin();
   const target = await insertEligibleCandidate();
-  const caller = await createCallerForUser(admin.id);
+  const caller = await createSessionCallerForUser(admin.id);
 
   await caller.admin.users.setPlatformAdminAccess({ userId: target.id, isAdmin: true });
 
@@ -900,10 +1034,60 @@ describe('admin role change audit logging', () => {
       );
   }
 
+  test('grants and revokes Factory independently with actor, target and previous state', async () => {
+    const operator = await insertQualifyingAdmin();
+    const target = await insertQualifyingAdmin({ is_super_admin: false, can_view_sessions: true });
+    const caller = await createSessionCallerForUser(operator.id);
+    expect((await caller.admin.getPermissions()).canAccessFactory).toBe(false);
+    expect(target.can_access_factory).toBe(false);
+
+    for (const canAccessFactory of [true, false]) {
+      const patch = { userId: target.id, permissions: { canAccessFactory } };
+      const before = await getUser(target.id);
+      const result = await caller.admin.users.setAdminPermissions(patch);
+      expect(result.changed).toBe(true);
+      expect(result.user).toMatchObject({
+        can_access_factory: canAccessFactory,
+        can_view_sessions: true,
+        is_super_admin: false,
+      });
+      const roster = await caller.admin.users.listPlatformAdmins();
+      expect(roster.admins.find(user => user.id === target.id)).toMatchObject(result.user);
+      const updated = await getUser(target.id);
+      expect(updated.web_session_pepper).not.toBe(before.web_session_pepper);
+      expect(updated.api_token_pepper).not.toBe(before.api_token_pepper);
+      const targetCaller = await createSessionCallerForUser(target.id);
+      expect((await targetCaller.admin.getPermissions()).canAccessFactory).toBe(canAccessFactory);
+
+      expect((await caller.admin.users.setAdminPermissions(patch)).changed).toBe(false);
+      expect((await getUser(target.id)).web_session_pepper).toBe(updated.web_session_pepper);
+    }
+
+    const notes = await getUserAdminNotes(target.id);
+    expect(notes.map(note => note.note_content).sort()).toEqual([
+      'Granted Factory access.',
+      'Revoked Factory access.',
+    ]);
+    expect(notes.every(note => note.admin_kilo_user_id === operator.id)).toBe(true);
+    const audits = await getRoleAudits(target.id);
+    for (const canAccessFactory of [true, false]) {
+      const message = canAccessFactory ? 'Granted Factory access.' : 'Revoked Factory access.';
+      expect(audits.find(audit => audit.message === message)).toMatchObject({
+        action: 'admin.permissions.set',
+        actor_id: operator.id,
+        target_id: target.id,
+        metadata: {
+          changes: { can_access_factory: canAccessFactory },
+          previous: { canAccessFactory: !canAccessFactory, canViewSessions: true },
+        },
+      });
+    }
+  });
+
   test('granting and revoking platform admin access records the previous roles', async () => {
     const superadmin = await insertQualifyingAdmin();
     const candidate = await insertEligibleCandidate();
-    const caller = await createCallerForUser(superadmin.id);
+    const caller = await createSessionCallerForUser(superadmin.id);
 
     await caller.admin.users.setPlatformAdminAccess({ userId: candidate.id, isAdmin: true });
     await caller.admin.users.setAdminPermissions({
@@ -939,10 +1123,10 @@ describe('admin role change audit logging', () => {
     });
   });
 
-  test('no-op role changes are not recorded', async () => {
+  test('no-op role changes are recorded as unchanged', async () => {
     const superadmin = await insertQualifyingAdmin();
     const admin = await insertQualifyingAdmin({ is_super_admin: false });
-    const caller = await createCallerForUser(superadmin.id);
+    const caller = await createSessionCallerForUser(superadmin.id);
 
     await caller.admin.users.setPlatformAdminAccess({ userId: admin.id, isAdmin: true });
     await caller.admin.users.setAdminPermissions({
@@ -950,13 +1134,17 @@ describe('admin role change audit logging', () => {
       permissions: { isSuperadmin: false },
     });
 
-    expect(await getRoleAudits(admin.id)).toHaveLength(0);
+    const audits = await getRoleAudits(admin.id);
+    expect(audits.map(audit => audit.message).sort()).toEqual([
+      'Admin permissions unchanged',
+      'Platform admin access already as requested',
+    ]);
   });
 
   test('role and permission changes revoke step-up proofs', async () => {
     const superadmin = await insertQualifyingAdmin();
     const candidate = await insertEligibleCandidate();
-    const caller = await createCallerForUser(superadmin.id);
+    const caller = await createSessionCallerForUser(superadmin.id);
     const roleProof = await insertStepUpProof(candidate.id, 'role-change-session');
 
     await caller.admin.users.setPlatformAdminAccess({ userId: candidate.id, isAdmin: true });

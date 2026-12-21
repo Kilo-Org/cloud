@@ -14,7 +14,16 @@ jest.mock('@/lib/account-linking-session', () => ({
   getAccountLinkingSession: () => mockGetAccountLinkingSession(),
 }));
 
+jest.mock('@kilocode/web-shared/lib/tokens', () => ({
+  readNextAuthSecret: jest.fn(async () => 'openai-proof-test-secret'),
+}));
+
 import { NextRequest } from 'next/server';
+import {
+  AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE,
+  claimAfterSignInAttributionProofUser,
+  verifyAfterSignInAttributionProof,
+} from '@/lib/auth/after-sign-in-attribution-proof';
 import { GET } from './route';
 
 const CALLBACK_URL = 'https://app.kilo.ai/auth/openai/callback';
@@ -22,8 +31,15 @@ const ORG_ID = '00000000-0000-4000-8000-000000000001';
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // The listed failures cover the legacy NextAuth completion, which a serving deployment replaces
+  // with the scoped ChatGPT browser handoff.
+  jest.replaceProperty(process, 'env', { ...process.env, VERCEL_TARGET_ENV: 'preview' });
   mockNextAuthHttpHandler.mockResolvedValue(new Response(null, { status: 200 }));
   mockGetAccountLinkingSession.mockResolvedValue(null);
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
 });
 
 function forwardedRequest(): NextRequest | undefined {
@@ -239,6 +255,41 @@ describe('GET /auth/openai/callback', () => {
 
     expect(response).toBe(nextAuthResponse);
     expect(response.headers.get('location')).toBe('http://localhost:3000/api/auth/signin');
+  });
+
+  test('issues a sign-in-bound attribution proof cookie on a completed callback', async () => {
+    mockGetUserFromSession.mockResolvedValue({ id: 'user-1' });
+    mockNextAuthHttpHandler.mockImplementationOnce(async () => {
+      claimAfterSignInAttributionProofUser('proof-user');
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location:
+            'https://app.kilo.ai/users/after-sign-in?im_ref=click-1&callbackPath=%2Fprofile',
+          'set-cookie': 'next-auth.session-token=fixture; Path=/; HttpOnly',
+        },
+      });
+    });
+    const request = new NextRequest(`${CALLBACK_URL}?code=the-code&state=the-state`);
+
+    const response = await GET(request, {});
+
+    const proofCookie = response.headers
+      .getSetCookie()
+      .find(value => value.startsWith(`${AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE}=`));
+    expect(proofCookie).toContain('Path=/');
+    expect(proofCookie).toContain('HttpOnly');
+    expect(proofCookie).toContain('SameSite=Lax');
+    const token = proofCookie?.split(';')[0]?.split('=')[1];
+    expect(
+      verifyAfterSignInAttributionProof({
+        token,
+        userId: 'proof-user',
+        requestUrl:
+          'https://app.kilo.ai/users/after-sign-in?im_ref=click-1&callbackPath=%2Fprofile',
+        secret: 'openai-proof-test-secret',
+      })
+    ).toBe(true);
   });
 
   test('returns a successful callback redirect unchanged', async () => {

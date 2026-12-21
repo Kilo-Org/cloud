@@ -53,7 +53,5 @@ export async function run() {
   } catch (error) {
     console.error('\n✗ Backfill failed:', error);
     process.exit(1);
-  } finally {
-    await db.$client.end();
   }
 }

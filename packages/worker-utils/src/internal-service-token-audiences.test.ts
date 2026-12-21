@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import { RUNTIME_CREDENTIAL_PROXY_AUDIENCE as CANONICAL_RUNTIME_CREDENTIAL_PROXY_AUDIENCE } from '@kilocode/sts-contracts/service-names';
 import { GITLAB_CREDENTIAL_BROKER_AUDIENCE as RootGitLabCredentialBrokerAudience } from './index.js';
 import {
   BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE,
+  BITBUCKET_CODE_REVIEW_PULL_REQUEST_SUMMARY_AUDIENCE,
   BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_AUDIENCE,
   BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE,
   BITBUCKET_REPOSITORY_LIST_AUDIENCE,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE,
   GITLAB_CREDENTIAL_BROKER_AUDIENCE,
+  RUNTIME_CREDENTIAL_PROXY_AUDIENCE,
   SESSION_INGEST_USER_DELETION_AUDIENCE,
 } from './internal-service-token-audiences.js';
 
@@ -16,6 +19,7 @@ describe('internal service token audiences', () => {
       BITBUCKET_REPOSITORY_LIST_AUDIENCE,
       BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE,
       BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE,
+      BITBUCKET_CODE_REVIEW_PULL_REQUEST_SUMMARY_AUDIENCE,
       BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE,
       BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_AUDIENCE,
     ];
@@ -26,6 +30,7 @@ describe('internal service token audiences', () => {
         'git-token-service:bitbucket-repositories',
         'git-token-service:bitbucket-workspace-access-token',
         'git-token-service:bitbucket-code-review:pull-request',
+        'git-token-service:bitbucket-code-review:pull-request-summary',
         'git-token-service:bitbucket-code-review:webhook-ensure',
         'git-token-service:bitbucket-code-review:webhook-delete',
       ])
@@ -39,5 +44,10 @@ describe('internal service token audiences', () => {
 
   it('exports one purpose-bound session-ingest user-deletion audience', () => {
     expect(SESSION_INGEST_USER_DELETION_AUDIENCE).toBe('session-ingest:user-deletion');
+  });
+
+  it('re-exports the canonical runtime credential proxy audience', () => {
+    expect(RUNTIME_CREDENTIAL_PROXY_AUDIENCE).toBe(CANONICAL_RUNTIME_CREDENTIAL_PROXY_AUDIENCE);
+    expect(RUNTIME_CREDENTIAL_PROXY_AUDIENCE).toBe('cloud-agent-next:runtime-credential-proxy');
   });
 });

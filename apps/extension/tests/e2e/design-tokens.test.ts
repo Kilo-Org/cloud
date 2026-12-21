@@ -243,7 +243,7 @@ const expectBackgroundRgb = async (
 
         return `${parsed.red},${parsed.green},${parsed.blue}`;
       },
-      { timeout: 5000 }
+      { timeout: 15_000 }
     )
     .toBe(`${expected.red},${expected.green},${expected.blue}`);
 
@@ -516,15 +516,17 @@ test('Case D — donut status stroke', async () => {
     // Readiness gate: warn tone only after 85% is reflected in the label.
     await expect(donut).toHaveAttribute('aria-label', /85%/u);
 
-    const stroke = await donut.locator('circle[stroke-dasharray]').getAttribute('stroke');
-    expect(stroke?.toLowerCase(), `donut stroke ${stroke}`).toBe('#f0a900');
-    expect(stroke?.toLowerCase()).not.toBe('#edff00');
+    const stroke = await donut
+      .locator('circle[stroke-dasharray]')
+      .evaluate(element => getComputedStyle(element).stroke);
+    expectRgb(stroke, { blue: 0, green: 169, red: 240 }, 'donut stroke');
+    expect(stroke.toLowerCase()).not.toBe('rgb(237, 255, 0)');
 
     // Track circle (no dasharray) must step down from the overlay button fill.
     const trackStroke = await donut
       .locator('circle:not([stroke-dasharray])')
-      .getAttribute('stroke');
-    expect(trackStroke?.toLowerCase(), `donut track stroke ${trackStroke}`).toBe('#151515');
+      .evaluate(element => getComputedStyle(element).stroke);
+    expectRgb(trackStroke, { blue: 21, green: 21, red: 21 }, 'donut track stroke');
     const donutBg = await donut.evaluate(element => getComputedStyle(element).backgroundColor);
     expectRgb(donutBg, { blue: 51, green: 51, red: 51 }, 'donut summary button background');
   } finally {

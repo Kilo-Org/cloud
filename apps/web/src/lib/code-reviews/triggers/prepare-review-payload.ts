@@ -1,3 +1,4 @@
+import { ensureGitLabReviewInstance } from '@/lib/code-reviews/platform/gitlab-access';
 /**
  * Prepare Code Review Payload
  *
@@ -13,7 +14,6 @@ import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
-import { generateCloudAgentWorkflowToken, TOKEN_EXPIRY } from '@kilocode/web-shared/lib/tokens';
 import {
   generateGitHubInstallationToken,
   findKiloReviewComment,
@@ -23,14 +23,26 @@ import {
   fetchGitHubRepositorySize,
 } from '@/lib/integrations/platforms/github/adapter';
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
+import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
+import { gitHubEgressFetchForInstallation } from '@/lib/integrations/platforms/github/egress';
 import type {
   ReviewAgentSelection,
   ReviewAgentsConfig,
 } from '@kilocode/worker-utils/review-agents';
 import type { RuntimeAgentInput } from '@kilocode/worker-utils/cloud-agent-next-client';
-import type { GateThreshold } from '@kilocode/app-shared/code-review';
+import {
+  sandboxAllocationSchema,
+  type SandboxAllocation,
+} from '@kilocode/worker-utils/sandbox-allocation';
+import {
+  buildGitLabReviewProjectAccessTokenMaintainerRoleMessage,
+  type GateThreshold,
+} from '@kilocode/app-shared/code-review';
 import { enabledSpecialists, isCouncilActive } from '@kilocode/worker-utils/code-review-council';
-import { DEFAULT_COUNCIL_AGGREGATION_STRATEGY } from '@kilocode/db/schema-types';
+import {
+  CODE_REVIEW_SANDBOX_ALLOCATIONS,
+  DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
+} from '@kilocode/db/schema-types';
 import {
   buildCouncilOrchestratorPrompt,
   buildCouncilRuntimeAgents,
@@ -44,11 +56,10 @@ import {
   fetchGitLabRootTextFileAtRef,
   fetchGitLabRepositorySize,
 } from '@/lib/integrations/platforms/gitlab/adapter';
-import {
-  getOrCreateProjectAccessToken,
-  type GitLabIntegrationMetadata,
-} from '@/lib/integrations/gitlab-service';
+import { buildGitLabMergeRequestUrl } from '@/lib/integrations/platforms/gitlab/instance-url';
+import { getOrCreateProjectAccessToken } from '@/lib/integrations/gitlab-service';
 import { isGitLabReconnectRequiredError } from '@/lib/integrations/platforms/gitlab/credential-errors';
+import { GitLabReviewCredentialRejectedError } from '../errors';
 import type {
   ExistingReviewState,
   InlineComment,
@@ -56,13 +67,16 @@ import type {
   GitLabDiffContext,
 } from '../prompts/generate-prompt';
 import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
+import { findGitHubRepositoryIdForReview } from '@/lib/integrations/github/review-repository-assignments';
 import { resolveReviewProviderIntegration } from '../provider-integration';
 import {
   getCodeReviewById,
   findPreviousCompletedReview,
   updatePreviousReviewSummary,
   updateRepositoryReviewInstructionsMetadata,
+  type PreviousReviewLookupOptions,
 } from '../db/code-reviews';
+import type { GitLabLegacyReviewIdentity } from '../db/gitlab-review-identity';
 import { DEFAULT_CODE_REVIEW_MODEL, DEFAULT_CODE_REVIEW_MODE } from '../core/constants';
 import type { Owner } from '../core';
 import { generateReviewPrompt } from '../prompts/generate-prompt';
@@ -73,10 +87,14 @@ import {
   warnExceptInTest,
 } from '@kilocode/web-shared/lib/utils.server';
 import type { CodeReviewPlatform } from '../core/schemas';
+import { REVIEW_INSTRUCTIONS_FILE } from '../prompts/repository-review-instructions';
 import {
-  normalizeRepositoryReviewInstructions,
-  REVIEW_INSTRUCTIONS_FILE,
-} from '../prompts/repository-review-instructions';
+  MAX_REVIEW_GUIDELINE_IMPORTS,
+  resolveReviewGuidelines,
+  unusedRepositoryReviewInstructionsLookup,
+  type RepositoryReviewInstructionsLookup,
+} from '../resolve-review-guidelines';
+import { ReviewGuidelineSourceRepositoriesSchema } from '@kilocode/db/schema-types';
 import { getCurrentReviewSummaryForContext } from '../summary/history';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import {
@@ -84,12 +102,20 @@ import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
+import { getGitLabMergeRequestCheckoutRef } from '@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-checkout-ref';
 import { getManualCodeReviewConfig } from '../manual-config';
-import { prepareCloudAgentWorkflowUser } from '@/lib/auth/cloud-agent-workflow-user';
+import { manualThreadResolutionRefusal } from '../thread-resolution/manual-eligibility';
+import { THREAD_RESOLUTION_EVENTS } from '../thread-resolution/events';
+import { mintCodeReviewWorkflowToken } from '../workflow-token';
+import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
+import type { PlatformIntegration } from '@kilocode/db/schema';
+import type { CodeReviewThreadResolutionBinding } from '@kilocode/db/schema-types';
+import { buildThreadResolutionBinding } from '../thread-resolution/binding';
 
 const BitbucketWorkspaceSlugSchema = z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/);
 const BitbucketRepositorySlugSchema = z.string().regex(/^[A-Za-z0-9_.-]+$/);
 const BitbucketHeadShaSchema = z.string().regex(/^[0-9a-f]{40}$/);
+const GitHubHeadShaSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
 const BitbucketCachedRepositoriesSchema = z.array(
   z
     .object({
@@ -129,6 +155,13 @@ export type SessionInput = {
   githubToken?: string;
   /** GitHub pull request number the review must publish its summary to. */
   githubPullRequestNumber?: number;
+  /** Exact GitHub pull request head commit recorded for the review. */
+  githubExpectedHeadSha?: string;
+  /** GitHub integration the session must authorize through (delegated reviews). */
+  githubIntegrationId?: string;
+  githubAccessPurpose?: 'workflow' | 'agent';
+  /** GitLab merge request IID the review must publish its summary to. */
+  gitlabMergeRequestIid?: number;
   /** Generic git token for authentication (for GitLab and other platforms) */
   gitToken?: string;
   /** Git platform type for correct token/env var handling */
@@ -146,7 +179,32 @@ export type SessionInput = {
   runtimeAgents?: RuntimeAgentInput[];
   /** Session environment variables, e.g. the publication self-check opt-in. */
   envVars?: Record<string, string>;
+  /**
+   * Organization only: the compute allocation this review runs on. Absent means
+   * the dedicated Kilo review container.
+   */
+  sandboxAllocation?: SandboxAllocation;
 };
+
+/**
+ * The organization setting this review dispatches with. Personal owners never
+ * carry one, even if a stored row somehow names a value. A retired stored value
+ * (Vercel) is omitted, so the review and its follow-ups use the default compute
+ * and a follow-up can reuse the session.
+ */
+function savedReviewSandboxAllocation(
+  owner: Owner,
+  config: Record<string, unknown> | CodeReviewAgentConfig
+): SandboxAllocation | undefined {
+  if (owner.type !== 'org') return undefined;
+  const parsed = sandboxAllocationSchema.safeParse(
+    (config as { sandbox_allocation?: unknown }).sandbox_allocation
+  );
+  return parsed.success &&
+    (CODE_REVIEW_SANDBOX_ALLOCATIONS as readonly string[]).includes(parsed.data)
+    ? parsed.data
+    : undefined;
+}
 
 /**
  * Review agent selection wire contract shared with the code-review Worker. Defined once
@@ -174,6 +232,13 @@ export type CodeReviewPayload = {
    * and in-flight compatibility.
    */
   reviewAgents: ReviewAgentsConfig;
+  /**
+   * The dispatch-time binding the completion callback may resolve fixed threads
+   * against: an automatic follow-up, or a manual run that publishes to a GitHub
+   * pull request. Absent when the setting is off, the run is Kilo-only or a
+   * manual GitLab review, or the provider cannot prove ownership.
+   */
+  threadResolution?: CodeReviewThreadResolutionBinding;
 };
 
 /**
@@ -194,7 +259,6 @@ export async function prepareReviewPayload(
   });
 
   try {
-    // 1. Get the review from DB
     const review = await getCodeReviewById(reviewId);
     if (!review) {
       throw new Error(`Review ${reviewId} not found`);
@@ -203,7 +267,28 @@ export async function prepareReviewPayload(
     const manualConfig = getManualCodeReviewConfig(review);
     const outputMode = manualConfig?.outputMode ?? 'provider';
     const config = manualConfig?.agentConfig ?? (agentConfig.config as CodeReviewAgentConfig);
+    // Compute comes from the persisted owner setting, never from a per-run
+    // manual override, and never for a personal owner.
+    const sandboxAllocation = savedReviewSandboxAllocation(owner, agentConfig.config);
     const shouldUseReviewMd = outputMode === 'provider' && config.disable_review_md === false;
+    const guidelineConfig =
+      manualConfig && shouldUseReviewMd && platform === 'github'
+        ? (
+            await getAgentConfigForOwner(owner, 'code_review', platform).catch(error => {
+              warnExceptInTest(
+                '[prepareReviewPayload] Guideline allowlist lookup failed; imports disabled',
+                {
+                  error: getReviewInstructionsFetchErrorMetadata(error),
+                }
+              );
+              return null;
+            })
+          )?.config
+        : agentConfig.config;
+    const allowedRepositories = ReviewGuidelineSourceRepositoriesSchema.safeParse(
+      guidelineConfig?.review_guideline_source_repositories ?? []
+    );
+    const guidelineSources = allowedRepositories.success ? allowedRepositories.data : [];
 
     logExceptInTest('[prepareReviewPayload] Found review in DB', {
       reviewId,
@@ -215,7 +300,6 @@ export async function prepareReviewPayload(
       headRef: review.head_ref,
     });
 
-    // 2. Get the user by userId
     const [user] = await db
       .select()
       .from(kilocode_users)
@@ -311,15 +395,7 @@ export async function prepareReviewPayload(
             expectedHeadSha: expectedHeadSha.data,
           }
         );
-        const authToken = generateCloudAgentWorkflowToken(
-          await prepareCloudAgentWorkflowUser(user),
-          {
-            organizationId: owner.type === 'org' ? owner.id : undefined,
-            tokenSource: 'code-review',
-            botId: 'reviewer',
-            expiresIn: TOKEN_EXPIRY.default,
-          }
-        );
+        const authToken = await mintCodeReviewWorkflowToken(user, owner);
         // Single source for the standard reviewer's model so the session input and the
         // forward-shaped `reviewAgents[0]` can never drift apart.
         const standardModel = config.model_slug || DEFAULT_CODE_REVIEW_MODEL;
@@ -339,6 +415,7 @@ export async function prepareReviewPayload(
           bitbucketIntegrationId: integration.id,
           bitbucketPullRequestId: review.pr_number,
           bitbucketExpectedHeadSha: expectedHeadSha.data,
+          ...(sandboxAllocation ? { sandboxAllocation } : {}),
         };
 
         // Forward-shaped agent selections, built for every review (see GitHub/GitLab
@@ -383,15 +460,16 @@ export async function prepareReviewPayload(
       }
     }
 
-    // 3. Get platform token and build review state based on platform
     let githubToken: string | undefined;
     let gitlabToken: string | undefined;
     let gitlabInstanceUrl: string | undefined;
+    let gitLabLegacyReview: GitLabLegacyReviewIdentity | undefined;
     let existingReviewState: ExistingReviewState | null = null;
     let summaryObservation: { observed: boolean; body: string | null } | null = null;
     let gitlabContext: GitLabDiffContext | undefined;
     let repositoryReviewInstructionsLookup = unusedRepositoryReviewInstructionsLookup();
     let repositorySize: string | null = null;
+    let providerIntegration: PlatformIntegration | null = null;
 
     if (outputMode === 'provider') {
       requireProviderIntegrationId(review.platform_integration_id, reviewId);
@@ -400,22 +478,30 @@ export async function prepareReviewPayload(
       if (!integration) {
         throw new Error(`Provider Code Reviewer job ${reviewId} integration is unavailable`);
       }
+      providerIntegration = integration;
 
       if (platform === 'github' && integration?.platform_installation_id) {
         const installationId = integration.platform_installation_id;
-        // Use the stored app type (defaults to 'standard' for existing integrations)
         const appType: GitHubAppType = integration.github_app_type || 'standard';
         // GitHub: Use installation token. Auth failures here (e.g. IP allow list
         // blocking, suspended/uninstalled app) are hard failures: without a token
         // we cannot clone private repos or post review comments. Let the error
         // propagate so the user sees a meaningful failure on the review.
-        const tokenData = await generateGitHubInstallationToken(
-          installationId,
-          appType,
-          integration.id
-        );
+        const tokenData =
+          integration.github_connection_role === 'agent_only'
+            ? await generateGitHubInstallationToken(
+                installationId,
+                appType,
+                integration.id,
+                'code_review',
+                undefined,
+                (await findGitHubRepositoryIdForReview(integration, review.repo_full_name)) ??
+                  undefined
+              )
+            : await generateGitHubInstallationToken(installationId, appType, integration.id);
         const installationToken = tokenData.token;
         githubToken = installationToken;
+        const egress = await gitHubEgressFetchForInstallation(installationId);
         const [repoOwner, repoName] = review.repo_full_name.split('/');
 
         try {
@@ -423,6 +509,7 @@ export async function prepareReviewPayload(
             token: installationToken,
             owner: repoOwner,
             repo: repoName,
+            egress,
           });
           logExceptInTest('[prepareReviewPayload] Repository size lookup complete', {
             platform,
@@ -444,6 +531,9 @@ export async function prepareReviewPayload(
                 platform,
                 repoFullName: review.repo_full_name,
                 baseRef: review.base_ref,
+                allowedRepositories: guidelineSources,
+                githubToken: installationToken,
+                githubEgress: egress,
                 fetchInstructions: () =>
                   fetchGitHubRootTextFileAtRef({
                     token: installationToken,
@@ -451,6 +541,7 @@ export async function prepareReviewPayload(
                     repo: repoName,
                     path: REVIEW_INSTRUCTIONS_FILE,
                     ref: review.base_ref,
+                    egress,
                   }),
               })
             : undefined;
@@ -466,7 +557,6 @@ export async function prepareReviewPayload(
           );
         }
 
-        // Build complete review state for intelligent update/create decisions
         const summaryLookup = findKiloReviewComment(
           installationId,
           repoOwner,
@@ -475,7 +565,6 @@ export async function prepareReviewPayload(
           appType
         );
         try {
-          // Fetch all state in parallel for efficiency
           const [summaryComment, inlineComments, headCommitSha, reviewInstructions] =
             await Promise.all([
               summaryLookup,
@@ -518,19 +607,16 @@ export async function prepareReviewPayload(
         // PrAT is required for cloning private repos and for the glab CLI.
         // Unlike GitHub, we cannot fall back to no-token for GitLab private repos,
         // so auth errors here are hard failures that must propagate.
-        const metadata = integration.metadata as GitLabIntegrationMetadata | null;
-        gitlabInstanceUrl = (metadata?.gitlab_instance_url || 'https://gitlab.com').replace(
-          /\/+$/,
-          ''
-        );
-        const instanceUrl = gitlabInstanceUrl;
+        const instanceUrl = await ensureGitLabReviewInstance(integration, review);
+        if (!instanceUrl)
+          throw new Error('GitLab review instance is unknown or no longer connected');
+        gitlabInstanceUrl = instanceUrl;
 
         logExceptInTest('[prepareReviewPayload] GitLab integration found', {
           integrationId: integration.id,
           instanceUrl,
         });
 
-        // Get or create Project Access Token (PrAT) for all GitLab operations
         const projectId = review.platform_project_id;
 
         if (!projectId) {
@@ -538,6 +624,13 @@ export async function prepareReviewPayload(
             `GitLab code review requires platform_project_id. ` +
               `Review ${reviewId} for ${review.repo_full_name} is missing this field.`
           );
+        }
+        if (manualConfig === null && review.provider_repository_id === null) {
+          gitLabLegacyReview = {
+            platformIntegrationId: integration.id,
+            platformProjectId: projectId,
+            prUrl: buildGitLabMergeRequestUrl(instanceUrl, review.repo_full_name, review.pr_number),
+          };
         }
 
         try {
@@ -552,16 +645,14 @@ export async function prepareReviewPayload(
           });
         } catch (pratError) {
           if (isGitLabReconnectRequiredError(pratError)) {
-            throw new Error(
-              `GitLab rejected the connected credential while preparing this review of ` +
-                `${review.repo_full_name}. Reconnect the GitLab integration, then retry.`
-            );
+            throw new GitLabReviewCredentialRejectedError(integration.id, review.repo_full_name);
           }
           if (pratError instanceof GitLabProjectAccessTokenPermissionError) {
             throw new Error(
-              `Cannot create Project Access Token for GitLab code review. ` +
-                `You need Maintainer role or higher on project ${review.repo_full_name}. ` +
-                `Error: ${pratError.message}`
+              buildGitLabReviewProjectAccessTokenMaintainerRoleMessage(
+                review.repo_full_name,
+                pratError.message
+              )
             );
           }
           throw new Error(
@@ -607,13 +698,10 @@ export async function prepareReviewPayload(
             })
           : undefined;
 
-        // Build complete review state for GitLab (using PrAT for reading)
         const mrIid = review.pr_number;
-        // Use repo_full_name as the project path for GitLab API calls
         const repoPath = review.repo_full_name;
         const summaryLookup = findKiloReviewNote(gitlabToken, repoPath, mrIid, instanceUrl);
         try {
-          // Fetch all state in parallel for efficiency (using PrAT)
           const [summaryNote, inlineComments, headCommitSha, diffRefs, reviewInstructions] =
             await Promise.all([
               summaryLookup,
@@ -625,12 +713,10 @@ export async function prepareReviewPayload(
             ]);
           repositoryReviewInstructionsLookup = reviewInstructions;
 
-          // Convert GitLab note format to common format
           const summaryComment = summaryNote
             ? { commentId: summaryNote.noteId, body: summaryNote.body }
             : null;
 
-          // Convert GitLab inline comments to common format
           const convertedInlineComments = inlineComments.map(c => ({
             id: c.id,
             path: c.path,
@@ -647,7 +733,6 @@ export async function prepareReviewPayload(
           );
           summaryObservation = { observed: true, body: summaryNote?.body ?? null };
 
-          // Store GitLab diff context for prompt generation
           gitlabContext = {
             baseSha: diffRefs.baseSha,
             startSha: diffRefs.startSha,
@@ -686,27 +771,38 @@ export async function prepareReviewPayload(
     }
 
     // 4. Check for previous completed review (incremental review optimization).
-    // Keep previousHeadSha for prompt diff context, but disable GitHub session
-    // continuation because sendMessageV2 does not refetch refs/pull/<n>/head.
+    // Keep previousHeadSha for prompt diff context, but disable session continuation
+    // for synthetic review refs: sendMessageV2 does not refetch refs/pull/<n>/head
+    // or refs/merge-requests/<iid>/head.
+    const findPriorReview = (options: PreviousReviewLookupOptions = {}) =>
+      findPreviousCompletedReview(
+        {
+          owner,
+          platform,
+          repoFullName: review.repo_full_name,
+          prNumber: review.pr_number,
+          ...(platform === PLATFORM.GITLAB
+            ? {
+                providerRepositoryId: review.provider_repository_id,
+                gitLabInstanceUrl: gitlabInstanceUrl,
+                gitLabLegacyReview,
+              }
+            : {}),
+          platformIntegrationId: requireProviderIntegrationId(
+            review.platform_integration_id,
+            reviewId
+          ),
+        },
+        existingReviewState?.headCommitSha ?? review.head_sha,
+        options
+      );
+
     let previousHeadSha: string | null = null;
     let previousCloudAgentSessionId: string | undefined;
     try {
-      const previousReview =
-        manualConfig === null
-          ? await findPreviousCompletedReview(
-              {
-                owner,
-                platform,
-                repoFullName: review.repo_full_name,
-                prNumber: review.pr_number,
-                platformIntegrationId: requireProviderIntegrationId(
-                  review.platform_integration_id,
-                  reviewId
-                ),
-              },
-              existingReviewState?.headCommitSha ?? review.head_sha
-            )
-          : null;
+      // A manual run always reviews the full change; only an automatic follow-up
+      // continues from the previous review.
+      const previousReview = manualConfig === null ? await findPriorReview() : null;
       previousHeadSha = previousReview?.head_sha ?? null;
 
       if (previousReview?.session_id) {
@@ -722,7 +818,17 @@ export async function prepareReviewPayload(
             );
             break;
           case PLATFORM.GITLAB:
-            previousCloudAgentSessionId = previousReview.session_id;
+            // A merge-request ref is a synthetic ref with no tracking branch, so a
+            // reused session cannot refresh it. The prompt diffs the previous head
+            // against a fresh checkout instead.
+            logExceptInTest(
+              '[prepareReviewPayload] Disabling GitLab session continuation for merge-request-ref checkout safety',
+              {
+                reviewId,
+                previousCloudAgentSessionId: previousReview.session_id,
+                upstreamBranch: getGitLabMergeRequestCheckoutRef(review.pr_number),
+              }
+            );
             break;
         }
       }
@@ -755,6 +861,62 @@ export async function prepareReviewPayload(
       );
     }
 
+    // 4b. Bind fixed-thread resolution for an opt-in automatic follow-up, or for
+    // a manual review that publishes to GitHub. A Kilo-only or GitLab manual run
+    // binds nothing. The binding pins this attempt's head and the prior reviewed
+    // head; the completion callback can resolve only a thread from this shortlist.
+    let threadResolutionPreviousHeadSha = previousHeadSha;
+    let threadResolutionConfig: CodeReviewAgentConfig | null = config;
+    if (manualConfig !== null && manualThreadResolutionRefusal(review) === null) {
+      // A manual review carries the settings from creation in its prompt. Thread
+      // resolution follows the owner's current settings instead, so a repository
+      // or branch removed after the review was queued cannot bind.
+      const currentConfig = await getAgentConfigForOwner(owner, 'code_review', platform)
+        .then(current => current?.config as CodeReviewAgentConfig | undefined)
+        .catch(() => undefined);
+      if (currentConfig?.auto_resolve_fixed_threads !== true) {
+        threadResolutionConfig = null;
+        logExceptInTest(THREAD_RESOLUTION_EVENTS.bindingSkipped, {
+          reviewId,
+          platform,
+          reason: currentConfig ? 'setting_off' : 'owner_config_unavailable',
+        });
+      } else {
+        threadResolutionConfig = currentConfig;
+        try {
+          // This attempt is the review at the current head, so its prior head is
+          // the latest completed review at a different head. A prior manual review
+          // counts: it can be the one that published the threads.
+          threadResolutionPreviousHeadSha =
+            (await findPriorReview({ includeManualReviews: true }))?.head_sha ?? null;
+        } catch (error) {
+          // Non-critical: without a prior head the review resolves nothing.
+          threadResolutionPreviousHeadSha = null;
+          logExceptInTest(THREAD_RESOLUTION_EVENTS.bindingSkipped, {
+            reviewId,
+            platform,
+            reason: 'prior_head_lookup_failed',
+            error,
+          });
+        }
+      }
+    }
+
+    const threadResolution =
+      providerIntegration && threadResolutionPreviousHeadSha && threadResolutionConfig
+        ? await buildThreadResolutionBinding({
+            review,
+            config: threadResolutionConfig,
+            isManualReview: manualConfig !== null,
+            previousHeadSha: threadResolutionPreviousHeadSha,
+            integration: providerIntegration,
+            gitlab:
+              platform === PLATFORM.GITLAB && gitlabToken && gitlabInstanceUrl
+                ? { accessToken: gitlabToken, instanceUrl: gitlabInstanceUrl }
+                : undefined,
+          })
+        : null;
+
     await Promise.all([
       updatePreviousReviewSummary(reviewId, {
         body: summaryObservation
@@ -767,16 +929,11 @@ export async function prepareReviewPayload(
         used: repositoryReviewInstructionsLookup.used,
         ref: repositoryReviewInstructionsLookup.ref,
         truncated: repositoryReviewInstructionsLookup.truncated,
+        imports: repositoryReviewInstructionsLookup.imports,
       }),
     ]);
 
-    // 5. Generate auth token for cloud agent with bot identifier
-    const authToken = generateCloudAgentWorkflowToken(await prepareCloudAgentWorkflowUser(user), {
-      organizationId: owner.type === 'org' ? owner.id : undefined,
-      tokenSource: 'code-review',
-      botId: 'reviewer',
-      expiresIn: TOKEN_EXPIRY.default,
-    });
+    const authToken = await mintCodeReviewWorkflowToken(user, owner);
 
     // A council run replaces the standard sub-agent sharding policy with a coordinator
     // contract (one sub-agent per specialist, no self-review), so the base prompt must OMIT
@@ -786,7 +943,6 @@ export async function prepareReviewPayload(
     const councilConfig = config.council;
     const councilActive = review.review_type === 'council' && isCouncilActive(councilConfig);
 
-    // 6. Generate dynamic review prompt
     const { prompt, version } = await generateReviewPrompt(
       config,
       review.repo_full_name,
@@ -802,6 +958,7 @@ export async function prepareReviewPayload(
         outputMode,
         expectedHeadSha: review.head_sha,
         omitSubAgentGuidance: councilActive,
+        threadResolutionCandidates: threadResolution?.candidates ?? null,
       }
     );
 
@@ -813,17 +970,17 @@ export async function prepareReviewPayload(
       hasRepositoryReviewInstructions: repositoryReviewInstructionsLookup.used,
     });
 
-    // 7. Prepare session input
     // Note: cloud-agent automatically sets GH_TOKEN/GITLAB_TOKEN from token parameters
-    // Build platform-specific session input
-    // GitHub: uses githubRepo (owner/repo format) + githubToken
-    // GitLab: uses gitUrl (full HTTPS URL) + gitToken
     const variant = config.thinking_effort ?? undefined;
     // Single source for the standard reviewer's model so the session input and the
     // forward-shaped `reviewAgents[0]` can never drift apart.
     const standardModel = config.model_slug || DEFAULT_CODE_REVIEW_MODEL;
     const gateThreshold = config.gate_threshold ?? 'off';
     const githubCheckoutRef = getGitHubPullRequestCheckoutRef(review.pr_number);
+    const githubExpectedHeadSha = GitHubHeadShaSchema.safeParse(review.head_sha);
+    // GitLab keeps the merge-request ref after the source branch is deleted, so a
+    // review still checks out when the branch disappeared before dispatch.
+    const gitlabCheckoutRef = getGitLabMergeRequestCheckoutRef(review.pr_number);
     const sessionInput: SessionInput =
       outputMode === 'kilo'
         ? {
@@ -837,26 +994,38 @@ export async function prepareReviewPayload(
             model: standardModel,
             variant,
             upstreamBranch: review.head_ref,
+            ...(sandboxAllocation ? { sandboxAllocation } : {}),
           }
         : platform === 'gitlab'
           ? {
-              // GitLab: use full git URL for cloning
               gitUrl: `${gitlabInstanceUrl || 'https://gitlab.com'}/${review.repo_full_name}.git`,
               gitToken: gitlabToken,
               platform: 'gitlab',
+              // Trusted launch metadata: the merge request this review publishes
+              // its summary to. Never inferred from the prompt.
+              gitlabMergeRequestIid: review.pr_number,
               kilocodeOrganizationId: owner.type === 'org' ? owner.id : undefined,
               prompt,
               mode: DEFAULT_CODE_REVIEW_MODE as 'code',
               model: standardModel,
               variant,
-              upstreamBranch: review.head_ref,
+              upstreamBranch: gitlabCheckoutRef,
               ...(gateThreshold !== 'off' ? { gateThreshold } : {}),
+              ...(sandboxAllocation ? { sandboxAllocation } : {}),
             }
           : {
-              // GitHub: use owner/repo format
               githubRepo: review.repo_full_name,
               githubToken,
               githubPullRequestNumber: review.pr_number,
+              ...(githubExpectedHeadSha.success
+                ? { githubExpectedHeadSha: githubExpectedHeadSha.data }
+                : {}),
+              ...(providerIntegration?.github_connection_role === 'agent_only'
+                ? {
+                    githubIntegrationId: providerIntegration.id,
+                    githubAccessPurpose: 'agent' as const,
+                  }
+                : {}),
               platform: 'github',
               kilocodeOrganizationId: owner.type === 'org' ? owner.id : undefined,
               prompt,
@@ -865,6 +1034,7 @@ export async function prepareReviewPayload(
               variant,
               upstreamBranch: githubCheckoutRef,
               ...(gateThreshold !== 'off' ? { gateThreshold } : {}),
+              ...(sandboxAllocation ? { sandboxAllocation } : {}),
             };
 
     // Council fork: a council run delegates to one sub-agent per specialist (each on its
@@ -915,7 +1085,6 @@ export async function prepareReviewPayload(
       });
     }
 
-    // Log the session input for GitLab
     if (platform === 'gitlab') {
       logExceptInTest('[prepareReviewPayload] GitLab session input prepared', {
         gitUrl: sessionInput.gitUrl,
@@ -935,7 +1104,6 @@ export async function prepareReviewPayload(
       });
     }
 
-    // 8. Build complete payload
     const payload: CodeReviewPayload = {
       reviewId,
       authToken,
@@ -944,6 +1112,7 @@ export async function prepareReviewPayload(
       previousCloudAgentSessionId,
       repositorySize,
       reviewAgents,
+      ...(threadResolution ? { threadResolution } : {}),
     };
 
     logExceptInTest('[prepareReviewPayload] Prepared payload', {
@@ -952,7 +1121,11 @@ export async function prepareReviewPayload(
       owner,
       repositorySize,
       sessionInput: {
-        ...sessionInput,
+        githubRepo: sessionInput.githubRepo,
+        gitUrl: sessionInput.gitUrl,
+        platform: sessionInput.platform,
+        model: sessionInput.model,
+        upstreamBranch: sessionInput.upstreamBranch,
         githubToken: sessionInput.githubToken ? '***' : undefined, // Redact token
         gitToken: sessionInput.gitToken ? '***' : undefined, // Redact token
         promptLength: sessionInput.prompt.length,
@@ -961,6 +1134,22 @@ export async function prepareReviewPayload(
 
     return payload;
   } catch (error) {
+    if (error instanceof GitLabReviewCredentialRejectedError) {
+      // The connection's GitLab credential no longer works. The owner fixes this by
+      // reconnecting, so it is an expected customer-side outcome: log it once with
+      // its reason and keep it out of Sentry. Every other prepare failure stays
+      // reported below.
+      logExceptInTest('[prepareReviewPayload] GitLab credential rejected', {
+        reviewId,
+        platform,
+        ownerType: owner.type,
+        ownerId: owner.id,
+        integrationId: error.integrationId,
+        repoFullName: error.repoFullName,
+        reason: error.reason,
+      });
+      throw error;
+    }
     errorExceptInTest('[prepareReviewPayload] Error preparing payload:', error);
     captureException(error, {
       tags: {
@@ -982,13 +1171,6 @@ export async function prepareReviewPayload(
   }
 }
 
-type RepositoryReviewInstructionsLookup = {
-  content: string | null;
-  used: boolean;
-  ref: string | null;
-  truncated: boolean;
-};
-
 /**
  * Every provider call for a review uses that review's platform integration, so
  * resolve it once and treat a missing value as a job error.
@@ -1000,38 +1182,53 @@ function requireProviderIntegrationId(integrationId: string | null, reviewId: st
   return integrationId;
 }
 
-function unusedRepositoryReviewInstructionsLookup(): RepositoryReviewInstructionsLookup {
-  return { content: null, used: false, ref: null, truncated: false };
-}
-
 async function fetchRepositoryReviewInstructions(params: {
   platform: CodeReviewPlatform;
   repoFullName: string;
   baseRef: string;
   fetchInstructions: () => Promise<string | null>;
+  allowedRepositories?: readonly string[];
+  githubToken?: string;
+  /** Sends imported guideline reads through the shared egress; absent keeps the direct path. */
+  githubEgress?: GitHubEgressFetch | null;
 }): Promise<RepositoryReviewInstructionsLookup> {
   try {
     const rawInstructions = await params.fetchInstructions();
-    const normalized = normalizeRepositoryReviewInstructions(rawInstructions);
+    const resolved = await resolveReviewGuidelines({
+      rawContent: rawInstructions,
+      platform: params.platform,
+      repository: params.repoFullName,
+      baseRef: params.baseRef,
+      allowedRepositories: params.allowedRepositories ?? [],
+      githubToken: params.githubToken,
+      ...(params.githubEgress === undefined ? {} : { githubFetch: params.githubEgress }),
+    });
 
     logExceptInTest('[prepareReviewPayload] REVIEW.md lookup complete', {
       platform: params.platform,
       repoFullName: params.repoFullName,
       baseRef: params.baseRef,
-      found: !!normalized,
-      truncated: normalized?.truncated ?? false,
+      found: resolved.used,
+      truncated: resolved.truncated,
+      importCount: resolved.imports.length,
     });
 
-    if (!normalized) {
-      return unusedRepositoryReviewInstructionsLookup();
+    const failedImports = resolved.imports.filter(
+      entry => entry.status !== 'imported' && entry.status !== 'dropped_budget'
+    );
+    if (failedImports.length > 0) {
+      warnExceptInTest('[prepareReviewPayload] Review guideline imports not applied', {
+        platform: params.platform,
+        repoFullName: params.repoFullName,
+        baseRef: params.baseRef,
+        failedImportCount: failedImports.length,
+        failedImports: failedImports
+          .slice(0, MAX_REVIEW_GUIDELINE_IMPORTS)
+          .map(({ source, sha, status }) => ({ source: source.slice(0, 200), sha, status })),
+      });
     }
 
-    return {
-      content: normalized.content,
-      used: true,
-      ref: params.baseRef,
-      truncated: normalized.truncated,
-    };
+    return resolved;
   } catch (error) {
     warnExceptInTest('[prepareReviewPayload] REVIEW.md lookup failed; using default guidance', {
       platform: params.platform,
@@ -1074,7 +1271,6 @@ function buildReviewState(
   inlineComments: InlineComment[],
   headCommitSha: string
 ): ExistingReviewState {
-  // Determine previous status from summary body
   let previousStatus: PreviousReviewStatus = 'no-review';
   if (summaryComment) {
     const currentSummary = getCurrentReviewSummaryForContext(summaryComment.body);

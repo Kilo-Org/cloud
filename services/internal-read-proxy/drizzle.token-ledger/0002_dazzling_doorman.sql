@@ -1,0 +1,2 @@
+CREATE INDEX `idx_read_proxy_token_subject_service_created_token` ON `read_proxy_token` (`subject`,`service`,`created_at`,`token_id`);--> statement-breakpoint
+CREATE INDEX `idx_read_proxy_token_subject_created_token` ON `read_proxy_token` (`subject`,`created_at`,`token_id`);

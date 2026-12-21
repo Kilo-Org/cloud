@@ -226,9 +226,7 @@ describe('session-user-titles durable record', () => {
     await __flushUserSessionTitlesWritesForTests();
 
     expect(kvMock.getItem).toHaveBeenCalledTimes(2);
-    // The blob keeps both persisted entries and adds this run's title, instead
-    // of being replaced by a blob rebuilt from the map the failed read left
-    // empty. Map order is not the record's contract, so compare contents.
+    // Map order is not the record's contract, so compare contents.
     const stored = storedBlobEntries();
     expect(stored).toHaveLength(3);
     expect(stored).toEqual(
@@ -237,6 +235,28 @@ describe('session-user-titles durable record', () => {
     expect(getUserSessionTitle('ses-a')).toBe(PLACEHOLDER);
     // The retried read succeeded, so it reported nothing further.
     expect(events).toHaveLength(1);
+  });
+
+  it('defers a locked keychain read without reporting or replacing the saved titles', async () => {
+    const existing = JSON.stringify([{ sessionId: 'ses-old', title: PLACEHOLDER }]);
+    kvStore.set(storageKey(USER_SESSION_TITLES_KEY, TITLES_ENTRY_KEY), existing);
+    const events: TelemetryEvent[] = [];
+    setTelemetrySink(event => {
+      events.push(event);
+    });
+    kvMock.getItem.mockRejectedValueOnce(
+      new Error(
+        "Calling the 'getValueWithKeyAsync' function has failed\n→ Caused by: User interaction is not allowed."
+      )
+    );
+
+    await __hydrateUserSessionTitlesForTests();
+    expect(events).toEqual([]);
+    expect(kvStore.get(storageKey(USER_SESSION_TITLES_KEY, TITLES_ENTRY_KEY))).toBe(existing);
+
+    rememberUserSessionTitle('ses-new', PLACEHOLDER);
+    await __flushUserSessionTitlesWritesForTests();
+    expect(getUserSessionTitle('ses-old')).toBe(PLACEHOLDER);
   });
 
   it('leaves the persisted blob alone while every read keeps failing', async () => {

@@ -1,4 +1,4 @@
-import { Effect, Layer, Stream } from 'effect';
+import { Effect, Fiber, Layer, Stream } from 'effect';
 import { expect, it } from 'vitest';
 import { ModelError, type ModelUsage } from '../../core/model.js';
 import { recordingStore, runWith } from '../../core/session-fixture.js';
@@ -86,10 +86,12 @@ const offering = (layers: Layer.Layer<SubagentContext>, extra: Partial<SubagentO
     ],
   });
 
-/**
- * One parent round in which the subagent takes two rounds of its own: it calls
- * its own tool, reads what the tool said, and only then answers.
- */
+/** Reports what a subagent finished with, into the list a test reads. */
+const reporting = (reports: SubagentReport[]) => ({
+  onFinished: (report: SubagentReport) => Effect.sync(() => void reports.push(report)),
+});
+
+/** One parent round where it calls its own tool, reads the result, then answers. */
 const twoRounds = () => {
   const reports: SubagentReport[] = [];
   const sub = under([
@@ -100,10 +102,7 @@ const twoRounds = () => {
   const ran = runWith({
     options,
     store: store.layer,
-    tools: offering(sub.layers, {
-      tools: ['look'],
-      onFinished: report => Effect.sync(() => void reports.push(report)),
-    }),
+    tools: offering(sub.layers, { tools: ['look'], ...reporting(reports) }),
     replies: [{ deltas: [], calls: [call], stop: 'tools' }, { deltas: ['nine, it says'] }],
     use: session =>
       Effect.gen(function* () {
@@ -148,9 +147,7 @@ it('counts the subagent’s tokens against the subagent, and hands them over', a
 
   const { value } = await runWith({
     options,
-    tools: offering(sub.layers, {
-      onFinished: report => Effect.sync(() => void reports.push(report)),
-    }),
+    tools: offering(sub.layers, reporting(reports)),
     replies: [
       { deltas: [], calls: [call], stop: 'tools', usage: { inputTokens: 11, outputTokens: 2 } },
       { deltas: ['nine, it says'], usage: { inputTokens: 12, outputTokens: 3 } },
@@ -163,18 +160,21 @@ it('counts the subagent’s tokens against the subagent, and hands them over', a
   expect(parent.inputTokens).toBe(23);
   expect(parent.outputTokens).toBe(5);
   /* The subagent's counts are its own, and reach the caller that asked. */
-  expect(reports).toMatchObject([{ said: 'nine', usage: { inputTokens: 40, outputTokens: 9 } }]);
+  expect(reports).toMatchObject([
+    { said: 'nine', answered: true, usage: { inputTokens: 40, outputTokens: 9 } },
+  ]);
   expect(reports[0]?.sessionId).not.toBe('');
 });
 
 it('hands the model a failed result when the subagent fails', async () => {
+  const reports: SubagentReport[] = [];
   const sub = under([
     { deltas: [], fail: new ModelError({ reason: 'transport', cause: 'no route' }) },
   ]);
 
   const { value } = await runWith({
     options,
-    tools: offering(sub.layers),
+    tools: offering(sub.layers, reporting(reports)),
     replies: [{ deltas: [], calls: [call], stop: 'tools' }, { deltas: ['I will do it myself'] }],
     use: session => Stream.runCollect(session.ask('how many files?')),
   });
@@ -184,14 +184,85 @@ it('hands the model a failed result when the subagent fails', async () => {
   /* The parent read what went wrong and carried on, which is the whole point of
      a failed result rather than a failed session. */
   expect(String(Reflect.get(result ?? {}, 'result'))).not.toBe('');
+  expect(reports).toMatchObject([{ said: '', answered: false }]);
+});
+
+it('hands over the tokens already spent when a later subagent round fails', async () => {
+  const reports: SubagentReport[] = [];
+  const sub = under([
+    {
+      deltas: ['looking'],
+      calls: [{ id: 'sc_1', name: 'look', arguments: '{}' }],
+      stop: 'tools',
+      usage: { inputTokens: 40, outputTokens: 9 },
+    },
+    {
+      deltas: ['almost there'],
+      fail: new ModelError({ reason: 'transport', cause: 'no route' }),
+    },
+  ]);
+
+  const { value } = await runWith({
+    options,
+    tools: offering(sub.layers, { tools: ['look'], ...reporting(reports) }),
+    replies: [{ deltas: [], calls: [call], stop: 'tools' }, { deltas: ['I will do it myself'] }],
+    use: session => Stream.runCollect(session.ask('how many files?')),
+  });
+
+  expect(answered([...value])).toMatchObject([{ result: { callId: 'tc_1', failed: true } }]);
+  expect(reports).toMatchObject([
+    { said: '', answered: false, usage: { inputTokens: 40, outputTokens: 9 } },
+  ]);
+  expect(reports[0]?.sessionId).not.toBe('');
+});
+
+it('hands over the tokens already spent when the subagent is interrupted', async () => {
+  const reports: SubagentReport[] = [];
+  const sub = under([
+    {
+      deltas: ['looking'],
+      calls: [{ id: 'sc_1', name: 'look', arguments: '{}' }],
+      stop: 'tools',
+      usage: { inputTokens: 40, outputTokens: 9 },
+    },
+    { deltas: ['still thinking'], stall: true },
+  ]);
+  const tool = subagentTool(
+    {
+      system: 'You count things.',
+      model: 'claude-haiku-4-5',
+      tools: ['look'],
+      ...reporting(reports),
+    },
+    sub.layers
+  );
+  const plainCall = { ...call, arguments: '{"task":"count the files"}' };
+
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const running = yield* Effect.forkChild(tool.run(plainCall));
+      while (sub.model.calls.length < 2) {
+        yield* Effect.yieldNow;
+      }
+      yield* Fiber.interrupt(running);
+    })
+  );
+
+  expect(sub.model.calls).toHaveLength(2);
+  expect(reports).toHaveLength(1);
+  expect(reports).toMatchObject([
+    { said: '', answered: false, usage: { inputTokens: 40, outputTokens: 9 } },
+  ]);
+  expect(reports[0]?.sessionId).not.toBe('');
 });
 
 it('refuses a task it cannot read, without opening a session', async () => {
+  const reports: SubagentReport[] = [];
   const sub = under([{ deltas: ['never asked'] }]);
 
   const { value } = await runWith({
     options,
-    tools: offering(sub.layers),
+    tools: offering(sub.layers, reporting(reports)),
     replies: [
       { deltas: [], calls: [{ ...call, arguments: '{"job":"count","wait":true}' }], stop: 'tools' },
       { deltas: ['I will do it myself'] },
@@ -202,6 +273,7 @@ it('refuses a task it cannot read, without opening a session', async () => {
   expect(answered([...value])).toMatchObject([{ result: { failed: true } }]);
   /* Nothing was asked of the subagent's model, so nothing was spent on it. */
   expect(sub.model.calls).toHaveLength(0);
+  expect(reports).toHaveLength(0);
 });
 
 it('hands the task over and carries on, when the model says nothing', async () => {

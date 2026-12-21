@@ -1,6 +1,4 @@
 import {
-  getSandboxAllocation,
-  getSandboxAllocationResources,
   type SandboxDestination,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
@@ -13,6 +11,7 @@ const providerLabels: Record<SandboxDestination['provider']['id'], string> = {
   cloudflare: 'Cloudflare',
   'cloudflare-containers': 'Cloudflare Containers',
   vercel: 'Vercel',
+  'aws-ec2': 'AWS EC2',
 };
 
 const cloudflareServices: Partial<Record<SandboxDestination['instanceType'], string>> = {
@@ -34,6 +33,10 @@ const instanceLabels: Record<SandboxDestination['instanceType'], string> = {
   small: 'Small',
   large: 'Medium',
   default: 'Provider default',
+  'm7i.large': '2 vCPU · 8 GiB',
+  'c7i.large': '2 vCPU · 4 GiB',
+  'c7i.xlarge': '4 vCPU · 8 GiB',
+  'm7i.xlarge': '4 vCPU · 16 GiB',
 };
 
 export function formatSandboxProvider(provider: SandboxDestination['provider']): string {
@@ -45,33 +48,11 @@ export function formatSandboxProviderName(provider: SandboxDestination['provider
   return providerLabels[provider.id];
 }
 
-/**
- * Formats the Vercel BYOC resources from the shared allocation mapping.
- */
-function formatVercelCapacity(instanceType: 'small' | 'large'): string | null {
-  const resources = getSandboxAllocationResources(
-    getSandboxAllocation({ provider: { id: 'vercel', account: 'byoc' }, instanceType })
-  );
-  return resources
-    ? formatContainerCapacity({
-        vcpu: resources.vcpus,
-        memoryBytes: resources.memory * 1024 ** 2,
-      })
-    : null;
-}
-
 function sandboxDestinationCapacity(destination: SandboxDestination): string | null {
   const service = cloudflareServices[destination.instanceType];
   if (service) {
     const capacity = containerCapacityForService(service);
     return capacity ? formatContainerCapacity(capacity) : null;
-  }
-  const { instanceType } = destination;
-  if (
-    destination.provider.id === 'vercel' &&
-    (instanceType === 'small' || instanceType === 'large')
-  ) {
-    return formatVercelCapacity(instanceType);
   }
   return null;
 }

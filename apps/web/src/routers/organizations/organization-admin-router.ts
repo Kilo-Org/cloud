@@ -1,6 +1,11 @@
 import { creditManagerProcedure } from '@/lib/trpc/admin-procedures';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { hasActiveOrganizationModelPolicy } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
+import {
+  advanceOrganizationAuthorityVersion,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
 import { resolvePaidCreditPolicy } from '@kilocode/web-shared/lib/paidCreditPolicy';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
@@ -9,6 +14,7 @@ import { recordRefundDebtRepayment } from '@kilocode/db/credit-refund-repayments
 import {
   organizations,
   organization_memberships,
+  organization_sso_domains,
   kilocode_users,
   organization_seats_purchases,
   credit_transactions,
@@ -45,19 +51,39 @@ import {
   createOrganization,
   getOrganizationById,
   addUserToOrganization,
+  clearOrganizationMembershipRemoval,
+  lockOrganizationMembershipMutation,
   markOrganizationAsDeleted,
   mutateOrganizationSettings,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { OrganizationRoleSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { hasVisibleText } from '@kilocode/app-shared/text';
-import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
+import {
+  getOrCreateStripeCustomerIdForOrganization,
+  syncOrganizationStripeRootMetadata,
+} from '@/lib/organizations/organization-billing';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { TRPCError } from '@trpc/server';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getMostRecentSeatPurchase } from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
-import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  findIneligibleHumanMembersForSsoDomains,
+  formatIneligibleHumanMembersMessage,
+  OrganizationSsoDomainMismatchError,
+  resolveEffectiveOrganizationSsoPolicy,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
+import { deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization } from '@/lib/integrations/github/review-repository-assignments';
+import { disconnectLeavingFamilyReviewLinks } from '@/lib/integrations/github/review-family-cleanup';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
-import { organizationActionTarget, recordAdminAction } from '@/lib/admin/admin-action-audit';
+import {
+  addAdminAuditMetadata,
+  inputFieldTarget,
+  organizationActionTarget,
+  recordAdminAction,
+  setAdminAuditTarget,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { getAdminCreditTransactionsForOrganization } from '@kilocode/web-shared/lib/creditTransactions';
 import {
   assertOrganizationHierarchyChangeAllowed,
@@ -72,11 +98,13 @@ import {
 import {
   ORGANIZATION_TRIAL_ACTIVE_MIN_DAYS_REMAINING,
   ORGANIZATION_TRIAL_DURATION_DAYS,
+  PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES,
 } from '@kilocode/organization-entitlement';
 import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
 import {
-  childOrganizationSettings,
   createChildOrganization,
+  getParentAnthropicUserProfileId,
+  lockCurrentOrganizationHierarchy,
   validateParentOrganizationChange,
 } from '@/lib/organizations/organization-hierarchy';
 import {
@@ -89,6 +117,14 @@ import {
 import { createDefaultOrganizationServiceFeeExemptionStore } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
 import { invalidateOrganizationSessionAccessForUsers } from '@/lib/organizations/organization-member-removal';
 import { runAfterResponse } from '@/lib/after-response';
+import { pullAnthropicUserProfileStatus } from '@/lib/admin/anthropic-user-profile-status';
+import { getWorkOsClient } from '@/lib/workos';
+import {
+  DirectorySyncConflictError,
+  bindDirectorySubOrganization,
+  unbindDirectorySubOrganization,
+} from '@/lib/scim/directory-sync';
+import { isUniqueViolation } from '@/lib/db-errors';
 
 const OrganizationListInputSchema = z.object({
   page: z.number().int().min(1).default(1),
@@ -154,8 +190,8 @@ const UpdateCreatedByInputSchema = z.object({
 });
 
 const SetParentOrganizationInputSchema = z.object({
-  organizationId: z.uuid(),
-  parentOrganizationId: z.uuid().nullable(),
+  organizationId: z.uuid().toLowerCase(),
+  parentOrganizationId: z.uuid().toLowerCase().nullable(),
 });
 
 const UpdateFreeTrialEndAtInputSchema = z.object({
@@ -173,6 +209,15 @@ const UpdateKiloEncryptInputSchema = z.object({
   kilo_encrypt: z.boolean(),
 });
 
+const UpdateAllowNonSsoSignInMethodsInputSchema = z.object({
+  organizationId: z.uuid(),
+  allow_non_sso_sign_in_methods: z.boolean(),
+});
+const UpdateGitHubEgressEnabledInputSchema = z.object({
+  organizationId: z.uuid(),
+  github_egress_enabled: z.boolean(),
+});
+
 const AdminOrganizationDetailsSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -184,6 +229,7 @@ const AdminOrganizationDetailsSchema = z.object({
   created_by_user_email: z.string().nullable(),
   created_by_user_name: z.string().nullable(),
   stripe_customer_id: z.string().nullable(),
+  anthropic_user_profile_id: z.string().nullable(),
   integrations: z.array(
     z.object({
       platform: z.string(),
@@ -224,12 +270,21 @@ const AdminOrganizationKiloPassSummarySchema = z.object({
 const OrganizationHierarchySummarySchema = z.object({
   id: z.string(),
   name: z.string(),
+  directory_id: z.string().nullable(),
+  directory_group_id: z.string().nullable(),
+  directory_idp_id: z.string().nullable(),
 });
 
 const AdminOrganizationHierarchySchema = z.object({
   parent: OrganizationHierarchySummarySchema.nullable(),
   ancestors: z.array(OrganizationHierarchySummarySchema),
   children: z.array(OrganizationHierarchySummarySchema),
+  directory_id: z.string().nullable(),
+});
+
+const BindDirectoryGroupInputSchema = z.object({
+  organizationId: z.uuid(),
+  directoryGroupId: z.string().trim().min(1).max(255),
 });
 
 const SetServiceFeeExemptionInputSchema = z.object({
@@ -273,6 +328,20 @@ const GrantCreditInputSchema = z
         path: ['description'],
       });
     }
+    // Negative grants and paid credits store no admin expiry, so their supplied
+    // expiry_date has no effect and is not validated here.
+    if (
+      data.amount_usd > 0 &&
+      data.creditKind !== 'paid' &&
+      data.expiry_date &&
+      new Date(data.expiry_date).getTime() <= Date.now()
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Expiry date must be in the future',
+        path: ['expiry_date'],
+      });
+    }
   });
 
 const GrantCreditOutputSchema = z.object({
@@ -309,54 +378,123 @@ const SearchParentMembersInputSchema = z.object({
 });
 
 export const organizationAdminRouter = createTRPCRouter({
-  create: adminProcedure.input(OrganizationCreateInputSchema).mutation(async ({ input, ctx }) => {
-    const parentOrganizationId = input.parentOrganizationId ?? null;
+  create: adminProcedure
+    .meta({ adminAudit: { kind: 'handler', actions: ['organization.create'] } })
+    .input(OrganizationCreateInputSchema)
+    .mutation(async ({ input, ctx }) => {
+      const parentOrganizationId = input.parentOrganizationId ?? null;
 
-    let organization;
-    if (parentOrganizationId) {
-      organization = await createChildOrganization(input.name, parentOrganizationId);
-    } else {
-      organization = await createOrganization(input.name);
-      await getOrCreateStripeCustomerIdForOrganization(organization.id);
-    }
+      let organization;
+      if (parentOrganizationId) {
+        organization = await createChildOrganization(input.name, parentOrganizationId);
+      } else {
+        organization = await createOrganization(input.name);
+        await getOrCreateStripeCustomerIdForOrganization(organization.id);
+      }
 
-    await recordAdminAction(ctx, {
-      action: 'organization.create',
-      target: organizationActionTarget(organization.id),
-      message: parentOrganizationId ? 'Created child organization' : 'Created organization',
-      metadata: { name: input.name, parentOrganizationId },
-    });
+      await recordAdminAction(ctx, {
+        action: 'organization.create',
+        target: organizationActionTarget(organization.id),
+        message: parentOrganizationId ? 'Created child organization' : 'Created organization',
+        metadata: { name: input.name, parentOrganizationId },
+      });
 
-    return { organization };
-  }),
+      return { organization };
+    }),
 
   setParent: adminProcedure
+    .meta({ adminAudit: { kind: 'handler', actions: ['organization.parent.set'] } })
     .input(SetParentOrganizationInputSchema)
     .mutation(async ({ input, ctx }) => {
+      setAdminAuditTarget(organizationActionTarget(input.organizationId));
       let previous;
+      let leftFamily: { organizationId: string; previousRootOrganizationId: string | null } | null =
+        null;
       try {
         previous = await db.transaction(async tx => {
-          await tx.execute(sql`SELECT pg_advisory_xact_lock(20260624, 1)`);
-          await validateParentOrganizationChange(
-            input.organizationId,
-            input.parentOrganizationId,
-            tx
-          );
-
-          await assertOrganizationHierarchyChangeAllowed(
+          const currentParentId = await lockCurrentOrganizationHierarchy(
             tx,
             input.organizationId,
             input.parentOrganizationId
           );
+          await assertOrganizationHierarchyChangeAllowed(
+            tx,
+            input.organizationId,
+            currentParentId,
+            input.parentOrganizationId
+          );
 
-          const [before] = await tx
+          // Candidate rows are locked in ascending id order, matching the
+          // evidence-reader contract, then the domains whose authority or
+          // effective policy this membership change can move: the organization's
+          // own claim (a root becomes a child, or the reverse), the domain it
+          // stopped inheriting, and the domain it starts inheriting. A consumer
+          // holding any of those locks keeps its snapshot until this commits.
+          const candidateOrganizationIds = [
+            ...new Set(
+              [input.organizationId, currentParentId, input.parentOrganizationId].filter(
+                (id): id is string => Boolean(id)
+              )
+            ),
+          ].sort();
+
+          const lockedRows = await tx
             .select({
+              id: organizations.id,
               parent_organization_id: organizations.parent_organization_id,
               require_seats: organizations.require_seats,
               free_trial_end_at: organizations.free_trial_end_at,
             })
             .from(organizations)
-            .where(eq(organizations.id, input.organizationId));
+            .where(inArray(organizations.id, candidateOrganizationIds))
+            .orderBy(organizations.id)
+            .for('update');
+          const lockedById = new Map(lockedRows.map(row => [row.id, row]));
+          const before = lockedById.get(input.organizationId);
+          await validateParentOrganizationChange(
+            input.organizationId,
+            input.parentOrganizationId,
+            tx
+          );
+          if (before?.parent_organization_id !== currentParentId) {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message: 'Organization hierarchy changed; retry the operation',
+            });
+          }
+
+          const lockedDomainRows = await tx
+            .select({ domain: organization_sso_domains.domain })
+            .from(organization_sso_domains)
+            .where(inArray(organization_sso_domains.organization_id, candidateOrganizationIds));
+          await lockSsoDomainAuthorities(
+            tx,
+            lockedDomainRows.map(row => row.domain)
+          );
+
+          const parentAnthropicUserProfileId = input.parentOrganizationId
+            ? await getParentAnthropicUserProfileId(tx, input.parentOrganizationId)
+            : null;
+
+          if (input.parentOrganizationId) {
+            const parentPolicy = await resolveEffectiveOrganizationSsoPolicy(
+              input.parentOrganizationId,
+              tx
+            );
+            if (parentPolicy.status === 'required') {
+              const ineligible = await findIneligibleHumanMembersForSsoDomains(tx, {
+                organizationId: input.organizationId,
+                allowedDomains: parentPolicy.domains,
+                includeDirectChildren: false,
+              });
+              if (ineligible.count > 0) {
+                throw new TRPCError({
+                  code: 'PRECONDITION_FAILED',
+                  message: formatIneligibleHumanMembersMessage(ineligible, parentPolicy.domains),
+                });
+              }
+            }
+          }
 
           await tx
             .update(organizations)
@@ -364,13 +502,27 @@ export const organizationAdminRouter = createTRPCRouter({
               input.parentOrganizationId
                 ? {
                     parent_organization_id: input.parentOrganizationId,
+                    anthropic_user_profile_id: parentAnthropicUserProfileId,
                     require_seats: false,
                     free_trial_end_at: null,
-                    settings: sql`${organizations.settings} || ${JSON.stringify(childOrganizationSettings)}::jsonb`,
                   }
-                : { parent_organization_id: input.parentOrganizationId }
+                : { parent_organization_id: null, anthropic_user_profile_id: null }
             )
             .where(eq(organizations.id, input.organizationId));
+          // The move changes the effective SSO policy of the moved organization and of the
+          // families it leaves and joins, so every candidate's authority version advances here.
+          for (const id of candidateOrganizationIds)
+            await advanceOrganizationAuthorityVersion(tx, id);
+          if (currentParentId !== input.parentOrganizationId) {
+            await deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization(
+              input.organizationId,
+              tx
+            );
+            leftFamily = {
+              organizationId: input.organizationId,
+              previousRootOrganizationId: currentParentId ?? input.organizationId,
+            };
+          }
 
           return before;
         });
@@ -383,6 +535,15 @@ export const organizationAdminRouter = createTRPCRouter({
         }
         throw error;
       }
+
+      invalidateOrganizationEntitlementCache(input.organizationId);
+
+      if (leftFamily) {
+        await disconnectLeavingFamilyReviewLinks(leftFamily);
+      }
+
+      // The customer's family root changed with the hierarchy; best-effort, the backfill repairs it.
+      await syncOrganizationStripeRootMetadata(input.organizationId);
 
       await recordAdminAction(ctx, {
         action: 'organization.parent.set',
@@ -401,12 +562,200 @@ export const organizationAdminRouter = createTRPCRouter({
       return successResult();
     }),
 
+  bindDirectoryGroup: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'organization.directory.bind',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
+    .input(BindDirectoryGroupInputSchema)
+    .mutation(async ({ input, ctx }) => {
+      const [organization] = await db
+        .select({
+          id: organizations.id,
+          parent_organization_id: organizations.parent_organization_id,
+          directory_group_id: organizations.directory_group_id,
+          deleted_at: organizations.deleted_at,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, input.organizationId))
+        .limit(1);
+      if (!organization || organization.deleted_at) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+      }
+      if (!organization.parent_organization_id) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Only a direct child of a directory-managed organization can be bound',
+        });
+      }
+
+      const [parent] = await db
+        .select({
+          id: organizations.id,
+          directory_id: organizations.directory_id,
+          deleted_at: organizations.deleted_at,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, organization.parent_organization_id))
+        .limit(1);
+      if (!parent || parent.deleted_at) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Parent organization not found' });
+      }
+      if (!parent.directory_id) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: 'Parent organization is not managed by a directory',
+        });
+      }
+      if (
+        organization.directory_group_id &&
+        organization.directory_group_id !== input.directoryGroupId
+      ) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: 'Unbind the current directory group before binding another',
+        });
+      }
+
+      const workos = await getWorkOsClient();
+      const group = await workos.directorySync
+        .getGroup({ id: input.directoryGroupId })
+        .catch(error => {
+          if (error && typeof error === 'object' && 'status' in error && error.status === 404) {
+            throw new TRPCError({
+              code: 'BAD_REQUEST',
+              message: 'Directory group not found in WorkOS',
+            });
+          }
+          throw error;
+        });
+      if (group.directoryId !== parent.directory_id) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: "Directory group belongs to a different organization's directory",
+        });
+      }
+
+      try {
+        const { updated: bound } = await bindDirectorySubOrganization({
+          organizationId: organization.id,
+          directoryId: parent.directory_id,
+          directoryGroupId: input.directoryGroupId,
+          directoryIdpId: group.idpId,
+          expectedParentOrganizationId: organization.parent_organization_id,
+          requiredParentOrganizationId: parent.id,
+          markAdopted: true,
+        });
+        if (!bound) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'Organization hierarchy changed; retry the operation',
+          });
+        }
+      } catch (error) {
+        if (error instanceof DirectorySyncConflictError) {
+          throw new TRPCError({ code: 'CONFLICT', message: error.message });
+        }
+        if (isUniqueViolation(error)) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'This directory group is already bound to another organization',
+          });
+        }
+        throw error;
+      }
+
+      await createAuditLog({
+        action: 'organization.directory.bind',
+        actor_email: ctx.user.google_user_email,
+        actor_id: ctx.user.id,
+        actor_name: ctx.user.google_user_name,
+        message: `Bound directory group ${input.directoryGroupId}`,
+        organization_id: organization.id,
+      });
+
+      return successResult();
+    }),
+
+  unbindDirectoryGroup: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'organization.directory.unbind',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
+    .input(OrganizationIdInputSchema)
+    .mutation(async ({ input, ctx }) => {
+      const [organization] = await db
+        .select({
+          id: organizations.id,
+          parent_organization_id: organizations.parent_organization_id,
+          directory_group_id: organizations.directory_group_id,
+          directory_idp_id: organizations.directory_idp_id,
+          deleted_at: organizations.deleted_at,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, input.organizationId))
+        .limit(1);
+      if (!organization || organization.deleted_at) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+      }
+      if (!organization.parent_organization_id) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Only a direct child of a directory-managed organization can be unbound',
+        });
+      }
+
+      const [parent] = await db
+        .select({
+          id: organizations.id,
+          directory_id: organizations.directory_id,
+          deleted_at: organizations.deleted_at,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, organization.parent_organization_id))
+        .limit(1);
+      if (!parent || parent.deleted_at) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Parent organization not found' });
+      }
+      if (!parent.directory_id) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: 'Parent organization is not managed by a directory',
+        });
+      }
+
+      const unbound = await unbindDirectorySubOrganization(organization.id);
+      if (!unbound) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+      }
+
+      await createAuditLog({
+        action: 'organization.directory.unbind',
+        actor_email: ctx.user.google_user_email,
+        actor_id: ctx.user.id,
+        actor_name: ctx.user.google_user_name,
+        message: unbound.directoryGroupId
+          ? `Unbound directory group ${unbound.directoryGroupId}`
+          : 'Removed directory bindings',
+        organization_id: organization.id,
+      });
+
+      return successResult();
+    }),
+
   updateCreatedBy: adminProcedure
+    .meta({ adminAudit: { kind: 'handler', actions: ['organization.created_by.set'] } })
     .input(UpdateCreatedByInputSchema)
     .mutation(async ({ input, ctx }) => {
+      setAdminAuditTarget(organizationActionTarget(input.organizationId));
       const { organizationId, userId } = input;
 
-      // Validate that the organization exists
       const organization = await db.query.organizations.findFirst({
         where: eq(organizations.id, organizationId),
       });
@@ -451,11 +800,12 @@ export const organizationAdminRouter = createTRPCRouter({
     }),
 
   updateFreeTrialEndAt: adminProcedure
+    .meta({ adminAudit: { kind: 'handler', actions: ['organization.free_trial_end.set'] } })
     .input(UpdateFreeTrialEndAtInputSchema)
     .mutation(async ({ input, ctx }) => {
+      setAdminAuditTarget(organizationActionTarget(input.organizationId));
       const { organizationId, free_trial_end_at } = input;
 
-      // Validate that the organization exists
       const organization = await db.query.organizations.findFirst({
         where: eq(organizations.id, organizationId),
       });
@@ -467,6 +817,7 @@ export const organizationAdminRouter = createTRPCRouter({
         .update(organizations)
         .set({ free_trial_end_at })
         .where(eq(organizations.id, organizationId));
+      invalidateOrganizationEntitlementCache(organizationId);
 
       await recordAdminAction(ctx, {
         action: 'organization.free_trial_end.set',
@@ -482,28 +833,34 @@ export const organizationAdminRouter = createTRPCRouter({
     }),
 
   updateSuppressTrialMessaging: adminProcedure
+    .meta({ adminAudit: { kind: 'handler', actions: ['organization.trial_messaging.set'] } })
     .input(UpdateSuppressTrialMessagingInputSchema)
     .mutation(async ({ input, ctx }) => {
+      setAdminAuditTarget(organizationActionTarget(input.organizationId));
       const { organizationId, suppress_trial_messaging } = input;
 
-      // Validate that the organization exists
-      const organization = await db.query.organizations.findFirst({
-        where: eq(organizations.id, organizationId),
+      const previousSuppressTrialMessaging = await db.transaction(async tx => {
+        const [organization] = await tx
+          .select({
+            previous: sql<boolean | null>`${organizations.settings}->'suppress_trial_messaging'`,
+          })
+          .from(organizations)
+          .where(eq(organizations.id, organizationId))
+          .for('update');
+        if (!organization) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+        }
+
+        await tx
+          .update(organizations)
+          .set({
+            settings: sql`${organizations.settings} || ${JSON.stringify({ suppress_trial_messaging })}::jsonb`,
+          })
+          .where(eq(organizations.id, organizationId));
+
+        return organization.previous;
       });
-      if (!organization) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-      }
-
-      // Update the settings JSONB column
-      const updatedSettings = {
-        ...organization.settings,
-        suppress_trial_messaging,
-      };
-
-      await db
-        .update(organizations)
-        .set({ settings: updatedSettings })
-        .where(eq(organizations.id, organizationId));
+      invalidateOrganizationEntitlementCache(organizationId);
 
       await recordAdminAction(ctx, {
         action: 'organization.trial_messaging.set',
@@ -512,7 +869,7 @@ export const organizationAdminRouter = createTRPCRouter({
           ? 'Suppressed trial messaging'
           : 'Restored trial messaging',
         metadata: {
-          previousSuppressTrialMessaging: organization.settings.suppress_trial_messaging ?? null,
+          previousSuppressTrialMessaging,
           suppressTrialMessaging: suppress_trial_messaging,
         },
       });
@@ -520,9 +877,53 @@ export const organizationAdminRouter = createTRPCRouter({
       return successResult();
     }),
 
+  updateGitHubEgressEnabled: adminProcedure
+    .meta({ adminAudit: { kind: 'handler', actions: ['organization.github_egress.set'] } })
+    .input(UpdateGitHubEgressEnabledInputSchema)
+    .mutation(async ({ input, ctx }) => {
+      setAdminAuditTarget(organizationActionTarget(input.organizationId));
+      const { organizationId, github_egress_enabled } = input;
+      const previousGitHubEgressEnabled = await db.transaction(async tx => {
+        const [organization] = await tx
+          .select({
+            previous: sql<boolean | null>`${organizations.settings}->'github_egress_enabled'`,
+          })
+          .from(organizations)
+          .where(eq(organizations.id, organizationId))
+          .for('update');
+        if (!organization) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+        }
+
+        await tx
+          .update(organizations)
+          .set({
+            settings: sql`${organizations.settings} || ${JSON.stringify({ github_egress_enabled })}::jsonb`,
+          })
+          .where(eq(organizations.id, organizationId));
+
+        return organization.previous;
+      });
+      invalidateOrganizationEntitlementCache(organizationId);
+
+      await recordAdminAction(ctx, {
+        action: 'organization.github_egress.set',
+        target: organizationActionTarget(organizationId),
+        message: github_egress_enabled ? 'Enabled GitHub Egress' : 'Disabled GitHub Egress',
+        metadata: {
+          previousGitHubEgressEnabled,
+          githubEgressEnabled: github_egress_enabled,
+        },
+      });
+
+      return successResult();
+    }),
+
   updateKiloEncrypt: adminProcedure
+    .meta({ adminAudit: { kind: 'handler', actions: ['organization.kilo_encrypt.set'] } })
     .input(UpdateKiloEncryptInputSchema)
     .mutation(async ({ input, ctx }) => {
+      setAdminAuditTarget(organizationActionTarget(input.organizationId));
       const { organizationId, kilo_encrypt } = input;
       const organization = await db.query.organizations.findFirst({
         where: eq(organizations.id, organizationId),
@@ -549,6 +950,47 @@ export const organizationAdminRouter = createTRPCRouter({
       return successResult();
     }),
 
+  // Members of a domain this organization requires SSO for may link another
+  // sign-in method (for example ChatGPT) only while this is on.
+  updateAllowNonSsoSignInMethods: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'handler',
+        actions: ['organization.sso.sign_in_methods_policy.set'],
+      },
+    })
+    .input(UpdateAllowNonSsoSignInMethodsInputSchema)
+    .mutation(async ({ input, ctx }) => {
+      setAdminAuditTarget(organizationActionTarget(input.organizationId));
+      const { organizationId, allow_non_sso_sign_in_methods } = input;
+      const organization = await db.query.organizations.findFirst({
+        where: eq(organizations.id, organizationId),
+      });
+      if (!organization) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+      }
+
+      await mutateOrganizationSettings(organizationId, current => ({
+        ...current.settings,
+        allow_non_sso_sign_in_methods,
+      }));
+
+      await recordAdminAction(ctx, {
+        action: 'organization.sso.sign_in_methods_policy.set',
+        target: organizationActionTarget(organizationId),
+        message: allow_non_sso_sign_in_methods
+          ? 'Allowed SSO members to link other sign-in methods'
+          : 'Stopped SSO members from linking other sign-in methods',
+        metadata: {
+          previousAllowNonSsoSignInMethods:
+            organization.settings.allow_non_sso_sign_in_methods ?? null,
+          allowNonSsoSignInMethods: allow_non_sso_sign_in_methods,
+        },
+      });
+
+      return successResult();
+    }),
+
   getDetails: adminProcedure
     .input(OrganizationIdInputSchema)
     .output(AdminOrganizationDetailsSchema)
@@ -568,6 +1010,7 @@ export const organizationAdminRouter = createTRPCRouter({
             created_by_user_email: kilocode_users.google_user_email,
             created_by_user_name: kilocode_users.google_user_name,
             stripe_customer_id: organizations.stripe_customer_id,
+            anthropic_user_profile_id: organizations.anthropic_user_profile_id,
           })
           .from(organizations)
           .leftJoin(kilocode_users, eq(organizations.created_by_kilo_user_id, kilocode_users.id))
@@ -597,6 +1040,20 @@ export const organizationAdminRouter = createTRPCRouter({
       }
 
       return { ...organizationDetails[0], integrations };
+    }),
+
+  pullAnthropicUserProfileStatus: adminProcedure
+    .input(OrganizationIdInputSchema)
+    .query(async ({ input }) => {
+      const [organization] = await db
+        .select({ anthropic_user_profile_id: organizations.anthropic_user_profile_id })
+        .from(organizations)
+        .where(eq(organizations.id, input.organizationId))
+        .limit(1);
+      if (!organization) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+      }
+      return pullAnthropicUserProfileStatus(organization.anthropic_user_profile_id);
     }),
 
   getKiloPassSummary: adminProcedure
@@ -674,6 +1131,13 @@ export const organizationAdminRouter = createTRPCRouter({
     }),
 
   clearKiloPassPaymentReview: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'organization.kilo_pass.payment_review_clear',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
     .input(ClearKiloPassPaymentReviewInputSchema)
     .output(
       z.object({
@@ -699,14 +1163,22 @@ export const organizationAdminRouter = createTRPCRouter({
     ),
 
   setServiceFeeExemption: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'organization.service_fee_exemption.set',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
     .input(SetServiceFeeExemptionInputSchema)
     .output(
       z.object({
         current: AdminOrganizationServiceFeeExemptionRecordSchema,
-        history: AdminOrganizationServiceFeeExemptionRecordSchema,
+        created: AdminOrganizationServiceFeeExemptionRecordSchema,
       })
     )
     .mutation(async ({ input, ctx }) => {
+      addAdminAuditMetadata({ isExempt: input.isExempt });
       try {
         return await setOrganizationServiceFeeExemption({
           store: createDefaultOrganizationServiceFeeExemptionStore(),
@@ -738,8 +1210,12 @@ export const organizationAdminRouter = createTRPCRouter({
 
       const [organizationHierarchy] = await db
         .select({
+          directory_id: organizations.directory_id,
           parent_id: parentOrganizations.id,
           parent_name: parentOrganizations.name,
+          parent_directory_id: parentOrganizations.directory_id,
+          parent_directory_group_id: parentOrganizations.directory_group_id,
+          parent_directory_idp_id: parentOrganizations.directory_idp_id,
         })
         .from(organizations)
         .leftJoin(
@@ -771,6 +1247,9 @@ export const organizationAdminRouter = createTRPCRouter({
             id: organizations.id,
             name: organizations.name,
             parent_organization_id: organizations.parent_organization_id,
+            directory_id: organizations.directory_id,
+            directory_group_id: organizations.directory_group_id,
+            directory_idp_id: organizations.directory_idp_id,
           })
           .from(organizations)
           .where(eq(organizations.id, currentParentId))
@@ -780,7 +1259,13 @@ export const organizationAdminRouter = createTRPCRouter({
           break;
         }
 
-        ancestors.push({ id: ancestor.id, name: ancestor.name });
+        ancestors.push({
+          id: ancestor.id,
+          name: ancestor.name,
+          directory_id: ancestor.directory_id,
+          directory_group_id: ancestor.directory_group_id,
+          directory_idp_id: ancestor.directory_idp_id,
+        });
         currentParentId = ancestor.parent_organization_id;
       }
 
@@ -788,6 +1273,9 @@ export const organizationAdminRouter = createTRPCRouter({
         .select({
           id: organizations.id,
           name: organizations.name,
+          directory_id: organizations.directory_id,
+          directory_group_id: organizations.directory_group_id,
+          directory_idp_id: organizations.directory_idp_id,
         })
         .from(organizations)
         .where(eq(organizations.parent_organization_id, organizationId))
@@ -798,10 +1286,14 @@ export const organizationAdminRouter = createTRPCRouter({
           ? {
               id: organizationHierarchy.parent_id,
               name: organizationHierarchy.parent_name ?? 'Unknown organization',
+              directory_id: organizationHierarchy.parent_directory_id,
+              directory_group_id: organizationHierarchy.parent_directory_group_id,
+              directory_idp_id: organizationHierarchy.parent_directory_idp_id,
             }
           : null,
         ancestors,
         children,
+        directory_id: organizationHierarchy.directory_id,
       };
     }),
 
@@ -860,11 +1352,19 @@ export const organizationAdminRouter = createTRPCRouter({
     }),
 
   grantCredit: creditManagerProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'organization.credit.grant',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
     .input(GrantCreditInputSchema)
     .output(GrantCreditOutputSchema)
     .mutation(async ({ input, ctx }) => {
       const { organizationId, amount_usd, description } = input;
       const { user } = ctx;
+      addAdminAuditMetadata({ amountUsd: amount_usd, creditKind: input.creditKind });
 
       const existingOrg = await getOrganizationById(organizationId);
       if (!existingOrg) {
@@ -966,6 +1466,13 @@ export const organizationAdminRouter = createTRPCRouter({
     }),
 
   nullifyCredits: creditManagerProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'organization.credit.nullify',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
     .input(NullifyCreditsInputSchema)
     .output(NullifyCreditsOutputSchema)
     .mutation(async ({ input, ctx }) => {
@@ -1008,6 +1515,8 @@ export const organizationAdminRouter = createTRPCRouter({
           amountUsdNullified: retired / 1_000_000,
         };
       });
+
+      addAdminAuditMetadata({ amountUsdNullified: result.amountUsdNullified });
 
       return {
         message: `Successfully nullified $${result.amountUsdNullified.toFixed(2)} credits from organization ${result.orgName}`,
@@ -1100,167 +1609,206 @@ export const organizationAdminRouter = createTRPCRouter({
 
       return { users };
     }),
-  addMember: adminProcedure.input(AddMemberInputSchema).mutation(async ({ input, ctx }) => {
-    const { organizationId, userId, role } = input;
+  addMember: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'organization.member.admin_add',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
+    .input(AddMemberInputSchema)
+    .mutation(async ({ input, ctx }) => {
+      const { organizationId, userId, role } = input;
 
-    const organization = await getOrganizationById(organizationId);
-    if (!organization) {
-      throw new TRPCError({
-        code: 'NOT_FOUND',
-        message: 'Organization not found',
-      });
-    }
+      const organization = await getOrganizationById(organizationId);
+      if (!organization) {
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: 'Organization not found',
+        });
+      }
 
-    const existingUser = await findUserById(userId);
-    if (!existingUser) {
-      throw new TRPCError({
-        code: 'NOT_FOUND',
-        message: 'User not found',
-      });
-    }
+      const existingUser = await findUserById(userId);
+      if (!existingUser) {
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: 'User not found',
+        });
+      }
 
-    if (organization.parent_organization_id) {
-      const [parentMembership] = await db
-        .select({ id: organization_memberships.id })
-        .from(organization_memberships)
-        .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
-        .innerJoin(
-          organizations,
-          and(
-            eq(organizations.id, organization_memberships.organization_id),
-            isNull(organizations.deleted_at)
+      if (organization.parent_organization_id) {
+        const [parentMembership] = await db
+          .select({ id: organization_memberships.id })
+          .from(organization_memberships)
+          .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+          .innerJoin(
+            organizations,
+            and(
+              eq(organizations.id, organization_memberships.organization_id),
+              isNull(organizations.deleted_at)
+            )
           )
-        )
-        .where(
-          and(
-            eq(organization_memberships.organization_id, organization.parent_organization_id),
-            eq(organization_memberships.kilo_user_id, userId),
-            eq(kilocode_users.is_bot, false)
+          .where(
+            and(
+              eq(organization_memberships.organization_id, organization.parent_organization_id),
+              eq(organization_memberships.kilo_user_id, userId),
+              eq(kilocode_users.is_bot, false)
+            )
           )
-        )
-        .limit(1);
-      if (!parentMembership || existingUser.is_bot) {
+          .limit(1);
+        if (!parentMembership || existingUser.is_bot) {
+          throw new TRPCError({
+            code: 'PRECONDITION_FAILED',
+            message:
+              'Child organizations can only add people who are already members of the parent organization.',
+          });
+        }
+      }
+
+      const ssoPolicy = await resolveEffectiveOrganizationSsoPolicy(organizationId);
+      if (ssoPolicy.status === 'misconfigured') {
         throw new TRPCError({
           code: 'PRECONDITION_FAILED',
-          message:
-            'Child organizations can only add people who are already members of the parent organization.',
+          message: 'Organization SSO policy is misconfigured',
         });
       }
-    }
 
-    const ssoPolicy = await resolveEffectiveOrganizationSsoPolicy(organizationId);
-    if (ssoPolicy.status === 'misconfigured') {
-      throw new TRPCError({
-        code: 'PRECONDITION_FAILED',
-        message: 'Organization SSO policy is misconfigured',
-      });
-    }
+      const userDomain = getLowerDomainFromEmail(existingUser.google_user_email);
+      if (
+        !existingUser.is_bot &&
+        ssoPolicy.status === 'required' &&
+        userDomain !== null &&
+        ssoPolicy.domains.includes(userDomain)
+      ) {
+        const workosProvider = await db.query.user_auth_provider.findFirst({
+          where: and(
+            eq(user_auth_provider.kilo_user_id, userId),
+            eq(user_auth_provider.provider, 'workos'),
+            inArray(user_auth_provider.hosted_domain, ssoPolicy.domains)
+          ),
+        });
+        if (!workosProvider) {
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'User must authenticate through the organization SSO provider first',
+          });
+        }
+      }
 
-    const userDomain = getLowerDomainFromEmail(existingUser.google_user_email);
-    if (
-      !existingUser.is_bot &&
-      ssoPolicy.status === 'required' &&
-      userDomain === ssoPolicy.domain
-    ) {
-      const workosProvider = await db.query.user_auth_provider.findFirst({
-        where: and(
-          eq(user_auth_provider.kilo_user_id, userId),
-          eq(user_auth_provider.provider, 'workos'),
-          eq(user_auth_provider.hosted_domain, ssoPolicy.domain)
-        ),
-      });
-      if (!workosProvider) {
+      let added: boolean;
+      try {
+        added = await withWebAuthorityWriter(async tx => {
+          await lockOrganizationMembershipMutation(tx, organizationId, userId);
+          const inserted = await addUserToOrganization(organizationId, userId, role, tx);
+          await clearOrganizationMembershipRemoval(tx, organizationId, userId);
+          return inserted;
+        });
+      } catch (error) {
+        if (error instanceof OrganizationSsoDomainMismatchError) {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
+        }
+        throw error;
+      }
+      addAdminAuditMetadata({ userId, role, added });
+
+      if (added) {
+        await createAuditLog({
+          organization_id: organizationId,
+          action: 'organization.member.admin_add',
+          actor_name: ctx.user.google_user_name,
+          actor_email: ctx.user.google_user_email,
+          actor_id: ctx.user.id,
+          details: { id: 'member.added', email: existingUser.google_user_email, role },
+          message: `Added ${existingUser.google_user_email} as ${role}`,
+        });
+      }
+
+      return successResult();
+    }),
+
+  delete: adminProcedure
+    .meta({ adminAudit: { kind: 'handler', actions: ['organization.delete'] } })
+    .input(OrganizationIdInputSchema)
+    .mutation(async ({ input, ctx }) => {
+      setAdminAuditTarget(organizationActionTarget(input.organizationId));
+      const { organizationId } = input;
+
+      const existingOrg = await getOrganizationById(organizationId);
+      if (!existingOrg) {
         throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'User must authenticate through the organization SSO provider first',
+          code: 'NOT_FOUND',
+          message: 'Organization not found',
         });
       }
-    }
 
-    const added = await addUserToOrganization(organizationId, userId, role);
-    if (added) {
-      await createAuditLog({
-        organization_id: organizationId,
-        action: 'organization.member.admin_add',
-        actor_name: ctx.user.google_user_name,
-        actor_email: ctx.user.google_user_email,
-        actor_id: ctx.user.id,
-        message: `Added ${existingUser.google_user_email} as ${role}`,
-      });
-    }
-
-    return successResult();
-  }),
-
-  delete: adminProcedure.input(OrganizationIdInputSchema).mutation(async ({ input, ctx }) => {
-    const { organizationId } = input;
-
-    const existingOrg = await getOrganizationById(organizationId);
-    if (!existingOrg) {
-      throw new TRPCError({
-        code: 'NOT_FOUND',
-        message: 'Organization not found',
-      });
-    }
-
-    // Block deletion while a non-ended subscription exists (Subscription Lifecycle rule 10)
-    const latestPurchase = await getMostRecentSeatPurchase(organizationId);
-    if (latestPurchase && latestPurchase.subscription_status !== 'ended') {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message:
-          'Cannot delete organization with an active subscription. Cancel the subscription first.',
-      });
-    }
-
-    // Secondary guard: check Stripe directly in case a live subscription exists
-    // but the webhook hasn't recorded it locally yet (e.g., checkout just completed).
-    if (existingOrg.stripe_customer_id) {
-      const { getSubscriptionsForStripeCustomerId } = await import('@/lib/stripe');
-      const stripeSubs = await getSubscriptionsForStripeCustomerId(existingOrg.stripe_customer_id);
-      if (stripeSubs.some(sub => sub.ended_at == null)) {
+      // Block deletion while a non-ended subscription exists (Subscription Lifecycle rule 10)
+      const latestPurchase = await getMostRecentSeatPurchase(organizationId);
+      if (latestPurchase && latestPurchase.subscription_status !== 'ended') {
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message:
             'Cannot delete organization with an active subscription. Cancel the subscription first.',
         });
       }
-    }
 
-    let affectedUserIds: string[] = [];
-    try {
-      await db.transaction(async tx => {
-        await tx.execute(sql`SELECT pg_advisory_xact_lock(20260624, 1)`);
-        await assertOrganizationHierarchyChangeAllowed(tx, organizationId);
-        affectedUserIds = await markOrganizationAsDeleted(organizationId, tx);
-      });
-    } catch (error) {
-      if (error instanceof Error && error.message === KILO_PASS_ORG_HIERARCHY_ALLOCATION_ERROR) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: KILO_PASS_ORG_HIERARCHY_ALLOCATION_ERROR,
-        });
+      // Secondary guard: check Stripe directly in case a live subscription exists
+      // but the webhook hasn't recorded it locally yet (e.g., checkout just completed).
+      if (existingOrg.stripe_customer_id) {
+        const { getSubscriptionsForStripeCustomerId } = await import('@/lib/stripe');
+        const stripeSubs = await getSubscriptionsForStripeCustomerId(
+          existingOrg.stripe_customer_id
+        );
+        if (stripeSubs.some(sub => sub.ended_at == null)) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message:
+              'Cannot delete organization with an active subscription. Cancel the subscription first.',
+          });
+        }
       }
-      throw error;
-    }
 
-    await recordAdminAction(ctx, {
-      action: 'organization.delete',
-      target: organizationActionTarget(organizationId),
-      message: 'Deleted organization',
-      metadata: { name: existingOrg.name },
-    });
+      let affectedUserIds: string[] = [];
+      let deletedParentId: string | null = null;
+      try {
+        await withWebAuthorityWriter(async tx => {
+          const currentParentId = await lockCurrentOrganizationHierarchy(tx, organizationId);
+          deletedParentId = currentParentId;
+          await assertOrganizationHierarchyChangeAllowed(tx, organizationId, currentParentId);
+          affectedUserIds = await markOrganizationAsDeleted(organizationId, tx);
+        });
+        invalidateOrganizationEntitlementCache(organizationId);
+        await disconnectLeavingFamilyReviewLinks({
+          organizationId,
+          previousRootOrganizationId: deletedParentId ?? organizationId,
+        });
+      } catch (error) {
+        if (error instanceof Error && error.message === KILO_PASS_ORG_HIERARCHY_ALLOCATION_ERROR) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: KILO_PASS_ORG_HIERARCHY_ALLOCATION_ERROR,
+          });
+        }
+        throw error;
+      }
 
-    // The database already denies access: the organization is soft-deleted.
-    // Cached grants expire within the documented cache bound, so fan-out is
-    // best-effort and bounded after the response instead of extending the
-    // admin mutation for every member.
-    await runAfterResponse(() =>
-      invalidateOrganizationSessionAccessForUsers(organizationId, affectedUserIds)
-    );
+      await recordAdminAction(ctx, {
+        action: 'organization.delete',
+        target: organizationActionTarget(organizationId),
+        message: 'Deleted organization',
+        metadata: { name: existingOrg.name },
+      });
 
-    return successResult();
-  }),
+      // The database already denies access: the organization is soft-deleted.
+      // Cached grants expire within the documented cache bound, so fan-out is
+      // best-effort and bounded after the response instead of extending the
+      // admin mutation for every member.
+      await runAfterResponse(() =>
+        invalidateOrganizationSessionAccessForUsers(organizationId, affectedUserIds)
+      );
+
+      return successResult();
+    }),
 
   list: adminProcedure
     .input(OrganizationListInputSchema)
@@ -1352,6 +1900,13 @@ export const organizationAdminRouter = createTRPCRouter({
         .from(organization_seats_purchases)
         .as('latest_subscriptions');
 
+      // Built per request from the canonical paid status set and interpolated as
+      // bound parameters so admin MRR display and sorting cannot drift from it.
+      const paidSeatSubscriptionStatusList = sql.join(
+        PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES.map(status => sql`${status}`),
+        sql`, `
+      );
+
       const organizationKiloPassAgreements = db
         .select({
           organization_id: kilo_pass_org_agreements.parent_organization_id,
@@ -1382,7 +1937,7 @@ export const organizationAdminRouter = createTRPCRouter({
         );
       } else if (sortField === 'subscription_amount_usd') {
         orderCondition = orderFunction(
-          sql`CASE WHEN ${latestSubscriptions.subscription_status} IN ('active','trialing','past_due') THEN ${latestSubscriptions.amount_usd}::float8 ELSE NULL END`
+          sql`CASE WHEN ${latestSubscriptions.subscription_status} IN (${paidSeatSubscriptionStatusList}) THEN ${latestSubscriptions.amount_usd}::float8 ELSE NULL END`
         );
       } else if (sortField === 'latest_stripe_status') {
         orderCondition = orderFunction(latestSubscriptions.subscription_status);
@@ -1412,7 +1967,9 @@ export const organizationAdminRouter = createTRPCRouter({
         require_seats: organizations.require_seats,
         created_by_kilo_user_id: organizations.created_by_kilo_user_id,
         deleted_at: organizations.deleted_at,
-        sso_domain: organizations.sso_domain,
+        sso_domains: sql<
+          string[]
+        >`COALESCE((SELECT array_agg(d.domain ORDER BY d.domain) FROM organization_sso_domains d WHERE d.organization_id = ${organizations.id}), '{}'::text[])`,
         parent_organization_id: organizations.parent_organization_id,
         plan: organizations.plan,
         free_trial_end_at: organizations.free_trial_end_at,
@@ -1424,7 +1981,7 @@ export const organizationAdminRouter = createTRPCRouter({
         // payload matches the column's `mode: 'number'` declaration.
         subscription_amount_usd: sql<
           number | null
-        >`CASE WHEN ${latestSubscriptions.subscription_status} IN ('active','trialing','past_due') THEN ${latestSubscriptions.amount_usd}::float8 ELSE NULL END`.as(
+        >`CASE WHEN ${latestSubscriptions.subscription_status} IN (${paidSeatSubscriptionStatusList}) THEN ${latestSubscriptions.amount_usd}::float8 ELSE NULL END`.as(
           'subscription_amount_usd'
         ),
         latest_stripe_status: latestSubscriptions.subscription_status,
@@ -1449,12 +2006,9 @@ export const organizationAdminRouter = createTRPCRouter({
         has_slack_integration: hasPlatformIntegrationSql('slack', organizations.id).as(
           'has_slack_integration'
         ),
-        has_sso_configured: sql<boolean>`${organizations.sso_domain} IS NOT NULL`.as(
-          'has_sso_configured'
-        ),
-        has_provider_controls:
-          sql<boolean>`(${organizations.settings} -> 'provider_allow_list' IS NOT NULL OR ${organizations.settings} -> 'model_deny_list' IS NOT NULL)`.as(
-            'has_provider_controls'
+        has_sso_configured:
+          sql<boolean>`EXISTS (SELECT 1 FROM organization_sso_domains d WHERE d.organization_id = ${organizations.id})`.as(
+            'has_sso_configured'
           ),
         has_data_privacy:
           sql<boolean>`${organizations.settings} -> 'data_collection' IS NOT NULL`.as(
@@ -1506,7 +2060,12 @@ export const organizationAdminRouter = createTRPCRouter({
       // Add mode-based and stripe_status conditions
       const statusConditions: (SQL | undefined)[] = whereCondition ? [whereCondition] : [];
 
-      if (mode === 'paying') {
+      // mode is a page-level scope with no filter control, so a search ignores
+      // it; otherwise an org outside the page's scope (e.g. an enterprise org
+      // without a seats purchase on the paying page) can't be found at all.
+      const effectiveMode = searchTerm ? 'all' : mode;
+
+      if (effectiveMode === 'paying') {
         // Old form required a seats purchase; sales-demo orgs have none;
         // include them so admins can reopen.
         statusConditions.push(
@@ -1518,7 +2077,7 @@ export const organizationAdminRouter = createTRPCRouter({
             sql`${organizations.settings}->>'is_sales_demo' = 'true'`
           )
         );
-      } else if (mode === 'trial') {
+      } else if (effectiveMode === 'trial') {
         // Trial: has never had a seats purchase. Exclude sales-demo orgs so
         // they don't appear on both the paying and trial lists.
         statusConditions.push(
@@ -1670,7 +2229,10 @@ export const organizationAdminRouter = createTRPCRouter({
       const totalPages = Math.ceil(totalOrganizationCount / limit);
 
       return {
-        organizations: organizationsWithKiloPassTiers,
+        organizations: organizationsWithKiloPassTiers.map(organization => ({
+          ...organization,
+          has_provider_controls: hasActiveOrganizationModelPolicy(organization.settings),
+        })),
         pagination: {
           page,
           limit,

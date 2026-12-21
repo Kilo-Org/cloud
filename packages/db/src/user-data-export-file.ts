@@ -120,8 +120,19 @@
  *      than the account's own column names. The export no longer reads the primary at all,
  *      so every field in the file is as of the same snapshot.
  *
+ *  10  a new personal-export-only source:
+ *        `impact_advocate_participants`
+ *                                 the stored advocate program participant record: the
+ *                                 program key, advocate and account identifiers, opaque
+ *                                 referral identifier, contact email, locale, country code
+ *                                 and registration state. The source has no organization
+ *                                 reading
+ *
+ *      One entry, following the same rule as 5 and 8: 9 has shipped, so the shape change
+ *      gets its own version rather than extending a released one.
+ *
  * The column's database default stays at 1 deliberately. Every insert sets this value
  * explicitly, so bumping the format never needs a migration, and a row written without it
  * is visibly stale rather than quietly wrong.
  */
-export const EXPORT_FILE_SCHEMA_VERSION = 9;
+export const EXPORT_FILE_SCHEMA_VERSION = 10;

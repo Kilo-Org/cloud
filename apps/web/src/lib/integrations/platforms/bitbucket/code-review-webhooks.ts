@@ -1,11 +1,10 @@
 import 'server-only';
 
 import { z } from 'zod';
-import {
-  BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL,
-  BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS,
-} from '@kilocode/web-shared/lib/config.server';
+import { BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { buildBitbucketCodeReviewWebhookCallbackPath } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { ensureBotUserForOrg } from '@/lib/bot-users/bot-user-service';
 import {
   deleteBitbucketWorkspaceWebhooksFromTokenService,
@@ -65,12 +64,16 @@ export function buildBitbucketCodeReviewWebhookUrl(integrationId: string): strin
   if (!parsedIntegrationId.success) {
     throw new BitbucketCodeReviewWebhookConfigurationError('callback_origin_invalid');
   }
-  return `${callbackOrigin()}/api/webhooks/bitbucket/${parsedIntegrationId.data}`;
+  return `${callbackOrigin()}${buildBitbucketCodeReviewWebhookCallbackPath(
+    parsedIntegrationId.data
+  )}`;
 }
 
-function activeSigningKey(): Uint8Array {
+async function activeSigningKey(): Promise<Uint8Array> {
   try {
-    return parseBitbucketWebhookSigningKeyring(BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS).active;
+    return parseBitbucketWebhookSigningKeyring(
+      await readServerSecret('BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS')
+    ).active;
   } catch {
     throw new BitbucketCodeReviewWebhookConfigurationError('signing_configuration_invalid');
   }
@@ -80,7 +83,7 @@ export async function ensureBitbucketCodeReviewWorkspaceWebhook(
   input: BitbucketCodeReviewWorkspaceWebhookInput
 ): Promise<BitbucketEnsureWebhookResult> {
   const callbackUrl = buildBitbucketCodeReviewWebhookUrl(input.workspace.integrationId);
-  const secret = deriveBitbucketWebhookSecret(activeSigningKey(), {
+  const secret = deriveBitbucketWebhookSecret(await activeSigningKey(), {
     integrationId: input.workspace.integrationId,
     workspaceUuid: input.workspace.workspaceUuid,
   });

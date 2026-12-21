@@ -1,12 +1,29 @@
-import { describe, it, expect, beforeEach } from '@jest/globals';
-import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users } from '@kilocode/db';
+import '@/tests/setup/mock-device-session-realtime';
+import { closeBlockedAccounts } from '@/lib/auth/device-session-realtime';
+import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+import { cleanupDbForTest, db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import { device_sessions, kilocode_users } from '@kilocode/db';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   backfillBlockBlacklistedDomainsBatch,
   findBlacklistedEmailDomains,
 } from './block-blacklisted-domains';
+
+jest.mock('@kilocode/web-shared/lib/drizzle', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/drizzle');
+  const readDb = new Proxy(
+    {},
+    {
+      get(target, prop, receiver) {
+        if (Reflect.has(target, prop)) return Reflect.get(target, prop, receiver);
+        const value = Reflect.get(actual.readDb, prop, actual.readDb);
+        return typeof value === 'function' ? value.bind(actual.readDb) : value;
+      },
+    }
+  );
+  return { ...actual, readDb };
+});
 
 beforeEach(async () => {
   await cleanupDbForTest();
@@ -21,6 +38,7 @@ async function unblockedMatches(domains: string[]): Promise<string[]> {
     .where(
       and(
         isNull(kilocode_users.blocked_reason),
+        isNull(kilocode_users.blocked_at),
         inArray(kilocode_users.email_domain, matchedDomains)
       )
     );
@@ -28,6 +46,36 @@ async function unblockedMatches(domains: string[]): Promise<string[]> {
 }
 
 describe('findBlacklistedEmailDomains', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('runs the grouped scan on an explicit database handle', async () => {
+    await insertTestUser({ google_user_email: 'a@mailinator.com', email_domain: 'mailinator.com' });
+    const originalSelect = readDb.select.bind(readDb);
+    const replicaSelect = jest.spyOn(readDb, 'select').mockImplementation(originalSelect);
+    const primarySelect = jest.spyOn(db, 'select');
+
+    const rows = await findBlacklistedEmailDomains(['mailinator.com'], readDb);
+
+    expect(rows).toEqual([{ email_domain: 'mailinator.com', count: 1 }]);
+    expect(primarySelect).not.toHaveBeenCalled();
+    expect(replicaSelect).toHaveBeenCalledTimes(1);
+  });
+
+  it('defaults to the primary database when no handle is supplied', async () => {
+    await insertTestUser({ google_user_email: 'a@mailinator.com', email_domain: 'mailinator.com' });
+    const originalSelect = readDb.select.bind(readDb);
+    const replicaSelect = jest.spyOn(readDb, 'select').mockImplementation(originalSelect);
+    const primarySelect = jest.spyOn(db, 'select');
+
+    const rows = await findBlacklistedEmailDomains(['mailinator.com']);
+
+    expect(rows).toEqual([{ email_domain: 'mailinator.com', count: 1 }]);
+    expect(primarySelect).toHaveBeenCalledTimes(1);
+    expect(replicaSelect).not.toHaveBeenCalled();
+  });
+
   it('returns each matching domain once with its unblocked user count', async () => {
     await insertTestUser({ google_user_email: 'a@mailinator.com', email_domain: 'mailinator.com' });
     await insertTestUser({ google_user_email: 'b@mailinator.com', email_domain: 'mailinator.com' });
@@ -175,7 +223,7 @@ describe('findBlacklistedEmailDomains', () => {
 });
 
 describe('backfillBlockBlacklistedDomainsBatch', () => {
-  it('blocks matching users and rotates their api_token_pepper', async () => {
+  it('blocks matching users, rotates their api_token_pepper, and revokes their device sessions', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const target = await insertTestUser({
       google_user_email: 'a@mailinator.com',
@@ -187,12 +235,22 @@ describe('backfillBlockBlacklistedDomainsBatch', () => {
       email_domain: 'legit.com',
       api_token_pepper: 'safe-pepper',
     });
+    await db.insert(device_sessions).values([
+      { kilo_user_id: target.id, user_agent: 'DomainBlockTest/1.0' },
+      { kilo_user_id: safe.id, user_agent: 'DomainBlockTest/1.0' },
+    ]);
 
+    jest
+      .mocked(closeBlockedAccounts)
+      .mockResolvedValueOnce({ 'session-ingest': 1, 'event-service': 0 });
     const result = await backfillBlockBlacklistedDomainsBatch({
       actorId: admin.id,
       domains: ['mailinator.com'],
     });
-    expect(result.processed).toBe(1);
+    expect(result).toMatchObject({
+      processed: 1,
+      unconfirmedClosures: { 'session-ingest': 1, 'event-service': 0 },
+    });
 
     const rows = await db
       .select({
@@ -215,6 +273,22 @@ describe('backfillBlockBlacklistedDomainsBatch', () => {
     const untouched = byId.get(safe.id);
     expect(untouched?.blocked_reason).toBeNull();
     expect(untouched?.api_token_pepper).toBe('safe-pepper');
+
+    const sessions = await db.query.device_sessions.findMany({
+      where: inArray(device_sessions.kilo_user_id, [target.id, safe.id]),
+      columns: { kilo_user_id: true, revoked_at: true, revoked_reason: true },
+    });
+    expect(sessions).toHaveLength(2);
+    expect(sessions).toContainEqual({
+      kilo_user_id: target.id,
+      revoked_at: expect.any(String),
+      revoked_reason: 'user_blocked',
+    });
+    expect(sessions).toContainEqual({
+      kilo_user_id: safe.id,
+      revoked_at: null,
+      revoked_reason: null,
+    });
   });
 
   it('does not block admin accounts', async () => {
@@ -262,4 +336,44 @@ describe('backfillBlockBlacklistedDomainsBatch', () => {
     expect(row.blocked_reason).toBe('prior reason');
     expect(row.api_token_pepper).toBe('prior-pepper');
   });
+
+  it('excludes a timestamp-only block from candidate discovery and updates', async () => {
+    const user = await insertTestUser({
+      google_user_email: 'timestamp-only@mailinator.com',
+      email_domain: 'mailinator.com',
+      blocked_at: '2025-01-01T00:00:00.000Z',
+      api_token_pepper: 'prior-pepper',
+    });
+
+    expect(await findBlacklistedEmailDomains(['mailinator.com'])).toEqual([]);
+    expect(
+      await backfillBlockBlacklistedDomainsBatch({ actorId: null, domains: ['mailinator.com'] })
+    ).toEqual({
+      processed: 0,
+      remaining: false,
+      unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
+    });
+    expect(
+      await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, user.id) })
+    ).toMatchObject({
+      blocked_at: user.blocked_at,
+      blocked_reason: null,
+      api_token_pepper: 'prior-pepper',
+    });
+  });
+});
+
+it('returns remaining without starting a batch that cannot fit the deadline', async () => {
+  const user = await insertTestUser({
+    google_user_email: 'user-1@example.com',
+    email_domain: 'example.com',
+  });
+  const result = await backfillBlockBlacklistedDomainsBatch({
+    actorId: null,
+    domains: ['example.com'],
+    deadlineAt: Date.now() + 10_000,
+  });
+  expect(result).toMatchObject({ processed: 0, remaining: true });
+  const row = await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, user.id) });
+  expect(row?.blocked_at).toBeNull();
 });

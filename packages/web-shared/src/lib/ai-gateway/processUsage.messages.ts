@@ -1,8 +1,6 @@
 import type { EventSourceMessage } from 'eventsource-parser';
-import { captureMessage, startInactiveSpan } from '@sentry/nextjs';
 import type { Span } from '@sentry/nextjs';
 import { z } from 'zod';
-import { sentryRootSpan } from '../getRootSpan';
 import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type {
   JustTheCostsUsageStats,
@@ -14,8 +12,8 @@ import type {
 import type { GatewayMessagesRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
   contentPartSchema,
-  drainSseStream,
-  extractVercelUpstreamId,
+  createSseUsageStreamState,
+  processSseUsageStream,
   reportUpstreamStreamError,
   selectUsageCostFields,
   upstreamStreamErrorSchema,
@@ -24,10 +22,15 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import { isErrorFinishReason } from '@kilocode/web-shared/lib/ai-gateway/finishReason';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
+import { classifySystemPrompt } from '@kilocode/web-shared/lib/ai-gateway/system-prompt-kind';
 
 const messagesUsageSchema = usageCostSchema.extend({
   input_tokens: z.number().nullish(),
   output_tokens: z.number().nullish(),
+  output_tokens_details: z
+    .object({ thinking_tokens: z.number().nullish() })
+    .nullish()
+    .catch(undefined),
   cache_creation_input_tokens: z.number().nullish(),
   cache_read_input_tokens: z.number().nullish(),
 });
@@ -45,9 +48,39 @@ const messageSchema = z.object({
 const messageEventSchema = z.looseObject({
   type: z.string(),
   error: upstreamStreamErrorSchema.nullish(),
+  delta: z.unknown().optional(),
+  content_block: z.unknown().optional(),
 });
 
 const contentDeltaSchema = contentPartSchema('text_delta');
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
+// Signature and citation deltas carry no generated tokens. A tool call's name
+// arrives with its content block.
+function isGeneratedOutputDelta(delta: unknown): boolean {
+  if (!isRecord(delta)) return false;
+  return (
+    (delta.type === 'text_delta' && isNonEmptyString(delta.text)) ||
+    (delta.type === 'thinking_delta' && isNonEmptyString(delta.thinking)) ||
+    (delta.type === 'input_json_delta' && isNonEmptyString(delta.partial_json))
+  );
+}
+
+function isGeneratedOutputContentBlock(contentBlock: unknown): boolean {
+  if (!isRecord(contentBlock)) return false;
+  return (
+    (contentBlock.type === 'text' && isNonEmptyString(contentBlock.text)) ||
+    (contentBlock.type === 'thinking' && isNonEmptyString(contentBlock.thinking)) ||
+    isNonEmptyString(contentBlock.name)
+  );
+}
 
 const messageDeltaSchema = z.object({
   delta: z.object({ stop_reason: z.unknown().optional() }).nullish(),
@@ -73,6 +106,10 @@ function mergeMessageDeltaUsage(
   if (!startUsage) return deltaUsage;
   return {
     ...deltaUsage,
+    output_tokens_details:
+      deltaUsage.output_tokens_details?.thinking_tokens != null
+        ? deltaUsage.output_tokens_details
+        : startUsage.output_tokens_details,
     input_tokens: deltaUsage.input_tokens ?? startUsage.input_tokens,
     cache_creation_input_tokens:
       deltaUsage.cache_creation_input_tokens ?? startUsage.cache_creation_input_tokens,
@@ -109,7 +146,8 @@ export function processMessagesApiUsage(
     'messages_sse_processing',
     provider
   );
-  return { inputTokens, outputTokens, cacheHitTokens, cacheWriteTokens, ...costs };
+  const reasoningTokens = usage?.output_tokens_details?.thinking_tokens ?? undefined;
+  return { inputTokens, outputTokens, reasoningTokens, cacheHitTokens, cacheWriteTokens, ...costs };
 }
 
 export async function parseMessagesMicrodollarUsageFromStream(
@@ -122,41 +160,16 @@ export async function parseMessagesMicrodollarUsageFromStream(
   requestStartedAt?: number,
   metadataCapture?: AiProviderMetadataCapture
 ): Promise<MicrodollarUsageStats> {
-  openrouterRequestSpan?.end();
-  const streamProcessingSpan = startInactiveSpan({
-    name: 'messages-stream-processing',
-    op: 'performance',
-  });
-  const timeToFirstTokenSpan = startInactiveSpan({
-    name: 'time-to-first-token',
-    op: 'performance',
-  });
-
-  let messageId: string | null = null;
-  let model: string | null = null;
-  let responseContent = '';
-  let reportedError = statusCode >= 400;
-  const startedAt = performance.now();
-  let firstTokenReceived = false;
+  const state = createSseUsageStreamState(statusCode);
   let startUsage: MessagesApiUsage | null = null;
   let deltaUsage: MessagesApiUsage | null = null;
-  let finish_reason: unknown = null;
   let providerMetadata: VercelProviderMetaData | null = null;
-  let inference_provider: string | null = null;
+  let firstOutputObserved = false;
 
   const onEvent = (event: EventSourceMessage) => {
-    if (!firstTokenReceived) {
-      sentryRootSpan()?.setAttribute(
-        'messages.time_to_first_token_ms',
-        performance.now() - startedAt
-      );
-      firstTokenReceived = true;
-      timeToFirstTokenSpan.end();
-    }
-
     if (event.data === '[DONE]') {
       metadataCapture?.captureVercelMetadata('[DONE]');
-      return;
+      return false;
     }
 
     const payload: unknown = JSON.parse(event.data);
@@ -164,8 +177,9 @@ export async function parseMessagesMicrodollarUsageFromStream(
     const json = messageEventSchema.parse(payload);
 
     if (json.type === 'error' && json.error != null) {
-      reportedError = true;
-      finish_reason = json.error.error_type ?? json.error.type ?? 'error';
+      state.reportedError = true;
+      state.finish_reason = json.error.error_type ?? json.error.type ?? 'error';
+      const { messageId, model, inference_provider } = state;
       reportUpstreamStreamError({
         label: 'Messages API stream error',
         source: 'messages_sse_processing',
@@ -174,76 +188,61 @@ export async function parseMessagesMicrodollarUsageFromStream(
         logContext: { provider, inference_provider, messageId, model },
         sentryExtra: { kiloUserId, provider, messageId, model },
       });
-      return;
+      return false;
     }
 
     let eventProviderMetadata: VercelProviderMetaData | null | undefined;
     if (json.type === 'message_start') {
       const message = messageSchema.parse(json.message);
-      messageId = message.id ?? messageId;
-      model = message.model;
+      state.messageId = message.id ?? state.messageId;
+      state.model = message.model;
       startUsage = message.usage ?? startUsage;
       eventProviderMetadata = message.provider_metadata;
       if (message.provider) {
-        inference_provider = message.provider;
+        state.inference_provider = message.provider;
       }
     }
 
+    let generatedOutput = false;
     if (json.type === 'content_block_delta') {
       const delta = contentDeltaSchema.parse(json.delta);
-      if (delta.type === 'text_delta' && delta.text) {
-        responseContent += delta.text;
+      if (!firstOutputObserved) {
+        generatedOutput = isGeneratedOutputDelta(delta);
       }
+      if (delta.type === 'text_delta' && delta.text) {
+        state.responseContent += delta.text;
+      }
+    } else if (!firstOutputObserved && json.type === 'content_block_start') {
+      generatedOutput = isGeneratedOutputContentBlock(json.content_block);
     }
 
     if (json.type === 'message_delta') {
       const delta = messageDeltaSchema.parse(json);
-      finish_reason = delta.delta?.stop_reason ?? finish_reason;
+      state.finish_reason = delta.delta?.stop_reason ?? state.finish_reason;
       deltaUsage = delta.usage ?? deltaUsage;
+      state.hasUsage = deltaUsage != null;
       eventProviderMetadata = delta.provider_metadata;
     }
 
     if (eventProviderMetadata) {
       providerMetadata = eventProviderMetadata;
-      model = getVercelResolvedModel(eventProviderMetadata) ?? model;
-      inference_provider =
-        eventProviderMetadata.gateway?.routing?.finalProvider ?? inference_provider;
+      state.model = getVercelResolvedModel(eventProviderMetadata) ?? state.model;
+      state.inference_provider =
+        eventProviderMetadata.gateway?.routing?.finalProvider ?? state.inference_provider;
     }
+
+    if (generatedOutput) firstOutputObserved = true;
+    return generatedOutput;
   };
 
-  const { wasAborted, malformedEventCount, timing } = await drainSseStream(
+  const coreProps = await processSseUsageStream(
+    'messages',
     stream,
     onEvent,
-    streamProcessingSpan,
-    requestStartedAt,
-    () => ({ kiloUserId, provider, messageId, model })
+    openrouterRequestSpan,
+    { kiloUserId, provider, statusCode, requestStartedAt },
+    state
   );
-
-  if (!reportedError && !deltaUsage) {
-    captureMessage('SUSPICIOUS: No usage in Messages API stream', {
-      level: 'warning',
-      tags: { source: 'messages_usage_processing' },
-      extra: { kiloUserId, provider, messageId, model },
-    });
-  }
-
-  const coreProps = {
-    messageId,
-    hasError:
-      reportedError || wasAborted || malformedEventCount > 0 || isErrorFinishReason(finish_reason),
-    model,
-    responseContent,
-    inference_provider,
-    finish_reason,
-    upstream_id: extractVercelUpstreamId(providerMetadata),
-    latency: timing.latency,
-    moderation_latency: null,
-    generation_time: timing.generation_time,
-    streamed: true,
-    cancelled: null,
-    status_code: statusCode,
-  } satisfies NotYetCostedUsageStats;
-
   const usage = deltaUsage ? mergeMessageDeltaUsage(startUsage, deltaUsage) : startUsage;
   const costs = processMessagesApiUsage(usage, providerMetadata, coreProps, provider);
   return { ...coreProps, ...costs };
@@ -275,10 +274,8 @@ export function parseMessagesMicrodollarUsageFromString(
     model: getVercelResolvedModel(providerMetadata) ?? responseJson.model ?? null,
     responseContent,
     inference_provider,
-    upstream_id: extractVercelUpstreamId(providerMetadata),
     finish_reason,
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: false,
     cancelled: null,
@@ -289,32 +286,17 @@ export function parseMessagesMicrodollarUsageFromString(
   return { ...coreProps, ...costs };
 }
 
+export function extractMessagesSystemPromptText(body: GatewayMessagesRequest): string {
+  return typeof body.system === 'string'
+    ? body.system
+    : Array.isArray(body.system)
+      ? body.system.map(b => b.text).join('\n')
+      : '';
+}
+
 export function extractMessagesPromptInfo(body: GatewayMessagesRequest): PromptInfo {
-  const systemContent =
-    typeof body.system === 'string'
-      ? body.system
-      : Array.isArray(body.system)
-        ? body.system.map(b => b.text).join('\n')
-        : '';
-
-  const lastUserMessage = body.messages.filter(m => m.role === 'user').at(-1);
-
-  let userPrompt = '';
-  if (lastUserMessage) {
-    const content = lastUserMessage.content;
-    if (typeof content === 'string') {
-      userPrompt = content;
-    } else {
-      userPrompt = content
-        .filter((c): c is { type: 'text'; text: string } => c != null && c.type === 'text')
-        .map(c => c.text)
-        .join('\n');
-    }
-  }
-
+  const systemPrompt = extractMessagesSystemPromptText(body);
   return {
-    system_prompt_prefix: systemContent.slice(0, 100),
-    system_prompt_length: systemContent.length,
-    user_prompt_prefix: userPrompt.slice(0, 100),
+    system_prompt_kind: classifySystemPrompt(systemPrompt),
   };
 }

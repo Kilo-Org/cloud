@@ -1,18 +1,19 @@
 import type { WorkerDb } from '@kilocode/db';
 import {
   agent_environment_profile_kilo_commands,
-  agent_environment_profiles,
   type AgentEnvironmentProfileKiloCommand,
 } from '@kilocode/db/schema';
 import { and, eq, count, asc, inArray, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import type { ProfileOwner, ProfileKiloCommandResponse } from './types';
-import { verifyProfileOwnership } from './profile-utils';
+import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
 import {
   MAX_PROFILE_KILO_COMMANDS,
   MAX_KILO_COMMAND_NAME_LENGTH,
   MAX_KILO_COMMAND_TEMPLATE_LENGTH,
   MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
+  MAX_KILO_COMMAND_AGENT_LENGTH,
+  MAX_KILO_COMMAND_MODEL_LENGTH,
   BUILTIN_COMMAND_NAMES,
   kiloCommandNameSchema,
   kiloCommandReorderIdsSchema,
@@ -27,6 +28,8 @@ export {
   MAX_KILO_COMMAND_NAME_LENGTH,
   MAX_KILO_COMMAND_TEMPLATE_LENGTH,
   MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
+  MAX_KILO_COMMAND_AGENT_LENGTH,
+  MAX_KILO_COMMAND_MODEL_LENGTH,
   BUILTIN_COMMAND_NAMES,
   kiloCommandNameSchema,
   kiloCommandReorderIdsSchema,
@@ -69,13 +72,17 @@ async function assertCommandLimit(
   }
 }
 
-async function fetchCommand(
+function commandNotFound(): TRPCError {
+  return new TRPCError({ code: 'NOT_FOUND', message: 'Command not found' });
+}
+
+async function assertCommandExists(
   db: WorkerDb,
   commandId: string,
   profileId: string
-): Promise<AgentEnvironmentProfileKiloCommand> {
+): Promise<void> {
   const [row] = await db
-    .select()
+    .select({ id: agent_environment_profile_kilo_commands.id })
     .from(agent_environment_profile_kilo_commands)
     .where(
       and(
@@ -85,9 +92,8 @@ async function fetchCommand(
     )
     .limit(1);
   if (!row) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Command not found' });
+    throw commandNotFound();
   }
-  return row;
 }
 
 export async function listKiloCommandsForProfile(
@@ -125,16 +131,10 @@ export async function createKiloCommand(
   input: KiloCommandCreateInput,
   owner: ProfileOwner
 ): Promise<{ id: string }> {
-  await verifyProfileOwnership(db, profileId, owner);
-
   return await db.transaction(async tx => {
-    // Lock the owning profile row so the cap count and the insert are one
-    // serialized unit, keeping concurrent creates within the per-profile cap.
-    await tx
-      .select({ id: agent_environment_profiles.id })
-      .from(agent_environment_profiles)
-      .where(eq(agent_environment_profiles.id, profileId))
-      .for('update');
+    // Lock the owning profile row so ownership, the cap count and the insert
+    // are one serialized unit, keeping concurrent creates within the cap.
+    await lockProfileOwnership(tx, profileId, owner);
 
     await assertCommandLimit(tx, profileId);
 
@@ -163,7 +163,6 @@ export async function updateKiloCommand(
   owner: ProfileOwner
 ): Promise<void> {
   await verifyProfileOwnership(db, profileId, owner);
-  await fetchCommand(db, commandId, profileId);
 
   const updates: Partial<AgentEnvironmentProfileKiloCommand> = {};
   if (input.name !== undefined) updates.name = input.name;
@@ -173,12 +172,24 @@ export async function updateKiloCommand(
   if (input.model !== undefined) updates.model = input.model;
   if (input.subtask !== undefined) updates.subtask = input.subtask;
 
-  if (Object.keys(updates).length === 0) return;
+  if (Object.keys(updates).length === 0) {
+    await assertCommandExists(db, commandId, profileId);
+    return;
+  }
 
-  await db
+  const updated = await db
     .update(agent_environment_profile_kilo_commands)
     .set(updates)
-    .where(eq(agent_environment_profile_kilo_commands.id, commandId));
+    .where(
+      and(
+        eq(agent_environment_profile_kilo_commands.id, commandId),
+        eq(agent_environment_profile_kilo_commands.profile_id, profileId)
+      )
+    )
+    .returning({ id: agent_environment_profile_kilo_commands.id });
+  if (updated.length === 0) {
+    throw commandNotFound();
+  }
 }
 
 export async function deleteKiloCommand(
@@ -188,10 +199,18 @@ export async function deleteKiloCommand(
   owner: ProfileOwner
 ): Promise<void> {
   await verifyProfileOwnership(db, profileId, owner);
-  await fetchCommand(db, commandId, profileId);
-  await db
+  const deleted = await db
     .delete(agent_environment_profile_kilo_commands)
-    .where(eq(agent_environment_profile_kilo_commands.id, commandId));
+    .where(
+      and(
+        eq(agent_environment_profile_kilo_commands.id, commandId),
+        eq(agent_environment_profile_kilo_commands.profile_id, profileId)
+      )
+    )
+    .returning({ id: agent_environment_profile_kilo_commands.id });
+  if (deleted.length === 0) {
+    throw commandNotFound();
+  }
 }
 
 export async function setKiloCommandEnabled(
@@ -202,11 +221,19 @@ export async function setKiloCommandEnabled(
   owner: ProfileOwner
 ): Promise<void> {
   await verifyProfileOwnership(db, profileId, owner);
-  await fetchCommand(db, commandId, profileId);
-  await db
+  const updated = await db
     .update(agent_environment_profile_kilo_commands)
     .set({ enabled })
-    .where(eq(agent_environment_profile_kilo_commands.id, commandId));
+    .where(
+      and(
+        eq(agent_environment_profile_kilo_commands.id, commandId),
+        eq(agent_environment_profile_kilo_commands.profile_id, profileId)
+      )
+    )
+    .returning({ id: agent_environment_profile_kilo_commands.id });
+  if (updated.length === 0) {
+    throw commandNotFound();
+  }
 }
 
 export async function reorderKiloCommands(
@@ -231,24 +258,7 @@ export async function reorderKiloCommands(
   }
 
   await db.transaction(async tx => {
-    const rows = await tx
-      .select({ id: agent_environment_profile_kilo_commands.id })
-      .from(agent_environment_profile_kilo_commands)
-      .where(
-        and(
-          eq(agent_environment_profile_kilo_commands.profile_id, profileId),
-          inArray(agent_environment_profile_kilo_commands.id, orderedIds)
-        )
-      );
-    const ownedIds = new Set(rows.map(row => row.id));
-    if (orderedIds.some(id => !ownedIds.has(id))) {
-      throw new TRPCError({
-        code: 'CONFLICT',
-        message: 'Command order changed. Refresh and try again.',
-      });
-    }
-
-    await tx
+    const updated = await tx
       .update(agent_environment_profile_kilo_commands)
       .set({
         sort_order: sql`CASE ${agent_environment_profile_kilo_commands.id} ${sql.join(
@@ -261,7 +271,14 @@ export async function reorderKiloCommands(
           eq(agent_environment_profile_kilo_commands.profile_id, profileId),
           inArray(agent_environment_profile_kilo_commands.id, orderedIds)
         )
-      );
+      )
+      .returning({ id: agent_environment_profile_kilo_commands.id });
+    if (updated.length !== orderedIds.length) {
+      throw new TRPCError({
+        code: 'CONFLICT',
+        message: 'Command order changed. Refresh and try again.',
+      });
+    }
   });
 }
 

@@ -11,7 +11,7 @@ import { processFirstTopupBonus } from '@kilocode/web-shared/lib/firstTopupBonus
 import { grantCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
 import { IS_IN_AUTOMATED_TEST } from '@kilocode/web-shared/lib/config.server';
 import { sendCreditsTopUpEmail } from '@kilocode/web-shared/lib/email';
-import { client as stripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import {
   resolvePaidCreditPolicy,
   type PaidCreditGrant,
@@ -329,9 +329,9 @@ async function maybeSendTopUpConfirmationEmail(params: {
       receiptUrl,
     });
 
-    // `neverbounce_rejected` is deliberately NOT cleared: NeverBounce's verdict
-    // is terminal for that address, so retrying would loop forever. Keep the
-    // marker so we never try again for this payment.
+    // An unconfigured provider never received the receipt, so a webhook retry
+    // may safely re-attempt; delete the marker to allow it. Keep it otherwise
+    // so we never send the receipt twice for this payment.
     if (!sendResult.sent && sendResult.reason === 'provider_not_configured') {
       await deleteTopUpEmailMarker(stripeChargeOrInvoiceId);
     }
@@ -409,6 +409,7 @@ export async function resolveStripeReceiptUrl(
   // Stripe charge IDs start with `ch_`; invoice IDs start with `in_`.
   // Payment intent IDs (`pi_`) are used for organization top-ups.
   try {
+    const stripeClient = await getStripeClient();
     if (stripeChargeOrInvoiceId.startsWith('ch_')) {
       const charge = await stripeClient.charges.retrieve(stripeChargeOrInvoiceId);
       return charge.receipt_url ?? null;

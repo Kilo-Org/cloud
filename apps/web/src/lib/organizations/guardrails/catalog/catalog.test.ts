@@ -93,6 +93,15 @@ describe('adaptKiloMarketplaceYaml', () => {
   it('rejects a file with the wrong shape', () => {
     expect(() => adaptKiloMarketplaceYaml('foo: bar')).toThrow();
   });
+
+  it('rejects empty and comment-only documents', () => {
+    expect(() => adaptKiloMarketplaceYaml('')).toThrow(
+      'The Kilo marketplace file has an unexpected shape.'
+    );
+    expect(() => adaptKiloMarketplaceYaml('# no items yet\n')).toThrow(
+      'The Kilo marketplace file has an unexpected shape.'
+    );
+  });
 });
 
 describe('adaptMcpRegistryList', () => {

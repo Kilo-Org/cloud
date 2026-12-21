@@ -20,15 +20,8 @@ export const TranscriptionRequestSchema = z
 export type TranscriptionRequest = z.infer<typeof TranscriptionRequestSchema>;
 
 export function buildUpstreamBody(body: TranscriptionRequest): Record<string, unknown> {
-  return body;
-}
-
-export function extractTranscriptionPromptInfo(body: TranscriptionRequest) {
-  const format = body.input_audio.format.slice(0, 100);
-  const language = body.language ? ` language=${body.language.slice(0, 32)}` : '';
-  return {
-    system_prompt_prefix: '',
-    system_prompt_length: 0,
-    user_prompt_prefix: `audio/${format}${language}`.slice(0, 100),
-  };
+  const upstreamBody: Record<string, unknown> = { ...body };
+  delete upstreamBody.models;
+  delete upstreamBody.fallbacks;
+  return upstreamBody;
 }

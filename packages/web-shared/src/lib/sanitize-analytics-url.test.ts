@@ -44,6 +44,132 @@ describe('sanitizeAnalyticsUrl', () => {
     );
   });
 
+  it('never leaks a fragment confirm_code through a sign-in return path', () => {
+    const callbackPath = '/admin/secrets#confirm_code=secret123&request_id=req_1';
+    const sanitized = sanitizeAnalyticsUrl(
+      'https://app.kilo.ai',
+      '/users/sign_in',
+      new URLSearchParams({ callbackPath }).toString()
+    );
+    expect(sanitized).not.toContain('secret123');
+    expect(sanitized).not.toContain('confirm_code');
+    expect(decodeURIComponent(sanitized)).toContain('/admin/secrets#request_id=req_1');
+  });
+
+  it('never leaks a fragment confirm_code from a full URL value', () => {
+    for (const value of [
+      'https://app.kilo.ai/admin/secrets#confirm_code=secret123&request_id=req_1',
+      '/admin/secrets#confirm_code=secret123&request_id=req_1',
+      'vscode://kilocode.kilo-code/admin/secrets#confirm_code=secret123&request_id=req_1',
+    ]) {
+      const sanitized = String(sanitizeAnalyticsUrlValue(value));
+      expect(sanitized).not.toContain('secret123');
+      expect(sanitized).not.toContain('confirm_code');
+    }
+    expect(
+      sanitizeAnalyticsUrlValue(
+        'vscode://kilocode.kilo-code/admin/secrets#confirm_code=secret123&request_id=req_1'
+      )
+    ).toBe('vscode://kilocode.kilo-code/admin/secrets#request_id=req_1');
+  });
+
+  it('redacts capability paths inside callbackPath', () => {
+    for (const [raw, redacted] of [
+      ['/s/share-secret', '/s/:share_token'],
+      ['/share/legacy-secret', '/share/:share_id'],
+      ['/users/accept-invite/invite-secret', '/users/accept-invite/:token'],
+      ['/api/device-auth/codes/FAKE-CODE', '/api/device-auth/codes/:code'],
+    ]) {
+      const sanitized = sanitizeAnalyticsUrlValue(
+        `https://app.kilo.ai/users/sign_in?${new URLSearchParams({
+          callbackPath: `${raw}?utm_source=copy&state=secret`,
+        }).toString()}`
+      );
+      expect(sanitized).not.toContain('secret');
+      expect(sanitized).toBe(
+        `https://app.kilo.ai/users/sign_in?${new URLSearchParams({
+          callbackPath: `${redacted}?utm_source=copy`,
+        }).toString()}`
+      );
+    }
+  });
+
+  it('drops the query of a callbackPath targeting a sensitive path', () => {
+    const callbackPath = '/auth/verify-magic-link?token=secret&email=user%40example.com#top';
+    const sanitized = sanitizeAnalyticsUrlValue(
+      `https://app.kilo.ai/users/sign_in?${new URLSearchParams({ callbackPath }).toString()}`
+    );
+    expect(sanitized).not.toContain('secret');
+    expect(sanitized).not.toContain('email');
+    expect(sanitized).toBe(
+      `https://app.kilo.ai/users/sign_in?${new URLSearchParams({
+        callbackPath: '/auth/verify-magic-link#top',
+      }).toString()}`
+    );
+  });
+
+  it('drops the query of a callbackPath targeting a sensitive path in other forms', () => {
+    for (const callbackPath of [
+      'https://app.kilo.ai/auth/verify-magic-link?token=secret&foo=bar#top',
+      '//app.kilo.ai/auth/verify-magic-link?token=secret&foo=bar#top',
+      '/%61uth/verify-magic-link?token=secret&foo=bar#top',
+      '/x/../auth/verify-magic-link?token=secret&foo=bar#top',
+    ]) {
+      const sanitized = sanitizeAnalyticsUrlValue(
+        `https://app.kilo.ai/users/sign_in?${new URLSearchParams({ callbackPath }).toString()}`
+      );
+      expect(sanitized).not.toContain('secret');
+      expect(sanitized).not.toContain('foo');
+      const parsed = new URL(sanitized as string);
+      const sanitizedCallback = parsed.searchParams.get('callbackPath')!;
+      expect(new URL(sanitizedCallback, 'https://app.kilo.ai').search).toBe('');
+      expect(sanitizedCallback.endsWith('#top')).toBe(true);
+    }
+  });
+
+  it('drops the query of encoded paths in full URL values', () => {
+    expect(
+      sanitizeAnalyticsUrlValue('https://app.kilo.ai/%61uth/verify-magic-link?token=secret&foo=bar')
+    ).toBe('https://app.kilo.ai/%61uth/verify-magic-link');
+  });
+
+  it('recursively sanitizes nested callbackPath parameters', () => {
+    const callbackPath = `/workspace?state=secret&callbackPath=${encodeURIComponent(
+      `/drive?token=secret-token&callbackPath=${encodeURIComponent(
+        '/s/share-secret?email=user%40example.com'
+      )}`
+    )}`;
+    const sanitized = sanitizeAnalyticsUrlValue(
+      `https://app.kilo.ai/users/sign_in?${new URLSearchParams({ callbackPath }).toString()}`
+    );
+    expect(sanitized).not.toContain('secret');
+    expect(sanitized).not.toContain('email');
+
+    const parsed = new URL(sanitized as string);
+    const outer = parsed.searchParams.get('callbackPath')!;
+    const outerUrl = new URL(outer, 'https://app.kilo.ai');
+    expect(outerUrl.pathname).toBe('/workspace');
+    expect(outerUrl.searchParams.get('state')).toBeNull();
+    const innerUrl = new URL(outerUrl.searchParams.get('callbackPath')!, 'https://app.kilo.ai');
+    expect(innerUrl.pathname).toBe('/drive');
+    expect(innerUrl.searchParams.get('token')).toBeNull();
+    const deepestUrl = new URL(innerUrl.searchParams.get('callbackPath')!, 'https://app.kilo.ai');
+    expect(deepestUrl.pathname).toBe('/s/:share_token');
+    expect(deepestUrl.searchParams.get('email')).toBeNull();
+  });
+
+  it('drops callbackPath values nested beyond the depth limit', () => {
+    let callbackPath = '/leaf?token=secret';
+    for (let i = 0; i < 8; i++) {
+      callbackPath = `/level${i}?callbackPath=${encodeURIComponent(callbackPath)}`;
+    }
+    const sanitized = sanitizeAnalyticsUrlValue(
+      `https://app.kilo.ai/users/sign_in?${new URLSearchParams({ callbackPath }).toString()}`
+    );
+    expect(sanitized).not.toContain('secret');
+    expect(sanitized).not.toContain('leaf');
+  });
+
   it('keeps a sign-in return path that has no query', () => {
     expect(
       sanitizeAnalyticsUrl('https://app.kilo.ai', '/users/sign_in', 'callbackPath=%2Fcloud')
@@ -62,6 +188,20 @@ describe('sanitizeAnalyticsUrl', () => {
         'https://app.kilo.ai/users/sign_in?email=user%40example.com&state=secret&foo=bar'
       )
     ).toBe('https://app.kilo.ai/users/sign_in?foo=bar');
+  });
+
+  it('redacts capability paths in the callbackPath of a full URL value', () => {
+    expect(
+      sanitizeAnalyticsUrlValue(
+        `https://app.kilo.ai/users/sign_in?${new URLSearchParams({
+          callbackPath: '/s/share-secret',
+        }).toString()}`
+      )
+    ).toBe(
+      `https://app.kilo.ai/users/sign_in?${new URLSearchParams({
+        callbackPath: '/s/:share_token',
+      }).toString()}`
+    );
   });
 
   it('leaves non-URL property values unchanged', () => {
@@ -138,5 +278,18 @@ describe('sanitizeAnalyticsUrl', () => {
     expect(sanitizeAnalyticsPathname('/s/token')).toBe('/s/:share_token');
     expect(sanitizeAnalyticsPathname('/share/abc')).toBe('/share/:share_id');
     expect(sanitizeAnalyticsPathname('/cloud/sessions')).toBe('/cloud/sessions');
+  });
+
+  it('redacts the device-auth user code from the legacy poll path', () => {
+    expect(sanitizeAnalyticsPathname('/api/device-auth/codes/FAKE-CODE')).toBe(
+      '/api/device-auth/codes/:code'
+    );
+    expect(
+      sanitizeAnalyticsUrl('https://app.kilo.ai', '/api/device-auth/codes/FAKE-CODE', 'x=1')
+    ).toBe('https://app.kilo.ai/api/device-auth/codes/:code?x=1');
+    expect(sanitizeAnalyticsText('GET /api/device-auth/codes/FAKE-CODE')).toBe(
+      'GET /api/device-auth/codes/:code'
+    );
+    expect(sanitizeAnalyticsPathname('/api/device-auth/codes')).toBe('/api/device-auth/codes');
   });
 });

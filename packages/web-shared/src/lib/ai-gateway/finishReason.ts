@@ -28,6 +28,17 @@ export const ERROR_FINISH_REASONS = [
   'refusal',
   'incomplete',
   'in_progress',
+  // Gemini's, lowercased: the response was blocked or cut off.
+  'safety',
+  'recitation',
+  'language',
+  'blocklist',
+  'prohibited_content',
+  'spii',
+  'image_safety',
+  'malformed_function_call',
+  'unexpected_tool_call',
+  'too_many_tool_calls',
 ] as const;
 
 const errorFinishReasonSet: ReadonlySet<string> = new Set(ERROR_FINISH_REASONS);

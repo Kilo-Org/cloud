@@ -1,12 +1,12 @@
-import type { CustomPricingConfig } from '@kilocode/db/schema-types';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { getReasoningEffortTimeoutSuggestion } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import { UpstreamTimeoutError } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import {
-  computeOpenRouterCosts,
-  computeVercelCostFields,
-  extractVercelIsByok,
+  computeUsageQuote,
+  vercelUsageQuote,
   getUpstreamBodyTermination,
+  parseJson,
+  type ReadResponseBody,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import type {
   JustTheCostsUsageStats,
@@ -14,11 +14,17 @@ import type {
   VercelProviderMetaData,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { applyUsagePricing } from '@kilocode/web-shared/lib/ai-gateway/usage-cost';
-import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
-import { CLAUDE_BILLING_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/provider-id';
+import { isDelegatedBillingProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { withRequestId } from '@kilocode/web-shared/lib/ai-gateway/request-id';
-import type { createParser } from 'eventsource-parser';
+import { isModelRewriteExempt } from '@kilocode/web-shared/lib/ai-gateway/model-rewrite-exempt';
+import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
+import {
+  getOutputHeaders,
+  wrapInSafeNextResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
+import { createUpstreamIdArchive } from '@kilocode/web-shared/lib/r2/upstream-id';
+import { createParser, type EventSourceMessage } from 'eventsource-parser';
 import { NextResponse } from 'next/server';
 
 /**
@@ -28,27 +34,119 @@ import { NextResponse } from 'next/server';
  * logging and once for rewriting.
  */
 export type RequestLogCapture = {
+  /** Only the first generation ID is kept. */
+  setGenerationId(id: string): void;
   setBody(text: string): void;
   setReadError(error: unknown, partialBody?: string): void;
+  /** Called when an SSE response body starts being rewritten. */
+  onSseStreamStart?(): void;
+  /** Called once per parsed SSE event payload while rewriting the stream. */
+  onSseEvent?(event: unknown): void;
+  /** Called when an SSE event could not be parsed. */
+  onSseParseError?(error: unknown): void;
+  /** Called once the body of a non-streamed JSON response has been read. */
+  onJsonResponse?(text: string): void;
+};
+
+/**
+ * Clients see the request's usage id, the `microdollar_usage.id` it is recorded under, as the
+ * response id instead of the upstream provider's id. `onUpstreamId` receives every upstream id the
+ * rewrite replaces, so it can be archived; see `UpstreamIdCapture`.
+ */
+export type ResponseIdRewrite = {
+  usageId: string;
+  onUpstreamId: (upstreamId: string) => void;
+};
+
+/**
+ * Replaces the upstream response id in `value.id` with the usage id. A value without an id gets
+ * none. Only response ids go through here, never tool call, content block or output item ids.
+ */
+export function rewriteResponseId(value: { id?: unknown }, ids: ResponseIdRewrite) {
+  if (typeof value.id !== 'string' || value.id === '') return;
+  ids.onUpstreamId(value.id);
+  value.id = ids.usageId;
+}
+
+/**
+ * A `ResponseIdRewrite` that archives the upstream ids it replaces under `usageId`. Call it in the
+ * request scope, since the archive upload is scheduled with `after()` when this runs.
+ * `upstreamIdFallback` is the id usage accounting read from the upstream response, which the
+ * archive uses when the rewrite never saw one, such as after the client disconnected.
+ */
+export function archivedResponseIds(
+  usageId: string,
+  vercelRequestId: string | null,
+  upstreamIdFallback?: Promise<string | null | undefined>,
+  maxTokens?: number
+): ResponseIdRewrite {
+  const archive = createUpstreamIdArchive(usageId, vercelRequestId, maxTokens);
+  if (upstreamIdFallback) archive?.captureUpstreamIdFallback(upstreamIdFallback);
+  return { usageId, onUpstreamId: id => archive?.captureUpstreamId(id) };
+}
+
+export type ErrorBodyIds = {
+  id?: unknown;
+  generationId?: unknown;
+  provider_metadata?: unknown;
+  providerMetadata?: unknown;
+};
+
+function vercelGenerationId(metadata: unknown): string | undefined {
+  if (!isRecord(metadata) || !isRecord(metadata.gateway)) return undefined;
+  const { generationId } = metadata.gateway;
+  return typeof generationId === 'string' && generationId !== '' ? generationId : undefined;
+}
+
+/**
+ * Removes the upstream response id from an upstream error body that is forwarded: the top-level
+ * `id` becomes the usage id, and Vercel's other copies, `generationId` and the provider metadata
+ * that can hold `gateway.generationId`, are dropped. A body without a top-level id keeps none, but
+ * the Vercel id it carried still goes to `onUpstreamId`. Mutates `body`.
+ */
+export function rewriteErrorBodyIds(body: ErrorBodyIds, ids: ResponseIdRewrite) {
+  if (typeof body.id !== 'string' || body.id === '') {
+    const vercelId =
+      vercelGenerationId(body.provider_metadata) ??
+      vercelGenerationId(body.providerMetadata) ??
+      (typeof body.generationId === 'string' && body.generationId !== ''
+        ? body.generationId
+        : undefined);
+    if (vercelId) ids.onUpstreamId(vercelId);
+  }
+  rewriteResponseId(body, ids);
+  delete body.generationId;
+  delete body.provider_metadata;
+  delete body.providerMetadata;
+}
+
+/** Reports failures on the stream sent to the client, after HTTP headers are committed. */
+export type StreamObserver = {
+  onError(error: unknown): void;
+  onReadError(): void;
+  onCancel(): void;
 };
 
 export type RewriteResponseParams = {
+  streamObserver?: StreamObserver;
   response: Response;
   usageContext: ResponseUsageContext;
+  responseIds: ResponseIdRewrite;
   capture: RequestLogCapture | null;
   vercelRequestId: string | null;
   reasoningEffort: string | null;
+  /** Only for the Cloud Agent runtime proxy caller; see `startFirstByteKeepAlive`. */
+  keepAliveUntilFirstByte?: boolean;
 };
 
 export type ResponseUsageContext = Pick<
   MicrodollarUsageContext,
-  'requested_model' | 'provider' | 'is_free' | 'user_byok' | 'api_kind' | 'custom_llm_pricing'
-> & {
-  custom_pricing_config: CustomPricingConfig;
-};
+  'requested_model' | 'provider' | 'is_free' | 'user_byok' | 'api_kind' | 'pricing'
+>;
 
 export type ResponseUsage = {
   cost?: number;
+  opencode?: { billing_source?: string; list_cost?: number };
   is_byok?: boolean | null;
   cost_details?: { upstream_inference_cost?: number | null };
   market_cost?: number;
@@ -63,6 +161,7 @@ export type ResponseUsage = {
   completion_tokens_details?: { reasoning_tokens?: number };
   input_tokens?: number | null;
   output_tokens?: number;
+  output_tokens_details?: { reasoning_tokens?: number; thinking_tokens?: number };
   input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
   cache_read_input_tokens?: number | null;
   cache_creation_input_tokens?: number | null;
@@ -73,67 +172,26 @@ export type ResponseMetadata = {
   model?: string;
   provider_metadata?: VercelProviderMetaData;
   providerMetadata?: VercelProviderMetaData;
+  /** Vercel's generation id, a second copy of the upstream response id. */
+  generationId?: string;
 };
-
-function isModelRewriteExempt(model: string): boolean {
-  return (
-    model.startsWith('~') ||
-    model.startsWith('openrouter/') ||
-    model === 'typesafe/jev-router' ||
-    model === 'nvidia/switchyard'
-  );
-}
 
 export function rewriteResponseMetadata(value: ResponseMetadata, context: ResponseUsageContext) {
   if (value.model !== undefined && !isModelRewriteExempt(context.requested_model)) {
     value.model = context.requested_model;
   }
   if (value.provider_metadata !== undefined || value.providerMetadata !== undefined) {
-    console.debug('[rewriteModelResponse] removing upstream provider metadata');
     delete value.provider_metadata;
     delete value.providerMetadata;
   }
+  delete value.generationId;
 }
 
-export type ResponseReadError = {
+type ResponseReadError = {
   errorType: 'timeout' | 'upstream_disconnect';
   /** Already carries the request id suffix when one is available. */
   message: string;
 };
-
-const STREAM_PROGRESS_LOG_INTERVAL_MS = 30_000;
-
-export function createStreamProgressLogger() {
-  let eventCount = 0;
-  const interval = setInterval(() => {
-    logExceptInTest('[rewriteModelResponse] stream progress', {
-      eventCount,
-    });
-  }, STREAM_PROGRESS_LOG_INTERVAL_MS);
-
-  return {
-    eventProcessed() {
-      eventCount += 1;
-    },
-    stop() {
-      clearInterval(interval);
-    },
-  };
-}
-
-export function logTerminalStreamEvent(
-  kind: GatewayRequest['kind'],
-  eventType: string,
-  generationId: string | undefined,
-  vercelRequestId: string | null | undefined
-) {
-  logExceptInTest('[rewriteModelResponse] received terminal stream event', {
-    kind,
-    eventType,
-    generationId: generationId ?? '<none>',
-    vercelRequestId: vercelRequestId ?? '<none>',
-  });
-}
 
 function getResponseReadError(
   error: unknown,
@@ -194,107 +252,458 @@ export async function readResponseText(
   try {
     return { text: await response.text() };
   } catch (error) {
-    const responseReadError = getResponseReadError(error, vercelRequestId, reasoningEffort);
-    if (!responseReadError) {
+    const errorResponse = responseReadErrorResponse(
+      error,
+      headers,
+      vercelRequestId,
+      reasoningEffort
+    );
+    if (!errorResponse) {
       // Settle the capture so the after() callback awaiting it does not hang
       // and the request is still logged (without a response body).
       capture?.setReadError(error);
       throw error;
     }
-
-    return {
-      error,
-      errorResponse: NextResponse.json(
-        {
-          error: responseReadError.message,
-          error_type: responseReadError.errorType,
-          message: responseReadError.message,
-        },
-        { status: 503, headers }
-      ),
-    };
+    return { error, errorResponse };
   }
 }
 
-export function partialCapturedBody(capturedChunks: string[] | null): string | undefined {
-  return capturedChunks && capturedChunks.length > 0 ? capturedChunks.join('') : undefined;
+/**
+ * The response for a body read that failed because the upstream disconnected or timed out, or
+ * null for any other read error.
+ */
+export function responseReadErrorResponse(
+  error: unknown,
+  headers: Headers,
+  vercelRequestId: string | null | undefined,
+  reasoningEffort: string | null
+): NextResponse | null {
+  const responseReadError = getResponseReadError(error, vercelRequestId, reasoningEffort);
+  if (!responseReadError) return null;
+  return NextResponse.json(
+    {
+      error: responseReadError.message,
+      error_type: responseReadError.errorType,
+      message: responseReadError.message,
+    },
+    { status: 503, headers }
+  );
 }
 
-export async function rewriteSseStream(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  parser: ReturnType<typeof createParser>,
+/**
+ * Rewrites a non-streamed JSON body that was already read and parsed, in place with `mutate`. A
+ * body that is not valid JSON, or whose JSON is not an object, passes through unchanged.
+ */
+export function rewriteJsonBody<Body extends object>(
+  { text, json }: ReadResponseBody,
+  init: ResponseInit,
+  mutate: (body: Body) => void
+): NextResponse {
+  // Upstream returned invalid/empty JSON body — pass through as-is
+  if (!('value' in json)) return new NextResponse(text, init);
+  const body = json.value;
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    return new NextResponse(text, init);
+  }
+  mutate(body as Body);
+  return NextResponse.json(body, init);
+}
+
+/**
+ * Rewrites a non-streamed JSON response body in place with `mutate`. A body that is not valid
+ * JSON, or whose JSON is not an object, passes through unchanged. A body that cannot be read
+ * returns the read-error response.
+ */
+export async function rewriteJsonResponse<Body extends object>({
+  response,
+  headers,
+  vercelRequestId,
+  capture,
+  reasoningEffort,
+  mutate,
+}: {
+  response: Response;
+  headers: Headers;
+  vercelRequestId: string | null | undefined;
+  capture: RequestLogCapture | null;
+  reasoningEffort: string | null;
+  mutate: (body: Body) => void;
+}): Promise<NextResponse> {
+  // Read the body text once to avoid "Response body object should not be
+  // disturbed or locked" errors that occur when `.clone().json()` fails.
+  const textResult = await readResponseText(
+    response,
+    headers,
+    vercelRequestId,
+    capture,
+    reasoningEffort
+  );
+  if ('errorResponse' in textResult) {
+    capture?.setReadError(textResult.error);
+    return textResult.errorResponse;
+  }
+  const { text } = textResult;
+  // Notify before settling the capture, since hooks are ignored once it has settled.
+  invokeCaptureHook(() => capture?.onJsonResponse?.(text));
+  capture?.setBody(text);
+  return rewriteJsonBody(
+    { text, json: parseJson(text) },
+    { status: response.status, statusText: response.statusText, headers },
+    mutate
+  );
+}
+
+/**
+ * Forwards an upstream error response with its status and headers, replacing only the top-level
+ * response id of a JSON object body, and the Vercel copies of it (see `rewriteErrorBodyIds`). A body
+ * that is not JSON, or not an object, passes through.
+ */
+export async function forwardErrorResponse(
+  response: Response,
+  responseIds: ResponseIdRewrite
+): Promise<NextResponse> {
+  if (!response.headers.get('content-type')?.includes('application/json')) {
+    return wrapInSafeNextResponse(response);
+  }
+  return rewriteJsonResponse({
+    response,
+    headers: getOutputHeaders(response),
+    vercelRequestId: null,
+    capture: null,
+    reasoningEffort: null,
+    mutate: body => rewriteErrorBodyIds(body, responseIds),
+  });
+}
+
+/** The comment the gateway sends for upstream keep-alives. SSE parsers ignore comment lines. */
+export const KEEP_ALIVE_COMMENT = ': KILO PROCESSING\n\n';
+
+export const FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS = 2_000;
+const STREAM_PROGRESS_LOG_INTERVAL_MS = 30_000;
+
+type FirstByteKeepAlive = {
+  /** The rewrite writes its output here; the first write ends the keep-alive. */
+  output: ReadableStreamDefaultController<string>;
+  stop(): void;
+};
+
+/**
+ * Sends a keep-alive comment at once and then every interval until the rewrite forwards its first
+ * output. Next.js sends the response headers only with the first body chunk, and the Cloud Agent
+ * runtime proxy (a Worker) notices that its own client closed only when it writes. Without these
+ * bytes, a run the user stopped keeps its upstream request open until the model answers. Only for
+ * the runtime proxy caller and a 2xx upstream answer: the status is final by then. The rewrite
+ * writes whole events, so a comment between its writes is always at an event boundary.
+ */
+export function startFirstByteKeepAlive(
   controller: ReadableStreamDefaultController<string>,
-  doneReceived: () => boolean,
-  terminalEventReceived: () => boolean,
-  serializeError: (error: ResponseReadError) => string,
-  onFinally: () => void,
-  vercelRequestId: string | null | undefined,
-  capture: RequestLogCapture | null,
-  capturedChunks: string[] | null,
-  reasoningEffort: string | null
-) {
-  const decoder = new TextDecoder();
-  const settleReadError = (error: unknown) =>
-    capture?.setReadError(error, partialCapturedBody(capturedChunks));
-  const settleBody = () => {
-    if (capturedChunks) {
-      capturedChunks.push(decoder.decode());
-      capture?.setBody(capturedChunks.join(''));
+  options: { enabled: boolean | undefined; response: Response }
+): FirstByteKeepAlive | null {
+  if (options.enabled !== true || !options.response.ok) return null;
+  const stop = () => clearInterval(timer);
+  const send = () => {
+    try {
+      controller.enqueue(KEEP_ALIVE_COMMENT);
+    } catch {
+      // The client stream is already closed or cancelled.
+      stop();
     }
   };
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        // Flush any event left buffered when the stream ends without a
-        // trailing blank line, so its data isn't silently dropped.
-        parser.reset({ consume: true });
-        if (doneReceived()) {
-          controller.enqueue('data: [DONE]\n\n');
-        }
-        controller.close();
-        settleBody();
-        return;
-      }
-      const chunk = decoder.decode(value, { stream: true });
-      capturedChunks?.push(chunk);
-      parser.feed(chunk);
-      if (terminalEventReceived()) {
-        if (doneReceived()) {
-          controller.enqueue('data: [DONE]\n\n');
-        }
-        const cancellation = reader.cancel();
-        controller.close();
-        settleBody();
-        try {
-          await cancellation;
-        } catch (error) {
-          errorExceptInTest(
-            '[rewriteModelResponse] failed to cancel terminal upstream stream',
-            error
-          );
-        }
-        return;
-      }
-    }
-  } catch (error) {
-    const responseReadError = getResponseReadError(error, vercelRequestId, reasoningEffort);
-    if (!responseReadError) {
-      settleReadError(error);
-      throw error;
-    }
+  const timer = setInterval(send, FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS);
+  send();
+  const output: ReadableStreamDefaultController<string> = {
+    get desiredSize() {
+      return controller.desiredSize;
+    },
+    enqueue(chunk) {
+      stop();
+      controller.enqueue(chunk);
+    },
+    close() {
+      stop();
+      controller.close();
+    },
+    error(reason) {
+      stop();
+      controller.error(reason);
+    },
+  };
+  return { output, stop };
+}
 
-    errorExceptInTest('[rewriteModelResponse] emitting stream error event', {
-      ...responseReadError,
-      vercelRequestId: vercelRequestId ?? '<none>',
-    });
-    settleReadError(error);
-    controller.enqueue(serializeError(responseReadError));
-    controller.close();
-  } finally {
-    onFinally();
-    reader.releaseLock();
+type SseEventWriter = {
+  send: (data: unknown, eventName?: string) => void;
+  captureGenerationId: (id: string | undefined) => void;
+};
+
+function invokeCaptureHook(call: () => void): void {
+  try {
+    call();
+  } catch {
+    // Never let logging failures interrupt the response.
   }
+}
+
+export function rewriteSseStream({
+  responseParams: {
+    response,
+    vercelRequestId,
+    capture,
+    reasoningEffort,
+    keepAliveUntilFirstByte,
+    streamObserver,
+  },
+  headers,
+  kind,
+  acceptsDone,
+  onEvent,
+  makeReadError,
+  readErrorEventName,
+}: {
+  responseParams: RewriteResponseParams;
+  headers: Headers;
+  kind: GatewayRequest['kind'];
+  acceptsDone: boolean;
+  /** Writes the event and returns its type if it ends the stream. */
+  onEvent: (event: EventSourceMessage, writer: SseEventWriter, json: unknown) => string | undefined;
+  makeReadError: (error: ResponseReadError, generationId: string | undefined) => object;
+  readErrorEventName?: string;
+}): NextResponse {
+  // Capture raw upstream chunks during the rewrite, including on client cancellation.
+  const capturedChunks: string[] | null = capture ? [] : null;
+  const settleReadError = (error: unknown) => {
+    capture?.setReadError(error, capturedChunks?.length ? capturedChunks.join('') : undefined);
+  };
+  let keepAlive: FirstByteKeepAlive | null = null;
+  let progressInterval: ReturnType<typeof setInterval> | undefined;
+  const stream = new ReadableStream<string>({
+    async start(streamController) {
+      invokeCaptureHook(() => capture?.onSseStreamStart?.());
+      const reader = response.body?.getReader();
+      if (!reader) {
+        streamController.close();
+        capture?.setBody('');
+        return;
+      }
+      keepAlive = startFirstByteKeepAlive(streamController, {
+        enabled: keepAliveUntilFirstByte,
+        response,
+      });
+      const controller = keepAlive?.output ?? streamController;
+      let terminalEvent: string | undefined;
+      let generationId: string | undefined;
+      let eventCount = 0;
+      progressInterval = setInterval(() => {
+        logExceptInTest('[rewriteModelResponse] stream progress', { eventCount });
+      }, STREAM_PROGRESS_LOG_INTERVAL_MS);
+      const writer: SseEventWriter = {
+        send(data, eventName) {
+          const eventLine = eventName ? `event: ${eventName}\n` : '';
+          controller.enqueue(`${eventLine}data: ${JSON.stringify(data)}\n\n`);
+        },
+        captureGenerationId(id) {
+          if (generationId !== undefined || !id) return;
+          generationId = id;
+          capture?.setGenerationId(id);
+          logExceptInTest('[rewriteModelResponse] received generation ID', { kind, generationId });
+        },
+      };
+      const parser = createParser({
+        onEvent(event) {
+          if (terminalEvent !== undefined) return;
+          eventCount += 1;
+          if (acceptsDone && event.data === '[DONE]') {
+            terminalEvent = '[DONE]';
+          } else {
+            let json: unknown;
+            try {
+              json = JSON.parse(event.data);
+            } catch (error) {
+              try {
+                capture?.onSseParseError?.(error);
+              } catch {
+                // Never let logging failures interrupt the client stream.
+              }
+              throw error;
+            }
+            try {
+              capture?.onSseEvent?.(json);
+            } catch (error) {
+              try {
+                capture?.onSseParseError?.(error);
+              } catch {
+                // Never let logging failures interrupt the client stream.
+              }
+            }
+            terminalEvent = onEvent(event, writer, json);
+          }
+          if (terminalEvent !== undefined) {
+            logExceptInTest('[rewriteModelResponse] received terminal stream event', {
+              kind,
+              eventType: terminalEvent,
+              generationId: generationId ?? '<none>',
+              vercelRequestId: vercelRequestId ?? '<none>',
+            });
+          }
+        },
+        onComment() {
+          if (terminalEvent === undefined) controller.enqueue(KEEP_ALIVE_COMMENT);
+        },
+      });
+      const decoder = new TextDecoder();
+
+      try {
+        let reachedEof = false;
+        while (terminalEvent === undefined) {
+          const { done, value } = await reader.read();
+          if (done) {
+            reachedEof = true;
+            parser.reset({ consume: true });
+            break;
+          }
+          const chunk = decoder.decode(value, { stream: true });
+          capturedChunks?.push(chunk);
+          parser.feed(chunk);
+        }
+        if (terminalEvent === '[DONE]') controller.enqueue('data: [DONE]\n\n');
+        const cancellation = reachedEof ? undefined : reader.cancel();
+        // Close the client stream before awaiting cancellation of a potentially teed body.
+        controller.close();
+        // The client stream is done, so stop its timers before the upstream cancellation settles.
+        keepAlive?.stop();
+        if (progressInterval !== undefined) {
+          clearInterval(progressInterval);
+          progressInterval = undefined;
+        }
+        if (capturedChunks) {
+          capturedChunks.push(decoder.decode());
+          capture?.setBody(capturedChunks.join(''));
+        }
+        if (cancellation) {
+          try {
+            await cancellation;
+          } catch (error) {
+            errorExceptInTest(
+              '[rewriteModelResponse] failed to cancel terminal upstream stream',
+              error
+            );
+          }
+        }
+      } catch (error) {
+        streamObserver?.onReadError();
+        const responseReadError = getResponseReadError(error, vercelRequestId, reasoningEffort);
+        if (!responseReadError) {
+          settleReadError(error);
+          throw error;
+        }
+
+        errorExceptInTest('[rewriteModelResponse] emitting stream error event', {
+          ...responseReadError,
+          vercelRequestId: vercelRequestId ?? '<none>',
+        });
+        settleReadError(error);
+        writer.send(makeReadError(responseReadError, generationId), readErrorEventName);
+        controller.close();
+      } finally {
+        keepAlive?.stop();
+        if (progressInterval !== undefined) clearInterval(progressInterval);
+        reader.releaseLock();
+      }
+    },
+    cancel() {
+      clearInterval(progressInterval);
+      streamObserver?.onCancel();
+      keepAlive?.stop();
+      if (progressInterval !== undefined) clearInterval(progressInterval);
+      settleReadError(new Error('response stream was cancelled'));
+    },
+  });
+
+  return new NextResponse(stream, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+/**
+ * Replaces the upstream's cost fields with what Kilo bills, `costs` after `applyUsagePricing`:
+ * custom pricing applied, and free, BYOK and subscription-funded requests at zero. Shared by every
+ * endpoint whose response carries an OpenRouter-style `usage` object.
+ */
+function rewriteUsageCost(
+  usage: ResponseUsage,
+  costs: Pick<JustTheCostsUsageStats, 'cost_mUsd'>,
+  context: ResponseUsageContext,
+  upstreamInferenceCost?: number | null
+) {
+  if (upstreamInferenceCost != null) {
+    usage.cost_details = { ...usage.cost_details, upstream_inference_cost: upstreamInferenceCost };
+  }
+  usage.cost = costs.cost_mUsd / 1_000_000;
+  usage.is_byok = context.user_byok || isDelegatedBillingProvider(context.provider);
+  delete usage.market_cost;
+  delete usage.gateway_cost;
+}
+
+/**
+ * Prices `usage` from its token counts and replaces its cost fields with what Kilo bills.
+ * Vercel reports its cost in the provider metadata, which `preferVercelCost` allows when the usage
+ * carries no cost of its own. Returns the computed costs.
+ */
+export function rewriteUsageFromTokens({
+  usage,
+  context,
+  providerMetadata,
+  tokens,
+  preferVercelCost,
+}: {
+  usage: ResponseUsage;
+  context: ResponseUsageContext;
+  providerMetadata: VercelProviderMetaData | undefined;
+  tokens: Pick<
+    JustTheCostsUsageStats,
+    'inputTokens' | 'outputTokens' | 'reasoningTokens' | 'cacheHitTokens' | 'cacheWriteTokens'
+  >;
+  preferVercelCost: boolean;
+}): JustTheCostsUsageStats {
+  const metadataQuote = vercelUsageQuote(providerMetadata?.gateway);
+  const quote = computeUsageQuote(
+    usage,
+    context.provider,
+    preferVercelCost ? metadataQuote : undefined
+  );
+  const costs = { ...quote.costs, ...tokens };
+  const estimate = applyUsagePricing(costs, context);
+  rewriteUsageCost(
+    usage,
+    costs,
+    context,
+    quote.upstreamInferenceCost_USD ??
+      estimate ??
+      usage.cost_details?.upstream_inference_cost ??
+      metadataQuote?.upstreamInferenceCost_USD
+  );
+  return costs;
+}
+
+/**
+ * Replaces the cost fields of `usage` with the cost the ledger already billed for it, so the
+ * response and the ledger row cannot disagree.
+ */
+export function rewriteBilledUsage(
+  usage: ResponseUsage,
+  billed: Pick<JustTheCostsUsageStats, 'cost_mUsd'>,
+  context: ResponseUsageContext,
+  providerMetadata: VercelProviderMetaData | undefined
+) {
+  rewriteUsageCost(
+    usage,
+    billed,
+    context,
+    usage.cost_details?.upstream_inference_cost ??
+      vercelUsageQuote(providerMetadata?.gateway)?.upstreamInferenceCost_USD
+  );
 }
 
 export function rewriteUsage(
@@ -317,41 +726,30 @@ export function rewriteUsage(
     : isMessages
       ? (usage.cache_creation_input_tokens ?? startUsage?.cache_creation_input_tokens ?? 0)
       : (usage.input_tokens_details?.cache_write_tokens ?? 0);
-  const gateway = providerMetadata?.gateway;
-  const vercelCosts = gateway && computeVercelCostFields(gateway, extractVercelIsByok(gateway));
-  const costs: JustTheCostsUsageStats = {
-    ...(!isChat && usage.cost == null && usage.is_byok == null && vercelCosts
-      ? vercelCosts
-      : computeOpenRouterCosts(usage, context.provider)),
-    inputTokens: isChat
-      ? (usage.prompt_tokens ?? 0)
-      : isMessages
-        ? (usage.input_tokens ?? startUsage?.input_tokens ?? 0) + cacheHitTokens + cacheWriteTokens
-        : (usage.input_tokens ?? 0),
-    outputTokens: isChat ? (usage.completion_tokens ?? 0) : (usage.output_tokens ?? 0),
-    cacheHitTokens,
-    cacheWriteTokens,
-    is_byok: usage.is_byok ?? null,
-  };
-  applyUsagePricing(costs, context, context.custom_pricing_config);
-  usage.cost = costs.cost_mUsd / 1_000_000;
-  usage.is_byok =
-    context.user_byok ||
-    context.provider === OPENAI_CHATGPT_PROVIDER_ID ||
-    context.provider === CLAUDE_BILLING_PROVIDER_ID;
-  if (
-    usage.cost_details?.upstream_inference_cost == null &&
-    gateway &&
-    (gateway.marketCost != null || gateway.cost != null)
-  ) {
-    usage.cost_details = {
-      ...usage.cost_details,
-      upstream_inference_cost:
-        ((vercelCosts?.cost_mUsd ?? 0) - (vercelCosts?.nonInferenceCost_mUsd ?? 0)) / 1_000_000,
-    };
-  }
-  delete usage.market_cost;
-  delete usage.gateway_cost;
+  rewriteUsageFromTokens({
+    usage,
+    context,
+    providerMetadata,
+    tokens: {
+      inputTokens: isChat
+        ? (usage.prompt_tokens ?? 0)
+        : isMessages
+          ? (usage.input_tokens ?? startUsage?.input_tokens ?? 0) +
+            cacheHitTokens +
+            cacheWriteTokens
+          : (usage.input_tokens ?? 0),
+      outputTokens: isChat ? (usage.completion_tokens ?? 0) : (usage.output_tokens ?? 0),
+      reasoningTokens: isChat
+        ? usage.completion_tokens_details?.reasoning_tokens
+        : isMessages
+          ? (usage.output_tokens_details?.thinking_tokens ??
+            startUsage?.output_tokens_details?.thinking_tokens)
+          : usage.output_tokens_details?.reasoning_tokens,
+      cacheHitTokens,
+      cacheWriteTokens,
+    },
+    preferVercelCost: !isChat,
+  });
   if (usage.prompt_tokens_details) {
     if (usage.prompt_tokens_details.cached_tokens === undefined) {
       usage.prompt_tokens_details.cached_tokens = 0; // OpenCode crashes if this is absent

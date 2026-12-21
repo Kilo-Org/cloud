@@ -1,5 +1,4 @@
 process.env.KILOCLAW_API_URL ||= 'https://claw.test';
-process.env.INTERNAL_API_SECRET ||= 'test-secret';
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
@@ -25,6 +24,7 @@ import { and, eq } from 'drizzle-orm';
 type AnyMock = jest.Mock<(...args: any[]) => any>;
 
 type KiloClawClientMock = {
+  KiloClawInternalClient: AnyMock;
   __destroyMock: AnyMock;
   __getFileTreeMock: AnyMock;
   __getLatestVersionMock: AnyMock;
@@ -42,8 +42,8 @@ type KiloClawUserClientMock = {
   __restartMachineMock: AnyMock;
 };
 
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     subscriptions: { retrieve: jest.fn(), update: jest.fn(), list: jest.fn() },
     subscriptionSchedules: {
       create: jest.fn(),
@@ -54,8 +54,9 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
     checkout: { sessions: { create: jest.fn(), list: jest.fn(), expire: jest.fn() } },
     billingPortal: { sessions: { create: jest.fn() } },
     invoices: { list: jest.fn() },
-  },
-}));
+  };
+  return { getStripeClient: async () => client };
+});
 
 jest.mock('next/headers', () => {
   const fn = jest.fn as (...args: unknown[]) => AnyMock;
@@ -73,7 +74,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
   return {
     ...actual,
     KILOCLAW_API_URL: 'https://claw.test',
-    INTERNAL_API_SECRET: 'test-secret',
+    KILOCLAW_LEGACY_WORKER_URL: 'https://claw.test',
   };
 });
 
@@ -149,6 +150,17 @@ const kiloclawUserClientMock = jest.requireMock<KiloClawUserClientMock>(
 // (destroy, patchWebSearchConfig, restartMachine, setMyPin, removeMyPin,
 // etc.) without transcribing each procedure signature.
 let createCallerForUser: typeof TestUtilsCallerFactory;
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'test-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 beforeAll(async () => {
   const mod = await import('@/routers/test-utils');
@@ -923,6 +935,37 @@ describe('organizations.kiloclaw.fileTree', () => {
       instanceId,
       path: 'workspace/nested',
     });
+  });
+});
+
+describe('organizations.kiloclaw instance-scoped reads', () => {
+  beforeEach(async () => {
+    await cleanupDbForTest();
+  });
+
+  it.each([
+    'fileTree',
+    'readFile',
+    'listPairingRequests',
+    'listDevicePairingRequests',
+    'gatewayStatus',
+    'gatewayReady',
+    'controllerVersion',
+  ] as const)('%s requires an active org instance', async procedure => {
+    const user = await insertTestUser({
+      google_user_email: `org-kiloclaw-read-${crypto.randomUUID()}@example.com`,
+    });
+    const organization = await createOrganization('Org KiloClaw Read Test', user.id);
+    const caller = await createCallerForUser(user.id);
+    const input = { organizationId: organization.id, path: 'workspace/notes.md' };
+    kiloclawClientMock.KiloClawInternalClient.mockClear();
+
+    await expect(caller.organizations.kiloclaw[procedure](input)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'No active KiloClaw instance found for this organization',
+    });
+
+    expect(kiloclawClientMock.KiloClawInternalClient).not.toHaveBeenCalled();
   });
 });
 

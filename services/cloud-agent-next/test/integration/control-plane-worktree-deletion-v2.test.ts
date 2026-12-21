@@ -1,44 +1,29 @@
-import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import { env, reset, runInDurableObject } from 'cloudflare:test';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
-import {
-  allocation as allocationTable,
-  routes as routesTable,
-} from '../../src/control-plane/sandbox/sqlite-schema.js';
+import { routes as routesTable } from '../../src/control-plane/sandbox/sqlite-schema.js';
+import { readRoute } from '../../src/control-plane/sandbox/routes.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
-import {
-  WORKTREE_DELETION_PREFIX,
-  WorktreeDeletionIncompleteError,
-} from '../../src/control-plane/sandbox/worktree-deletion.js';
+import { WorktreeDeletionIncompleteError } from '../../src/control-plane/sandbox/worktree-deletion.js';
 import { generateSandboxId, hashToSandboxId } from '../../src/sandbox-id.js';
 import { sessionDoName } from '../../src/session-identity.js';
 import { getWorktreeWorkspacePath } from '../../src/workspace.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
-import type {
-  ProviderAdapter,
-  ProviderCreateIntent,
-  StopResult,
-} from '../../src/sandbox-control/provider.js';
+import type { ControlPlanePromptPayload } from '../../src/shared/control-plane-protocol.js';
+import { FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } from './helpers/fake-credentials.js';
+import { createFakeProvider, type FakeProvider } from './helpers/fake-provider.js';
+import type { FakeWrapper } from './helpers/fake-wrapper.js';
 import {
-  CONTROL_PLANE_PROTOCOL_VERSION,
-  type ControlPlanePromptPayload,
-  type ControlPlaneWrapperFrame,
-} from '../../src/shared/control-plane-protocol.js';
-import {
-  FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
-  createFakeCredentialBroker,
-  FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-  installFakeSandboxEnv,
-} from './helpers/fake-credentials.js';
-import { FakeWrapper } from './helpers/fake-wrapper.js';
+  awaitFrame,
+  connectAndHello,
+  installSandbox,
+  patchAllocation,
+} from './helpers/sandbox-fixture.js';
 import { waitFor } from './wait-for.js';
 
-type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
-const sandboxes = (env as unknown as { SANDBOX_CONTROL: SandboxControlNamespace }).SANDBOX_CONTROL;
 const sessions = (env as unknown as { SANDBOX_SESSION: SessionNamespace }).SANDBOX_SESSION;
 
 const USER_ID = 'user_b10_delete';
@@ -107,100 +92,6 @@ function promptPayload(id: string): ControlPlanePromptPayload {
   };
 }
 
-type FakeProvider = {
-  adapter: ProviderAdapter;
-  launchEnvs: Record<string, string>[];
-  stopCalls: (string | null)[];
-  stopResult: StopResult;
-  observeStatus: 'active' | 'terminal' | 'unknown';
-};
-
-function createFakeProvider(): FakeProvider {
-  const provider: FakeProvider = {
-    adapter: null as unknown as ProviderAdapter,
-    launchEnvs: [],
-    stopCalls: [],
-    stopResult: 'terminal',
-    observeStatus: 'active',
-  };
-  provider.adapter = {
-    async ensureBillingAdmission() {},
-    async create(intent: ProviderCreateIntent) {
-      return { providerRef: `mem_${intent.intentId}` };
-    },
-    async launch(_ref, { env: launchEnv }) {
-      provider.launchEnvs.push({ ...launchEnv });
-      return { startSource: 'image' as const };
-    },
-    async observe(ref) {
-      return { status: provider.observeStatus, ...(ref === null ? {} : { providerRef: ref }) };
-    },
-    async stop(ref) {
-      provider.stopCalls.push(ref);
-      return provider.stopResult;
-    },
-    async ensureLeaseAtLeast() {},
-    async logs() {
-      return '';
-    },
-  };
-  return provider;
-}
-
-async function injectProvider(
-  sandboxId: string,
-  provider: FakeProvider
-): Promise<DurableObjectStub<SandboxControlV2>> {
-  const stub = sandboxes.getByName(sandboxId);
-  const broker = createFakeCredentialBroker();
-  await runInDurableObject(stub, async instance => {
-    await instance.getAllocationState();
-    installFakeSandboxEnv(instance, broker, {
-      SANDBOX_CONTAINERS: FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-      WORKER_URL: 'https://control.test',
-      KILOCODE_BACKEND_BASE_URL: 'https://control.test',
-      KILO_OPENROUTER_BASE: 'https://control.test',
-      KILO_SESSION_INGEST_URL: 'https://control.test',
-    });
-    installFakeRuntimeProxyPeer(instance);
-    Object.assign(instance, {
-      createProviderAdapter: () => provider.adapter,
-      provider: provider.adapter,
-    });
-  });
-  return stub;
-}
-
-function launchIdentity(provider: FakeProvider): { credential: string; allocationId: string } {
-  const launchEnv = provider.launchEnvs[0];
-  if (!launchEnv) throw new Error('provider.launch was not called');
-  const credential = launchEnv.SANDBOX_CONTROL_CREDENTIAL;
-  const allocationId = launchEnv.CONTROL_PLANE_ALLOCATION_ID;
-  if (!credential || !allocationId) throw new Error('launch environment is missing identity');
-  return { credential, allocationId };
-}
-
-async function connectAndHello(provider: FakeProvider, sandboxId: string): Promise<FakeWrapper> {
-  const { credential, allocationId } = launchIdentity(provider);
-  const wrapper = await FakeWrapper.connect({ sandboxId, credential });
-  const reply = await wrapper.hello({ wrapperId: WRAPPER_ID, allocationId });
-  expect(reply).toEqual({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
-  return wrapper;
-}
-
-/** Reads frames until `type` arrives, so interleaved route frames are skipped. */
-async function awaitFrame<T extends ControlPlaneWrapperFrame['type']>(
-  wrapper: FakeWrapper,
-  type: T
-): Promise<Extract<ControlPlaneWrapperFrame, { type: T }>> {
-  for (let attempt = 0; attempt < 10; attempt += 1) {
-    const frame = await wrapper.next();
-    if (frame === null) throw new Error('wrapper socket closed');
-    if (frame.type === type) return frame as Extract<ControlPlaneWrapperFrame, { type: T }>;
-  }
-  throw new Error(`did not receive a ${type} frame`);
-}
-
 async function createWorktreeSession(input: {
   sessionId: string;
   sandboxId: string;
@@ -240,13 +131,13 @@ async function startConnectedSandbox(): Promise<{
 }> {
   const sandboxId = await generateSandboxId(newSessionId());
   const provider = createFakeProvider();
-  const sandbox = await injectProvider(sandboxId, provider);
+  const sandbox = await installSandbox(sandboxId, provider);
   const sessionId = newSessionId();
   const kilo = kiloSessionId();
   const worktree = worktreeId();
   await createWorktreeSession({ sessionId, sandboxId, worktreeId: worktree, kiloSessionId: kilo });
   await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
-  const wrapper = await connectAndHello(provider, sandboxId);
+  const wrapper = await connectAndHello(provider, sandboxId, WRAPPER_ID);
   wrapper.send({ type: 'session.ready', sessionId });
   await waitFor(async () => {
     const snapshot = await sessions.getByName(sessionDoName(USER_ID, sessionId)).getSession();
@@ -279,7 +170,7 @@ async function startSharedConnectedSandbox(): Promise<{
   const sessionA = newSessionId();
   const sandboxId = await multiWorktreeSandboxId(sessionA);
   const provider = createFakeProvider();
-  const sandbox = await injectProvider(sandboxId, provider);
+  const sandbox = await installSandbox(sandboxId, provider);
   const worktreeA = worktreeId();
   const worktreeB = worktreeId();
   const sessionB = newSessionId();
@@ -293,7 +184,7 @@ async function startSharedConnectedSandbox(): Promise<{
     sandboxKind: 'code-review',
   });
   await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
-  const wrapper = await connectAndHello(provider, sandboxId);
+  const wrapper = await connectAndHello(provider, sandboxId, WRAPPER_ID);
   await createWorktreeSession({
     sessionId: sessionB,
     sandboxId,
@@ -322,23 +213,6 @@ function deletionInput(input: { sandboxId: string; worktreeId: string; sessionId
     location: { sandboxId: input.sandboxId, provider: 'cloudflare-containers' as const },
     sessionIds: input.sessionIds,
   };
-}
-
-/** Patches the single allocation row to reach a state the provider path cannot cheaply build. */
-async function patchAllocation(
-  sandbox: DurableObjectStub<SandboxControlV2>,
-  patch: Partial<{
-    state: 'stopped' | 'creating' | 'starting' | 'connected' | 'disconnected' | 'stopping';
-    allocation_id: string | null;
-    provider_ref: string | null;
-    unconfirmed_provider_ref: string | null;
-    stop_at: number | null;
-  }>
-): Promise<void> {
-  await runInDurableObject(sandbox, async (_instance, state) => {
-    const db = drizzle(state.storage, { logger: false });
-    await db.update(allocationTable).set(patch).where(eq(allocationTable.id, 'current'));
-  });
 }
 
 /** Marks an existing route failed, as a timed-out preparation would. */
@@ -398,6 +272,13 @@ describe('worktree deletion on the V2 Sandbox DO (B10)', () => {
     await expect(sandbox.status({ sessionId })).resolves.toMatchObject({
       view: { state: 'unknown' },
     });
+    await runInDurableObject(sandbox, async (_instance, state) => {
+      await expect(state.storage.get(`worktree_deletion/${worktree}`)).resolves.toMatchObject({
+        completed: true,
+        resourcesCleaned: true,
+        destroyed: true,
+      });
+    });
   });
 
   it('reports incomplete and retryable when the provider does not confirm the stop', async () => {
@@ -434,7 +315,7 @@ describe('worktree deletion on the V2 Sandbox DO (B10)', () => {
   it('shortcuts only a stopped allocation with no unconfirmed provider ref', async () => {
     const sandboxId = await generateSandboxId(newSessionId());
     const provider = createFakeProvider();
-    const sandbox = await injectProvider(sandboxId, provider);
+    const sandbox = await installSandbox(sandboxId, provider);
     const worktree = worktreeId();
     const kilo = kiloSessionId();
 
@@ -589,6 +470,13 @@ describe('worktree deletion on the V2 Sandbox DO (B10)', () => {
     await expect(sandbox.status({ sessionId: sessionA })).resolves.toMatchObject({
       view: { state: 'unknown' },
     });
+    await runInDurableObject(sandbox, async (_instance, state) => {
+      await expect(state.storage.get(`worktree_deletion/${worktreeA}`)).resolves.toMatchObject({
+        completed: true,
+        resourcesCleaned: true,
+        destroyed: false,
+      });
+    });
     // Worktree B really prepared on its own per-session directory: an isolated
     // sandbox id would place both worktrees at /workspace/app and fail B's grant
     // with a credential scope mismatch.
@@ -603,7 +491,7 @@ describe('worktree deletion on the V2 Sandbox DO (B10)', () => {
   it('cleans a connected shared sandbox when the deleted worktree has no route', async () => {
     const sandboxId = await generateSandboxId(newSessionId());
     const provider = createFakeProvider();
-    const sandbox = await injectProvider(sandboxId, provider);
+    const sandbox = await installSandbox(sandboxId, provider);
     const worktreeA = worktreeId();
     const worktreeB = worktreeId();
     const sessionB = newSessionId();
@@ -616,7 +504,7 @@ describe('worktree deletion on the V2 Sandbox DO (B10)', () => {
       kiloSessionId: kiloB,
     });
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
-    const wrapper = await connectAndHello(provider, sandboxId);
+    const wrapper = await connectAndHello(provider, sandboxId, WRAPPER_ID);
 
     const pending = sandbox.deleteWorktreeResources(
       deletionInput({ sandboxId, worktreeId: worktreeA, sessionIds: [kiloA] })
@@ -718,7 +606,7 @@ describe('worktree deletion on the V2 Sandbox DO (B10)', () => {
     expect((failure as WorktreeDeletionIncompleteError).retryable).toBe(true);
     // The prepare-discovered child survives the failed delete (Fix 3).
     const journal = await runInDurableObject(sandbox, (_instance, state) =>
-      state.storage.get<{ sessionIds: string[] }>(`${WORKTREE_DELETION_PREFIX}${worktreeA}`)
+      state.storage.get<{ sessionIds: string[] }>(`worktree_deletion/${worktreeA}`)
     );
     expect(journal?.sessionIds).toEqual([kiloA, discovered]);
     await expect(sandbox.status({ sessionId: sessionA })).resolves.not.toMatchObject({
@@ -732,7 +620,7 @@ describe('worktree deletion on the V2 Sandbox DO (B10)', () => {
     const sandboxId = await multiWorktreeSandboxId(sessionA);
     const provider = createFakeProvider();
     provider.observeStatus = 'terminal';
-    const sandbox = await injectProvider(sandboxId, provider);
+    const sandbox = await installSandbox(sandboxId, provider);
 
     const worktreeA = worktreeId();
     const worktreeB = worktreeId();
@@ -769,10 +657,58 @@ describe('worktree deletion on the V2 Sandbox DO (B10)', () => {
     expect((await sandbox.getAllocationState()).kind).not.toBe('stopped');
   });
 
+  it('refuses to prepare a finished worktree deletion after the route was removed', async () => {
+    const {
+      sandboxId,
+      sandbox,
+      provider,
+      worktreeId: worktree,
+      sessionId,
+      kiloSessionId: kilo,
+    } = await startConnectedSandbox();
+    const input = await runInDurableObject(sandbox, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      const route = await readRoute(db, sessionId);
+      if (!route?.credentialSource) throw new Error('missing route');
+      return {
+        spec: {
+          sessionId,
+          kiloSessionId: kilo,
+          directory: route.spec.directory,
+          attemptId: crypto.randomUUID(),
+        },
+        credentials: { ...route.credentialSource, scopeId: worktree },
+      };
+    });
+
+    const result = await sandbox.deleteWorktreeResources(
+      deletionInput({ sandboxId, worktreeId: worktree, sessionIds: [kilo] })
+    );
+    expect(result).toEqual({ deleted: true, sessionIds: [kilo] });
+    await runInDurableObject(sandbox, async (_instance, state) => {
+      await expect(state.storage.get(`worktree_deletion/${worktree}`)).resolves.toMatchObject({
+        completed: true,
+      });
+    });
+
+    const view = await sandbox.prepare(input);
+    expect(view).toEqual({
+      state: 'failed',
+      attemptId: expect.any(String),
+      reason: 'workspace_setup_failed',
+    });
+    expect(provider.launchEnvs).toHaveLength(1);
+    await runInDurableObject(sandbox, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      const rows = await db.select().from(routesTable).where(eq(routesTable.session_id, sessionId));
+      expect(rows).toEqual([]);
+    });
+  });
+
   it('rejects a foreign sandbox location', async () => {
     const sandboxId = await generateSandboxId(newSessionId());
     const provider = createFakeProvider();
-    const sandbox = await injectProvider(sandboxId, provider);
+    const sandbox = await installSandbox(sandboxId, provider);
 
     await expect(
       runInDurableObject(sandbox, instance =>

@@ -328,21 +328,39 @@ export async function inspectLive(manifest, api) {
   const current = await currentDeployment(manifest, api);
   assert(!current.absent, 'Expected deployment is absent');
   const account = `/accounts/${manifest.accountID}`;
-  const subdomain = (await api('GET', `${account}/workers/subdomain`)).result.subdomain;
+  const [
+    subdomainResponse,
+    scriptSettingsResponse,
+    exposureResponse,
+    namespacesRows,
+    hyperdriveResponse,
+    managedResponse,
+    customResponse,
+    domains,
+    zones,
+  ] = await Promise.all([
+    api('GET', `${account}/workers/subdomain`),
+    api('GET', `${account}/workers/scripts/${manifest.workerName}/script-settings`),
+    api('GET', `${account}/workers/scripts/${manifest.workerName}/subdomain`),
+    inventory(api, `${account}/workers/durable_objects/namespaces`),
+    api('GET', `${account}/hyperdrive/configs/${manifest.hyperdriveID}`),
+    api('GET', `${account}/r2/buckets/${manifest.r2Bucket}/domains/managed`),
+    api('GET', `${account}/r2/buckets/${manifest.r2Bucket}/domains/custom`),
+    inventory(api, `${account}/workers/domains`),
+    inventory(api, `/zones?account.id=${manifest.accountID}`, result => result, 50),
+  ]);
+  const subdomain = subdomainResponse.result.subdomain;
   const baseURL = `https://${manifest.workerName}.${subdomain}.workers.dev/`;
-  const scriptSettings = (
-    await api('GET', `${account}/workers/scripts/${manifest.workerName}/script-settings`)
-  ).result;
+  const scriptSettings = scriptSettingsResponse.result;
   assert.equal(scriptSettings.logpush, true, 'Load request logs must reach Logpush');
   assert(
     observabilityIsDisabled(scriptSettings.observability),
     'Duplicate stored Worker logs must remain disabled'
   );
   assert.equal(manifest.baseURL, baseURL, 'Worker origin must belong to the inspected account');
-  const exposure = (await api('GET', `${account}/workers/scripts/${manifest.workerName}/subdomain`))
-    .result;
+  const exposure = exposureResponse.result;
   assert.equal(exposure.enabled, true);
-  const namespaces = (await inventory(api, `${account}/workers/durable_objects/namespaces`)).filter(
+  const namespaces = namespacesRows.filter(
     row => row.script === manifest.workerName || row.script_name === manifest.workerName
   );
   assert.deepEqual(namespaces.map(row => row.id).sort(), [...manifest.namespaceIDs].sort());
@@ -355,8 +373,7 @@ export async function inspectLive(manifest, api) {
         .class_name
     );
   }
-  const hyperdrive = (await api('GET', `${account}/hyperdrive/configs/${manifest.hyperdriveID}`))
-    .result;
+  const hyperdrive = hyperdriveResponse.result;
   assert.equal(hyperdrive.name, manifest.workerName);
   assert.equal(hyperdrive.caching.disabled, true);
   assert.equal(hyperdrive.origin.host, manifest.databaseHost);
@@ -370,32 +387,24 @@ export async function inspectLive(manifest, api) {
   assert.equal(tls.syntheticOnly, true);
   assert.equal(tls.ssl, true);
   assert.equal(tls.cloudflareOriginTLSVerified, true);
-  const managed = (await api('GET', `${account}/r2/buckets/${manifest.r2Bucket}/domains/managed`))
-    .result;
+  const managed = managedResponse.result;
   assert.equal(managed.enabled, false);
   assert.equal(managed.bucketId, manifest.r2BucketID);
-  const custom = (await api('GET', `${account}/r2/buckets/${manifest.r2Bucket}/domains/custom`))
-    .result;
+  const custom = customResponse.result;
   assert.deepEqual(custom.domains, []);
-  const domains = await inventory(api, `${account}/workers/domains`);
   assert(
     !domains.some(row => row.service === manifest.workerName),
     'Dedicated Worker must have no custom domain'
   );
-  const zones = await inventory(
-    api,
-    `/zones?account.id=${manifest.accountID}`,
-    result => result,
-    50
+  for (const zone of zones) assert(resourceID.test(zone.id), 'zone ID');
+  const routeLists = await Promise.all(
+    zones.map(zone => inventory(api, `/zones/${zone.id}/workers/routes`))
   );
-  for (const zone of zones) {
-    assert(resourceID.test(zone.id), 'zone ID');
-    const routes = await inventory(api, `/zones/${zone.id}/workers/routes`);
+  for (const routes of routeLists)
     assert(
       !routes.some(route => route.script === manifest.workerName),
       'Dedicated Worker must have no zone route'
     );
-  }
   return {
     runID: manifest.runID,
     workerName: manifest.workerName,
@@ -427,6 +436,27 @@ export function checkWatchdog(manifest, now = Date.now(), localProcess = false) 
   return ready;
 }
 
+export function memoizeCredentials(resolve) {
+  let resolution;
+  return (...args) => {
+    resolution ??= Promise.resolve().then(() => resolve(...args));
+    return resolution;
+  };
+}
+
+export function credentialFreeEnvironment(source = process.env) {
+  const environment = { ...source };
+  for (const key of [
+    'SESSION_SYNC_LOADTEST_CF_TOKEN',
+    'SESSION_SYNC_LOADTEST_OPERATOR_TOKEN',
+    'CLOUDFLARE_API_TOKEN',
+    'CLOUDFLARE_API_KEY',
+    'CLOUDFLARE_EMAIL',
+  ])
+    delete environment[key];
+  return environment;
+}
+
 export async function resolveOperatorToken(wrangler, deadline = Infinity) {
   assert(
     wrangler.endsWith('/node_modules/.bin/wrangler'),
@@ -436,15 +466,7 @@ export async function resolveOperatorToken(wrangler, deadline = Infinity) {
   // Set only by the parent's private wrapper on the reviewed control VM, never a generator.
   if (process.env.SESSION_SYNC_LOADTEST_OPERATOR_TOKEN)
     return process.env.SESSION_SYNC_LOADTEST_OPERATOR_TOKEN;
-  const environment = { ...process.env, WRANGLER_SEND_METRICS: 'false' };
-  for (const key of [
-    'SESSION_SYNC_LOADTEST_CF_TOKEN',
-    'SESSION_SYNC_LOADTEST_OPERATOR_TOKEN',
-    'CLOUDFLARE_API_TOKEN',
-    'CLOUDFLARE_API_KEY',
-    'CLOUDFLARE_EMAIL',
-  ])
-    delete environment[key];
+  const environment = { ...credentialFreeEnvironment(), WRANGLER_SEND_METRICS: 'false' };
   try {
     const { stdout } = await execute(wrangler, ['auth', 'token', '--json'], {
       env: environment,

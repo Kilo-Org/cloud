@@ -34,7 +34,7 @@ const PROFILE_ROOTS = {
  * The name the profiles list registers under inside each Stack. Expo Router
  * names a screen after its file below the layout that declares it, and an
  * `index.tsx` keeps the `index` segment, the same shape the layouts rely on
- * (`unstable_settings.initialRouteName: 'index'`).
+ * (`unstable_settings.anchor: 'index'`).
  */
 const PROFILE_LIST_ROUTE_NAMES = {
   app: 'profile-management/index',
@@ -84,6 +84,15 @@ export type ProfileSectionName = keyof (typeof PROFILE_SCREEN_ROUTE_NAMES)['app'
 /** The route name the profile overview registers under in the given Stack. */
 export function getProfileOverviewRouteName(stack: ProfileManagementStack = 'profileTab'): string {
   return PROFILE_SCREEN_ROUTE_NAMES[stack].overview;
+}
+
+/**
+ * The route name the profile create screen registers under in the given Stack.
+ * A hand-off that replaced the form with the new profile names it to remove
+ * the covered form (`retire-covered-source.ts`).
+ */
+export function getNewProfileRouteName(stack: ProfileManagementStack = 'profileTab'): string {
+  return PROFILE_SCREEN_ROUTE_NAMES[stack].new;
 }
 
 /** The route name a profile section registers under in the given Stack. */

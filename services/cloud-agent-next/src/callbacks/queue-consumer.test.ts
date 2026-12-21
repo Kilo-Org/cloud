@@ -1,0 +1,199 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Env } from '../types.js';
+import type { CallbackJob, CallbackQueueJob } from './types.js';
+import { CALLBACK_BATCH_CONCURRENCY, createCallbackQueueConsumer } from './queue-consumer.js';
+import type { DeliveryResult } from './delivery.js';
+
+const { deliverCallbackJob } = vi.hoisted(() => ({ deliverCallbackJob: vi.fn() }));
+vi.mock('./delivery.js', () => ({ deliverCallbackJob }));
+
+const env = {} as Env;
+const ctx = {} as Parameters<typeof createCallbackQueueConsumer>[1];
+
+type TestMessage = {
+  body: CallbackQueueJob;
+  attempts: number;
+  ack: ReturnType<typeof vi.fn>;
+  retry: ReturnType<typeof vi.fn>;
+};
+
+function makeJob(messageId: string): CallbackJob {
+  return {
+    target: { url: `https://callback.test/${messageId}` },
+    payload: {
+      sessionId: `session-${messageId}`,
+      cloudAgentSessionId: `cloud-${messageId}`,
+      messageId,
+      status: 'completed',
+    },
+  };
+}
+
+function makeMessage(messageId: string): TestMessage {
+  return {
+    body: makeJob(messageId),
+    attempts: 1,
+    ack: vi.fn(),
+    retry: vi.fn(),
+  };
+}
+
+function makeBatch(messages: TestMessage[]): MessageBatch<CallbackQueueJob> {
+  return { messages } as unknown as MessageBatch<CallbackQueueJob>;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(res => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+}
+
+beforeEach(() => {
+  deliverCallbackJob.mockReset();
+});
+
+describe('createCallbackQueueConsumer', () => {
+  it('resolves immediately for an empty batch', async () => {
+    const consumer = createCallbackQueueConsumer(env, ctx);
+    await expect(consumer(makeBatch([]))).resolves.toBeUndefined();
+    expect(deliverCallbackJob).not.toHaveBeenCalled();
+  });
+
+  it('processes fast messages while a slow sibling is still pending', async () => {
+    const slow = makeMessage('slow');
+    const fastA = makeMessage('fast-a');
+    const fastB = makeMessage('fast-b');
+    const slowGate = deferred<DeliveryResult>();
+
+    deliverCallbackJob.mockImplementation((target: { url: string }) => {
+      if (target.url.endsWith('/slow')) return slowGate.promise;
+      return Promise.resolve({ type: 'success' } satisfies DeliveryResult);
+    });
+
+    const consumer = createCallbackQueueConsumer(env, ctx);
+    const pending = consumer(makeBatch([slow, fastA, fastB]));
+    await flushMicrotasks();
+
+    expect(fastA.ack).toHaveBeenCalledTimes(1);
+    expect(fastB.ack).toHaveBeenCalledTimes(1);
+    expect(slow.ack).not.toHaveBeenCalled();
+
+    slowGate.resolve({ type: 'success' });
+    await pending;
+    expect(slow.ack).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds concurrency and slides workers as messages finish', async () => {
+    const batchSize = CALLBACK_BATCH_CONCURRENCY * 2;
+    const messages = Array.from({ length: batchSize }, (_, i) => makeMessage(`m${i}`));
+    const gates = new Map<string, ReturnType<typeof deferred<DeliveryResult>>>();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const started: string[] = [];
+
+    deliverCallbackJob.mockImplementation((target: { url: string }) => {
+      const id = target.url.slice(target.url.lastIndexOf('/') + 1);
+      started.push(id);
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      const gate = deferred<DeliveryResult>();
+      gates.set(id, gate);
+      return gate.promise.finally(() => {
+        inFlight--;
+      });
+    });
+
+    const consumer = createCallbackQueueConsumer(env, ctx);
+    const pending = consumer(makeBatch(messages));
+    await flushMicrotasks();
+
+    expect(maxInFlight).toBe(CALLBACK_BATCH_CONCURRENCY);
+    expect(started).toEqual(Array.from({ length: CALLBACK_BATCH_CONCURRENCY }, (_, i) => `m${i}`));
+
+    for (let i = 0; i < batchSize; i++) {
+      const id = `m${i}`;
+      const gate = gates.get(id);
+      expect(gate).toBeDefined();
+      if (!gate) continue;
+      gate.resolve({ type: 'success' });
+      await flushMicrotasks();
+      if (i + CALLBACK_BATCH_CONCURRENCY < batchSize) {
+        expect(started).toContain(`m${i + CALLBACK_BATCH_CONCURRENCY}`);
+        expect(maxInFlight).toBeLessThanOrEqual(CALLBACK_BATCH_CONCURRENCY);
+      }
+    }
+
+    await pending;
+    expect(maxInFlight).toBeLessThanOrEqual(CALLBACK_BATCH_CONCURRENCY);
+    for (const message of messages) {
+      expect(message.ack).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('preserves per-message success, retry, and permanent-failure outcomes', async () => {
+    const success = makeMessage('success');
+    const retry = makeMessage('retry');
+    const failed = makeMessage('failed');
+
+    deliverCallbackJob.mockImplementation((target: { url: string }) => {
+      if (target.url.endsWith('/retry')) {
+        return Promise.resolve({ type: 'retry', delaySeconds: 120 } satisfies DeliveryResult);
+      }
+      if (target.url.endsWith('/failed')) {
+        return Promise.resolve({ type: 'failed', error: 'bad target' } satisfies DeliveryResult);
+      }
+      return Promise.resolve({ type: 'success' } satisfies DeliveryResult);
+    });
+
+    const consumer = createCallbackQueueConsumer(env, ctx);
+    await consumer(makeBatch([success, retry, failed]));
+
+    expect(success.ack).toHaveBeenCalledTimes(1);
+    expect(success.retry).not.toHaveBeenCalled();
+    expect(retry.ack).not.toHaveBeenCalled();
+    expect(retry.retry).toHaveBeenCalledTimes(1);
+    expect(retry.retry).toHaveBeenCalledWith({ delaySeconds: 120 });
+    expect(failed.ack).toHaveBeenCalledTimes(1);
+    expect(failed.retry).not.toHaveBeenCalled();
+  });
+
+  it('isolates unexpected errors so sibling messages still complete', async () => {
+    const first = makeMessage('first');
+    const throwing = makeMessage('throwing');
+    const last = makeMessage('last');
+
+    deliverCallbackJob.mockImplementation((target: { url: string }) => {
+      if (target.url.endsWith('/throwing')) {
+        return Promise.reject(new Error('boom'));
+      }
+      return Promise.resolve({ type: 'success' } satisfies DeliveryResult);
+    });
+
+    const consumer = createCallbackQueueConsumer(env, ctx);
+    await expect(consumer(makeBatch([first, throwing, last]))).rejects.toThrow('boom');
+
+    expect(first.ack).toHaveBeenCalledTimes(1);
+    expect(last.ack).toHaveBeenCalledTimes(1);
+    expect(throwing.ack).not.toHaveBeenCalled();
+  });
+
+  it('reports multiple unexpected errors in an AggregateError', async () => {
+    const messages = ['a', 'b', 'c'].map(makeMessage);
+    deliverCallbackJob.mockImplementation((target: { url: string }) => {
+      if (target.url.endsWith('/a') || target.url.endsWith('/c')) {
+        return Promise.reject(new Error('boom'));
+      }
+      return Promise.resolve({ type: 'success' } satisfies DeliveryResult);
+    });
+
+    const consumer = createCallbackQueueConsumer(env, ctx);
+    await expect(consumer(makeBatch(messages))).rejects.toBeInstanceOf(AggregateError);
+    expect(messages[1].ack).toHaveBeenCalledTimes(1);
+  });
+});

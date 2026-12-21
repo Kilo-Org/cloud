@@ -35,10 +35,9 @@ function request(stream: boolean, durationBudgetMs = UPSTREAM_DURATION_BUDGET_MS
     stream,
   };
   return upstreamRequest({
-    chatApi: 'chat_completions',
     search: '',
     method: 'POST',
-    body,
+    request: { kind: 'chat_completions', body },
     extraHeaders: {},
     provider: OPENROUTER,
     vercelRequestId: 'iad1::request-id',
@@ -52,15 +51,21 @@ function signalFrom(init: RequestInit | undefined): AbortSignal {
   return init.signal;
 }
 
-/** Upstream that never sends headers; the fetch rejects with the abort reason. */
+/**
+ * Upstream that never sends headers; the fetch rejects with the abort reason. `fetchStarted`
+ * settles once the fetch listens for the abort: the provider key is read first.
+ */
 function headersNeverArrive() {
+  const fetchStarted = Promise.withResolvers<void>();
   global.fetch = jest.fn(
     (_input: RequestInfo | URL, init?: RequestInit) =>
       new Promise<Response>((_resolve, reject) => {
         const signal = signalFrom(init);
         signal.addEventListener('abort', () => reject(signal.reason));
+        fetchStarted.resolve();
       })
   );
+  return { fetchStarted: fetchStarted.promise };
 }
 
 /** Upstream that sends headers, then a chunk each time `push` is called; the body errors on abort. */
@@ -82,7 +87,7 @@ function streamingUpstream() {
 }
 
 describe('upstreamRequest duration budget', () => {
-  // Stands in for the 600s AbortSignal.timeout timer so each test decides when
+  // Stands in for the 1600s AbortSignal.timeout timer so each test decides when
   // the budget runs out.
   let budgetTimer: AbortController;
 
@@ -98,9 +103,10 @@ describe('upstreamRequest duration budget', () => {
   });
 
   it('logs the header message when the budget runs out before the headers arrive', async () => {
-    headersNeverArrive();
+    const upstream = headersNeverArrive();
 
     const pending = request(false);
+    await upstream.fetchStarted;
     budgetTimer.abort();
     const result = await pending;
 
@@ -108,12 +114,12 @@ describe('upstreamRequest duration budget', () => {
     expect(AbortSignal.timeout).toHaveBeenCalledTimes(1);
     expect(AbortSignal.timeout).toHaveBeenCalledWith(UPSTREAM_DURATION_BUDGET_MS);
     expect(mockErrorExceptInTest).toHaveBeenCalledWith(
-      '[upstreamRequest] gateway timeout after 600000ms waiting for upstream response headers',
+      '[upstreamRequest] gateway timeout after 1600000ms waiting for upstream response headers',
       { vercelRequestId: 'iad1::request-id', phase: 'headers' }
     );
     expect(mockErrorExceptInTest).toHaveBeenCalledWith(
       'AI gateway upstream fetch failed',
-      expect.objectContaining({ failureFamily: 'request_timeout', errorName: 'TimeoutError' })
+      expect.objectContaining({ failureFamily: 'request_timeout', errorName: 'Error' })
     );
     if (result.type !== 'error') throw new Error('expected an error result');
     expect(result.response.status).toBe(503);
@@ -149,15 +155,16 @@ describe('upstreamRequest duration budget', () => {
     });
     expect(mockErrorExceptInTest).toHaveBeenCalledTimes(1);
     expect(mockErrorExceptInTest).toHaveBeenCalledWith(
-      '[upstreamRequest] upstream stream exceeded the gateway duration budget after 600s (headers at 5s)',
+      '[upstreamRequest] upstream stream exceeded the gateway duration budget after 1600s (headers at 5s)',
       { vercelRequestId: 'iad1::request-id', phase: 'stream' }
     );
   });
 
   it('aborts at a smaller budget an earlier attempt left', async () => {
-    headersNeverArrive();
+    const upstream = headersNeverArrive();
 
     const pending = request(false, 90_000);
+    await upstream.fetchStarted;
     budgetTimer.abort();
     const result = await pending;
 

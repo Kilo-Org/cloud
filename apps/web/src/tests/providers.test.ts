@@ -1,5 +1,5 @@
 import { test, expect, describe } from '@jest/globals';
-import { extractPromptInfo } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
+import { extractSystemPromptText } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import type { OpenRouterChatCompletionRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
 /**
@@ -11,8 +11,8 @@ import type { OpenRouterChatCompletionRequest } from '@kilocode/web-shared/lib/a
  * DeepSeek: Generally follows OpenAI-compatible format
  */
 
-describe('extractPromptInfo', () => {
-  test('should extract system and user prompt info from standard message format', () => {
+describe('extractSystemPromptText', () => {
+  test('should extract system prompt info from standard message format', () => {
     const requestBody = {
       model: 'test-model',
       stream: false,
@@ -29,16 +29,10 @@ describe('extractPromptInfo', () => {
       ],
     } as OpenRouterChatCompletionRequest;
 
-    const result = extractPromptInfo(requestBody);
-
-    expect(result.system_prompt_prefix).toBe(
-      'You are a helpful assistant. Follow these guidelines: be concise, be accurate, be helpful.'
-    );
-    expect(result.system_prompt_length).toBe(90);
-    expect(result.user_prompt_prefix).toBe('Tell me about JavaScript promises.');
+    expect(extractSystemPromptText(requestBody)).toBe(requestBody.messages[0].content);
   });
 
-  test('should handle user message with content array format', () => {
+  test('should ignore a user message with a content array', () => {
     const requestBody = {
       model: 'test-model',
       stream: false,
@@ -58,13 +52,7 @@ describe('extractPromptInfo', () => {
       ],
     } as OpenRouterChatCompletionRequest;
 
-    const result = extractPromptInfo(requestBody);
-
-    expect(result.system_prompt_prefix).toBe('You are a helpful assistant.');
-    expect(result.system_prompt_length).toBe(28);
-    expect(result.user_prompt_prefix).toBe(
-      "Can you explain how React hooks work?\nThey're kind of confusing."
-    );
+    expect(extractSystemPromptText(requestBody)).toBe('You are a helpful assistant.');
   });
 
   test('should handle missing system prompt', () => {
@@ -79,11 +67,7 @@ describe('extractPromptInfo', () => {
       ],
     } as OpenRouterChatCompletionRequest;
 
-    const result = extractPromptInfo(requestBody);
-
-    expect(result.system_prompt_prefix).toBe('');
-    expect(result.system_prompt_length).toBe(0);
-    expect(result.user_prompt_prefix).toBe('What is Node.js?');
+    expect(extractSystemPromptText(requestBody)).toBe('');
   });
 
   test('should handle missing user prompt', () => {
@@ -98,11 +82,7 @@ describe('extractPromptInfo', () => {
       ],
     } as OpenRouterChatCompletionRequest;
 
-    const result = extractPromptInfo(requestBody);
-
-    expect(result.system_prompt_prefix).toBe('You are a helpful assistant.');
-    expect(result.system_prompt_length).toBe(28);
-    expect(result.user_prompt_prefix).toBe('');
+    expect(extractSystemPromptText(requestBody)).toBe('You are a helpful assistant.');
   });
 
   test('should handle OpenAI format with system message in messages array', () => {
@@ -121,16 +101,10 @@ describe('extractPromptInfo', () => {
       ],
     } as OpenRouterChatCompletionRequest;
 
-    const result = extractPromptInfo(requestBody);
-
-    expect(result.system_prompt_prefix).toBe(
-      'You are a helpful AI assistant that provides accurate information.'
-    );
-    expect(result.system_prompt_length).toBe(66);
-    expect(result.user_prompt_prefix).toBe('What are the benefits of TypeScript?');
+    expect(extractSystemPromptText(requestBody)).toBe(requestBody.messages[0].content);
   });
 
-  test('should truncate long system prompts to 100 chars for prefix', () => {
+  test('should preserve long system prompts', () => {
     const longSystemPrompt = 'A'.repeat(200);
     const requestBody = {
       model: 'test-model',
@@ -147,9 +121,6 @@ describe('extractPromptInfo', () => {
       ],
     } as OpenRouterChatCompletionRequest;
 
-    const result = extractPromptInfo(requestBody);
-
-    expect(result.system_prompt_prefix).toBe('A'.repeat(100));
-    expect(result.system_prompt_length).toBe(200);
+    expect(extractSystemPromptText(requestBody)).toBe(longSystemPrompt);
   });
 });

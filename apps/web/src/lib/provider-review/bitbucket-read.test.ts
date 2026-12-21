@@ -1,16 +1,20 @@
 import { describe, expect, it, beforeEach, afterEach } from '@jest/globals';
 import crypto from 'node:crypto';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createSignedToken } from '@/lib/signed-token';
 import {
   getMergeRestrictions,
   getPullRequest,
   getReviewStatus,
   getFileLines,
+  invalidateTaskEvidenceCache,
   listChangedFiles,
   listChecks,
   listDiscussions,
   listInbox,
+  MAX_CACHED_TASK_EVIDENCE_ENTRIES,
+  resetTaskEvidenceCacheForTest,
+  TASK_EVIDENCE_CACHE_TTL_MS,
   INBOX_CURSOR_MAX_CHARS,
 } from './bitbucket-read';
 import { BitbucketReviewError } from './bitbucket-authorization';
@@ -24,15 +28,112 @@ jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-reposit
     mockGetBitbucketWorkspaceAccessTokenStatus(...args),
   readCachedBitbucketWorkspaceAccessTokenRepositories: (input: unknown) =>
     mockReadCachedRepositories(input),
+  loadBitbucketWorkspaceAuthorizationSnapshot: async (input: {
+    expectedWorkspaceSlug?: string;
+  }) => {
+    const status = await mockGetBitbucketWorkspaceAccessTokenStatus('org_1');
+    const grantRow = {
+      metadata: {
+        displayName: 'Fixture',
+        workflowGrantId: '12345678-1234-4234-9234-123456789abc',
+      },
+      parsedMetadata: {
+        displayName: 'Fixture',
+        workflowGrantId: '12345678-1234-4234-9234-123456789abc',
+      },
+      createdByUserId: 'user_1',
+      member: true,
+      integrationEligible: true,
+    };
+    if (status.status === 'not_connected') {
+      return {
+        status: 'not_connected',
+        integrationId: null,
+        workspace: null,
+        repositories: null,
+        grantRow: null,
+      };
+    }
+    const workspace = status.workspace
+      ? { uuid: status.workspace.uuid, slug: status.workspace.slug }
+      : null;
+    if (status.status !== 'connected' || !workspace) {
+      return {
+        status: 'reconnect_required',
+        integrationId: status.integrationId ?? null,
+        workspace,
+        repositories: null,
+        grantRow,
+      };
+    }
+    const expected = input.expectedWorkspaceSlug?.toLowerCase();
+    const repositories =
+      expected === undefined || expected === workspace.slug.toLowerCase()
+        ? await mockReadCachedRepositories({
+            organizationId: 'org_1',
+            expectedIntegrationId: status.integrationId,
+          })
+        : null;
+    return {
+      status: 'connected',
+      integrationId: status.integrationId,
+      workspace,
+      repositories,
+      grantRow,
+    };
+  },
+}));
+
+jest.mock('@/lib/integrations/platforms/bitbucket/code-review-grant', () => ({
+  ...jest.requireActual('@/lib/integrations/platforms/bitbucket/code-review-grant'),
+  resolveBitbucketCodeReviewGrant: jest.fn(async () => ({
+    kind: 'bound',
+    grantId: 'grant-fixture',
+  })),
+}));
+
+jest.mock('@/lib/integrations/platforms/git-forge-grants', () => ({
+  ...jest.requireActual('@/lib/integrations/platforms/git-forge-grants'),
+  mintGitForgeToken: jest.fn(async () => ({ kind: 'ok', token: 'uts-fixture-token' })),
 }));
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   GIT_TOKEN_SERVICE_API_URL: 'https://token-service.example.com',
-  NEXTAUTH_SECRET: 'bitbucket-inbox-test-secret',
 }));
 
-jest.mock('@kilocode/web-shared/lib/tokens', () => ({
-  generateInternalServiceToken: jest.fn(() => 'svc-mock-token'),
+// The sender resolution itself is covered by the wire suites; here it only has to admit the
+// fixture service origin so the read logic reaches its mocked transport.
+jest.mock('@/lib/integrations/platforms/git-token-service-auth', () => ({
+  gitTokenServiceAuth: jest.fn(async () => ({
+    headers: { Authorization: 'Bearer svc-mock-token' },
+  })),
+}));
+
+// The workspace grant read is the authorization layer's one DB lookup; the fixture ids in
+// this suite are not UUIDs, so it resolves from a stub row instead of the test database.
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  db: {
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => [
+            {
+              metadata: {
+                displayName: 'Fixture',
+                workflowGrantId: '12345678-1234-4234-9234-123456789abc',
+              },
+              createdByUserId: 'user_1',
+              member: true,
+            },
+          ],
+        }),
+      }),
+    }),
+  },
+}));
+
+jest.mock('@/lib/auth/kilo-token-signing', () => ({
+  generateInternalServiceToken: jest.fn(async () => 'svc-mock-token'),
   TOKEN_EXPIRY: { fiveMinutes: 300 },
 }));
 
@@ -223,8 +324,18 @@ async function captureRejection(promise: Promise<unknown>): Promise<BitbucketRev
   throw new Error('Expected the call to reject.');
 }
 
+/** Yield the event loop until a concurrent-call predicate holds. */
+async function waitUntil(predicate: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    if (predicate()) return;
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  throw new Error('Condition was not met.');
+}
+
 beforeEach(() => {
   jest.clearAllMocks();
+  resetTaskEvidenceCacheForTest();
   mockGetBitbucketWorkspaceAccessTokenStatus.mockResolvedValue({
     status: 'connected',
     integrationId: 'intg_1',
@@ -324,6 +435,67 @@ describe('getPullRequest', () => {
     const summary = await getPullRequest(ORG_OWNER, 'acme', 'repo', 12);
 
     expect(summary.state).toBe('merged');
+  });
+
+  it('starts the diffstat scan concurrently with the PR detail fetch', async () => {
+    let detailStarted = false;
+    let diffstatStarted = false;
+    let releaseDetail!: () => void;
+    let releaseDiffstat!: () => void;
+    const detailGate = new Promise<void>(resolve => {
+      releaseDetail = resolve;
+    });
+    const diffstatGate = new Promise<void>(resolve => {
+      releaseDiffstat = resolve;
+    });
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12/diffstat')) {
+        diffstatStarted = true;
+        await diffstatGate;
+        return jsonResponse({ ...diffstatPage1, next: null });
+      }
+      if (pathname.endsWith('/pullrequests/12')) {
+        detailStarted = true;
+        await detailGate;
+        return jsonResponse(prDetail);
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const pending = getPullRequest(ORG_OWNER, 'acme', 'repo', 12);
+    await waitUntil(() => detailStarted && diffstatStarted);
+    releaseDetail();
+    releaseDiffstat();
+    const summary = await pending;
+
+    expect(summary.changedFiles).toBe(2);
+    expect(summary.additions).toBe(5);
+  });
+
+  it('checks the PR detail error before the concurrent diffstat error', async () => {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12/diffstat')) {
+        return new Response(null, { status: 403 });
+      }
+      if (pathname.endsWith('/pullrequests/12')) {
+        return new Response(null, { status: 404 });
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const error = await captureRejection(getPullRequest(ORG_OWNER, 'acme', 'repo', 12));
+
+    expect(error.kind).toBe('not_found');
   });
 
   it('follows a same-origin 302 the diffstat endpoint answers with', async () => {
@@ -996,6 +1168,323 @@ describe('listDiscussions', () => {
     expect(new Set(pageIds).size).toBe(pageIds.length);
     expect(secondPage.threads.map(thread => thread.threadId)).toEqual(['900:901']);
   });
+
+  it('overlaps the comments page fetch with the task-evidence walk', async () => {
+    let commentsStarted = false;
+    let tasksStarted = false;
+    let releaseComments!: () => void;
+    let releaseTasks!: () => void;
+    const commentsGate = new Promise<void>(resolve => {
+      releaseComments = resolve;
+    });
+    const tasksGate = new Promise<void>(resolve => {
+      releaseTasks = resolve;
+    });
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12/comments')) {
+        commentsStarted = true;
+        await commentsGate;
+        return jsonResponse(commentFixture);
+      }
+      if (pathname.endsWith('/pullrequests/12/tasks')) {
+        tasksStarted = true;
+        await tasksGate;
+        return jsonResponse(taskFixture);
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const pending = listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    await waitUntil(() => commentsStarted && tasksStarted);
+    releaseComments();
+    releaseTasks();
+    const result = await pending;
+
+    expect(result.threads).toHaveLength(2);
+    expect(result.threads[0]).toMatchObject({ threadId: '101', resolved: false, taskCount: 1 });
+  });
+
+  it('checks the comments page error before the concurrent task-evidence error', async () => {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12/comments')) {
+        return new Response(null, { status: 404 });
+      }
+      if (pathname.endsWith('/pullrequests/12/tasks')) {
+        return new Response(null, { status: 500 });
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const error = await captureRejection(listDiscussions(ORG_OWNER, 'acme', 'repo', 12));
+
+    expect(error.kind).toBe('not_found');
+  });
+
+  it('reuses cached task evidence across paginated discussion requests', async () => {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const parsed = new URL(full);
+      if (parsed.pathname.endsWith('/pullrequests/12/comments')) {
+        if (parsed.searchParams.get('page') === '2') {
+          return jsonResponse({
+            pagelen: 50,
+            values: [
+              {
+                id: 201,
+                content: { raw: 'Second page root' },
+                created_on: '2026-09-02T14:00:00.000000+00:00',
+                user: { uuid: '{reviewer-uuid}', nickname: 'bob', display_name: 'Bob' },
+                deleted: false,
+              },
+            ],
+            next: null,
+          });
+        }
+        return jsonResponse({
+          ...commentFixture,
+          next: 'https://api.bitbucket.org/2.0/repositories/acme/repo/pullrequests/12/comments?pagelen=50&page=2',
+        });
+      }
+      if (parsed.pathname.endsWith('/pullrequests/12/tasks')) return jsonResponse(taskFixture);
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const firstPage = await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    const secondPage = await listDiscussions(
+      ORG_OWNER,
+      'acme',
+      'repo',
+      12,
+      firstPage.nextCursor ?? undefined
+    );
+
+    expect(firstPage.threads[0]).toMatchObject({
+      threadId: '101',
+      resolved: false,
+      taskCount: 1,
+    });
+    expect(secondPage.threads[0]).toMatchObject({
+      threadId: '201',
+      resolved: false,
+      taskCount: 0,
+    });
+    expect(
+      fetchMock.mock.calls.filter(call =>
+        new URL(String(call[0])).pathname.endsWith('/pullrequests/12/tasks')
+      )
+    ).toHaveLength(1);
+  });
+
+  it('expires cached task evidence after the TTL', async () => {
+    let now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    expect(
+      fetchMock.mock.calls.filter(call =>
+        new URL(String(call[0])).pathname.endsWith('/pullrequests/12/tasks')
+      )
+    ).toHaveLength(1);
+
+    now += TASK_EVIDENCE_CACHE_TTL_MS + 1;
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    expect(
+      fetchMock.mock.calls.filter(call =>
+        new URL(String(call[0])).pathname.endsWith('/pullrequests/12/tasks')
+      )
+    ).toHaveLength(2);
+  });
+
+  it('evicts the oldest cached entry at the size bound', async () => {
+    for (let prId = 1; prId <= MAX_CACHED_TASK_EVIDENCE_ENTRIES + 1; prId++) {
+      await listDiscussions(ORG_OWNER, 'acme', 'repo', prId);
+    }
+    const firstPrTaskCalls = () =>
+      fetchMock.mock.calls.filter(call =>
+        new URL(String(call[0])).pathname.endsWith('/pullrequests/1/tasks')
+      );
+    expect(firstPrTaskCalls()).toHaveLength(1);
+
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 1);
+    expect(firstPrTaskCalls()).toHaveLength(2);
+  });
+
+  it('coalesces concurrent task-evidence walks for the same PR', async () => {
+    let commentsStarted = 0;
+    let tasksStarted = 0;
+    let releaseTasks!: () => void;
+    const tasksGate = new Promise<void>(resolve => {
+      releaseTasks = resolve;
+    });
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12/comments')) {
+        commentsStarted += 1;
+        return jsonResponse(commentFixture);
+      }
+      if (pathname.endsWith('/pullrequests/12/tasks')) {
+        tasksStarted += 1;
+        await tasksGate;
+        return jsonResponse(taskFixture);
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const first = listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    const second = listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    await waitUntil(() => commentsStarted === 2 && tasksStarted === 1);
+    releaseTasks();
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+
+    expect(tasksStarted).toBe(1);
+    expect(firstResult.threads[0]).toMatchObject({ taskCount: 1 });
+    expect(secondResult.threads[0]).toMatchObject({ taskCount: 1 });
+  });
+
+  it('does not cache pre-invalidation evidence from an in-flight walk', async () => {
+    let taskCalls = 0;
+    let releaseFirstTask!: () => void;
+    const firstTaskGate = new Promise<void>(resolve => {
+      releaseFirstTask = resolve;
+    });
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12/comments')) return jsonResponse(commentFixture);
+      if (pathname.endsWith('/pullrequests/12/tasks')) {
+        taskCalls += 1;
+        if (taskCalls === 1) {
+          await firstTaskGate;
+          return jsonResponse({
+            pagelen: 100,
+            values: [
+              { id: 7, resolved_on: '2026-09-04T00:00:00.000000+00:00', comment: { id: 101 } },
+            ],
+            next: null,
+          });
+        }
+        return jsonResponse(taskFixture);
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const first = listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    await waitUntil(() => taskCalls === 1);
+    invalidateTaskEvidenceCache(
+      {
+        accessToken: 'at-mock-token',
+        workspace: WORKSPACE,
+        owner: ORG_OWNER,
+        repository: {
+          uuid: '87654321-4321-4321-4321-210987654321',
+          slug: 'repo',
+          fullName: 'acme/repo',
+        },
+      },
+      12
+    );
+    releaseFirstTask();
+    await first;
+
+    const afterInvalidation = await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+
+    expect(taskCalls).toBe(2);
+    expect(afterInvalidation.threads[0]).toMatchObject({
+      threadId: '101',
+      resolved: false,
+      taskCount: 1,
+    });
+  });
+
+  it('does not cache transient task-evidence failures', async () => {
+    let taskCalls = 0;
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12/comments')) return jsonResponse(commentFixture);
+      if (pathname.endsWith('/pullrequests/12/tasks')) {
+        taskCalls += 1;
+        if (taskCalls === 1) return new Response(null, { status: 500 });
+        return jsonResponse(taskFixture);
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const error = await captureRejection(listDiscussions(ORG_OWNER, 'acme', 'repo', 12));
+    expect(error.kind).toBe('retryable');
+
+    const result = await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    expect(taskCalls).toBe(2);
+    expect(result.threads[0]).toMatchObject({ threadId: '101', taskCount: 1 });
+  });
+
+  it('scopes cached task evidence by owner, repository identity, and PR id', async () => {
+    const otherOwner = {
+      type: 'organization' as const,
+      organizationId: 'org_2',
+      userId: 'user_2',
+    };
+
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    await listDiscussions(otherOwner, 'acme', 'repo', 12);
+    expect(
+      fetchMock.mock.calls.filter(call =>
+        new URL(String(call[0])).pathname.endsWith('/pullrequests/12/tasks')
+      )
+    ).toHaveLength(2);
+
+    mockReadCachedRepositories.mockResolvedValue({
+      status: 'available',
+      repositories: [
+        {
+          id: '99999999-9999-4999-8999-999999999999',
+          workspaceUuid: WORKSPACE.uuid,
+          name: 'repo',
+          fullName: 'acme/repo',
+          private: true,
+          defaultBranch: 'main',
+        },
+      ],
+      syncedAt: '2026-09-06T00:00:00.000Z',
+    });
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    expect(
+      fetchMock.mock.calls.filter(call =>
+        new URL(String(call[0])).pathname.endsWith('/pullrequests/12/tasks')
+      )
+    ).toHaveLength(3);
+
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 13);
+    expect(
+      fetchMock.mock.calls.filter(call =>
+        new URL(String(call[0])).pathname.endsWith('/pullrequests/13/tasks')
+      )
+    ).toHaveLength(1);
+  });
 });
 
 describe('listChecks', () => {
@@ -1152,8 +1641,13 @@ describe('listInbox', () => {
       .digest('base64url')}`;
 
   /** A continuation token in the shape the read layer issues. */
-  const inboxCursor = (identity: string, ceiling: string, pages = Buffer.alloc(2), window = 0) =>
-    createSignedToken({
+  const inboxCursor = async (
+    identity: string,
+    ceiling: string,
+    pages = Buffer.alloc(2),
+    window = 0
+  ) =>
+    await createSignedToken({
       kind: 'bitbucket-inbox-cursor',
       identity,
       ceiling,
@@ -1927,7 +2421,7 @@ describe('listInbox', () => {
 
     const pages = Buffer.alloc(slugs.length * 2);
     for (let index = 0; index < slugs.length; index += 1) pages.writeUInt16BE(2, index * 2);
-    const cursor = inboxCursor(inboxIdentity(slugs), tiedAt, pages);
+    const cursor = await inboxCursor(inboxIdentity(slugs), tiedAt, pages);
     expect(cursor.length).toBeLessThanOrEqual(INBOX_CURSOR_MAX_CHARS);
 
     const page = await listInbox(ORG_OWNER, cursor);
@@ -1955,7 +2449,7 @@ describe('listInbox', () => {
     const requests: InboxRequest[] = [];
     serveInbox({ repo: minutesFixture(100, 60) }, requests);
 
-    const foreign = createSignedToken({
+    const foreign = await createSignedToken({
       kind: 'bitbucket-inbox-cursor',
       identity: 'bitbucket-inbox:evil',
       ceiling: '2026-09-02T00:10:00.000+00:00',
@@ -1999,7 +2493,7 @@ describe('listInbox', () => {
       })
     ).toString('base64url');
     const signature = crypto
-      .createHmac('sha256', NEXTAUTH_SECRET)
+      .createHmac('sha256', getEnvVariable('NEXTAUTH_SECRET'))
       .update(encoded)
       .digest('base64url');
     const page = await listInbox(ORG_OWNER, `${encoded}.${signature}`);
@@ -2288,6 +2782,132 @@ describe('getMergeRestrictions', () => {
 
     expect(state.approvalsRequired).toBe(0);
     expect(state.pipelineMustSucceed).toBe(false);
+  });
+
+  it('fetches the PR detail and branch restrictions concurrently', async () => {
+    let detailStarted = false;
+    let restrictionsStarted = false;
+    let releaseDetail!: () => void;
+    let releaseRestrictions!: () => void;
+    const detailGate = new Promise<void>(resolve => {
+      releaseDetail = resolve;
+    });
+    const restrictionsGate = new Promise<void>(resolve => {
+      releaseRestrictions = resolve;
+    });
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12')) {
+        detailStarted = true;
+        await detailGate;
+        return jsonResponse({ ...prDetail, task_count: 0 });
+      }
+      if (pathname.endsWith('/branch-restrictions')) {
+        restrictionsStarted = true;
+        await restrictionsGate;
+        return jsonResponse({ pagelen: 10, values: [], next: null });
+      }
+      return jsonResponse({ pagelen: 10, values: [], next: null });
+    });
+
+    const pending = getMergeRestrictions(ORG_OWNER, 'acme', 'repo', 12);
+    await waitUntil(() => detailStarted && restrictionsStarted);
+    releaseDetail();
+    releaseRestrictions();
+    const state = await pending;
+
+    expect(state.canMerge).toBe(true);
+  });
+
+  it('overlaps the file-conflicts and conditional build-status checks', async () => {
+    let conflictsStarted = false;
+    let statusesStarted = false;
+    let releaseConflicts!: () => void;
+    let releaseStatuses!: () => void;
+    const conflictsGate = new Promise<void>(resolve => {
+      releaseConflicts = resolve;
+    });
+    const statusesGate = new Promise<void>(resolve => {
+      releaseStatuses = resolve;
+    });
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12')) {
+        return jsonResponse({ ...prDetail, task_count: 0 });
+      }
+      if (pathname.endsWith('/branch-restrictions')) {
+        return jsonResponse(branchRestrictionsFixture);
+      }
+      if (pathname.includes('/file-conflicts/')) {
+        conflictsStarted = true;
+        await conflictsGate;
+        return jsonResponse({ pagelen: 100, values: [], next: null });
+      }
+      if (pathname.endsWith('/statuses')) {
+        statusesStarted = true;
+        await statusesGate;
+        return jsonResponse(buildStatusesFixture);
+      }
+      return jsonResponse({ pagelen: 10, values: [], next: null });
+    });
+
+    const pending = getMergeRestrictions(ORG_OWNER, 'acme', 'repo', 12);
+    await waitUntil(() => conflictsStarted && statusesStarted);
+    releaseConflicts();
+    releaseStatuses();
+    const state = await pending;
+
+    expect(state.pipelineMustSucceed).toBe(true);
+    expect(state.blockedReasons.map(reason => reason.code)).toContain('pending_pipeline');
+  });
+
+  it('short-circuits file-conflicts when merge_state already reports a conflict', async () => {
+    let conflictRequests = 0;
+    let statusRequests = 0;
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12')) {
+        return jsonResponse({ ...prDetail, merge_state: 'UNCLEAN', task_count: 0 });
+      }
+      if (pathname.endsWith('/branch-restrictions')) {
+        return jsonResponse({
+          pagelen: 10,
+          values: [{ kind: 'require_passing_builds_to_merge', value: null }],
+          next: null,
+        });
+      }
+      if (pathname.includes('/file-conflicts/')) {
+        conflictRequests += 1;
+        return jsonResponse({ pagelen: 100, values: [], next: null });
+      }
+      if (pathname.endsWith('/statuses')) {
+        statusRequests += 1;
+        return jsonResponse({
+          pagelen: 10,
+          values: [{ state: 'SUCCESSFUL', key: 'pipeline.build', name: 'Build', url: null }],
+          next: null,
+        });
+      }
+      return jsonResponse({ pagelen: 10, values: [], next: null });
+    });
+
+    const state = await getMergeRestrictions(ORG_OWNER, 'acme', 'repo', 12);
+
+    expect(state.conflicts).toBe(true);
+    expect(conflictRequests).toBe(0);
+    expect(statusRequests).toBe(1);
   });
 });
 

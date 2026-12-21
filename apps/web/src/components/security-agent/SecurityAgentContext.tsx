@@ -11,6 +11,8 @@ import {
 } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type { SecurityFinding } from '@kilocode/db/schema';
+import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
+import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { SecurityRemediationAdmissionRejectionReason } from '@kilocode/worker-utils/security-remediation-policy';
 import {
   getSecurityCommandFailureMessage,
@@ -25,17 +27,22 @@ import type { SlaConfig } from './security-config-types';
 import {
   getSecurityAgentCommandFailureTitle,
   getSecurityAgentDismissalTerminalTitle,
+  isSecurityCommandInProgressError,
   securityAgentCommandAdmissionCopy,
+  securityCommandInProgressCopy,
+  securityCommandReplayedCopy,
 } from './security-agent-command-copy';
 import {
   deletedSecurityAgentFindingsScopes,
   getSecurityAgentInvalidationScopesForCommand,
   type SecurityAgentInvalidationScope,
 } from './security-agent-command-invalidation';
+import { shouldRetrySecurityAgentQuery } from './security-agent-query-error';
 
 type SecurityAgentContextValue = {
   organizationId: string | undefined;
   isOrg: boolean;
+  canViewAuditReport: boolean;
 
   // Permission & config state
   hasIntegration: boolean;
@@ -43,6 +50,11 @@ type SecurityAgentContextValue = {
   integrationId: string | null;
   isLoadingPermission: boolean;
   isLoadingConfig: boolean;
+  permissionError: unknown;
+  configError: unknown;
+  refetchPermission: () => Promise<unknown>;
+  isFetchingPermission: boolean;
+  isFetchingConfig: boolean;
   reauthorizeUrl: string | undefined;
   isEnabled: boolean | undefined;
   hasConfig: boolean;
@@ -169,6 +181,13 @@ type SecurityAgentContextValue = {
 };
 
 const SecurityAgentContext = createContext<SecurityAgentContextValue | null>(null);
+
+export function canViewSecurityAgentAuditReport(
+  isOrg: boolean,
+  organizationRole: OrganizationRole | undefined
+): boolean {
+  return !isOrg || canManageOrganizationBilling(organizationRole);
+}
 
 export function useSecurityAgent() {
   const ctx = use(SecurityAgentContext);
@@ -413,6 +432,7 @@ export function getSecurityAgentCommandGitHubError(
 
 type SecurityAgentProviderProps = {
   organizationId?: string;
+  organizationRole?: OrganizationRole;
   children: React.ReactNode;
 };
 
@@ -581,11 +601,13 @@ function invalidateSecurityAgentQueryScopesForOwner(
 }
 
 function useSecurityAgentProviderValue(
-  organizationId: string | undefined
+  organizationId: string | undefined,
+  organizationRole: OrganizationRole | undefined
 ): SecurityAgentContextValue {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const isOrg = !!organizationId;
+  const canViewAuditReport = canViewSecurityAgentAuditReport(isOrg, organizationRole);
 
   const [providerState, dispatchProviderState] = useReducer(
     securityAgentProviderReducer,
@@ -646,22 +668,34 @@ function useSecurityAgentProviderValue(
   }
 
   // Permission status query
-  const { data: permissionData, isLoading: isLoadingPermission } = useQuery(
-    isOrg
+  const {
+    data: permissionData,
+    error: rawPermissionError,
+    refetch: refetchPermission,
+    isLoading: isLoadingPermission,
+    isFetching: isFetchingPermission,
+  } = useQuery({
+    ...(isOrg
       ? trpc.organizations.securityAgent.getPermissionStatus.queryOptions({ organizationId })
-      : trpc.securityAgent.getPermissionStatus.queryOptions()
-  );
+      : trpc.securityAgent.getPermissionStatus.queryOptions()),
+    retry: shouldRetrySecurityAgentQuery,
+    retryDelay: 0,
+  });
 
   // Config query
   const {
     data: configData,
+    error: rawConfigError,
     refetch: refetchConfig,
     isLoading: isLoadingConfig,
-  } = useQuery(
-    isOrg
+    isFetching: isFetchingConfig,
+  } = useQuery({
+    ...(isOrg
       ? trpc.organizations.securityAgent.getConfig.queryOptions({ organizationId })
-      : trpc.securityAgent.getConfig.queryOptions()
-  );
+      : trpc.securityAgent.getConfig.queryOptions()),
+    retry: shouldRetrySecurityAgentQuery,
+    retryDelay: 0,
+  });
 
   // Repositories query
   const { data: reposData } = useQuery(
@@ -784,11 +818,22 @@ function useSecurityAgentProviderValue(
     trpc.organizations.securityAgent.triggerSync.mutationOptions({
       onSuccess: data => {
         dispatchProviderState({ type: 'set-github-error', error: null });
-        toast.success(securityAgentCommandAdmissionCopy.sync.successTitle);
+        if ('replayed' in data) {
+          toast.info(securityCommandReplayedCopy.sync.title, {
+            description: securityCommandReplayedCopy.sync.description,
+          });
+        } else {
+          toast.success(securityAgentCommandAdmissionCopy.sync.successTitle);
+        }
         trackCommand(data.commandId);
       },
       onError: error => {
         const message = error instanceof Error ? error.message : String(error);
+        const inProgress = securityCommandInProgressCopy('sync');
+        if (inProgress && isSecurityCommandInProgressError(error)) {
+          toast.info(inProgress.title, { description: inProgress.description });
+          return;
+        }
         if (isGitHubIntegrationError(error)) {
           dispatchProviderState({ type: 'set-github-error', error: message });
           toast.error('GitHub integration error', {
@@ -806,10 +851,21 @@ function useSecurityAgentProviderValue(
   const { mutate: orgDismissMutate, isPending: isOrgDismissPending } = useMutation(
     trpc.organizations.securityAgent.dismissFinding.mutationOptions({
       onSuccess: data => {
-        toast.success(securityAgentCommandAdmissionCopy.dismiss_finding.successTitle);
+        if ('replayed' in data) {
+          toast.info(securityCommandReplayedCopy.dismiss_finding.title, {
+            description: securityCommandReplayedCopy.dismiss_finding.description,
+          });
+        } else {
+          toast.success(securityAgentCommandAdmissionCopy.dismiss_finding.successTitle);
+        }
         trackCommand(data.commandId);
       },
       onError: error => {
+        const inProgress = securityCommandInProgressCopy('dismiss_finding');
+        if (inProgress && isSecurityCommandInProgressError(error)) {
+          toast.info(inProgress.title, { description: inProgress.description });
+          return;
+        }
         toast.error('Failed to dismiss finding', { description: error.message });
       },
     })
@@ -974,11 +1030,22 @@ function useSecurityAgentProviderValue(
     trpc.securityAgent.triggerSync.mutationOptions({
       onSuccess: data => {
         dispatchProviderState({ type: 'set-github-error', error: null });
-        toast.success(securityAgentCommandAdmissionCopy.sync.successTitle);
+        if ('replayed' in data) {
+          toast.info(securityCommandReplayedCopy.sync.title, {
+            description: securityCommandReplayedCopy.sync.description,
+          });
+        } else {
+          toast.success(securityAgentCommandAdmissionCopy.sync.successTitle);
+        }
         trackCommand(data.commandId);
       },
       onError: error => {
         const message = error instanceof Error ? error.message : String(error);
+        const inProgress = securityCommandInProgressCopy('sync');
+        if (inProgress && isSecurityCommandInProgressError(error)) {
+          toast.info(inProgress.title, { description: inProgress.description });
+          return;
+        }
         if (isGitHubIntegrationError(error)) {
           dispatchProviderState({ type: 'set-github-error', error: message });
           toast.error('GitHub integration error', {
@@ -996,10 +1063,21 @@ function useSecurityAgentProviderValue(
   const { mutate: personalDismissMutate, isPending: isPersonalDismissPending } = useMutation(
     trpc.securityAgent.dismissFinding.mutationOptions({
       onSuccess: data => {
-        toast.success(securityAgentCommandAdmissionCopy.dismiss_finding.successTitle);
+        if ('replayed' in data) {
+          toast.info(securityCommandReplayedCopy.dismiss_finding.title, {
+            description: securityCommandReplayedCopy.dismiss_finding.description,
+          });
+        } else {
+          toast.success(securityAgentCommandAdmissionCopy.dismiss_finding.successTitle);
+        }
         trackCommand(data.commandId);
       },
       onError: error => {
+        const inProgress = securityCommandInProgressCopy('dismiss_finding');
+        if (inProgress && isSecurityCommandInProgressError(error)) {
+          toast.info(inProgress.title, { description: inProgress.description });
+          return;
+        }
         toast.error('Failed to dismiss finding', { description: error.message });
       },
     })
@@ -1391,6 +1469,8 @@ function useSecurityAgentProviderValue(
     [isOrg, organizationId, orgDeleteFindingsMutate, personalDeleteFindingsMutate]
   );
 
+  const permissionError = permissionData ? null : rawPermissionError;
+  const configError = configData ? null : rawConfigError;
   const hasIntegration = permissionData?.hasIntegration ?? false;
   const hasPermission = permissionData?.hasPermissions ?? false;
   const integrationId = permissionData?.integrationId ?? null;
@@ -1417,11 +1497,17 @@ function useSecurityAgentProviderValue(
     () => ({
       organizationId,
       isOrg,
+      canViewAuditReport,
       hasIntegration,
       hasPermission,
       integrationId,
       isLoadingPermission,
       isLoadingConfig,
+      permissionError,
+      configError,
+      refetchPermission,
+      isFetchingPermission,
+      isFetchingConfig,
       reauthorizeUrl,
       isEnabled,
       hasConfig,
@@ -1481,11 +1567,17 @@ function useSecurityAgentProviderValue(
     [
       organizationId,
       isOrg,
+      canViewAuditReport,
       hasIntegration,
       hasPermission,
       integrationId,
       isLoadingPermission,
       isLoadingConfig,
+      permissionError,
+      configError,
+      refetchPermission,
+      isFetchingPermission,
+      isFetchingConfig,
       reauthorizeUrl,
       isEnabled,
       hasConfig,
@@ -1530,7 +1622,11 @@ function useSecurityAgentProviderValue(
   return value;
 }
 
-export function SecurityAgentProvider({ organizationId, children }: SecurityAgentProviderProps) {
-  const value = useSecurityAgentProviderValue(organizationId);
+export function SecurityAgentProvider({
+  organizationId,
+  organizationRole,
+  children,
+}: SecurityAgentProviderProps) {
+  const value = useSecurityAgentProviderValue(organizationId, organizationRole);
   return <SecurityAgentContext.Provider value={value}>{children}</SecurityAgentContext.Provider>;
 }

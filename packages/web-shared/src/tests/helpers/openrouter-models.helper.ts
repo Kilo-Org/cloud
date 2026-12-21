@@ -2,38 +2,53 @@
  * Mock data for OpenRouter models API tests
  */
 
+import { OPENROUTER_CATALOGUE_MINIMUM_COUNTS } from '../../lib/ai-gateway/providers/openrouter';
+
 /**
  * Creates a mock Response object for testing
  */
 export function createMockResponse({
-  ok = true,
   status = 200,
   statusText = 'OK',
   jsonData = {},
 }: {
-  ok?: boolean;
   status?: number;
   statusText?: string;
   jsonData?: unknown;
 } = {}): Response {
-  return {
-    ok,
+  return new Response(JSON.stringify(jsonData), {
     status,
     statusText,
-    json: () => Promise.resolve(jsonData),
-    headers: new Headers(),
-    body: null,
-    bodyUsed: false,
-    redirected: false,
-    type: 'default',
-    url: '',
-    clone: () => ({}) as Response,
-    // These methods must return Promises as per the Response interface
-    arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)),
-    blob: () => Promise.resolve(new Blob()),
-    formData: () => Promise.resolve(new FormData()),
-    text: () => Promise.resolve(''),
-  } as Response;
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+/** Prefix of the filler entries that pad a fixture catalogue to the live-read floor. */
+export const FILLER_MODEL_ID_PREFIX = 'fixture/filler/';
+
+/** Pad a fixture catalogue to the live-read floor with neutral, schema-valid filler models. */
+export function cataloguePayload(models: readonly unknown[]): { data: unknown[] } {
+  const fillerCount = Math.max(0, OPENROUTER_CATALOGUE_MINIMUM_COUNTS.models - models.length);
+  const filler = Array.from({ length: fillerCount }, (_, index) => ({
+    id: `${FILLER_MODEL_ID_PREFIX}${index}`,
+    name: `Filler ${index}`,
+    created: 0,
+    description: `Neutral filler model ${index}.`,
+    architecture: {
+      input_modalities: ['text'],
+      output_modalities: ['text'],
+      tokenizer: 'other',
+    },
+    top_provider: { is_moderated: false },
+    pricing: { prompt: '0', completion: '0' },
+    context_length: 32000,
+  }));
+  return { data: [...models, ...filler] };
+}
+
+/** Drop the filler entries from a catalogue the code returned. */
+export function withoutFillerModels<T extends { id: string }>(models: readonly T[]): T[] {
+  return models.filter(model => !model.id.startsWith(FILLER_MODEL_ID_PREFIX));
 }
 
 export const mockOpenRouterModels = {

@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { buildClientSchema, parse, validate } from 'graphql';
+import { buildClientSchema, parse, validate, type GraphQLObjectType } from 'graphql';
 
 import { describe, test, expect } from '@jest/globals';
 
@@ -31,8 +31,8 @@ const introspection = JSON.parse(readFileSync(introspectionPath, 'utf8'));
 const githubSchema = buildClientSchema(introspection);
 
 describe('github-pr-review-router GraphQL documents', () => {
-  test('exports exactly 11 documents (sanity guard for the export record)', () => {
-    expect(Object.keys(PR_REVIEW_GRAPHQL_DOCUMENTS)).toHaveLength(11);
+  test('exports exactly 12 documents (sanity guard for the export record)', () => {
+    expect(Object.keys(PR_REVIEW_GRAPHQL_DOCUMENTS)).toHaveLength(12);
   });
 
   test.each(Object.entries(PR_REVIEW_GRAPHQL_DOCUMENTS))(
@@ -43,6 +43,14 @@ describe('github-pr-review-router GraphQL documents', () => {
       expect(errors).toEqual([]);
     }
   );
+
+  test('bundled schema includes PR stack fields from @octokit/graphql-schema 16', () => {
+    const pullRequest = githubSchema.getType('PullRequest');
+    expect(pullRequest).toBeDefined();
+    const fields = (pullRequest as GraphQLObjectType).getFields();
+    expect(fields.stack).toBeDefined();
+    expect(fields.stackEntry).toBeDefined();
+  });
 
   test('validate() flags a deliberately broken document (teeth guard)', () => {
     // Reference a field that does not exist on the GitHub `Repository` type

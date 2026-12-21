@@ -4,19 +4,35 @@
 // a render tree.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 
+import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
+import { useAuth } from '@/lib/auth/auth-context';
+import { parseCloudAgentSessionId, parseOrganizationScope } from '@/lib/cloud-agent-scope';
+import { personalSessionDiffQuery } from '@/lib/session-ingest-diff';
+import { SessionDiffReauthorizationRequiredError } from '@/lib/session-ingest-diff-errors';
 import { sessionDiffFileToPrReviewFile } from '@/lib/session-changes';
 import { type SessionChangesSnapshot } from '@/lib/session-changes-review';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
+/** A refresh that could not read the capture. The revision names what the attempt described. */
+type RefreshFailure = {
+  readonly kind: 'refresh-failed';
+  readonly message: string;
+  readonly atRevision: number | null;
+};
+
 export function useSessionChangesData(sessionId: string) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const { t } = useTranslation();
+  const { utsUserId, signInWithUts } = useAuth();
+  const personalDiffAvailable = utsUserId !== undefined;
 
   const sessionQuery = useQuery(trpc.cliSessionsV2.get.queryOptions({ session_id: sessionId }));
-  const cloudAgentSessionId = sessionQuery.data?.cloud_agent_session_id ?? null;
-  const organizationId = sessionQuery.data?.organization_id ?? undefined;
+  const cloudAgentSessionId = parseCloudAgentSessionId(sessionQuery.data?.cloud_agent_session_id);
+  const organizationId = parseOrganizationScope(sessionQuery.data?.organization_id);
   const readOnly = sessionQuery.isSuccess && cloudAgentSessionId === null;
 
   const cloudSessionKey = [
@@ -64,12 +80,19 @@ export function useSessionChangesData(sessionId: string) {
   });
   const snapshot = changesQuery.data?.snapshot ?? null;
 
-  const legacyDiffQuery = useQuery({
-    ...trpc.cliSessionsV2.getSessionDiff.queryOptions({ session_id: sessionId }),
-    enabled: readOnly,
+  // A signed-in app holds `session-ingest:sessions.diff`, so the read-only change view reads
+  // Session Ingest directly. A session with a Cloud Agent keeps its worktree capture, and a
+  // build without a UTS identity keeps the Web procedure it has always called.
+  const directDiffQuery = useQuery({
+    ...personalSessionDiffQuery(utsUserId, sessionId),
+    enabled: readOnly && personalDiffAvailable,
   });
+  const webDiffQuery = useQuery({
+    ...trpc.cliSessionsV2.getSessionDiff.queryOptions({ session_id: sessionId }),
+    enabled: readOnly && !personalDiffAvailable,
+  });
+  const legacyDiffQuery = personalDiffAvailable ? directDiffQuery : webDiffQuery;
 
-  const [refreshFailed, setRefreshFailed] = useState(false);
   const refreshMutation = useMutation({
     mutationFn: () => {
       if (cloudAgentSessionId === null) {
@@ -95,20 +118,45 @@ export function useSessionChangesData(sessionId: string) {
           queryClient.setQueryData(changesKey, { snapshot: result.snapshot });
         }
       }
-      setRefreshFailed(result.status !== 'refreshed');
-    },
-    onError: () => {
-      setRefreshFailed(true);
     },
   });
-  const refreshing = refreshMutation.isPending;
+
+  const { feedback, failure, begin, clearWhere } = useSurfaceFeedback<RefreshFailure>();
   const refresh = useCallback(() => {
     if (cloudAgentSessionId === null) {
       return;
     }
-    setRefreshFailed(false);
-    refreshMutation.mutate();
-  }, [cloudAgentSessionId, refreshMutation]);
+    const attempt = begin();
+    if (attempt === null) {
+      return;
+    }
+    // The attempt's baseline is the revision it worked against: a response that
+    // installs a fresher saved snapshot describes a capture the reader now has.
+    const atRevision = snapshot?.revision ?? null;
+    void (async () => {
+      try {
+        const result = await refreshMutation.mutateAsync();
+        if (result.status === 'refreshed') {
+          attempt.succeed();
+          return;
+        }
+        attempt.fail({ kind: 'refresh-failed', message: t('common.couldNotRefresh'), atRevision });
+      } catch {
+        attempt.fail({ kind: 'refresh-failed', message: t('common.couldNotRefresh'), atRevision });
+      }
+    })();
+  }, [begin, cloudAgentSessionId, refreshMutation, snapshot?.revision, t]);
+
+  // A capture newer than the one a failed attempt described makes the banner
+  // false. It also runs when a failure is published, so a snapshot installed by
+  // the same response (or one that arrived while the attempt was pending)
+  // retires it without waiting for another capture.
+  useEffect(() => {
+    if (failure === null) {
+      return;
+    }
+    clearWhere(f => (snapshot?.revision ?? 0) > (f.atRevision ?? 0));
+  }, [clearWhere, failure, snapshot?.revision]);
 
   const legacyFiles = useMemo(
     () =>
@@ -117,9 +165,30 @@ export function useSessionChangesData(sessionId: string) {
         : null,
     [legacyDiffQuery.data]
   );
+  // A restored grant may predate the diff scope. Retrying the read cannot mint it, so the
+  // screen offers a new authorization instead of a retry that would loop forever.
+  const legacyReauthorizationRequired =
+    legacyDiffQuery.error instanceof SessionDiffReauthorizationRequiredError;
+  const [reauthorizing, setReauthorizing] = useState(false);
+  const [reauthorizeError, setReauthorizeError] = useState<string | null>(null);
+  const reauthorize = useCallback(async () => {
+    if (reauthorizing) {
+      return;
+    }
+    setReauthorizing(true);
+    setReauthorizeError(null);
+    try {
+      await signInWithUts(new AbortController().signal);
+    } catch {
+      setReauthorizeError(t('login.couldNotCompleteSignIn'));
+    } finally {
+      setReauthorizing(false);
+    }
+  }, [reauthorizing, signInWithUts, t]);
 
   return {
     sessionQuery,
+    personalDiffAvailable,
     cloudAgentSessionId,
     organizationId,
     readOnly,
@@ -130,8 +199,12 @@ export function useSessionChangesData(sessionId: string) {
     snapshot,
     legacyDiffQuery,
     legacyFiles,
-    refreshing,
+    legacyReauthorizationRequired,
+    reauthorizing,
+    reauthorizeError,
+    reauthorize,
+    feedback,
+    failure,
     refresh,
-    refreshFailed,
   };
 }

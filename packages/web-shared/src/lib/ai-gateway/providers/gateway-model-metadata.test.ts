@@ -2,12 +2,17 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import { ai_gateway_metadata_cache } from '@kilocode/db/schema';
 import { EndpointsSchema, ModelSchema, VercelModelSchema } from '@kilocode/db/schema-types';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
+import { fetchMetadata } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import {
   NO_ENDPOINTS_RESOURCE,
   formatModelIds,
+  gatewayModelEndpointsSource,
   gatewayModelEndpointsUrl,
   gatewayModelsSource,
+  openRouterGatewayModelsSource,
   joinGatewayModelEndpoints,
   readStoredGatewayModels,
   retainPreviousEntries,
@@ -94,7 +99,7 @@ const upstreamEndpoints = [
       completion: '0.000002',
       input_cache_read: '0.0000001',
       discount: 0.25,
-      overrides: [{ prompt: '0.000003' }],
+      display_pricing: [{ kind: 'token', price: '0.000003' }],
     },
     has_zdr: true,
     has_no_training: false,
@@ -109,7 +114,71 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
   jest.restoreAllMocks();
+});
+
+it('does not read a key for stored OpenRouter metadata, but uses it on the live list and endpoints', async () => {
+  const readSecret = jest.fn(async (_name: string, _fallback: string) => 'selected-openrouter');
+  installServerSecretRead(Object.assign(readSecret, { fromSts: () => true }));
+  const modelList = { data: [upstreamModel, ...fillerModels] };
+  await storeRows([[openRouterGatewayModelsSource.url, modelList]]);
+  const fetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json(modelList))
+    .mockResolvedValueOnce(Response.json(endpointsBody(upstreamEndpoints)));
+
+  await expect(
+    readStoredGatewayModels(OPENROUTER, openRouterGatewayModelsSource, db)
+  ).resolves.not.toBeNull();
+  expect(readSecret).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+
+  await fetchMetadata(openRouterGatewayModelsSource);
+  await fetchMetadata(gatewayModelEndpointsSource(OPENROUTER, 'vendor/full'));
+
+  expect(readSecret.mock.calls).toEqual([
+    ['OPENROUTER_API_KEY', ''],
+    ['OPENROUTER_API_KEY', ''],
+  ]);
+  expect(
+    fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get('authorization'))
+  ).toEqual(['Bearer selected-openrouter', 'Bearer selected-openrouter']);
+});
+
+it('rejects a malformed OpenRouter key before fetching live metadata', async () => {
+  const readSecret = async () => 'synthetic-credential-marker\r\ninvalid';
+  installServerSecretRead(Object.assign(readSecret, { fromSts: () => true }));
+  const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}));
+
+  await expect(fetchMetadata(openRouterGatewayModelsSource)).rejects.toThrow(
+    /^Invalid provider credential header$/
+  );
+  await expect(
+    fetchMetadata(gatewayModelEndpointsSource(OPENROUTER, 'vendor/full'))
+  ).rejects.toThrow(/^Invalid provider credential header$/);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('never fetches model metadata with a malformed selected Gateway credential', async () => {
+  const source = gatewayModelsSource(
+    { ...gateway, apiKey: { serverSecret: 'AI_GATEWAY_PROVIDER_API_KEY' } },
+    '/models'
+  );
+  const previousReader = globalThis.__kilocodeServerSecretRead;
+  const read = jest.fn<(name: string, envValue: string) => Promise<string>>(
+    async () => 'metadata-fixture-first\r\nmetadata-fixture-second'
+  );
+  installServerSecretRead(read);
+  const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'));
+
+  try {
+    await expect(fetchMetadata(source)).rejects.toThrow(/^Invalid provider credential header$/);
+    expect(read).toHaveBeenCalledWith('AI_GATEWAY_PROVIDER_API_KEY', expect.any(String));
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    globalThis.__kilocodeServerSecretRead = previousReader;
+  }
 });
 
 describe('readStoredGatewayModels', () => {
@@ -195,29 +264,54 @@ describe('readStoredGatewayModels', () => {
         },
         endpoints: [
           {
-            data: {
-              endpoints: [
-                {
-                  tag: 'provider-one/fp8',
-                  provider_name: 'Provider One',
-                  context_length: 200_000,
-                  pricing: {
-                    prompt: '0.000001',
-                    completion: '0.000002',
-                    input_cache_read: '0.0000001',
-                    discount: 0.25,
-                  },
-                  has_zdr: true,
-                  has_no_training: false,
+            endpoints: [
+              {
+                tag: 'provider-one/fp8',
+                provider_name: 'Provider One',
+                context_length: 200_000,
+                pricing: {
+                  prompt: '0.000001',
+                  completion: '0.000002',
+                  input_cache_read: '0.0000001',
+                  discount: 0.25,
                 },
-                { tag: 'provider-two', provider_name: 'Provider Two' },
-              ],
-            },
+                has_zdr: true,
+                has_no_training: false,
+              },
+              { tag: 'provider-two', provider_name: 'Provider Two' },
+            ],
           },
           ...fillerModels.map(() => null),
         ],
       },
     ]);
+  });
+
+  it("keeps Vercel's context-length price tiers of an endpoint", async () => {
+    const pricing = {
+      prompt: '0.0000005',
+      prompt_tiers: [
+        { cost: '0.0000005', min: 0, max: 256000 },
+        { cost: '0.000002', min: 256000 },
+      ],
+      completion: '0.000003',
+      completion_tiers: [
+        { cost: '0.000003', min: 0, max: 256000 },
+        { cost: '0.000006', min: 256000 },
+      ],
+      image: '0',
+      discount: 0,
+    };
+    await storeList([{ id: 'vendor/tiered', name: 'Tiered' }]);
+    await storeRows([
+      endpointsRow('vendor/tiered', endpointsBody([{ provider_name: 'alibaba', pricing }])),
+    ]);
+
+    const stored = await read();
+
+    expect(storedEndpointsOf(stored)).toEqual(
+      new Map([['vendor/tiered', [{ provider_name: 'alibaba', pricing }]]])
+    );
   });
 
   it('maps a stored missing endpoints resource to its marker', async () => {
@@ -319,6 +413,43 @@ describe('readStoredGatewayModels', () => {
     }
     expect(storedEndpointsOf(stored)).toEqual(
       new Map([['vendor/null-flags', [{ provider_name: 'flags' }]]])
+    );
+  });
+
+  it('keeps headquarters and inference region identifiers without regional pricing', async () => {
+    await storeList([{ id: 'vendor/regional', name: 'Regional' }]);
+    await storeRows([
+      endpointsRow(
+        'vendor/regional',
+        endpointsBody([
+          {
+            provider_name: 'bedrock',
+            headquarters_country: 'US',
+            inference_regions: [
+              { scope: 'zone', geo_region: 'us', pricing: { prompt: '1', completion: '2' } },
+              { scope: 'global' },
+              { scope: 'specific', geo_region: 'eu', provider_region: 'eu-central-1' },
+            ],
+          },
+          { provider_name: 'vertex', headquarters_country: null, inference_regions: null },
+        ])
+      ),
+    ]);
+
+    expect(storedEndpointsOf(await read())).toEqual(
+      new Map([
+        [
+          'vendor/regional',
+          [
+            {
+              provider_name: 'bedrock',
+              headquarters_country: 'US',
+              inference_regions: [{ geo_region: 'us' }, {}, { geo_region: 'eu' }],
+            },
+            { provider_name: 'vertex' },
+          ],
+        ],
+      ])
     );
   });
 
@@ -424,13 +555,15 @@ describe('joinGatewayModelEndpoints', () => {
     expect(joined.withoutStoredEndpoints).toEqual(['vendor/b', 'vendor/c']);
   });
 
-  it('throws when fewer than 100 models have endpoints', () => {
+  it('throws when fewer than 100 models have usable endpoints', () => {
     expect(() =>
       joinGatewayModelEndpoints(gateway, [
         { model: { id: 'vendor/a-batch', name: 'A batch' }, endpoints: NO_ENDPOINTS_RESOURCE },
         ...listedFillers.slice(1),
       ])
-    ).toThrow('Suspicious: total number of vercel models is 99 < 100');
+    ).toThrow(
+      'Suspicious: only 99 vercel models have usable endpoints, fewer than 100; excluded: vendor/a-batch'
+    );
   });
 });
 
@@ -442,11 +575,13 @@ describe('retainPreviousEntries', () => {
     endpoints: [{ provider_name: provider }],
   });
 
-  it('keeps previous entries for models without stored endpoints and aliases to them', () => {
+  it('restores only listed models with missing endpoint data and keeps current alias rows', () => {
     const previous = {
       '~vendor/a-latest': model('~vendor/a-latest', 'before', 'vendor/a'),
       'vendor/a': model('vendor/a', 'before'),
       'vendor/kept': model('vendor/kept', 'before'),
+      'vendor/delisted': model('vendor/delisted', 'before'),
+      'vendor/batch': model('vendor/batch', 'before'),
     };
     const joined = {
       models: {
@@ -455,111 +590,17 @@ describe('retainPreviousEntries', () => {
         '~vendor/fresh-latest': model('~vendor/fresh-latest', 'now', 'vendor/new'),
         'vendor/a': model('vendor/a', 'now'),
       },
-      withoutEndpointsResource: [],
+      withoutEndpointsResource: ['vendor/batch'],
       withoutStoredEndpoints: ['vendor/kept', 'vendor/new'],
     };
 
     expect(retainPreviousEntries(joined, previous)).toEqual({
-      '~vendor/a-latest': previous['~vendor/a-latest'],
-      '~vendor/kept-latest': joined.models['~vendor/kept-latest'],
-      'vendor/a': joined.models['vendor/a'],
+      ...joined.models,
       'vendor/kept': previous['vendor/kept'],
     });
   });
 
-  it('leaves out a retargeted alias whose previous target left the catalog', () => {
-    const previous = {
-      '~vendor/delisted-latest': model('~vendor/delisted-latest', 'before', 'vendor/delisted'),
-      '~vendor/batch-latest': model('~vendor/batch-latest', 'before', 'vendor/batch'),
-      'vendor/delisted': model('vendor/delisted', 'before'),
-      'vendor/batch': model('vendor/batch', 'before'),
-    };
-    const joined = {
-      models: {
-        '~vendor/delisted-latest': model('~vendor/delisted-latest', 'now', 'vendor/new'),
-        '~vendor/batch-latest': model('~vendor/batch-latest', 'now', 'vendor/new'),
-        'vendor/kept': model('vendor/kept', 'now'),
-      },
-      withoutEndpointsResource: ['vendor/batch'],
-      withoutStoredEndpoints: ['vendor/new'],
-    };
-
-    expect(retainPreviousEntries(joined, previous)).toEqual({
-      'vendor/kept': joined.models['vendor/kept'],
-    });
-  });
-
-  it('leaves out an alias to a model listed without an endpoints resource', () => {
-    const previous = {
-      '~vendor/batch-latest': model('~vendor/batch-latest', 'before', 'vendor/batch'),
-      'vendor/batch': model('vendor/batch', 'before'),
-    };
-    const joined = {
-      models: {
-        '~vendor/batch-latest': model('~vendor/batch-latest', 'now', 'vendor/batch'),
-        'vendor/kept': model('vendor/kept', 'now'),
-      },
-      withoutEndpointsResource: ['vendor/batch'],
-      withoutStoredEndpoints: [],
-    };
-
-    expect(retainPreviousEntries(joined, previous)).toEqual({
-      'vendor/kept': joined.models['vendor/kept'],
-    });
-  });
-
-  it('restores the previous target of a retargeted alias while that target is listed', () => {
-    const previous = {
-      '~vendor/batch-latest': model('~vendor/batch-latest', 'before', 'vendor/kept'),
-      'vendor/batch': model('vendor/batch', 'before'),
-    };
-    const joined = {
-      models: {
-        '~vendor/batch-latest': model('~vendor/batch-latest', 'now', 'vendor/batch'),
-        'vendor/kept': model('vendor/kept', 'now'),
-      },
-      withoutEndpointsResource: ['vendor/batch'],
-      withoutStoredEndpoints: [],
-    };
-
-    expect(retainPreviousEntries(joined, previous)).toEqual({
-      '~vendor/batch-latest': previous['~vendor/batch-latest'],
-      'vendor/kept': joined.models['vendor/kept'],
-    });
-  });
-
-  it('leaves out a chained alias whose target alias is left out', () => {
-    const joined = {
-      models: {
-        '~vendor/a-latest': model('~vendor/a-latest', 'now', '~vendor/b-latest'),
-        '~vendor/b-latest': model('~vendor/b-latest', 'now', 'vendor/gone'),
-        'vendor/kept': model('vendor/kept', 'now'),
-      },
-      withoutEndpointsResource: [],
-      withoutStoredEndpoints: ['vendor/gone'],
-    };
-
-    expect(retainPreviousEntries(joined, {})).toEqual({
-      'vendor/kept': joined.models['vendor/kept'],
-    });
-  });
-
-  it('leaves out an alias whose target is not listed at all', () => {
-    const joined = {
-      models: {
-        '~vendor/unlisted-latest': model('~vendor/unlisted-latest', 'now', 'vendor/unlisted'),
-        'vendor/kept': model('vendor/kept', 'now'),
-      },
-      withoutEndpointsResource: [],
-      withoutStoredEndpoints: [],
-    };
-
-    expect(retainPreviousEntries(joined, {})).toEqual({
-      'vendor/kept': joined.models['vendor/kept'],
-    });
-  });
-
-  it('leaves out a restored alias whose previous target is unavailable too', () => {
+  it('retains an alias’s own endpoints without restoring its delisted target', () => {
     const previous = {
       '~vendor/a-latest': model('~vendor/a-latest', 'before', 'vendor/gone'),
     };
@@ -572,31 +613,9 @@ describe('retainPreviousEntries', () => {
     };
 
     expect(retainPreviousEntries(joined, previous)).toEqual({
-      'vendor/kept': joined.models['vendor/kept'],
+      ...joined.models,
+      ...previous,
     });
-  });
-
-  it('restores a chained alias to a previous target that is still listed', () => {
-    const previous = {
-      '~vendor/a-latest': model('~vendor/a-latest', 'before', 'vendor/kept'),
-    };
-    const joined = {
-      models: {
-        '~vendor/a-latest': model('~vendor/a-latest', 'now', '~vendor/b-latest'),
-        '~vendor/b-latest': model('~vendor/b-latest', 'now', 'vendor/gone'),
-        'vendor/kept': model('vendor/kept', 'now'),
-      },
-      withoutEndpointsResource: [],
-      withoutStoredEndpoints: ['vendor/gone'],
-    };
-
-    const result = retainPreviousEntries(joined, previous);
-
-    expect(result).toEqual({
-      '~vendor/a-latest': previous['~vendor/a-latest'],
-      'vendor/kept': joined.models['vendor/kept'],
-    });
-    expect(Object.hasOwn(result, '~vendor/b-latest')).toBe(false);
   });
 });
 

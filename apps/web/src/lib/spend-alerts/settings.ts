@@ -5,14 +5,18 @@ import {
   kilocode_users,
   organization_memberships,
   organizations,
-  spend_alert_hourly,
   spend_alert_rule_state,
   spend_alert_rules,
   spend_alert_settings,
-  user_notification_preferences,
 } from '@kilocode/db/schema';
-import { ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES } from '@kilocode/app-shared/organizations';
+import {
+  ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES,
+  SPEND_ALERT_RULE_KINDS,
+  type SpendAlertRuleKind,
+} from '@kilocode/app-shared/organizations';
 import type { DrizzleTransaction, db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
+import { spendAlertScopeKey, type SpendAlertScope } from './scope';
+import { readSpendTotals } from './spend';
 
 /**
  * Storage unit of every money column in this feature: one US dollar is one
@@ -28,30 +32,15 @@ export const MICRODOLLARS_PER_USD = 1_000_000;
  */
 export const MIN_THRESHOLD_USD = 0.000_001;
 
-/**
- * Minimum number of complete hourly buckets before the p95 anomaly baseline is
- * trusted. Below this the baseline is `null` (the anomaly rule cannot fire).
- * This is the prior-art floor; a scope needs a full day of history first.
- */
-export const BASELINE_MIN_BUCKETS = 24;
+export {
+  personalScopeKey,
+  organizationScopeKey,
+  spendAlertScopeKey,
+  parseSpendAlertScopeKey,
+  type SpendAlertScope,
+} from './scope';
 
-/** Trailing window the p95 baseline is computed over. */
-const BASELINE_WINDOW_DAYS = 14;
-
-/** Prefixes of the server-only `spend_alert_*` scope key. */
-const PERSONAL_SCOPE_PREFIX = 'user:';
-const ORGANIZATION_SCOPE_PREFIX = 'org:';
-
-/**
- * The owner a set of spend-alert settings belongs to. Either a user (personal
- * spend) or an organization (organization spend). This is the domain form of
- * the `scope_key` stored on every spend-alert table.
- */
-export type SpendAlertScope =
-  | { type: 'personal'; userId: string }
-  | { type: 'organization'; organizationId: string };
-
-export type SpendAlertRuleKind = 'threshold' | 'anomaly';
+export type { SpendAlertRuleKind };
 
 /** Persisted configuration of one alert rule. */
 export type SpendAlertRuleConfig = {
@@ -84,7 +73,7 @@ export type SpendAlertSpend = {
   spend7dMicrodollars: number;
   /**
    * p95 of the per-hour spend over the trailing 14 days, excluding the current
-   * partial hour. `null` until the scope has {@link BASELINE_MIN_BUCKETS} buckets.
+   * partial hour. `null` until the scope has 24 populated, complete buckets.
    */
   baselineHourlyMicrodollars: number | null;
 };
@@ -99,12 +88,6 @@ export type SpendAlertSettings = {
 export type SaveSpendAlertSettingsInput = {
   enabled: boolean;
   rules: SpendAlertRuleConfig[];
-  /**
-   * The caller whose own mobile delivery gate agrees with the saved channel
-   * choices. Organization rules are org-wide, but the notification-category
-   * column is per viewer.
-   */
-  viewerUserId: string;
 };
 
 export type SpendAlertRecipients = {
@@ -145,83 +128,9 @@ const DEFAULT_RULES: DefaultRulesByKind = {
   },
 };
 
-const RULE_KIND_ORDER: SpendAlertRuleKind[] = ['threshold', 'anomaly'];
+const RULE_KIND_ORDER: readonly SpendAlertRuleKind[] = SPEND_ALERT_RULE_KINDS;
 
-/** `user:<kilocode_users.id>` — the personal scope key. */
-export function personalScopeKey(userId: string): string {
-  return `${PERSONAL_SCOPE_PREFIX}${userId}`;
-}
-
-/** `org:<organizations.id>` — the organization scope key. */
-export function organizationScopeKey(organizationId: string): string {
-  return `${ORGANIZATION_SCOPE_PREFIX}${organizationId}`;
-}
-
-/** The stored `scope_key` for a scope. Shared with the sweep. */
-export function spendAlertScopeKey(scope: SpendAlertScope): string {
-  return scope.type === 'personal'
-    ? personalScopeKey(scope.userId)
-    : organizationScopeKey(scope.organizationId);
-}
-
-/**
- * Inverse of {@link personalScopeKey}/{@link organizationScopeKey}. Returns
- * `null` for a key that names neither scope. The sweep reads only scope keys, so
- * this is how it recovers the owner to authorize and to query.
- */
-export function parseSpendAlertScopeKey(key: string): SpendAlertScope | null {
-  if (key.startsWith(PERSONAL_SCOPE_PREFIX)) {
-    const userId = key.slice(PERSONAL_SCOPE_PREFIX.length);
-    return userId === '' ? null : { type: 'personal', userId };
-  }
-  if (key.startsWith(ORGANIZATION_SCOPE_PREFIX)) {
-    const organizationId = key.slice(ORGANIZATION_SCOPE_PREFIX.length);
-    return organizationId === '' ? null : { type: 'organization', organizationId };
-  }
-  return null;
-}
-
-/**
- * The mobile notification category the spend view's push channel agrees with:
- * true when any enabled rule asks for push, false otherwise. Pure so the
- * agreement is testable without a database.
- */
-export function derivePushCategoryEnabled(
-  rules: Pick<SpendAlertRuleConfig, 'enabled' | 'pushEnabled'>[]
-): boolean {
-  return rules.some(rule => rule.enabled && rule.pushEnabled);
-}
-
-/**
- * Whether a save changes the push agreement between a scope's rules and the
- * caller's own mobile notification category.
- *
- * {@link derivePushCategoryEnabled} answers what the agreement *should* be;
- * this answers whether *this* save is the one that moves it. The category is a
- * per-viewer setting the Notifications screen owns, so a save that re-sends a
- * stored push rule (editing a threshold, toggling email) must leave the column
- * where the caller put it — only a save that turns a push channel on, or the
- * last one off, agrees the category again.
- */
-export function pushCategoryChanges(
-  storedRules: Pick<SpendAlertRuleConfig, 'enabled' | 'pushEnabled'>[],
-  nextRules: Pick<SpendAlertRuleConfig, 'enabled' | 'pushEnabled'>[]
-): boolean {
-  return derivePushCategoryEnabled(storedRules) !== derivePushCategoryEnabled(nextRules);
-}
-
-/**
- * Whether a rule's push would actually be delivered to a viewer. Push is only
- * effective when the rule asks for push AND the viewer's own category is on —
- * the rule cannot override an individual's notification settings. Pure, so both
- * the web spend view and the mobile settings screen read the same rule.
- */
-export function effectivePushFor(
-  viewerCategoryEnabled: boolean,
-  rule: Pick<SpendAlertRuleConfig, 'pushEnabled'>
-): boolean {
-  return rule.pushEnabled && viewerCategoryEnabled;
-}
+export { effectivePushFor } from './push';
 
 function isDatabase(database: DbOrTx): database is Db {
   // `drizzle()` attaches `$client` to database instances; transactions never have it.
@@ -249,189 +158,96 @@ export async function readSpendAlertSettings(
   const scopeKey = spendAlertScopeKey(scope);
 
   return inTransaction(database, async tx => {
-    const [settingsRow] = await tx
-      .select({ id: spend_alert_settings.id, enabled: spend_alert_settings.enabled })
+    // Bound the on-demand history read without changing a caller-owned transaction.
+    if (isDatabase(database)) await tx.execute(sql`SET LOCAL statement_timeout = '10s'`);
+    // One read for the whole metadata chain: the settings row, its rules and
+    // their live state. A scope with no settings row yields one row with null
+    // rule columns, so it takes the schema defaults below.
+    const rows = await tx
+      .select({
+        settingsEnabled: spend_alert_settings.enabled,
+        ruleId: spend_alert_rules.id,
+        kind: spend_alert_rules.kind,
+        ruleEnabled: spend_alert_rules.enabled,
+        thresholdMicrodollars: spend_alert_rules.threshold_microdollars,
+        windowHours: spend_alert_rules.window_hours,
+        multiplierBasisPoints: spend_alert_rules.multiplier_basis_points,
+        emailEnabled: spend_alert_rules.email_enabled,
+        pushEnabled: spend_alert_rules.push_enabled,
+        firing: spend_alert_rule_state.firing,
+        conditionStartedAt: spend_alert_rule_state.condition_started_at,
+        lastValueMicrodollars: spend_alert_rule_state.last_value_microdollars,
+      })
       .from(spend_alert_settings)
-      .where(eq(spend_alert_settings.scope_key, scopeKey))
-      .limit(1);
+      .leftJoin(spend_alert_rules, eq(spend_alert_rules.settings_id, spend_alert_settings.id))
+      .leftJoin(spend_alert_rule_state, eq(spend_alert_rule_state.rule_id, spend_alert_rules.id))
+      .where(eq(spend_alert_settings.scope_key, scopeKey));
 
-    const rules = settingsRow
-      ? await readRules(tx, settingsRow.id)
-      : RULE_KIND_ORDER.map(kind => ({ ...DEFAULT_RULES[kind] }));
+    const settingsRow = rows[0];
+    const enabled = settingsRow?.settingsEnabled ?? false;
+
+    const rulesByKind = new Map<SpendAlertRuleKind, SpendAlertRuleView>();
+    for (const row of rows) {
+      const kind = row.kind;
+      if (kind === null) continue;
+      rulesByKind.set(kind, {
+        kind,
+        // The rule columns are NOT NULL once `kind` is present; the fallbacks
+        // only satisfy the left join's nullable type.
+        enabled: row.ruleEnabled ?? true,
+        thresholdMicrodollars: row.thresholdMicrodollars,
+        windowHours: row.windowHours,
+        multiplierBasisPoints: row.multiplierBasisPoints,
+        emailEnabled: row.emailEnabled ?? true,
+        pushEnabled: row.pushEnabled ?? false,
+        firing: row.firing ?? false,
+        conditionStartedAt: row.conditionStartedAt ?? null,
+        lastValueMicrodollars: row.lastValueMicrodollars ?? null,
+      });
+    }
+
+    // Always return both kinds in a stable order, filling a missing rule with
+    // defaults so the surfaces never have to handle a half-configured scope.
+    const rules = RULE_KIND_ORDER.map(kind => rulesByKind.get(kind) ?? { ...DEFAULT_RULES[kind] });
 
     const spend = await readSpend(tx, scopeKey);
 
     return {
       scopeKey,
-      enabled: settingsRow?.enabled ?? false,
+      enabled,
       rules,
       spend,
     };
   });
 }
 
-async function readRules(
-  tx: DrizzleTransaction,
-  settingsId: string
-): Promise<SpendAlertRuleView[]> {
-  const ruleRows = await tx
-    .select({
-      id: spend_alert_rules.id,
-      kind: spend_alert_rules.kind,
-      enabled: spend_alert_rules.enabled,
-      thresholdMicrodollars: spend_alert_rules.threshold_microdollars,
-      windowHours: spend_alert_rules.window_hours,
-      multiplierBasisPoints: spend_alert_rules.multiplier_basis_points,
-      emailEnabled: spend_alert_rules.email_enabled,
-      pushEnabled: spend_alert_rules.push_enabled,
-    })
-    .from(spend_alert_rules)
-    .where(eq(spend_alert_rules.settings_id, settingsId));
-
-  const stateByRuleId = new Map<string, SpendAlertRuleState>();
-  if (ruleRows.length > 0) {
-    const stateRows = await tx
-      .select({
-        ruleId: spend_alert_rule_state.rule_id,
-        firing: spend_alert_rule_state.firing,
-        conditionStartedAt: spend_alert_rule_state.condition_started_at,
-        lastValueMicrodollars: spend_alert_rule_state.last_value_microdollars,
-      })
-      .from(spend_alert_rule_state)
-      .where(
-        inArray(
-          spend_alert_rule_state.rule_id,
-          ruleRows.map(rule => rule.id)
-        )
-      );
-    for (const state of stateRows) {
-      stateByRuleId.set(state.ruleId, {
-        firing: state.firing,
-        conditionStartedAt: state.conditionStartedAt,
-        lastValueMicrodollars: state.lastValueMicrodollars,
-      });
-    }
-  }
-
-  const rulesByKind = new Map<SpendAlertRuleKind, SpendAlertRuleView>();
-  for (const rule of ruleRows) {
-    rulesByKind.set(rule.kind, {
-      kind: rule.kind,
-      enabled: rule.enabled,
-      thresholdMicrodollars: rule.thresholdMicrodollars,
-      windowHours: rule.windowHours,
-      multiplierBasisPoints: rule.multiplierBasisPoints,
-      emailEnabled: rule.emailEnabled,
-      pushEnabled: rule.pushEnabled,
-      ...(stateByRuleId.get(rule.id) ?? {
-        firing: false,
-        conditionStartedAt: null,
-        lastValueMicrodollars: null,
-      }),
-    });
-  }
-
-  // Always return both kinds in a stable order, filling a missing rule with
-  // defaults so the surfaces never have to handle a half-configured scope.
-  return RULE_KIND_ORDER.map(kind => rulesByKind.get(kind) ?? { ...DEFAULT_RULES[kind] });
-}
-
 async function readSpend(tx: DrizzleTransaction, scopeKey: string): Promise<SpendAlertSpend> {
-  const totals = await tx.execute<{
-    spend_24h: string | number | null;
-    spend_7d: string | number | null;
-  }>(
-    sql`
-      SELECT
-        COALESCE(
-          SUM(${spend_alert_hourly.cost_microdollars})
-            FILTER (WHERE ${spend_alert_hourly.hour_start} > now() - interval '24 hours'),
-          0
-        ) AS spend_24h,
-        COALESCE(
-          SUM(${spend_alert_hourly.cost_microdollars})
-            FILTER (WHERE ${spend_alert_hourly.hour_start} > now() - interval '7 days'),
-          0
-        ) AS spend_7d
-      FROM ${spend_alert_hourly}
-      WHERE ${spend_alert_hourly.scope_key} = ${scopeKey}
-    `
+  const totals = (await readSpendTotals(tx, [scopeKey], new Date(), { source: 'settings' })).get(
+    scopeKey
   );
-
-  // The current partial hour is deliberately excluded: it is still filling, and
-  // including it would drag the baseline down every time the sweep reads it.
-  const baseline = await tx.execute<{
-    buckets: string | number;
-    baseline: string | number | null;
-  }>(sql`
-    SELECT
-      COUNT(*) AS buckets,
-      percentile_cont(0.95) WITHIN GROUP (ORDER BY ${spend_alert_hourly.cost_microdollars}) AS baseline
-    FROM ${spend_alert_hourly}
-    WHERE ${spend_alert_hourly.scope_key} = ${scopeKey}
-      AND ${spend_alert_hourly.hour_start} >= now() - interval '${sql.raw(String(BASELINE_WINDOW_DAYS))} days'
-      AND ${spend_alert_hourly.hour_start} < date_trunc('hour', now())
-  `);
-
-  const totalsRow = totals.rows[0];
-  const baselineRow = baseline.rows[0];
-  const buckets = Number(baselineRow?.buckets ?? 0);
-  const baselineMicrodollars =
-    baselineRow?.baseline === null || baselineRow?.baseline === undefined
-      ? null
-      : Math.round(Number(baselineRow.baseline));
-
   return {
-    spend24hMicrodollars: Number(totalsRow?.spend_24h ?? 0),
-    spend7dMicrodollars: Number(totalsRow?.spend_7d ?? 0),
-    baselineHourlyMicrodollars: buckets >= BASELINE_MIN_BUCKETS ? baselineMicrodollars : null,
+    spend24hMicrodollars: totals?.windowMicrodollars[24] ?? 0,
+    spend7dMicrodollars: totals?.windowMicrodollars[168] ?? 0,
+    baselineHourlyMicrodollars: totals?.baselineHourlyMicrodollars ?? null,
   };
 }
 
 /**
- * The channel choices a scope's stored rules carry, read inside the save
- * transaction before this save overwrites them. Empty for a scope with no
- * settings row, which is the same as no rule asking for push.
+ * Writes the settings row and both rules for this scope. Per-scope push rules
+ * (`spend_alert_rules.push_enabled`) and the viewer-global notification
+ * preference (`user_notification_preferences.spend_alerts_enabled`) are owned
+ * independently: a save here never touches the user's notification preference.
+ * Upserts are keyed on the unique indexes the schema declares, so a replayed
+ * save is idempotent.
  */
-async function readStoredRuleChannels(
-  tx: DrizzleTransaction,
-  scopeKey: string
-): Promise<Pick<SpendAlertRuleConfig, 'enabled' | 'pushEnabled'>[]> {
-  const [settingsRow] = await tx
-    .select({ id: spend_alert_settings.id })
-    .from(spend_alert_settings)
-    .where(eq(spend_alert_settings.scope_key, scopeKey))
-    .limit(1);
-  if (!settingsRow) {
-    return [];
-  }
-  return tx
-    .select({
-      enabled: spend_alert_rules.enabled,
-      pushEnabled: spend_alert_rules.push_enabled,
-    })
-    .from(spend_alert_rules)
-    .where(eq(spend_alert_rules.settings_id, settingsRow.id));
-}
-
-/**
- * Writes the settings row and both rules, and — in the same transaction — the
- * caller's `spend_alerts_enabled` agreement column when this save changes the
- * push channel choice. Upserts are keyed on the unique indexes the schema
- * declares, so a replayed save is idempotent.
- */
-export async function saveSpendAlertSettings(
+export async function writeSpendAlertSettings(
   database: DbOrTx,
   scope: SpendAlertScope,
   input: SaveSpendAlertSettingsInput
-): Promise<SpendAlertSettings> {
+): Promise<void> {
   const scopeKey = spendAlertScopeKey(scope);
-  const categoryEnabled = derivePushCategoryEnabled(input.rules);
 
   await inTransaction(database, async tx => {
-    // Read the channel choice this save replaces before any upsert touches it.
-    const storedChannels = await readStoredRuleChannels(tx, scopeKey);
-
     const [settingsRow] = await tx
       .insert(spend_alert_settings)
       .values({
@@ -472,24 +288,20 @@ export async function saveSpendAlertSettings(
           },
         });
     }
-
-    // The mobile category and the spend view's push channel must not disagree:
-    // a save that turns a push channel on enables the caller's own category,
-    // and one that drops the last push turns it back off. A save that leaves
-    // the channel choices where they were writes nothing: the Notifications
-    // screen owns the column, and re-deriving it from every rule on every save
-    // silently re-enabled a category the caller had turned off there.
-    if (pushCategoryChanges(storedChannels, input.rules)) {
-      await tx
-        .insert(user_notification_preferences)
-        .values({ user_id: input.viewerUserId, spend_alerts_enabled: categoryEnabled })
-        .onConflictDoUpdate({
-          target: user_notification_preferences.user_id,
-          set: { spend_alerts_enabled: categoryEnabled, updated_at: sql`now()` },
-        });
-    }
   });
+}
 
+/**
+ * Writes the settings and reads them back. Callers that also need other reads
+ * can call {@link writeSpendAlertSettings} first and read the settings in
+ * parallel with those reads after the write transaction commits.
+ */
+export async function saveSpendAlertSettings(
+  database: DbOrTx,
+  scope: SpendAlertScope,
+  input: SaveSpendAlertSettingsInput
+): Promise<SpendAlertSettings> {
+  await writeSpendAlertSettings(database, scope, input);
   return readSpendAlertSettings(database, scope);
 }
 
@@ -527,8 +339,55 @@ export async function authorizedBillingContacts(
     };
   }
 
+  const organizationId = canonicalOrganizationId(scope.organizationId);
+  const contacts = await authorizedBillingContactsForOrganizations(database, [organizationId]);
+  return contacts.get(organizationId) ?? { userIds: [], emails: [] };
+}
+
+const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Postgres returns `uuid` columns in canonical lowercase. Normalize valid UUID
+ * inputs to the same casing for map keys and lookups, so an uppercase scope id
+ * does not miss rows the database returned in lowercase.
+ */
+export function canonicalOrganizationId(organizationId: string): string {
+  return ORGANIZATION_ID_PATTERN.test(organizationId)
+    ? organizationId.toLowerCase()
+    : organizationId;
+}
+
+/**
+ * Resolves {@link authorizedBillingContacts} for a batch of organization ids in
+ * one query. The result is keyed by canonical organization id (valid UUIDs
+ * lowercased), and every requested id maps to an entry (empty when the
+ * organization has no authorized contacts), so the caller can look contacts up
+ * without checking for a missing key. Ids that are not UUIDs are left empty
+ * rather than sent to Postgres, where one malformed uuid in an `IN` list would
+ * reject the whole batch.
+ */
+export async function authorizedBillingContactsForOrganizations(
+  database: DbOrTx,
+  organizationIds: string[]
+): Promise<Map<string, SpendAlertRecipients>> {
+  const contactsByOrganizationId = new Map<string, SpendAlertRecipients>();
+  const organizationIdSet = new Set<string>();
+  for (const organizationId of organizationIds) {
+    const canonicalId = canonicalOrganizationId(organizationId);
+    organizationIdSet.add(canonicalId);
+    contactsByOrganizationId.set(canonicalId, { userIds: [], emails: [] });
+  }
+
+  const validOrganizationIds = [...organizationIdSet].filter(organizationId =>
+    ORGANIZATION_ID_PATTERN.test(organizationId)
+  );
+  if (validOrganizationIds.length === 0) return contactsByOrganizationId;
+
   const recipientUserIds = database
-    .select({ userId: organizations.created_by_kilo_user_id })
+    .select({
+      organizationId: organizations.id,
+      userId: organizations.created_by_kilo_user_id,
+    })
     .from(organizations)
     // The creator counts as an owner only while they hold a membership row of
     // this organization. `created_by_kilo_user_id` is history and is never
@@ -544,28 +403,37 @@ export async function authorizedBillingContacts(
         eq(organization_memberships.kilo_user_id, organizations.created_by_kilo_user_id)
       )
     )
-    .where(eq(organizations.id, scope.organizationId))
+    .where(inArray(organizations.id, validOrganizationIds))
     .union(
       database
-        .select({ userId: organization_memberships.kilo_user_id })
+        .select({
+          organizationId: organization_memberships.organization_id,
+          userId: organization_memberships.kilo_user_id,
+        })
         .from(organization_memberships)
         .where(
           and(
-            eq(organization_memberships.organization_id, scope.organizationId),
+            inArray(organization_memberships.organization_id, validOrganizationIds),
             inArray(organization_memberships.role, ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES)
           )
         )
-    );
+    )
+    .as('organization_billing_contacts');
 
   const rows = await database
     .select({
+      organizationId: recipientUserIds.organizationId,
       userId: kilocode_users.id,
       email: kilocode_users.google_user_email,
     })
-    .from(kilocode_users)
-    .where(inArray(kilocode_users.id, recipientUserIds));
-  return {
-    userIds: rows.map(row => row.userId),
-    emails: rows.map(row => row.email),
-  };
+    .from(recipientUserIds)
+    .innerJoin(kilocode_users, eq(kilocode_users.id, recipientUserIds.userId));
+
+  for (const row of rows) {
+    const contacts = contactsByOrganizationId.get(row.organizationId);
+    if (!contacts) continue;
+    contacts.userIds.push(row.userId);
+    contacts.emails.push(row.email);
+  }
+  return contactsByOrganizationId;
 }

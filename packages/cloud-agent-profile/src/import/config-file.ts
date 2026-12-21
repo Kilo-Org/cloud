@@ -1,15 +1,9 @@
-import {
-  createScanner,
-  parse as parseJsonc,
-  parseTree,
-  printParseErrorCode,
-  type Node,
-  type ParseError,
-  type SyntaxKind,
-} from 'jsonc-parser';
+import { printParseErrorCode, visit, type JSONVisitor, type ParseError } from 'jsonc-parser';
 import type { ArchiveEntry } from './archive';
 import {
+  MAX_IMPORT_CONFIG_DUPLICATE_ISSUES,
   MAX_IMPORT_CONFIG_NESTING_DEPTH,
+  MAX_IMPORT_CONFIG_SECTION_ENTRIES,
   MAX_IMPORT_INSTRUCTION_GLOB_LENGTH,
   MAX_IMPORT_INSTRUCTION_GLOB_WILDCARDS,
   MAX_IMPORT_INSTRUCTION_GLOBS,
@@ -34,20 +28,79 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 type DuplicateProperty = { path: string; firstOffset: number; secondOffset: number };
 
-/**
- * jsonc-parser declares its token kinds as an ambient `const` enum, whose
- * members a module compiled with `isolatedModules` cannot read, so the
- * structural kinds and end of input are taken from the scanner's own scan.
- */
-function scanTokenKind(text: string): SyntaxKind {
-  return createScanner(text, false).scan();
+const IMPORTABLE_SECTION_KEYS = new Set<string>([
+  ...AGENT_SECTION_KEYS,
+  ...COMMAND_SECTION_KEYS,
+  'instructions',
+]);
+
+/** Longest dotted duplicate path echoed in an issue message. */
+const DUPLICATE_PATH_ECHO_LENGTH = 128;
+
+const NESTING_DEPTH_EXCEEDED = Symbol('config-nesting-depth-exceeded');
+
+/** Define an own property so a `__proto__` key is data, not a prototype change. */
+function defineObjectValue(target: Record<string, unknown>, key: string, value: unknown): void {
+  if (key === '__proto__') {
+    Object.defineProperty(target, key, {
+      value,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    return;
+  }
+  target[key] = value;
 }
 
-const TOKEN_OPEN_BRACE = scanTokenKind('{');
-const TOKEN_CLOSE_BRACE = scanTokenKind('}');
-const TOKEN_OPEN_BRACKET = scanTokenKind('[');
-const TOKEN_CLOSE_BRACKET = scanTokenKind(']');
-const TOKEN_EOF = scanTokenKind('');
+/**
+ * Join one ancestor path without allocating the unbounded full string. Normal
+ * config paths stay verbatim; a path over the echo limit is cut to the limit.
+ */
+function formatAncestorPrefix(segments: readonly string[]): string {
+  let result = '';
+  for (const segment of segments) {
+    const separator = result.length > 0 ? '.' : '';
+    const available = DUPLICATE_PATH_ECHO_LENGTH - result.length - separator.length;
+    if (segment.length <= available) {
+      result += separator + segment;
+      continue;
+    }
+    if (available > 0) result += separator + segment.slice(0, available);
+    return `${result.slice(0, DUPLICATE_PATH_ECHO_LENGTH - 3)}...`;
+  }
+  return result;
+}
+
+/** Append a duplicate property name to a cached ancestor prefix within the echo bound. */
+function formatDuplicatePath(prefix: string, name: string): string {
+  if (prefix.length === 0) {
+    return name.length <= DUPLICATE_PATH_ECHO_LENGTH
+      ? name
+      : `${name.slice(0, DUPLICATE_PATH_ECHO_LENGTH - 3)}...`;
+  }
+  // A genuinely truncated ancestor is already DUPLICATE_PATH_ECHO_LENGTH long, so
+  // the length checks below reproduce it instead of special-casing a `...` suffix.
+  if (prefix.length + 1 + name.length <= DUPLICATE_PATH_ECHO_LENGTH) {
+    return `${prefix}.${name}`;
+  }
+  const remaining = DUPLICATE_PATH_ECHO_LENGTH - 3 - prefix.length - 1;
+  if (remaining <= 0) return `${prefix.slice(0, DUPLICATE_PATH_ECHO_LENGTH - 3)}...`;
+  return `${prefix}.${name.slice(0, remaining)}...`;
+}
+
+type ContainerFrame = {
+  kind: 'object' | 'array';
+  isRoot: boolean;
+  materialize: boolean;
+  value: Record<string, unknown> | unknown[] | undefined;
+  pendingKey: string | null;
+  pendingStore: boolean;
+  seen: Map<string, number> | null;
+  prefix: string | undefined;
+  nextIndex: number;
+  segment: string | null;
+};
 
 /**
  * A `line 3, column 16` formatter for one document, so an issue points at a
@@ -73,80 +126,6 @@ function createPositionFormatter(text: string): (offset: number) => string {
     }
     return `line ${low + 1}, column ${end - lineStarts[low] + 1}`;
   };
-}
-
-/**
- * Whether the document nests objects or arrays deeper than `maxDepth`. The
- * JSONC parser recurses once per level, so this runs on the raw text before
- * either parse: the scanner is jsonc-parser's own lexer, so braces inside
- * strings, escapes and comments never count, and no document reaches the
- * parsers or the walk below with more levels than they can take. One token pass
- * costs about a third of a parse (measured 7 ms against 22 ms for a 650 KB
- * config), which the per-entry limit bounds.
- */
-function exceedsNestingDepth(text: string, maxDepth: number): boolean {
-  const scanner = createScanner(text, false);
-  let depth = 0;
-  for (let token = scanner.scan(); token !== TOKEN_EOF; token = scanner.scan()) {
-    if (token === TOKEN_OPEN_BRACE || token === TOKEN_OPEN_BRACKET) {
-      depth += 1;
-      if (depth > maxDepth) return true;
-    } else if (token === TOKEN_CLOSE_BRACE || token === TOKEN_CLOSE_BRACKET) {
-      depth -= 1;
-    }
-  }
-  return false;
-}
-
-/** The dotted path of one tree node: the ancestors' keys, then this node's. */
-type WalkFrame = {
-  node: Node;
-  /** Dotted path of every ancestor, with a trailing dot; empty at the root. */
-  prefix: string;
-};
-
-/**
- * Walk the JSONC syntax tree to find properties that repeat within one object.
- * `parse` reduces repeated properties into an object where the last one wins,
- * which would discard earlier definitions before ambiguity can be reported.
- *
- * The walk keeps its own stack because the tree comes from a client-supplied
- * document, and carries the ancestors' path as one string instead of copying an
- * array per node. Duplicates are reported in offset order, so the issue list
- * does not depend on the order the stack happens to visit subtrees in.
- */
-function collectDuplicateProperties(node: Node, duplicates: DuplicateProperty[]): void {
-  const stack: WalkFrame[] = [{ node, prefix: '' }];
-  for (let frame = stack.pop(); frame; frame = stack.pop()) {
-    const children = frame.node.children ?? [];
-    if (frame.node.type === 'array') {
-      for (let index = 0; index < children.length; index += 1) {
-        stack.push({ node: children[index], prefix: `${frame.prefix}${index}.` });
-      }
-      continue;
-    }
-    if (frame.node.type !== 'object') continue;
-    const seen = new Map<string, number>();
-    for (let index = 0; index < children.length; index += 1) {
-      const property = children[index];
-      const keyNode = property.children?.[0];
-      const valueNode = property.children?.[1];
-      if (!keyNode || typeof keyNode.value !== 'string') continue;
-      const name = keyNode.value;
-      if (valueNode) stack.push({ node: valueNode, prefix: `${frame.prefix}${name}.` });
-      const firstOffset = seen.get(name);
-      if (firstOffset === undefined) {
-        seen.set(name, keyNode.offset);
-      } else {
-        duplicates.push({
-          path: `${frame.prefix}${name}`,
-          firstOffset,
-          secondOffset: keyNode.offset,
-        });
-      }
-    }
-  }
-  duplicates.sort((first, second) => first.secondOffset - second.secondOffset);
 }
 
 function reportMalformedSection(
@@ -177,17 +156,15 @@ type EntrySectionFamily = {
   target: ConfigSections['agentEntries'];
 };
 
-/**
- * Read one definition family: skip an absent key, report a section that is not
- * an object, and report each entry that is not an object. Every family reads the
- * same way, so the two families take the same path here.
- */
+/** Every family reads the same way, so the two families take the same path here. */
 function readEntrySection(
   parsed: Record<string, unknown>,
   state: ParseState,
   configEntry: ArchiveEntry,
   { keys, category, noun, expected, target }: EntrySectionFamily
 ): void {
+  let read = 0;
+  let omitted = 0;
   for (const key of keys) {
     const value = parsed[key];
     if (value === undefined) continue;
@@ -195,7 +172,14 @@ function readEntrySection(
       reportMalformedSection(state, configEntry, key, category, expected);
       continue;
     }
-    for (const [name, entryValue] of Object.entries(value)) {
+    for (const name in value) {
+      if (!Object.prototype.hasOwnProperty.call(value, name)) continue;
+      if (read >= MAX_IMPORT_CONFIG_SECTION_ENTRIES) {
+        omitted += 1;
+        continue;
+      }
+      read += 1;
+      const entryValue = value[name];
       if (!isPlainObject(entryValue)) {
         state.issues.push(
           makeIssue(
@@ -211,6 +195,18 @@ function readEntrySection(
       }
       target.push({ name, value: entryValue });
     }
+  }
+  if (omitted > 0) {
+    state.issues.push(
+      makeIssue(
+        'error',
+        'config-entries-exceeded',
+        'config',
+        configEntry.path,
+        keys[0] ?? null,
+        `Only the first ${MAX_IMPORT_CONFIG_SECTION_ENTRIES} ${noun.toLowerCase()} entries are read; the other ${omitted} are ignored`
+      )
+    );
   }
 }
 
@@ -268,9 +264,212 @@ export function readConfigSections(configEntry: ArchiveEntry, state: ParseState)
     instructionGlobs: [],
   };
 
-  // Checked before either parse, because the JSONC parser itself recurses per
-  // nesting level and would throw out of this function on a deep document.
-  if (exceedsNestingDepth(configEntry.content, MAX_IMPORT_CONFIG_NESTING_DEPTH)) {
+  const content = configEntry.content;
+  const parsed: Record<string, unknown> = {};
+  const duplicates: DuplicateProperty[] = [];
+  const frames: ContainerFrame[] = [];
+  const pathSegments: string[] = [];
+  let depth = 0;
+  let rootKind: 'object' | 'array' | 'literal' | undefined;
+  const parseError: { firstError: ParseError | null } = { firstError: null };
+  let hasDuplicate = false;
+  let hasOmittedDuplicates = false;
+  let nestingExceeded = false;
+
+  const popFrame = (): void => {
+    const frame = frames.pop();
+    if (frame && frame.segment !== null) pathSegments.pop();
+  };
+
+  const ancestorPrefix = (frame: ContainerFrame): string => {
+    if (frame.prefix === undefined) frame.prefix = formatAncestorPrefix(pathSegments);
+    return frame.prefix;
+  };
+
+  const visitor: JSONVisitor = {
+    onObjectBegin() {
+      depth += 1;
+      if (depth > MAX_IMPORT_CONFIG_NESTING_DEPTH) throw NESTING_DEPTH_EXCEEDED;
+      if (frames.length === 0) {
+        if (rootKind === undefined) rootKind = 'object';
+        frames.push({
+          kind: 'object',
+          isRoot: true,
+          materialize: true,
+          value: parsed,
+          pendingKey: null,
+          pendingStore: false,
+          seen: null,
+          prefix: undefined,
+          nextIndex: 0,
+          segment: null,
+        });
+        return;
+      }
+      const parent = frames[frames.length - 1];
+      let segment: string;
+      let store: boolean;
+      if (parent.kind === 'object') {
+        segment = parent.pendingKey ?? '';
+        store = parent.pendingStore;
+      } else {
+        const index = parent.nextIndex;
+        parent.nextIndex += 1;
+        segment = String(index);
+        store = parent.materialize;
+      }
+      const materialize = !parseError.firstError && !hasDuplicate && store;
+      let value: Record<string, unknown> | undefined;
+      if (materialize && parent.value !== undefined) {
+        value = {};
+        if (parent.kind === 'object') {
+          defineObjectValue(parent.value as Record<string, unknown>, segment, value);
+        } else {
+          (parent.value as unknown[])[Number(segment)] = value;
+        }
+      }
+      frames.push({
+        kind: 'object',
+        isRoot: false,
+        materialize,
+        value,
+        pendingKey: null,
+        pendingStore: false,
+        seen: null,
+        prefix: undefined,
+        nextIndex: 0,
+        segment,
+      });
+      pathSegments.push(segment);
+    },
+    onArrayBegin() {
+      depth += 1;
+      if (depth > MAX_IMPORT_CONFIG_NESTING_DEPTH) throw NESTING_DEPTH_EXCEEDED;
+      if (frames.length === 0) {
+        if (rootKind === undefined) rootKind = 'array';
+        frames.push({
+          kind: 'array',
+          isRoot: true,
+          materialize: false,
+          value: undefined,
+          pendingKey: null,
+          pendingStore: false,
+          seen: null,
+          prefix: undefined,
+          nextIndex: 0,
+          segment: null,
+        });
+        return;
+      }
+      const parent = frames[frames.length - 1];
+      let segment: string;
+      let store: boolean;
+      if (parent.kind === 'object') {
+        segment = parent.pendingKey ?? '';
+        store = parent.pendingStore;
+      } else {
+        const index = parent.nextIndex;
+        parent.nextIndex += 1;
+        segment = String(index);
+        store = parent.materialize;
+      }
+      const materialize = !parseError.firstError && !hasDuplicate && store;
+      let value: unknown[] | undefined;
+      if (materialize && parent.value !== undefined) {
+        value = [];
+        if (parent.kind === 'object') {
+          defineObjectValue(parent.value as Record<string, unknown>, segment, value);
+        } else {
+          (parent.value as unknown[])[Number(segment)] = value;
+        }
+      }
+      frames.push({
+        kind: 'array',
+        isRoot: false,
+        materialize,
+        value,
+        pendingKey: null,
+        pendingStore: false,
+        seen: null,
+        prefix: undefined,
+        nextIndex: 0,
+        segment,
+      });
+      pathSegments.push(segment);
+    },
+    onObjectProperty(property, offset) {
+      const frame = frames[frames.length - 1];
+      if (!frame || frame.kind !== 'object') return;
+      frame.pendingKey = property;
+      frame.pendingStore = frame.isRoot ? IMPORTABLE_SECTION_KEYS.has(property) : frame.materialize;
+      if (parseError.firstError || hasOmittedDuplicates) return;
+      if (frame.seen === null) {
+        frame.seen = new Map([[property, offset]]);
+        return;
+      }
+      const firstOffset = frame.seen.get(property);
+      if (firstOffset === undefined) {
+        frame.seen.set(property, offset);
+        return;
+      }
+      hasDuplicate = true;
+      if (duplicates.length >= MAX_IMPORT_CONFIG_DUPLICATE_ISSUES) {
+        hasOmittedDuplicates = true;
+        for (const active of frames) active.seen = null;
+        return;
+      }
+      const path = formatDuplicatePath(ancestorPrefix(frame), property);
+      duplicates.push({ path, firstOffset, secondOffset: offset });
+    },
+    onObjectEnd() {
+      depth -= 1;
+      popFrame();
+    },
+    onArrayEnd() {
+      depth -= 1;
+      popFrame();
+    },
+    onLiteralValue(value) {
+      if (frames.length === 0) {
+        if (rootKind === undefined) rootKind = 'literal';
+        return;
+      }
+      const frame = frames[frames.length - 1];
+      if (frame.kind === 'object') {
+        if (
+          frame.pendingStore &&
+          !parseError.firstError &&
+          !hasDuplicate &&
+          frame.value !== undefined
+        ) {
+          defineObjectValue(frame.value as Record<string, unknown>, frame.pendingKey ?? '', value);
+        }
+        return;
+      }
+      const index = frame.nextIndex;
+      frame.nextIndex += 1;
+      if (
+        frame.materialize &&
+        !parseError.firstError &&
+        !hasDuplicate &&
+        frame.value !== undefined
+      ) {
+        (frame.value as unknown[])[index] = value;
+      }
+    },
+    onError(error, offset, length) {
+      if (parseError.firstError === null) parseError.firstError = { error, offset, length };
+    },
+  };
+
+  try {
+    visit(content, visitor, { allowTrailingComma: true, allowEmptyContent: true });
+  } catch (error) {
+    if (error !== NESTING_DEPTH_EXCEEDED) throw error;
+    nestingExceeded = true;
+  }
+
+  if (nestingExceeded) {
     state.issues.push(
       makeIssue(
         'error',
@@ -284,11 +483,8 @@ export function readConfigSections(configEntry: ArchiveEntry, state: ParseState)
     return sections;
   }
 
-  const errors: ParseError[] = [];
-  const parsed: unknown = parseJsonc(configEntry.content, errors, { allowTrailingComma: true });
-  if (errors.length > 0) {
-    const [firstError] = errors;
-    const positionOf = createPositionFormatter(configEntry.content);
+  if (parseError.firstError !== null) {
+    const positionOf = createPositionFormatter(content);
     state.issues.push(
       makeIssue(
         'error',
@@ -296,12 +492,13 @@ export function readConfigSections(configEntry: ArchiveEntry, state: ParseState)
         'config',
         configEntry.path,
         null,
-        `Could not parse ${configEntry.path}: ${printParseErrorCode(firstError.error)} at ${positionOf(firstError.offset)}`
+        `Could not parse ${configEntry.path}: ${printParseErrorCode(parseError.firstError.error)} at ${positionOf(parseError.firstError.offset)}`
       )
     );
     return sections;
   }
-  if (!isPlainObject(parsed)) {
+
+  if (rootKind !== 'object') {
     state.issues.push(
       makeIssue(
         'error',
@@ -315,11 +512,8 @@ export function readConfigSections(configEntry: ArchiveEntry, state: ParseState)
     return sections;
   }
 
-  const duplicates: DuplicateProperty[] = [];
-  const tree = parseTree(configEntry.content, undefined, { allowTrailingComma: true });
-  if (tree) collectDuplicateProperties(tree, duplicates);
   if (duplicates.length > 0) {
-    const positionOf = createPositionFormatter(configEntry.content);
+    const positionOf = createPositionFormatter(content);
     for (const duplicate of duplicates) {
       state.issues.push(
         makeIssue(
@@ -329,6 +523,18 @@ export function readConfigSections(configEntry: ArchiveEntry, state: ParseState)
           `${configEntry.path}#${duplicate.path}`,
           null,
           `Duplicate property "${duplicate.path}" at ${positionOf(duplicate.firstOffset)} and ${positionOf(duplicate.secondOffset)} in ${configEntry.path}; import is ambiguous`
+        )
+      );
+    }
+    if (hasOmittedDuplicates) {
+      state.issues.push(
+        makeIssue(
+          'error',
+          'duplicate-definition',
+          'config',
+          configEntry.path,
+          null,
+          `Additional duplicate properties after the first ${MAX_IMPORT_CONFIG_DUPLICATE_ISSUES} in ${configEntry.path} are omitted; import is ambiguous`
         )
       );
     }

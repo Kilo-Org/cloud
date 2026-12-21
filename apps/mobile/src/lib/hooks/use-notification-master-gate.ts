@@ -43,7 +43,7 @@ export type NotificationMasterGate = Readonly<{
  */
 export function useNotificationMasterGate(): NotificationMasterGate {
   const trpc = useTRPC();
-  const { token: authToken } = useAuth();
+  const { hasSession } = useAuth();
 
   const permission = useQuery({
     queryKey: permissionQueryKey,
@@ -58,7 +58,7 @@ export function useNotificationMasterGate(): NotificationMasterGate {
   });
   const pushTokens = useQuery({
     ...trpc.user.getMyPushTokens.queryOptions(),
-    enabled: authToken != null,
+    enabled: hasSession,
     // The history screen waits for this gate, so a paused read would hold its
     // content behind a gate that never answers.
     ...SETTLE_WHILE_OFFLINE,

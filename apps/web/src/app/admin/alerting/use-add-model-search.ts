@@ -1,11 +1,10 @@
 'use client';
 
 import { useMemo } from 'react';
-import { useQuery } from '@tanstack/react-query';
 import type { ModelOption } from '@/app/admin/alerting/types';
-import { OpenRouterModelsResponseSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
+import { useOpenRouterModels } from '@/lib/hooks/use-openrouter-models';
+import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
-import { z } from 'zod';
 
 type AddModelSearchResult = {
   models: ModelOption[];
@@ -13,39 +12,18 @@ type AddModelSearchResult = {
   error: unknown;
 };
 
-const OpenRouterModelSchema = OpenRouterModelsResponseSchema.shape.data.element;
-
-const modelsSchema = z.union([
-  OpenRouterModelsResponseSchema.transform(value => value.data),
-  z.array(OpenRouterModelSchema),
-]);
-
 export function useAddModelSearch(search: string): AddModelSearchResult {
-  const modelsQuery = useQuery({
-    queryKey: ['openrouter-models'],
-    queryFn: async () => {
-      const response = await fetch('/api/openrouter/models');
-      const data: unknown = await response.json();
-      if (!response.ok) {
-        throw new Error('Failed to fetch models');
-      }
-      const parsed = modelsSchema.safeParse(data);
-      if (!parsed.success) {
-        throw new Error('Failed to parse models');
-      }
-      return parsed.data;
-    },
-  });
+  const modelsQuery = useOpenRouterModels();
 
   const models = useMemo(() => {
-    const list = modelsQuery.data ?? [];
+    const list = modelsQuery.data?.data ?? [];
     const seen = new Set<string>();
     const mapped: ModelOption[] = [];
     for (const model of list) {
       const id = normalizeModelId(model.id);
       if (seen.has(id)) continue;
       seen.add(id);
-      mapped.push({ openrouterId: id, name: model.name || id });
+      mapped.push({ openrouterId: id, name: modelNameWithRetirement(model) || id });
     }
 
     if (!search.trim()) return mapped;

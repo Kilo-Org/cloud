@@ -1,4 +1,5 @@
 import { STANDARD_OAUTH_PLATFORMS } from '@/lib/integrations/oauth/paths';
+import { APP_SHELL_HANDOFF_START_PATH, appShellTargetSchema } from '@/lib/app-shell/shell-paths';
 
 const CALLBACK_PATH_REGEX = /^\/(users\/)?[-a-zA-Z0-9]+\/?(\?.*)?(#.*)?$/;
 const PLACEHOLDER_ORIGIN = 'https://placeholder.invalid';
@@ -18,6 +19,20 @@ export function isValidCallbackPath(path: string): boolean {
   if (path === '/api/auth/pending-link/complete') {
     return true;
   }
+  // The admin destinations a sign-in may return to: Web's step-up re-auth and the
+  // UTS secret-CRUD confirmation recovery land the operator back on the admin secrets
+  // page, and the UTS signing-key revocation step-up returns to its own admin page.
+  // Exact paths only — no other /admin/* path is a sign-in destination.
+  if (
+    path === '/admin/secrets' ||
+    path === '/admin/secrets?tab=production' ||
+    path === '/admin/signing-keys'
+  ) {
+    return true;
+  }
+  if (isAppShellHandoffStartCallback(path)) {
+    return true;
+  }
   if (
     path.startsWith('/users/accept-invite') ||
     path.startsWith('/get-started') ||
@@ -29,6 +44,8 @@ export function isValidCallbackPath(path: string): boolean {
     path === '/subscriptions/kilo-pass' ||
     path.startsWith('/subscriptions/kilo-pass/') ||
     path.startsWith('/integrations/') ||
+    // Custom LLM data consent; the page validates the model id.
+    path.startsWith('/consent/') ||
     // Admin-managed URL bonus campaigns. Stricter shape enforcement
     // (slug format, prefix-match guard) happens in
     // `isCreditCampaignCallback`; this check only decides whether the
@@ -41,6 +58,29 @@ export function isValidCallbackPath(path: string): boolean {
     return true;
   }
   return CALLBACK_PATH_REGEX.test(path);
+}
+
+/**
+ * The one `/app-shell` callback a full-web sign-in may return to: the hand-off
+ * start route with a target the route itself parses. Nothing else under the
+ * shell prefix is a sign-in destination — the shell has its own sign-in page —
+ * so a crafted `/app-shell/...` path stays dropped.
+ */
+function isAppShellHandoffStartCallback(path: string): boolean {
+  if (!path.startsWith(`${APP_SHELL_HANDOFF_START_PATH}?`)) return false;
+  let url: URL;
+  try {
+    url = new URL(path, PLACEHOLDER_ORIGIN);
+  } catch {
+    return false;
+  }
+  if (url.origin !== PLACEHOLDER_ORIGIN || url.pathname !== APP_SHELL_HANDOFF_START_PATH) {
+    return false;
+  }
+  if (url.hash) return false;
+  const keys = [...url.searchParams.keys()];
+  if (new Set(keys).size !== keys.length) return false;
+  return appShellTargetSchema.safeParse(Object.fromEntries(url.searchParams)).success;
 }
 
 function isValidIntegrationOAuthConnectCallbackPath(path: string): boolean {
@@ -73,31 +113,32 @@ function isValidIntegrationOAuthConnectCallbackPath(path: string): boolean {
   );
 }
 
+/**
+ * Sign-in attribution query parameters that may be carried through sign-in
+ * navigation and callback redirects. Order matters: tests assert this exact
+ * emission order through the sign-in callback redirect.
+ */
+export const PRESERVED_SIGN_IN_QUERY_PARAMS = [
+  'source',
+  'im_ref',
+  '_saasquatch',
+  'rsCode',
+  'rsShareMedium',
+  'rsEngagementMedium',
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_term',
+  'utm_content',
+] as const;
+
 export default function getSignInCallbackUrl(searchParams?: NextAppSearchParams): string {
   const callbackParams = new URLSearchParams();
 
-  if (typeof searchParams?.source === 'string' && searchParams?.source) {
-    callbackParams.set('source', searchParams?.source);
-  }
-
-  // Order matters: tests assert this exact emission order through the
-  // sign-in callback redirect (see getSignInCallbackUrl.test.ts).
-  const trackingParams = [
-    'im_ref',
-    '_saasquatch',
-    'rsCode',
-    'rsShareMedium',
-    'rsEngagementMedium',
-    'utm_source',
-    'utm_medium',
-    'utm_campaign',
-    'utm_term',
-    'utm_content',
-  ] as const;
-  for (const trackingParam of trackingParams) {
-    const value = searchParams?.[trackingParam];
+  for (const key of PRESERVED_SIGN_IN_QUERY_PARAMS) {
+    const value = searchParams?.[key];
     if (typeof value === 'string' && value) {
-      callbackParams.set(trackingParam, value);
+      callbackParams.set(key, value);
     }
   }
 

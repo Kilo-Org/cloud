@@ -2,8 +2,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
 import { TRPCError } from '@trpc/server';
 import type { Env } from './types.js';
-import { mintControlLogUploadGrant } from './sandbox-control/log-upload-grant.js';
+import type { MintBinding } from '@kilocode/service-token-client';
+import {
+  mintControlLogUploadGrant,
+  mintSandboxTransferGrant,
+} from './sandbox-control/sandbox-transfer-grant.js';
 import { mintSandboxLaunchCredential } from './sandbox-control/credential.js';
+import {
+  CONTROL_LOG_STORE_FAILED,
+  WORKSPACE_ARTIFACT_STORE_FAILED,
+} from './sandbox-control/storage-failure.js';
+import { WORKSPACE_ARTIFACT_MAX_FILE_BYTES } from './shared/workspace-artifacts.js';
 import { previewLabel } from './preview/host.js';
 import { PREVIEW_SESSION_MISSING_TEXT } from './preview/container-port-fetch.js';
 import {
@@ -22,30 +31,45 @@ const {
   runCloudAgentOutcomeCollectionMock,
   runCloudAgentOpenStockCollectionMock,
   requireCurrentSessionAccessMock,
+  reconcilePersonalSessionDeletesMock,
+  resumePendingWorktreeDeletionsMock,
+  fetchAwsByocConnectionMock,
   getPgDbMock,
+  loggerInfoMock,
   loggerWarnMock,
+  loggerErrorMock,
   loggerWithFieldsMock,
+  loggerWithTagsMock,
 } = vi.hoisted(() => ({
   getRunningTerminalClientMock: vi.fn(),
+  fetchAwsByocConnectionMock: vi.fn(),
   consumeCloudAgentReportBatchMock: vi.fn().mockResolvedValue(undefined),
   removeExpiredCloudAgentReportDataMock: vi.fn().mockResolvedValue(undefined),
   runCloudAgentOutcomeCollectionMock: vi.fn().mockResolvedValue(undefined),
   runCloudAgentOpenStockCollectionMock: vi.fn().mockResolvedValue(undefined),
   requireCurrentSessionAccessMock: vi.fn(),
+  reconcilePersonalSessionDeletesMock: vi.fn().mockResolvedValue(undefined),
+  resumePendingWorktreeDeletionsMock: vi.fn().mockResolvedValue(undefined),
   getPgDbMock: vi.fn(),
+  loggerInfoMock: vi.fn(),
   loggerWarnMock: vi.fn(),
+  loggerErrorMock: vi.fn(),
   loggerWithFieldsMock: vi.fn(),
+  loggerWithTagsMock: vi.fn(),
 }));
 
 vi.mock('./logger.js', () => {
+  const withTags = loggerWithTagsMock;
   const logger = {
     setTags: vi.fn(),
-    info: vi.fn(),
+    info: loggerInfoMock,
     warn: loggerWarnMock,
-    error: vi.fn(),
+    error: loggerErrorMock,
     withFields: loggerWithFieldsMock,
+    withTags,
   };
   loggerWithFieldsMock.mockReturnValue(logger);
+  withTags.mockReturnValue(logger);
 
   return {
     logger,
@@ -65,14 +89,6 @@ vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {
     constructor(_state: unknown, _env: unknown) {}
   },
-}));
-
-vi.mock('./byoc/vercel-runtime-identity.js', () => ({
-  getVercelRuntimeIdentity: vi.fn().mockResolvedValue({
-    wrapperVersion: 'test-wrapper',
-    releasedAt: '2026-10-24',
-    digest: 'test-runtime-digest',
-  }),
 }));
 
 vi.mock('./router.js', () => ({
@@ -101,7 +117,13 @@ vi.mock('./telemetry/open-stock.js', () => ({
   runCloudAgentOpenStockCollection: runCloudAgentOpenStockCollectionMock,
 }));
 
-vi.mock('./middleware/auth.js', () => ({
+vi.mock(import('./byoc/aws-credential-resolver.js'), async importOriginal => ({
+  ...(await importOriginal()),
+  fetchAwsByocConnection: fetchAwsByocConnectionMock,
+}));
+
+vi.mock(import('./middleware/auth.js'), async importOriginal => ({
+  ...(await importOriginal()),
   authMiddleware: vi.fn(),
 }));
 
@@ -126,6 +148,15 @@ vi.mock('./db/pg.js', () => ({
   getPgDb: getPgDbMock,
 }));
 
+vi.mock(import('./router/handlers/hosted-workspace-mutations.js'), async importOriginal => ({
+  ...(await importOriginal()),
+  reconcilePersonalSessionDeletes: reconcilePersonalSessionDeletesMock,
+}));
+
+vi.mock('./router/handlers/worktree-deletion.js', () => ({
+  resumePendingWorktreeDeletions: resumePendingWorktreeDeletionsMock,
+}));
+
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: () => ({
     select: () => ({
@@ -147,9 +178,10 @@ const {
 const secret = 'test-secret';
 
 type MockEnv = {
-  CONTAINER_USAGE_METER?: { getBillingMode: ReturnType<typeof vi.fn> };
-  BYOC_VERCEL_IDS?: string;
-  VERCEL_SNAPSHOT_BUILD: { getByName: ReturnType<typeof vi.fn> };
+  CONTAINER_USAGE_METER?: {
+    getBillingPolicy: ReturnType<typeof vi.fn>;
+    getBillingMode?: ReturnType<typeof vi.fn>;
+  };
   NEXTAUTH_SECRET: string;
   SandboxContainment: unknown;
   SandboxSmallContainment: unknown;
@@ -171,12 +203,21 @@ type MockEnv = {
     idFromName: ReturnType<typeof vi.fn>;
     get: ReturnType<typeof vi.fn>;
   };
+  ENVIRONMENT?: Env['ENVIRONMENT'];
+  STS_ENVIRONMENT?: Env['STS_ENVIRONMENT'];
+  STS_ISSUER?: Env['STS_ISSUER'];
+  UTS_TICKET_REDEEMER?: Env['UTS_TICKET_REDEEMER'];
+};
+
+type DiscordTestEnv = MockEnv & {
+  STS_BROKER_CALLER_HMAC_KEY: string;
+  ENVIRONMENT: string;
+  STS: MintBinding;
 };
 
 function createEnv(): MockEnv {
   return {
     NEXTAUTH_SECRET: secret,
-    VERCEL_SNAPSHOT_BUILD: { getByName: vi.fn() },
     SandboxContainment: {},
     SandboxSmallContainment: {},
     HYPERDRIVE: { connectionString: 'postgres://test' },
@@ -210,6 +251,7 @@ function signKiloToken(userId = 'usr_1'): string {
     {
       version: 3,
       kiloUserId: userId,
+      apiTokenPepper: null,
     },
     secret,
     { algorithm: 'HS256' }
@@ -221,37 +263,12 @@ function signKiloTokenWithAudience(audience: string | string[], userId = 'usr_1'
     {
       version: 3,
       kiloUserId: userId,
+      apiTokenPepper: null,
       aud: audience,
     },
     secret,
     { algorithm: 'HS256' }
   );
-}
-
-function signTerminalTicket(
-  cloudAgentSessionId: string,
-  overrides: Record<string, unknown> = {}
-): string {
-  return jwt.sign(
-    {
-      type: 'stream_ticket',
-      purpose: 'terminal',
-      userId: 'user-1',
-      cloudAgentSessionId,
-      ptyId: 'pty_123',
-      nonce: 'nonce-1',
-      ...overrides,
-    },
-    secret,
-    { algorithm: 'HS256', expiresIn: 60, audience: 'cloud-agent-terminal' }
-  );
-}
-
-function installTerminalNonceConsumer(env: MockEnv) {
-  const consume = vi.fn().mockResolvedValue(true);
-  env.STREAM_TICKET_NONCE_DO.idFromName.mockReturnValue('nonce-do-id');
-  env.STREAM_TICKET_NONCE_DO.get.mockReturnValue({ consume });
-  return consume;
 }
 
 beforeEach(() => {
@@ -260,8 +277,12 @@ beforeEach(() => {
   removeExpiredCloudAgentReportDataMock.mockClear();
   runCloudAgentOutcomeCollectionMock.mockClear();
   runCloudAgentOpenStockCollectionMock.mockClear();
+  resumePendingWorktreeDeletionsMock.mockClear();
+  loggerInfoMock.mockClear();
   loggerWarnMock.mockClear();
+  loggerErrorMock.mockClear();
   loggerWithFieldsMock.mockClear();
+  loggerWithTagsMock.mockClear();
   getPgDbMock.mockReset();
   requireCurrentSessionAccessMock.mockReset().mockResolvedValue({
     kiloSessionId: 'ses_12345678901234567890123456',
@@ -270,6 +291,24 @@ beforeEach(() => {
 });
 
 describe('server /stream', () => {
+  it('reports and logs a non-JWT ticket as malformed', async () => {
+    const env = createEnv();
+    const request = new Request(
+      `http://worker.test/stream?cloudAgentSessionId=workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa&ticket=abc`,
+      { headers: { Upgrade: 'websocket' } }
+    );
+
+    const response = await fetchWorker(request, env);
+
+    expect(response.status).toBe(401);
+    await expect(response.text()).resolves.toBe('Ticket malformed');
+    expect(loggerWithFieldsMock).toHaveBeenCalledWith({
+      cloudAgentSessionId: 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+      error: 'Ticket malformed',
+    });
+    expect(loggerWarnMock).toHaveBeenCalledWith('/stream: Ticket validation failed');
+  });
+
   it('returns Ticket expired before Durable Object lookup for expired tickets', async () => {
     const ticket = jwt.sign(
       {
@@ -322,6 +361,70 @@ describe('server /stream', () => {
     await expect(response.text()).resolves.toBe('Session access denied');
     expect(env.SANDBOX_SESSION.idFromName).not.toHaveBeenCalled();
     expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
+  });
+
+  it('upgrades only the redeemed Discord run and never tries the legacy nonce lane on refusal', async () => {
+    const runId = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
+    const cloudAgentSessionId = `workspace_${runId}`;
+    const target = { runId, kiloSessionId: 'ses_fixture', subject: 'owner', organizationId: null };
+    const ticket = `ds1.${'a'.repeat(43)}`;
+    const fixture: DiscordTestEnv = {
+      ...createEnv(),
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+      ENVIRONMENT: 'development',
+      STS: {
+        async mintTokens({ tokens }) {
+          return {
+            status: 'ok',
+            tokens: tokens.map(entry => ({
+              ...entry,
+              status: 'issued',
+              token: 'fixture',
+              jti: 'fixture-id',
+              expiresAt: Math.floor(Date.now() / 1000) + 300,
+            })),
+          };
+        },
+      },
+    };
+    const upgrade = vi.fn(async () => new Response('fixture WebSocket handler'));
+    fixture.SANDBOX_SESSION.get.mockReturnValue({
+      isDiscordRunStreamLive: async () => true,
+      fetch: upgrade,
+    });
+    requireCurrentSessionAccessMock.mockResolvedValue(target);
+    const requested = vi.fn(async (_url: URL, options?: RequestInit) => {
+      if (options?.body !== JSON.stringify({ runId, ticket }))
+        return new Response(null, { status: 403 });
+      return requested.mock.calls.length === 1
+        ? Response.json(target)
+        : new Response(null, { status: 403 });
+    });
+    vi.stubGlobal('fetch', requested);
+    const connect = () =>
+      fetchWorker(
+        new Request(
+          `http://worker.test/stream?cloudAgentSessionId=${cloudAgentSessionId}&ticket=${ticket}`,
+          { headers: { Upgrade: 'websocket' } }
+        ),
+        fixture
+      );
+    try {
+      expect(await (await connect()).text()).toBe('fixture WebSocket handler');
+      expect((await connect()).status).toBe(401);
+      expect(upgrade).toHaveBeenCalledTimes(1);
+      expect(requireCurrentSessionAccessMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cloudAgentSessionId,
+          kiloUserId: target.subject,
+          expectedOrganizationId: null,
+          expectedKiloSessionId: target.kiloSessionId,
+        })
+      );
+      expect(fixture.STREAM_TICKET_NONCE_DO.get).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -380,7 +483,7 @@ describe('server background reporting', () => {
       messages: [],
     } as unknown as MessageBatch<unknown>;
 
-    await worker.queue(batch, env as unknown as Env);
+    await worker.queue(batch, env as unknown as Env, {} as ExecutionContext);
 
     expect(consumeCloudAgentReportBatchMock).toHaveBeenCalledWith(batch, env);
   });
@@ -392,7 +495,7 @@ describe('server background reporting', () => {
       messages: [],
     } as unknown as MessageBatch<unknown>;
 
-    await worker.queue(batch, env as unknown as Env);
+    await worker.queue(batch, env as unknown as Env, {} as ExecutionContext);
 
     expect(consumeCloudAgentReportBatchMock).toHaveBeenCalledWith(batch, env);
   });
@@ -404,7 +507,7 @@ describe('server background reporting', () => {
       messages: [],
     } as unknown as MessageBatch<unknown>;
 
-    await worker.queue(batch, env as unknown as Env);
+    await worker.queue(batch, env as unknown as Env, {} as ExecutionContext);
 
     expect(consumeCloudAgentReportBatchMock).toHaveBeenCalledWith(batch, env);
   });
@@ -414,13 +517,15 @@ describe('server background reporting', () => {
 
     await worker.scheduled(
       { cron: REPORT_RETENTION_CRON } as ScheduledController,
-      env as unknown as Env
+      env as unknown as Env,
+      {} as ExecutionContext
     );
 
     expect(removeExpiredCloudAgentReportDataMock).toHaveBeenCalledTimes(1);
     expect(removeExpiredCloudAgentReportDataMock).toHaveBeenCalledWith(env);
     expect(runCloudAgentOutcomeCollectionMock).not.toHaveBeenCalled();
     expect(runCloudAgentOpenStockCollectionMock).not.toHaveBeenCalled();
+    expect(resumePendingWorktreeDeletionsMock).not.toHaveBeenCalled();
   });
 
   it('runs the outcome and open-stock collections on the 5-minute cron', async () => {
@@ -429,7 +534,8 @@ describe('server background reporting', () => {
 
     await worker.scheduled(
       { cron: OUTCOME_AGGREGATE_CRON, scheduledTime } as ScheduledController,
-      env as unknown as Env
+      env as unknown as Env,
+      {} as ExecutionContext
     );
 
     expect(runCloudAgentOutcomeCollectionMock).toHaveBeenCalledTimes(1);
@@ -440,6 +546,7 @@ describe('server background reporting', () => {
     );
     expect(runCloudAgentOpenStockCollectionMock).toHaveBeenCalledTimes(1);
     expect(runCloudAgentOpenStockCollectionMock).toHaveBeenCalledWith(env);
+    expect(resumePendingWorktreeDeletionsMock).toHaveBeenCalledWith(env);
     expect(removeExpiredCloudAgentReportDataMock).not.toHaveBeenCalled();
   });
 
@@ -449,7 +556,8 @@ describe('server background reporting', () => {
 
     await worker.scheduled(
       { cron: '*/3 * * * *', scheduledTime } as ScheduledController,
-      env as unknown as Env
+      env as unknown as Env,
+      {} as ExecutionContext
     );
 
     expect(runCloudAgentOutcomeCollectionMock).toHaveBeenCalledTimes(1);
@@ -471,7 +579,8 @@ describe('server background reporting', () => {
     await expect(
       worker.scheduled(
         { cron: OUTCOME_AGGREGATE_CRON } as ScheduledController,
-        env as unknown as Env
+        env as unknown as Env,
+        {} as ExecutionContext
       )
     ).rejects.toBe(outcomeError);
 
@@ -482,7 +591,11 @@ describe('server background reporting', () => {
   it('runs neither branch for an unrecognized cron and warns', async () => {
     const env = createEnv();
 
-    await worker.scheduled({ cron: '0 0 * * 0' } as ScheduledController, env as unknown as Env);
+    await worker.scheduled(
+      { cron: '0 0 * * 0' } as ScheduledController,
+      env as unknown as Env,
+      {} as ExecutionContext
+    );
 
     expect(removeExpiredCloudAgentReportDataMock).not.toHaveBeenCalled();
     expect(runCloudAgentOutcomeCollectionMock).not.toHaveBeenCalled();
@@ -506,7 +619,7 @@ describe('server /terminal', () => {
     const response = await fetchWorker(request, env);
 
     expect(response.status).toBe(401);
-    await expect(response.text()).resolves.toBe('Invalid ticket signature');
+    await expect(response.text()).resolves.toBe('Invalid ticket');
     expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
     expect(env.STREAM_TICKET_NONCE_DO.idFromName).not.toHaveBeenCalled();
     expect(env.SANDBOX_SESSION.idFromName).not.toHaveBeenCalled();
@@ -514,13 +627,23 @@ describe('server /terminal', () => {
 
   it('forwards authorized control-plane browser upgrades without tickets or browser credentials', async () => {
     const sessionId = 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-    const ticket = signTerminalTicket(sessionId, {
-      organizationId: 'org-1',
-      kiloSessionId: 'ses_12345678901234567890123456',
-    });
+    const ticket = 'a'.repeat(43);
     const env = createEnv();
     env.WS_ALLOWED_ORIGINS = 'https://app.example.com';
-    const consume = installTerminalNonceConsumer(env);
+    env.UTS_TICKET_REDEEMER = {
+      redeem: async () => ({
+        status: 'redeemed',
+        redemption: {
+          sub: 'user-1',
+          org: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          sid: '22222222-2222-4222-8222-222222222222',
+          client_id: 'kilo-web',
+          purpose: 'terminal',
+          audience: 'cloud-agent-terminal',
+          resource: `terminal:${sessionId}:pty_123`,
+        },
+      }),
+    };
     const sessionResponse = new Response('bridged', { status: 200 });
     const sessionFetch = vi.fn().mockResolvedValue(sessionResponse);
     env.SANDBOX_SESSION.idFromName.mockReturnValue('sandbox-session-do-id');
@@ -555,10 +678,8 @@ describe('server /terminal', () => {
       env,
       kiloUserId: 'user-1',
       cloudAgentSessionId: sessionId,
-      expectedOrganizationId: 'org-1',
-      expectedKiloSessionId: 'ses_12345678901234567890123456',
+      expectedOrganizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     });
-    expect(consume).toHaveBeenCalledOnce();
     expect(env.SANDBOX_SESSION.idFromName).toHaveBeenCalledWith(`user-1:${sessionId}`);
     expect(getRunningTerminalClientMock).not.toHaveBeenCalled();
     expect(sessionFetch).toHaveBeenCalledOnce();
@@ -580,27 +701,6 @@ describe('server /terminal', () => {
     expect(forwarded.headers.get('x-terminal-role')).toBeNull();
     expect(forwarded.headers.get('x-internal-role')).toBeNull();
     expect(forwarded.headers.get('x-forwarded-user')).toBeNull();
-  });
-
-  it('rejects revoked control-plane access before consuming the browser ticket nonce', async () => {
-    const sessionId = 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-    const ticket = signTerminalTicket(sessionId);
-    const env = createEnv();
-    requireCurrentSessionAccessMock.mockRejectedValue(
-      Object.assign(new Error('Session access denied'), { code: 'FORBIDDEN' })
-    );
-
-    const response = await fetchWorker(
-      new Request(
-        `http://worker.test/terminal?cloudAgentSessionId=${sessionId}&ptyId=pty_123&ticket=${encodeURIComponent(ticket)}`,
-        { headers: { Upgrade: 'websocket' } }
-      ),
-      env
-    );
-
-    expect(response.status).toBe(403);
-    expect(env.STREAM_TICKET_NONCE_DO.idFromName).not.toHaveBeenCalled();
-    expect(env.SANDBOX_SESSION.idFromName).not.toHaveBeenCalled();
   });
 
   it.each(['pty.invalid', 'pty/invalid', 'a'.repeat(129)])(
@@ -625,88 +725,6 @@ describe('server /terminal', () => {
       expect(env.SANDBOX_SESSION.idFromName).not.toHaveBeenCalled();
     }
   );
-
-  it('rejects removed session access before Durable Object lookup', async () => {
-    const ticket = jwt.sign(
-      {
-        type: 'stream_ticket',
-        purpose: 'terminal',
-        userId: 'user-1',
-        cloudAgentSessionId: 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
-        ptyId: 'pty_123',
-      },
-      secret,
-      { algorithm: 'HS256', expiresIn: 60, audience: 'cloud-agent-terminal' }
-    );
-    requireCurrentSessionAccessMock.mockRejectedValue(
-      Object.assign(new Error('Session access denied'), { code: 'FORBIDDEN' })
-    );
-    const env = createEnv();
-    const request = new Request(
-      `http://worker.test/terminal?cloudAgentSessionId=workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa&ptyId=pty_123&ticket=${encodeURIComponent(ticket)}`,
-      { headers: { Upgrade: 'websocket' } }
-    );
-
-    const response = await fetchWorker(request, env);
-
-    expect(response.status).toBe(403);
-    expect(env.SANDBOX_SESSION.idFromName).not.toHaveBeenCalled();
-    expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
-    expect(getRunningTerminalClientMock).not.toHaveBeenCalled();
-  });
-
-  it('rejects stream-purpose tickets', async () => {
-    const ticket = jwt.sign(
-      {
-        type: 'stream_ticket',
-        purpose: 'stream',
-        userId: 'user-1',
-        cloudAgentSessionId: 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
-      },
-      secret,
-      { algorithm: 'HS256', expiresIn: 60, audience: 'cloud-agent-terminal' }
-    );
-    const env = createEnv();
-    const request = new Request(
-      `http://worker.test/terminal?cloudAgentSessionId=workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa&ptyId=pty_123&ticket=${encodeURIComponent(ticket)}`,
-      {
-        headers: { Upgrade: 'websocket' },
-      }
-    );
-
-    const response = await fetchWorker(request, env);
-
-    expect(response.status).toBe(403);
-    await expect(response.text()).resolves.toBe('Invalid ticket purpose');
-    expect(env.SANDBOX_SESSION.idFromName).not.toHaveBeenCalled();
-  });
-
-  it('rejects terminal tickets scoped to a different PTY', async () => {
-    const ticket = jwt.sign(
-      {
-        type: 'stream_ticket',
-        purpose: 'terminal',
-        userId: 'user-1',
-        cloudAgentSessionId: 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
-        ptyId: 'pty_other',
-      },
-      secret,
-      { algorithm: 'HS256', expiresIn: 60, audience: 'cloud-agent-terminal' }
-    );
-    const env = createEnv();
-    const request = new Request(
-      `http://worker.test/terminal?cloudAgentSessionId=workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa&ptyId=pty_123&ticket=${encodeURIComponent(ticket)}`,
-      {
-        headers: { Upgrade: 'websocket' },
-      }
-    );
-
-    const response = await fetchWorker(request, env);
-
-    expect(response.status).toBe(403);
-    await expect(response.text()).resolves.toBe('PTY mismatch');
-    expect(env.SANDBOX_SESSION.idFromName).not.toHaveBeenCalled();
-  });
 
   it('rejects disallowed WebSocket origins before looking up the session', async () => {
     const ticket = jwt.sign(
@@ -760,9 +778,8 @@ describe('server /terminal', () => {
   });
   it('rejects agent_ sessions before resolving the control-plane Durable Object', async () => {
     const sessionId = 'agent_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-    const ticket = signTerminalTicket(sessionId);
+    const ticket = 'a'.repeat(43);
     const env = createEnv();
-    const consume = installTerminalNonceConsumer(env);
 
     const response = await fetchWorker(
       new Request(
@@ -775,7 +792,7 @@ describe('server /terminal', () => {
     expect(response.status).toBe(404);
     await expect(response.text()).resolves.toBe('Not found');
     expect(env.SANDBOX_SESSION.idFromName).not.toHaveBeenCalled();
-    expect(consume).not.toHaveBeenCalled();
+    expect(env.STREAM_TICKET_NONCE_DO.get).not.toHaveBeenCalled();
   });
 });
 
@@ -787,7 +804,7 @@ describe('server runtime credential proxy', () => {
     return issueRuntimeCredentialProxyHandle(
       { NEXTAUTH_SECRET: secret } as never,
       createRuntimeProxyGrant({
-        plane: 'legacy',
+        plane: 'control',
         authorizationId: '11111111-1111-4111-8111-111111111111',
         sessionId,
         kiloSessionId,
@@ -795,12 +812,158 @@ describe('server runtime credential proxy', () => {
         orgId: 'org_proxy',
         mode: 'contained',
         allocationId: 'allocation_proxy',
-        instanceGeneration: 1,
+        providerInstanceId: 'provider_proxy',
+        connectionId: 'connection_proxy',
+        wrapperInstanceId: 'wrapper_proxy',
         leaseExpiresAt: Date.now() + 60_000,
         state: 'active',
-      })
+      }),
+      undefined,
+      undefined,
+      true
     );
   }
+
+  it('forwards isolated inference only to its pinned Gateway route with the sandbox origin fence', async () => {
+    const localCredentials = await import('./uts-local-credentials.js');
+    const runtimeOrigin = await import('./runtime-credential-proxy-origin.js');
+    const { isolatedRepositoryOutbound } =
+      await import('./sandbox-containers/isolated-repository-outbound.js');
+    const env = {
+      ...createEnv(),
+      ENVIRONMENT: 'development',
+      RUNTIME_HANDLE_ISSUER: 'uts',
+      WORKER_URL: 'https://worker.test',
+    };
+    const now = Math.floor(Date.now() / 1000);
+    const claims = {
+      aud: 'cloud-agent-next:runtime-credential-proxy',
+      grantId: '11111111-1111-4111-8111-111111111111',
+      authorizationId: '22222222-2222-4222-8222-222222222222',
+      sessionId: 'workspace_isolated',
+      kiloSessionId: 'kilo_isolated',
+      userId: 'user_isolated',
+      nonce: 'a'.repeat(43),
+      mode: 'contained',
+      allocationId: 'allocation_isolated',
+      fence: {
+        plane: 'control',
+        connectionOrdinal: 0,
+        connectionId: 'connection_isolated',
+        providerInstanceId: 'provider_isolated',
+        wrapperInstanceId: 'wrapper_isolated',
+      },
+      iat: now - 1,
+      exp: now + 120,
+    };
+    const opaque = `${Buffer.from(JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })).toString('base64url')}.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`;
+    const verification = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockResolvedValue({ status: 'ok', body: claims });
+    const containerId = 'isolated-container-fixture';
+    const proof = await runtimeOrigin.runtimeProxyOriginProof(env, containerId);
+    if (proof === null) throw new Error('Missing origin proof fixture');
+    const token = jwt.sign(
+      { version: 3, kiloUserId: claims.userId, apiTokenPepper: null, aud: 'kilo-gateway' },
+      secret,
+      { algorithm: 'HS256' }
+    );
+    const resolve = vi.fn().mockResolvedValue({
+      token,
+      organizationId: 'org_isolated',
+      runtimeAuthorization: {
+        userId: claims.userId,
+        authorizationId: claims.authorizationId,
+        resourceId: claims.sessionId,
+      },
+    });
+    env.SANDBOX_SESSION.get.mockReturnValue({ resolveRuntimeCredentialProxyGrant: resolve });
+    const upstream = vi.fn(async (request: Request) => {
+      expect(request.headers.get('Authorization')).toBe(`Bearer ${token}`);
+      expect(request.headers.get('x-kilocode-organizationid')).toBe('org_isolated');
+      expect(request.headers.get(runtimeOrigin.RUNTIME_PROXY_ORIGIN_HEADER)).toBeNull();
+      expect(request.headers.get(RUNTIME_PROXY_ATTESTATION_HEADER)).toBeTruthy();
+      expect(await request.json()).toMatchObject({ model: 'anthropic/claude-sonnet-4.6' });
+      return new Response('ok');
+    });
+    vi.stubGlobal('fetch', (forwarded: Request) =>
+      new URL(forwarded.url).origin === env.WORKER_URL
+        ? fetchWorker(forwarded, env)
+        : upstream(forwarded)
+    );
+    const request = (operation: string, includeProof: boolean, model: string) =>
+      new Request(`${env.WORKER_URL}/api/isolated-repository-inference/${operation}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${opaque}`,
+          'Content-Type': 'application/json',
+          ...(includeProof ? { [runtimeOrigin.RUNTIME_PROXY_ORIGIN_HEADER]: proof } : {}),
+        },
+        body: JSON.stringify({
+          model,
+          ...(operation === 'responses'
+            ? { input: 'Synthetic prompt' }
+            : { messages: [{ role: 'user', content: 'Synthetic prompt' }], max_tokens: 128 }),
+        }),
+      });
+    try {
+      const model = 'anthropic/claude-sonnet-4.6';
+      expect((await fetchWorker(request('messages', false, model), env)).status).toBe(404);
+      expect((await fetchWorker(request('messages', true, 'unsupported/model'), env)).status).toBe(
+        404
+      );
+      expect(resolve).not.toHaveBeenCalled();
+      expect(upstream).not.toHaveBeenCalled();
+      for (const operation of ['chat/completions', 'messages', 'responses']) {
+        const inferred = await isolatedRepositoryOutbound({
+          request: new Request(
+            `${env.WORKER_URL}/api/openrouter/${operation}`,
+            request(operation, false, model)
+          ),
+          env: env as unknown as Parameters<typeof isolatedRepositoryOutbound>[0]['env'],
+          ctx: { waitUntil() {} },
+          containerId,
+          sandboxId: `sbx-${'a'.repeat(48)}`,
+          repository: 'example/source',
+        });
+        expect(inferred.status, operation).toBe(200);
+      }
+      expect(resolve).toHaveBeenCalledWith(opaque, proof, 'kilo-gateway', true);
+      expect(upstream.mock.calls.map(([request]) => request.url)).toEqual([
+        'http://localhost:3010/api/v1/isolated/chat/completions',
+        'http://localhost:3010/api/v1/isolated/messages',
+        'http://localhost:3010/api/v1/isolated/responses',
+      ]);
+    } finally {
+      verification.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(['/api/runtime-credential-proxy/provider/models', '/api/organizations'])(
+    'pins the selected verifier to the configured origin on %s',
+    async path => {
+      const env = Object.assign(createEnv(), {
+        WORKER_URL: 'https://worker.test',
+        RUNTIME_HANDLE_ISSUER: 'uts',
+      });
+      const header = Buffer.from(
+        JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })
+      ).toString('base64url');
+      const headers = { Authorization: `Bearer ${header}.e30.fixture` };
+      for (const origin of ['https://alternate.test', 'https://worker.test:8443']) {
+        const refused = await fetchWorker(new Request(`${origin}${path}`, { headers }), env);
+        expect(refused.status).toBe(401);
+      }
+      const unavailable = await fetchWorker(
+        new Request(`https://worker.test${path}`, { headers }),
+        env
+      );
+      expect(unavailable.status).toBe(503);
+      expect(unavailable.headers.get('Retry-After')).toBe('1');
+      expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
+    }
+  );
 
   it('denies invalid handles before resolving a session or fetching', async () => {
     const env = createEnv();
@@ -835,6 +998,69 @@ describe('server runtime credential proxy', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('denies handles when the deployment runtime handle issuer is invalid', async () => {
+    const env = Object.assign(createEnv(), { RUNTIME_HANDLE_ISSUER: 'invalid' });
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    const utsHandle = `${Buffer.from(
+      JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })
+    ).toString('base64url')}.e30.fixture`;
+    try {
+      for (const candidate of [await handle(), utsHandle]) {
+        const response = await fetchWorker(
+          new Request('https://worker.test/api/runtime-credential-proxy/provider/models', {
+            headers: { Authorization: `Bearer ${candidate}` },
+          }),
+          env
+        );
+        expect(response.status).toBe(401);
+        expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
+        expect(upstream).not.toHaveBeenCalled();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('restores only the bot lease root through the ingest binding without forwarding the bearer', async () => {
+    const root = 'ses_12345678901234567890123456';
+    const binding = vi
+      .fn<(request: Request) => Promise<Response>>()
+      .mockResolvedValue(new Response(null, { status: 404 }));
+    const env = Object.assign(createEnv(), { SESSION_INGEST: { fetch: binding } });
+    const lease = {
+      token: 'fixture-runtime-bearer',
+      botRuntime: true,
+      runtimeAuthorization: {
+        userId: 'usr_proxy',
+        authorizationId: '11111111-1111-4111-8111-111111111111',
+        resourceId: 'workspace_proxy',
+      },
+    };
+    env.SANDBOX_SESSION.get.mockReturnValue({
+      resolveRuntimeCredentialProxyGrant: async (
+        _handle: string,
+        _proof: string,
+        destination: string
+      ) => (destination === 'ingest-binding' ? lease : null),
+    });
+    const authorization = `Bearer ${await handle(root)}`;
+    const request = (id: string) =>
+      new Request(
+        `https://worker.test/api/runtime-credential-proxy/ingest/api/session/${id}/export`,
+        { headers: { Authorization: authorization, 'X-Kilo-User-Id': 'not-the-owner' } }
+      );
+    expect((await fetchWorker(request('ses_99999999999999999999999999'), env)).status).toBe(401);
+    expect((await fetchWorker(request(root), env)).status).toBe(404);
+    const requests = binding.mock.calls.map(([sent]) => ({
+      path: new URL(sent.url).pathname,
+      headers: Object.fromEntries(sent.headers),
+    }));
+    expect(requests).toEqual([
+      { path: `/internal/session/${root}/export`, headers: { 'x-kilo-user-id': 'usr_proxy' } },
+    ]);
   });
 
   it('routes verified facade requests and leaves non-handles to ordinary routing', async () => {
@@ -938,7 +1164,10 @@ describe('server runtime credential proxy', () => {
         wrapperInstanceId: 'wrapper_proxy',
         leaseExpiresAt: Date.now() + 60_000,
         state: 'active',
-      })
+      }),
+      undefined,
+      undefined,
+      true
     );
     const firstResolve = vi.fn().mockResolvedValue({
       token: 'https://api.kilo.ai:backing-token',
@@ -1104,6 +1333,185 @@ describe('server runtime credential proxy', () => {
     await expect(response.text()).resolves.toBe('stream-body');
     expect(resolve).toHaveBeenCalledOnce();
     vi.unstubAllGlobals();
+  });
+
+  it('asks for each destination token and never forwards a token for another service', async () => {
+    const env = createEnv();
+    const runtimeAuthorization = {
+      userId: 'usr_proxy',
+      authorizationId: '11111111-1111-4111-8111-111111111111',
+      resourceId: 'workspace_proxy',
+    };
+    const tokenFor = (aud: string) =>
+      jwt.sign({ version: 3, kiloUserId: 'usr_proxy', apiTokenPepper: null, aud }, secret, {
+        algorithm: 'HS256',
+      });
+    const resolve = vi.fn(
+      async (_handle: string, _originProof: string | undefined, destination: string) => ({
+        token: tokenFor(destination),
+        organizationId: 'org_proxy',
+        runtimeAuthorization,
+      })
+    );
+    env.SANDBOX_SESSION.get.mockReturnValue({ resolveRuntimeCredentialProxyGrant: resolve });
+    const upstream = vi.fn(async (_request: Request) => new Response('ok'));
+    vi.stubGlobal('fetch', upstream);
+    try {
+      const authorization = `Bearer ${await handle()}`;
+      const requests = [
+        ['backend', 'GET', '/api/profile', 'kilo-api'],
+        ['provider', 'POST', '/api/openrouter/chat/completions', 'kilo-gateway'],
+        ['provider', 'GET', '/api/openrouter/organizations/org_proxy/models', 'kilo-api'],
+        ['ingest', 'POST', '/api/session/kilo_proxy/ingest', 'session-ingest'],
+        ['exa', 'POST', '/api/exa/search', 'kilo-gateway'],
+      ] as const;
+      for (const [route, method, path, destination] of requests) {
+        const response = await fetchWorker(
+          new Request(`https://worker.test/api/runtime-credential-proxy/${route}${path}`, {
+            method,
+            headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+            ...(method === 'POST' ? { body: '{}' } : {}),
+          }),
+          env
+        );
+        expect(response.status).toBe(200);
+        expect(resolve.mock.lastCall?.[2]).toBe(destination);
+        const forwarded = upstream.mock.lastCall?.[0];
+        const bearer = forwarded?.headers.get('authorization')?.slice('Bearer '.length) ?? '';
+        expect(jwt.decode(bearer)).toMatchObject({ aud: destination });
+        await expect(
+          verifyRuntimeProxyAttestation({
+            value: forwarded?.headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
+            secret,
+            audience: destination,
+            ...runtimeAuthorization,
+            bearer,
+          })
+        ).resolves.toBe(true);
+      }
+      expect(upstream).toHaveBeenCalledTimes(requests.length);
+
+      // A token for another service is refused before any upstream request.
+      resolve.mockResolvedValueOnce({
+        token: tokenFor('kilo-api'),
+        organizationId: 'org_proxy',
+        runtimeAuthorization,
+      });
+      const refused = await fetchWorker(
+        new Request(
+          'https://worker.test/api/runtime-credential-proxy/provider/api/openrouter/chat/completions',
+          {
+            method: 'POST',
+            headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+            body: '{}',
+          }
+        ),
+        env
+      );
+      expect(refused.status).toBe(503);
+      expect(upstream).toHaveBeenCalledTimes(requests.length);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('selects the catalog destination from the decoded path and admits no new alias', async () => {
+    const env = Object.assign(createEnv(), { WORKER_URL: 'https://worker.test' });
+    const runtimeAuthorization = {
+      userId: 'usr_proxy',
+      authorizationId: '11111111-1111-4111-8111-111111111111',
+      resourceId: 'workspace_proxy',
+    };
+    const resolve = vi.fn(
+      async (_handle: string, _originProof: string | undefined, destination: string) => ({
+        token: jwt.sign(
+          { version: 3, kiloUserId: 'usr_proxy', apiTokenPepper: null, aud: destination },
+          secret,
+          { algorithm: 'HS256' }
+        ),
+        organizationId: 'org_proxy',
+        runtimeAuthorization,
+      })
+    );
+    env.SANDBOX_SESSION.get.mockReturnValue({ resolveRuntimeCredentialProxyGrant: resolve });
+    const upstream = vi.fn(async (_request: Request) => new Response('ok'));
+    vi.stubGlobal('fetch', upstream);
+    try {
+      const authorization = `Bearer ${await handle()}`;
+      const catalog = '/api/openrouter/organizations/org_proxy/models';
+      const equivalent = [
+        `/api/runtime-credential-proxy/provider${catalog}`,
+        '/api/runtime-credential-proxy/provider/api/openrouter/organizations/org%5Fproxy/models',
+        '/api/runtime-credential-proxy/provider/api/gateway/%61pi/organizations/org_proxy/models',
+        catalog,
+        '/api/openrouter/organizations/org_proxy/mod%65ls',
+      ];
+      for (const path of equivalent) {
+        const response = await fetchWorker(
+          new Request(`https://worker.test${path}`, { headers: { Authorization: authorization } }),
+          env
+        );
+        expect(response.status).toBe(200);
+        expect(resolve.mock.lastCall?.[2]).toBe('kilo-api');
+        const forwarded = upstream.mock.lastCall?.[0];
+        expect(new URL(forwarded?.url ?? 'about:blank').pathname).toMatch(
+          /\/organizations\/org_proxy\/models$/
+        );
+        const bearer = forwarded?.headers.get('authorization')?.slice('Bearer '.length) ?? '';
+        expect(jwt.decode(bearer)).toMatchObject({ aud: 'kilo-api' });
+        await expect(
+          verifyRuntimeProxyAttestation({
+            value: forwarded?.headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
+            secret,
+            audience: 'kilo-api',
+            ...runtimeAuthorization,
+            bearer,
+          })
+        ).resolves.toBe(true);
+      }
+      const forwardedUrls = upstream.mock.calls.map(([request]) => (request as Request).url);
+      expect(new Set(forwardedUrls).size).toBe(1);
+      expect(upstream).toHaveBeenCalledTimes(equivalent.length);
+
+      resolve.mockClear();
+      upstream.mockClear();
+      for (const path of [
+        '/api/runtime-credential-proxy/provider/api/openrouter/organizations/org_proxy%2fx/models',
+        '/api/runtime-credential-proxy/provider/api/openrouter/organizations/org_proxy%5cx/models',
+        '/api/runtime-credential-proxy/provider/api/openrouter/organizations/org%255Fproxy/models',
+        '/api/runtime-credential-proxy/provider/api/openrouter/organizations/org_proxy/mod%E0%A4%A',
+        '/api/openrouter/organizations/org_proxy%2fx/models',
+      ]) {
+        const response = await fetchWorker(
+          new Request(`https://worker.test${path}`, { headers: { Authorization: authorization } }),
+          env
+        );
+        expect(response.status).toBe(404);
+      }
+      expect(resolve).not.toHaveBeenCalled();
+      expect(upstream).not.toHaveBeenCalled();
+
+      // Session creation keeps its literal-path body admission: only the exact
+      // path is forwarded, and an encoded alias is still refused.
+      const create = (path: string) =>
+        fetchWorker(
+          new Request(`https://worker.test/api/runtime-credential-proxy/ingest${path}`, {
+            method: 'POST',
+            headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+            body: '{"sessionId":"kilo_proxy"}',
+          }),
+          env
+        );
+      expect((await create('/api/session')).status).toBe(200);
+      expect(resolve.mock.lastCall?.[2]).toBe('session-ingest');
+      expect(upstream).toHaveBeenCalledOnce();
+      for (const alias of ['/api/sessio%6e', '/api/%73ession', '/api/session%2f']) {
+        expect((await create(alias)).status).toBe(404);
+      }
+      expect(upstream).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('removes every adjacent prohibited header before injecting runtime credentials', async () => {
@@ -1404,6 +1812,53 @@ describe('server runtime credential proxy', () => {
     }
   );
 
+  it('forwards the organization browser policy for the session organization', async () => {
+    const env = createEnv();
+    env.SANDBOX_SESSION.get.mockReturnValue({
+      resolveRuntimeCredentialProxyGrant: vi.fn().mockResolvedValue({
+        token: 'https://api.kilo.ai:backing-token',
+        organizationId: 'org_proxy',
+        runtimeAuthorization: {
+          userId: 'usr_proxy',
+          authorizationId: '11111111-1111-4111-8111-111111111111',
+          resourceId: 'workspace_proxy',
+        },
+      }),
+    });
+    const policy = { browserControl: 'allow', browserAllowedOrigins: [] };
+    const upstream = vi.fn(async (request: Request) => {
+      expect(request.method).toBe('GET');
+      expect(request.url).toBe('https://api.kilo.ai/api/organizations/org_proxy/browser-policy');
+      await expect(
+        verifyRuntimeProxyAttestation({
+          value: request.headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
+          secret,
+          audience: 'kilo-api',
+          userId: 'usr_proxy',
+          authorizationId: '11111111-1111-4111-8111-111111111111',
+          resourceId: 'workspace_proxy',
+          bearer: 'https://api.kilo.ai:backing-token',
+        })
+      ).resolves.toBe(true);
+      return Response.json(policy);
+    });
+    vi.stubGlobal('fetch', upstream);
+    try {
+      const response = await fetchWorker(
+        new Request(
+          'https://worker.test/api/runtime-credential-proxy/backend/api/organizations/org_proxy/browser-policy',
+          { headers: { Authorization: `Bearer ${await handle()}` } }
+        ),
+        env
+      );
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual(policy);
+      expect(upstream).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('forwards allowlisted Exa requests with a kilo-gateway attestation', async () => {
     const env = createEnv();
     const backingToken = jwt.sign({ exp: 4_000_000_000 }, secret);
@@ -1491,7 +1946,8 @@ describe('server runtime credential proxy', () => {
       const token = jwt.sign({ exp: 4_000_000_000 }, secret);
       const binding = vi.fn(async (request: Request) => {
         expect(request.headers.get('Authorization')).toBe(`Bearer ${token}`);
-        expect(request.headers.get('X-Internal-Secret')).toBe('internal-secret');
+        // The binding's `props.caller` identifies the facade; no shared secret is forwarded.
+        expect(request.headers.get('X-Internal-Secret')).toBeNull();
         expect(request.headers.get('X-Kilo-Cloud-Agent-Session')).toBe('workspace_proxy');
         expect(request.headers.get('X-Kilo-Root-Session')).toBe(root);
         expect(request.headers.get('X-Kilo-Session-Scope-Protocol')).toBe('1');
@@ -1514,7 +1970,6 @@ describe('server runtime credential proxy', () => {
       });
       const env = Object.assign(createEnv(), {
         WORKER_URL: 'https://worker.test/runtime',
-        INTERNAL_API_SECRET_PROD: { get: async () => 'internal-secret' },
         SESSION_INGEST: { fetch: binding },
       });
       env.SANDBOX_SESSION.get.mockReturnValue({
@@ -1578,16 +2033,23 @@ describe('server runtime credential proxy', () => {
     }
   );
 
-  it('fails closed when scoped forwarding cannot obtain its internal secret', async () => {
+  it('forwards the scoped session call over the binding with no internal secret', async () => {
     const root = 'ses_12345678901234567890123456';
-    const binding = vi.fn();
+    const token = jwt.sign({ exp: 4_000_000_000 }, secret);
+    const readSecret = vi.fn(async () => 'internal-secret');
+    const binding = vi.fn(async (request: Request) => {
+      expect(request.headers.get('Authorization')).toBe(`Bearer ${token}`);
+      expect(request.headers.get('X-Internal-Secret')).toBeNull();
+      expect(request.headers.get('X-Kilo-Cloud-Agent-Session')).toBe('workspace_proxy');
+      return new Response('ok');
+    });
     const env = Object.assign(createEnv(), {
-      INTERNAL_API_SECRET_PROD: { get: async () => null },
+      INTERNAL_API_SECRET_PROD: { get: readSecret },
       SESSION_INGEST: { fetch: binding },
     });
     env.SANDBOX_SESSION.get.mockReturnValue({
       resolveRuntimeCredentialProxyGrant: vi.fn().mockResolvedValue({
-        token: jwt.sign({ exp: 4_000_000_000 }, secret),
+        token,
         runtimeAuthorization: {
           userId: 'usr_proxy',
           authorizationId: '11111111-1111-4111-8111-111111111111',
@@ -1604,13 +2066,15 @@ describe('server runtime credential proxy', () => {
           headers: {
             Authorization: `Bearer ${await handle(root)}`,
             'Content-Type': 'application/json',
+            'X-Internal-Secret': 'forged-secret',
           },
           body: JSON.stringify({ sessionId: 'ses_abcdefghijklmnopqrstuvwxyz' }),
         }),
         env
       );
-      expect(response.status).toBe(502);
-      expect(binding).not.toHaveBeenCalled();
+      expect(response.status).toBe(200);
+      expect(binding).toHaveBeenCalledTimes(1);
+      expect(readSecret).not.toHaveBeenCalled();
       expect(upstream).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
@@ -1887,6 +2351,20 @@ describe('server runtime credential proxy', () => {
 });
 
 describe('server /kilo facade route', () => {
+  it('admits a valid legacy bearer before facade dispatch', async () => {
+    const env = createEnv();
+    const facadeFetch = vi.fn(async () => new Response('[]'));
+    env.USER_KILO_FACADE.get.mockReturnValue({ fetch: facadeFetch });
+    const response = await fetchWorker(
+      new Request('http://worker.test/kilo/session', {
+        headers: { Authorization: `Bearer ${signKiloToken('usr_facade')}` },
+      }),
+      env
+    );
+    expect(response.status).toBe(200);
+    expect(facadeFetch).toHaveBeenCalledTimes(1);
+  });
+
   for (const path of ['/kilo', '/kilo/event', '/kilo/cloud-agent/event']) {
     it(`returns 401 before facade dispatch when auth is missing for ${path}`, async () => {
       const env = createEnv();
@@ -1998,6 +2476,102 @@ describe('server /kilo facade route', () => {
     expect(request.headers.get('cookie')).toBe('session=secret');
     expect(request.headers.get('x-kilo-facade-user-id')).toBe('usr_attacker');
     expect(request.headers.get('x-kilo-facade-auth-token')).toBe('attacker-token');
+  });
+});
+
+describe('server /internal/* credential mode', () => {
+  const routes: Array<[string, string]> = [
+    ['GET', '/internal/code-review/billing/user/usr_1'],
+    ['GET', '/internal/containers/billing/user/usr_1/standard-1'],
+    ['POST', '/internal/streams/close'],
+    ['POST', '/internal/widgets/approval-key'],
+  ];
+
+  it.each(routes)('%s %s refuses the shared secret under sts-only', async (method, path) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const env = {
+      ...createEnv(),
+      ENVIRONMENT: 'production',
+      STS_ENVIRONMENT: 'production',
+    };
+    const response = await fetchWorker(
+      new Request(`http://worker.test${path}`, {
+        method,
+        headers: { 'x-internal-api-key': 'test-internal-secret' },
+      }),
+      env
+    );
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toContain(
+      'resource_metadata="https://cloud-agent-next.kilosessions.ai/.well-known/oauth-protected-resource/internal"'
+    );
+    expect(getPgDbMock).not.toHaveBeenCalled();
+  });
+
+  it('routes the challenge metadata URL to the scoped STS metadata of the enabled guards', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const env = {
+      ...createEnv(),
+      STS_ENVIRONMENT: 'production',
+    };
+    const challenge = await fetchWorker(
+      new Request('http://worker.test/internal/streams/close', {
+        method: 'POST',
+        headers: { 'x-kilo-service-authorization': 'Bearer not-a-token' },
+      }),
+      env
+    );
+    const metadataUrl = /resource_metadata="([^"]+)"/.exec(
+      challenge.headers.get('www-authenticate') ?? ''
+    )?.[1];
+    expect(metadataUrl).toBe(
+      'https://cloud-agent-next.kilosessions.ai/.well-known/oauth-protected-resource/internal'
+    );
+
+    const metadata = await fetchWorker(new Request(metadataUrl ?? ''), env);
+    expect(metadata.status).toBe(200);
+    expect(metadata.headers.get('cache-control')).toBe('public, max-age=300');
+    await expect(metadata.json()).resolves.toEqual({
+      resource: 'https://cloud-agent-next.kilosessions.ai/internal',
+      authorization_servers: ['https://sts.kilo-sts.dev'],
+      scopes_supported: [
+        'cloud-agent-next:code-review-billing.read',
+        'cloud-agent-next:container-billing.read',
+        'cloud-agent-next:byoc.aws-setup',
+        'cloud-agent-next:streams.close',
+        'cloud-agent-next:widget-approval-key.read',
+        'cloud-agent-next:session.prepare',
+        'cloud-agent-next:session.update',
+        'cloud-agent-next:session.cleanup',
+        'cloud-agent-next:balance.bypass',
+      ],
+    });
+  });
+
+  it('serves STS metadata only for a configured environment, and never at the root user-metadata path', async () => {
+    const metadata =
+      'https://cloud-agent-next.kilosessions.ai/.well-known/oauth-protected-resource';
+    const legacy = await fetchWorker(new Request(`${metadata}/internal`), createEnv());
+    expect(legacy.status).toBe(404);
+    // An explicit local issuer opens the loopback resource and names that same issuer.
+    const local = await fetchWorker(new Request(`${metadata}/internal`), {
+      ...createEnv(),
+      ENVIRONMENT: 'development',
+      STS_ENVIRONMENT: 'development',
+      STS_ISSUER: 'http://localhost:8825',
+    });
+    expect(local.status).toBe(200);
+    expect(await local.json()).toMatchObject({
+      resource: 'http://localhost:8794/internal',
+      authorization_servers: ['http://localhost:8825'],
+    });
+    const root = await fetchWorker(new Request(metadata), {
+      ...createEnv(),
+      ENVIRONMENT: 'production',
+      STS_ENVIRONMENT: 'production',
+    });
+    expect(root.status).toBe(404);
   });
 });
 
@@ -2329,6 +2903,21 @@ describe('server /internal/widgets/approval-key', () => {
     expect(getPendingInteractions).not.toHaveBeenCalled();
   });
 
+  it.each([{ caller: 'kilo-code-review-worker' }, { caller: 'web' }, {}])(
+    'does not treat binding props as the widget service credential: %j',
+    async props => {
+      const { env, getPendingInteractions } = envWithPending([{ id: 'per_widget_1' }]);
+      const response = await worker.fetch(
+        approvalKeyRequest(body, null),
+        env as unknown as Env,
+        { props } as ExecutionContext
+      );
+      expect(response.status).toBe(401);
+      expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
+      expect(getPendingInteractions).not.toHaveBeenCalled();
+    }
+  );
+
   it.each([
     { ...body, organizationId: undefined },
     { ...body, kiloSessionId: 'not-a-kilo-session' },
@@ -2580,6 +3169,582 @@ describe('server /sandbox-terminal', () => {
 });
 
 describe('server control log routes', () => {
+  const identity = {
+    sandboxId: 'sandbox_test',
+    allocationId: 'allocation_test',
+    wrapperInstanceId: '0fce125c-54a3-4143-b503-b7775c4d2135',
+  };
+  const batchId = '5886f962-cc33-43f7-bd94-a31c0ed6c13b';
+  const batchPath = `/sandbox-transfer/${identity.sandboxId}/${identity.allocationId}/${identity.wrapperInstanceId}/logs/${batchId}`;
+  const batchFor = (records: unknown[]) => ({
+    version: 1,
+    sequence: 0,
+    droppedRecords: 0,
+    records,
+  });
+  const upload = (records: unknown[], put: ReturnType<typeof vi.fn>) =>
+    fetchWorker(
+      new Request(`http://worker.test${batchPath}`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${mintSandboxTransferGrant(identity, ['logs'], secret).grant}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(batchFor(records)),
+      }),
+      Object.assign(createEnv(), { R2_BUCKET: { put } })
+    );
+
+  it('projects only allowlisted board fields on a new write and not on replay', async () => {
+    const sessionId = 'workspace_test';
+    const outcomes = [
+      ['initial_discriminator_aborted', 'failed'],
+      ['startup_retry', 'retry_scheduled'],
+      ['recovered', 'completed'],
+      ['unsupported', 'completed'],
+      ['readiness_failed', 'failed'],
+      ['retry_failed', 'failed'],
+    ];
+    const records = outcomes.map(([boardRead, phase]) => ({
+      timestamp: 100,
+      event: 'control.request',
+      fields: {
+        phase,
+        boardRead,
+        elapsedMs: 12,
+        sessionId,
+        kiloSessionId: 'ses_test',
+        statusCode: 400,
+        detail: 'synthetic',
+      },
+    }));
+    const batch = [
+      ...records,
+      {
+        timestamp: 100,
+        event: 'wrapper.lifecycle',
+        fields: { phase: 'ready', boardRead: 'recovered' },
+      },
+    ];
+    const put = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        expect(loggerWithFieldsMock).not.toHaveBeenCalled();
+        return {};
+      })
+      .mockResolvedValueOnce(null);
+
+    expect((await upload(batch, put)).status).toBe(204);
+    expect((await upload(batch, put)).status).toBe(204);
+    expect(put.mock.calls).toEqual(
+      Array.from({ length: 2 }, () => [
+        `logs/control/${identity.sandboxId}/${identity.allocationId}/${identity.wrapperInstanceId}/${batchId}.json`,
+        expect.any(String),
+        {
+          onlyIf: { etagDoesNotMatch: '*' },
+          httpMetadata: { contentType: 'application/json' },
+          customMetadata: { sequence: '0' },
+        },
+      ])
+    );
+    expect(JSON.parse(put.mock.calls[0]?.[1])).toEqual(batchFor(batch));
+    expect(loggerWithFieldsMock.mock.calls).toEqual(
+      outcomes.map(([boardRead]) => [
+        {
+          logTag: 'agent_board_startup',
+          boardRead,
+          elapsedMs: 12,
+          sessionId,
+          sandboxId: identity.sandboxId,
+        },
+      ])
+    );
+    expect(loggerInfoMock.mock.calls).toEqual([
+      ['Agent board startup read'],
+      ['Agent board startup read'],
+    ]);
+    expect(loggerWarnMock.mock.calls).toEqual(
+      Array.from({ length: 4 }, () => ['Agent board startup read'])
+    );
+    expect(loggerErrorMock).not.toHaveBeenCalled();
+  });
+
+  it('projects quiet drain inventory records with bounded fields only on a new write', async () => {
+    const sessionId = 'workspace_test';
+    const kiloSessionId = 'ses_test';
+    const messageId = 'message_fixture_1';
+    const records = [
+      {
+        timestamp: 100,
+        event: 'session.execution',
+        fields: {
+          phase: 'background_inventory',
+          status: 'ok',
+          sessionId,
+          kiloSessionId,
+          messageId,
+          attemptId: '11111111-1111-4111-8111-111111111111',
+          observation: 'best_effort',
+          runningJobs: 2,
+          shellJobs: 1,
+          subagentJobs: 1,
+          sessionsInTree: 2,
+          waits: 1,
+          atLimit: true,
+          detail: 'synthetic',
+        },
+      },
+      {
+        timestamp: 100,
+        event: 'session.execution',
+        fields: {
+          phase: 'background_inventory',
+          status: 'timeout',
+          sessionId,
+          kiloSessionId,
+          messageId,
+        },
+      },
+      {
+        timestamp: 100,
+        event: 'session.execution',
+        fields: {
+          phase: 'background_inventory',
+          status: 'error',
+          errorKind: 'rejected',
+          sessionId,
+          kiloSessionId,
+          messageId,
+        },
+      },
+      {
+        timestamp: 100,
+        event: 'session.execution',
+        fields: {
+          phase: 'background_inventory',
+          status: 'unavailable',
+          sessionId,
+          kiloSessionId,
+          messageId,
+        },
+      },
+      {
+        timestamp: 100,
+        event: 'session.execution',
+        fields: { phase: 'session_outcome', status: 'completed', sessionId },
+      },
+    ];
+    const put = vi.fn().mockResolvedValueOnce({}).mockResolvedValueOnce(null);
+
+    expect((await upload(records, put)).status).toBe(204);
+    expect((await upload(records, put)).status).toBe(204);
+    expect(loggerWithFieldsMock.mock.calls).toEqual([
+      [
+        {
+          logTag: 'quiet_drain_inventory',
+          sessionId,
+          kiloSessionId,
+          messageId,
+          status: 'ok',
+          attemptId: '11111111-1111-4111-8111-111111111111',
+          observation: 'best_effort',
+          runningJobs: 2,
+          shellJobs: 1,
+          subagentJobs: 1,
+          sessionsInTree: 2,
+          waits: 1,
+          atLimit: true,
+          sandboxId: identity.sandboxId,
+        },
+      ],
+      [
+        {
+          logTag: 'quiet_drain_inventory',
+          sessionId,
+          kiloSessionId,
+          messageId,
+          status: 'timeout',
+          sandboxId: identity.sandboxId,
+        },
+      ],
+      [
+        {
+          logTag: 'quiet_drain_inventory',
+          sessionId,
+          kiloSessionId,
+          messageId,
+          status: 'error',
+          errorKind: 'rejected',
+          sandboxId: identity.sandboxId,
+        },
+      ],
+      [
+        {
+          logTag: 'quiet_drain_inventory',
+          sessionId,
+          kiloSessionId,
+          messageId,
+          status: 'unavailable',
+          sandboxId: identity.sandboxId,
+        },
+      ],
+    ]);
+    expect(loggerWarnMock.mock.calls).toEqual(
+      Array.from({ length: 4 }, () => ['Quiet drain background inventory'])
+    );
+    expect(loggerErrorMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects inventory records that carry content fields before storage or logging', async () => {
+    const put = vi.fn();
+    const response = await upload(
+      [
+        {
+          timestamp: 100,
+          event: 'session.execution',
+          fields: {
+            phase: 'background_inventory',
+            status: 'ok',
+            sessionId: 'workspace_test',
+            kiloSessionId: 'ses_test',
+            messageId: 'message_fixture_1',
+            observation: 'best_effort',
+            runningJobs: 1,
+            shellJobs: 1,
+            subagentJobs: 0,
+            sessionsInTree: 1,
+            waits: 0,
+            atLimit: false,
+            command: 'synthetic command',
+          },
+        },
+      ],
+      put
+    );
+    expect(response.status).toBe(400);
+    expect(put).not.toHaveBeenCalled();
+    expect(loggerWithFieldsMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects inventory records whose attemptId is free text', async () => {
+    const put = vi.fn();
+    const response = await upload(
+      [
+        {
+          timestamp: 100,
+          event: 'session.execution',
+          fields: {
+            phase: 'background_inventory',
+            status: 'ok',
+            sessionId: 'workspace_test',
+            kiloSessionId: 'ses_test',
+            messageId: 'message_fixture_1',
+            attemptId: 'private attempt text',
+            observation: 'best_effort',
+            runningJobs: 1,
+            shellJobs: 1,
+            subagentJobs: 0,
+            sessionsInTree: 1,
+            waits: 0,
+            atLimit: false,
+          },
+        },
+      ],
+      put
+    );
+    expect(response.status).toBe(400);
+    expect(put).not.toHaveBeenCalled();
+    expect(loggerWithFieldsMock).not.toHaveBeenCalled();
+  });
+
+  it('accepts old batches and preserves owned-process projection', async () => {
+    const put = vi.fn().mockResolvedValue({});
+    expect(
+      (
+        await upload(
+          [
+            { timestamp: 100, event: 'control.request', fields: { phase: 'completed' } },
+            {
+              timestamp: 100,
+              event: 'session.task',
+              fields: {
+                phase: 'failed',
+                stage: 'process_cleanup',
+                ok: false,
+                sessionId: 'workspace_test',
+              },
+            },
+          ],
+          put
+        )
+      ).status
+    ).toBe(204);
+    expect(put).toHaveBeenCalledOnce();
+    expect(loggerWithFieldsMock.mock.calls).toEqual([
+      [
+        {
+          logTag: 'owned_process_unreaped',
+          sessionId: 'workspace_test',
+          sandboxId: identity.sandboxId,
+        },
+      ],
+    ]);
+    expect(loggerErrorMock).toHaveBeenCalledOnce();
+    expect(loggerInfoMock).not.toHaveBeenCalled();
+    expect(loggerWarnMock).not.toHaveBeenCalled();
+  });
+
+  it('projects a preparation failure with its step and subtype', async () => {
+    const put = vi.fn().mockResolvedValue({});
+    expect(
+      (
+        await upload(
+          [
+            { timestamp: 100, event: 'wrapper.lifecycle', fields: { phase: 'starting' } },
+            {
+              timestamp: 101,
+              event: 'wrapper.lifecycle',
+              fields: {
+                phase: 'prepare_failed',
+                preparationStep: 'clone',
+                subtype: 'git_authentication_failed',
+              },
+            },
+          ],
+          put
+        )
+      ).status
+    ).toBe(204);
+    expect(loggerWithFieldsMock.mock.calls).toEqual([
+      [
+        {
+          logTag: 'wrapper_prepare_failed',
+          sandboxId: identity.sandboxId,
+          preparationStep: 'clone',
+          subtype: 'git_authentication_failed',
+        },
+      ],
+    ]);
+    expect(loggerWarnMock).toHaveBeenCalledExactlyOnceWith('Wrapper preparation failed');
+  });
+
+  it.each([
+    {
+      outcome: 'recovered',
+      kind: 'http',
+      status: 500,
+      level: 'info',
+    },
+    {
+      outcome: 'cancelled',
+      kind: 'network',
+      status: undefined,
+      level: 'info',
+    },
+    {
+      outcome: 'unresolved',
+      kind: 'http',
+      status: 500,
+      level: 'warn',
+    },
+    {
+      outcome: 'restart_failed',
+      kind: 'network',
+      status: undefined,
+      level: 'warn',
+    },
+    {
+      outcome: 'delivery_failed',
+      kind: 'http',
+      status: 500,
+      level: 'warn',
+    },
+  ] as const)(
+    'projects a catalog recovery outcome with subtype: $outcome',
+    async ({ outcome, kind, status, level }) => {
+      const put = vi.fn().mockResolvedValue({});
+      expect(
+        (
+          await upload(
+            [
+              {
+                timestamp: 100,
+                event: 'wrapper.lifecycle',
+                fields: {
+                  phase: 'catalog_recovery',
+                  catalogRecoveryOutcome: outcome,
+                  catalogFailureKind: kind,
+                  ...(status === undefined ? {} : { catalogFailureStatus: status }),
+                  sessionId: 'workspace_test',
+                  kiloSessionId: 'ses_test',
+                },
+              },
+            ],
+            put
+          )
+        ).status
+      ).toBe(204);
+      expect(loggerWithFieldsMock.mock.calls).toEqual([
+        [
+          {
+            logTag: 'kilo_catalog_recovery',
+            catalogRecoveryOutcome: outcome,
+            catalogFailureKind: kind,
+            ...(status === undefined ? {} : { catalogFailureStatus: status }),
+            sessionId: 'workspace_test',
+            kiloSessionId: 'ses_test',
+            sandboxId: identity.sandboxId,
+          },
+        ],
+      ]);
+      const logger = level === 'info' ? loggerInfoMock : loggerWarnMock;
+      expect(logger).toHaveBeenCalledExactlyOnceWith('Kilo catalog recovery outcome');
+    }
+  );
+
+  it.each([
+    { phase: 'failed', boardRead: 'unknown' },
+    { phase: 'failed', boardRead: 'retry_failed', rawBody: 'synthetic' },
+    { phase: 'completed', boardRead: 'recovered', sessionId: 'not validated!' },
+  ])('rejects invalid board diagnostics before storage or logging: %j', async fields => {
+    const put = vi.fn();
+    expect((await upload([{ timestamp: 100, event: 'control.request', fields }], put)).status).toBe(
+      400
+    );
+    expect(put).not.toHaveBeenCalled();
+    expect(loggerWithFieldsMock).not.toHaveBeenCalled();
+  });
+
+  it('does not project board diagnostics if storage fails and counts one failure', async () => {
+    const put = vi.fn().mockRejectedValue(new Error('Storage unavailable'));
+    expect(
+      (
+        await upload(
+          [
+            {
+              timestamp: 100,
+              event: 'control.request',
+              fields: { phase: 'completed', boardRead: 'recovered' },
+            },
+          ],
+          put
+        )
+      ).status
+    ).toBe(503);
+    expect(put).toHaveBeenCalledOnce();
+    expect(loggerWithFieldsMock).not.toHaveBeenCalledWith(
+      expect.objectContaining({ logTag: 'agent_board_startup' })
+    );
+    expect(loggerWithFieldsMock).toHaveBeenCalledExactlyOnceWith({
+      kind: 'batch',
+      bytes: expect.any(Number),
+      elapsedMs: expect.any(Number),
+      putMs: expect.any(Number),
+      clientAborted: false,
+      reason: 'unclassified',
+    });
+    expect(
+      loggerErrorMock.mock.calls.filter(([event]) => event === CONTROL_LOG_STORE_FAILED)
+    ).toHaveLength(1);
+  });
+
+  it('classifies a documented R2 error and does not copy the message', async () => {
+    const put = vi
+      .fn()
+      .mockRejectedValue(
+        new Error('put: We encountered an internal error. Please try again. (10001)')
+      );
+    const body = new Uint8Array([1, 2, 3, 4]);
+    const response = await fetchWorker(
+      new Request(
+        `http://worker.test/sandbox-transfer/${identity.sandboxId}/${identity.allocationId}/${identity.wrapperInstanceId}/logs/files.tar.gz`,
+        {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${mintSandboxTransferGrant(identity, ['logs'], secret).grant}`,
+            'Content-Type': 'application/gzip',
+            'Content-Length': String(body.byteLength),
+          },
+          body,
+        }
+      ),
+      Object.assign(createEnv(), { R2_BUCKET: { put } })
+    );
+
+    expect(response.status).toBe(503);
+    expect(put).toHaveBeenCalledOnce();
+    expect(loggerWithTagsMock).toHaveBeenCalledWith({ path: 'control-log-upload' });
+    expect(loggerWithFieldsMock).toHaveBeenCalledExactlyOnceWith({
+      kind: 'archive',
+      bytes: body.byteLength,
+      elapsedMs: expect.any(Number),
+      putMs: expect.any(Number),
+      clientAborted: false,
+      reason: 'r2_10001',
+      errorCode: 10001,
+    });
+    expect(
+      loggerErrorMock.mock.calls.filter(([event]) => event === CONTROL_LOG_STORE_FAILED)
+    ).toHaveLength(1);
+  });
+
+  it('projects only valid terminal failure fields after first storage', async () => {
+    const put = vi
+      .fn()
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error('unavailable'));
+    const env = Object.assign(createEnv(), { R2_BUCKET: { put } });
+    const identity = {
+      sandboxId: 'sandbox_test',
+      allocationId: 'allocation_test',
+      wrapperInstanceId: crypto.randomUUID(),
+    };
+    const batchId = crypto.randomUUID();
+    const authorization = `Bearer ${mintSandboxTransferGrant(identity, ['logs'], secret).grant}`;
+    const fields = { terminalFailureCode: 'snapshot_failed', statusCode: 503 };
+    async function upload(terminalFields: Record<string, unknown>, auth = authorization) {
+      return fetchWorker(
+        new Request(
+          `http://worker.test/sandbox-transfer/${identity.sandboxId}/${identity.allocationId}/${identity.wrapperInstanceId}/logs/${batchId}`,
+          {
+            method: 'PUT',
+            headers: { Authorization: auth, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              version: 1,
+              sequence: 0,
+              droppedRecords: 0,
+              records: [
+                { timestamp: 100, event: 'wrapper.lifecycle', fields: { phase: 'starting' } },
+                { timestamp: 101, event: 'control.terminal', fields: terminalFields },
+              ],
+            }),
+          }
+        ),
+        env
+      );
+    }
+
+    expect((await upload(fields, 'Bearer invalid')).status).toBe(401);
+    expect((await upload({ ...fields, sessionId: 'session-1' })).status).toBe(400);
+    expect((await upload({ ...fields, terminalFailureCode: 'unknown' })).status).toBe(400);
+    expect(put).not.toHaveBeenCalled();
+    expect(loggerWarnMock).not.toHaveBeenCalledWith('cloud_agent_terminal_wrapper_failure');
+    expect((await upload(fields)).status).toBe(204);
+    expect((await upload(fields)).status).toBe(204);
+    expect((await upload(fields)).status).toBe(503);
+    expect(
+      loggerWarnMock.mock.calls.filter(
+        ([event]) => event === 'cloud_agent_terminal_wrapper_failure'
+      )
+    ).toHaveLength(1);
+    expect(loggerWithFieldsMock).toHaveBeenCalledWith({
+      code: 'snapshot_failed',
+      statusCode: 503,
+    });
+    expect(put).toHaveBeenCalledTimes(3);
+  });
+
   it('accepts a log-only grant without touching sandbox liveness', async () => {
     const env = Object.assign(createEnv(), { R2_BUCKET: { put: vi.fn().mockResolvedValue(null) } });
     const identity = {
@@ -2612,6 +3777,83 @@ describe('server control log routes', () => {
     expect(env.R2_BUCKET.put).toHaveBeenCalledOnce();
     expect(env.SANDBOX_CONTROL.getByName).not.toHaveBeenCalled();
     expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
+  });
+
+  it('accepts a scoped transfer grant and the legacy alias', async () => {
+    const identity = {
+      sandboxId: 'sandbox_test',
+      allocationId: 'allocation_test',
+      wrapperInstanceId: '0fce125c-54a3-4143-b503-b7775c4d2135',
+    };
+    const batchId = '5886f962-cc33-43f7-bd94-a31c0ed6c13b';
+    const body = JSON.stringify({
+      version: 1,
+      sequence: 0,
+      droppedRecords: 0,
+      records: [{ timestamp: 100, event: 'wrapper.lifecycle', fields: { phase: 'starting' } }],
+    });
+    for (const [route, authorization] of [
+      [
+        `/sandbox-transfer/${identity.sandboxId}/${identity.allocationId}/${identity.wrapperInstanceId}/logs/${batchId}`,
+        `Bearer ${mintSandboxTransferGrant(identity, ['logs'], secret).grant}`,
+      ],
+      [
+        `/sandbox-logs/${identity.sandboxId}/${identity.allocationId}/${identity.wrapperInstanceId}/${batchId}`,
+        `Bearer ${mintSandboxTransferGrant(identity, ['logs', 'workspace_artifacts'], secret).grant}`,
+      ],
+      [
+        `/sandbox-transfer/${identity.sandboxId}/${identity.allocationId}/${identity.wrapperInstanceId}/logs/${batchId}`,
+        `Bearer ${mintControlLogUploadGrant(identity, secret)}`,
+      ],
+    ] as const) {
+      const env = Object.assign(createEnv(), {
+        R2_BUCKET: { put: vi.fn().mockResolvedValue(null) },
+      });
+      const response = await fetchWorker(
+        new Request(`http://worker.test${route}`, {
+          method: 'PUT',
+          headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+          body,
+        }),
+        env
+      );
+      expect(response.status).toBe(204);
+      expect(env.SANDBOX_CONTROL.getByName).not.toHaveBeenCalled();
+    }
+  });
+
+  it('rejects a transfer grant without the logs scope', async () => {
+    const env = Object.assign(createEnv(), { R2_BUCKET: { put: vi.fn() } });
+    const identity = {
+      sandboxId: 'sandbox_test',
+      allocationId: 'allocation_test',
+      wrapperInstanceId: '0fce125c-54a3-4143-b503-b7775c4d2135',
+    };
+    const response = await fetchWorker(
+      new Request(
+        `http://worker.test/sandbox-transfer/${identity.sandboxId}/${identity.allocationId}/${identity.wrapperInstanceId}/logs/5886f962-cc33-43f7-bd94-a31c0ed6c13b`,
+        {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${
+              mintSandboxTransferGrant(identity, ['workspace_artifacts'], secret).grant
+            }`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            version: 1,
+            sequence: 0,
+            droppedRecords: 0,
+            records: [
+              { timestamp: 100, event: 'wrapper.lifecycle', fields: { phase: 'starting' } },
+            ],
+          }),
+        }
+      ),
+      env
+    );
+    expect(response.status).toBe(403);
+    expect(env.R2_BUCKET.put).not.toHaveBeenCalled();
   });
 
   it('does not expose log archives over HTTP', async () => {
@@ -2721,7 +3963,7 @@ describe('server preview host dispatch', () => {
   it('routes a preview hostname away from /health, /trpc and /terminal', async () => {
     const env = previewEnv('preview.test');
     for (const path of ['/health', '/trpc/anything', '/terminal']) {
-      const response = await fetchWorker(new Request(`http://${HOST}${path}`), env);
+      const response = await fetchWorker(new Request(`https://${HOST}${path}`), env);
       expect(response.status).toBe(401);
     }
   });
@@ -2729,7 +3971,7 @@ describe('server preview host dispatch', () => {
   it('serves a preview-host /terminal WebSocket upgrade from the preview path', async () => {
     const env = previewEnv('preview.test');
     const response = await fetchWorker(
-      new Request(`http://${HOST}/terminal`, {
+      new Request(`https://${HOST}/terminal`, {
         headers: { Upgrade: 'websocket', Connection: 'Upgrade' },
       }),
       env
@@ -2741,16 +3983,33 @@ describe('server preview host dispatch', () => {
   it('serves a preview-host /stream request from the preview path', async () => {
     const env = previewEnv('preview.test');
     const response = await fetchWorker(
-      new Request(`http://${HOST}/stream?cloudAgentSessionId=${PREVIEW_SESSION_ID}`),
+      new Request(`https://${HOST}/stream?cloudAgentSessionId=${PREVIEW_SESSION_ID}`),
       env
     );
     expect(response.status).toBe(401);
     await expect(response.text()).resolves.toBe(PREVIEW_SESSION_MISSING_TEXT);
   });
 
+  it('serves a preview-host tunnel path from the preview route, never from tunnel admission', async () => {
+    const env = previewEnv('preview.test');
+    const path = `https://${HOST}/sandbox-preview-tunnel/sbx_test`;
+    const upgrade = await fetchWorker(
+      new Request(path, {
+        headers: { Upgrade: 'websocket', Connection: 'Upgrade', Authorization: 'Bearer x' },
+      }),
+      env
+    );
+    expect(upgrade.status).toBe(403);
+    await expect(upgrade.text()).resolves.toBe('Cross-origin preview request rejected');
+    const plain = await fetchWorker(new Request(path), env);
+    expect(plain.status).toBe(401);
+    await expect(plain.text()).resolves.toBe(PREVIEW_SESSION_MISSING_TEXT);
+    expect(env.SANDBOX_CONTROL.getByName).not.toHaveBeenCalled();
+  });
+
   it('serves the preview reserved path from the preview route', async () => {
     const env = previewEnv('preview.test');
-    const response = await fetchWorker(new Request(`http://${HOST}/.kilo-preview/other`), env);
+    const response = await fetchWorker(new Request(`https://${HOST}/.kilo-preview/other`), env);
     expect(response.status).toBe(404);
   });
 
@@ -2772,7 +4031,7 @@ describe('server preview host dispatch', () => {
     expect(workerHost.status).toBe(401);
     expect(workerHost.headers.get('cache-control')).toBe('no-store');
 
-    const previewHost = await fetchWorker(new Request(`http://${HOST}/preview/open`), env);
+    const previewHost = await fetchWorker(new Request(`https://${HOST}/preview/open`), env);
     expect(previewHost.status).toBe(401);
     expect(previewHost.headers.get('cache-control')).toBeNull();
   });
@@ -2785,10 +4044,28 @@ describe('server code-review billing status', () => {
     expect((await fetchWorker(new Request(path), createEnv())).status).toBe(401);
   });
 
-  it.each(['paid', 'shadow'] as const)('uses the meter decision: %s', async mode => {
+  it.each([
+    {
+      policy: 'charged',
+      admitted: true,
+      expected: { enabled: true, policy: 'charged', admitted: true, placement: 'dedicated' },
+    },
+    {
+      policy: 'exempt',
+      admitted: true,
+      expected: { enabled: false, policy: 'exempt', admitted: true, placement: 'dedicated' },
+    },
+    {
+      policy: 'shadow',
+      admitted: false,
+      expected: { enabled: false, policy: 'shadow', admitted: false, placement: 'dedicated' },
+    },
+  ])('uses the meter policy decision: %j', async admission => {
     const env = createEnv();
-    const getBillingMode = vi.fn().mockResolvedValue(mode);
-    env.CONTAINER_USAGE_METER = { getBillingMode };
+    const getBillingPolicy = vi
+      .fn()
+      .mockResolvedValue({ policy: admission.policy, admitted: admission.admitted });
+    env.CONTAINER_USAGE_METER = { getBillingPolicy };
     const response = await fetchWorker(
       new Request(path, {
         headers: { 'x-internal-api-key': 'test-internal-secret' },
@@ -2797,8 +4074,8 @@ describe('server code-review billing status', () => {
     );
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
-    await expect(response.json()).resolves.toEqual({ enabled: mode === 'paid' });
-    expect(getBillingMode).toHaveBeenCalledWith({
+    await expect(response.json()).resolves.toEqual(admission.expected);
+    expect(getBillingPolicy).toHaveBeenCalledWith({
       service: 'cloud-agent-next-sandbox-containers-code-review',
       subject: { type: 'user', id: 'oauth/provider/user' },
     });
@@ -2813,6 +4090,77 @@ describe('server code-review billing status', () => {
     );
     expect(response.status).toBe(400);
   });
+
+  it('rejects an unknown allocation query', async () => {
+    const response = await fetchWorker(
+      new Request(`${path}?allocation=unknown-size`, {
+        headers: { 'x-internal-api-key': 'test-internal-secret' },
+      }),
+      createEnv()
+    );
+    expect(response.status).toBe(400);
+  });
+
+  it('reports eligible BYOC placement without consulting the container policy', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const env = createEnv();
+    const getBillingPolicy = vi.fn();
+    Object.assign(env, {
+      BYOC_AWS_IDS: 'org:*',
+      CONTAINER_USAGE_METER: { getBillingPolicy },
+    });
+    fetchAwsByocConnectionMock.mockResolvedValue({
+      organizationId,
+      credentialId: '22222222-2222-4222-8222-222222222222',
+      setupStatus: 'ready',
+      credentialsEncrypted: {},
+    });
+    const response = await fetchWorker(
+      new Request(
+        `http://worker.test/internal/code-review/billing/org/${organizationId}?allocation=aws-ec2-8g`,
+        { headers: { 'x-internal-api-key': 'test-internal-secret' } }
+      ),
+      env
+    );
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      enabled: false,
+      policy: 'exempt',
+      admitted: true,
+      placement: 'byoc',
+    });
+    expect(getBillingPolicy).not.toHaveBeenCalled();
+  });
+
+  it('reports the dedicated container policy when a saved BYOC allocation falls back', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const env = createEnv();
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'charged', admitted: true });
+    Object.assign(env, {
+      BYOC_AWS_IDS: 'org:*',
+      CONTAINER_USAGE_METER: { getBillingPolicy },
+    });
+    fetchAwsByocConnectionMock.mockRejectedValue(new Error('not ready'));
+    const response = await fetchWorker(
+      new Request(
+        `http://worker.test/internal/code-review/billing/org/${organizationId}?allocation=aws-ec2-8g`,
+        { headers: { 'x-internal-api-key': 'test-internal-secret' } }
+      ),
+      env
+    );
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      enabled: true,
+      policy: 'charged',
+      admitted: true,
+      placement: 'dedicated',
+    });
+    expect(getBillingPolicy).toHaveBeenCalledWith({
+      service: 'cloud-agent-next-sandbox-containers-code-review',
+      subject: { type: 'org', id: organizationId },
+    });
+    expect(getBillingPolicy).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('server containers billing status', () => {
@@ -2824,346 +4172,499 @@ describe('server containers billing status', () => {
     expect((await fetchWorker(new Request(path), createEnv())).status).toBe(401);
   });
 
-  it.each(['paid', 'shadow'] as const)(
-    'reports the meter decision for the instance service: %s',
-    async mode => {
-      const env = createEnv();
-      const getBillingMode = vi.fn().mockResolvedValue(mode);
-      env.CONTAINER_USAGE_METER = { getBillingMode };
-      const response = await fetchWorker(new Request(path, { headers }), env);
-      expect(response.status).toBe(200);
-      expect(response.headers.get('Cache-Control')).toBe('no-store');
-      await expect(response.json()).resolves.toEqual({ billingMode: mode });
-      expect(getBillingMode).toHaveBeenCalledWith({
-        service: 'cloud-agent-next-sandbox-containers-standard4',
-        subject: { type: 'user', id: 'oauth/provider/user' },
-      });
-    }
-  );
+  it.each([
+    {
+      policy: 'charged',
+      admitted: true,
+      expected: { billingMode: 'paid', policy: 'charged', admitted: true },
+    },
+    {
+      policy: 'exempt',
+      admitted: true,
+      expected: { billingMode: 'shadow', policy: 'exempt', admitted: true },
+    },
+    {
+      policy: 'shadow',
+      admitted: false,
+      expected: { billingMode: 'shadow', policy: 'shadow', admitted: false },
+    },
+  ])('reports the meter policy decision for the instance service: %j', async admission => {
+    const env = createEnv();
+    const getBillingPolicy = vi
+      .fn()
+      .mockResolvedValue({ policy: admission.policy, admitted: admission.admitted });
+    env.CONTAINER_USAGE_METER = { getBillingPolicy };
+    const response = await fetchWorker(new Request(path, { headers }), env);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual(admission.expected);
+    expect(getBillingPolicy).toHaveBeenCalledWith({
+      service: 'cloud-agent-next-sandbox-containers-standard4',
+      subject: { type: 'user', id: 'oauth/provider/user' },
+    });
+  });
 
   it.each([
     ['owner type', path.replace('/user/', '/bot/')],
     ['instance size', path.replace('/standard-4', '/standard-9')],
   ])('rejects an invalid %s', async (_field, url) => {
     const env = createEnv();
-    const getBillingMode = vi.fn();
-    env.CONTAINER_USAGE_METER = { getBillingMode };
+    const getBillingPolicy = vi.fn();
+    env.CONTAINER_USAGE_METER = { getBillingPolicy };
     expect((await fetchWorker(new Request(url, { headers }), env)).status).toBe(400);
-    expect(getBillingMode).not.toHaveBeenCalled();
+    expect(getBillingPolicy).not.toHaveBeenCalled();
   });
 });
 
-describe('server /internal/byoc/vercel-enrollment/:organizationId', () => {
-  const organizationId = '11111111-1111-4111-8111-111111111111';
-
-  it('rejects enrollment requests without the internal API key', async () => {
-    const env = createEnv();
-
-    const response = await fetchWorker(
-      new Request(`http://worker.test/internal/byoc/vercel-enrollment/${organizationId}`),
-      env
-    );
-
-    expect(response.status).toBe(401);
-  });
-
-  it('rejects invalid organization IDs', async () => {
-    const env = createEnv();
-
-    const response = await fetchWorker(
-      new Request('http://worker.test/internal/byoc/vercel-enrollment/not-an-organization-id', {
-        headers: { 'x-internal-api-key': 'test-internal-secret' },
-      }),
-      env
-    );
-
-    expect(response.status).toBe(400);
-  });
-
-  it.each([
-    { enrolledOrganizations: undefined, enrolled: false },
-    { enrolledOrganizations: '22222222-2222-4222-8222-222222222222', enrolled: false },
-    { enrolledOrganizations: organizationId, enrolled: true },
-    { enrolledOrganizations: '*', enrolled: true },
-  ])('returns Worker-configured enrollment for $enrolledOrganizations', async value => {
-    const env = createEnv();
-    env.BYOC_VERCEL_IDS = value.enrolledOrganizations;
-
-    const response = await fetchWorker(
-      new Request(`http://worker.test/internal/byoc/vercel-enrollment/${organizationId}`, {
-        headers: { 'x-internal-api-key': 'test-internal-secret' },
-      }),
-      env
-    );
-
-    expect(response.status).toBe(200);
-    expect(response.headers.get('Cache-Control')).toBe('no-store');
-    await expect(response.json()).resolves.toEqual({ enrolled: value.enrolled });
-  });
-});
-
-describe('server /internal/byoc/vercel-snapshot-build/start', () => {
-  const buildInput = {
-    organizationId: '11111111-1111-4111-8111-111111111111',
-    credentialId: '22222222-2222-4222-8222-222222222222',
-    buildGeneration: '33333333-3333-4333-8333-333333333333',
+describe('server workspace artifact transfer routes', () => {
+  const identity = {
+    sandboxId: 'sandbox_test',
+    allocationId: 'allocation_test',
+    wrapperInstanceId: '0fce125c-54a3-4143-b503-b7775c4d2135',
   };
+  const authorization = `Bearer ${mintSandboxTransferGrant(identity, ['workspace_artifacts'], secret).grant}`;
+  const contentHash = 'a'.repeat(64);
+  const url = (path: string) =>
+    `http://worker.test/sandbox-transfer/${identity.sandboxId}/${identity.allocationId}/${identity.wrapperInstanceId}/artifacts/objects?${path}`;
 
-  function buildRequest(): Request {
-    return new Request('http://worker.test/internal/byoc/vercel-snapshot-build/start', {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-internal-api-key': 'test-internal-secret',
+  function artifactEnv() {
+    return Object.assign(createEnv(), {
+      WORKSPACE_ARTIFACTS_BUCKET: {
+        put: vi.fn().mockResolvedValue({ size: 4 }),
+        delete: vi.fn().mockResolvedValue(undefined),
       },
-      body: JSON.stringify(buildInput),
     });
   }
 
-  it('rejects snapshot builds for organizations outside the Worker enrollment list', async () => {
-    const env = createEnv();
-
-    const response = await fetchWorker(buildRequest(), env);
-
-    expect(response.status).toBe(403);
-    expect(env.VERCEL_SNAPSHOT_BUILD.getByName).not.toHaveBeenCalled();
-  });
-
-  it('starts snapshot builds for enrolled organizations', async () => {
-    const env = createEnv();
-    env.BYOC_VERCEL_IDS = buildInput.organizationId;
-    const start = vi.fn().mockResolvedValue(undefined);
-    env.VERCEL_SNAPSHOT_BUILD.getByName.mockReturnValue({ start });
-
-    const response = await fetchWorker(buildRequest(), env);
-
-    expect(response.status).toBe(202);
-    expect(start).toHaveBeenCalledWith(buildInput);
-  });
-
-  it('starts snapshot builds for an enrolled personal owner without inferring UUID ownership', async () => {
-    const env = createEnv();
-    const input = {
-      userId: 'oauth/vercel-user',
-      credentialId: buildInput.credentialId,
-      buildGeneration: buildInput.buildGeneration,
-    };
-    env.BYOC_VERCEL_IDS = input.userId;
-    const start = vi.fn().mockResolvedValue(undefined);
-    env.VERCEL_SNAPSHOT_BUILD.getByName.mockReturnValue({ start });
-
-    const response = await fetchWorker(
-      new Request('http://worker.test/internal/byoc/vercel-snapshot-build/start', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-internal-api-key': 'test-internal-secret',
-        },
-        body: JSON.stringify(input),
-      }),
-      env
-    );
-
-    expect(response.status).toBe(202);
-    expect(env.VERCEL_SNAPSHOT_BUILD.getByName).toHaveBeenCalledWith('user:oauth/vercel-user');
-    expect(start).toHaveBeenCalledWith(input);
-  });
-
-  it('rejects snapshot starts that provide both owner identities', async () => {
-    const env = createEnv();
-    const input = {
-      ...buildInput,
-      userId: 'oauth/vercel-user',
-    };
-
-    const response = await fetchWorker(
-      new Request('http://worker.test/internal/byoc/vercel-snapshot-build/start', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-internal-api-key': 'test-internal-secret',
-        },
-        body: JSON.stringify(input),
-      }),
-      env
-    );
-
-    expect(response.status).toBe(400);
-    expect(env.VERCEL_SNAPSHOT_BUILD.getByName).not.toHaveBeenCalled();
-  });
-});
-
-describe('server /internal/byoc/vercel-snapshot-build/cleanup', () => {
-  const cleanupInput = {
-    organizationId: '11111111-1111-4111-8111-111111111111',
-    credentialId: '22222222-2222-4222-8222-222222222222',
-    buildGeneration: '33333333-3333-4333-8333-333333333333',
-    snapshotId: 'snap_persisted',
-  };
-
-  it('rejects cleanup requests without the internal API key', async () => {
-    const env = createEnv();
-
-    const response = await fetchWorker(
-      new Request('http://worker.test/internal/byoc/vercel-snapshot-build/cleanup', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(cleanupInput),
-      }),
-      env
-    );
-
-    expect(response.status).toBe(401);
-    expect(env.VERCEL_SNAPSHOT_BUILD.getByName).not.toHaveBeenCalled();
-  });
-
-  it('rejects invalid cleanup identity before calling the Durable Object', async () => {
-    const env = createEnv();
-
-    const response = await fetchWorker(
-      new Request('http://worker.test/internal/byoc/vercel-snapshot-build/cleanup', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-internal-api-key': 'test-internal-secret',
-        },
-        body: JSON.stringify({ ...cleanupInput, credentialId: 'invalid' }),
-      }),
-      env
-    );
-
-    expect(response.status).toBe(400);
-    expect(env.VERCEL_SNAPSHOT_BUILD.getByName).not.toHaveBeenCalled();
-  });
-
-  it('passes the persisted runtime snapshot to the organization Durable Object', async () => {
-    const env = createEnv();
-    const cleanup = vi.fn().mockResolvedValue(undefined);
-    env.VERCEL_SNAPSHOT_BUILD.getByName.mockReturnValue({ cleanup });
-
-    const response = await fetchWorker(
-      new Request('http://worker.test/internal/byoc/vercel-snapshot-build/cleanup', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-internal-api-key': 'test-internal-secret',
-        },
-        body: JSON.stringify(cleanupInput),
-      }),
-      env
-    );
-
-    expect(response.status).toBe(204);
-    expect(env.VERCEL_SNAPSHOT_BUILD.getByName).toHaveBeenCalledWith(cleanupInput.organizationId);
-    expect(cleanup).toHaveBeenCalledWith(cleanupInput);
-  });
-
-  it('passes personal cleanup to the user-keyed Durable Object', async () => {
-    const env = createEnv();
-    const input = {
-      userId: 'oauth/vercel-user',
-      credentialId: cleanupInput.credentialId,
-      buildGeneration: cleanupInput.buildGeneration,
-      snapshotId: cleanupInput.snapshotId,
-    };
-    const cleanup = vi.fn().mockResolvedValue(undefined);
-    env.VERCEL_SNAPSHOT_BUILD.getByName.mockReturnValue({ cleanup });
-
-    const response = await fetchWorker(
-      new Request('http://worker.test/internal/byoc/vercel-snapshot-build/cleanup', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-internal-api-key': 'test-internal-secret',
-        },
-        body: JSON.stringify(input),
-      }),
-      env
-    );
-
-    expect(response.status).toBe(204);
-    expect(env.VERCEL_SNAPSHOT_BUILD.getByName).toHaveBeenCalledWith('user:oauth/vercel-user');
-    expect(cleanup).toHaveBeenCalledWith(input);
-  });
-
-  it('rejects snapshot cleanup that provides both owner identities', async () => {
-    const env = createEnv();
-    const input = {
-      ...cleanupInput,
-      userId: 'oauth/vercel-user',
-    };
-
-    const response = await fetchWorker(
-      new Request('http://worker.test/internal/byoc/vercel-snapshot-build/cleanup', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-internal-api-key': 'test-internal-secret',
-        },
-        body: JSON.stringify(input),
-      }),
-      env
-    );
-
-    expect(response.status).toBe(400);
-    expect(env.VERCEL_SNAPSHOT_BUILD.getByName).not.toHaveBeenCalled();
-  });
-
-  it('returns a safe error when cleanup cannot be completed', async () => {
-    const env = createEnv();
-    env.VERCEL_SNAPSHOT_BUILD.getByName.mockReturnValue({
-      cleanup: vi.fn().mockRejectedValue(new Error('provider request details')),
+  it('stores and commits an artifact upload', async () => {
+    const env = artifactEnv();
+    const reserve = vi.fn().mockResolvedValue({ status: 'ok', objectKey: 'sandbox_test/object' });
+    const commit = vi.fn().mockResolvedValue({ status: 'committed', revision: 1 });
+    env.SANDBOX_CONTROL.getByName.mockReturnValue({
+      reserveWorkspaceArtifactUpload: reserve,
+      commitWorkspaceArtifact: commit,
     });
 
     const response = await fetchWorker(
-      new Request('http://worker.test/internal/byoc/vercel-snapshot-build/cleanup', {
-        method: 'POST',
+      new Request(url('path=reports%2Freport.txt'), {
+        method: 'PUT',
         headers: {
-          'content-type': 'application/json',
-          'x-internal-api-key': 'test-internal-secret',
+          Authorization: authorization,
+          'Content-Type': 'text/plain',
+          'Content-Length': '4',
+          'X-Content-SHA256': contentHash,
         },
-        body: JSON.stringify(cleanupInput),
+        body: 'test',
       }),
       env
     );
 
-    expect(response.status).toBe(502);
-    await expect(response.text()).resolves.toBe('Snapshot build resources could not be cleaned up');
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ status: 'committed', revision: 1 });
+    expect(env.SANDBOX_CONTROL.getByName).toHaveBeenCalledWith('sandbox_test');
+    expect(env.WORKSPACE_ARTIFACTS_BUCKET.put).toHaveBeenCalledWith(
+      'sandbox_test/object',
+      expect.anything(),
+      expect.objectContaining({
+        onlyIf: { etagDoesNotMatch: '*' },
+        customMetadata: { sandboxId: identity.sandboxId, sha256: contentHash },
+      })
+    );
+    expect(reserve).toHaveBeenCalledWith(identity, {
+      relativePath: 'reports/report.txt',
+      sizeBytes: 4,
+      contentHash,
+    });
+    expect(commit).toHaveBeenCalledWith(identity, {
+      relativePath: 'reports/report.txt',
+      objectKey: 'sandbox_test/object',
+      contentHash,
+      sizeBytes: 4,
+      contentType: 'text/plain',
+    });
+    expect(env.WORKSPACE_ARTIFACTS_BUCKET.delete).not.toHaveBeenCalled();
   });
-});
 
-describe('server /internal/byoc/vercel-enrollment/user/:userId', () => {
-  const userId = 'oauth/vercel-user';
-
-  it('returns Worker-configured enrollment for an encoded personal user id', async () => {
-    const env = createEnv();
-    env.BYOC_VERCEL_IDS = userId;
+  it('short-circuits an unchanged upload without streaming or committing', async () => {
+    const env = artifactEnv();
+    const reserve = vi.fn().mockResolvedValue({ status: 'unchanged', revision: 3 });
+    const commit = vi.fn();
+    env.SANDBOX_CONTROL.getByName.mockReturnValue({
+      reserveWorkspaceArtifactUpload: reserve,
+      commitWorkspaceArtifact: commit,
+    });
 
     const response = await fetchWorker(
-      new Request(
-        `http://worker.test/internal/byoc/vercel-enrollment/user/${encodeURIComponent(userId)}`,
-        { headers: { 'x-internal-api-key': 'test-internal-secret' } }
-      ),
+      new Request(url('path=reports%2Freport.txt'), {
+        method: 'PUT',
+        headers: {
+          Authorization: authorization,
+          'Content-Type': 'text/plain',
+          'Content-Length': '4',
+          'X-Content-SHA256': contentHash,
+        },
+        body: 'test',
+      }),
       env
     );
 
     expect(response.status).toBe(200);
-    expect(response.headers.get('Cache-Control')).toBe('no-store');
-    await expect(response.json()).resolves.toEqual({ enrolled: true });
+    await expect(response.json()).resolves.toEqual({ status: 'unchanged', revision: 3 });
+    expect(reserve).toHaveBeenCalledWith(identity, {
+      relativePath: 'reports/report.txt',
+      sizeBytes: 4,
+      contentHash,
+    });
+    expect(env.WORKSPACE_ARTIFACTS_BUCKET.put).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+    expect(env.WORKSPACE_ARTIFACTS_BUCKET.delete).not.toHaveBeenCalled();
   });
 
-  it('keeps an empty personal enrollment list disabled', async () => {
-    const env = createEnv();
+  it('rejects a stale wrapper, quota, and a bad content hash', async () => {
+    for (const [reserved, expected] of [
+      [{ status: 'stale' }, 409],
+      [{ status: 'not_connected' }, 503],
+      [{ status: 'quota_exceeded' }, 413],
+      [{ status: 'invalid_path' }, 400],
+    ] as const) {
+      const env = artifactEnv();
+      env.SANDBOX_CONTROL.getByName.mockReturnValue({
+        reserveWorkspaceArtifactUpload: vi.fn().mockResolvedValue(reserved),
+      });
+      const response = await fetchWorker(
+        new Request(url('path=report.txt'), {
+          method: 'PUT',
+          headers: {
+            Authorization: authorization,
+            'Content-Length': '4',
+            'X-Content-SHA256': contentHash,
+          },
+          body: 'test',
+        }),
+        env
+      );
+      expect(response.status).toBe(expected);
+      expect(env.WORKSPACE_ARTIFACTS_BUCKET.put).not.toHaveBeenCalled();
+    }
+
+    const mismatchEnv = artifactEnv();
+    const commit = vi.fn();
+    const release = vi.fn().mockResolvedValue(undefined);
+    (mismatchEnv.WORKSPACE_ARTIFACTS_BUCKET.put as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new Error('The SHA-256 checksum did not match')
+    );
+    mismatchEnv.SANDBOX_CONTROL.getByName.mockReturnValue({
+      reserveWorkspaceArtifactUpload: vi
+        .fn()
+        .mockResolvedValue({ status: 'ok', objectKey: 'sandbox_test/object' }),
+      commitWorkspaceArtifact: commit,
+      releaseWorkspaceArtifactReservation: release,
+    });
+    const mismatch = await fetchWorker(
+      new Request(url('path=report.txt'), {
+        method: 'PUT',
+        headers: {
+          Authorization: authorization,
+          'Content-Length': '4',
+          'X-Content-SHA256': contentHash,
+        },
+        body: 'test',
+      }),
+      mismatchEnv
+    );
+    expect(mismatch.status).toBe(422);
+    expect(commit).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledWith(expect.anything(), 'sandbox_test/object');
+  });
+
+  it('asks the wrapper to back off while too many uploads are in flight', async () => {
+    const env = artifactEnv();
+    const commit = vi.fn();
+    env.SANDBOX_CONTROL.getByName.mockReturnValue({
+      reserveWorkspaceArtifactUpload: vi.fn().mockResolvedValue({ status: 'busy' }),
+      commitWorkspaceArtifact: commit,
+    });
+    const response = await fetchWorker(
+      new Request(url('path=report.txt'), {
+        method: 'PUT',
+        headers: {
+          Authorization: authorization,
+          'Content-Length': '4',
+          'X-Content-SHA256': contentHash,
+        },
+        body: 'test',
+      }),
+      env
+    );
+    expect(response.status).toBe(429);
+    expect(env.WORKSPACE_ARTIFACTS_BUCKET.put).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+  });
+
+  it('maps stale and retryable commit failures', async () => {
+    for (const [status, expected] of [
+      ['stale', 409],
+      ['not_connected', 503],
+      ['reservation_missing', 503],
+      ['reservation_expired', 503],
+      ['busy', 429],
+      ['quota_exceeded', 413],
+      ['invalid_path', 400],
+    ] as const) {
+      const env = artifactEnv();
+      env.SANDBOX_CONTROL.getByName.mockReturnValue({
+        reserveWorkspaceArtifactUpload: vi
+          .fn()
+          .mockResolvedValue({ status: 'ok', objectKey: 'sandbox_test/object' }),
+        commitWorkspaceArtifact: vi.fn().mockResolvedValue({ status }),
+      });
+      const response = await fetchWorker(
+        new Request(url('path=report.txt'), {
+          method: 'PUT',
+          headers: {
+            Authorization: authorization,
+            'Content-Length': '4',
+            'X-Content-SHA256': contentHash,
+          },
+          body: 'test',
+        }),
+        env
+      );
+      expect(response.status).toBe(expected);
+      expect(env.WORKSPACE_ARTIFACTS_BUCKET.delete).toHaveBeenCalledWith('sandbox_test/object');
+    }
+  });
+
+  it('deletes the uploaded object when a commit is unchanged even if R2 delete fails', async () => {
+    const env = artifactEnv();
+    env.WORKSPACE_ARTIFACTS_BUCKET.delete.mockRejectedValue(new Error('R2 unavailable'));
+    env.SANDBOX_CONTROL.getByName.mockReturnValue({
+      reserveWorkspaceArtifactUpload: vi
+        .fn()
+        .mockResolvedValue({ status: 'ok', objectKey: 'sandbox_test/object' }),
+      commitWorkspaceArtifact: vi.fn().mockResolvedValue({ status: 'unchanged' }),
+    });
+    const response = await fetchWorker(
+      new Request(url('path=report.txt'), {
+        method: 'PUT',
+        headers: {
+          Authorization: authorization,
+          'Content-Length': '4',
+          'X-Content-SHA256': contentHash,
+        },
+        body: 'test',
+      }),
+      env
+    );
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ status: 'unchanged' });
+    expect(env.WORKSPACE_ARTIFACTS_BUCKET.delete).toHaveBeenCalledWith('sandbox_test/object');
+  });
+
+  it('requires a content length and enforces the per-file limit', async () => {
+    const env = artifactEnv();
+    const reserve = vi.fn();
+    env.SANDBOX_CONTROL.getByName.mockReturnValue({ reserveWorkspaceArtifactUpload: reserve });
+
+    const missingLength = await fetchWorker(
+      new Request(url('path=report.txt'), {
+        method: 'PUT',
+        headers: { Authorization: authorization, 'X-Content-SHA256': contentHash },
+      }),
+      env
+    );
+    expect(missingLength.status).toBe(411);
+
+    const tooLarge = await fetchWorker(
+      new Request(url('path=report.txt'), {
+        method: 'PUT',
+        headers: {
+          Authorization: authorization,
+          'Content-Length': String(WORKSPACE_ARTIFACT_MAX_FILE_BYTES + 1),
+          'X-Content-SHA256': contentHash,
+        },
+      }),
+      env
+    );
+    expect(tooLarge.status).toBe(413);
+    expect(reserve).not.toHaveBeenCalled();
+  });
+
+  it('rejects an upload larger than its declared length without committing it', async () => {
+    const env = artifactEnv();
+    env.WORKSPACE_ARTIFACTS_BUCKET.put.mockImplementation(async (_key, body) => ({
+      size: (await new Response(body).arrayBuffer()).byteLength,
+    }));
+    const commit = vi.fn();
+    env.SANDBOX_CONTROL.getByName.mockReturnValue({
+      reserveWorkspaceArtifactUpload: vi
+        .fn()
+        .mockResolvedValue({ status: 'ok', objectKey: 'sandbox_test/object' }),
+      commitWorkspaceArtifact: commit,
+      releaseWorkspaceArtifactReservation: vi.fn().mockResolvedValue(undefined),
+    });
 
     const response = await fetchWorker(
-      new Request(
-        `http://worker.test/internal/byoc/vercel-enrollment/user/${encodeURIComponent(userId)}`,
-        { headers: { 'x-internal-api-key': 'test-internal-secret' } }
-      ),
+      new Request(url('path=report.txt'), {
+        method: 'PUT',
+        headers: {
+          Authorization: authorization,
+          'Content-Length': '1',
+          'X-Content-SHA256': contentHash,
+        },
+        body: 'test',
+      }),
       env
     );
 
+    expect(response.status).toBe(413);
+    expect(env.WORKSPACE_ARTIFACTS_BUCKET.delete).toHaveBeenCalledWith('sandbox_test/object');
+    expect(commit).not.toHaveBeenCalled();
+  });
+
+  it('counts a storage write failure with the R2 reason and releases the reservation', async () => {
+    const env = artifactEnv();
+    env.WORKSPACE_ARTIFACTS_BUCKET.put.mockRejectedValue(
+      new Error('put: We encountered an internal error. Please try again. (10001)')
+    );
+    const commit = vi.fn();
+    const release = vi.fn().mockResolvedValue(undefined);
+    env.SANDBOX_CONTROL.getByName.mockReturnValue({
+      reserveWorkspaceArtifactUpload: vi
+        .fn()
+        .mockResolvedValue({ status: 'ok', objectKey: 'sandbox_test/object' }),
+      commitWorkspaceArtifact: commit,
+      releaseWorkspaceArtifactReservation: release,
+    });
+
+    const response = await fetchWorker(
+      new Request(url('path=report.txt'), {
+        method: 'PUT',
+        headers: {
+          Authorization: authorization,
+          'Content-Length': '4',
+          'X-Content-SHA256': contentHash,
+        },
+        body: 'test',
+      }),
+      env
+    );
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: 'Artifact storage unavailable' });
+    expect(commit).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledWith(identity, 'sandbox_test/object');
+    expect(loggerWithTagsMock).toHaveBeenCalledWith({ path: 'workspace-artifact-upload' });
+    expect(loggerWithFieldsMock).toHaveBeenCalledExactlyOnceWith({
+      kind: 'artifact',
+      bytes: 4,
+      elapsedMs: expect.any(Number),
+      putMs: expect.any(Number),
+      clientAborted: false,
+      reason: 'r2_10001',
+      errorCode: 10001,
+    });
+    expect(
+      loggerErrorMock.mock.calls.filter(([event]) => event === WORKSPACE_ARTIFACT_STORE_FAILED)
+    ).toHaveLength(1);
+  });
+
+  it('rejects encoded uploads before reserving storage', async () => {
+    const env = artifactEnv();
+    const response = await fetchWorker(
+      new Request(url('path=report.txt'), {
+        method: 'PUT',
+        headers: {
+          Authorization: authorization,
+          'Content-Length': '4',
+          'Content-Encoding': 'gzip',
+          'X-Content-SHA256': contentHash,
+        },
+        body: 'test',
+      }),
+      env
+    );
+
+    expect(response.status).toBe(415);
+    expect(env.SANDBOX_CONTROL.getByName).not.toHaveBeenCalled();
+    expect(env.WORKSPACE_ARTIFACTS_BUCKET.put).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invalid path and a log-only grant', async () => {
+    const env = artifactEnv();
+    env.SANDBOX_CONTROL.getByName.mockReturnValue({ reserveWorkspaceArtifactUpload: vi.fn() });
+
+    const invalidPath = await fetchWorker(
+      new Request(url('path=node_modules%2Fsecret.txt'), {
+        method: 'PUT',
+        headers: {
+          Authorization: authorization,
+          'Content-Length': '4',
+          'X-Content-SHA256': contentHash,
+        },
+        body: 'test',
+      }),
+      env
+    );
+    expect(invalidPath.status).toBe(400);
+    expect(env.SANDBOX_CONTROL.getByName).not.toHaveBeenCalled();
+
+    const wrongScope = await fetchWorker(
+      new Request(url('path=report.txt'), {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${mintSandboxTransferGrant(identity, ['logs'], secret).grant}`,
+          'Content-Length': '4',
+          'X-Content-SHA256': contentHash,
+        },
+        body: 'test',
+      }),
+      env
+    );
+    expect(wrongScope.status).toBe(403);
+  });
+
+  it('deletes an artifact with the expected hash', async () => {
+    const env = artifactEnv();
+    const remove = vi.fn().mockResolvedValue({ status: 'deleted', revision: 2 });
+    env.SANDBOX_CONTROL.getByName.mockReturnValue({ deleteWorkspaceArtifact: remove });
+
+    const response = await fetchWorker(
+      new Request(url(`path=report.txt&hash=${contentHash}`), {
+        method: 'DELETE',
+        headers: { Authorization: authorization },
+      }),
+      env
+    );
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ enrolled: false });
+    await expect(response.json()).resolves.toEqual({ status: 'deleted', revision: 2 });
+    expect(remove).toHaveBeenCalledWith(identity, {
+      relativePath: 'report.txt',
+      expectedHash: contentHash,
+    });
+
+    env.SANDBOX_CONTROL.getByName.mockReturnValue({
+      deleteWorkspaceArtifact: vi.fn().mockResolvedValue({ status: 'stale' }),
+    });
+    const stale = await fetchWorker(
+      new Request(url(`path=report.txt&hash=${contentHash}`), {
+        method: 'DELETE',
+        headers: { Authorization: authorization },
+      }),
+      env
+    );
+    expect(stale.status).toBe(409);
+
+    env.SANDBOX_CONTROL.getByName.mockReturnValue({
+      deleteWorkspaceArtifact: vi.fn().mockResolvedValue({ status: 'not_connected' }),
+    });
+    const disconnected = await fetchWorker(
+      new Request(url(`path=report.txt&hash=${contentHash}`), {
+        method: 'DELETE',
+        headers: { Authorization: authorization },
+      }),
+      env
+    );
+    expect(disconnected.status).toBe(503);
   });
 });

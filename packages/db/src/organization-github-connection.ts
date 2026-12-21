@@ -1,7 +1,44 @@
-import { sql, type AnyColumn, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql, type AnyColumn, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
-import { platform_integrations } from './schema';
+import { github_app_installations, platform_integrations } from './schema';
+
+/**
+ * The canonical installation record of a GitHub App association: the
+ * association's installation identity matches an active, healthy canonical row
+ * of the same app type, and the association itself is not suspended or
+ * disconnected.
+ */
+export function activeCanonicalGitHubInstallation() {
+  return and(
+    eq(platform_integrations.integration_type, 'app'),
+    isNull(platform_integrations.suspended_at),
+    isNull(platform_integrations.github_disconnected_at),
+    eq(github_app_installations.installation_id, platform_integrations.platform_installation_id),
+    sql`${github_app_installations.github_app_type} = COALESCE(${platform_integrations.github_app_type}, 'standard')`,
+    eq(github_app_installations.lifecycle_state, 'active'),
+    isNull(github_app_installations.suspended_at),
+    isNull(github_app_installations.auth_invalid_at),
+    isNull(github_app_installations.deleted_at)
+  );
+}
+
+/**
+ * Eligibility of an organization's healthy workflow GitHub connection: the
+ * single definition shared by the Web identity inventory, the Web approval
+ * lookup, and the git-token service installation lookup.
+ */
+export function organizationWorkflowGitHubConnectionEligibility() {
+  return and(
+    organizationWorkflowGitHubConnectionSql(),
+    activeCanonicalGitHubInstallation(),
+    eq(platform_integrations.integration_status, 'active'),
+    isNull(platform_integrations.auth_invalid_at),
+    isNull(platform_integrations.owned_by_user_id),
+    eq(github_app_installations.account_type, 'Organization'),
+    inArray(github_app_installations.repository_access, ['all', 'selected'])
+  );
+}
 
 const siblingAliasName = 'sibling';
 const claimingAliasName = 'claimed';

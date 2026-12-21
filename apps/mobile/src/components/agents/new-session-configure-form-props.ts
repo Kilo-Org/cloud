@@ -8,6 +8,7 @@ import {
 import { type CloudCreateFailure } from '@/components/agents/use-new-session-creator';
 import { type RemoteSpawnFailure } from '@/components/agents/use-remote-spawn-dispatch';
 import { type AgentMode } from '@/components/agents/mode-selector';
+import { type ModelSelectionFailure } from '@/components/agents/new-session-prompt-types';
 import { type EffectiveAgentProfile } from '@/components/agents/use-effective-agent-profile';
 import { type ModeOption } from '@/components/agents/mode-normalize';
 import {
@@ -18,6 +19,7 @@ import {
 import { type ModelOption } from '@/lib/hooks/use-available-models';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 import { type InstancePickerInstance, type ModelPickerSelection } from '@/lib/picker-bridge';
+import { type TrialRefusalAction } from '@/lib/trial-refusal';
 
 /**
  * The New session screen body's contract, extracted beside the component so the
@@ -34,6 +36,8 @@ export type NewSessionConfigureFormProps = {
   model: string;
   variant: string;
   modelOptions: (ModelOption | SessionModelOption)[];
+  /** The organization-default read's failure while no model is selected, or null. */
+  modelSelectionFailure?: ModelSelectionFailure | null;
   onChangeText: (text: string) => void;
   onModeChange: (mode: AgentMode) => void;
   onModelSelect: (modelId: string, variant: string, pickerSelection?: ModelPickerSelection) => void;
@@ -144,6 +148,13 @@ export type NewSessionConfigureFormProps = {
    * from the fields below it, and Start is disabled while it is shown.
    */
   planRefusal?: string | null;
+  /**
+   * The step the plan refusal offers, or omitted when its reader can only name
+   * the person who can end the state. The caller owns the role read (the body
+   * asks `useTrialRefusalAction`), so this form renders the reader it is handed
+   * and a fixture can paint either one.
+   */
+  planRefusalAction?: TrialRefusalAction;
   /** The remote spawn's settled or timed-out failure, or null before one. */
   remoteSpawnFailure?: RemoteSpawnFailure | null;
   /** Re-runs the remote spawn with the same draft (the retryable recovery). */

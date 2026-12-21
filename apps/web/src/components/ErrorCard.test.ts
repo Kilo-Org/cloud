@@ -1,88 +1,37 @@
-import { describe, test, expect } from '@jest/globals';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from '@jest/globals';
+import { ErrorCard } from './ErrorCard';
 
-// Import the helper functions from ErrorCard for testing
-// We'll test the logic without rendering the component
-type ZodError = {
-  fieldErrors: Record<string, string[]>;
-  formErrors: string[];
-};
+Object.assign(globalThis, { React });
 
-type TRPCError = {
-  message: string;
-  data?: {
-    zodError?: ZodError;
-  };
-};
-
-function isTRPCError(error: unknown): error is TRPCError {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'message' in error &&
-    typeof (error as Record<string, unknown>).message === 'string' &&
-    'data' in error
+function renderError(error: unknown): string {
+  return renderToStaticMarkup(
+    React.createElement(ErrorCard, {
+      title: 'Seat Usage',
+      description: 'Error loading seat usage information',
+      error,
+      onRetry: () => {},
+    })
   );
 }
 
-function formatZodErrors(zodError: ZodError | undefined): string[] {
-  if (!zodError) return [];
+describe('ErrorCard', () => {
+  it('renders a standard Error message', () => {
+    const html = renderError(new Error('Simple error message'));
 
-  const errors: string[] = [];
-
-  // Add form-level errors
-  if (zodError.formErrors && zodError.formErrors.length > 0) {
-    errors.push(...zodError.formErrors);
-  }
-
-  // Add field-level errors
-  if (zodError.fieldErrors) {
-    Object.entries(zodError.fieldErrors).forEach(([field, fieldErrors]) => {
-      if (Array.isArray(fieldErrors) && fieldErrors.length > 0) {
-        fieldErrors.forEach((fieldError: string) => {
-          errors.push(`${field}: ${fieldError}`);
-        });
-      }
-    });
-  }
-
-  return errors;
-}
-
-function getErrorMessages(error: unknown): string[] {
-  let errorMessages: string[] = [];
-
-  if (isTRPCError(error)) {
-    if (error.data?.zodError) {
-      // Handle flattened Zod errors from TRPC
-      const zodErrors = formatZodErrors(error.data.zodError);
-      if (zodErrors.length > 0) {
-        errorMessages = zodErrors;
-      } else {
-        errorMessages = [error.message || 'Validation failed'];
-      }
-    } else {
-      // TRPC error without zodError
-      errorMessages = [error.message];
-    }
-  } else if (error instanceof Error) {
-    errorMessages = [error.message];
-  } else {
-    errorMessages = ['An unexpected error occurred'];
-  }
-
-  return errorMessages;
-}
-
-describe('ErrorCard error formatting', () => {
-  test('should format simple error message', () => {
-    const error = new Error('Simple error message');
-    const messages = getErrorMessages(error);
-
-    expect(messages).toEqual(['Simple error message']);
+    expect(html).toContain('Simple error message');
+    expect(html).not.toContain('An unexpected error occurred');
   });
 
-  test('should format TRPC validation errors in human-readable format', () => {
-    const trpcError = {
+  it('falls back to a non-empty message for an Error with an empty message', () => {
+    const html = renderError(new Error(''));
+
+    expect(html).toContain('An unexpected error occurred');
+  });
+
+  it('formats TRPC validation errors in human-readable form', () => {
+    const html = renderError({
       message: 'Validation failed',
       data: {
         zodError: {
@@ -93,18 +42,16 @@ describe('ErrorCard error formatting', () => {
           formErrors: ['Form submission failed'],
         },
       },
-    };
+    });
 
-    const messages = getErrorMessages(trpcError);
-
-    expect(messages).toContain('Form submission failed');
-    expect(messages).toContain('email: Invalid email format');
-    expect(messages).toContain('email: Email is required');
-    expect(messages).toContain('name: Name must be at least 2 characters');
+    expect(html).toContain('Form submission failed');
+    expect(html).toContain('Email: Invalid email format');
+    expect(html).toContain('Email: Email is required');
+    expect(html).toContain('Name: Name must be at least 2 characters');
   });
 
-  test('should format TRPC error with only field errors', () => {
-    const trpcError = {
+  it('formats TRPC errors with only field errors', () => {
+    const html = renderError({
       message: 'Validation failed',
       data: {
         zodError: {
@@ -114,15 +61,14 @@ describe('ErrorCard error formatting', () => {
           formErrors: [],
         },
       },
-    };
+    });
 
-    const messages = getErrorMessages(trpcError);
-
-    expect(messages).toEqual(['password: Password must be at least 8 characters']);
+    expect(html).toContain('Password: Password must be at least 8 characters');
+    expect(html).not.toContain('Validation failed');
   });
 
-  test('should fallback to error message when no zod errors', () => {
-    const trpcError = {
+  it('falls back to the TRPC message when the flattened zod error is empty', () => {
+    const html = renderError({
       message: 'Custom TRPC error',
       data: {
         zodError: {
@@ -130,43 +76,33 @@ describe('ErrorCard error formatting', () => {
           formErrors: [],
         },
       },
-    };
+    });
 
-    const messages = getErrorMessages(trpcError);
-
-    expect(messages).toEqual(['Custom TRPC error']);
+    expect(html).toContain('Custom TRPC error');
   });
 
-  test('should handle TRPC error without zodError', () => {
-    const trpcError = {
-      message: 'Server error',
-      data: {},
-    };
+  it('renders a TRPC error without zodError', () => {
+    const html = renderError({ message: 'Server error', data: {} });
 
-    const messages = getErrorMessages(trpcError);
-
-    expect(messages).toEqual(['Server error']);
+    expect(html).toContain('Server error');
   });
 
-  test('should handle unknown error types', () => {
-    const unknownError = { someProperty: 'unknown error' };
+  it('falls back to a non-empty message for a TRPC error with an empty message', () => {
+    const html = renderError({ message: '', data: {} });
 
-    const messages = getErrorMessages(unknownError);
-
-    expect(messages).toEqual(['An unexpected error occurred']);
+    expect(html).toContain('An unexpected error occurred');
   });
 
-  test('should detect TRPC errors correctly', () => {
-    const trpcError = {
-      message: 'TRPC error',
-      data: { zodError: { fieldErrors: {}, formErrors: [] } },
-    };
+  it('renders a non-empty string error directly', () => {
+    const html = renderError('Error loading trial status');
 
-    const regularError = new Error('Regular error');
-    const unknownError = { notAMessage: 'test' };
+    expect(html).toContain('Error loading trial status');
+    expect(html).not.toContain('An unexpected error occurred');
+  });
 
-    expect(isTRPCError(trpcError)).toBe(true);
-    expect(isTRPCError(regularError)).toBe(false);
-    expect(isTRPCError(unknownError)).toBe(false);
+  it('falls back for unknown error values', () => {
+    const html = renderError({ someProperty: 'unknown error' });
+
+    expect(html).toContain('An unexpected error occurred');
   });
 });

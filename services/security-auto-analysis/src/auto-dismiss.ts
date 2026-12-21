@@ -18,6 +18,8 @@ import {
 } from '@kilocode/worker-utils/security-finding-audit';
 import { and, eq, isNull } from 'drizzle-orm';
 import { getSecurityAgentConfigForOwner, type SecurityFindingRecord } from './db/queries.js';
+import { gitHubEgressFetchForOrganization } from './github-egress';
+import { gitTokenReadAuth } from './git-token-rpc-auth';
 import { logger } from './logger.js';
 import type { QueueOwner, SecurityFindingAnalysis } from './types.js';
 
@@ -63,51 +65,78 @@ async function writeBackDependabotDismissal(params: {
   env: CloudflareEnv;
   finding: SecurityFindingRecord;
   comment: string;
+  ctx: ExecutionContext | undefined;
 }): Promise<void> {
   if (params.finding.source !== 'dependabot' || !params.finding.platform_integration_id) {
     return;
   }
-  const target = parseDependabotDismissalTarget({
-    sourceId: params.finding.source_id,
-    repoFullName: params.finding.repo_full_name,
-  });
-  if (!target) return;
-  const owner = findingOwner(params.finding);
-  if (!owner) return;
-
-  const rows = await params.db
-    .select({
-      installationId: platform_integrations.platform_installation_id,
-      githubAppType: platform_integrations.github_app_type,
-    })
-    .from(platform_integrations)
-    .where(
-      and(
-        eq(platform_integrations.id, params.finding.platform_integration_id),
-        eq(platform_integrations.platform, 'github'),
-        owner.type === 'org'
-          ? organizationWorkflowGitHubConnectionSql()
-          : eq(platform_integrations.github_connection_role, 'workflow'),
-        eq(platform_integrations.integration_type, 'app'),
-        eq(platform_integrations.integration_status, 'active'),
-        isNull(platform_integrations.github_disconnected_at),
-        owner.type === 'org'
-          ? eq(platform_integrations.owned_by_organization_id, owner.id)
-          : eq(platform_integrations.owned_by_user_id, owner.id)
-      )
-    )
-    .limit(1);
-  const installationId = rows[0]?.installationId;
-  if (!installationId) return;
 
   try {
-    const token = await params.env.GIT_TOKEN_SERVICE.getToken(
-      installationId,
-      rows[0]?.githubAppType ?? 'standard',
-      params.finding.platform_integration_id
+    const target = parseDependabotDismissalTarget({
+      sourceId: params.finding.source_id,
+      repoFullName: params.finding.repo_full_name,
+    });
+    if (!target) return;
+    const owner = findingOwner(params.finding);
+    if (!owner) return;
+
+    const rows = await params.db
+      .select({
+        installationId: platform_integrations.platform_installation_id,
+        githubAppType: platform_integrations.github_app_type,
+      })
+      .from(platform_integrations)
+      .where(
+        and(
+          eq(platform_integrations.id, params.finding.platform_integration_id),
+          eq(platform_integrations.platform, 'github'),
+          owner.type === 'org'
+            ? organizationWorkflowGitHubConnectionSql()
+            : eq(platform_integrations.github_connection_role, 'workflow'),
+          eq(platform_integrations.integration_type, 'app'),
+          eq(platform_integrations.integration_status, 'active'),
+          isNull(platform_integrations.github_disconnected_at),
+          owner.type === 'org'
+            ? eq(platform_integrations.owned_by_organization_id, owner.id)
+            : eq(platform_integrations.owned_by_user_id, owner.id)
+        )
+      )
+      .limit(1);
+    const installationId = rows[0]?.installationId;
+    if (!installationId) return;
+
+    // A finding with an immutable repository ID is written back by that ID with a token
+    // restricted to it, never by its stored name, which may now belong to another repository.
+    // Older rows without an ID keep the name and the installation token.
+    const appType = rows[0]?.githubAppType ?? 'standard';
+    const repositoryId = params.finding.provider_repository_id;
+    const integrationId = params.finding.platform_integration_id;
+    const tokens = params.env.GIT_TOKEN_SERVICE;
+    const auth = await gitTokenReadAuth(params.env, params.ctx);
+    // `auth` is the trailing argument, after `getToken`'s optional recovery flag.
+    const token = repositoryId
+      ? await (auth === undefined
+          ? tokens.getRepositoryToken(installationId, appType, integrationId, Number(repositoryId))
+          : tokens.getRepositoryToken(
+              installationId,
+              appType,
+              integrationId,
+              Number(repositoryId),
+              auth
+            ))
+      : await (auth === undefined
+          ? tokens.getToken(installationId, appType, integrationId)
+          : tokens.getToken(installationId, appType, integrationId, false, auth));
+    const alertPath = repositoryId
+      ? `repositories/${repositoryId}`
+      : `repos/${target.repoOwner}/${target.repoName}`;
+    const githubFetch = await gitHubEgressFetchForOrganization(
+      params.env,
+      params.db,
+      owner.type === 'org' ? owner.id : null
     );
-    const response = await fetch(
-      `https://api.github.com/repos/${target.repoOwner}/${target.repoName}/dependabot/alerts/${target.alertNumber}`,
+    const response = await (githubFetch ?? fetch)(
+      `https://api.github.com/${alertPath}/dependabot/alerts/${target.alertNumber}`,
       {
         method: 'PATCH',
         headers: {
@@ -136,6 +165,26 @@ async function writeBackDependabotDismissal(params: {
       error: error instanceof Error ? error.message : String(error),
     });
   }
+}
+
+async function runDependabotDismissalWriteback(params: {
+  db: WorkerDb;
+  env: CloudflareEnv;
+  finding: SecurityFindingRecord;
+  comment: string;
+  ctx: ExecutionContext | undefined;
+}): Promise<void> {
+  const task = writeBackDependabotDismissal(params).catch(error => {
+    logger.warn('Dependabot auto-dismiss writeback threw', {
+      finding_id: params.finding.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
+  if (params.ctx) {
+    params.ctx.waitUntil(task);
+    return;
+  }
+  await task;
 }
 
 async function dismissFindingWithAuditEvent(params: {
@@ -218,6 +267,8 @@ export async function maybeAutoDismissCompletedAnalysis(params: {
   findingId: string;
   finding: SecurityFindingRecord;
   analysis: SecurityFindingAnalysis;
+  /** Keeps an STS token renewal for the writeback alive after the invocation ends. */
+  ctx?: ExecutionContext;
 }): Promise<void> {
   const owner = findingOwner(params.finding);
   if (!owner) return;
@@ -237,11 +288,12 @@ export async function maybeAutoDismissCompletedAnalysis(params: {
     });
     if (!dismissedFinding) return;
 
-    await writeBackDependabotDismissal({
+    await runDependabotDismissalWriteback({
       db: params.db,
       env: params.env,
       finding: dismissedFinding,
       comment: sandbox.exploitabilityReasoning,
+      ctx: params.ctx,
     });
     return;
   }
@@ -268,9 +320,10 @@ export async function maybeAutoDismissCompletedAnalysis(params: {
   });
   if (!dismissedFinding) return;
 
-  await writeBackDependabotDismissal({
+  await runDependabotDismissalWriteback({
     db: params.db,
     env: params.env,
+    ctx: params.ctx,
     finding: dismissedFinding,
     comment: triage.needsSandboxReasoning,
   });

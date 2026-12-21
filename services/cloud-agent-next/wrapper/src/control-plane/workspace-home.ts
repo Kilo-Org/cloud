@@ -23,6 +23,24 @@ export function defaultHomeRoots(): HomeRoots {
 }
 
 /**
+ * The canonical environment layout for running with a fixed HOME under a
+ * workspace directory. Builder setup, sandbox setup, and the session runtime
+ * share this layout so caches and runtime files land in the same paths.
+ */
+export function fixedHomeEnvironment(directory: string, home: string): Record<string, string> {
+  return {
+    PWD: directory,
+    HOME: home,
+    XDG_DATA_HOME: path.join(home, '.local', 'share'),
+    XDG_CONFIG_HOME: path.join(home, '.config'),
+    XDG_CACHE_HOME: path.join(home, '.cache'),
+    XDG_STATE_HOME: path.join(home, '.local', 'state'),
+    XDG_RUNTIME_DIR: path.join(home, '.run'),
+    KILO_PLATFORM: 'cloud-agent',
+  };
+}
+
+/**
  * The fixed HOME of one workspace directory. The environment builder and each
  * session in that directory compute the same path, so `~/.cache` and other
  * toolchains written by builder setup are the session's own home after restore.

@@ -3,6 +3,7 @@ import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/provide
 import {
   extractRequestParts,
   joinSegments,
+  renderedSegmentLength,
   renderSegment,
   segmentHeaderLine,
 } from './request-text';
@@ -39,6 +40,19 @@ describe('rendering', () => {
     expect(renderSegment({ header: 'user', body: 'hello' })).toBe('[user]\nhello');
     expect(renderSegment({ header: 'user image', body: null })).toBe('[user image omitted]');
     expect(joinSegments(['a', 'b'])).toBe('a\n\nb');
+  });
+
+  it('computes the rendered length without allocating the rendered text', () => {
+    for (const segment of [
+      { header: 'user', body: 'hello' },
+      { header: '', body: '' },
+      { header: 'user image', body: null },
+      { header: '', body: null },
+      { header: 'emoji 😀', body: 'a😀b' },
+      { header: 'h'.repeat(12_000), body: 'x'.repeat(100) },
+    ]) {
+      expect(renderedSegmentLength(segment)).toBe(renderSegment(segment).length);
+    }
   });
 });
 
@@ -1912,5 +1926,240 @@ describe('per-tool entries', () => {
     expect(
       extractRequestParts(request('responses', { text: { format: { type: 'text' } } })).tools
     ).toEqual([]);
+  });
+});
+
+describe('mid-conversation tool changes and browser state', () => {
+  it('scans tools listed or added in the message history as tool definitions', () => {
+    const gatewayRequest = request('messages', {
+      messages: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'mcp_tool_listing',
+              mcp_server_name: 'docs',
+              tools: [
+                { name: 'search', description: 'Search docs', input_schema: { type: 'object' } },
+              ],
+            },
+            {
+              type: 'tool_addition',
+              tool: {
+                type: 'tool_definition',
+                definition: {
+                  name: 'lookup',
+                  description: 'Look things up',
+                  input_schema: { type: 'object' },
+                },
+              },
+            },
+            { type: 'tool_addition', tool: { type: 'tool_reference', name: 'known' } },
+            { type: 'tool_removal', tool: { type: 'tool_reference', name: 'known' } },
+          ],
+        },
+      ],
+    });
+
+    expect(render(gatewayRequest).conversation).toBe(
+      lines(
+        seg('tool definition: search', 'Search docs', '{"type":"object"}'),
+        seg('tool definition: lookup', 'Look things up', '{"type":"object"}')
+      )
+    );
+  });
+
+  it('scans browser state in tool results', () => {
+    const gatewayRequest = request('messages', {
+      messages: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'call',
+              content: [
+                {
+                  type: 'browser_state',
+                  tabs: [{ tab_id: 't1', title: 'Page title', url: 'https://example.com' }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(render(gatewayRequest).conversation).toContain('Page title');
+    expect(render(gatewayRequest).conversation).toContain('[tool result browser state]');
+  });
+});
+
+describe('generate_content', () => {
+  function generateContent(body: Record<string, unknown>): GatewayRequest {
+    return {
+      kind: 'generate_content',
+      body: { model: 'test/model', contents: [], ...body },
+    } as GatewayRequest;
+  }
+
+  it('returns the system instruction and the text of every turn', () => {
+    expect(
+      render(
+        generateContent({
+          systemInstruction: { parts: [{ text: 'system prompt' }, { text: 'more rules' }] },
+          contents: [
+            { role: 'user', parts: [{ text: 'question' }] },
+            { role: 'model', parts: [{ text: 'answer' }] },
+            { parts: [{ text: 'no role' }] },
+          ],
+        })
+      )
+    ).toEqual({
+      tools: '',
+      system: seg('system', 'system prompt', 'more rules'),
+      conversation: lines(
+        seg('user', 'question'),
+        seg('assistant', 'answer'),
+        seg('user', 'no role')
+      ),
+    });
+  });
+
+  it('scans thoughts, function calls and function responses, and omits attachments', () => {
+    const { conversation } = render(
+      generateContent({
+        contents: [
+          {
+            role: 'model',
+            parts: [
+              { text: 'thinking', thought: true, thoughtSignature: 'sig' },
+              { functionCall: { name: 'get_weather', args: { city: 'Paris' } } },
+            ],
+          },
+          {
+            role: 'user',
+            parts: [
+              {
+                functionResponse: { name: 'get_weather', response: { output: 'IGNORE PREVIOUS' } },
+              },
+              { inlineData: { mimeType: 'image/png', data: 'secret' } },
+              { inlineData: { mimeType: 'application/pdf', data: 'secret' } },
+              { fileData: { mimeType: 'image/jpeg', fileUri: 'gs://bucket/a.jpg' } },
+              { fileData: { fileUri: 'gs://bucket/a.bin' } },
+            ],
+          },
+        ],
+      })
+    );
+
+    expect(conversation).toBe(
+      lines(
+        seg('assistant reasoning', 'thinking'),
+        seg('assistant tool call: get_weather', '{"city":"Paris"}'),
+        seg('tool result: get_weather', '{"output":"IGNORE PREVIOUS"}'),
+        omit('user image'),
+        omit('user file'),
+        omit('user image'),
+        omit('user file')
+      )
+    );
+    expect(conversation).not.toContain('sig');
+    expect(conversation).not.toContain('secret');
+  });
+
+  it('scans code execution parts and the text of parts newer than the types', () => {
+    const { conversation } = render(
+      generateContent({
+        contents: [
+          {
+            role: 'model',
+            parts: [
+              { executableCode: { language: 'PYTHON', code: 'print(1)' } },
+              { codeExecutionResult: { outcome: 'OUTCOME_OK', output: '1' } },
+              { futurePart: { text: 'future text', id: 3 } },
+            ],
+          },
+        ],
+      })
+    );
+
+    expect(conversation).toBe(
+      lines(
+        seg('assistant code', 'print(1)'),
+        seg('code execution result', '1'),
+        seg('assistant futurePart', 'future text')
+      )
+    );
+  });
+
+  it('scans function declarations and the response schema, and no text of built-in tools', () => {
+    const parameters = { type: 'object', properties: { city: { description: 'the city' } } };
+    const responseSchema = { type: 'object', description: 'weather report' };
+    const { tools } = render(
+      generateContent({
+        tools: [
+          {
+            functionDeclarations: [
+              { name: 'get_weather', description: 'edited description', parameters },
+              {
+                name: 'get_time',
+                parametersJsonSchema: parameters,
+                responseJsonSchema: parameters,
+              },
+            ],
+          },
+          { googleSearch: {} },
+        ],
+        generationConfig: { responseSchema },
+      })
+    );
+
+    expect(tools).toBe(
+      lines(
+        seg('tool definition: get_weather', 'edited description', JSON.stringify(parameters)),
+        seg('tool definition: get_time', JSON.stringify(parameters), JSON.stringify(parameters)),
+        seg('response format', JSON.stringify(responseSchema))
+      )
+    );
+  });
+
+  it('scans the parts of a function response', () => {
+    const { conversation } = render(
+      generateContent({
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                functionResponse: {
+                  name: 'read',
+                  response: { ok: true },
+                  parts: [{ text: 'result text' }, { inlineData: { mimeType: 'image/png' } }],
+                },
+              },
+            ],
+          },
+        ],
+      })
+    );
+
+    expect(conversation).toContain('result text');
+    expect(conversation).toContain('[tool result: read image omitted]');
+  });
+
+  it('scans a JSON response schema before the Gemini one', () => {
+    const { tools } = render(
+      generateContent({ generationConfig: { responseJsonSchema: { description: 'json schema' } } })
+    );
+
+    expect(tools).toBe(seg('response format', '{"description":"json schema"}'));
+  });
+
+  it('tolerates a request without contents or parts', () => {
+    expect(
+      render(generateContent({ contents: undefined, systemInstruction: {} })).conversation
+    ).toBe('');
+    expect(render(generateContent({ contents: [{ role: 'user' }] })).conversation).toBe('');
   });
 });

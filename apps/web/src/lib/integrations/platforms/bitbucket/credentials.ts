@@ -1,7 +1,5 @@
 import 'server-only';
 
-import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
-
 import { createPublicKey, randomUUID } from 'node:crypto';
 import {
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID,
@@ -9,6 +7,7 @@ import {
 } from '@kilocode/web-shared/lib/config.server';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import { resolveWebKmsEncrypter, type WebKmsEncrypter } from '@/lib/gcp/kms-envelope';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import type { Owner } from '@/lib/integrations/core/types';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
@@ -125,7 +124,44 @@ async function writeOrganizationConnectAudit(input: {
   });
 }
 
-export async function storeBitbucketIntegration(input: StoreBitbucketIntegrationInput): Promise<{
+/**
+ * Seals both tokens under `scm-oauth` in Vercel production (or with an injected
+ * encrypter) without reading the RSA key; a KMS failure rejects, never falling back.
+ */
+async function encryptBitbucketOAuthTokens(
+  tokens: { accessToken: string; refreshToken: string },
+  aad: (kind: 'access' | 'refresh') => string,
+  kmsEncrypter?: WebKmsEncrypter
+): Promise<{ accessTokenEncrypted: string; refreshTokenEncrypted: string }> {
+  const kms = resolveWebKmsEncrypter('scm-oauth', kmsEncrypter);
+  if (kms) {
+    const [accessTokenEncrypted, refreshTokenEncrypted] = await Promise.all([
+      kms.encrypt(tokens.accessToken, aad('access')),
+      kms.encrypt(tokens.refreshToken, aad('refresh')),
+    ]);
+    return { accessTokenEncrypted, refreshTokenEncrypted };
+  }
+  const encryptionKey = requireCredentialEncryptionKey();
+  return {
+    accessTokenEncrypted: encryptKeyedEnvelope(
+      tokens.accessToken,
+      BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+      encryptionKey,
+      aad('access')
+    ),
+    refreshTokenEncrypted: encryptKeyedEnvelope(
+      tokens.refreshToken,
+      BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+      encryptionKey,
+      aad('refresh')
+    ),
+  };
+}
+
+export async function storeBitbucketIntegration(
+  input: StoreBitbucketIntegrationInput,
+  kmsEncrypter?: WebKmsEncrypter
+): Promise<{
   status: 'connected' | 'workspace_selection_required';
   integrationId: string;
 }> {
@@ -144,31 +180,18 @@ export async function storeBitbucketIntegration(input: StoreBitbucketIntegration
       : { state: 'workspace_selection_required', availableWorkspaces }
   );
   const status = selectedWorkspace ? 'connected' : 'workspace_selection_required';
-  const encryptionKey = requireCredentialEncryptionKey();
   const accessTokenExpiresAt = new Date(Date.now() + input.tokens.expiresIn * 1000).toISOString();
-  const accessTokenEncrypted = encryptKeyedEnvelope(
-    input.tokens.accessToken,
-    BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
-    encryptionKey,
-    buildBitbucketOAuthCredentialAad({
-      credentialId,
-      integrationId,
-      owner: input.owner,
-      authorizedByUserId: input.authorizedByUserId,
-      kind: 'access',
-    })
-  );
-  const refreshTokenEncrypted = encryptKeyedEnvelope(
-    input.tokens.refreshToken,
-    BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
-    encryptionKey,
-    buildBitbucketOAuthCredentialAad({
-      credentialId,
-      integrationId,
-      owner: input.owner,
-      authorizedByUserId: input.authorizedByUserId,
-      kind: 'refresh',
-    })
+  const { accessTokenEncrypted, refreshTokenEncrypted } = await encryptBitbucketOAuthTokens(
+    input.tokens,
+    kind =>
+      buildBitbucketOAuthCredentialAad({
+        credentialId,
+        integrationId,
+        owner: input.owner,
+        authorizedByUserId: input.authorizedByUserId,
+        kind,
+      }),
+    kmsEncrypter
   );
   const credentialValues: NewPlatformOAuthCredential = {
     id: credentialId,
@@ -186,14 +209,14 @@ export async function storeBitbucketIntegration(input: StoreBitbucketIntegration
       sql`SELECT pg_advisory_xact_lock(hashtextextended(${`bitbucket-oauth-owner:${input.owner.type}:${input.owner.id}`}, 0))`
     );
 
-    // The authorizer row is read inside the organization guard below; its
-    // identity also attributes the durable organization audit entry.
+    // Storing an organization credential is membership-only: a staff or support
+    // grant never stands in (SUPPORT_NEVER_KEYS). The locked authorizer row also
+    // attributes the durable organization audit entry.
     let organizationAuthorizer: { email: string | null; name: string | null } | null = null;
 
     if (input.owner.type === 'org') {
       const [authorizer] = await tx
         .select({
-          isAdmin: kilocode_users.is_admin,
           email: kilocode_users.google_user_email,
           name: kilocode_users.google_user_name,
         })
@@ -212,26 +235,24 @@ export async function storeBitbucketIntegration(input: StoreBitbucketIntegration
         );
       }
 
-      if (!authorizer.isAdmin || isSupportAccessEnabled()) {
-        const [membership] = await tx
-          .select({ id: organization_memberships.id })
-          .from(organization_memberships)
-          .where(
-            and(
-              eq(organization_memberships.organization_id, input.owner.id),
-              eq(organization_memberships.kilo_user_id, input.authorizedByUserId),
-              inArray(organization_memberships.role, ORGANIZATION_BILLING_ROLES)
-            )
+      const [membership] = await tx
+        .select({ id: organization_memberships.id })
+        .from(organization_memberships)
+        .where(
+          and(
+            eq(organization_memberships.organization_id, input.owner.id),
+            eq(organization_memberships.kilo_user_id, input.authorizedByUserId),
+            inArray(organization_memberships.role, ORGANIZATION_BILLING_ROLES)
           )
-          .for('update');
-        if (!membership) {
-          throw new BitbucketIntegrationAuthorizationError(
-            'Bitbucket integration authorizer is no longer authorized'
-          );
-        }
+        )
+        .for('update');
+      if (!membership) {
+        throw new BitbucketIntegrationAuthorizationError(
+          'Bitbucket integration authorizer is no longer authorized'
+        );
       }
 
-      organizationAuthorizer = { email: authorizer.email, name: authorizer.name };
+      organizationAuthorizer = authorizer;
     }
 
     const [currentIntegration] = await tx

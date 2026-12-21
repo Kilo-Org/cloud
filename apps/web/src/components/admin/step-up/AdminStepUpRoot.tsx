@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { useSession } from 'next-auth/react';
+import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import { StepUpProvider } from './StepUpProvider';
 
 /**
@@ -16,7 +16,7 @@ export function AdminStepUpRoot({
   enabled: boolean;
   children: React.ReactNode;
 }) {
-  const { status, data } = useSession();
-  const active = enabled && status === 'authenticated' && data?.isAdmin === true;
+  const { status, isAdmin } = useBrowserViewer();
+  const active = enabled && status === 'authenticated' && isAdmin;
   return <StepUpProvider active={active}>{children}</StepUpProvider>;
 }

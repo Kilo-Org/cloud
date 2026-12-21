@@ -1,6 +1,6 @@
 import { describe, test, expect, afterEach, beforeEach } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import {
   organizations,
   organization_invitations,
@@ -10,9 +10,18 @@ import {
   organization_user_limits,
   cli_sessions_v2,
   external_side_effect_outbox,
+  shared_cloud_agent_sessions,
   claude_billing_connections,
+  uts_web_authority_intents,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
+  kilocode_users,
+  kiloclaw_instances,
 } from '@kilocode/db/schema';
-import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  defineTestUserInsert,
+  insertTestUser,
+} from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { createOrganizationUsage } from '@kilocode/web-shared/tests/helpers/microdollar-usage.helper';
 import {
@@ -31,38 +40,117 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { removeUserFromOrganization } from './organization-member-removal';
 import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
-import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-client';
-import { isClaudeOperatorConfigured } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/operator';
+import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/operator', () => ({
-  getClaudeOperatorToken: jest.fn(async () => 'member-removal-operator-token'),
-  isClaudeOperatorConfigured: jest.fn(() => false),
+const mockDestroy = jest.fn().mockResolvedValue({ ok: true });
+jest.mock('@/lib/kiloclaw/kiloclaw-internal-client', () => ({
+  KiloClawInternalClient: jest.fn().mockImplementation(() => ({ destroy: mockDestroy })),
 }));
 
 jest.mock('@/lib/session-ingest-client', () => ({
   invalidateOrganizationSessionAccess: jest.fn().mockResolvedValue(undefined),
 }));
 
-jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
+jest.mock('@/lib/cloud-agent-next/cloud-agent-internal-api', () => ({
   closeCloudAgentOrgStreams: jest.fn().mockResolvedValue(undefined),
 }));
 
-// Mock next/server's after function which requires request context.
-jest.mock('next/server', () => ({
-  ...jest.requireActual('next/server'),
-  after: jest.fn((fn: () => void | Promise<void>) => {
-    void fn();
-  }),
-}));
+// The real hold reserves, re-plans and commits against the database; only the UTS round trip is a
+// stand-in that prepares every request.
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => {
+  const actual = jest.requireActual<typeof WebAuthorityHoldModule>(
+    '@kilocode/web-shared/lib/uts-bff/web-authority-hold'
+  );
+  return {
+    ...actual,
+    runHeldWebAuthorityMutation: jest.fn(
+      (mutation: Parameters<typeof actual.runHeldWebAuthorityMutation>[0]) =>
+        actual.runHeldWebAuthorityMutation(mutation, {
+          ready: async () => true,
+          command: async (action, request) => ({
+            outcome: action === 'prepare' ? 'prepared' : 'committed',
+            intent_id: request.intent_id,
+            batch_digest: 'b'.repeat(64),
+            applied_count: 0,
+          }),
+          cancel: async () => null,
+          effect: async () => true,
+        })
+    ),
+  };
+});
+
+const authorityEnv = {
+  UTS_BROWSER_SESSIONS: 'on',
+  UTS_WEB_AUTHORITY_HOLD: 'on',
+};
+const authoritySubjects: string[] = [];
+
+async function withAuthority<T>(work: () => Promise<T>) {
+  const previous = process.env;
+  process.env = { ...previous, ...authorityEnv };
+  try {
+    return await work();
+  } finally {
+    process.env = previous;
+  }
+}
+
+function authorityRows(subject: string) {
+  return db
+    .select({
+      stream: uts_web_authority_outbox.stream,
+      kind: uts_web_authority_outbox.kind,
+      body: uts_web_authority_outbox.body,
+    })
+    .from(uts_web_authority_outbox)
+    .where(eq(uts_web_authority_outbox.subject, subject))
+    .orderBy(asc(uts_web_authority_outbox.source_version));
+}
+
+async function enrollHeldSubject(subject: string) {
+  await db
+    .insert(uts_web_authority_versions)
+    .values({ stream: 'user', subject, source_version: 40, hold_required: true });
+}
+
+async function membershipOf(organizationId: string, userId: string) {
+  return db
+    .select({ role: organization_memberships.role })
+    .from(organization_memberships)
+    .where(
+      and(
+        eq(organization_memberships.organization_id, organizationId),
+        eq(organization_memberships.kilo_user_id, userId)
+      )
+    );
+}
 
 describe('removeUserFromOrganization', () => {
   beforeEach(() => {
     jest.mocked(invalidateOrganizationSessionAccess).mockClear();
     jest.mocked(closeCloudAgentOrgStreams).mockClear();
-    jest.mocked(isClaudeOperatorConfigured).mockReturnValue(false);
+    mockDestroy.mockReset();
+    mockDestroy.mockResolvedValue({ ok: true });
   });
 
   afterEach(async () => {
+    const subjects = authoritySubjects.splice(0);
+    if (subjects.length > 0) {
+      await db
+        .delete(uts_web_authority_outbox)
+        .where(inArray(uts_web_authority_outbox.subject, subjects));
+      await db
+        .delete(uts_web_authority_intents)
+        .where(inArray(uts_web_authority_intents.subject, subjects));
+      await db
+        .delete(uts_web_authority_versions)
+        .where(inArray(uts_web_authority_versions.subject, subjects));
+    }
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(shared_cloud_agent_sessions);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(cli_sessions_v2);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
@@ -78,33 +166,24 @@ describe('removeUserFromOrganization', () => {
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(organization_seats_purchases);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(kiloclaw_instances);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(organizations);
   });
 
-  test("ends the member's own Claude billing link and keeps the shared-services one", async () => {
+  test("keeps the organization's Claude link when the person who linked it leaves", async () => {
     const owner = await insertTestUser();
     const member = await insertTestUser();
-    const organization = await createOrganization('Claude member removal', owner.id);
+    const organization = await createOrganization('Claude organization removal', owner.id);
     await addUserToOrganization(organization.id, member.id, 'member');
-    await db.insert(claude_billing_connections).values([
-      {
-        kilo_user_id: member.id,
-        organization_id: organization.id,
-        user_profile_id: `uprof_member_${member.id}`,
-        connection_id: 'ocon_member',
-        status: 'connected',
-        connected_at: new Date().toISOString(),
-        created_by: member.id,
-      },
-      {
-        organization_id: organization.id,
-        user_profile_id: `uprof_shared_${member.id}`,
-        connection_id: 'ocon_shared',
-        status: 'connected',
-        connected_at: new Date().toISOString(),
-        created_by: member.id,
-      },
-    ]);
+    await db.insert(claude_billing_connections).values({
+      organization_id: organization.id,
+      user_profile_id: `uprof_org_${member.id}`,
+      connection_id: 'ocon_org',
+      status: 'connected',
+      connected_at: new Date().toISOString(),
+      created_by: member.id,
+    });
 
     await removeUserFromOrganization(organization.id, member.id, owner.id);
 
@@ -112,72 +191,446 @@ describe('removeUserFromOrganization', () => {
       .select()
       .from(claude_billing_connections)
       .where(eq(claude_billing_connections.organization_id, organization.id));
-    expect(
-      rows
-        .map(row => ({
-          member: row.kilo_user_id === member.id,
-          status: row.status,
-          id: row.connection_id,
-        }))
-        .sort((a, b) => Number(a.member) - Number(b.member))
-    ).toEqual([
-      { member: false, status: 'connected', id: 'ocon_shared' },
-      { member: true, status: 'removed', id: null },
+    expect(rows).toEqual([
+      expect.objectContaining({
+        kilo_user_id: null,
+        status: 'connected',
+        connection_id: 'ocon_org',
+        created_by: member.id,
+      }),
     ]);
   });
 
-  test('retires an unreferenced member Claude profile after the removal transaction commits', async () => {
-    jest.mocked(isClaudeOperatorConfigured).mockReturnValue(true);
-    const fetchSpy = jest
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ type: 'user_profile_deleted' }), { status: 200 })
-      );
-    try {
-      const owner = await insertTestUser();
-      const member = await insertTestUser();
-      const organization = await createOrganization('Claude member retire', owner.id);
-      await addUserToOrganization(organization.id, member.id, 'member');
-      await db.insert(claude_billing_connections).values({
-        kilo_user_id: member.id,
-        organization_id: organization.id,
-        user_profile_id: `uprof_retire_${member.id}`,
-        connection_id: 'ocon_retire',
-        status: 'connected',
-        connected_at: new Date().toISOString(),
-        created_by: member.id,
-      });
-
-      await removeUserFromOrganization(organization.id, member.id, owner.id);
-
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
-      expect(String(fetchSpy.mock.calls[0]?.[0])).toContain(`uprof_retire_${member.id}`);
-      const remaining = await db
-        .select()
-        .from(claude_billing_connections)
-        .where(eq(claude_billing_connections.organization_id, organization.id));
-      expect(remaining).toEqual([]);
-    } finally {
-      fetchSpy.mockRestore();
-    }
-  });
-
-  test('should remove user from organization', async () => {
+  test("revokes the removed member's public shares in the organization", async () => {
     const owner = await insertTestUser();
     const member = await insertTestUser();
-    const organization = await createOrganization('Test Org', owner.id);
+    const organization = await createOrganization('Share revocation', owner.id);
+    await addUserToOrganization(organization.id, member.id, 'member');
+    const publicId = crypto.randomUUID();
+    await db.insert(shared_cloud_agent_sessions).values({
+      public_id: publicId,
+      kilo_user_id: member.id,
+      organization_id: organization.id,
+      session_id: `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`,
+      cloud_agent_session_id: `workspace_${crypto.randomUUID()}`,
+    });
 
+    await removeUserFromOrganization(organization.id, member.id, owner.id);
+
+    const rows = await db
+      .select()
+      .from(shared_cloud_agent_sessions)
+      .where(eq(shared_cloud_agent_sessions.public_id, publicId));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.revoked_at).not.toBeNull();
+  });
+
+  test('invalidates the entire session cache when removing a parent organization member', async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    const parent = await createOrganization('Parent Org', owner.id);
+    const child = await createOrganization('Child Org', owner.id);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+
+    await addUserToOrganization(parent.id, member.id, 'member');
+
+    await expect(removeUserFromOrganization(parent.id, member.id)).resolves.toMatchObject({
+      rowCount: 1,
+    });
+
+    await expect(getUserOrganizationsWithSeats(member.id)).resolves.toEqual([]);
+    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(member.id, parent.id, {
+      allSessions: true,
+    });
+  });
+
+  test("destroys the removed member's active org KiloClaw instances and leaves other instances intact", async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    const other = await insertTestUser();
+    const organization = await createOrganization('KiloClaw teardown Org', owner.id);
+    const otherOrganization = await createOrganization('Other KiloClaw Org', owner.id);
+    await addUserToOrganization(organization.id, member.id, 'member');
+    await addUserToOrganization(organization.id, other.id, 'member');
+
+    const [orgInstance, personalInstance, otherMemberInstance, otherOrgInstance] = await db
+      .insert(kiloclaw_instances)
+      .values([
+        {
+          user_id: member.id,
+          sandbox_id: `org-${crypto.randomUUID()}`,
+          organization_id: organization.id,
+        },
+        { user_id: member.id, sandbox_id: `personal-${crypto.randomUUID()}` },
+        {
+          user_id: other.id,
+          sandbox_id: `other-member-${crypto.randomUUID()}`,
+          organization_id: organization.id,
+        },
+        {
+          user_id: member.id,
+          sandbox_id: `other-org-${crypto.randomUUID()}`,
+          organization_id: otherOrganization.id,
+        },
+      ])
+      .returning({ id: kiloclaw_instances.id });
+
+    await removeUserFromOrganization(organization.id, member.id, owner.id);
+
+    const rows = await db
+      .select({ id: kiloclaw_instances.id, destroyedAt: kiloclaw_instances.destroyed_at })
+      .from(kiloclaw_instances)
+      .where(
+        inArray(kiloclaw_instances.id, [
+          orgInstance.id,
+          personalInstance.id,
+          otherMemberInstance.id,
+          otherOrgInstance.id,
+        ])
+      );
+    const destroyedAt = new Map(rows.map(row => [row.id, row.destroyedAt]));
+    expect(destroyedAt.get(orgInstance.id)).not.toBeNull();
+    expect(destroyedAt.get(personalInstance.id)).toBeNull();
+    expect(destroyedAt.get(otherMemberInstance.id)).toBeNull();
+    expect(destroyedAt.get(otherOrgInstance.id)).toBeNull();
+
+    expect(mockDestroy).toHaveBeenCalledTimes(1);
+    expect(mockDestroy).toHaveBeenCalledWith(member.id, orgInstance.id, {
+      reason: 'org_member_cleanup',
+    });
+  });
+
+  test('keeps KiloClaw instances soft-deleted when worker teardown fails', async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    const organization = await createOrganization('KiloClaw failure Org', owner.id);
     await addUserToOrganization(organization.id, member.id, 'member');
 
-    let memberOrgs = await getUserOrganizationsWithSeats(member.id);
-    expect(memberOrgs).toHaveLength(1);
+    const [instance] = await db
+      .insert(kiloclaw_instances)
+      .values({
+        user_id: member.id,
+        sandbox_id: `failing-${crypto.randomUUID()}`,
+        organization_id: organization.id,
+      })
+      .returning({ id: kiloclaw_instances.id });
 
-    const result = await removeUserFromOrganization(organization.id, member.id);
-    expect(result).toBeDefined();
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    mockDestroy.mockRejectedValueOnce(new Error('worker unavailable'));
+    try {
+      await expect(
+        removeUserFromOrganization(organization.id, member.id, owner.id)
+      ).resolves.toMatchObject({ rowCount: 1 });
+    } finally {
+      errorSpy.mockRestore();
+      logSpy.mockRestore();
+    }
 
-    memberOrgs = await getUserOrganizationsWithSeats(member.id);
-    expect(memberOrgs).toHaveLength(0);
-    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(member.id, organization.id);
+    const [row] = await db
+      .select({ destroyedAt: kiloclaw_instances.destroyed_at })
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.id, instance.id));
+    expect(row?.destroyedAt).not.toBeNull();
+  });
+
+  test('keeps KiloClaw instance teardown atomic with a caller transaction and retries after rollback', async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    authoritySubjects.push(member.id);
+    const organization = await createOrganization('KiloClaw rollback Org', owner.id);
+    await addUserToOrganization(organization.id, member.id, 'member');
+
+    const [instance] = await db
+      .insert(kiloclaw_instances)
+      .values({
+        user_id: member.id,
+        sandbox_id: `rollback-${crypto.randomUUID()}`,
+        organization_id: organization.id,
+      })
+      .returning({ id: kiloclaw_instances.id });
+
+    await expect(
+      withAuthority(() =>
+        withWebAuthorityWriter(async tx => {
+          const result = await removeUserFromOrganization(organization.id, member.id, owner.id, tx);
+          expect(result.destroyedInstances).toEqual([
+            expect.objectContaining({ instanceId: instance.id }),
+          ]);
+          const [inside] = await tx
+            .select({ destroyedAt: kiloclaw_instances.destroyed_at })
+            .from(kiloclaw_instances)
+            .where(eq(kiloclaw_instances.id, instance.id));
+          expect(inside?.destroyedAt).not.toBeNull();
+          throw new Error('caller aborted');
+        })
+      )
+    ).rejects.toThrow('caller aborted');
+
+    await expect(membershipOf(organization.id, member.id)).resolves.toEqual([{ role: 'member' }]);
+    const [afterRollback] = await db
+      .select({ destroyedAt: kiloclaw_instances.destroyed_at })
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.id, instance.id));
+    expect(afterRollback?.destroyedAt).toBeNull();
+    expect(mockDestroy).not.toHaveBeenCalled();
+
+    await withAuthority(() => removeUserFromOrganization(organization.id, member.id, owner.id));
+
+    await expect(membershipOf(organization.id, member.id)).resolves.toEqual([]);
+    const [afterRetry] = await db
+      .select({ destroyedAt: kiloclaw_instances.destroyed_at })
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.id, instance.id));
+    expect(afterRetry?.destroyedAt).not.toBeNull();
+    expect(mockDestroy).toHaveBeenCalledWith(member.id, instance.id, {
+      reason: 'org_member_cleanup',
+    });
+  });
+
+  describe('membership-removed authority event', () => {
+    test('membership-removed: enqueues the exact removed event and invalidates session access', async () => {
+      const owner = await insertTestUser();
+      const member = await insertTestUser();
+      authoritySubjects.push(member.id, owner.id);
+      const organization = await createOrganization('Removal authority Org', owner.id);
+      await addUserToOrganization(organization.id, member.id, 'member');
+
+      await expect(
+        withAuthority(() => removeUserFromOrganization(organization.id, member.id, owner.id))
+      ).resolves.toEqual({ rowCount: 1, effects: [], destroyedInstances: [] });
+
+      expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(member.id, organization.id, {
+        allSessions: true,
+      });
+      await expect(authorityRows(member.id)).resolves.toEqual([
+        {
+          stream: 'user',
+          kind: 'membership-removed',
+          body: {
+            actor: `user:${owner.id}`,
+            org_id: organization.id,
+            change: 'removed',
+            notify: [owner.id],
+          },
+        },
+      ]);
+      await expect(authorityRows(owner.id)).resolves.toEqual([]);
+      await expect(
+        db
+          .select({ role: organization_membership_removals.previous_role })
+          .from(organization_membership_removals)
+          .where(eq(organization_membership_removals.kilo_user_id, member.id))
+      ).resolves.toEqual([{ role: 'member' }]);
+    });
+
+    test('membership-removed: notifies only eligible owners and admins, at most 64', async () => {
+      const prefix = `notify-${crypto.randomUUID()}`;
+      // Excluded accounts sort before every eligible one, so including any would shift the list.
+      const excluded = {
+        subject: `${prefix}-a-subject`,
+        blocked: `${prefix}-a-blocked`,
+        bot: `${prefix}-a-bot`,
+        member: `${prefix}-a-member`,
+        billing: `${prefix}-a-billing`,
+        elsewhere: `${prefix}-a-elsewhere`,
+      };
+      const eligible = Array.from(
+        { length: 70 },
+        (_, index) => `${prefix}-e-${String(index).padStart(3, '0')}`
+      );
+      await db.insert(kilocode_users).values([
+        ...eligible.map(id => defineTestUserInsert({ id })),
+        defineTestUserInsert({ id: excluded.subject }),
+        defineTestUserInsert({
+          id: excluded.blocked,
+          blocked_at: new Date().toISOString(),
+          blocked_reason: 'fixture',
+        }),
+        defineTestUserInsert({ id: excluded.bot, is_bot: true }),
+        defineTestUserInsert({ id: excluded.member }),
+        defineTestUserInsert({ id: excluded.billing }),
+        defineTestUserInsert({ id: excluded.elsewhere }),
+      ]);
+      authoritySubjects.push(excluded.subject);
+      const [creator, ...managers] = eligible;
+      const organization = await createOrganization('Notify cap Org', creator);
+      await createOrganization('Unrelated Org', excluded.elsewhere);
+      await db.insert(organization_memberships).values([
+        ...managers.map((id, index) => ({
+          organization_id: organization.id,
+          kilo_user_id: id,
+          role: index % 2 === 0 ? ('admin' as const) : ('owner' as const),
+        })),
+        { organization_id: organization.id, kilo_user_id: excluded.subject, role: 'admin' },
+        { organization_id: organization.id, kilo_user_id: excluded.blocked, role: 'admin' },
+        { organization_id: organization.id, kilo_user_id: excluded.bot, role: 'owner' },
+        { organization_id: organization.id, kilo_user_id: excluded.member, role: 'member' },
+        {
+          organization_id: organization.id,
+          kilo_user_id: excluded.billing,
+          role: 'billing_manager',
+        },
+      ]);
+
+      await withAuthority(() =>
+        removeUserFromOrganization(organization.id, excluded.subject, creator)
+      );
+
+      await expect(authorityRows(excluded.subject)).resolves.toEqual([
+        {
+          stream: 'user',
+          kind: 'membership-removed',
+          body: {
+            actor: `user:${creator}`,
+            org_id: organization.id,
+            change: 'removed',
+            notify: eligible.slice(0, 64),
+          },
+        },
+      ]);
+    });
+
+    test('membership-removed: an organization with no eligible manager still records the event', async () => {
+      const owner = await insertTestUser();
+      authoritySubjects.push(owner.id);
+      const organization = await createOrganization('Sole owner Org', owner.id);
+
+      await withAuthority(() => removeUserFromOrganization(organization.id, owner.id));
+
+      await expect(authorityRows(owner.id)).resolves.toEqual([
+        {
+          stream: 'user',
+          kind: 'membership-removed',
+          body: {
+            actor: 'system:organization-membership',
+            org_id: organization.id,
+            change: 'removed',
+            notify: [],
+          },
+        },
+      ]);
+    });
+
+    test('membership-removed: an aborted caller transaction rolls back the removal and the event', async () => {
+      const owner = await insertTestUser();
+      const member = await insertTestUser();
+      authoritySubjects.push(member.id);
+      const organization = await createOrganization('Rollback Org', owner.id);
+      await addUserToOrganization(organization.id, member.id, 'member');
+
+      await expect(
+        withAuthority(() =>
+          withWebAuthorityWriter(async tx => {
+            await removeUserFromOrganization(organization.id, member.id, owner.id, tx);
+            const inside = await tx
+              .select({ kind: uts_web_authority_outbox.kind })
+              .from(uts_web_authority_outbox)
+              .where(eq(uts_web_authority_outbox.subject, member.id));
+            expect(inside).toEqual([{ kind: 'membership-removed' }]);
+            throw new Error('caller aborted');
+          })
+        )
+      ).rejects.toThrow('caller aborted');
+
+      await expect(membershipOf(organization.id, member.id)).resolves.toEqual([{ role: 'member' }]);
+      await expect(authorityRows(member.id)).resolves.toEqual([]);
+      expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalled();
+    });
+
+    test('membership-removed: a replayed removal records no second event', async () => {
+      const owner = await insertTestUser();
+      const member = await insertTestUser();
+      authoritySubjects.push(member.id);
+      const organization = await createOrganization('Replay Org', owner.id);
+      await addUserToOrganization(organization.id, member.id, 'member');
+
+      const first = await withAuthority(() =>
+        removeUserFromOrganization(organization.id, member.id, owner.id)
+      );
+      const replay = await withAuthority(() =>
+        removeUserFromOrganization(organization.id, member.id, owner.id)
+      );
+
+      expect(first.rowCount).toBe(1);
+      expect(replay).toEqual({ rowCount: 0, effects: [], destroyedInstances: [] });
+      await expect(authorityRows(member.id)).resolves.toEqual([
+        expect.objectContaining({ kind: 'membership-removed' }),
+      ]);
+    });
+
+    test('membership-removed: an enrolled subject commits the removal under a prepared hold', async () => {
+      const owner = await insertTestUser();
+      const member = await insertTestUser();
+      authoritySubjects.push(member.id);
+      const organization = await createOrganization('Held removal Org', owner.id);
+      await addUserToOrganization(organization.id, member.id, 'admin');
+      await enrollHeldSubject(member.id);
+
+      await expect(
+        withAuthority(() => removeUserFromOrganization(organization.id, member.id, owner.id))
+      ).resolves.toMatchObject({ rowCount: 1 });
+
+      await expect(membershipOf(organization.id, member.id)).resolves.toEqual([]);
+      expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(member.id, organization.id, {
+        allSessions: true,
+      });
+      // The hold, not the outbox, carries an enrolled subject's effect.
+      await expect(authorityRows(member.id)).resolves.toEqual([]);
+      const [version] = await db
+        .select({ source_version: uts_web_authority_versions.source_version })
+        .from(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, member.id));
+      expect(version?.source_version).toBe(41);
+      const [intent] = await db
+        .select({
+          phase: uts_web_authority_intents.phase,
+          request: uts_web_authority_intents.request,
+        })
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, member.id));
+      expect(intent?.phase).toBe('committed');
+      expect(intent?.request).toMatchObject({
+        subject: member.id,
+        predecessor_version: 40,
+        effects: [
+          {
+            kind: 'membership-removed',
+            body: {
+              actor: `user:${owner.id}`,
+              org_id: organization.id,
+              change: 'removed',
+              notify: [owner.id],
+              subject: member.id,
+              source_version: 41,
+            },
+          },
+        ],
+      });
+    });
+
+    test('membership-removed: an enrolled subject never loses its membership without a hold', async () => {
+      const owner = await insertTestUser();
+      const member = await insertTestUser();
+      authoritySubjects.push(member.id);
+      const organization = await createOrganization('Unheld enrolled Org', owner.id);
+      await addUserToOrganization(organization.id, member.id, 'member');
+      await enrollHeldSubject(member.id);
+
+      await expect(
+        withAuthority(() =>
+          withWebAuthorityWriter(tx =>
+            removeUserFromOrganization(organization.id, member.id, owner.id, tx)
+          )
+        )
+      ).rejects.toThrow('Enrolled authority mutation has no prepared hold');
+
+      await expect(membershipOf(organization.id, member.id)).resolves.toEqual([{ role: 'member' }]);
+      await expect(authorityRows(member.id)).resolves.toEqual([]);
+    });
   });
 
   test('should handle removing non-existent membership gracefully', async () => {
@@ -204,7 +657,9 @@ describe('removeUserFromOrganization', () => {
 
     const memberOrgs = await getUserOrganizationsWithSeats(member.id);
     expect(memberOrgs).toHaveLength(0);
-    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(member.id, organization.id);
+    expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(member.id, organization.id, {
+      allSessions: true,
+    });
   });
 
   test('closes Cloud Agent org streams when a member is removed', async () => {

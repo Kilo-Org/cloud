@@ -5,23 +5,23 @@ import { type PasskeysApi } from '@/lib/auth/passkey-client';
 
 vi.mock('@/lib/auth/auth-fetch', () => ({ postAuth: vi.fn() }));
 
-vi.mock('@/lib/auth/token-owner', () => ({ getAuthTokenForRequest: vi.fn() }));
-
-vi.mock('@/lib/auth/resolve-admission', () => ({ resolveAdmission: vi.fn() }));
+vi.mock('@/lib/auth/uts-api', () => ({ kiloApiAccessToken: vi.fn() }));
 
 const { postAuth } = await import('@/lib/auth/auth-fetch');
-const { getAuthTokenForRequest } = await import('@/lib/auth/token-owner');
-const { resolveAdmission } = await import('@/lib/auth/resolve-admission');
+const { kiloApiAccessToken } = await import('@/lib/auth/uts-api');
 
 const {
   classifyPasskeyError,
   passkeyFailureKey,
   passkeysSupported,
+  mintPasskeyTicket,
   registerPasskey,
-  signInWithPasskey,
 } = await import('@/lib/auth/passkey-client');
 
 const mockPostAuth = vi.mocked(postAuth);
+
+/** The fresh proof every native registration now presents. */
+const authorization = { managementAuthorization: 'auth-1' };
 
 function fakeApi(supported = true) {
   return {
@@ -46,15 +46,9 @@ const optionsResponse = {
 
 const ticketResponse = { ok: true as const, data: { ticket: 'ticket-1' } };
 
-const tokenResponse = {
-  ok: true as const,
-  data: { token: 'at', refreshToken: 'rt', expiresIn: 3600, created: false },
-};
-
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(getAuthTokenForRequest).mockResolvedValue('session-token');
-  vi.mocked(resolveAdmission).mockResolvedValue({ admission: undefined });
+  vi.mocked(kiloApiAccessToken).mockResolvedValue('session-token');
 });
 
 describe('classifyPasskeyError', () => {
@@ -247,28 +241,25 @@ describe('passkeysSupported', () => {
   });
 });
 
-describe('signInWithPasskey', () => {
+describe('mintPasskeyTicket', () => {
   it('reports unsupported without a native module', async () => {
-    const result = await signInWithPasskey(null);
+    const result = await mintPasskeyTicket(null);
     expect(result).toEqual({ status: 'error', failure: 'unsupported' });
     expect(mockPostAuth).not.toHaveBeenCalled();
   });
 
   it('reports unsupported when the platform cannot hold passkeys', async () => {
-    const result = await signInWithPasskey(fakeApi(false));
+    const result = await mintPasskeyTicket(fakeApi(false));
     expect(result).toEqual({ status: 'error', failure: 'unsupported' });
     expect(mockPostAuth).not.toHaveBeenCalled();
   });
 
-  it('runs options, the platform ceremony, verify, then the ticket exchange', async () => {
+  it('runs options, the platform ceremony, then verify for a ticket', async () => {
     const api = fakeApi();
     api.get.mockResolvedValue(assertion);
-    mockPostAuth
-      .mockResolvedValueOnce(optionsResponse)
-      .mockResolvedValueOnce(ticketResponse)
-      .mockResolvedValueOnce(tokenResponse);
+    mockPostAuth.mockResolvedValueOnce(optionsResponse).mockResolvedValueOnce(ticketResponse);
 
-    const result = await signInWithPasskey(api);
+    const result = await mintPasskeyTicket(api);
 
     expect(api.get).toHaveBeenCalledWith({ challenge: 'chal' });
     expect(mockPostAuth).toHaveBeenNthCalledWith(1, '/api/auth/passkey/authenticate', {
@@ -279,69 +270,7 @@ describe('signInWithPasskey', () => {
       challengeId: 'c0000000-0000-4000-8000-000000000001',
       response: assertion,
     });
-    expect(mockPostAuth).toHaveBeenNthCalledWith(3, '/api/auth/native/token', {
-      provider: 'passkey',
-      ticket: 'ticket-1',
-      supportsRefresh: true,
-    });
-    expect(result).toEqual({
-      status: 'ok',
-      token: 'at',
-      refreshToken: 'rt',
-      expiresIn: 3600,
-      created: false,
-    });
-  });
-
-  it('carries the admission payload into the ticket exchange', async () => {
-    const api = fakeApi();
-    api.get.mockResolvedValue(assertion);
-    const admission = {
-      platform: 'ios' as const,
-      kind: 'attestation' as const,
-      challenge: 'c',
-      payload: 'p',
-    };
-    vi.mocked(resolveAdmission).mockResolvedValue({ admission });
-    mockPostAuth
-      .mockResolvedValueOnce(optionsResponse)
-      .mockResolvedValueOnce(ticketResponse)
-      .mockResolvedValueOnce(tokenResponse);
-
-    await signInWithPasskey(api);
-
-    expect(mockPostAuth).toHaveBeenNthCalledWith(3, '/api/auth/native/token', {
-      provider: 'passkey',
-      ticket: 'ticket-1',
-      supportsRefresh: true,
-      admission,
-    });
-  });
-
-  it('ties the ticket exchange to a pending link and returns its result', async () => {
-    const api = fakeApi();
-    api.get.mockResolvedValue(assertion);
-    mockPostAuth
-      .mockResolvedValueOnce(optionsResponse)
-      .mockResolvedValueOnce(ticketResponse)
-      .mockResolvedValueOnce({
-        ok: true,
-        data: { token: 'at', pendingLink: { status: 'linked', provider: 'github' } },
-      });
-
-    const result = await signInWithPasskey(api, 'link-token');
-
-    expect(mockPostAuth).toHaveBeenNthCalledWith(3, '/api/auth/native/token', {
-      provider: 'passkey',
-      ticket: 'ticket-1',
-      supportsRefresh: true,
-      pendingLinkToken: 'link-token',
-    });
-    expect(result).toEqual({
-      status: 'ok',
-      token: 'at',
-      pendingLink: { status: 'linked', provider: 'github' },
-    });
+    expect(result).toEqual({ status: 'ok', ticket: 'ticket-1' });
   });
 
   it('keeps a dismissed sheet retryable', async () => {
@@ -349,7 +278,7 @@ describe('signInWithPasskey', () => {
     api.get.mockRejectedValue({ name: 'UserCancelledException' });
     mockPostAuth.mockResolvedValueOnce(optionsResponse);
 
-    const result = await signInWithPasskey(api);
+    const result = await mintPasskeyTicket(api);
 
     expect(result).toEqual({ status: 'error', failure: 'cancelled' });
   });
@@ -358,7 +287,7 @@ describe('signInWithPasskey', () => {
     const api = fakeApi();
     mockPostAuth.mockResolvedValueOnce(refused());
 
-    const result = await signInWithPasskey(api);
+    const result = await mintPasskeyTicket(api);
 
     expect(result).toEqual({ status: 'error', failure: 'cancelled' });
     expect(api.get).not.toHaveBeenCalled();
@@ -369,7 +298,7 @@ describe('signInWithPasskey', () => {
     api.get.mockResolvedValue(null);
     mockPostAuth.mockResolvedValueOnce(optionsResponse);
 
-    const result = await signInWithPasskey(api);
+    const result = await mintPasskeyTicket(api);
 
     expect(result).toEqual({ status: 'error', failure: 'cancelled' });
   });
@@ -381,7 +310,7 @@ describe('signInWithPasskey', () => {
       .mockResolvedValueOnce(optionsResponse)
       .mockResolvedValueOnce(refused('UNKNOWN_CREDENTIAL'));
 
-    const result = await signInWithPasskey(api);
+    const result = await mintPasskeyTicket(api);
 
     expect(result).toEqual({ status: 'error', failure: 'no-passkey' });
   });
@@ -393,7 +322,7 @@ describe('signInWithPasskey', () => {
       .mockResolvedValueOnce(optionsResponse)
       .mockResolvedValueOnce(refused('VERIFICATION_FAILED'));
 
-    const result = await signInWithPasskey(api);
+    const result = await mintPasskeyTicket(api);
 
     expect(result).toEqual({ status: 'error', failure: 'failed' });
   });
@@ -406,7 +335,7 @@ describe('signInWithPasskey', () => {
       mockPostAuth.mockReset();
       mockPostAuth.mockResolvedValueOnce(optionsResponse).mockResolvedValueOnce(refused(errorCode));
 
-      const result = await signInWithPasskey(api);
+      const result = await mintPasskeyTicket(api);
 
       expect(result).toEqual({ status: 'error', failure: 'expired' });
     }
@@ -416,68 +345,20 @@ describe('signInWithPasskey', () => {
     const api = fakeApi();
     mockPostAuth.mockResolvedValueOnce({ ok: true, data: { options: { challenge: 'chal' } } });
 
-    const result = await signInWithPasskey(api);
+    const result = await mintPasskeyTicket(api);
 
     expect(result).toEqual({ status: 'error', failure: 'failed' });
     expect(api.get).not.toHaveBeenCalled();
   });
 
-  it('hands a refused token exchange its server code', async () => {
+  it('reports a verify response without a ticket as the generic failure', async () => {
     const api = fakeApi();
     api.get.mockResolvedValue(assertion);
     mockPostAuth
       .mockResolvedValueOnce(optionsResponse)
-      .mockResolvedValueOnce(ticketResponse)
-      .mockResolvedValueOnce(refused('BLOCKED'));
-
-    const result = await signInWithPasskey(api);
-
-    expect(result).toEqual({ status: 'error', failure: 'failed', errorCode: 'BLOCKED' });
-  });
-
-  it('carries the SSO organization a refused token exchange names', async () => {
-    const api = fakeApi();
-    api.get.mockResolvedValue(assertion);
-    mockPostAuth
-      .mockResolvedValueOnce(optionsResponse)
-      .mockResolvedValueOnce(ticketResponse)
-      .mockResolvedValueOnce({
-        ok: false as const,
-        errorCode: 'SSO_ERROR',
-        ssoOrganizationId: 'org_1',
-      });
-
-    const result = await signInWithPasskey(api);
-
-    expect(result).toEqual({
-      status: 'error',
-      failure: 'failed',
-      errorCode: 'SSO_ERROR',
-      ssoOrganizationId: 'org_1',
-    });
-  });
-
-  it('marks a failed admission as already reported', async () => {
-    const api = fakeApi();
-    api.get.mockResolvedValue(assertion);
-    vi.mocked(resolveAdmission).mockRejectedValue(new Error('admission_challenge_failed'));
-    mockPostAuth.mockResolvedValueOnce(optionsResponse).mockResolvedValueOnce(ticketResponse);
-
-    const result = await signInWithPasskey(api);
-
-    expect(result).toEqual({ status: 'error', failure: 'cancelled', reported: true });
-    expect(mockPostAuth).toHaveBeenCalledTimes(2);
-  });
-
-  it('reports a token response without a token as the generic failure', async () => {
-    const api = fakeApi();
-    api.get.mockResolvedValue(assertion);
-    mockPostAuth
-      .mockResolvedValueOnce(optionsResponse)
-      .mockResolvedValueOnce(ticketResponse)
       .mockResolvedValueOnce({ ok: true, data: {} });
 
-    const result = await signInWithPasskey(api);
+    const result = await mintPasskeyTicket(api);
 
     expect(result).toEqual({ status: 'error', failure: 'failed' });
   });
@@ -485,7 +366,7 @@ describe('signInWithPasskey', () => {
 
 describe('registerPasskey', () => {
   it('reports unsupported without a native module instead of throwing', async () => {
-    const result = await registerPasskey(null);
+    const result = await registerPasskey(authorization, null);
     expect(result).toEqual({ status: 'error', failure: 'unsupported' });
     expect(mockPostAuth).not.toHaveBeenCalled();
   });
@@ -497,13 +378,13 @@ describe('registerPasskey', () => {
       .mockResolvedValueOnce(optionsResponse)
       .mockResolvedValueOnce({ ok: true, data: { credentialId: 'cred-2' } });
 
-    const result = await registerPasskey(api);
+    const result = await registerPasskey(authorization, api);
 
     expect(api.create).toHaveBeenCalledWith({ challenge: 'chal' });
     expect(mockPostAuth).toHaveBeenNthCalledWith(
       1,
       '/api/auth/passkey/register',
-      { action: 'options' },
+      { action: 'options', managementAuthorization: 'auth-1' },
       { Authorization: 'Bearer session-token' }
     );
     expect(mockPostAuth).toHaveBeenNthCalledWith(
@@ -513,6 +394,7 @@ describe('registerPasskey', () => {
         action: 'verify',
         challengeId: 'c0000000-0000-4000-8000-000000000001',
         response: attestation,
+        managementAuthorization: 'auth-1',
       },
       { Authorization: 'Bearer session-token' }
     );
@@ -524,18 +406,18 @@ describe('registerPasskey', () => {
     api.create.mockResolvedValue(attestation);
     // The in-memory owner can be cold while the session lives only in
     // SecureStore, so the request must go through the accessor that reads it.
-    vi.mocked(getAuthTokenForRequest).mockResolvedValue('stored-token');
+    vi.mocked(kiloApiAccessToken).mockResolvedValue('stored-token');
     mockPostAuth
       .mockResolvedValueOnce(optionsResponse)
       .mockResolvedValueOnce({ ok: true, data: { credentialId: 'cred-2' } });
 
-    await registerPasskey(api);
+    await registerPasskey(authorization, api);
 
-    expect(getAuthTokenForRequest).toHaveBeenCalled();
+    expect(kiloApiAccessToken).toHaveBeenCalledWith('kilo-api:account-security.write');
     expect(mockPostAuth).toHaveBeenNthCalledWith(
       1,
       '/api/auth/passkey/register',
-      { action: 'options' },
+      { action: 'options', managementAuthorization: 'auth-1' },
       { Authorization: 'Bearer stored-token' }
     );
   });
@@ -543,17 +425,17 @@ describe('registerPasskey', () => {
   it('sends no bearer token when the request accessor has none', async () => {
     const api = fakeApi();
     api.create.mockResolvedValue(attestation);
-    vi.mocked(getAuthTokenForRequest).mockResolvedValue(null);
+    vi.mocked(kiloApiAccessToken).mockResolvedValue('');
     mockPostAuth
       .mockResolvedValueOnce(optionsResponse)
       .mockResolvedValueOnce({ ok: true, data: { credentialId: 'cred-2' } });
 
-    await registerPasskey(api);
+    await registerPasskey(authorization, api);
 
     expect(mockPostAuth).toHaveBeenNthCalledWith(
       1,
       '/api/auth/passkey/register',
-      { action: 'options' },
+      { action: 'options', managementAuthorization: 'auth-1' },
       {}
     );
   });
@@ -563,7 +445,7 @@ describe('registerPasskey', () => {
     api.create.mockRejectedValue({ name: 'UserCancelledException' });
     mockPostAuth.mockResolvedValueOnce(optionsResponse);
 
-    const result = await registerPasskey(api);
+    const result = await registerPasskey(authorization, api);
 
     expect(result).toEqual({ status: 'error', failure: 'cancelled' });
   });
@@ -573,7 +455,7 @@ describe('registerPasskey', () => {
     api.create.mockRejectedValue({ message: 'DomError: NotAllowedError - refused' });
     mockPostAuth.mockResolvedValueOnce(optionsResponse);
 
-    const result = await registerPasskey(api);
+    const result = await registerPasskey(authorization, api);
 
     expect(result).toEqual({ status: 'error', failure: 'failed' });
   });
@@ -582,13 +464,13 @@ describe('registerPasskey', () => {
     const api = fakeApi();
     mockPostAuth.mockResolvedValueOnce(refused());
 
-    const result = await registerPasskey(api);
+    const result = await registerPasskey(authorization, api);
 
     expect(result).toEqual({ status: 'error', failure: 'failed' });
     expect(api.create).not.toHaveBeenCalled();
   });
 
-  it('reports an options refusal the route never accepts as unavailable', async () => {
+  it('reports an options refusal with no code as a session that ended', async () => {
     const api = fakeApi();
     mockPostAuth.mockResolvedValueOnce({
       ok: false,
@@ -597,11 +479,10 @@ describe('registerPasskey', () => {
       httpStatus: 401,
     });
 
-    const result = await registerPasskey(api);
+    const result = await registerPasskey(authorization, api);
 
-    // The options step answers 401 only for a session it will not accept, so
-    // the status alone decides it even when the body carries no known code.
-    expect(result).toEqual({ status: 'error', failure: 'unavailable' });
+    // The route answers 401 without a code only for a bearer it will not accept.
+    expect(result).toEqual({ status: 'error', failure: 'session-ended' });
     expect(api.create).not.toHaveBeenCalled();
   });
 
@@ -615,7 +496,7 @@ describe('registerPasskey', () => {
       httpStatus: 401,
     });
 
-    const result = await registerPasskey(api);
+    const result = await registerPasskey(authorization, api);
 
     // Verify also answers 401 for the challenge itself; a fresh ceremony mints
     // a new one, so this refusal must stay retryable.
@@ -631,7 +512,7 @@ describe('registerPasskey', () => {
       httpStatus: 429,
     });
 
-    const result = await registerPasskey(api);
+    const result = await registerPasskey(authorization, api);
 
     expect(result).toEqual({ status: 'error', failure: 'failed' });
   });
@@ -643,29 +524,51 @@ describe('registerPasskey', () => {
       .mockResolvedValueOnce(optionsResponse)
       .mockResolvedValueOnce(refused('VERIFICATION_FAILED'));
 
-    const result = await registerPasskey(api);
+    const result = await registerPasskey(authorization, api);
 
     expect(result).toEqual({ status: 'error', failure: 'failed' });
   });
 
-  it.each(['Unauthorized', 'REAUTH_REQUIRED'] as const)(
-    'reports %s as unavailable rather than a retryable failure',
-    async code => {
-      const optionsApi = fakeApi();
-      mockPostAuth.mockResolvedValueOnce(refused(code));
-      expect(await registerPasskey(optionsApi)).toEqual({
-        status: 'error',
-        failure: 'unavailable',
-      });
-      expect(optionsApi.create).not.toHaveBeenCalled();
+  it.each([
+    ['Unauthorized', 'session-ended'],
+    ['REAUTH_REQUIRED', 'management-required'],
+  ] as const)('maps a %s refusal from either step to %s', async (code, failure) => {
+    const optionsApi = fakeApi();
+    mockPostAuth.mockResolvedValueOnce(refused(code));
+    expect(await registerPasskey(authorization, optionsApi)).toEqual({
+      status: 'error',
+      failure,
+    });
+    expect(optionsApi.create).not.toHaveBeenCalled();
 
-      const verifyApi = fakeApi();
-      verifyApi.create.mockResolvedValue(attestation);
-      mockPostAuth.mockResolvedValueOnce(optionsResponse).mockResolvedValueOnce(refused(code));
-      expect(await registerPasskey(verifyApi)).toEqual({
-        status: 'error',
-        failure: 'unavailable',
-      });
-    }
-  );
+    const verifyApi = fakeApi();
+    verifyApi.create.mockResolvedValue(attestation);
+    mockPostAuth.mockResolvedValueOnce(optionsResponse).mockResolvedValueOnce(refused(code));
+    expect(await registerPasskey(authorization, verifyApi)).toEqual({
+      status: 'error',
+      failure,
+    });
+  });
+
+  it.each([
+    ['PASSKEY_MANAGEMENT_REQUIRED', 'management-required'],
+    ['PASSKEY_MANAGEMENT_AUTHORIZATION_INVALID', 'authorization-invalid'],
+    ['PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED', 'device-unsupported'],
+  ] as const)('maps a %s refusal from either step to %s', async (code, failure) => {
+    const optionsApi = fakeApi();
+    mockPostAuth.mockResolvedValueOnce(refused(code));
+    expect(await registerPasskey(authorization, optionsApi)).toEqual({
+      status: 'error',
+      failure,
+    });
+    expect(optionsApi.create).not.toHaveBeenCalled();
+
+    const verifyApi = fakeApi();
+    verifyApi.create.mockResolvedValue(attestation);
+    mockPostAuth.mockResolvedValueOnce(optionsResponse).mockResolvedValueOnce(refused(code));
+    expect(await registerPasskey(authorization, verifyApi)).toEqual({
+      status: 'error',
+      failure,
+    });
+  });
 });

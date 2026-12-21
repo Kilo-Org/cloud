@@ -1,16 +1,19 @@
-/* eslint-disable max-lines -- card states + draft form push past 300, and splitting would scatter related logic */
 import { storage } from '#imports';
-import { useAtom, useAtomValue, useSetAtom } from 'jotai';
+import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { MAX_MEMORY_NOTE_LENGTH } from '@/src/shared/agent-memories';
 import type { PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
-import { applyApprovalDecision, pendingApprovalAtom } from './pending-approval';
+import {
+  decidePendingApproval,
+  isStoreFullApprovalOutcome,
+  pendingApprovalAtom,
+} from './pending-approval';
 import {
   buildDraftSelectionPreview,
-  classifySaveError,
   deriveNoteCharacterCount,
   deriveSaveCardState,
+  formatDraftSelectionHiddenNotice,
 } from './pending-memory-save-card-state';
 import { settingsDialogOpenAtom } from './settings-dialog-state';
 import { useAgentMemories } from './use-agent-memories';
@@ -18,7 +21,6 @@ import { dismissLayer, useEscapeKey } from './use-dismiss';
 const SAVE_ERROR_MESSAGE = "Couldn't save memory. Try again.";
 const LOAD_ERROR_MESSAGE = "Couldn't load memories. Try again.";
 const FULL_MESSAGE = 'Memory is full. Delete memories to save new ones.';
-const CONFIRMATION_MESSAGE = 'Saved to memory';
 const TRUNCATION_NOTICE = 'Selection truncated to 8,000 characters';
 const secondaryButtonClass =
   'type-label h-8 rounded-md border border-border bg-surface-overlay px-3 text-foreground-on-secondary transition hover:bg-surface-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background disabled:cursor-not-allowed disabled:bg-surface-selected disabled:text-foreground-subtle';
@@ -28,54 +30,41 @@ const primaryButtonClass =
 
 export const PendingMemorySaveCard = (): JSX.Element | null => {
   const { isLoaded, loadError, memories, pendingDraft, reload } = useAgentMemories();
-  const [approvalEntry, setApprovalEntry] = useAtom(pendingApprovalAtom);
+  const store = useStore();
   const settingsDialogOpen = useAtomValue(settingsDialogOpenAtom);
   const setSettingsOpen = useSetAtom(settingsDialogOpenAtom);
-  const [savedConfirmation, setSavedConfirmation] = useState(false);
   const [saveError, setSaveError] = useState<string | undefined>();
   const [note, setNote] = useState('');
   const [isSaving, setIsSaving] = useState(false);
-  const [fullOutcome, setFullOutcome] = useState(false);
+  const [isSelectionExpanded, setIsSelectionExpanded] = useState(false);
   const lastDraftKeyRef = useRef<string | null>(null);
   const noteTextareaRef = useRef<HTMLTextAreaElement>(null);
   const focusedDraftKeyRef = useRef<string | null>(null);
-  const settledRef = useRef(false);
 
   useEffect(() => {
     if (pendingDraft === undefined) {
       lastDraftKeyRef.current = null;
       focusedDraftKeyRef.current = null;
-      settledRef.current = false;
+      setIsSelectionExpanded(false);
       return;
     }
 
     const draftKey = `${pendingDraft.createdAt}:${pendingDraft.text}`;
-    if (lastDraftKeyRef.current !== null && lastDraftKeyRef.current !== draftKey) {
-      setSavedConfirmation(false);
+    if (lastDraftKeyRef.current !== draftKey) {
       setSaveError(undefined);
       setNote(pendingDraft.note ?? '');
-      setFullOutcome(false);
-      settledRef.current = false;
-    } else if (lastDraftKeyRef.current === null) {
-      // Fresh draft while confirmation may still be showing from a prior save.
-      setSavedConfirmation(false);
-      setSaveError(undefined);
-      setNote(pendingDraft.note ?? '');
-      setFullOutcome(false);
-      settledRef.current = false;
+      setIsSelectionExpanded(false);
     }
 
     lastDraftKeyRef.current = draftKey;
   }, [pendingDraft]);
 
   const view = deriveSaveCardState({
-    fullOutcome,
     isLoaded,
     loadError,
     memories,
     pendingDraft,
     saveError,
-    savedConfirmation,
   });
 
   const showsDraftForm =
@@ -97,42 +86,20 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
   }, [pendingDraft, showsDraftForm]);
 
   const handleCancel = (): void => {
-    // Settle the atom first if one exists for memory kind.
-    if (approvalEntry !== undefined && approvalEntry.kind === 'memory' && !settledRef.current) {
-      settledRef.current = true;
-      approvalEntry.settle({ status: 'rejected' });
-      setApprovalEntry(undefined);
-    }
-    // ApplyApprovalDecision for reject clears the draft.
-    if (pendingDraft !== undefined) {
-      void applyApprovalDecision(storage, 'memory', pendingDraft, false);
-    }
-    setSavedConfirmation(false);
     setSaveError(undefined);
     setNote('');
-    setFullOutcome(false);
-    reload();
-  };
-
-  const handleDone = (): void => {
-    setSavedConfirmation(false);
-    setSaveError(undefined);
-    setNote('');
-    setFullOutcome(false);
-  };
-
-  useEscapeKey(
-    !settingsDialogOpen && view.kind !== 'hidden',
-    () => {
-      if (view.kind === 'confirmation') {
-        handleDone();
-        return;
+    setIsSelectionExpanded(false);
+    const activeEntry = store.get(pendingApprovalAtom);
+    const draft = pendingDraft ?? (activeEntry?.kind === 'memory' ? activeEntry.draft : undefined);
+    void (async () => {
+      if (draft !== undefined) {
+        await decidePendingApproval(store, storage, 'memory', draft, false);
       }
+      reload();
+    })();
+  };
 
-      handleCancel();
-    },
-    dismissLayer.card
-  );
+  useEscapeKey(!settingsDialogOpen && view.kind !== 'hidden', handleCancel, dismissLayer.card);
 
   if (view.kind === 'hidden') {
     return null;
@@ -144,6 +111,7 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
     }
 
     setIsSaving(true);
+    setIsSelectionExpanded(false);
     try {
       const trimmedNote = note.trim();
       const finalDraft: PendingAgentMemoryDraft = {
@@ -151,52 +119,39 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
         note: trimmedNote.length > 0 ? trimmedNote : undefined,
       };
 
-      const outcome = await applyApprovalDecision(storage, 'memory', finalDraft, true);
+      const outcome = await decidePendingApproval(store, storage, 'memory', finalDraft, true);
 
       if (outcome.status === 'approved') {
-        // Settle the atom if one exists.
-        if (approvalEntry !== undefined && approvalEntry.kind === 'memory' && !settledRef.current) {
-          settledRef.current = true;
-          approvalEntry.settle(outcome);
-          setApprovalEntry(undefined);
-        }
         setSaveError(undefined);
-        setSavedConfirmation(true);
         setNote('');
+        reload();
+        return;
+      }
+
+      if (outcome.status === 'aborted') {
+        // Abort settlement already owns draft cleanup; do not surface a save error.
         return;
       }
 
       if (outcome.status === 'failed') {
         // The draft stays in storage, but the tool caller needs the failure.
-        if (approvalEntry !== undefined && approvalEntry.kind === 'memory' && !settledRef.current) {
-          settledRef.current = true;
-          approvalEntry.settle(outcome);
-          setApprovalEntry(undefined);
-        }
-
-        // Only true store-full outcomes set the full view; generic failures stay retryable.
-        if (outcome.reason === 'Memory store is full.') {
-          setFullOutcome(true);
+        // Store-full capacity is derived from the canonical memories after reload.
+        if (isStoreFullApprovalOutcome(outcome)) {
+          setSaveError(undefined);
           reload();
           return;
         }
 
         setSaveError(SAVE_ERROR_MESSAGE);
       }
-    } catch (error) {
-      if (classifySaveError(error) === 'full') {
-        setFullOutcome(true);
-        reload();
-        return;
-      }
-
-      setSaveError(SAVE_ERROR_MESSAGE);
     } finally {
       setIsSaving(false);
     }
   };
 
   const noteCount = deriveNoteCharacterCount(note);
+  const selectionPreview =
+    pendingDraft === undefined ? undefined : buildDraftSelectionPreview(pendingDraft.text);
 
   return (
     <div
@@ -206,16 +161,6 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
       role="dialog"
     >
       <div className="flex max-h-full w-full max-w-sm flex-col rounded-xl border border-border bg-surface-raised p-3 shadow-lg shadow-black/50">
-        {view.kind === 'confirmation' ? (
-          <div className="flex flex-col gap-3">
-            <p className="type-body text-foreground">{CONFIRMATION_MESSAGE}</p>
-            <div className="flex justify-end">
-              <button className={primaryButtonClass} onClick={handleDone} type="button">
-                Done
-              </button>
-            </div>
-          </div>
-        ) : null}
         {view.kind === 'loadError' ? (
           <div className="flex flex-col gap-3">
             <p className="type-body text-status-red-400">{LOAD_ERROR_MESSAGE}</p>
@@ -264,13 +209,32 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
                   </div>
                 ) : null}
 
-                {pendingDraft === undefined ? null : (
+                {pendingDraft === undefined || selectionPreview === undefined ? null : (
                   <>
                     <div className="space-y-1">
                       <p className="type-label text-foreground-muted">Selection</p>
                       <p className="type-body whitespace-pre-wrap break-words text-foreground">
-                        {buildDraftSelectionPreview(pendingDraft.text)}
+                        {isSelectionExpanded ? pendingDraft.text : selectionPreview.preview}
                       </p>
+                      {selectionPreview.isTruncated ? (
+                        <>
+                          {isSelectionExpanded ? null : (
+                            <p className="type-label text-foreground-muted">
+                              {formatDraftSelectionHiddenNotice(selectionPreview)}
+                            </p>
+                          )}
+                          <button
+                            aria-expanded={isSelectionExpanded}
+                            className={`${secondaryButtonClass} self-start`}
+                            onClick={() => {
+                              setIsSelectionExpanded(expanded => !expanded);
+                            }}
+                            type="button"
+                          >
+                            {isSelectionExpanded ? 'Show less' : 'Show full selection'}
+                          </button>
+                        </>
+                      ) : null}
                       {pendingDraft.truncated === true ? (
                         <p className="type-label text-foreground-muted">{TRUNCATION_NOTICE}</p>
                       ) : null}
@@ -300,7 +264,7 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
               </div>
             </div>
 
-            {pendingDraft === undefined ? null : (
+            {pendingDraft === undefined || selectionPreview === undefined ? null : (
               <div className="mt-3 flex shrink-0 justify-end gap-2">
                 <button className={secondaryButtonClass} onClick={handleCancel} type="button">
                   Cancel

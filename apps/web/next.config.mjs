@@ -37,6 +37,19 @@ const localNetworkDevOrigins = [
   ...(process.env.APP_URL_OVERRIDE ? [new URL(process.env.APP_URL_OVERRIDE).hostname] : []),
 ];
 
+// Next tests these expressions against the raw request URL, before path decoding.
+const privateDevRequestPaths = [
+  '/factory-workflow-approval',
+  '/api/auth/factory/workflow-approval',
+  '/api/internal/factory/workflow-approval',
+  '/api/auth/uts/callback',
+].map(path => {
+  const rawPath = Array.from(path, char => `(?:${char}|%${char.charCodeAt(0).toString(16)})`).join(
+    ''
+  );
+  return new RegExp(`^${rawPath}(?:/|%2f)*(?:\\?|$)`, 'i');
+});
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
@@ -66,12 +79,17 @@ const nextConfig = {
   // e.g. the final lines of the Terms paragraph. Hide it; compile and runtime
   // errors are still surfaced without the indicator.
   devIndicators: false,
+  logging: {
+    incomingRequests: {
+      ignore: [/factory-auth/i, ...privateDevRequestPaths],
+    },
+  },
 
-  // Matches the gateway routes' 800s maxDuration. Next's default of 30s cuts off
+  // Matches the gateway routes' 1800s maxDuration. Next's default of 30s cuts off
   // AI gateway requests proxied to a local apps/ai-gateway. Vercel ignores this
   // and applies its own proxied-request timeout to external rewrites.
   experimental: {
-    proxyTimeout: 800_000,
+    proxyTimeout: 1_800_000,
     // The Cloud Agent sandbox runs dev work under a memory cgroup whose cap is
     // far below the sandbox's MemTotal (e.g. 9 GiB cap, 12.5 GiB MemTotal).
     // Turbopack's `auto` eviction decides from OS memory-pressure feedback, so
@@ -91,19 +109,12 @@ const nextConfig = {
       afterFiles: [
         // /config.json is handled by src/app/config.json/route.ts which merges
         // Kilo-specific schema additions on top of the upstream opencode schema.
-        // PostHog reverse proxy rewrites — specific routes MUST come before the catch-all
+        // RFC 9728 §3.1 document for the web STS canary route. The path is the canary's own
+        // resource path, so this rewrite serves only that resource; it must stay equal to
+        // `STS_CANARY_METADATA_PATH` in src/lib/sts-canary-metadata.ts.
         {
-          source: '/ingest/static/:path*',
-          destination: 'https://us-assets.i.posthog.com/static/:path*',
-        },
-        {
-          source: '/ingest/decide',
-          destination: 'https://us.i.posthog.com/decide',
-        },
-        // Catch-all must be last — otherwise it swallows /decide and /static
-        {
-          source: '/ingest/:path*',
-          destination: 'https://us.i.posthog.com/:path*',
+          source: '/.well-known/oauth-protected-resource/api/internal/sts-canary',
+          destination: '/api/internal/sts-canary/metadata',
         },
         {
           source: '/.well-known/appspecific/com.chrome.devtools.json',
@@ -132,11 +143,6 @@ const nextConfig = {
         permanent: true,
       },
       {
-        source: '/users/sign_up',
-        destination: '/get-started',
-        permanent: true,
-      },
-      {
         source: '/welcome/landing',
         destination: '/get-started',
         permanent: true,
@@ -145,6 +151,11 @@ const nextConfig = {
         source: '/organizations/:id/subscription',
         destination: '/organizations/:id/subscriptions',
         permanent: true,
+      },
+      {
+        source: '/admin/:tool(safety-identifiers|bulk-block|blacklisted-domains)',
+        destination: '/admin/abuse?tool=:tool',
+        permanent: false,
       },
     ];
   },
@@ -167,13 +178,12 @@ const nextConfig = {
         ],
       },
       {
-        // Apply to all routes
+        // Apply to all routes. Default `X-Frame-Options` and `Referrer-Policy` are set in
+        // `src/proxy.ts` on the decoded pathname so percent-encoded auth/UTS aliases
+        // (e.g. `/api/%61uth/callback/google`, `/pages-%61uth`) never inherit generic
+        // `SAMEORIGIN` / `strict-origin-when-cross-origin` over a route's own headers.
         source: '/(.*)',
         headers: [
-          {
-            key: 'X-Frame-Options',
-            value: 'SAMEORIGIN',
-          },
           {
             key: 'X-Content-Type-Options',
             value: 'nosniff',
@@ -191,10 +201,6 @@ const nextConfig = {
             value: '0',
           },
           {
-            key: 'Referrer-Policy',
-            value: 'strict-origin-when-cross-origin',
-          },
-          {
             key: 'Permissions-Policy',
             value: 'geolocation=(self), camera=(), microphone=()',
           },
@@ -209,8 +215,32 @@ const nextConfig = {
         ],
       },
       {
+        // Public profile avatars are embedded cross-origin (desktop/mobile/docs/clients);
+        // override the global `/(.*)` `same-origin` CORP header.
+        source: '/api/avatars/:id',
+        headers: [{ key: 'Cross-Origin-Resource-Policy', value: 'cross-origin' }],
+      },
+      {
+        // WebAuthn related origins are fetched cross-origin without credentials;
+        // override the global `/(.*)` `same-origin` CORP header.
+        source: '/.well-known/webauthn',
+        headers: [{ key: 'Cross-Origin-Resource-Policy', value: 'cross-origin' }],
+      },
+      {
         source: '/s/:path*',
         headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }],
+      },
+      {
+        source: '/auth/verify-magic-link',
+        headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }],
+      },
+      {
+        // The app shell's Continue page mints on a tap, so no page may frame it.
+        source: '/app-shell/handoff/continue',
+        headers: [
+          { key: 'X-Frame-Options', value: 'DENY' },
+          { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
+        ],
       },
     ];
   },

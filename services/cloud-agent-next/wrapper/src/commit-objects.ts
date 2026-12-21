@@ -8,7 +8,7 @@ const MAX_COMMIT_HEADER_BYTES = 64 * 1024;
 export function immutableGit(
   directory: string,
   args: string[],
-  options: Pick<GitOptions, 'timeoutMs' | 'signal' | 'maxOutputBytes'>,
+  options: Pick<GitOptions, 'timeoutMs' | 'signal' | 'maxOutputBytes' | 'stdin'>,
   runGit: typeof git = git
 ) {
   return runGit(

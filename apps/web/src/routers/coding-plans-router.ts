@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { and, count, desc, eq, ilike, or, sql, type SQL } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
@@ -46,6 +47,11 @@ import {
   isCodingPlanDisabledForNewSignups,
 } from '@/lib/coding-plans/pricing';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  addAdminAuditMetadata,
+  inputFieldTarget,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { UserByokProviderIdSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { billingHistoryResponseSchema } from '@/lib/subscriptions/subscription-center';
 import {
@@ -567,6 +573,7 @@ function adminSubscriptionStatusFilter(
 
 export const codingPlansRouter = createTRPCRouter({
   catalog: baseProcedure.query(async ({ ctx }) => {
+    assertSignedOrganizationScope(ctx, undefined);
     const [availablePlanIds, notificationIntentPlanIds] = await Promise.all([
       getAvailableCodingPlanIds(),
       getCodingPlanAvailabilityIntentPlanIds(ctx.user.id),
@@ -592,10 +599,13 @@ export const codingPlansRouter = createTRPCRouter({
     }));
   }),
 
-  listSubscriptions: baseProcedure.query(async ({ ctx }) => {
-    const subscriptions = await listOwnedSubscriptions(ctx.user.id);
-    return subscriptions.map(toCodingPlanSubscriptionView);
-  }),
+  listSubscriptions: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .query(async ({ ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
+      const subscriptions = await listOwnedSubscriptions(ctx.user.id);
+      return subscriptions.map(toCodingPlanSubscriptionView);
+    }),
 
   adminListSubscriptions: adminProcedure
     .input(AdminListSubscriptionsInputSchema)
@@ -661,14 +671,17 @@ export const codingPlansRouter = createTRPCRouter({
   getSubscriptionDetail: baseProcedure
     .input(z.object({ subscriptionId: SubscriptionIdSchema }))
     .query(async ({ input, ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
       const subscription = await getOwnedSubscription(ctx.user.id, input.subscriptionId);
       return toCodingPlanSubscriptionView(subscription);
     }),
 
   getUsage: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(z.object({ subscriptionId: SubscriptionIdSchema }))
     .output(CodingPlanUsageOutputSchema)
     .query(async ({ input, ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
       const subscription = await getOwnedSubscription(ctx.user.id, input.subscriptionId);
       try {
         return await getCodingPlanUsageResponse(ctx.user.id, subscription);
@@ -691,6 +704,7 @@ export const codingPlansRouter = createTRPCRouter({
     .input(BillingHistoryInputSchema)
     .output(billingHistoryResponseSchema)
     .query(async ({ input, ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
       const subscription = toCodingPlanSubscriptionView(
         await getOwnedSubscription(ctx.user.id, input.subscriptionId)
       );
@@ -741,6 +755,7 @@ export const codingPlansRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ input, ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
       try {
         return await subscribeToCodingPlan(ctx.user.id, input.planId, input.idempotencyKey);
       } catch (error) {
@@ -768,6 +783,7 @@ export const codingPlansRouter = createTRPCRouter({
   requestAvailabilityNotification: baseProcedure
     .input(z.object({ planId: CodingPlanIdSchema }))
     .mutation(async ({ input, ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
       try {
         return await requestCodingPlanAvailabilityNotification(ctx.user.id, input.planId);
       } catch (error) {
@@ -785,6 +801,7 @@ export const codingPlansRouter = createTRPCRouter({
   cancel: baseProcedure
     .input(z.object({ subscriptionId: SubscriptionIdSchema }))
     .mutation(async ({ input, ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
       try {
         await cancelCodingPlanSubscription(ctx.user.id, input.subscriptionId);
       } catch (error) {
@@ -801,6 +818,12 @@ export const codingPlansRouter = createTRPCRouter({
     .query(({ input }) => getKeyInventoryCounts(input.planId)),
 
   adminUploadKeys: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'coding_plan.inventory.upload_keys',
+      },
+    })
     .input(
       z.object({
         providerId: CodingPlanProviderIdSchema,
@@ -808,9 +831,19 @@ export const codingPlansRouter = createTRPCRouter({
         entries: z.array(z.string().min(1)).min(1).max(1000),
       })
     )
-    .mutation(async ({ input }) => {
+    .mutation(async ({ ctx, input }) => {
+      addAdminAuditMetadata({
+        providerId: input.providerId,
+        planId: input.planId,
+        keyCount: input.entries.length,
+      });
       try {
-        return await uploadKeysToInventory(input.providerId, input.planId, input.entries);
+        return await uploadKeysToInventory(
+          input.providerId,
+          input.planId,
+          input.entries,
+          ctx.user.id
+        );
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         if (
@@ -832,6 +865,12 @@ export const codingPlansRouter = createTRPCRouter({
     }),
 
   adminReduceInventory: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'coding_plan.inventory.reduce',
+      },
+    })
     .input(
       z.object({
         planId: CodingPlanIdSchema,
@@ -839,6 +878,7 @@ export const codingPlansRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ input, ctx }) => {
+      addAdminAuditMetadata({ planId: input.planId, count: input.count });
       try {
         return await queueAvailableInventoryForRevocation(input.planId, input.count, ctx.user.id);
       } catch (error) {
@@ -851,6 +891,13 @@ export const codingPlansRouter = createTRPCRouter({
     }),
 
   adminTerminateSubscription: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'coding_plan.subscription.terminate',
+        target: inputFieldTarget('coding_plan', 'subscriptionId'),
+      },
+    })
     .input(z.object({ subscriptionId: SubscriptionIdSchema }))
     .mutation(async ({ input }) => {
       try {
@@ -865,6 +912,13 @@ export const codingPlansRouter = createTRPCRouter({
     }),
 
   adminCancelSubscription: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'coding_plan.subscription.cancel',
+        target: inputFieldTarget('coding_plan', 'subscriptionId'),
+      },
+    })
     .input(z.object({ subscriptionId: SubscriptionIdSchema }))
     .mutation(async ({ input }) => {
       try {
@@ -879,6 +933,13 @@ export const codingPlansRouter = createTRPCRouter({
     }),
 
   adminExtendSubscriptionPeriod: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'coding_plan.subscription.extend',
+        target: inputFieldTarget('coding_plan', 'subscriptionId'),
+      },
+    })
     .input(
       z.object({
         subscriptionId: SubscriptionIdSchema,
@@ -886,6 +947,7 @@ export const codingPlansRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ input, ctx }) => {
+      addAdminAuditMetadata({ days: input.days });
       try {
         return await extendCodingPlanSubscriptionPeriod(
           input.subscriptionId,
@@ -902,6 +964,13 @@ export const codingPlansRouter = createTRPCRouter({
     }),
 
   adminReplaceInventoryCredential: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'coding_plan.inventory.replace_credential',
+        target: inputFieldTarget('coding_plan', 'inventoryKeyId'),
+      },
+    })
     .input(
       z.object({ inventoryKeyId: z.string().uuid(), apiKey: z.string().trim().min(1).max(500) })
     )
@@ -920,6 +989,13 @@ export const codingPlansRouter = createTRPCRouter({
     }),
 
   adminReassignSubscriptionCredential: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'coding_plan.subscription.reassign_credential',
+        target: inputFieldTarget('coding_plan', 'subscriptionId'),
+      },
+    })
     .input(z.object({ subscriptionId: SubscriptionIdSchema }))
     .mutation(async ({ input, ctx }) => {
       try {
@@ -958,6 +1034,13 @@ export const codingPlansRouter = createTRPCRouter({
     }),
 
   adminMarkRevocationComplete: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'coding_plan.revocation.complete',
+        target: inputFieldTarget('coding_plan', 'inventoryKeyId'),
+      },
+    })
     .input(z.object({ inventoryKeyId: z.string().uuid() }))
     .mutation(async ({ input }) => {
       try {
@@ -969,12 +1052,19 @@ export const codingPlansRouter = createTRPCRouter({
     }),
 
   adminReplaceRevocationCredential: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'coding_plan.revocation.replace_credential',
+        target: inputFieldTarget('coding_plan', 'inventoryKeyId'),
+      },
+    })
     .input(
       z.object({ inventoryKeyId: z.string().uuid(), apiKey: z.string().trim().min(1).max(500) })
     )
-    .mutation(async ({ input }) => {
+    .mutation(async ({ ctx, input }) => {
       try {
-        await replaceManualCredentialRevocation(input.inventoryKeyId, input.apiKey);
+        await replaceManualCredentialRevocation(input.inventoryKeyId, input.apiKey, ctx.user.id);
       } catch (error) {
         const message =
           error instanceof ManualCredentialReplacementError
@@ -985,6 +1075,13 @@ export const codingPlansRouter = createTRPCRouter({
     }),
 
   adminMarkRevocationFailed: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'coding_plan.revocation.fail',
+        target: inputFieldTarget('coding_plan', 'inventoryKeyId'),
+      },
+    })
     .input(
       z.object({ inventoryKeyId: z.string().uuid(), reason: z.string().trim().min(1).max(300) })
     )
@@ -998,6 +1095,13 @@ export const codingPlansRouter = createTRPCRouter({
     }),
 
   adminRequeueRevocation: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'coding_plan.revocation.requeue',
+        target: inputFieldTarget('coding_plan', 'inventoryKeyId'),
+      },
+    })
     .input(z.object({ inventoryKeyId: z.string().uuid() }))
     .mutation(async ({ input }) => {
       try {

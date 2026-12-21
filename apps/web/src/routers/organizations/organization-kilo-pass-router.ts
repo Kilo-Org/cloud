@@ -1,9 +1,11 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { kilo_pass_org_agreements, organizations } from '@kilocode/db/schema';
 import { TRPCError } from '@trpc/server';
 import { desc, eq } from 'drizzle-orm';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { organizationKiloPassService } from '@/lib/kilo-pass-org/service';
+import { getActiveKiloPassSeatSubscription } from '@/lib/kilo-pass-org/seat-subscription';
 import { listKiloPassOrganizationInvoices } from '@/lib/kilo-pass-org/billing-history';
 import {
   createOrganizationKiloPassCheckout,
@@ -13,7 +15,7 @@ import {
 } from '@/lib/kilo-pass-org/stripe-adapter';
 import { OrganizationKiloPassCheckoutScheduleError } from '@/lib/kilo-pass-org/cancellation-schedule';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
-import { client as stripe } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
@@ -28,6 +30,7 @@ import {
 import {
   OrganizationIdInputSchema,
   organizationBillingProcedure,
+  organizationBillingMemberProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
 
 const TierSchema = z.enum(['tier_19', 'tier_49', 'tier_199']);
@@ -176,22 +179,35 @@ const RetryRunOutputSchema = z.object({
 });
 
 /** Billing access applies only to the parent agreement owner, never a child org. */
+async function requireParentOrganization(organizationId: string): Promise<void> {
+  const [organization] = await db
+    .select({ parentOrganizationId: organizations.parent_organization_id })
+    .from(organizations)
+    .where(eq(organizations.id, organizationId));
+
+  if (!organization) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+  }
+  if (organization.parentOrganizationId !== null) {
+    throw new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'Kilo Pass for Organizations can only be managed from the parent organization',
+    });
+  }
+}
+
 const organizationParentBillingProcedure = organizationBillingProcedure.use(
   async ({ input, next }) => {
-    const [organization] = await db
-      .select({ parentOrganizationId: organizations.parent_organization_id })
-      .from(organizations)
-      .where(eq(organizations.id, input.organizationId));
+    await requireParentOrganization(input.organizationId);
+    return next();
+  }
+);
 
-    if (!organization) {
-      throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-    }
-    if (organization.parentOrganizationId !== null) {
-      throw new TRPCError({
-        code: 'UNAUTHORIZED',
-        message: 'Kilo Pass for Organizations can only be managed from the parent organization',
-      });
-    }
+// Checkout and cancellation are payments on the support never-list: only a real
+// owner or billing_manager membership passes.
+const organizationParentBillingMemberProcedure = organizationBillingMemberProcedure.use(
+  async ({ input, next }) => {
+    await requireParentOrganization(input.organizationId);
     return next();
   }
 );
@@ -213,10 +229,18 @@ export const organizationKiloPassRouter = createTRPCRouter({
   }),
 
   summary: organizationParentBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingRead })
     .output(SummaryOutputSchema)
     .query(async ({ input }) =>
       organizationKiloPassService.getSummary({ organizationId: input.organizationId })
     ),
+
+  eligibleSeatPurchase: organizationParentBillingProcedure
+    .output(z.object({ paidSeatCount: z.number().int().nonnegative() }).nullable())
+    .query(async ({ input }) => {
+      const activeSeats = await getActiveKiloPassSeatSubscription(input.organizationId);
+      return activeSeats ? { paidSeatCount: activeSeats.purchase.paidSeatCount } : null;
+    }),
 
   setup: organizationParentBillingProcedure
     .output(SetupOutputSchema)
@@ -230,7 +254,7 @@ export const organizationKiloPassRouter = createTRPCRouter({
       organizationKiloPassService.getDetail({ organizationId: input.organizationId })
     ),
 
-  createCheckout: organizationParentBillingProcedure
+  createCheckout: organizationParentBillingMemberProcedure
     .input(
       OrganizationIdInputSchema.extend({
         tier: TierSchema,
@@ -313,6 +337,7 @@ export const organizationKiloPassRouter = createTRPCRouter({
       }
 
       const customerId = await getOrCreateStripeCustomerIdForOrganization(input.organizationId);
+      const stripe = await getStripeClient();
       const history = await listKiloPassOrganizationInvoices({
         customerId,
         itemIds,
@@ -345,7 +370,7 @@ export const organizationKiloPassRouter = createTRPCRouter({
       }
     }),
 
-  cancel: organizationParentBillingProcedure
+  cancel: organizationParentBillingMemberProcedure
     .output(CancelOutputSchema)
     .mutation(async ({ input, ctx }) => {
       try {

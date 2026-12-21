@@ -6,6 +6,7 @@ import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useTRPC } from '@/lib/trpc';
 
 import {
+  clampWindowToCoverage,
   fillDailySeries,
   isSameUtcDay,
   type UsageRange,
@@ -15,6 +16,8 @@ import {
 
 /** The three metrics the screen charts; the summary covers the rest. */
 export type UsageMetric = 'cost' | 'requests' | 'tokens';
+
+const COVERAGE_STALE_MS = 5 * 60 * 1000;
 
 /**
  * Which usage the screen reads. A personal scope is the caller's own usage with
@@ -27,7 +30,8 @@ export type UsageScope =
   | { kind: 'organization'; organizationId: string; orgWide: boolean };
 
 function scopeFilters(scope: UsageScope, window: UsageWindow) {
-  const base = { ...window, granularity: 'day' as const };
+  // The screen flags missing history itself (`historyPartial`).
+  const base = { ...window, granularity: 'day' as const, allowPartialHistory: true };
   if (scope.kind === 'personal') {
     return base;
   }
@@ -50,7 +54,7 @@ function scopeFilters(scope: UsageScope, window: UsageWindow) {
  * drop to its skeleton and start four reads the route's foreground refresh is
  * already doing in place.
  */
-function useNow(): Date {
+export function useUsageNow(): Date {
   const { isActive } = useAppLifecycle();
   const [now, setNow] = useState(() => new Date());
 
@@ -95,10 +99,14 @@ function useNow(): Date {
  * One request set behind the usage screen: totals, the daily series for the
  * selected metric, and the cost leaders by model and by feature. Every call
  * shares the window and scope, so the screen presents them as one read.
+ *
+ * `historyPartial` is true when usage before `coverageStart` (null when nothing
+ * is built yet) is likely missing from the totals; the daily series then leaves
+ * the uncovered days out instead of filling them with zero.
  */
 export function useUsageAnalytics(scope: UsageScope, range: UsageRange, metric: UsageMetric) {
   const trpc = useTRPC();
-  const now = useNow();
+  const now = useUsageNow();
   // The window is memoized on the range and the moment it was measured: a
   // window rebuilt on every render would change the query key and refetch
   // without end, while a window pinned at mount would keep yesterday as its end.
@@ -132,22 +140,43 @@ export function useUsageAnalytics(scope: UsageScope, range: UsageRange, metric: 
     ...SETTLE_WHILE_OFFLINE,
   });
 
-  const queries = [summary, timeseries, models, features];
+  // The built history is shorter than the longest range. Without it the
+  // screen cannot tell a day with no usage from a day that was never built.
+  const coverage = useQuery({
+    ...trpc.usageAnalytics.getCoverage.queryOptions(
+      scope.kind === 'personal' ? undefined : { organizationId: scope.organizationId }
+    ),
+    ...SETTLE_WHILE_OFFLINE,
+    staleTime: COVERAGE_STALE_MS,
+  });
+
+  const queries = [summary, timeseries, models, features, coverage];
+
+  // A coverage read that has not answered, or failed, is unknown: the series
+  // keeps the whole window and no notice shows, as before coverage existed.
+  const coverageStart = coverage.data?.startDate ?? null;
+  const coveredWindow =
+    coverage.data === undefined ? window : clampWindowToCoverage(window, coverageStart);
+  const historyPartial =
+    coverage.data !== undefined &&
+    coverage.data.historyIncomplete &&
+    (coverageStart === null || window.startDate < coverageStart);
 
   return {
     summary: summary.data,
     // The chart, and the sum of the two lists' failures, each report on their
     // own: a screen whose totals loaded can still say which section failed.
-    points: timeseries.data && fillDailySeries(window, timeseries.data.timeseries),
+    points:
+      timeseries.data &&
+      (coveredWindow === null ? [] : fillDailySeries(coveredWindow, timeseries.data.timeseries)),
+    coverageStart,
+    historyPartial,
     models: models.data?.breakdown,
     features: features.data?.breakdown,
-    isSummaryError: summary.isError,
-    isSeriesError: timeseries.isError,
-    isBreakdownError: models.isError || features.isError,
-    isLoading: queries.some(query => query.isLoading),
+    summaryError: summary.error,
+    seriesError: timeseries.error,
+    breakdownError: models.error ?? features.error,
     isFetching: queries.some(query => query.isFetching),
-    isError: queries.some(query => query.isError),
-    isPaused: queries.some(query => query.isPaused),
     refetch: () => {
       for (const query of queries) {
         void query.refetch();

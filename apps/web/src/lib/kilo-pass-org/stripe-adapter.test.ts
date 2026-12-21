@@ -79,8 +79,8 @@ const createPendingAgreement =
 const bindProviderSeatAddOnItem = jest.fn();
 const endAgreementAfterPassItemRemoved = jest.fn();
 
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     subscriptions: { retrieve, update },
     invoicePayments: { list: invoicePaymentsList },
     invoiceItems: { create: invoiceItemCreate, del: invoiceItemDel },
@@ -91,8 +91,9 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
       retrieve: scheduleRetrieve,
       release: scheduleRelease,
     },
-  },
-}));
+  };
+  return { getStripeClient: async () => client };
+});
 jest.mock('@kilocode/web-shared/lib/utils.server', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/utils.server');
   return {
@@ -117,6 +118,11 @@ jest.mock('./service', () => ({
   createPendingAgreement,
   endAgreementAfterPassItemRemoved,
   suspendAgreementForPaymentReview: jest.fn(),
+}));
+jest.mock('@/lib/organizations/organization-billing', () => ({
+  getOrganizationPaymentTrustMetadata: async (organizationId: string) => ({
+    rootOrganizationId: organizationId,
+  }),
 }));
 jest.mock('@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server', () => ({
   getKnownStripePriceIdsForKiloPass: () => ['price_pass'],
@@ -920,6 +926,7 @@ describe('organization Kilo Pass Stripe adapter', () => {
 
     await expect(reconcileOrganizationKiloPassPayment('org_1')).resolves.toBe(true);
     expect(retrieve).toHaveBeenNthCalledWith(1, 'sub_1', { expand: ['latest_invoice'] });
+    expect(retrieve).toHaveBeenCalledTimes(1);
     expect(activatePaidAgreement).toHaveBeenCalledWith(
       expect.objectContaining({ agreementId: 'agreement_1' })
     );
@@ -2086,6 +2093,7 @@ describe('organization Kilo Pass Stripe adapter', () => {
         }),
       })
     );
+    expect(update.mock.calls[0]?.[1].metadata).toMatchObject({ rootOrganizationId: 'org_1' });
     expect(update.mock.calls[0]?.[1].metadata).not.toHaveProperty('serviceFeeAssessmentKey');
     expect(update.mock.calls[0]?.[1].metadata).not.toHaveProperty('serviceFeeFlow');
   });
@@ -2168,6 +2176,7 @@ describe('organization Kilo Pass Stripe adapter', () => {
       outcome: 'charged',
       chargedFeeMinor: 245,
     });
+    expect(retrieve).toHaveBeenCalledTimes(1);
   });
 
   test('overlapping webhook does not create a second fee item when checkout already attached', async () => {
@@ -2948,6 +2957,51 @@ describe('organization Kilo Pass seat-capacity fee preparation', () => {
     });
     expect(prepared.shouldAttach).toBe(false);
     expect(prepared.feeInvoiceItem).toBeNull();
+    expect(prepared.assessment).toMatchObject({
+      outcome: 'missed',
+      failureCode: SERVICE_FEE_FAILURE_APPLICATION,
+      eligibleSubtotalMinor: 3_000,
+      expectedFeeMinor: 150,
+    });
+    expect(sendAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ failureCode: SERVICE_FEE_FAILURE_APPLICATION })
+    );
+  });
+
+  test('checkout fee tax failure persists missed with alert metadata and no item', async () => {
+    const { prepareOrganizationKiloPassCheckoutFee, createOrgCheckoutServiceFeeAssessmentKey } =
+      await import('./stripe-adapter');
+    const sendAlert: NonNullable<KiloPassInvoiceCreatedDependencies['sendAlert']> = jest.fn(
+      async () => undefined
+    );
+    const assessmentKey = createOrgCheckoutServiceFeeAssessmentKey('failure');
+    const prepared = await prepareOrganizationKiloPassCheckoutFee({
+      subscription: subscription({ customer: 'cus_1' }),
+      priceId: 'price_pass',
+      quantity: 10,
+      organizationId: 'org_1',
+      kiloUserId: 'user_1',
+      assessmentKey,
+      store: createMemoryAssessmentStore(),
+      stripe: seatCapacityStripe({
+        previewLines: [seatInvoiceLine(8_000), passInvoiceLine(3_000)],
+      }),
+      deps: {
+        now,
+        resolveTaxInput: async () => {
+          throw new Error(SERVICE_FEE_FAILURE_APPLICATION);
+        },
+        sendAlert,
+      },
+    });
+    expect(prepared.shouldAttach).toBe(false);
+    expect(prepared.feeInvoiceItem).toBeNull();
+    expect(prepared.organizationPassItemId).toBeNull();
+    expect(prepared.assessmentKey).toBe(assessmentKey);
+    expect(prepared.commercialMetadata).toMatchObject({
+      serviceFeeAssessmentKey: assessmentKey,
+      serviceFeeFlow: 'organization_kilo_pass',
+    });
     expect(prepared.assessment).toMatchObject({
       outcome: 'missed',
       failureCode: SERVICE_FEE_FAILURE_APPLICATION,

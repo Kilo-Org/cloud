@@ -23,12 +23,21 @@ describe('parseModelValidationRequest', () => {
     ).resolves.toEqual({ success: true, data: { modelId: 'vendor/model' } });
   });
 
+  test('accepts unknown properties alongside a valid model ID', async () => {
+    const result = await parseModelValidationRequest(
+      request(JSON.stringify({ modelId: '  vendor/model  ', ignored: true }))
+    );
+
+    expect(result).toMatchObject({ success: true, data: { modelId: 'vendor/model' } });
+  });
+
   test('rejects malformed JSON', async () => {
     await expect(expectRejected('{not json')).resolves.toEqual({ error: 'Invalid JSON body' });
   });
 
   test.each([
     ['missing', {}],
+    ['empty', { modelId: '' }],
     ['non-string', { modelId: 42 }],
     ['blank', { modelId: '   ' }],
   ])('rejects a %s model ID with tree-shaped details', async (_name, body) => {

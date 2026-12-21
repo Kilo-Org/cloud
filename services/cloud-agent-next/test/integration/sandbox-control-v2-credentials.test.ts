@@ -3,11 +3,6 @@ import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { generateKeyPairSync } from 'node:crypto';
-import jwt from 'jsonwebtoken';
-import type * as VercelIdentityModule from '../../src/scm-broker/vercel-identity.js';
-import type * as byocCredentials from '../../src/byoc/vercel-credential-resolver.js';
-import type * as VercelJwksModule from '../../src/scm-broker/vercel-jwks.js';
 import { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import { startAttempt, type RouteContext } from '../../src/control-plane/sandbox/routes.js';
 import * as scopeHandleAdoption from '../../src/control-plane/sandbox/scope-handle-adoption.js';
@@ -31,16 +26,15 @@ import { readScopeGrant, listScopeGrants } from '../../src/control-plane/sandbox
 import { deleteRoute } from '../../src/control-plane/sandbox/routes.js';
 import { createControlPlaneCredential } from '../../src/sandbox-control/managed-credential.js';
 import {
-  buildControlNetworkPolicy,
-  persistedSessionCredentialGrantSchema,
+  credentialSourceFromMetadata,
+  hasRuntimeCredentialProxy,
   sessionCredentialGrantSchema,
 } from '../../src/sandbox-control/session-credentials.js';
-import type { VercelProviderLocator } from '../../src/sandbox-control/vercel-provider.js';
 import { encodeCloudflareProviderRef } from '../../src/sandbox-control/provider-ref.js';
-import type {
-  ProviderAdapter,
-  ProviderCreateIntent,
-  StopResult,
+import {
+  type ProviderAdapter,
+  type ProviderCreateIntent,
+  type StopResult,
 } from '../../src/sandbox-control/provider.js';
 import { WORKTREE_CREDENTIAL_CONTAINMENT } from '../../src/sandbox-control/credential-containment.js';
 import { CONTROL_PLANE_TIMERS } from '../../src/shared/control-plane-timers.js';
@@ -63,6 +57,8 @@ import {
 import { createRuntimeProxyMintingPeer } from './helpers/fake-session-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { waitFor } from './wait-for.js';
+import { expireAllocation, restart, setEnv } from './helpers/sandbox-control.js';
+import { installFakeProvider, setTimers } from './helpers/sandbox-seams.js';
 
 const SANDBOX_ID = 'sbx__control_v2_credentials';
 const SESSION = 'workspace_11111111-1111-1111-1111-111111111111';
@@ -70,31 +66,8 @@ const SESSION_NEXT = 'workspace_22222222-2222-2222-2222-222222222222';
 const OUTBOUND_CONTAINER_ID = fakeOutboundContainerId(SANDBOX_ID);
 const NATIVE_KILO_TOKEN = 'native-kilo-token-user';
 const NATIVE_GIT_TOKEN = 'ghp_nativeGittoken0000000000000000000000';
-const VERCEL_TARGET = 'https://worker.example.com';
+const WORKER_TARGET = 'https://worker.example.com';
 const TIMERS = CONTROL_PLANE_TIMERS.sandbox;
-const syntheticIdentity = vi.hoisted(() => ({
-  contract: null as VercelIdentityModule.VercelSandboxIdentityContract | null,
-  key: vi.fn(),
-  credential: null as byocCredentials.ByocVercelCredential | null,
-}));
-vi.mock('../../src/scm-broker/vercel-identity.js', async importOriginal => ({
-  ...(await importOriginal<typeof VercelIdentityModule>()),
-  get verifiedVercelSandboxIdentityContract() {
-    return syntheticIdentity.contract;
-  },
-}));
-vi.mock('../../src/scm-broker/vercel-jwks.js', async importOriginal => ({
-  ...(await importOriginal<typeof VercelJwksModule>()),
-  vercelJwksCache: { key: (...args: unknown[]) => syntheticIdentity.key(...args) },
-}));
-vi.mock('../../src/byoc/vercel-credential-resolver.js', async importOriginal => {
-  const actual = await importOriginal<typeof byocCredentials>();
-  return {
-    ...actual,
-    fetchByocVercelCredential: (...args: Parameters<typeof actual.fetchByocVercelCredential>) =>
-      syntheticIdentity.credential ?? actual.fetchByocVercelCredential(...args),
-  };
-});
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 const sandboxNamespace = (env as unknown as { SANDBOX_CONTROL: SandboxControlNamespace })
@@ -106,23 +79,7 @@ type FakeProvider = {
   /** Create intents, in call order, so tests can assert the resolved containment. */
   intents: ProviderCreateIntent[];
   launchEnvs: Record<string, string>[];
-  policyCalls: unknown[];
-  /** Wrapper frames received at the moment each policy update was applied. */
-  policyFrameCounts: number[];
-  framesSeen: () => number;
-  /** When set, `applyContainedCredentials` blocks on this until the test resolves it. */
-  policyGate: { promise: Promise<void>; resolve: () => void } | null;
-  policyBlocked: boolean;
-  failPolicy: boolean;
 };
-
-function createDeferred(): { promise: Promise<void>; resolve: () => void } {
-  let resolve!: () => void;
-  const promise = new Promise<void>(done => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
 
 function createFakeProvider(): FakeProvider {
   const provider: FakeProvider = {
@@ -130,12 +87,6 @@ function createFakeProvider(): FakeProvider {
     refs: [],
     intents: [],
     launchEnvs: [],
-    policyCalls: [],
-    policyFrameCounts: [],
-    framesSeen: () => 0,
-    policyGate: null,
-    policyBlocked: false,
-    failPolicy: false,
   };
   provider.adapter = {
     async ensureBillingAdmission() {},
@@ -160,20 +111,6 @@ function createFakeProvider(): FakeProvider {
       return 'terminal';
     },
     async ensureLeaseAtLeast() {},
-    async applyContainedCredentials(_ref, grants) {
-      if (provider.failPolicy) throw new Error('network policy update failed');
-      if (provider.policyGate) {
-        provider.policyBlocked = true;
-        await provider.policyGate.promise;
-        provider.policyBlocked = false;
-      }
-      // The real adapter builds the policy, so validation of the grant set
-      // (shared-scope alias/sandbox mismatch) must run here too.
-      provider.policyCalls.push(
-        buildControlNetworkPolicy(grants, undefined, { WORKER_URL: VERCEL_TARGET })
-      );
-      provider.policyFrameCounts.push(provider.framesSeen());
-    },
     async logs() {
       return '';
     },
@@ -192,7 +129,7 @@ function b64url(value: string): string {
   return btoa(value).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }
 
-/** A Kilo token that decodes to `runtimeAuthorization`, enabling the Vercel runtime proxy. */
+/** A Kilo token that decodes to `runtimeAuthorization`, enabling the runtime proxy. */
 function runtimeAuthorizedKiloToken(signature = 'sig'): string {
   const header = b64url(JSON.stringify({ alg: 'none', typ: 'JWT' }));
   const payload = b64url(JSON.stringify({ runtimeAuthorization: { id: 'ra_1' } }));
@@ -248,7 +185,7 @@ function legacyGrant(input: {
     providerBaseUrl: string;
     sessionIngestBaseUrl: string;
   };
-  provider?: 'cloudflare' | 'vercel';
+  provider?: 'cloudflare';
 }) {
   const now = Date.now();
   return {
@@ -330,8 +267,8 @@ async function setup(
   sandboxId: string = SANDBOX_ID
 ): Promise<DurableObjectStub<SandboxControlV2>> {
   const stub = sandboxNamespace.getByName(sandboxId);
-  // R1: a Vercel route with a runtime proxy now mints a handle on the first
-  // connected `session.prepare`; the fake Session peer mints a verifiable one.
+  // R1: a route with a runtime proxy mints a handle on the first connected
+  // `session.prepare`; the fake Session peer mints a verifiable one.
   const sessionPeer = createRuntimeProxyMintingPeer(env, sessionId => ({
     userId: 'user_123',
     kiloSessionId: kiloSessionIdFor(sessionId),
@@ -339,15 +276,14 @@ async function setup(
   await runInDurableObject(stub, async instance => {
     await instance.getAllocationState();
     installFakeSandboxEnv(instance, broker, {
-      WORKER_URL: VERCEL_TARGET,
+      WORKER_URL: WORKER_TARGET,
       KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
       KILO_OPENROUTER_BASE: 'https://api.kilo.ai',
       KILO_SESSION_INGEST_URL: 'https://ingest.kilosessions.ai',
       ...extraEnv,
     });
+    installFakeProvider(instance, provider.adapter);
     Object.assign(instance, {
-      createProviderAdapter: () => provider.adapter,
-      provider: provider.adapter,
       sessionPeerFor: (_ownerId: string, sessionId: string) => sessionPeer(sessionId),
     });
   });
@@ -359,7 +295,14 @@ async function prepareWarmRoute(
   stub: DurableObjectStub<SandboxControlV2>,
   provider: FakeProvider,
   input: ControlPlanePrepareInput = prepareInput(SESSION),
-  runtimeContract: 'legacy' | 'worktree' = 'worktree'
+  runtimeContract: 'legacy' | 'worktree' = 'worktree',
+  connectOptions: {
+    workspaceConfiguration?: boolean;
+    runtimeInstructions?: boolean;
+    reviewPublication?: boolean;
+    autoGit?: boolean;
+    reviewExpectedHead?: boolean;
+  } = {}
 ): Promise<{
   wrapper: FakeWrapper;
   prepareFrame: ControlPlaneWrapperFrame | null;
@@ -374,10 +317,22 @@ async function prepareWarmRoute(
   const credential = launchEnv.SANDBOX_CONTROL_CREDENTIAL;
   const allocationId = launchEnv.CONTROL_PLANE_ALLOCATION_ID;
   if (!credential || !allocationId) throw new Error('launch environment is missing identity');
-  const wrapper = await FakeWrapper.connect({ sandboxId: SANDBOX_ID, credential, runtimeContract });
-  expect(await wrapper.hello({ wrapperId: 'wr_1', allocationId })).toEqual({
+  const wrapper = await FakeWrapper.connect({
+    sandboxId: SANDBOX_ID,
+    credential,
+    runtimeContract,
+    ...connectOptions,
+  });
+  expect(
+    await wrapper.hello({
+      wrapperId: 'wr_1',
+      allocationId,
+      ...(connectOptions.autoGit ? { autoGit: true } : {}),
+    })
+  ).toEqual({
     type: 'welcome',
     protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+    ...(connectOptions.autoGit ? { autoGit: true } : {}),
   });
   const prepareFrame = await wrapper.next();
   wrapper.send({ type: 'session.ready', sessionId: input.spec.sessionId });
@@ -390,46 +345,13 @@ async function prepareWarmRoute(
   return { wrapper, prepareFrame, credential, allocationId };
 }
 
-/** A source that enables the Vercel runtime proxy (Kilo token with runtimeAuthorization). */
-function vercelSource(sessionId: string): ControlPlaneCredentialSource {
-  return credentialsSource(sessionId, {
-    kiloToken: runtimeAuthorizedKiloToken(),
-    repository: { type: 'git', url: 'https://github.com/acme/widgets.git', platform: 'github' },
-  });
-}
-
-async function setupVercel(
-  provider: FakeProvider,
-  broker: FakeCredentialBroker,
-  allocation?: { allocationName: string; locator: VercelProviderLocator }
-): Promise<DurableObjectStub<SandboxControlV2>> {
-  const stub = await setup(provider, broker, {
-    WORKER_URL: VERCEL_TARGET,
-    KILOCODE_BACKEND_BASE_URL: VERCEL_TARGET,
-    KILO_OPENROUTER_BASE: VERCEL_TARGET,
-    KILO_SESSION_INGEST_URL: VERCEL_TARGET,
-  });
-  await runInDurableObject(stub, async instance => {
-    await instance.ensureAllocation({
-      provider: 'vercel',
-      byoc: {
-        userId: 'user_123',
-        credentialId: '22222222-2222-4222-8222-222222222222',
-      },
-      allocationName: SANDBOX_ID,
-      ...allocation,
-      containment: WORKTREE_CREDENTIAL_CONTAINMENT,
-    });
-  });
-  return stub;
-}
-
 async function reconstructPreB(
   stub: DurableObjectStub<SandboxControlV2>,
   provider: FakeProvider,
   check: (
     instance: SandboxControlV2,
-    updates: Array<{ sessionId: string; update: ControlPlaneRouteUpdate }>
+    updates: Array<{ sessionId: string; update: ControlPlaneRouteUpdate }>,
+    state: DurableObjectState
   ) => Promise<void>
 ): Promise<void> {
   await runInDurableObject(stub, async (instance, state) => {
@@ -497,9 +419,8 @@ async function reconstructPreB(
     }
     const updates: Array<{ sessionId: string; update: ControlPlaneRouteUpdate }> = [];
     const reconstructed = new SandboxControlV2(state, instance.env);
+    installFakeProvider(reconstructed, provider.adapter);
     Object.assign(reconstructed, {
-      createProviderAdapter: () => provider.adapter,
-      provider: provider.adapter,
       // A reconstructed instance keeps the fixture membership reader, so these
       // route tests run against a current member.
       organizationMembershipFor: async () => true,
@@ -513,14 +434,11 @@ async function reconstructPreB(
         issueRuntimeCredentialProxyGrant: async () => null,
       }),
     });
-    await check(reconstructed, updates);
+    await check(reconstructed, updates, state);
   });
 }
 
 afterEach(async () => {
-  syntheticIdentity.contract = null;
-  syntheticIdentity.credential = null;
-  syntheticIdentity.key.mockReset();
   vi.restoreAllMocks();
   await reset();
 });
@@ -537,30 +455,8 @@ const SCM_REPOSITORIES = {
   },
 } satisfies Record<string, ControlPlaneCredentialSource['repository']>;
 
-async function setupSyntheticVercel(provider: FakeProvider) {
-  syntheticIdentity.contract = {
-    issuerForTeam: () => 'https://oidc.vercel.com/synthetic',
-    sandboxIdForRef: ref => ref.sessionId,
-  };
-  const signing = generateKeyPairSync('rsa', { modulusLength: 2048 });
-  syntheticIdentity.key.mockResolvedValue(signing.publicKey);
-  syntheticIdentity.credential = {
-    userId: 'user_123',
-    credentialId: '22222222-2222-4222-8222-222222222222',
-    setupStatus: 'ready',
-    teamId: 'team-synthetic',
-    projectId: 'project-synthetic',
-    teamSlug: 'synthetic',
-  } as byocCredentials.ByocVercelCredential;
-  provider.adapter.create = async intent => {
-    provider.intents.push(intent);
-    const providerRef = JSON.stringify({
-      sandboxName: intent.allocationName,
-      sessionId: intent.intentId,
-    });
-    provider.refs.push(providerRef);
-    return { providerRef };
-  };
+/** A broker that issues managed GitHub, GitLab and Bitbucket capabilities. */
+function createScmBroker(): FakeCredentialBroker {
   const broker = createFakeCredentialBroker();
   const issue = broker.issueGitHubSessionCapability;
   Object.assign(broker, {
@@ -593,439 +489,62 @@ async function setupSyntheticVercel(provider: FakeProvider) {
       gitUrl: SCM_REPOSITORIES.bitbucket.url,
     }),
   });
-  const stub = await setupVercel(provider, broker, {
-    allocationName: 'physical-synthetic',
-    locator: {
-      teamId: 'team-synthetic',
-      projectId: 'project-synthetic',
-      snapshotId: 'snapshot-synthetic',
-      runtimeBuildId: 'runtime-synthetic',
-      runtime: 'node24',
-    },
-  });
-  const admission = async (
-    url: string,
-    authorization: { authorization?: string; privateToken?: string },
-    claims: Record<string, unknown> = {},
-    receiver: Pick<SandboxControlV2, 'getAllocationState' | 'admitScmForward'> = stub
-  ) => {
-    const state = await receiver.getAllocationState();
-    const ref = JSON.parse(state.providerRef ?? '{}');
-    return receiver.admitScmForward({
-      oidcToken: jwt.sign(
-        {
-          iss: 'https://oidc.vercel.com/synthetic',
-          aud: `${VERCEL_TARGET}/scm/vercel/${SANDBOX_ID}`,
-          exp: Math.floor(Date.now() / 1000) + 600,
-          team_id: 'team-synthetic',
-          project_id: 'project-synthetic',
-          sandbox_id: ref.sessionId,
-          ...claims,
-        },
-        signing.privateKey,
-        { algorithm: 'RS256', keyid: 'synthetic' }
-      ),
-      target: { url, method: 'GET' },
-      authorization,
-    });
-  };
-  return { stub, admission, broker };
+  return broker;
 }
 
-describe.each(['cloudflare', 'vercel'] as const)(
-  '%s shared admission persistence',
-  providerName => {
-    it('renews expired capability material through the real DO and preserves its alias', async () => {
-      const provider = createFakeProvider();
-      const nativeBroker = createFakeCredentialBroker();
-      const setupResult =
-        providerName === 'vercel'
-          ? await setupSyntheticVercel(provider)
-          : { stub: await setup(provider, nativeBroker), broker: nativeBroker, admission: null };
-      const { stub, broker, admission } = setupResult;
-      await prepareWarmRoute(stub, provider);
-      const initial = sessionCredentialGrantSchema.parse(
-        JSON.parse((await readRouteRow(stub, SESSION))?.grant ?? '{}')
-      );
-      if (!initial.scm?.alias || !initial.scm.capability || !initial.outboundContainerId)
-        throw new Error('missing bound SCM grant');
-      const alias = initial.scm.alias;
-      await patchGrant(stub, SESSION, value => {
-        const current = sessionCredentialGrantSchema.parse(value);
-        if (!current.scm?.capability) throw new Error('missing capability');
-        return {
-          ...current,
-          scm: {
-            ...current.scm,
-            capability: {
-              ...current.scm.capability,
-              issuedAt: Date.now() - 60_000,
-              expiresAt: Date.now() - 1000,
-            },
-          },
-        };
-      });
-      const beforeIssued = broker.githubIssued();
-      const url = 'https://github.com/acme/widgets.git/info/refs';
-      if (admission) {
-        expect(await admission(url, { authorization: `Bearer ${alias}` })).toMatchObject({
-          ok: true,
-          authority: { type: 'managed', provider: 'github' },
-        });
-      } else {
-        expect(
-          await stub.resolveCredential({
-            credential: alias,
-            outboundContainerId: initial.outboundContainerId,
-            url,
-            method: 'GET',
-          })
-        ).not.toBeNull();
-      }
-      expect(broker.githubIssued()).toBe(beforeIssued + 1);
-      await runInDurableObject(stub, async (instance, state) => {
-        const reconstructed = new SandboxControlV2(state, instance.env);
-        await reconstructed.getAllocationState();
-        const persisted = listScopeGrants(drizzle(state.storage));
-        expect(persisted).toHaveLength(1);
-        expect(persisted[0].scm?.alias).toBe(alias);
-        expect(persisted[0].scm?.capability?.credential).not.toBe(
-          initial.scm?.capability?.credential
-        );
-        expect(persisted[0].scm?.capability?.expiresAt).toBeGreaterThan(Date.now());
-      });
-    });
-  }
-);
-
-describe('bound Vercel SCM lifecycle with synthetic provider contracts', () => {
-  it.each(['gitlab', 'bitbucket'] as const)(
-    'keeps new %s preparation dormant without verified provider contracts',
-    async purpose => {
-      const provider = createFakeProvider();
-      const { stub } = await setupSyntheticVercel(provider);
-      syntheticIdentity.contract = null;
-      expect(
-        await stub.prepare(
-          prepareInput(
-            SESSION,
-            credentialsSource(SESSION, { repository: SCM_REPOSITORIES[purpose] })
-          )
-        )
-      ).toMatchObject({ state: 'failed', reason: 'provider_identity_mismatch' });
-      expect(provider.policyCalls).toEqual([]);
-      expect((await readRouteRow(stub, SESSION))?.grant).toBeNull();
-      await runInDurableObject(stub, (_instance, state) =>
-        expect(listScopeGrants(drizzle(state.storage))).toEqual([])
-      );
-    }
-  );
-
-  it.each(['github', 'gitlab', 'bitbucket'] as const)(
-    'reconstructs %s authority and admits every carrier through the real DO',
-    async purpose => {
-      const provider = createFakeProvider();
-      const { stub, admission } = await setupSyntheticVercel(provider);
-      const source = credentialsSource(SESSION, { repository: SCM_REPOSITORIES[purpose] });
-      const { prepareFrame } = await prepareWarmRoute(
-        stub,
-        provider,
-        prepareInput(SESSION, source)
-      );
-      if (prepareFrame?.type !== 'session.prepare' || !prepareFrame.credentials.git)
-        throw new Error('missing SCM preparation');
-      const alias = prepareFrame.credentials.git.token;
-      const row = await readRouteRow(stub, SESSION);
-      const grant = sessionCredentialGrantSchema.parse(JSON.parse(row?.grant ?? '{}'));
-      if (!grant.scm?.capability) throw new Error('missing bound grant');
-      expect(grant.outboundContainerId).toBe(SANDBOX_ID);
-      expect(grant.scm?.nativeToken).toBeUndefined();
-      expect(JSON.stringify(prepareFrame)).not.toContain(grant.scm?.capability?.credential);
-      const malformed = [
-        { ...grant, scm: { ...grant.scm, nativeToken: 'synthetic-mixed-token' } },
-        { ...grant, outboundContainerId: undefined },
-        {
-          ...grant,
-          scm: {
-            ...grant.scm,
-            capability: { ...grant.scm.capability, outboundContainerId: 'foreign-binding' },
-          },
-        },
-        {
-          ...grant,
-          scm: {
-            ...grant.scm,
-            capability: {
-              ...grant.scm.capability,
-              credential: purpose === 'github' ? 'kgl2.wrong' : 'kgh2.wrong',
-            },
-          },
-        },
-        {
-          ...grant,
-          scm: { ...grant.scm, alias: createControlPlaneCredential(SANDBOX_ID, 'kilo') },
-        },
-        ...(purpose === 'github'
-          ? [{ ...grant, repository: { ...grant.repository, authentication: 'explicit' } }]
-          : [{ ...grant, scm: { ...grant.scm, githubAppType: 'standard' } }]),
-        ...(purpose === 'gitlab'
-          ? [
-              { ...grant, scm: { ...grant.scm, gitlab: undefined } },
-              ...['projectPath', 'integrationId', 'authType', 'identity'].map(key => ({
-                ...grant,
-                scm: { ...grant.scm, gitlab: { ...grant.scm?.gitlab, [key]: undefined } },
-              })),
-              {
-                ...grant,
-                scm: {
-                  ...grant.scm,
-                  gitlab: {
-                    ...grant.scm.gitlab,
-                    identity: { accountId: null, accountLogin: null },
-                  },
-                },
-              },
-            ]
-          : []),
-        ...(purpose === 'bitbucket'
-          ? [
-              { ...grant, orgId: undefined },
-              { ...grant, repository: { ...grant.repository, repositoryUuid: undefined } },
-            ]
-          : []),
-      ];
-      for (const value of malformed) {
-        expect(persistedSessionCredentialGrantSchema.safeParse(value).success).toBe(false);
-        expect(sessionCredentialGrantSchema.safeParse(value).success).toBe(false);
-      }
-      await runInDurableObject(stub, async (instance, state) => {
-        const reconstructed = new SandboxControlV2(state, instance.env);
-        expect((await reconstructed.status({ sessionId: SESSION })).view.state).toBe('ready');
-        expect(listScopeGrants(drizzle(state.storage))).toEqual([grant]);
-        expect(
-          await reconstructed.resolveCredential({
-            credential: alias,
-            outboundContainerId: SANDBOX_ID,
-            url: grant.scm?.gitUrl ?? '',
-            method: 'GET',
-          })
-        ).toBeNull();
-        expect(
-          await admission(
-            `${grant.scm?.gitUrl}/info/refs`,
-            { authorization: `Bearer ${alias}` },
-            {},
-            reconstructed
-          )
-        ).toMatchObject({ ok: true, authority: { type: 'managed', provider: purpose } });
-      });
-      const url = `${grant.scm?.gitUrl}/info/refs?service=git-upload-pack`;
-      const username = { github: 'x-access-token', gitlab: 'oauth2', bitbucket: 'x-token-auth' }[
-        purpose
-      ];
-      for (const authorization of [
-        {},
-        { authorization: 'Bearer caller-owned' },
-        { authorization: `Bearer ${alias}` },
-        { authorization: `Basic ${btoa(`${username}:${alias}`)}` },
-        ...(purpose === 'gitlab'
-          ? [{ privateToken: alias }, { authorization: `Bearer ${alias}`, privateToken: alias }]
-          : []),
-      ]) {
-        expect(await admission(url, authorization)).toEqual(expect.objectContaining({ ok: true }));
-        expect(await admission(url, authorization, { team_id: 'foreign-team' })).toMatchObject({
-          ok: false,
-          status: 401,
-        });
-        expect(
-          await admission(url, authorization, { sandbox_id: 'retired-instance' })
-        ).toMatchObject({ ok: false, status: 401 });
-        expect(
-          await admission(url, authorization, { sandbox_name: 'wrong-physical-name' })
-        ).toMatchObject({ ok: false, status: 401 });
-        expect(await admission('https://off-list.example/repo', authorization)).toMatchObject({
-          ok: false,
-          code: 'target_denied',
-        });
-      }
-      expect(
-        await admission(url, {
-          authorization: `Bearer ${createControlPlaneCredential(SANDBOX_ID, purpose)}`,
-        })
-      ).toMatchObject({ ok: false, code: 'credential_denied' });
-      expect(
-        await admission(url, {
-          authorization: `Bearer ${createControlPlaneCredential('sbx_foreign', purpose)}`,
-        })
-      ).toMatchObject({ ok: false, code: 'credential_denied' });
-      expect(
-        await admission(url, { authorization: `Bearer ${alias}`, privateToken: 'caller-owned' })
-      ).toMatchObject({ ok: false, code: 'credential_denied' });
-      await stub.release({ sessionId: SESSION });
-      expect(await admission(url, { authorization: `Bearer ${alias}` })).toMatchObject({
-        ok: false,
-      });
-    }
-  );
-
-  it.each([
-    ['capability', 'git'],
-    ['git', 'capability'],
-  ] as const)('composes %s and %s scopes and removes only retired forwarding', async (...order) => {
+describe('shared admission persistence', () => {
+  it('renews expired capability material through the real DO and preserves its alias', async () => {
     const provider = createFakeProvider();
-    const { stub, admission } = await setupSyntheticVercel(provider);
-    const sessions = [SESSION, SESSION_NEXT];
-    const sources = order.map((kind, index) => ({
-      ...credentialsSource(sessions[index]),
-      repository:
-        kind === 'git'
-          ? { type: 'git' as const, url: 'https://github.com/acme/public.git' }
-          : { type: 'github' as const, repo: 'acme/widgets' },
-    }));
-    const first = await prepareWarmRoute(stub, provider, prepareInput(sessions[0], sources[0]));
-    expect((await stub.prepare(prepareInput(sessions[1], sources[1]))).state).toBe('preparing');
-    expect((await first.wrapper.next())?.type).toBe('session.prepare');
-    const grants = await runInDurableObject(stub, (_instance, state) =>
-      listScopeGrants(drizzle(state.storage))
+    const broker = createFakeCredentialBroker();
+    const stub = await setup(provider, broker);
+    await prepareWarmRoute(stub, provider);
+    const initial = sessionCredentialGrantSchema.parse(
+      JSON.parse((await readRouteRow(stub, SESSION))?.grant ?? '{}')
     );
-    expect(grants).toHaveLength(2);
-    for (const grant of grants)
-      expect(sessionCredentialGrantSchema.safeParse(grant).success).toBe(true);
-    const capability = grants.find(grant => grant.scm?.capability);
-    if (!capability?.scm?.alias) throw new Error('missing managed scope');
-    const installed = provider.policyCalls.at(-1) as ReturnType<typeof buildControlNetworkPolicy>;
-    expect(installed.allow['api.github.com']?.at(-1)).toEqual({
-      forwardURL: `${VERCEL_TARGET}/scm/vercel/${SANDBOX_ID}`,
+    if (!initial.scm?.alias || !initial.scm.capability || !initial.outboundContainerId)
+      throw new Error('missing bound SCM grant');
+    const alias = initial.scm.alias;
+    await patchGrant(stub, SESSION, value => {
+      const current = sessionCredentialGrantSchema.parse(value);
+      if (!current.scm?.capability) throw new Error('missing capability');
+      return {
+        ...current,
+        scm: {
+          ...current.scm,
+          capability: {
+            ...current.scm.capability,
+            issuedAt: Date.now() - 60_000,
+            expiresAt: Date.now() - 1000,
+          },
+        },
+      };
     });
+    const beforeIssued = broker.githubIssued();
+    const url = 'https://github.com/acme/widgets.git/info/refs';
     expect(
-      await admission('https://github.com/acme/widgets.git/info/refs', {
-        authorization: `Bearer ${capability.scm.alias}`,
+      await stub.resolveCredential({
+        credential: alias,
+        outboundContainerId: initial.outboundContainerId,
+        url,
+        method: 'GET',
       })
-    ).toMatchObject({ ok: true, authority: { type: 'managed' } });
-    await stub.release({ sessionId: capability.members[0].sessionId });
-    expect(JSON.stringify(provider.policyCalls.at(-1))).not.toContain('forwardURL');
-    expect(
-      await admission('https://github.com/acme/widgets.git/info/refs', {
-        authorization: `Bearer ${capability.scm.alias}`,
-      })
-    ).toMatchObject({ ok: false });
+    ).not.toBeNull();
+    expect(broker.githubIssued()).toBe(beforeIssued + 1);
     await runInDurableObject(stub, async (instance, state) => {
       const reconstructed = new SandboxControlV2(state, instance.env);
-      const retained = listScopeGrants(drizzle(state.storage));
-      expect(retained).toHaveLength(1);
-      for (const grant of retained)
-        expect(
-          (await reconstructed.status({ sessionId: grant.members[0].sessionId })).view.state
-        ).not.toBe('failed');
+      await reconstructed.getAllocationState();
+      const persisted = listScopeGrants(drizzle(state.storage));
+      expect(persisted).toHaveLength(1);
+      expect(persisted[0].scm?.alias).toBe(alias);
+      expect(persisted[0].scm?.capability?.credential).not.toBe(
+        initial.scm?.capability?.credential
+      );
+      expect(persisted[0].scm?.capability?.expiresAt).toBeGreaterThan(Date.now());
     });
-  });
-
-  it('publishes neither a managed scope nor session.credentials after failed policy installation', async () => {
-    const provider = createFakeProvider();
-    const { stub } = await setupSyntheticVercel(provider);
-    const { wrapper } = await prepareWarmRoute(
-      stub,
-      provider,
-      prepareInput(SESSION, vercelSource(SESSION))
-    );
-    provider.framesSeen = () => wrapper.receivedFrames();
-    const before = (await readRouteRow(stub, SESSION))?.grant;
-    provider.failPolicy = true;
-    const view = await stub.prepare(prepareInput(SESSION_NEXT));
-    expect(view.state).toBe('failed');
-    expect((await readRouteRow(stub, SESSION_NEXT))?.grant).toBeNull();
-    expect((await readRouteRow(stub, SESSION))?.grant).toBe(before);
-    expect(await wrapper.next(50)).toBeNull();
-    await runInDurableObject(stub, (_instance, state) =>
-      expect(listScopeGrants(drizzle(state.storage))).toHaveLength(1)
-    );
   });
 });
 
 describe('SandboxControlV2 credentials (B3)', () => {
-  it.each(['create', 'launch'] as const)(
-    'admits a fail-closed probe while provider %s remains pending outside the lifecycle queue',
-    async stage => {
-      const provider = createFakeProvider();
-      const gate = createDeferred();
-      let pending = false;
-      if (stage === 'create') {
-        const create = provider.adapter.create;
-        provider.adapter.create = async intent => {
-          pending = true;
-          await gate.promise;
-          return create(intent);
-        };
-      } else {
-        const launch = provider.adapter.launch;
-        provider.adapter.launch = async (ref, input) => {
-          pending = true;
-          await gate.promise;
-          return launch(ref, input);
-        };
-      }
-      const stub = await setupVercel(provider, createFakeCredentialBroker());
-      try {
-        await waitFor(() => expect(pending).toBe(true));
-        let timeout: ReturnType<typeof setTimeout> | undefined;
-        try {
-          const admission = await Promise.race([
-            stub.admitScmForward({
-              oidcToken: 'synthetic-probe',
-              target: {
-                url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
-                method: 'GET',
-              },
-              authorization: {},
-            }),
-            new Promise<never>((_resolve, reject) => {
-              timeout = setTimeout(
-                () => reject(new Error('Admission waited on provider work')),
-                1000
-              );
-            }),
-          ]);
-          expect(admission).toEqual({ ok: false, status: 403, code: 'allocation_unavailable' });
-        } finally {
-          clearTimeout(timeout);
-        }
-      } finally {
-        gate.resolve();
-        await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
-      }
-    }
-  );
-
-  it('fails new managed Vercel preparation specifically when provider contracts are unverified, without injection fallback or grant publication', async () => {
-    const provider = createFakeProvider();
-    const broker = createFakeCredentialBroker();
-    const issue = broker.issueGitHubSessionCapability;
-    Object.assign(broker, {
-      issueGitHubSessionCapability: async () => ({
-        ...(await issue()),
-        source: 'installation',
-        permissionScope: 'repository',
-      }),
-    });
-    const stub = await setupVercel(provider, broker);
-    const view = await stub.prepare(
-      prepareInput(SESSION, {
-        ...credentialsSource(SESSION),
-        createdOnPlatform: 'cloud-agent-web',
-      })
-    );
-    expect(view).toEqual({
-      state: 'failed',
-      attemptId: expect.any(String),
-      reason: 'provider_identity_mismatch',
-    });
-    expect(provider.policyCalls).toEqual([]);
-    expect((await readRouteRow(stub, SESSION))?.grant).toBeNull();
-    await runInDurableObject(stub, (_instance, state) => {
-      expect(listScopeGrants(drizzle(state.storage))).toEqual([]);
-    });
-  });
-
   it('retires a saved direct allocation before replacing it with containment', async () => {
     const provider = createFakeProvider();
     let stops = 0;
@@ -1047,9 +566,8 @@ describe('SandboxControlV2 credentials (B3)', () => {
         .where(eq(allocationTable.id, 'current'))
         .run();
       const reconstructed = new SandboxControlV2(state, instance.env);
+      installFakeProvider(reconstructed, provider.adapter);
       Object.assign(reconstructed, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
         organizationMembershipFor: async () => true,
         sessionPeerFor: () => ({
           onRoute: async () => {},
@@ -1089,7 +607,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
       return 'terminal';
     };
     const stub = await setup(provider, createFakeCredentialBroker(), {
-      WORKER_URL: VERCEL_TARGET,
+      WORKER_URL: WORKER_TARGET,
     });
     const input = (sessionId: string) =>
       prepareInput(
@@ -1108,7 +626,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
     if (prepareFrame?.type !== 'session.prepare') throw new Error('missing old preparation');
     await stub.prepare(input(SESSION_NEXT));
     expect((await wrapper.next())?.type).toBe('session.prepare');
-    await reconstructPreB(stub, provider, async (reconstructed, updates) => {
+    await reconstructPreB(stub, provider, async (reconstructed, updates, state) => {
       expect(
         await reconstructed.deliver({
           sessionId: SESSION,
@@ -1121,7 +639,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
       expect(stopCalls).toBe(0);
       const retiredState = await reconstructed.getAllocationState();
       expect(retiredState).toMatchObject({ stopAttempt: 1, stopPending: true });
-      const db = drizzle(reconstructed.ctx.storage);
+      const db = drizzle(state.storage);
       expect(db.select().from(scopeGrants).all()).toEqual([]);
       expect(
         db
@@ -1130,11 +648,9 @@ describe('SandboxControlV2 credentials (B3)', () => {
           .all()
           .every(route => route.grant === null && route.state === 'failed')
       ).toBe(true);
-      const resumed = new SandboxControlV2(reconstructed.ctx, reconstructed.env);
-      Object.assign(resumed, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
-      });
+      const resumed = await restart(reconstructed, state, fresh =>
+        installFakeProvider(fresh, provider.adapter)
+      );
       expect(await resumed.getAllocationState()).toEqual(retiredState);
       await waitFor(() =>
         expect(updates.map(entry => [entry.sessionId, entry.update.state])).toEqual([
@@ -1180,7 +696,12 @@ describe('SandboxControlV2 credentials (B3)', () => {
       wrapperId: 'wr_upgrade',
       allocationId: launch.CONTROL_PLANE_ALLOCATION_ID,
     });
-    const first = await replacement.next();
+    const reconnectedFrames = [await replacement.next(), await replacement.next()];
+    expect(reconnectedFrames.find(frame => frame?.type === 'session.release')).toEqual({
+      type: 'session.release',
+      sessionId: SESSION_NEXT,
+    });
+    const first = reconnectedFrames.find(frame => frame?.type === 'session.prepare');
     if (first?.type !== 'session.prepare') throw new Error('missing upgraded preparation');
     expect(first.credentials.kilo.token === prepareFrame.credentials.kilo.token).toBe(false);
     expect(Boolean(first.credentials.proxy?.handle)).toBe(true);
@@ -1239,10 +760,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
       if (row?.grant == null) throw new Error('missing route reference');
       db.delete(scopeGrants).where(eq(scopeGrants.id, row.grant)).run();
       const reconstructed = new SandboxControlV2(state, instance.env);
-      Object.assign(reconstructed, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
-      });
+      installFakeProvider(reconstructed, provider.adapter);
       expect((await reconstructed.status({ sessionId: SESSION })).view.state).toBe('failed');
       expect(
         await reconstructed.deliver({
@@ -1273,81 +791,10 @@ describe('SandboxControlV2 credentials (B3)', () => {
         })
         .run();
       const reconstructed = new SandboxControlV2(state, instance.env);
-      Object.assign(reconstructed, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
-      });
+      installFakeProvider(reconstructed, provider.adapter);
       expect((await reconstructed.status({ sessionId: SESSION })).view.state).toBe('ready');
       expect((await reconstructed.getAllocationState()).kind).toBe('connected');
       expect(db.select().from(scopeGrants).all()).toHaveLength(1);
-    });
-  });
-
-  it('does not publish a runtime handle whose Vercel policy update failed', async () => {
-    const provider = createFakeProvider();
-    const stub = await setupVercel(provider, createFakeCredentialBroker());
-    await prepareWarmRoute(stub, provider, prepareInput(SESSION, vercelSource(SESSION)));
-    const before = (await readRouteRow(stub, SESSION))?.grant;
-    const fence = await stub.getRuntimeCredentialProxyFence({
-      ownerId: 'user_123',
-      sessionId: SESSION,
-      kiloSessionId: kiloSessionIdFor(SESSION),
-      directory: routeSpec(SESSION).directory,
-    });
-    if (fence === null) throw new Error('missing proxy fence');
-    const peer = createRuntimeProxyMintingPeer(env, sessionId => ({
-      userId: 'user_123',
-      kiloSessionId: kiloSessionIdFor(sessionId),
-    }));
-    const handle = await peer(SESSION).issueRuntimeCredentialProxyGrant(fence);
-    if (handle === null) throw new Error('missing handle');
-    provider.failPolicy = true;
-    const failed = await runInDurableObject(stub, async instance => {
-      try {
-        await instance.bindRuntimeCredentialProxyHandle({
-          ownerId: 'user_123',
-          sessionId: SESSION,
-          kiloSessionId: kiloSessionIdFor(SESSION),
-          directory: routeSpec(SESSION).directory,
-          handle,
-        });
-        return false;
-      } catch {
-        return true;
-      }
-    });
-    expect(failed).toBe(true);
-    expect((await readRouteRow(stub, SESSION))?.grant === before).toBe(true);
-  });
-
-  it('does not publish sibling ingestion membership when its Vercel policy update failed', async () => {
-    const provider = createFakeProvider();
-    const stub = await setupVercel(provider, createFakeCredentialBroker());
-    const input = (sessionId: string) =>
-      prepareInput(
-        sessionId,
-        {
-          ...credentialsSource(sessionId, {
-            repository: { type: 'git', url: 'https://github.com/acme/widgets.git' },
-          }),
-          scopeId: 'shared_legacy',
-        },
-        { ...routeSpec(sessionId), directory: '/workspace/shared_legacy' }
-      );
-    await prepareWarmRoute(stub, provider, input(SESSION));
-    const before = (await readRouteRow(stub, SESSION))?.grant;
-    provider.failPolicy = true;
-    expect((await stub.prepare(input(SESSION_NEXT))).state).toBe('failed');
-    expect((await readRouteRow(stub, SESSION))?.grant === before).toBe(true);
-    expect((await stub.status({ sessionId: SESSION })).view.state).toBe('ready');
-    await runInDurableObject(stub, (_instance, state) => {
-      const rows = drizzle(state.storage).select().from(scopeGrants).all();
-      expect(rows).toHaveLength(1);
-      expect(
-        JSON.parse(rows[0]?.grant ?? '{}').members.map(
-          (member: { sessionId: string }) => member.sessionId
-        )
-      ).toEqual([SESSION]);
     });
   });
 
@@ -1385,64 +832,12 @@ describe('SandboxControlV2 credentials (B3)', () => {
     });
   });
 
-  it('keeps modern scope handles per session and removes only the released member', async () => {
-    const provider = createFakeProvider();
-    const broker = createFakeCredentialBroker();
-    const stub = await setupVercel(provider, broker);
-    const input = (sessionId: string) =>
-      prepareInput(
-        sessionId,
-        { ...vercelSource(sessionId), scopeId: 'shared_modern' },
-        {
-          ...routeSpec(sessionId),
-          directory: '/workspace/shared_modern',
-          runtimeIsolation: 'per-session',
-        }
-      );
-    const { wrapper, prepareFrame } = await prepareWarmRoute(stub, provider, input(SESSION));
-    await stub.prepare(input(SESSION_NEXT));
-    const second = await wrapper.next();
-    if (prepareFrame?.type !== 'session.prepare' || second?.type !== 'session.prepare')
-      throw new Error('missing modern preparation');
-    expect(Boolean(prepareFrame.credentials.proxy?.handle)).toBe(true);
-    expect(Boolean(second.credentials.proxy?.handle)).toBe(true);
-    expect(prepareFrame.credentials.proxy?.handle === second.credentials.proxy?.handle).toBe(false);
-    const before = JSON.parse((await readRouteRow(stub, SESSION))?.grant ?? '{}');
-    expect(before.members).toHaveLength(2);
-    expect(before.kilo.runtimeProxy.members).toHaveLength(2);
-    await stub.release({ sessionId: SESSION });
-    const fence = (sessionId: string) =>
-      stub.getRuntimeCredentialProxyFence({
-        ownerId: 'user_123',
-        sessionId,
-        kiloSessionId: kiloSessionIdFor(sessionId),
-        directory: '/workspace/shared_modern',
-      });
-    expect(await fence(SESSION)).toBeNull();
-    expect(await fence(SESSION_NEXT)).not.toBeNull();
-    const after = JSON.parse((await readRouteRow(stub, SESSION_NEXT))?.grant ?? '{}');
-    expect(
-      after.kilo.runtimeProxy.members.map((member: { sessionId: string }) => member.sessionId)
-    ).toEqual([SESSION_NEXT]);
-    expect(
-      JSON.stringify(provider.policyCalls.at(-1)).includes(
-        prepareFrame.credentials.proxy?.handle ?? 'absent'
-      )
-    ).toBe(false);
-    expect(
-      JSON.stringify(provider.policyCalls.at(-1)).includes(
-        second.credentials.proxy?.handle ?? 'absent'
-      )
-    ).toBe(true);
-    expect((await stub.getAllocationState()).kind).toBe('connected');
-  });
-
   it.each(['organization', 'repository', 'legacy backing authorization'])(
     'fails incompatible same-scope %s closed without changing the live owner',
     async kind => {
       const provider = createFakeProvider();
       const stub = await setup(provider, createFakeCredentialBroker(), {
-        WORKER_URL: VERCEL_TARGET,
+        WORKER_URL: WORKER_TARGET,
       });
       const input = (sessionId: string) =>
         prepareInput(
@@ -1477,7 +872,8 @@ describe('SandboxControlV2 credentials (B3)', () => {
         .run();
     });
     const before = await readRouteRow(stub, SESSION);
-    await stub.reportProviderGone();
+    first.wrapper.close();
+    await expireAllocation(stub);
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(2));
     expect(
       await stub.resolveCredential({
@@ -1535,6 +931,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
     await waitFor(async () =>
       expect((await stub.status({ sessionId: SESSION })).view.state).toBe('failed')
     );
+    expect(await wrapper.next()).toEqual({ type: 'session.release', sessionId: SESSION });
     await stub.prepare(prepareInput(SESSION));
     const next = await wrapper.next();
     if (next?.type !== 'session.prepare') throw new Error('missing retry prepare');
@@ -1576,6 +973,58 @@ describe('SandboxControlV2 credentials (B3)', () => {
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
     const state = await stub.getAllocationState();
     expect(state.kind).not.toBe('stopped');
+  });
+
+  it('prepares a botRuntime session with a UTS bot lease JWT without credential_upgrade_required', async () => {
+    const provider = createFakeProvider();
+    const broker = createFakeCredentialBroker();
+    const stub = await setup(provider, broker);
+    const botLeaseToken =
+      `${b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))}.` +
+      `${b64url(
+        JSON.stringify({
+          workflow_grant: true,
+          workflow_root: '11111111-1111-4111-8111-111111111111',
+          sid: '22222222-2222-4222-8222-222222222222',
+          sub: 'user_123',
+          aud: 'kilo-gateway',
+          scope: 'kilo-gateway:inference',
+        })
+      )}.bot-lease-sig`;
+    const source = credentialSourceFromMetadata({
+      metadataSchemaVersion: 2,
+      identity: { sessionId: SESSION, userId: 'user_123', createdOnPlatform: 'slack' },
+      auth: {
+        kilocodeToken: botLeaseToken,
+        kiloSessionId: kiloSessionIdFor(SESSION),
+        botRuntime: true,
+      },
+      repository: { type: 'git', url: 'https://gitlab.com/acme/widgets.git' },
+      lifecycle: { version: 1, timestamp: Date.now() },
+    });
+
+    const { wrapper, prepareFrame } = await prepareWarmRoute(
+      stub,
+      provider,
+      prepareInput(SESSION, source)
+    );
+    try {
+      const row = await readRouteRow(stub, SESSION);
+      expect(row?.state).toBe('ready');
+      expect(row?.grant).not.toBeNull();
+      const parsedGrant = sessionCredentialGrantSchema.parse(JSON.parse(row?.grant ?? '{}'));
+      expect(parsedGrant.kilo.runtimeCredentialKind).toBe('bot-runtime');
+      expect(hasRuntimeCredentialProxy(parsedGrant)).toBe(true);
+
+      expect(prepareFrame?.type).toBe('session.prepare');
+      if (prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare frame');
+      expect(prepareFrame.spec.sessionId).toBe(SESSION);
+      expect(prepareFrame.credentials?.kilo.token).toBe(parsedGrant.kilo.alias);
+      expect(prepareFrame.spec.kilo?.token).toBe(parsedGrant.kilo.alias);
+      expect(JSON.stringify(prepareFrame)).not.toContain(botLeaseToken);
+    } finally {
+      wrapper.close();
+    }
   });
 
   it('denies a containment-off selection with a legacy user token', async () => {
@@ -1818,53 +1267,18 @@ describe('SandboxControlV2 credentials (B3)', () => {
     expect(JSON.stringify(await readRouteRow(stub, SESSION))).not.toContain(NATIVE_KILO_TOKEN);
   });
 
-  it('excludes a persisted legacy grant from the Vercel policy for unrelated routes', async () => {
-    const provider = createFakeProvider();
-    const stub = await setupVercel(provider, createFakeCredentialBroker());
-    await prepareWarmRoute(stub, provider, prepareInput(SESSION, vercelSource(SESSION)));
-    const policyCalls = provider.policyCalls.length;
-    const legacy = legacyGrant({
-      sessionId: LEGACY_SESSION,
-      kiloSessionId: LEGACY_KILO_SESSION,
-      scopeId: LEGACY_SCOPE,
-      directory: '/workspace/legacy',
-      targets: {
-        backendBaseUrl: VERCEL_TARGET,
-        providerBaseUrl: VERCEL_TARGET,
-        sessionIngestBaseUrl: VERCEL_TARGET,
-      },
-      provider: 'vercel',
-    });
-    await runInDurableObject(stub, (_instance, state) => {
-      const db = drizzle(state.storage, { logger: false });
-      db.insert(scopeGrants)
-        .values({ id: `${LEGACY_SCOPE}:legacy`, grant: JSON.stringify(legacy) })
-        .run();
-    });
-
-    expect((await stub.prepare(prepareInput(SESSION_NEXT, vercelSource(SESSION_NEXT)))).state).toBe(
-      'preparing'
-    );
-    expect(provider.policyCalls.length).toBeGreaterThan(policyCalls);
-    expect((await stub.status({ sessionId: SESSION })).view.state).toBe('ready');
-    await runInDurableObject(stub, (_instance, state) => {
-      const db = drizzle(state.storage, { logger: false });
-      expect(readScopeGrant(db, `${LEGACY_SCOPE}:legacy`)).not.toBeNull();
-    });
-  });
-
   it('derives the outbound container id from the logical sandbox key while stopped', async () => {
     const provider = createFakeProvider();
     const broker = createFakeCredentialBroker();
     const stub = await setup(provider, broker);
 
     // A pin whose allocation name differs from the sandbox id (cutover/explicit
-    // ensure), then a provider-gone leaves the DO stopped with that pin.
+    // ensure), then a stop leaves the DO stopped with that pin.
     await runInDurableObject(stub, instance =>
       instance.ensureAllocation({ allocationName: 'custom_alloc' })
     );
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
-    await stub.reportProviderGone();
+    await expireAllocation(stub);
     await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
 
     const view = await stub.prepare(prepareInput(SESSION));
@@ -1930,10 +1344,12 @@ describe('SandboxControlV2 credentials (B3)', () => {
       const broker = createFakeCredentialBroker(appType);
       const stub = await setup(provider, broker);
       await runInDurableObject(stub, instance => {
-        instance.env.GITHUB_APP_SLUG = 'review';
-        instance.env.GITHUB_APP_BOT_USER_ID = '123';
-        instance.env.GITHUB_LITE_APP_SLUG = 'review-lite';
-        instance.env.GITHUB_LITE_APP_BOT_USER_ID = '456';
+        setEnv(instance, {
+          GITHUB_APP_SLUG: 'review',
+          GITHUB_APP_BOT_USER_ID: '123',
+          GITHUB_LITE_APP_SLUG: 'review-lite',
+          GITHUB_LITE_APP_BOT_USER_ID: '456',
+        });
       });
       const input = prepareInput(SESSION, {
         ...credentialsSource(SESSION, {
@@ -1957,7 +1373,11 @@ describe('SandboxControlV2 credentials (B3)', () => {
         botUserId: appType === 'standard' ? '123' : '456',
       };
       expect(prepareFrame.spec.githubReviewTarget).toEqual(expectedTarget);
-      expect(prepareFrame.spec.permission).toEqual(input.spec.permission);
+      expect(prepareFrame.spec.permission).toEqual({
+        ...input.spec.permission,
+        schedule_wakeup: 'deny',
+        cancel_wakeup: 'deny',
+      });
       expect(prepareFrame.spec.runtimeIsolation).toBe(
         runtimeContract === 'legacy' ? 'per-session' : undefined
       );
@@ -1973,6 +1393,176 @@ describe('SandboxControlV2 credentials (B3)', () => {
       expect(refreshed.permission).toEqual(input.spec.permission);
     }
   );
+
+  it('projects and preserves the trusted GitLab publication target for a code review', async () => {
+    const provider = createFakeProvider();
+    const stub = await setup(provider, createScmBroker());
+    const input = prepareInput(SESSION, {
+      ...credentialsSource(SESSION, {
+        repository: { type: 'gitlab', url: SCM_REPOSITORIES.gitlab.url, mergeRequestIid: 7 },
+      }),
+      createdOnPlatform: 'code-review',
+    });
+    const { prepareFrame } = await prepareWarmRoute(stub, provider, input, 'worktree', {
+      reviewPublication: true,
+    });
+    if (prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare frame');
+    const expectedTarget = {
+      platform: 'gitlab',
+      projectPath: 'acme/widgets',
+      mergeRequestIid: 7,
+    };
+    expect(prepareFrame.spec.reviewPublicationTarget).toEqual(expectedTarget);
+    const refreshed = JSON.parse((await readRouteRow(stub, SESSION))?.spec ?? '{}');
+    expect(refreshed.reviewPublicationTarget).toEqual(expectedTarget);
+  });
+
+  it('carries the trusted Bitbucket review target in the released environment', async () => {
+    const provider = createFakeProvider();
+    const stub = await setup(provider, createScmBroker());
+    const reviewTarget = {
+      pullRequestId: 7,
+      expectedHeadSha: 'a'.repeat(40),
+    };
+    const input = prepareInput(
+      SESSION,
+      {
+        ...credentialsSource(SESSION, {
+          repository: { ...SCM_REPOSITORIES.bitbucket, reviewTarget },
+        }),
+        createdOnPlatform: 'code-review',
+      },
+      routeSpec(SESSION)
+    );
+    const { prepareFrame } = await prepareWarmRoute(stub, provider, input, 'worktree');
+    if (prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare frame');
+    expect(JSON.parse(prepareFrame.spec.env?.KILO_BITBUCKET_REVIEW_TARGET ?? 'null')).toEqual(
+      reviewTarget
+    );
+    // The wrapper reads the released environment, so no frame-only target field is added.
+    expect(prepareFrame.spec).not.toHaveProperty('reviewPublicationTarget');
+  });
+
+  it('omits the publication target from a pre-deploy wrapper but keeps it stored', async () => {
+    const provider = createFakeProvider();
+    const stub = await setup(provider, createScmBroker());
+    const input = prepareInput(SESSION, {
+      ...credentialsSource(SESSION, {
+        repository: { type: 'gitlab', url: SCM_REPOSITORIES.gitlab.url, mergeRequestIid: 7 },
+      }),
+      createdOnPlatform: 'code-review',
+    });
+    const { prepareFrame } = await prepareWarmRoute(stub, provider, input);
+    if (prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare frame');
+    expect(prepareFrame.spec).not.toHaveProperty('reviewPublicationTarget');
+    // The stored route always retains the trusted target; only the wire projection
+    // is capability-gated, so an absent capability never fails the route.
+    const stored = JSON.parse((await readRouteRow(stub, SESSION))?.spec ?? '{}');
+    expect(stored.reviewPublicationTarget).toEqual({
+      platform: 'gitlab',
+      projectPath: 'acme/widgets',
+      mergeRequestIid: 7,
+    });
+  });
+
+  it('sends the expected review head commit to a capable wrapper and keeps it stored', async () => {
+    const provider = createFakeProvider();
+    const stub = await setup(provider, createScmBroker());
+    const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const input = prepareInput(
+      SESSION,
+      {
+        ...credentialsSource(SESSION, {
+          repository: { type: 'github', repo: 'acme/widgets', pullRequestNumber: 12 },
+        }),
+        createdOnPlatform: 'code-review',
+      },
+      { ...routeSpec(SESSION), branch: 'refs/pull/12/head', expectedHeadSha }
+    );
+    const { prepareFrame } = await prepareWarmRoute(stub, provider, input, 'worktree', {
+      reviewExpectedHead: true,
+    });
+    if (prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare frame');
+    expect(prepareFrame.spec.expectedHeadSha).toBe(expectedHeadSha);
+    const stored = JSON.parse((await readRouteRow(stub, SESSION))?.spec ?? '{}');
+    expect(stored.expectedHeadSha).toBe(expectedHeadSha);
+  });
+
+  it('omits the expected review head commit from a pre-deploy wrapper but keeps it stored', async () => {
+    const provider = createFakeProvider();
+    const stub = await setup(provider, createScmBroker());
+    const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const input = prepareInput(
+      SESSION,
+      {
+        ...credentialsSource(SESSION, {
+          repository: { type: 'github', repo: 'acme/widgets', pullRequestNumber: 12 },
+        }),
+        createdOnPlatform: 'code-review',
+      },
+      { ...routeSpec(SESSION), branch: 'refs/pull/12/head', expectedHeadSha }
+    );
+    const { prepareFrame } = await prepareWarmRoute(stub, provider, input);
+    if (prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare frame');
+    expect(prepareFrame.spec).not.toHaveProperty('expectedHeadSha');
+    const stored = JSON.parse((await readRouteRow(stub, SESSION))?.spec ?? '{}');
+    expect(stored.expectedHeadSha).toBe(expectedHeadSha);
+  });
+
+  it.each([
+    ['capable', true],
+    ['pre-deploy', false],
+  ] as const)(
+    'projects the expected review head commit on session.attach only for a %s wrapper',
+    async (_label, capable) => {
+      const provider = createFakeProvider();
+      const stub = await setup(provider, createScmBroker());
+      const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+      const input = prepareInput(
+        SESSION,
+        {
+          ...credentialsSource(SESSION, {
+            repository: { type: 'github', repo: 'acme/widgets', pullRequestNumber: 12 },
+          }),
+          createdOnPlatform: 'code-review',
+        },
+        { ...routeSpec(SESSION), branch: 'refs/pull/12/head', expectedHeadSha }
+      );
+      const { prepareFrame } = await prepareWarmRoute(stub, provider, input, 'worktree', {
+        workspaceConfiguration: true,
+        ...(capable ? { reviewExpectedHead: true } : {}),
+      });
+      if (prepareFrame?.type !== 'session.attach') throw new Error('missing attach frame');
+      if (capable) {
+        expect(prepareFrame.spec.expectedHeadSha).toBe(expectedHeadSha);
+      } else {
+        expect(prepareFrame.spec).not.toHaveProperty('expectedHeadSha');
+      }
+      const stored = JSON.parse((await readRouteRow(stub, SESSION))?.spec ?? '{}');
+      expect(stored.expectedHeadSha).toBe(expectedHeadSha);
+    }
+  );
+
+  it('sends the publication target on an attach to a capable wrapper', async () => {
+    const provider = createFakeProvider();
+    const stub = await setup(provider, createScmBroker());
+    const input = prepareInput(SESSION, {
+      ...credentialsSource(SESSION, {
+        repository: { type: 'gitlab', url: SCM_REPOSITORIES.gitlab.url, mergeRequestIid: 7 },
+      }),
+      createdOnPlatform: 'code-review',
+    });
+    const { prepareFrame } = await prepareWarmRoute(stub, provider, input, 'worktree', {
+      workspaceConfiguration: true,
+      reviewPublication: true,
+    });
+    if (prepareFrame?.type !== 'session.attach') throw new Error('missing attach frame');
+    expect(prepareFrame.spec.reviewPublicationTarget).toEqual({
+      platform: 'gitlab',
+      projectPath: 'acme/widgets',
+      mergeRequestIid: 7,
+    });
+  });
 
   it('re-issues below one hour with fresh tokens and sends session.credentials before prompts', async () => {
     const provider = createFakeProvider();
@@ -2042,97 +1632,6 @@ describe('SandboxControlV2 credentials (B3)', () => {
     expect(broker.githubIssued()).toBe(issuedBefore + 1);
   });
 
-  it('retries a failed alarm renewal after a pause and fails the route when the grant expires', async () => {
-    const provider = createFakeProvider();
-    const broker = createFakeCredentialBroker();
-    const stub = await setupVercel(provider, broker);
-    const { wrapper } = await prepareWarmRoute(
-      stub,
-      provider,
-      prepareInput(SESSION, vercelSource(SESSION), routeSpec(SESSION))
-    );
-    await setGrantExpiry(stub, SESSION, Date.now() + TIMERS.credentialGrantReissueBelowMs / 2);
-    const framesBefore = wrapper.receivedFrames();
-    let attempts = 0;
-    const update = provider.adapter.applyContainedCredentials!.bind(provider.adapter);
-    provider.adapter.applyContainedCredentials = async (ref, grants) => {
-      attempts += 1;
-      return update(ref, grants);
-    };
-    provider.failPolicy = true;
-
-    // The grant is still valid: no frame, and the route stays ready.
-    await runInDurableObject(stub, instance => instance.alarm());
-    expect(attempts).toBe(1);
-    expect(wrapper.receivedFrames()).toBe(framesBefore);
-    expect(await stub.status({ sessionId: SESSION })).toMatchObject({ view: { state: 'ready' } });
-
-    // Before the retry time, a second alarm does not attempt again.
-    await runInDurableObject(stub, instance => instance.alarm());
-    expect(attempts).toBe(1);
-
-    // At expiry, the pending retry does not delay the attempt, and the route fails.
-    await setGrantExpiry(stub, SESSION, Date.now() - 1);
-    await runInDurableObject(stub, instance => instance.alarm());
-    expect(attempts).toBe(2);
-    expect(await stub.status({ sessionId: SESSION })).toEqual({
-      sessionId: SESSION,
-      view: { state: 'failed', attemptId: expect.any(String), reason: 'workspace_setup_failed' },
-      workspacePreparing: false,
-      workspaceStopEpoch: 0,
-      workspaceStopAt: 0,
-    });
-    expect(await wrapper.next(50)).toBeNull();
-    expect(wrapper.receivedFrames()).toBe(framesBefore);
-  });
-
-  it('attempts a failed shared-scope renewal once for all members', async () => {
-    const provider = createFakeProvider();
-    const broker = createFakeCredentialBroker();
-    const stub = await setupVercel(provider, broker);
-    const input = (sessionId: string) =>
-      prepareInput(
-        sessionId,
-        { ...vercelSource(sessionId), scopeId: 'shared_modern' },
-        {
-          ...routeSpec(sessionId),
-          directory: '/workspace/shared_modern',
-          runtimeIsolation: 'per-session',
-        }
-      );
-    const { wrapper } = await prepareWarmRoute(stub, provider, input(SESSION));
-    await stub.prepare(input(SESSION_NEXT));
-    if ((await wrapper.next())?.type !== 'session.prepare') throw new Error('missing prepare');
-    wrapper.send({ type: 'session.ready', sessionId: SESSION_NEXT });
-    await waitFor(async () => {
-      expect((await stub.status({ sessionId: SESSION_NEXT })).view.state).toBe('ready');
-    });
-    await setGrantExpiry(stub, SESSION, Date.now() + TIMERS.credentialGrantReissueBelowMs / 2);
-    let attempts = 0;
-    const update = provider.adapter.applyContainedCredentials!.bind(provider.adapter);
-    provider.adapter.applyContainedCredentials = async (ref, grants) => {
-      attempts += 1;
-      return update(ref, grants);
-    };
-    provider.failPolicy = true;
-
-    // Both members share one grant, so one failed attempt sets one retry.
-    await runInDurableObject(stub, instance => instance.alarm());
-    expect(attempts).toBe(1);
-    await runInDurableObject(stub, instance => instance.alarm());
-    expect(attempts).toBe(1);
-
-    // At expiry, one more attempt fails both members.
-    await setGrantExpiry(stub, SESSION, Date.now() - 1);
-    await runInDurableObject(stub, instance => instance.alarm());
-    expect(attempts).toBe(2);
-    for (const sessionId of [SESSION, SESSION_NEXT]) {
-      expect(await stub.status({ sessionId })).toMatchObject({
-        view: { state: 'failed', reason: 'workspace_setup_failed' },
-      });
-    }
-  });
-
   it('replaces scoped MCP credentials on normal warm credential renewal without persisting them', async () => {
     const provider = createFakeProvider();
     const stub = await setup(provider);
@@ -2142,11 +1641,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
       expiresAt: Math.floor(Date.now() / 1000) + 24 * 3600,
     };
     await runInDurableObject(stub, instance => {
-      const peerFor = instance.sessionPeerFor.bind(instance);
-      instance.sessionPeerFor = (ownerId, sessionId) => {
-        const peer = peerFor(ownerId, sessionId);
-        return peer ? { ...peer, issueCloudAgentMcpGrant: async () => mcpGrant } : null;
-      };
+      instance.cloudAgentMcpGrantFor = async () => mcpGrant;
     });
     const { wrapper } = await prepareWarmRoute(stub, provider);
     await setGrantExpiry(stub, SESSION, Date.now() + TIMERS.credentialGrantReissueBelowMs / 2);
@@ -2157,6 +1652,80 @@ describe('SandboxControlV2 credentials (B3)', () => {
     expect(frame).toMatchObject({ type: 'session.credentials', cloudAgentMcp: mcpGrant });
     expect((await wrapper.next())?.type).toBe('session.prompt');
     expect(JSON.stringify(await readRouteRow(stub, SESSION))).not.toContain(mcpGrant.token);
+  });
+
+  it('checks for an MCP credential before prompts of a non-interactive workspace', async () => {
+    const provider = createFakeProvider();
+    const stub = await setup(provider);
+    const issueMcpGrant = vi.fn(async () => undefined);
+    await runInDurableObject(stub, instance => {
+      instance.cloudAgentMcpGrantFor = issueMcpGrant;
+    });
+    const { wrapper } = await prepareWarmRoute(stub, provider);
+    const atPrepare = issueMcpGrant.mock.calls.length;
+    expect(await stub.deliver({ sessionId: SESSION, messages: [promptPayload('m1')] })).toBe(
+      'sent'
+    );
+    expect((await wrapper.next())?.type).toBe('session.prompt');
+    expect(issueMcpGrant).toHaveBeenCalledTimes(atPrepare + 1);
+  });
+
+  it('offers a renewed workspace MCP credential before a prompt without re-issuing the route grant', async () => {
+    const provider = createFakeProvider();
+    const broker = createFakeCredentialBroker();
+    const stub = await setup(provider, broker);
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const expiring = {
+      url: 'https://mcp.kiloapps.io/mcp',
+      token: 'expiring-workspace-mcp-grant',
+      expiresAt: nowSeconds + 60,
+    };
+    const renewed = {
+      ...expiring,
+      token: 'renewed-workspace-mcp-grant',
+      expiresAt: nowSeconds + 24 * 3600,
+    };
+    let current: typeof expiring | undefined = expiring;
+    const issueMcpGrant = vi.fn(async () => current);
+    await runInDurableObject(stub, instance => {
+      instance.cloudAgentMcpGrantFor = issueMcpGrant;
+    });
+    const { wrapper, prepareFrame } = await prepareWarmRoute(
+      stub,
+      provider,
+      prepareInput(SESSION, { ...credentialsSource(SESSION), createdOnPlatform: 'cloud-agent-web' })
+    );
+    if (prepareFrame?.type !== 'session.prepare') throw new Error('expected session.prepare');
+    expect(prepareFrame.credentials?.cloudAgentMcp).toEqual(expiring);
+    const issuedBefore = broker.githubIssued();
+
+    // The workspace authority is unavailable: the prompt is delivered without a credentials frame.
+    current = undefined;
+    expect(await stub.deliver({ sessionId: SESSION, messages: [promptPayload('m1')] })).toBe(
+      'sent'
+    );
+    expect((await wrapper.next())?.type).toBe('session.prompt');
+
+    // The owner renewed the workspace: the next prompt carries the new credential first.
+    current = renewed;
+    expect(await stub.deliver({ sessionId: SESSION, messages: [promptPayload('m2')] })).toBe(
+      'sent'
+    );
+    expect(await wrapper.next()).toMatchObject({
+      type: 'session.credentials',
+      sessionId: SESSION,
+      cloudAgentMcp: renewed,
+    });
+    expect((await wrapper.next())?.type).toBe('session.prompt');
+    expect(broker.githubIssued()).toBe(issuedBefore);
+
+    // A current credential is not offered again.
+    expect(await stub.deliver({ sessionId: SESSION, messages: [promptPayload('m3')] })).toBe(
+      'sent'
+    );
+    expect((await wrapper.next())?.type).toBe('session.prompt');
+    expect(issueMcpGrant).toHaveBeenCalledTimes(3);
+    expect(JSON.stringify(await readRouteRow(stub, SESSION))).not.toContain(renewed.token);
   });
 
   it.each(['rejection', 'timeout'] as const)(
@@ -2181,12 +1750,8 @@ describe('SandboxControlV2 credentials (B3)', () => {
       const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
       try {
         await runInDurableObject(stub, instance => {
-          const peerFor = instance.sessionPeerFor.bind(instance);
-          instance.sessionPeerFor = (ownerId, sessionId) => {
-            const peer = peerFor(ownerId, sessionId);
-            return peer ? { ...peer, issueCloudAgentMcpGrant: issueMcpGrant } : null;
-          };
-          Object.assign(instance, { grantIssueTimeoutMs: () => 100 });
+          instance.cloudAgentMcpGrantFor = issueMcpGrant;
+          setTimers(instance, { grantIssueMs: 100 });
         });
         await setGrantExpiry(stub, SESSION, Date.now() - 1);
         expect(await stub.deliver({ sessionId: SESSION, messages: [promptPayload('m1')] })).toBe(
@@ -2209,7 +1774,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
         expect(fields).toHaveBeenCalledWith({
           sandboxId: SANDBOX_ID,
           sessionId: SESSION,
-          anchorSessionId: SESSION,
+          workspaceSessionId: SESSION,
         });
         expect(warn).toHaveBeenCalledWith(
           'Optional Cloud Agent MCP grant unavailable; continuing without it'
@@ -2235,6 +1800,98 @@ describe('SandboxControlV2 credentials (B3)', () => {
     }
   );
 
+  /** Starts a cold prepare and connects its wrapper. Returns the frame types the wrapper receives. */
+  async function connectPreparingWrapper(
+    stub: DurableObjectStub<SandboxControlV2>,
+    provider: FakeProvider
+  ): Promise<string[]> {
+    expect(await stub.prepare(prepareInput(SESSION))).toMatchObject({ state: 'preparing' });
+    await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+    const credential = provider.launchEnvs[0]?.SANDBOX_CONTROL_CREDENTIAL;
+    const allocationId = provider.launchEnvs[0]?.CONTROL_PLANE_ALLOCATION_ID;
+    if (!credential || !allocationId) throw new Error('launch environment is missing identity');
+    const wrapper = await FakeWrapper.connect({ sandboxId: SANDBOX_ID, credential });
+    const frameTypes: string[] = [];
+    wrapper.onFrame(frame => frameTypes.push(frame.type));
+    await wrapper.hello({ wrapperId: 'wr_1', allocationId });
+    return frameTypes;
+  }
+
+  it('logs only the schema issue paths when a prepare frame fails to parse', async () => {
+    const provider = createFakeProvider();
+    const stub = await setup(provider);
+    const mcpGrant = {
+      url: 'https://mcp.example.com/mcp',
+      token: 'unparseable-workspace-mcp-grant',
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    };
+    await runInDurableObject(stub, instance => {
+      instance.cloudAgentMcpGrantFor = async () => mcpGrant;
+    });
+    const logged: Record<string, unknown>[] = [];
+    const fields = vi.spyOn(logger, 'withFields').mockImplementation(value => {
+      logged.push(value as unknown as Record<string, unknown>);
+      return logger;
+    });
+    try {
+      const frameTypes = await connectPreparingWrapper(stub, provider);
+      await waitFor(async () => {
+        expect(await stub.status({ sessionId: SESSION })).toMatchObject({
+          view: { state: 'failed', reason: 'workspace_setup_failed' },
+        });
+      });
+      expect(frameTypes).not.toContain('session.prepare');
+    } finally {
+      fields.mockRestore();
+    }
+    expect(logged).toContainEqual({
+      sandboxId: SANDBOX_ID,
+      sessionId: SESSION,
+      attemptId: expect.any(String),
+      errorName: 'ZodError',
+      issues: [{ path: 'cloudAgentMcp.url', code: 'invalid_union' }],
+    });
+    expect(JSON.stringify(logged)).not.toContain(mcpGrant.token);
+    expect(JSON.stringify(logged)).not.toContain('mcp.example.com');
+  });
+
+  it('fails a prepare with invalid_configuration when the MCP URL override is not accepted', async () => {
+    const provider = createFakeProvider();
+    const override = 'https://mcp.example.com/mcp';
+    const stub = await setup(provider);
+    await runInDurableObject(stub, instance => {
+      setEnv(instance, { CLOUD_AGENT_MCP_URL_OVERRIDE: override });
+    });
+    const issueMcpGrant = vi.fn(async () => undefined);
+    const logged: Record<string, unknown>[] = [];
+    const fields = vi.spyOn(logger, 'withFields').mockImplementation(value => {
+      logged.push(value as unknown as Record<string, unknown>);
+      return logger;
+    });
+    try {
+      await runInDurableObject(stub, instance => {
+        instance.cloudAgentMcpGrantFor = issueMcpGrant;
+      });
+      const frameTypes = await connectPreparingWrapper(stub, provider);
+      await waitFor(async () => {
+        expect(await stub.status({ sessionId: SESSION })).toMatchObject({
+          view: { state: 'failed', reason: 'invalid_configuration' },
+        });
+      });
+      expect(frameTypes).not.toContain('session.prepare');
+    } finally {
+      fields.mockRestore();
+    }
+    expect(issueMcpGrant).not.toHaveBeenCalled();
+    expect(logged).toContainEqual(
+      expect.objectContaining({ sessionId: SESSION, envKey: 'CLOUD_AGENT_MCP_URL_OVERRIDE' })
+    );
+    expect(logged).toContainEqual(
+      expect.objectContaining({ stage: 'cloud_agent_mcp_url_invalid' })
+    );
+    expect(JSON.stringify(logged)).not.toContain('mcp.example.com');
+  });
+
   it('keeps reviews usable when the selected app bot identity is not configured', async () => {
     const provider = createFakeProvider();
     const stub = await setup(provider, createFakeCredentialBroker('lite'), {
@@ -2252,7 +1909,11 @@ describe('SandboxControlV2 credentials (B3)', () => {
     const { prepareFrame } = await prepareWarmRoute(stub, provider, input);
     if (prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare frame');
     expect(prepareFrame.spec.githubReviewTarget).toBeUndefined();
-    expect(prepareFrame.spec.permission).toEqual(input.spec.permission);
+    expect(prepareFrame.spec.permission).toEqual({
+      ...input.spec.permission,
+      schedule_wakeup: 'deny',
+      cancel_wakeup: 'deny',
+    });
   });
 
   it('resolves Git credentials and rejects unknown, expired, and mutated aliases', async () => {
@@ -2336,262 +1997,6 @@ describe('SandboxControlV2 credentials (B3)', () => {
       })
     ).toBeNull();
     expect(await wrapper.next()).toEqual({ type: 'session.release', sessionId: SESSION });
-  });
-
-  it('rebuilds the Vercel policy when a workspace Stop retires the last route', async () => {
-    const provider = createFakeProvider();
-    const broker = createFakeCredentialBroker();
-    const stub = await setupVercel(provider, broker);
-    await prepareWarmRoute(
-      stub,
-      provider,
-      prepareInput(SESSION, vercelSource(SESSION), routeSpec(SESSION))
-    );
-    const policyBefore = provider.policyCalls.length;
-
-    await stub.cancelWorkspace({ sessionId: SESSION, requestedAt: Date.now() });
-
-    expect(provider.policyCalls.length).toBeGreaterThan(policyBefore);
-    expect(await readRouteRow(stub, SESSION)).toBeNull();
-    expect((await stub.status({ sessionId: SESSION })).view.state).toBe('unknown');
-  });
-
-  it('re-issues Vercel grants with the runtime-proxy members and applies policy before credentials', async () => {
-    const provider = createFakeProvider();
-    const broker = createFakeCredentialBroker();
-    const stub = await setupVercel(provider, broker);
-    const { wrapper } = await prepareWarmRoute(
-      stub,
-      provider,
-      prepareInput(SESSION, vercelSource(SESSION), routeSpec(SESSION))
-    );
-
-    const member = {
-      sessionId: SESSION,
-      kiloSessionId: kiloSessionIdFor(SESSION),
-      handle: 'handle_1',
-    };
-    await patchGrant(stub, SESSION, grant => ({
-      ...grant,
-      kilo: {
-        ...(grant.kilo as Record<string, unknown>),
-        runtimeProxy: {
-          ...((grant.kilo as Record<string, unknown>).runtimeProxy as Record<string, unknown>),
-          members: [member],
-        },
-      },
-    }));
-    const first = JSON.parse((await readRouteRow(stub, SESSION))?.grant ?? '{}') as {
-      kilo: { alias: string };
-    };
-    const firstAlias = first.kilo.alias;
-    provider.policyCalls.length = 0;
-    provider.policyFrameCounts.length = 0;
-    // Count frames received so the policy timing is observable.
-    provider.framesSeen = () => wrapper.receivedFrames();
-    const framesBeforeDeliver = wrapper.receivedFrames();
-
-    await setGrantExpiry(stub, SESSION, Date.now() + TIMERS.credentialGrantReissueBelowMs / 2);
-    // Block the policy application: no credential frame may arrive until it is
-    // applied (proves the order, not just that a frame eventually appeared).
-    const gate = createDeferred();
-    provider.policyGate = gate;
-    const deliverPromise = stub.deliver({ sessionId: SESSION, messages: [promptPayload('m1')] });
-    await waitFor(() => expect(provider.policyBlocked).toBe(true));
-    expect(await wrapper.next(100)).toBeNull();
-    gate.resolve();
-    provider.policyGate = null;
-    expect(await deliverPromise).toBe('sent');
-
-    const refreshed = JSON.parse((await readRouteRow(stub, SESSION))?.grant ?? '{}') as {
-      kilo: {
-        alias: string;
-        runtimeProxy?: { members: Array<{ handle: string }> };
-      };
-    };
-    expect(refreshed.kilo.alias === firstAlias).toBe(true);
-    expect(refreshed.kilo.runtimeProxy?.members).toEqual([member]);
-    // The policy was rebuilt from the candidate grant (with the carried
-    // runtime-proxy handle) before the `session.credentials` frame.
-    expect(provider.policyCalls.length).toBe(1);
-    expect(JSON.stringify(provider.policyCalls[0])).toContain('handle_1');
-
-    const credentialsFrame = await wrapper.next();
-    expect(credentialsFrame?.type).toBe('session.credentials');
-    expect(
-      credentialsFrame && 'kilo' in credentialsFrame ? credentialsFrame.kilo.token : null
-    ).toBe(refreshed.kilo.alias);
-    // R1: the runtime-proxy handle and facade targets travel in the
-    // `session.credentials` payload too, not the route spec.
-    expect(credentialsFrame && 'proxy' in credentialsFrame ? credentialsFrame.proxy : null).toEqual(
-      {
-        handle: 'handle_1',
-        targets: expect.objectContaining({ backendBaseUrl: VERCEL_TARGET }),
-      }
-    );
-    // credentials + the one prompt.
-    expect(wrapper.receivedFrames()).toBe(framesBeforeDeliver + 2);
-  });
-
-  it('keeps a Vercel route ready and delivers on the old grant when re-issue policy fails', async () => {
-    const provider = createFakeProvider();
-    const broker = createFakeCredentialBroker();
-    const stub = await setupVercel(provider, broker);
-    const { wrapper } = await prepareWarmRoute(
-      stub,
-      provider,
-      prepareInput(SESSION, vercelSource(SESSION), routeSpec(SESSION))
-    );
-    await setGrantExpiry(stub, SESSION, Date.now() + TIMERS.credentialGrantReissueBelowMs / 2);
-    const framesBefore = wrapper.receivedFrames();
-    const grantBefore = JSON.parse((await readRouteRow(stub, SESSION))?.grant ?? '{}') as {
-      kilo: { alias: string };
-    };
-
-    provider.failPolicy = true;
-    const result = await stub.deliver({ sessionId: SESSION, messages: [promptPayload('m1')] });
-
-    // The still-due previous grant carries the prompts: no `session.credentials`
-    // frame is sent, the prompt is delivered, and the route stays `ready` so the
-    // next send retries the re-issue.
-    expect(result).toBe('sent');
-    expect(await wrapper.next()).toMatchObject({ type: 'session.prompt', sessionId: SESSION });
-    expect(wrapper.receivedFrames()).toBe(framesBefore + 1);
-    expect(await stub.status({ sessionId: SESSION })).toMatchObject({
-      sessionId: SESSION,
-      view: { state: 'ready', attemptId: expect.any(String) },
-    });
-    // The failed policy did not persist the unsent grant (N4).
-    const grantAfterFailure = JSON.parse((await readRouteRow(stub, SESSION))?.grant ?? '{}') as {
-      kilo: { alias: string };
-    };
-    expect(grantAfterFailure.kilo.alias).toBe(grantBefore.kilo.alias);
-
-    // Recovery: a later send retries the re-issue and sends the fresh frame
-    // before the prompt.
-    provider.failPolicy = false;
-    const retry = await stub.deliver({ sessionId: SESSION, messages: [promptPayload('m2')] });
-    expect(retry).toBe('sent');
-    const credentialsFrame = await wrapper.next();
-    expect(credentialsFrame?.type).toBe('session.credentials');
-    const grantAfterRetry = JSON.parse((await readRouteRow(stub, SESSION))?.grant ?? '{}') as {
-      kilo: { alias: string };
-    };
-    expect(grantAfterRetry.kilo.alias === grantBefore.kilo.alias).toBe(true);
-    if (credentialsFrame?.type !== 'session.credentials') throw new Error('missing frame');
-    expect(credentialsFrame.kilo.token).toBe(grantAfterRetry.kilo.alias);
-  });
-
-  it('fails the route as workspace_setup_failed when re-issue policy fails and the old grant expired', async () => {
-    const provider = createFakeProvider();
-    const broker = createFakeCredentialBroker();
-    const stub = await setupVercel(provider, broker);
-    const { wrapper } = await prepareWarmRoute(
-      stub,
-      provider,
-      prepareInput(SESSION, vercelSource(SESSION), routeSpec(SESSION))
-    );
-    // The re-issue window is only entered while the previous grant is still due;
-    // push it past expiry so the failure has no usable grant to fall back on.
-    await setGrantExpiry(stub, SESSION, Date.now() - 1);
-    const framesBefore = wrapper.receivedFrames();
-    const grantBefore = JSON.parse((await readRouteRow(stub, SESSION))?.grant ?? '{}') as {
-      kilo: { alias: string };
-    };
-    provider.policyCalls.length = 0;
-
-    provider.failPolicy = true;
-    const result = await stub.deliver({ sessionId: SESSION, messages: [promptPayload('m1')] });
-
-    // No usable grant and no frame: the route leaves `ready` so the Session DO
-    // fails its queued messages with the real reason instead of waiting for the
-    // queued backstop.
-    expect(result).toBe('not_ready');
-    expect(await stub.status({ sessionId: SESSION })).toMatchObject({
-      sessionId: SESSION,
-      view: {
-        state: 'failed',
-        attemptId: expect.any(String),
-        reason: 'workspace_setup_failed',
-      },
-    });
-    expect((await stub.getAllocationState()).kind).toBe('connected');
-    expect(provider.policyCalls.length).toBe(0);
-    expect(await wrapper.next(50)).toBeNull();
-    expect(wrapper.receivedFrames()).toBe(framesBefore);
-    // The previous (already-applied) grant is kept; the failed policy did not
-    // persist the unsent grant (N4).
-    const grantAfterFailure = JSON.parse((await readRouteRow(stub, SESSION))?.grant ?? '{}') as {
-      kilo: { alias: string };
-    };
-    expect(grantAfterFailure.kilo.alias).toBe(grantBefore.kilo.alias);
-  });
-
-  it('stops the sandbox as a platform failure when a Vercel release cannot apply the policy', async () => {
-    const provider = createFakeProvider();
-    const broker = createFakeCredentialBroker();
-    const stub = await setupVercel(provider, broker);
-    await prepareWarmRoute(
-      stub,
-      provider,
-      prepareInput(SESSION, vercelSource(SESSION), routeSpec(SESSION))
-    );
-
-    provider.failPolicy = true;
-    await stub.release({ sessionId: SESSION });
-
-    // The alias could not be removed, so the sandbox must stop (fail closed as
-    // `sandbox_lost`, a platform failure).
-    const state = await stub.getAllocationState();
-    expect(state.kind === 'stopping' || state.kind === 'stopped').toBe(true);
-    expect(await readRouteRow(stub, SESSION)).toBeNull();
-  });
-
-  it('releases a session without a route and keeps the shared policy', async () => {
-    const provider = createFakeProvider();
-    const broker = createFakeCredentialBroker();
-    const stub = await setupVercel(provider, broker);
-    const { wrapper } = await prepareWarmRoute(
-      stub,
-      provider,
-      prepareInput(SESSION, vercelSource(SESSION), routeSpec(SESSION))
-    );
-    const policyCalls = provider.policyCalls.length;
-    const framesBefore = wrapper.receivedFrames();
-
-    // The session holds no alias, so its release keeps the shared policy and
-    // the live route connected.
-    provider.failPolicy = true;
-    await stub.release({ sessionId: SESSION_NEXT });
-
-    expect(provider.policyCalls.length).toBe(policyCalls);
-    expect((await stub.getAllocationState()).kind).toBe('connected');
-    expect((await stub.status({ sessionId: SESSION })).view.state).toBe('ready');
-    expect(await readRouteRow(stub, SESSION_NEXT)).toBeNull();
-    expect(wrapper.receivedFrames()).toBe(framesBefore);
-    expect(await wrapper.next(50)).toBeNull();
-    wrapper.close();
-  });
-
-  it('stops a live Vercel sandbox when the provider adapter lacks the policy hook', async () => {
-    const provider = createFakeProvider();
-    const broker = createFakeCredentialBroker();
-    const stub = await setupVercel(provider, broker);
-    await prepareWarmRoute(
-      stub,
-      provider,
-      prepareInput(SESSION, vercelSource(SESSION), routeSpec(SESSION))
-    );
-
-    // A live Vercel adapter without `applyContainedCredentials` cannot remove the
-    // released alias, so the reachable interface fails closed exactly like a
-    // throwing hook instead of reporting a false success.
-    provider.adapter.applyContainedCredentials = undefined;
-    await stub.release({ sessionId: SESSION });
-
-    const state = await stub.getAllocationState();
-    expect(state.kind === 'stopping' || state.kind === 'stopped').toBe(true);
-    expect(await readRouteRow(stub, SESSION)).toBeNull();
   });
 
   it('rejects prepare without a credential source and never emits raw material', async () => {
@@ -2721,66 +2126,6 @@ describe('SandboxControlV2 credentials (B3)', () => {
     expect(nextRow?.grant).not.toBeNull();
   });
 
-  it('retries a transient policy failure inside the attempt instead of failing the route', async () => {
-    const provider = createFakeProvider();
-    const broker = createFakeCredentialBroker();
-    const stub = await setupVercel(provider, broker);
-    // Warm the sandbox so the next attempt's policy is applied against a running
-    // provider; a cold prepare has no provider ref to update.
-    await prepareWarmRoute(
-      stub,
-      provider,
-      prepareInput(SESSION, vercelSource(SESSION), routeSpec(SESSION))
-    );
-
-    // The provider credential policy refresh fails once, then succeeds.
-    provider.failPolicy = true;
-    const update = provider.adapter.applyContainedCredentials!.bind(provider.adapter);
-    provider.adapter.applyContainedCredentials = async (ref, grants) => {
-      if (provider.failPolicy) {
-        provider.failPolicy = false;
-        throw new Error('network policy update failed');
-      }
-      return update(ref, grants);
-    };
-
-    const { prepareFrame } = await prepareWarmRoute(
-      stub,
-      provider,
-      prepareInput(SESSION_NEXT, vercelSource(SESSION_NEXT), routeSpec(SESSION_NEXT))
-    );
-    expect(prepareFrame?.type).toBe('session.prepare');
-  });
-
-  it('bounds the credential-policy retry to one retry (two attempts)', async () => {
-    const provider = createFakeProvider();
-    const broker = createFakeCredentialBroker();
-    const stub = await setupVercel(provider, broker);
-    await prepareWarmRoute(
-      stub,
-      provider,
-      prepareInput(SESSION, vercelSource(SESSION), routeSpec(SESSION))
-    );
-
-    // A persistent policy failure is retried once, then fails the route. Each
-    // attempt is one policy update, so two attempts means exactly two updates.
-    let policyUpdates = 0;
-    provider.adapter.applyContainedCredentials = async () => {
-      policyUpdates += 1;
-      throw new Error('network policy update failed');
-    };
-
-    const failed = await stub.prepare(
-      prepareInput(SESSION_NEXT, vercelSource(SESSION_NEXT), routeSpec(SESSION_NEXT))
-    );
-    expect(failed).toEqual({
-      state: 'failed',
-      attemptId: expect.any(String),
-      reason: 'workspace_setup_failed',
-    });
-    expect(policyUpdates).toBe(2);
-  });
-
   it('fails the route at once when grant issuance throws, without retrying', async () => {
     const provider = createFakeProvider();
     const broker = createFakeCredentialBroker();
@@ -2814,7 +2159,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
     const stub = await setup(provider, broker);
     // Production uses the 30 s provider-stop bound; shorten it for the test.
     await runInDurableObject(stub, instance => {
-      Object.assign(instance, { grantIssueTimeoutMs: () => 200 });
+      setTimers(instance, { grantIssueMs: 200 });
     });
 
     const started = Date.now();
@@ -2992,48 +2337,51 @@ describe('SandboxControlV2 cold grant rejection diagnostics', () => {
   });
 
   it.each([
-    'managed_lookup_miss',
-    'ambiguous_eligible_installations',
-    'installation_token_http404',
-    undefined,
-    'secret-repository-name',
-    { token: 'secret-token' },
-    404,
-  ])('retains only closed final broker provenance: %j', async rejectionProvenance => {
-    const broker = createGrantBroker();
-    broker.service.issueGitHubSessionCapability = async () => {
-      broker.calls.github += 1;
-      return { success: false, reason: 'no_installation_found', rejectionProvenance } as never;
-    };
-    const stub = await setup(createFakeProvider());
-    await installGrantBroker(stub, broker.service);
-    const capture = captureRouteFailed();
-    const view = await stub.prepare(prepareInput(SESSION));
-    const events = capture.forAttempt(failedAttemptId(view));
-    capture.restore();
-    expect(view).toEqual({
-      state: 'failed',
-      attemptId: expect.any(String),
-      reason: 'workspace_setup_failed',
-    });
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({
-      grantPhase: 'broker_issuance',
-      grantFailureReason: 'no_installation_found',
-    });
-    if (typeof rejectionProvenance === 'string' && !rejectionProvenance.startsWith('secret')) {
-      expect(events[0]?.grantRejectionProvenance).toBe(rejectionProvenance);
-    } else {
-      expect(events[0]).not.toHaveProperty('grantRejectionProvenance');
+    ['managed_lookup_miss', 'github_repository_access_denied'],
+    ['ambiguous_eligible_installations', 'workspace_setup_failed'],
+    ['installation_token_http404', 'github_repository_access_denied'],
+    [undefined, 'github_repository_access_denied'],
+    ['secret-repository-name', 'github_repository_access_denied'],
+    [{ token: 'secret-token' }, 'github_repository_access_denied'],
+    [404, 'github_repository_access_denied'],
+  ] as const)(
+    'retains only closed final broker provenance: %j',
+    async (rejectionProvenance, expectedReason) => {
+      const broker = createGrantBroker();
+      broker.service.issueGitHubSessionCapability = async () => {
+        broker.calls.github += 1;
+        return { success: false, reason: 'no_installation_found', rejectionProvenance } as never;
+      };
+      const stub = await setup(createFakeProvider());
+      await installGrantBroker(stub, broker.service);
+      const capture = captureRouteFailed();
+      const view = await stub.prepare(prepareInput(SESSION));
+      const events = capture.forAttempt(failedAttemptId(view));
+      capture.restore();
+      expect(view).toEqual({
+        state: 'failed',
+        attemptId: expect.any(String),
+        reason: expectedReason,
+      });
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        grantPhase: 'broker_issuance',
+        grantFailureReason: 'no_installation_found',
+      });
+      if (typeof rejectionProvenance === 'string' && !rejectionProvenance.startsWith('secret')) {
+        expect(events[0]?.grantRejectionProvenance).toBe(rejectionProvenance);
+      } else {
+        expect(events[0]).not.toHaveProperty('grantRejectionProvenance');
+      }
+      expect(broker.calls).toEqual({ github: 1, gitlab: 0, authorize: 0 });
+      const serialized = JSON.stringify(events[0]);
+      expect(serialized.length).toBeLessThanOrEqual(2048);
+      expect(serialized).not.toContain('secret-');
+      const row = await readRouteRow(stub, SESSION);
+      expect(row?.state).toBe('failed');
+      expect(row?.attempt_deadline_at).toBe(0);
     }
-    expect(broker.calls).toEqual({ github: 1, gitlab: 0, authorize: 0 });
-    const serialized = JSON.stringify(events[0]);
-    expect(serialized.length).toBeLessThanOrEqual(2048);
-    expect(serialized).not.toContain('secret-');
-    const row = await readRouteRow(stub, SESSION);
-    expect(row?.state).toBe('failed');
-    expect(row?.attempt_deadline_at).toBe(0);
-  });
+  );
 
   it('fails the route when the native containers namespace is unbound', async () => {
     const provider = createFakeProvider();
@@ -3160,7 +2508,7 @@ describe('SandboxControlV2 cold grant rejection diagnostics', () => {
     expect(events[0]).toMatchObject({
       diagnosticEvent: 'route_failed',
       stage: 'credential_grant_failed',
-      reason: 'workspace_setup_failed',
+      reason: 'github_repository_access_denied',
       grantPhase: 'broker_issuance',
       grantFailureReason: 'repository_not_installed',
       provider: 'cloudflare-containers',
@@ -3177,6 +2525,68 @@ describe('SandboxControlV2 cold grant rejection diagnostics', () => {
     const row = await readRouteRow(stub, SESSION);
     expect(row?.state).toBe('failed');
     expect(row?.attempt_deadline_at).toBe(0);
+  });
+
+  it('fails a route with the bounded installation-token denial and lets the session retry', async () => {
+    const provider = createFakeProvider();
+    const broker = createGrantBroker();
+    broker.service.issueGitHubSessionCapability = async () => {
+      broker.calls.github += 1;
+      return { success: false, reason: 'github_installation_token_rejected' };
+    };
+    const stub = await setup(provider);
+    await installGrantBroker(stub, broker.service);
+
+    const capture = captureRouteFailed();
+    const view = await stub.prepare(prepareInput(SESSION));
+    const events = capture.forAttempt(failedAttemptId(view));
+    capture.restore();
+
+    expect(view).toEqual({
+      state: 'failed',
+      attemptId: expect.any(String),
+      reason: 'github_installation_token_rejected',
+    });
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      diagnosticEvent: 'route_failed',
+      stage: 'credential_grant_failed',
+      reason: 'github_installation_token_rejected',
+      grantPhase: 'broker_issuance',
+      grantFailureReason: 'github_installation_token_rejected',
+      provider: 'cloudflare-containers',
+      containment: 'enabled',
+      repositoryKind: 'github',
+      tokenClass: 'runtime_authorized',
+    });
+    expect(broker.calls).toEqual({ github: 1, gitlab: 0, authorize: 0 });
+
+    // The failed attempt issued no credential: the route never held a grant.
+    const failedRow = await readRouteRow(stub, SESSION);
+    expect(failedRow?.state).toBe('failed');
+    expect(failedRow?.grant).toBeNull();
+
+    // The denial is not permanent: a later prepare for the same session is a
+    // new attempt, and the provider's next answer issues the capability.
+    broker.service.issueGitHubSessionCapability = async () => {
+      broker.calls.github += 1;
+      return {
+        success: true,
+        capability: `kgh2.${broker.calls.github}`,
+        installationId: 1,
+        accountLogin: 'acme',
+        appType: 'standard',
+        source: 'managed',
+      };
+    };
+    const retry = await stub.prepare(prepareInput(SESSION));
+    expect(retry).toMatchObject({ state: 'preparing', attemptId: expect.any(String) });
+    if (retry.state !== 'preparing') throw new Error('expected a preparing retry');
+    expect(retry.attemptId).not.toBe(view.attemptId);
+    expect(broker.calls.github).toBe(2);
+    const retryRow = await readRouteRow(stub, SESSION);
+    expect(retryRow?.state).toBe('preparing');
+    expect(retryRow?.grant).not.toBeNull();
   });
 
   it('labels declared GitHub authorization before any capability issue', async () => {
@@ -3207,6 +2617,7 @@ describe('SandboxControlV2 cold grant rejection diagnostics', () => {
 
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({
+      reason: 'github_integration_mismatch',
       grantPhase: 'broker_authorization',
       grantFailureReason: 'integration_mismatch',
     });
@@ -3314,7 +2725,7 @@ describe('SandboxControlV2 cold grant rejection diagnostics', () => {
     await installGrantBroker(stub, broker.service);
     // Production uses the provider-stop bound; shorten it for the test.
     await runInDurableObject(stub, instance => {
-      Object.assign(instance, { grantIssueTimeoutMs: () => 200 });
+      setTimers(instance, { grantIssueMs: 200 });
     });
 
     let hanging = true;
@@ -3395,6 +2806,7 @@ describe('SandboxControlV2 cold grant rejection diagnostics', () => {
           },
           applyPolicy: async () => true,
           publishGrant: () => {},
+          announceRestart: () => {},
         } as unknown as RouteContext;
         await startAttempt(ctx, routeSpec(SESSION), credentialsSource(SESSION), null);
       });
@@ -3631,7 +3043,7 @@ describe('SandboxControlV2 cold grant rejection diagnostics', () => {
     const sealed = createGrantDiagnostic();
     sealed.fact({ provider: 'cloudflare', containment: 'enabled' });
     sealed.markTimeout();
-    sealed.fact({ provider: 'vercel', repositoryKind: 'gitlab', tokenClass: 'legacy' });
+    sealed.fact({ provider: 'aws-ec2', repositoryKind: 'gitlab', tokenClass: 'legacy' });
     sealed.record({ grantPhase: 'validation', grantFailureReason: 'invalid_token' });
     const snapshot = sealed.snapshot();
     expect(snapshot).toEqual({
@@ -4083,7 +3495,7 @@ describe('SandboxControlV2 environment repository credentials', () => {
     const stub = await setup(provider, broker);
     let gitlabIssued = 0;
     await runInDurableObject(stub, instance => {
-      Object.assign(instance.env, {
+      setEnv(instance, {
         GIT_TOKEN_SERVICE: {
           ...broker,
           async issueGitLabSessionCapability() {
@@ -4178,7 +3590,7 @@ describe('SandboxControlV2 environment repository credentials', () => {
     const issued: Array<Record<string, unknown>> = [];
     const authorized: Array<Record<string, unknown>> = [];
     await runInDurableObject(stub, instance => {
-      Object.assign(instance.env, {
+      setEnv(instance, {
         GIT_TOKEN_SERVICE: {
           ...broker,
           async issueGitHubSessionCapability(params: Record<string, unknown>) {
@@ -4248,12 +3660,143 @@ describe('SandboxControlV2 environment repository credentials', () => {
     expect(provider.intents).toHaveLength(0);
   });
 
+  it('keeps a member installation-token denial bounded and names the member', async () => {
+    const provider = createFakeProvider();
+    const broker = createFakeCredentialBroker();
+    const issue = broker.issueGitHubSessionCapability.bind(broker);
+    broker.issueGitHubSessionCapability = params =>
+      params?.githubRepo === GADGETS
+        ? (Promise.resolve({
+            success: false,
+            reason: 'github_installation_token_rejected',
+          }) as ReturnType<typeof issue>)
+        : issue(params);
+    const stub = await setup(provider, broker);
+    const capture = captureRouteFailed();
+    const view = await stub.prepare(environmentInput([WIDGETS, GADGETS, LIBRARY]));
+    const events = capture.forAttempt(failedAttemptId(view));
+    capture.restore();
+
+    expect(view).toMatchObject({
+      state: 'failed',
+      reason: 'github_installation_token_rejected',
+    });
+    expect(events[0]).toMatchObject({
+      stage: 'member_credential_failed:acme_gadgets',
+      grantPhase: 'broker_issuance',
+      grantFailureReason: 'github_installation_token_rejected',
+    });
+    // A failed grant persists nothing and launches no sandbox.
+    expect((await readRouteRow(stub, SESSION))?.grant).toBeNull();
+    expect(provider.intents).toHaveLength(0);
+  });
+
+  it('names an IP allow-list denial on the launch repository', async () => {
+    const provider = createFakeProvider();
+    const broker = createFakeCredentialBroker();
+    const issue = broker.issueGitHubSessionCapability.bind(broker);
+    broker.issueGitHubSessionCapability = params =>
+      params?.githubRepo === WIDGETS
+        ? (Promise.resolve({
+            success: false,
+            reason: 'github_ip_allow_list',
+          }) as ReturnType<typeof issue>)
+        : issue(params);
+    const stub = await setup(provider, broker);
+    const capture = captureRouteFailed();
+    const view = await stub.prepare(environmentInput([WIDGETS, GADGETS]));
+    const events = capture.forAttempt(failedAttemptId(view));
+    capture.restore();
+
+    expect(view).toMatchObject({
+      state: 'failed',
+      reason: 'github_ip_allow_list',
+    });
+    expect(events[0]).toMatchObject({
+      grantPhase: 'broker_issuance',
+      grantFailureReason: 'github_ip_allow_list',
+    });
+    expect((await readRouteRow(stub, SESSION))?.grant).toBeNull();
+    expect(provider.intents).toHaveLength(0);
+  });
+
+  it('names an IP allow-list denial for a member repository', async () => {
+    const provider = createFakeProvider();
+    const broker = createFakeCredentialBroker();
+    const issue = broker.issueGitHubSessionCapability.bind(broker);
+    broker.issueGitHubSessionCapability = params =>
+      params?.githubRepo === GADGETS
+        ? (Promise.resolve({
+            success: false,
+            reason: 'github_ip_allow_list',
+          }) as ReturnType<typeof issue>)
+        : issue(params);
+    const stub = await setup(provider, broker);
+    const capture = captureRouteFailed();
+    const view = await stub.prepare(environmentInput([WIDGETS, GADGETS, LIBRARY]));
+    const events = capture.forAttempt(failedAttemptId(view));
+    capture.restore();
+
+    expect(view).toMatchObject({
+      state: 'failed',
+      reason: 'github_ip_allow_list',
+    });
+    expect(events[0]).toMatchObject({
+      stage: 'member_credential_failed:acme_gadgets',
+      grantPhase: 'broker_issuance',
+      grantFailureReason: 'github_ip_allow_list',
+    });
+    expect((await readRouteRow(stub, SESSION))?.grant).toBeNull();
+    expect(provider.intents).toHaveLength(0);
+  });
+
+  it('names the environment-first failing member when a later member rejects first', async () => {
+    const provider = createFakeProvider();
+    const broker = createFakeCredentialBroker();
+    const issue = broker.issueGitHubSessionCapability.bind(broker);
+    const gadgets = Promise.withResolvers<unknown>();
+    const library = Promise.withResolvers<unknown>();
+    const issued: string[] = [];
+    broker.issueGitHubSessionCapability = params => {
+      issued.push(params?.githubRepo ?? '');
+      if (params?.githubRepo === GADGETS) return gadgets.promise as ReturnType<typeof issue>;
+      if (params?.githubRepo === LIBRARY) return library.promise as ReturnType<typeof issue>;
+      return issue(params);
+    };
+    const stub = await setup(provider, broker);
+    const capture = captureRouteFailed();
+    const pending = stub.prepare(environmentInput([WIDGETS, GADGETS, LIBRARY]));
+
+    // Both member issuances are in flight; the later environment member answers first.
+    await waitFor(() => expect(issued).toEqual(expect.arrayContaining([GADGETS, LIBRARY])));
+    library.resolve({ success: false, reason: 'github_installation_token_rejected' });
+    gadgets.resolve({ success: false, reason: 'repository_not_installed' });
+    const view = await pending;
+    const events = capture.forAttempt(failedAttemptId(view));
+    capture.restore();
+
+    expect(view).toMatchObject({
+      state: 'failed',
+      reason: 'repository_access_failed',
+    });
+    expect(events[0]).toMatchObject({
+      stage: 'member_credential_failed:acme_gadgets',
+      grantPhase: 'broker_issuance',
+      grantFailureReason: 'repository_not_installed',
+    });
+    expect(events[0]).not.toMatchObject({
+      grantFailureReason: 'github_installation_token_rejected',
+    });
+    expect((await readRouteRow(stub, SESSION))?.grant).toBeNull();
+    expect(provider.intents).toHaveLength(0);
+  });
+
   it('fails the start with the GitLab project that the integration cannot reach', async () => {
     const provider = createFakeProvider();
     const broker = createFakeCredentialBroker();
     const stub = await setup(provider, broker);
     await runInDurableObject(stub, instance => {
-      Object.assign(instance.env, {
+      setEnv(instance, {
         GIT_TOKEN_SERVICE: {
           ...broker,
           async issueGitLabSessionCapability() {
@@ -4333,27 +3876,187 @@ describe('SandboxControlV2 environment repository credentials', () => {
     expect(grant.additionalRepositories).toHaveLength(1);
     expect(broker.githubIssued()).toBeGreaterThan(0);
   });
+});
 
-  it('fails a V2 start on a Vercel sandbox and still starts a V1 session there', async () => {
+describe('automatic git capability', () => {
+  it.each([false, true])(
+    'carries the default branch fields only to a capable wrapper: %s',
+    async autoGit => {
+      const provider = createFakeProvider();
+      const stub = await setup(provider);
+      const input = prepareInput(SESSION, credentialsSource(SESSION), {
+        ...routeSpec(SESSION),
+        branchMode: 'default',
+        requestedBranch: 'main',
+      });
+
+      const { prepareFrame } = await prepareWarmRoute(stub, provider, input, 'worktree', {
+        autoGit,
+      });
+      if (prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare frame');
+      if (autoGit) {
+        expect(prepareFrame.spec).toMatchObject({
+          branchMode: 'default',
+          requestedBranch: 'main',
+        });
+      } else {
+        expect(prepareFrame.spec).not.toHaveProperty('branchMode');
+        expect(prepareFrame.spec).not.toHaveProperty('requestedBranch');
+      }
+    }
+  );
+
+  it.each([false, true])(
+    'keeps every explicit root branch and gates only the new root fields: %s',
+    async autoGit => {
+      const provider = createFakeProvider();
+      const broker = createFakeCredentialBroker();
+      const stub = await setup(provider, broker);
+      const roots = [
+        {
+          directory: '/workspace/widgets',
+          repoFullName: 'acme/widgets',
+          git: { url: 'https://github.com/acme/widgets.git', platform: 'github' as const },
+          branch: 'kilo/session',
+          branchMode: 'working' as const,
+          requestedBranch: 'main',
+        },
+        {
+          directory: '/workspace/gadgets',
+          repoFullName: 'acme/gadgets',
+          git: { url: 'https://github.com/acme/gadgets.git', platform: 'github' as const },
+          branch: 'main',
+          branchMode: 'default' as const,
+        },
+      ];
+      const input = {
+        ...prepareInput(SESSION, credentialsSource(SESSION)),
+        spec: { ...routeSpec(SESSION), directory: '/workspace', roots },
+        environment: {
+          environmentId: '33333333-3333-4333-8333-333333333333',
+          owner: { type: 'user' as const, id: 'user_123' },
+          configurationRevision: 1,
+          repositories: ['acme/widgets', 'acme/gadgets'].map(repoFullName => ({
+            identity: { platform: 'github' as const, repoFullName },
+            repoFullName,
+            leaf: repoFullName.slice(repoFullName.indexOf('/') + 1),
+            branch: 'kilo/session',
+          })),
+        },
+      };
+
+      const { prepareFrame } = await prepareWarmRoute(stub, provider, input, 'worktree', {
+        autoGit,
+      });
+      if (prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare frame');
+      if (autoGit) {
+        expect(prepareFrame.spec.roots).toEqual(roots);
+      } else {
+        // A root's `branch` is required by every legacy prepare and attach
+        // frame; the new mode and admission branch are the only dropped parts.
+        expect(prepareFrame.spec.roots).toEqual([
+          {
+            directory: '/workspace/widgets',
+            repoFullName: 'acme/widgets',
+            git: { url: 'https://github.com/acme/widgets.git', platform: 'github' },
+            branch: 'kilo/session',
+            branchMode: 'working',
+          },
+          {
+            directory: '/workspace/gadgets',
+            repoFullName: 'acme/gadgets',
+            git: { url: 'https://github.com/acme/gadgets.git', platform: 'github' },
+            branch: 'main',
+          },
+        ]);
+      }
+    }
+  );
+
+  it.each([false, true])(
+    'keeps auto-commit off for an observed branch on a non-capable wrapper: %s',
+    async autoGit => {
+      const provider = createFakeProvider();
+      const stub = await setup(provider);
+      const { wrapper } = await prepareWarmRoute(
+        stub,
+        provider,
+        prepareInput(SESSION, credentialsSource(SESSION), {
+          ...routeSpec(SESSION),
+          branch: 'main',
+          requestedBranch: 'main',
+          branchMode: 'observed',
+        }),
+        'worktree',
+        { autoGit }
+      );
+
+      expect(
+        await stub.deliver({
+          sessionId: SESSION,
+          messages: [{ ...promptPayload('m1'), finalization: { autoCommit: true } }],
+        })
+      ).toBe('sent');
+
+      const frame = await wrapper.nextSkipping(['session.credentials']);
+      if (frame?.type !== 'session.prompt') throw new Error('missing prompt frame');
+      expect(frame.payload.finalization).toEqual(
+        autoGit ? { autoCommit: true } : { autoCommit: false }
+      );
+    }
+  );
+
+  it('keeps auto-commit for an explicit requested branch on a non-capable wrapper', async () => {
     const provider = createFakeProvider();
-    const broker = createFakeCredentialBroker();
-    const stub = await setupVercel(provider, broker);
-    const capture = captureRouteFailed();
-    const view = await stub.prepare(environmentInput([WIDGETS, GADGETS]));
-    const events = capture.forAttempt(failedAttemptId(view));
-    capture.restore();
+    const stub = await setup(provider);
+    const { wrapper } = await prepareWarmRoute(
+      stub,
+      provider,
+      prepareInput(SESSION, credentialsSource(SESSION), {
+        ...routeSpec(SESSION),
+        branch: 'main',
+        requestedBranch: 'main',
+      }),
+      'worktree',
+      { autoGit: false }
+    );
 
-    expect(events[0]).toMatchObject({
-      grantPhase: 'validation',
-      grantFailureReason: 'invalid_grant',
-      provider: 'vercel',
-    });
-    expect(broker.githubIssued()).toBe(0);
-    // The same sandbox serves a V1 session.
     expect(
-      await stub.prepare(prepareInput(SESSION_NEXT, vercelSource(SESSION_NEXT)))
-    ).toMatchObject({
-      state: 'preparing',
-    });
+      await stub.deliver({
+        sessionId: SESSION,
+        messages: [{ ...promptPayload('m1'), finalization: { autoCommit: true } }],
+      })
+    ).toBe('sent');
+
+    const frame = await wrapper.nextSkipping(['session.credentials']);
+    if (frame?.type !== 'session.prompt') throw new Error('missing prompt frame');
+    expect(frame.payload.finalization).toEqual({ autoCommit: true });
+  });
+
+  it('keeps auto-commit off when the branch differs from the requested branch without a mode', async () => {
+    const provider = createFakeProvider();
+    const stub = await setup(provider);
+    const { wrapper } = await prepareWarmRoute(
+      stub,
+      provider,
+      prepareInput(SESSION, credentialsSource(SESSION), {
+        ...routeSpec(SESSION),
+        branch: 'feature/switched',
+        requestedBranch: 'main',
+      }),
+      'worktree',
+      { autoGit: false }
+    );
+
+    expect(
+      await stub.deliver({
+        sessionId: SESSION,
+        messages: [{ ...promptPayload('m1'), finalization: { autoCommit: true } }],
+      })
+    ).toBe('sent');
+
+    const frame = await wrapper.nextSkipping(['session.credentials']);
+    if (frame?.type !== 'session.prompt') throw new Error('missing prompt frame');
+    expect(frame.payload.finalization).toEqual({ autoCommit: false });
   });
 });

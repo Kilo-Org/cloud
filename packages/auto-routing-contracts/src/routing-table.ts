@@ -1,7 +1,28 @@
 import * as z from 'zod';
-import { ReasoningEffortSchema } from './reasoning';
+import {
+  ReasoningComplexitySchema,
+  ReasoningEffortSchema,
+  VariantSchema,
+  refineVariantExclusivity,
+} from './reasoning';
 import { TaxonomyRouteKeySchema } from './taxonomy';
 import { DEFAULT_AUTO_ROUTER, type AutoRouter } from './router';
+import { addDuplicateKeyIssues } from './duplicate-keys';
+import {
+  POLICY_SETTINGS,
+  POLICY_SETTING_VALUE_DEFAULTS,
+  POLICY_SETTING_VALUE_SCHEMAS,
+  SWITCH_COST_FACTOR_MIN,
+} from './policy-settings';
+import {
+  ProductionTokenProfileSchema,
+  type ProductionTokenProfile,
+} from './production-token-profile';
+
+export {
+  ProductionTokenProfileSchema,
+  type ProductionTokenProfile,
+} from './production-token-profile';
 
 /** Maximum models in one benchmark profile registration request. */
 export const MAX_POOL_ENTRIES = 10;
@@ -12,7 +33,8 @@ export const PoolEntrySchema = z.object({
 export type PoolEntry = z.infer<typeof PoolEntrySchema>;
 
 export const BenchmarkPairSchema = PoolEntrySchema.extend({
-  variant: z.string().trim().min(1).nullable(),
+  // Canonical catalog variant key, shared with every other variant field in the package.
+  variant: VariantSchema,
 });
 export type BenchmarkPair = z.infer<typeof BenchmarkPairSchema>;
 
@@ -24,28 +46,15 @@ export function benchmarkPairKey(entry: BenchmarkPair): string {
   return JSON.stringify([entry.model, entry.variant]);
 }
 
-function addDuplicatePoolEntryIssues(entries: PoolEntry[], ctx: z.RefinementCtx): void {
-  const seen = new Set<string>();
-  entries.forEach((entry, index) => {
-    const key = poolEntryKey(entry);
-    if (seen.has(key)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: [index],
-        message: `Duplicate pool entry: ${key}`,
-      });
-    }
-    seen.add(key);
-  });
-}
-
 /** The unique models of one benchmark profile registration request. */
 export const EfficientModelPoolSchema = z
   .array(PoolEntrySchema)
   .min(1)
   .max(MAX_POOL_ENTRIES)
   .superRefine((entries, ctx) => {
-    addDuplicatePoolEntryIssues(entries, ctx);
+    addDuplicateKeyIssues(entries, ctx, poolEntryKey, {
+      message: key => `Duplicate pool entry: ${key}`,
+    });
   });
 export type EfficientModelPool = z.infer<typeof EfficientModelPoolSchema>;
 
@@ -56,11 +65,10 @@ export const CandidatePricingSchema = z.object({
 });
 export type CandidatePricing = z.infer<typeof CandidatePricingSchema>;
 
-export const ProductionTokenProfileSchema = z.object({
-  uncachedInputTokens: z.number().nonnegative(),
-  cachedInputTokens: z.number().nonnegative(),
-});
-export type ProductionTokenProfile = z.infer<typeof ProductionTokenProfileSchema>;
+/** A cached input token is charged the cache-read rate when the entry publishes one, the prompt rate otherwise. */
+function cacheInputUsdPerToken(pricing: CandidatePricing): number {
+  return pricing.cacheReadUsdPerToken ?? pricing.promptUsdPerToken;
+}
 
 export function estimateRequestCostUsd(
   candidate: { avgCostUsd: number; pricing?: CandidatePricing | null },
@@ -70,9 +78,36 @@ export function estimateRequestCostUsd(
   return (
     candidate.avgCostUsd +
     profile.uncachedInputTokens * candidate.pricing.promptUsdPerToken +
-    profile.cachedInputTokens *
-      (candidate.pricing.cacheReadUsdPerToken ?? candidate.pricing.promptUsdPerToken)
+    profile.cachedInputTokens * cacheInputUsdPerToken(candidate.pricing)
   );
+}
+
+type RequestCostCandidate = {
+  avgCostUsd: number;
+  pricing?: CandidatePricing | null;
+  estimatedRequestCostUsd?: number | null;
+};
+
+/**
+ * Request cost for ranking, in the order the `requestTokens` doc states: a priced
+ * candidate is charged cold input at the measured prompt size, an unpriced one keeps
+ * its published estimate, and everything else falls back to profile pricing.
+ */
+function resolveRequestCostUsd(
+  candidate: RequestCostCandidate,
+  requestTokens: number | null,
+  profile: ProductionTokenProfile | null
+): number {
+  if (candidate.pricing != null) {
+    if (requestTokens !== null) {
+      return estimateRequestCostUsd(candidate, {
+        uncachedInputTokens: requestTokens,
+        cachedInputTokens: 0,
+      });
+    }
+    return estimateRequestCostUsd(candidate, profile);
+  }
+  return candidate.estimatedRequestCostUsd ?? estimateRequestCostUsd(candidate, profile);
 }
 
 // Industry-standard blended price weighting (3 input : 1 output) for summaries without tokens.
@@ -116,7 +151,7 @@ export function linkedAvgCostUsd(
   ) {
     return (
       avgInputTokens * ownerPricing.promptUsdPerToken +
-      avgCachedInputTokens * (ownerPricing.cacheReadUsdPerToken ?? ownerPricing.promptUsdPerToken) +
+      avgCachedInputTokens * cacheInputUsdPerToken(ownerPricing) +
       (avgOutputTokens + avgReasoningTokens) * ownerPricing.completionUsdPerToken
     );
   }
@@ -126,10 +161,7 @@ export function linkedAvgCostUsd(
   return summary.avgCostUsd * (blendedUsdPerToken(ownerPricing) / platformBlended);
 }
 /**
- * Reader precedence for candidate variant identity: prefer `variant`; when
- * absent, a valid legacy `reasoningEffort` string may be interpreted as the
- * legacy variant key. New writers emit `variant` only; old writers emitted
- * `reasoningEffort` only. Both non-null is malformed.
+ * Ranked candidate. Variant precedence: {@link refineVariantExclusivity}.
  */
 export const RankedCandidateSchema = z
   .object({
@@ -146,7 +178,7 @@ export const RankedCandidateSchema = z
     p50LatencyMs: z.number().nonnegative().nullable().optional(),
     // Canonical catalog variant key the model was benchmarked with.
     // Optional so tables published before this field existed stay valid.
-    variant: z.string().trim().min(1).nullable().optional(),
+    variant: VariantSchema.optional(),
     // Legacy effort the model was benchmarked with; retained for rolling
     // deploy reads of old published tables. Prefer `variant` when present.
     reasoningEffort: ReasoningEffortSchema.nullable().optional(),
@@ -154,19 +186,10 @@ export const RankedCandidateSchema = z
     // identity than the table's. Custom routers only (ADR 0005).
     stale: z.boolean().optional(),
   })
-  .superRefine((candidate, ctx) => {
-    if (candidate.variant != null && candidate.reasoningEffort != null) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['variant'],
-        message: 'Candidate must not set both variant and reasoningEffort; emit variant only',
-      });
-    }
-  });
+  .superRefine((candidate, ctx) => refineVariantExclusivity(candidate, ctx, 'Candidate'));
 export type RankedCandidate = z.infer<typeof RankedCandidateSchema>;
 
-export const ReasoningComplexitySchema = z.enum(['low', 'medium', 'high']);
-export type ReasoningComplexity = z.infer<typeof ReasoningComplexitySchema>;
+export { ReasoningComplexitySchema, type ReasoningComplexity } from './reasoning';
 export const ComplexityLabelsSchema = z.record(z.string().min(1), ReasoningComplexitySchema);
 export type ComplexityLabels = z.infer<typeof ComplexityLabelsSchema>;
 
@@ -184,21 +207,25 @@ export const EffortByComplexitySchema = z
 export type EffortByComplexity = z.infer<typeof EffortByComplexitySchema>;
 
 const routingTableFields = {
-  // Benchmark run id.
+  // Deterministic content hash of assembly contributors and policy knobs.
   version: z.string().min(1),
   generatedAt: z.string().min(1),
-  minAccuracy: z.number().min(0).max(1),
-  accuracyNoiseBand: z.number().min(0).max(1).optional(),
+  minAccuracy: POLICY_SETTING_VALUE_SCHEMAS.minAccuracy,
+  accuracyNoiseBand: POLICY_SETTING_VALUE_SCHEMAS.accuracyNoiseBand.optional(),
   // Keep a session's incumbent model unless the fresh pick is cheaper by
-  // more than this factor (see BenchmarkConfigSchema.switchCostFactor).
-  switchCostFactor: z.number().min(1),
+  // more than this factor.
+  // A published table accepts any factor at or above the policy minimum: the
+  // upper bound is an input limit, and a stored table must keep parsing.
+  switchCostFactor: z.number().min(SWITCH_COST_FACTOR_MIN),
   // In best-accuracy mode, keep a threshold-meeting incumbent unless the
   // fresh pick improves accuracy by more than this absolute delta.
-  bestAccuracySwitchThreshold: z.number().min(0).max(1).default(0.05),
+  bestAccuracySwitchThreshold: POLICY_SETTING_VALUE_SCHEMAS.bestAccuracySwitchThreshold.default(
+    POLICY_SETTINGS.bestAccuracySwitchThreshold.fixed
+  ),
   productionTokenProfile: ProductionTokenProfileSchema.nullable().optional(),
   effortByComplexity: EffortByComplexitySchema.optional(),
-  switchHorizonTurns: z.number().int().positive().nullable().optional(),
-  lowConfidenceThreshold: z.number().min(0).max(1).nullable().optional(),
+  switchHorizonTurns: POLICY_SETTING_VALUE_SCHEMAS.switchHorizonTurns.nullable().optional(),
+  lowConfidenceThreshold: POLICY_SETTING_VALUE_SCHEMAS.lowConfidenceThreshold.nullable().optional(),
   source: z.enum(['benchmark']),
 } as const;
 
@@ -242,22 +269,26 @@ export type RoutingTable = z.infer<typeof RoutingTableSchema>;
  * Consumers must return no decision for an omitted route (balanced fallback);
  * existing `computeDecision` already does this.
  *
- * Validates the same documents as {@link RoutingTableSchema}: the platform and
- * custom difference is which routes each producer writes, not what one schema
- * accepts over the other.
+ * Validates the same documents as {@link RoutingTableSchema}: it is that same
+ * schema. The platform and custom difference is which routes each producer
+ * writes, not what the schema accepts.
  */
-export const CustomRoutingTableSchema = z.object(routingTableShape);
+export const CustomRoutingTableSchema = RoutingTableSchema;
 export type CustomRoutingTable = z.infer<typeof CustomRoutingTableSchema>;
 
 export const ROUTING_TABLE_KV_KEY = 'routing_table_v1';
 export const FRONTIER_ROUTING_TABLE_KV_KEY = 'routing_table_frontier_v1';
 
+// Exhaustive map: a new AutoRouter without a key here is a type error.
+const ROUTING_TABLE_KV_KEY_BY_ROUTER = {
+  efficient: ROUTING_TABLE_KV_KEY,
+  frontier: FRONTIER_ROUTING_TABLE_KV_KEY,
+} as const satisfies Record<AutoRouter, string>;
+
 export function routingTableKvKey(router: AutoRouter = DEFAULT_AUTO_ROUTER): string {
-  return router === 'frontier' ? FRONTIER_ROUTING_TABLE_KV_KEY : ROUTING_TABLE_KV_KEY;
+  return ROUTING_TABLE_KV_KEY_BY_ROUTER[router];
 }
 
-// Candidates within this raw-accuracy margin of minAccuracy compete on value.
-const ACCURACY_NOISE_BAND = 0.05;
 const LATENCY_WEIGHT = 1.5;
 export const LATENCY_TOTAL_WEIGHT = 0.15;
 const ACCURACY_WEIGHT = 15;
@@ -266,17 +297,16 @@ const ACCURACY_WEIGHT = 15;
 export const RANKING_POLICY_VERSION = 'value-ttft-prodcost-request-pairs-v6';
 
 type RankInput = Omit<RankedCandidate, 'meetsThreshold'> & {
-  meetsThreshold?: boolean;
   // Benchmark p50 latency for this route. Null ranks last among competitors.
   p50LatencyMs: number | null;
 };
 
-export function wilsonLowerBound(accuracy: number, n: number, z = 1.0): number {
+export function wilsonLowerBound(accuracy: number, n: number, zScore = 1.0): number {
   if (n <= 0) return 0;
-  const zSquared = z * z;
+  const zSquared = zScore * zScore;
   const denominator = 1 + zSquared / n;
   const center = accuracy + zSquared / (2 * n);
-  const margin = z * Math.sqrt((accuracy * (1 - accuracy) + zSquared / (4 * n)) / n);
+  const margin = zScore * Math.sqrt((accuracy * (1 - accuracy) + zSquared / (4 * n)) / n);
   return Math.max(0, (center - margin) / denominator);
 }
 
@@ -308,7 +338,7 @@ export function rankValue(c: ValueInput & { avgCostUsd?: number }): number {
   return ((c.avgCostUsd ?? 1) * effectiveLatency ** LATENCY_WEIGHT) / accuracy ** ACCURACY_WEIGHT;
 }
 
-// Candidates within ACCURACY_NOISE_BAND of the threshold come first, best
+// Candidates within the accuracy noise band of the threshold come first, best
 // value first; the rest follow ordered by accuracy so a degenerate table still
 // routes sensibly. `meetsThreshold` stays the strict `accuracy >= minAccuracy`
 // flag that sticky routing reads.
@@ -325,16 +355,20 @@ export function rankCandidates(
     ignoreLatency?: boolean;
   }
 ): RankedCandidate[] {
-  const floor = minAccuracy - (options?.accuracyNoiseBand ?? ACCURACY_NOISE_BAND);
+  const floor =
+    minAccuracy - (options?.accuracyNoiseBand ?? POLICY_SETTING_VALUE_DEFAULTS.accuracyNoiseBand);
   const requestTokens = options?.requestTokens ?? null;
+  const byAccuracyThenCost = (
+    x: { accuracy: number; avgCostUsd: number },
+    y: { accuracy: number; avgCostUsd: number }
+  ) => y.accuracy - x.accuracy || x.avgCostUsd - y.avgCostUsd;
   return candidates
     .map(({ p50LatencyMs, ...c }) => {
-      const estimatedRequestCostUsd =
-        requestTokens !== null && c.pricing != null
-          ? c.avgCostUsd + requestTokens * c.pricing.promptUsdPerToken
-          : requestTokens !== null && c.estimatedRequestCostUsd != null
-            ? c.estimatedRequestCostUsd
-            : estimateRequestCostUsd(c, options?.profile ?? null);
+      const estimatedRequestCostUsd = resolveRequestCostUsd(
+        c,
+        requestTokens,
+        options?.profile ?? null
+      );
       const competes = c.accuracy > 0 && c.accuracy >= floor;
       const free = estimatedRequestCostUsd === 0;
       return {
@@ -347,7 +381,6 @@ export function rankCandidates(
         competes,
         free,
         value: rankValue({
-          // ADR 0005: a $0 candidate takes no cost term.
           avgCostUsd: free ? undefined : estimatedRequestCostUsd,
           accuracy: c.accuracy,
           cases: c.cases,
@@ -359,16 +392,10 @@ export function rankCandidates(
     })
     .toSorted((a, b) => {
       if (a.competes !== b.competes) return a.competes ? -1 : 1;
-      if (!a.competes) {
-        const x = a.candidate;
-        const y = b.candidate;
-        return y.accuracy - x.accuracy || x.avgCostUsd - y.avgCostUsd;
-      }
+      if (!a.competes) return byAccuracyThenCost(a.candidate, b.candidate);
       if (a.free !== b.free) return a.free ? -1 : 1;
       if (a.value !== b.value) return a.value < b.value ? -1 : 1;
-      const x = a.candidate;
-      const y = b.candidate;
-      return y.accuracy - x.accuracy || x.avgCostUsd - y.avgCostUsd;
+      return byAccuracyThenCost(a.candidate, b.candidate);
     })
     .map(s => s.candidate);
 }

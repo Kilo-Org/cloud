@@ -1,41 +1,57 @@
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import {
   provisionComputeUsageChargePartitions,
   provisionEnkryptUsagePartitions,
   provisionExaUsageLogPartitions,
+  provisionManualRequestLabelPartitions,
+  provisionUsageDailyPartitions,
+  provisionUsageHourlyPartitions,
 } from '@/lib/usage-partitions';
-
-if (!CRON_SECRET) {
-  throw new Error('CRON_SECRET is not configured in environment variables');
-}
 
 /**
  * Usage Ledger Partition Maintenance
  *
- * Run monthly. Creates the next two months' partitions (idempotent).
- * Old partitions are retained indefinitely because balance recomputation
- * depends on the full history of each usage ledger.
+ * Creates the current and next two months of ledger and manual label partitions.
+ * This job only provisions partitions. Balance recomputation needs the full ledger history.
  */
 export async function GET(request: Request) {
-  const authHeader = request.headers.get('authorization');
-  if (authHeader !== `Bearer ${CRON_SECRET}`) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) return refusal;
 
   const [
     { created: exaCreated, errors: exaErrors },
     { created: chargeCreated, errors: chargeErrors },
     { created: enkryptCreated, errors: enkryptErrors },
+    { created: manualLabelCreated, errors: manualLabelErrors },
+    { created: usageHourlyCreated, errors: usageHourlyErrors },
+    { created: usageDailyCreated, errors: usageDailyErrors },
   ] = await Promise.all([
     provisionExaUsageLogPartitions(db),
     provisionComputeUsageChargePartitions(db),
     provisionEnkryptUsagePartitions(db),
+    provisionManualRequestLabelPartitions(db),
+    provisionUsageHourlyPartitions(db),
+    provisionUsageDailyPartitions(db),
   ]);
-  const created = [...exaCreated, ...chargeCreated, ...enkryptCreated];
-  const partitionErrors = [...exaErrors, ...chargeErrors, ...enkryptErrors];
+  const created = [
+    ...exaCreated,
+    ...chargeCreated,
+    ...enkryptCreated,
+    ...manualLabelCreated,
+    ...usageHourlyCreated,
+    ...usageDailyCreated,
+  ];
+  const partitionErrors = [
+    ...exaErrors,
+    ...chargeErrors,
+    ...enkryptErrors,
+    ...manualLabelErrors,
+    ...usageHourlyErrors,
+    ...usageDailyErrors,
+  ];
   const errors: string[] = [];
 
   for (const { name, error } of partitionErrors) {
@@ -49,9 +65,12 @@ export async function GET(request: Request) {
     `[usage-partition-maintenance] created=[${created.join(', ')}] errors=${errors.length}`
   );
 
-  return NextResponse.json({
-    success: errors.length === 0,
-    created,
-    errors,
-  });
+  return NextResponse.json(
+    {
+      success: errors.length === 0,
+      created,
+      errors,
+    },
+    { status: errors.length === 0 ? 200 : 500 }
+  );
 }

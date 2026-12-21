@@ -6,6 +6,12 @@ import type { SessionEventQueries } from './event-queries.js';
 /** The longest time streamed text stays newer than its stored row. */
 export const PART_TEXT_FLUSH_MS = 1000;
 
+/** Bound on flushed rows kept warm for the next streamed delta. */
+export const PART_TEXT_CACHE_MAX_ROWS = 64;
+
+/** How long a warm row stays eligible for reuse without an intervening delta. */
+export const PART_TEXT_CACHE_TTL_MS = 60_000;
+
 type BufferedRow = { rowId: number; sessionId: string; timestamp: number };
 
 /** A v1 part row (`part/...`) whose text grows by deltas. */
@@ -48,33 +54,104 @@ function storedEvent(buffered: Buffered) {
  * cannot block other rows or grow without bound.
  */
 export function createPartTextBuffer(input: {
-  queries: Pick<SessionEventQueries, 'upsert'>;
+  queries: Pick<SessionEventQueries, 'updateBufferedTextRows'>;
   onFlushError: (error: unknown) => void;
 }) {
   const rows = new Map<string, Buffered>();
+  const cache = new Map<string, { buffered: Buffered; expiresAt: number }>();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let timerDeadline: number | undefined;
 
   function arm(): void {
-    timer ??= setTimeout(flush, PART_TEXT_FLUSH_MS);
+    if (timer !== undefined) return;
+    timerDeadline = Date.now() + PART_TEXT_FLUSH_MS;
+    timer = setTimeout(flush, PART_TEXT_FLUSH_MS);
   }
 
-  function flush(): void {
+  function stopTimer(): void {
     clearTimeout(timer);
     timer = undefined;
-    for (const [entityId, buffered] of rows) {
-      rows.delete(entityId);
+    timerDeadline = undefined;
+  }
+
+  function cacheGet(entityId: string): Buffered | undefined {
+    const entry = cache.get(entityId);
+    if (entry === undefined) return undefined;
+    const now = Date.now();
+    if (entry.expiresAt <= now) {
+      cache.delete(entityId);
+      return undefined;
+    }
+    // Refresh both LRU position and TTL on use.
+    cache.delete(entityId);
+    entry.expiresAt = now + PART_TEXT_CACHE_TTL_MS;
+    cache.set(entityId, entry);
+    return entry.buffered;
+  }
+
+  function cacheSet(entityId: string, buffered: Buffered): void {
+    cache.delete(entityId);
+    cache.set(entityId, { buffered, expiresAt: Date.now() + PART_TEXT_CACHE_TTL_MS });
+    while (cache.size > PART_TEXT_CACHE_MAX_ROWS) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+  }
+
+  /**
+   * A caller may pass its own error handler for one flush. The constructor
+   * handler remains the default for the timer and every other caller.
+   */
+  function flush(onFlushError: (error: unknown) => void = input.onFlushError): void {
+    stopTimer();
+    if (rows.size === 0) return;
+    const entries = [...rows];
+    rows.clear();
+    const updates: {
+      entityId: string;
+      buffered: Buffered;
+      update: { id: number; payload: string; timestamp: number };
+    }[] = [];
+    for (const [entityId, buffered] of entries) {
       try {
-        input.queries.upsert({
-          executionId: '',
-          sessionId: buffered.sessionId,
-          streamEventType: 'kilocode',
-          payload: JSON.stringify(slimPersistedKilocodeEvent(storedEvent(buffered))),
-          timestamp: buffered.timestamp,
+        updates.push({
           entityId,
+          buffered,
+          update: {
+            id: buffered.rowId,
+            payload: JSON.stringify(slimPersistedKilocodeEvent(storedEvent(buffered))),
+            timestamp: buffered.timestamp,
+          },
         });
       } catch (error) {
-        input.onFlushError(error);
+        cache.delete(entityId);
+        onFlushError(error);
       }
+    }
+    if (updates.length === 0) return;
+    const persisted = new Set<string>();
+    try {
+      input.queries.updateBufferedTextRows(updates.map(entry => entry.update));
+      for (const entry of updates) persisted.add(entry.entityId);
+    } catch (error) {
+      if (updates.length === 1) {
+        onFlushError(error);
+      } else {
+        // A bad row must not prevent healthy rows in the same batch from persisting.
+        for (const entry of updates) {
+          try {
+            input.queries.updateBufferedTextRows([entry.update]);
+            persisted.add(entry.entityId);
+          } catch (rowError) {
+            onFlushError(rowError);
+          }
+        }
+      }
+    }
+    for (const entry of updates) {
+      if (persisted.has(entry.entityId)) cacheSet(entry.entityId, entry.buffered);
+      else cache.delete(entry.entityId);
     }
   }
 
@@ -83,13 +160,18 @@ export function createPartTextBuffer(input: {
       entityId: string,
       kind: K
     ): Extract<Buffered, { kind: K }> | undefined {
-      const buffered = rows.get(entityId);
+      const buffered = rows.get(entityId) ?? cacheGet(entityId);
       return buffered?.kind === kind ? (buffered as Extract<Buffered, { kind: K }>) : undefined;
     },
     /** Entries are replaced, never changed, so `transaction` can restore them. */
     set(entityId: string, buffered: Buffered): void {
+      cache.delete(entityId);
       rows.set(entityId, buffered);
       arm();
+    },
+    delete(entityId: string): void {
+      rows.delete(entityId);
+      cache.delete(entityId);
     },
     flush,
     /**
@@ -97,20 +179,28 @@ export function createPartTextBuffer(input: {
      * rows and cursors roll back, so the buffer returns to its earlier state too.
      */
     transaction<T>(write: () => T): T {
-      const before = new Map(rows);
+      const beforeRows = new Map(rows);
+      const beforeCache = new Map([...cache].map(([entityId, entry]) => [entityId, { ...entry }]));
+      const beforeDeadline = timerDeadline;
       try {
         return write();
       } catch (error) {
+        stopTimer();
         rows.clear();
-        for (const [entityId, buffered] of before) rows.set(entityId, buffered);
-        if (rows.size > 0) arm();
+        for (const [entityId, buffered] of beforeRows) rows.set(entityId, buffered);
+        cache.clear();
+        for (const [entityId, entry] of beforeCache) cache.set(entityId, entry);
+        if (beforeDeadline !== undefined) {
+          timerDeadline = beforeDeadline;
+          timer = setTimeout(flush, Math.max(0, beforeDeadline - Date.now()));
+        }
         throw error;
       }
     },
     clear(): void {
-      clearTimeout(timer);
-      timer = undefined;
+      stopTimer();
       rows.clear();
+      cache.clear();
     },
   };
 }

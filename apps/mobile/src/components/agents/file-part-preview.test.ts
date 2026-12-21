@@ -75,6 +75,11 @@ describe('getFilePartKind', () => {
     expect(getFilePartKind({ mime: 'image/jpeg' })).toBe('image');
   });
 
+  it('classifies video by mime regardless of filename', () => {
+    expect(getFilePartKind({ mime: 'video/mp4', filename: 'clip.mp4' })).toBe('video');
+    expect(getFilePartKind({ mime: 'video/mp4', filename: 'README.md' })).toBe('video');
+  });
+
   it('classifies markdown by .md/.mdx filename when mime is not image', () => {
     expect(getFilePartKind({ mime: 'text/markdown', filename: 'README.md' })).toBe('markdown');
     expect(getFilePartKind({ mime: 'application/octet-stream', filename: 'docs.mdx' })).toBe(
@@ -101,14 +106,22 @@ describe('getFilePartAccessibilityLabel', () => {
     expect(getFilePartAccessibilityLabel('markdown', 'README.md')).toBe('Preview README.md');
   });
 
+  it('labels video with open', () => {
+    expect(getFilePartAccessibilityLabel('video', 'clip.mp4')).toBe('Open clip.mp4');
+  });
+
   it('labels other with open', () => {
     expect(getFilePartAccessibilityLabel('other', 'index.ts')).toBe('Open index.ts');
   });
 
   it('falls back to File when filename is undefined', () => {
-    expect(getFilePartAccessibilityLabel('image', undefined)).toBe('Open File full screen');
     expect(getFilePartAccessibilityLabel('markdown', undefined)).toBe('Preview File');
     expect(getFilePartAccessibilityLabel('other', undefined)).toBe('Open File');
+  });
+
+  it('names an image with no filename as an image', () => {
+    expect(getFilePartAccessibilityLabel('image', undefined)).toBe('View image');
+    expect(getFilePartAccessibilityLabel('image', '  ')).toBe('View image');
   });
 
   it('falls back to File when filename is blank', () => {

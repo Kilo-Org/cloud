@@ -1,8 +1,9 @@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { UserAdminDashboard } from '@/app/admin/components/UserAdmin/UserAdminDashboard';
 import type { UserDetailProps } from '@/types/admin';
-import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/server';
+import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { requireAdminPage, AdminStepUpGate } from '@/lib/admin/require-admin-page';
+import { toClientUser } from '@/lib/user/client-user';
 import {
   getPaymentStatusByUserIds,
   describePaymentMethods,
@@ -20,6 +21,7 @@ import {
 import { eq, inArray, desc } from 'drizzle-orm';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { getCrossAccountEmailConflicts, inferRowlessAuthProviders } from '@/lib/user';
+import { utsRecoveryState } from '@/lib/user/uts-recovery-state';
 import { getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
 import { hasReceivedAnyFreeWelcomeCredits } from '@kilocode/web-shared/lib/welcomeCredits';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -43,6 +45,7 @@ async function getUserData(userId: string): Promise<UserDetailProps | null> {
     adminIds.length > 0
       ? await db.query.kilocode_users.findMany({
           where: inArray(kilocode_users.id, adminIds),
+          columns: { id: true, google_user_name: true, google_user_email: true },
           limit: 50,
         })
       : [];
@@ -100,7 +103,7 @@ async function getUserData(userId: string): Promise<UserDetailProps | null> {
   );
 
   return {
-    ...user,
+    ...toClientUser(user),
     paymentMethodStatus: describePaymentMethods(
       (paymentMethodsByUserId[user.id] as PaymentMethod[]) || [],
       user,
@@ -122,6 +125,7 @@ async function getUserData(userId: string): Promise<UserDetailProps | null> {
           ? 'primary'
           : 'different',
     })),
+    uts_recovery_state: await utsRecoveryState(user.id),
   };
 }
 

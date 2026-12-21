@@ -7,6 +7,8 @@ import type { Env } from '../types.js';
 import type { SessionId } from '../types/ids.js';
 import type { CustomerBillingFailure, SessionMessageAdmissionResult } from '../execution/types.js';
 import { QUEUED_MESSAGE_LIMIT } from '../control-plane/session/messages.js';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
+import { SESSION_READ_UNAVAILABLE_MESSAGES } from '@kilocode/app-shared/cloud-agent-error';
 
 vi.mock('./model-preflight.js', () => ({
   preflightExistingPromptModel: vi.fn(),
@@ -17,14 +19,14 @@ const fetchSessionMetadata = vi.hoisted(() => vi.fn());
 
 vi.mock('./metadata.js', () => ({ fetchSessionMetadata }));
 
-vi.mock('../auth.js', () => ({
-  resolveSecret: vi.fn(async () => 'secret'),
-}));
-
 vi.mock('@kilocode/worker-utils/runtime-authorization', () => ({
   createRuntimeAuthorization: vi.fn(async () => ({
     authorization: { id: 'authorization-1' },
-    token: 'runtime-token',
+    tokens: {
+      'kilo-api': 'runtime-token',
+      'kilo-gateway': 'gateway-runtime-token',
+      'session-ingest': 'ingest-runtime-token',
+    },
   })),
   sealRuntimeAuthorization: vi.fn(async () => 'runtime-seal'),
 }));
@@ -42,6 +44,7 @@ import {
   type QueueMessageInput,
 } from './queue-message.js';
 import { preflightExistingPromptModel, preflightSessionRuntime } from './model-preflight.js';
+import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
 
 const metadata = {
   metadataSchemaVersion: 2,
@@ -55,6 +58,7 @@ const metadata = {
 
 function makeEnv(stub: unknown): Env {
   return {
+    NEXTAUTH_SECRET: 'secret',
     SANDBOX_SESSION: {
       idFromName: vi.fn((name: string) => ({ toString: () => name })),
       get: vi.fn(() => stub),
@@ -126,36 +130,170 @@ describe('preflightAndQueuePromptMessage', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it('reuses prefetched metadata across preflight and queue admission', async () => {
+    const send = makeSend({ type: 'ok' });
+    const env = makeEnv({ send }) as Env;
+    const prefetchedMetadata = {
+      ...metadata,
+      identity: { ...metadata.identity, sessionId: 'workspace_existing' },
+    };
+
+    await preflightAndQueuePromptMessage(
+      { cloudAgentSessionId: 'workspace_existing', turn: { type: 'prompt', prompt: 'hi' } },
+      { env, userId: 'user_abc', prefetchedMetadata },
+      'send'
+    );
+
+    expect(preflightSessionRuntime).toHaveBeenCalledWith(
+      expect.objectContaining({ metadata: prefetchedMetadata })
+    );
+    expect(preflightExistingPromptModel).toHaveBeenCalledWith(
+      expect.objectContaining({ metadata: prefetchedMetadata })
+    );
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('rejects prefetched metadata with a mismatched identity', async () => {
+    const send = makeSend({ type: 'ok' });
+    const env = makeEnv({ send }) as Env;
+
+    await expect(
+      preflightAndQueuePromptMessage(
+        { cloudAgentSessionId: 'workspace_existing', turn: { type: 'prompt', prompt: 'hi' } },
+        { env, userId: 'user_abc', prefetchedMetadata: metadata },
+        'send'
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
+    expect(preflightSessionRuntime).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it.each(['prompt', 'command'] as const)(
-    'reuses an omitted %s ID across a lost send response',
+    'sends a %s once when a lost response is reported as retryable',
     async type => {
       const sent: string[] = [];
-      let attempts = 0;
+      const error = Object.assign(new Error('Response lost after admission'), {
+        retryable: true,
+      });
       const send = vi.fn(async (payload: { messageId: string }) => {
         sent.push(payload.messageId);
-        attempts += 1;
-        if (attempts === 1)
-          throw Object.assign(new Error('Response lost after admission'), { retryable: true });
-        return { type: 'ok' as const };
+        throw error;
       });
 
-      const response = await preflightAndQueuePromptMessage(
-        {
-          cloudAgentSessionId: 'workspace_existing',
-          turn:
-            type === 'prompt'
-              ? { type, prompt: 'hello' }
-              : { type, command: 'review', arguments: '--all' },
-        },
-        { env: makeEnv({ send }) as Env, userId: 'user_abc' },
-        'send'
-      );
+      await expect(
+        preflightAndQueuePromptMessage(
+          {
+            cloudAgentSessionId: 'workspace_existing',
+            turn:
+              type === 'prompt'
+                ? { type, prompt: 'hello' }
+                : { type, command: 'review', arguments: '--all' },
+          },
+          { env: makeEnv({ send }) as Env, userId: 'user_abc' },
+          'send'
+        )
+      ).rejects.toBe(error);
 
-      expect(attempts).toBe(2);
-      expect(new Set(sent).size).toBe(1);
-      expect(sent[0]).toBe(response.messageId);
+      expect(send).toHaveBeenCalledOnce();
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatch(/^msg_/);
     }
   );
+
+  it('returns the queued acknowledgment when a reset interrupts the send after admission', async () => {
+    // The first send stands for an admission that committed and then lost the
+    // reply to a deploy reset; the replay must repeat the same message id.
+    const reset = new Error('Durable Object reset because its code was updated.');
+    const sent: string[] = [];
+    const send = vi.fn(async (payload: { messageId: string }) => {
+      sent.push(payload.messageId);
+      if (sent.length === 1) throw reset;
+      return { type: 'ok' };
+    });
+    const replayBudget = {
+      async replay<T>(operation: () => Promise<T>) {
+        try {
+          return { outcome: 'recovered' as const, addedWaitMs: 1, value: await operation() };
+        } catch (cause) {
+          return { outcome: 'failed' as const, addedWaitMs: 1, cause };
+        }
+      },
+    };
+
+    const ack = await preflightAndQueuePromptMessage(
+      promptInput,
+      { env: makeEnv({ send }) as Env, userId: 'user_abc', replayBudget },
+      'send'
+    );
+
+    expect(ack).toMatchObject({
+      cloudAgentSessionId: 'workspace_existing',
+      status: 'started',
+      delivery: 'queued',
+      messageId: sent[0],
+    });
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toBe(sent[0]);
+  });
+
+  it('recovers a confirmed reset of the runtime-authorization status read through the replay budget', async () => {
+    const reset = new Error('Durable Object reset because its code was updated.');
+    const currentAuthToken = jwt.sign({ tokenPurpose: 'cloud-agent' }, 'test-secret');
+    const getRuntimeAuthorizationStatus = vi
+      .fn()
+      .mockRejectedValueOnce(reset)
+      .mockResolvedValueOnce({ state: 'active' });
+    const send = makeSend({ type: 'ok' });
+    const env = makeEnv({ getRuntimeAuthorizationStatus, send }) as Env;
+    let replays = 0;
+    const replayBudget = {
+      async replay<T>(operation: () => Promise<T>) {
+        replays += 1;
+        return { outcome: 'recovered' as const, addedWaitMs: 1, value: await operation() };
+      },
+    };
+
+    await expect(
+      preflightAndQueuePromptMessage(
+        promptInput,
+        { env, userId: 'user_abc', authToken: currentAuthToken, replayBudget },
+        'send'
+      )
+    ).resolves.toMatchObject({ delivery: 'queued' });
+
+    expect(replays).toBe(1);
+    expect(getRuntimeAuthorizationStatus).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('answers a retryable 503 when the runtime-authorization status replay fails', async () => {
+    const reset = new Error('Durable Object reset because its code was updated.');
+    const currentAuthToken = jwt.sign({ tokenPurpose: 'cloud-agent' }, 'test-secret');
+    const getRuntimeAuthorizationStatus = vi.fn().mockRejectedValue(reset);
+    const send = makeSend({ type: 'ok' });
+    const env = makeEnv({ getRuntimeAuthorizationStatus, send }) as Env;
+    const replayBudget = {
+      async replay<T>(_operation: () => Promise<T>) {
+        return { outcome: 'failed' as const, addedWaitMs: 1, cause: reset };
+      },
+    };
+
+    await expect(
+      preflightAndQueuePromptMessage(
+        promptInput,
+        { env, userId: 'user_abc', authToken: currentAuthToken, replayBudget },
+        'send'
+      )
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: SESSION_READ_UNAVAILABLE_MESSAGES.getRuntimeAuthorizationStatus,
+    });
+
+    expect(getRuntimeAuthorizationStatus).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+  });
 
   it('forwards the composed canonical message payload to the Durable Object', async () => {
     const send = makeSend({ type: 'ok' });
@@ -325,6 +463,17 @@ describe('throwAdmissionError', () => {
       cause: { error: 'SANDBOX_CONNECT_FAILED', retryable: true },
     });
   });
+
+  it.each(RETRYABLE_RESULT_CODES.map(code => [code] as const))(
+    'maps canonical retryable code %s to a retryable SERVICE_UNAVAILABLE',
+    code => {
+      expect(capture({ success: false, code, error: 'transient' })).toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'transient',
+        cause: { error: code, retryable: true },
+      });
+    }
+  );
 });
 
 describe('preflightRuntimeAuthorizationRecovery', () => {
@@ -380,6 +529,76 @@ describe('preflightRuntimeAuthorizationRecovery', () => {
     ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
   });
 
+  it('rejects a revoked authorization before the queue and emits no hosted outcome event', async () => {
+    const send = makeSend({ type: 'ok' });
+    const stub = {
+      getRuntimeAuthorizationStatus: vi.fn().mockResolvedValue({ state: 'revoked' }),
+      send,
+    };
+    const env = {
+      ...makeEnv(stub),
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+    } as unknown as Env;
+    const logs: Record<string, unknown>[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((entry: unknown) => {
+      logs.push(entry as Record<string, unknown>);
+    });
+    try {
+      await expect(
+        preflightAndQueuePromptMessage(
+          promptInput,
+          { env, userId: 'user_abc', authToken: currentAuthToken },
+          'send'
+        )
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(send).not.toHaveBeenCalled();
+    expect(logs.some(entry => entry.reason === 'stored_authorization_revoked')).toBe(true);
+    expect(
+      logs.some(
+        entry =>
+          typeof entry.event === 'string' && entry.event.startsWith('cloud_agent_next_hosted_')
+      )
+    ).toBe(false);
+  });
+
+  it('keeps an optional workspace renewal failure out of the hosted send outcome', async () => {
+    const userAdmissionToken = jwt.sign(
+      {
+        aud: 'cloud-agent-next',
+        tokenPurpose: 'human-api',
+        runtimeAdmission: {
+          source: 'user',
+          authorizationUserId: 'user_abc',
+          authorizationPepper: null,
+        },
+      },
+      'test-secret'
+    );
+    const logs: Record<string, unknown>[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((entry: unknown) => {
+      logs.push(entry as Record<string, unknown>);
+    });
+    try {
+      await preflightRuntimeAuthorizationRecovery('workspace_a', {
+        env: authEnv({ state: 'active', workspaceSessionId: 'workspace_b' }),
+        userId: 'user_abc',
+        authToken: userAdmissionToken,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(logs.some(entry => entry.workspaceSessionId === 'workspace_b')).toBe(true);
+    expect(
+      logs.some(
+        entry =>
+          typeof entry.event === 'string' && entry.event.startsWith('cloud_agent_next_hosted_')
+      )
+    ).toBe(false);
+  });
+
   it('mints and commits a fresh authorization when the delegation expired', async () => {
     await preflightRuntimeAuthorizationRecovery('workspace_a', {
       env: authEnv({ state: 'expired', id: 'authorization-1' }),
@@ -392,7 +611,60 @@ describe('preflightRuntimeAuthorizationRecovery', () => {
       expectedOldId: 'authorization-1',
       runtimeAuthorizationSeal: 'runtime-seal',
       runtimeToken: 'runtime-token',
+      runtimeTokens: {
+        'kilo-api': 'runtime-token',
+        'kilo-gateway': 'gateway-runtime-token',
+        'session-ingest': 'ingest-runtime-token',
+      },
     });
+  });
+
+  it('maps a retryable secret-read failure to SERVICE_UNAVAILABLE', async () => {
+    const env = authEnv({ state: 'expired', id: 'authorization-1' });
+    env.NEXTAUTH_SECRET = {
+      get: async () => {
+        throw new SecretUnavailableError('unavailable');
+      },
+    } as unknown as Env['NEXTAUTH_SECRET'];
+
+    await expect(
+      preflightRuntimeAuthorizationRecovery('workspace_a', {
+        env,
+        userId: 'user_abc',
+        authToken: currentAuthToken,
+      })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(recoverExpiredRuntimeAuthorization).not.toHaveBeenCalled();
+  });
+
+  it('maps an unavailable recovery to SERVICE_UNAVAILABLE', async () => {
+    recoverExpiredRuntimeAuthorization.mockResolvedValue({ status: 'unavailable' });
+
+    await expect(
+      preflightRuntimeAuthorizationRecovery('workspace_a', {
+        env: authEnv({ state: 'expired', id: 'authorization-1' }),
+        userId: 'user_abc',
+        authToken: currentAuthToken,
+      })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  });
+
+  it('maps a non-retryable secret-read failure to INTERNAL_SERVER_ERROR', async () => {
+    const env = authEnv({ state: 'expired', id: 'authorization-1' });
+    env.NEXTAUTH_SECRET = {
+      get: async () => {
+        throw new SecretUnavailableError('denied');
+      },
+    } as unknown as Env['NEXTAUTH_SECRET'];
+
+    await expect(
+      preflightRuntimeAuthorizationRecovery('workspace_a', {
+        env,
+        userId: 'user_abc',
+        authToken: currentAuthToken,
+      })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    expect(recoverExpiredRuntimeAuthorization).not.toHaveBeenCalled();
   });
 
   it('maps a denied recovery to FORBIDDEN', async () => {
@@ -431,6 +703,40 @@ describe('preflightRuntimeAuthorizationRecovery', () => {
       })
     ).rejects.toBeInstanceOf(TRPCError);
 
+    expect(getSession).not.toHaveBeenCalled();
+  });
+
+  it('reuses prefetched metadata instead of refetching when recovering expired authorization', async () => {
+    const prefetchedMetadata = {
+      ...metadata,
+      identity: { ...metadata.identity, sessionId: 'workspace_a' },
+    } as SessionMetadata;
+
+    await preflightRuntimeAuthorizationRecovery('workspace_a', {
+      env: authEnv({ state: 'expired', id: 'authorization-1' }),
+      userId: 'user_abc',
+      authToken: currentAuthToken,
+      prefetchedMetadata,
+    });
+
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
+    expect(recoverExpiredRuntimeAuthorization).toHaveBeenCalled();
+  });
+
+  it('rejects prefetched metadata with a mismatched identity before reading runtime authorization', async () => {
+    const env = authEnv({ state: 'active' });
+    const getSession = vi.spyOn(env.SANDBOX_SESSION, 'get');
+
+    await expect(
+      preflightRuntimeAuthorizationRecovery('workspace_existing', {
+        env,
+        userId: 'user_abc',
+        authToken: currentAuthToken,
+        prefetchedMetadata: metadata,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
     expect(getSession).not.toHaveBeenCalled();
   });
 });

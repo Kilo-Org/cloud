@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one props boundary: the surface props, the widget timeline frames, the Live Activity state, and the neutral placeholder share the same Home-only data and copy */
 import {
   buildGlanceableSnapshot,
   GLANCEABLE_STALE_MS,
@@ -7,7 +8,7 @@ import {
   buildHomeWidgetData,
   buildHomeWidgetPresentation,
   buildHomeWidgetPresentationTimeline,
-  EMPTY_HOME_WIDGET_DETAILS,
+  emptyHomeWidgetDetails,
   glanceableSessionTitle,
   type HomeWidgetData,
   type HomeWidgetPresentation,
@@ -15,6 +16,7 @@ import {
 } from '@kilocode/app-shared/home-widget';
 import { type GlanceableLiveActivityContentState } from '@kilocode/notifications/schemas';
 
+import { formatGlanceableCount } from '@/lib/glanceable/count-format';
 import {
   type GlanceableCountKind,
   glanceableCountLines,
@@ -190,9 +192,9 @@ export function buildGlanceableViewProps(
     flags.signedOut || flags.orgInvalid
       ? {
           snapshot: { ...snapshot, status: flags.signedOut ? 'signed_out' : 'privacy' },
-          details: EMPTY_HOME_WIDGET_DETAILS,
+          details: emptyHomeWidgetDetails(),
         }
-      : (homeData ?? { snapshot, details: EMPTY_HOME_WIDGET_DETAILS }),
+      : (homeData ?? { snapshot, details: emptyHomeWidgetDetails() }),
     now
   );
   return {
@@ -204,10 +206,7 @@ export function buildGlanceableViewProps(
     primaryCount: primary === null ? 0 : primary.count,
     newestTitle,
     actionFeedback: home.status === 'content' ? extras.actionFeedback : null,
-    actions: {
-      approve: home.canApprove,
-      newAgent: home.canCreate,
-    },
+    actions: { approve: home.canApprove, newAgent: home.canCreate },
     needsInputSince: showCounts && snapshot.needsInput > 0 ? snapshot.needsInputSince : null,
     // The shared helper decides the wake, so a scheduled count with no usable
     // time is represented the same way on this surface as on every other.
@@ -215,7 +214,7 @@ export function buildGlanceableViewProps(
     newestResultKind,
     newestResultLabel,
     newestResultAt: newestResultKind === null ? null : snapshot.newestResultAt,
-    accessibilityLabel: glanceableSpokenLabel(snapshot, flags, copy),
+    accessibilityLabel: glanceableSpokenLabel(snapshot, flags, copy, formatGlanceableCount),
   };
 }
 
@@ -311,6 +310,26 @@ export function buildGalleryPreviewProps(
 }
 
 /**
+ * Props for an entry with no data yet: WidgetKit's placeholder, an empty or
+ * cleared stored timeline, and a first add before the app writes a frame. No
+ * Home presentation and no count: the layout draws the neutral locked copy.
+ * That is everything this widget process knows — a sign-out is the app's fact
+ * to state, and it writes `home.status = 'signed_out'` when it happens.
+ */
+export function buildWidgetPlaceholderProps(
+  translate: (key: string) => string
+): Partial<GlanceableViewProps> {
+  const copy = translate('glanceable.privacy');
+  return {
+    statusLine: copy,
+    countLines: [],
+    primaryCount: 0,
+    actions: { approve: false, newAgent: false },
+    accessibilityLabel: copy,
+  };
+}
+
+/**
  * The delayed frame, when there is a claim worth retracting. Counts only: an
  * empty or waiting surface asserts nothing that can go out of date, and a
  * `stale` frame after `expiresAt` would only undo the expiry frame behind it.
@@ -347,7 +366,7 @@ export function buildExpiredWidgetProps(
       },
       {},
       translate,
-      { snapshot, details: EMPTY_HOME_WIDGET_DETAILS },
+      { snapshot, details: emptyHomeWidgetDetails() },
       Date.parse(snapshot.expiresAt)
     )
   );
@@ -397,7 +416,7 @@ export function widgetTimelineFrames(
   if (snapshot.status === 'signed_out' || snapshot.status === 'privacy') {
     return null;
   }
-  const data = homeData ?? { snapshot, details: EMPTY_HOME_WIDGET_DETAILS };
+  const data = homeData ?? { snapshot, details: emptyHomeWidgetDetails() };
   const now = Date.now();
   // WidgetKit renders the newest entry at or before `now` and never rewinds, so
   // a frame whose date has already passed sits behind the current one and only

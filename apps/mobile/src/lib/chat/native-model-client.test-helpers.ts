@@ -9,10 +9,6 @@ import {
   type NativeModelEvent,
 } from './native-model-client';
 
-/**
- * A scripted native module and the request the native client tests send it.
- * Shared by the text and the tool tests beside this file.
- */
 export const AVAILABLE: NativeAvailability = {
   status: 'available',
   modelId: 'apple-system-language-model',
@@ -61,6 +57,9 @@ export function fakeBridge(
 export const request: ModelRequest = {
   model: 'system',
   maxTokens: 4096,
+  // One chat: every request of this exchange carries it, the way the harness
+  // passes the session id.
+  cacheKey: 'chat-a',
   tools: [
     {
       name: 'time',

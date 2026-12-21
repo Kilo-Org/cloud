@@ -1,9 +1,12 @@
 import { cli_sessions_v2, organization_memberships } from '@kilocode/db/schema';
+import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { logger } from '../logger.js';
 import {
   cloudAgentWorktreeIdSchema,
   MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE,
+  sessionIdSchema,
   validateKiloSdkMessagesCursor,
+  type CloudAgentRootSessionsPage,
 } from '@kilocode/session-ingest-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { TRPCError } from '@trpc/server';
@@ -12,20 +15,24 @@ import type {
   GetCloudAgentRootSessionMessagesParams,
   ListCloudAgentRootSessionsParams,
 } from '../session-ingest-binding.js';
-import {
-  fetchOrgIdForSession,
-  validateBalanceOnly,
-  type BalanceOnlyResult,
-} from '../balance-validation.js';
+import type { BalanceOnlyResult } from '../balance-validation.js';
 import type {
   QueueExecutionTurnCommand,
   SubmittedSessionMessageRequest,
   SessionMessageAdmissionResult,
 } from '../execution/types.js';
 import { getPgDb } from '../db/pg.js';
+import { listHostedRootSessions } from '../session-sync-root-sessions.js';
 import type { Env } from '../types.js';
-import { withDORetry } from '../utils/do-retry.js';
+import { sessionIngest } from '../session-ingest-auth.js';
+import type { HostedTenant } from '../hosted-tenant.js';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
+import { answerWithAdmission, type AnswerAdmissionOutcome } from '../session/answer-admission.js';
+import {
+  defaultValidatePromptBalance,
+  type PromptBalanceParams,
+} from '../session/prompt-balance.js';
 import {
   buildControlPlaneMessagePayload,
   ControlPlaneMessageInputError,
@@ -33,14 +40,10 @@ import {
 import { fetchSessionMetadata } from '../session/metadata.js';
 import { isControlSession } from '../session-identity.js';
 import type { SessionId } from '../types/ids.js';
-import type {
-  ControlPlaneSendResult,
-  SandboxSessionV2,
-} from '../control-plane/session/session-do.js';
+import type {} from '../control-plane/session/session-do.js';
 import type {
   ControlPlaneAnswerReply,
   ControlPlaneControlResult,
-  ControlPlaneDispatchResult,
 } from '../shared/control-plane-protocol.js';
 import { createMessageId } from '../session/message-id.js';
 import { interruptControlSession } from '../router/control-plane-session.js';
@@ -77,12 +80,22 @@ import {
   publicCloudAgentDirectory,
 } from './public-sdk-projection.js';
 import { openSystemFeedStream, SYSTEM_FEED_KILO_PATH } from './system-feed.js';
+import { decodeSessionHistoryCursor } from '../control-plane/session/history.js';
+import { readPublicV2History, validatePublicV2HistoryCursor } from './persisted-v2-history.js';
 
 export const KILO_FACADE_USER_ID_HEADER = 'x-kilo-facade-user-id';
 export const KILO_FACADE_AUTH_TOKEN_HEADER = 'x-kilo-facade-auth-token';
+/** A hosted CLI token's tenant: its organization id, or `personal`. Absent for other callers. */
+export const KILO_FACADE_TENANT_HEADER = 'x-kilo-facade-tenant';
 
 export const KILO_FACADE_GLOBAL_FEED_PATH = '/internal/kilo/global-feed';
 const HEARTBEAT_INTERVAL_MS = 10_000;
+/**
+ * How often a global subscriber re-lists its roots. The heartbeat stays at
+ * 10 s so a dead connection is noticed quickly, but the root list is a
+ * `SESSION_INGEST` RPC per subscriber; it does not need that cadence.
+ */
+export const GLOBAL_NATIVE_REFRESH_INTERVAL_MS = 30_000;
 const MAX_PUBLIC_GLOBAL_EVENT_QUEUE_SIZE = 64;
 const SLOW_SUBSCRIBER_ERROR = 'Global event subscriber fell behind';
 const SUPPORTED_SESSION_LIST_QUERY_PARAMS = new Set(['limit', 'start']);
@@ -117,6 +130,8 @@ type PublicSubscriber = {
   controller: ReadableStreamDefaultController<Uint8Array>;
   heartbeat: ReturnType<typeof setInterval>;
   scope: { kind: 'global' } | { kind: 'session'; kiloSessionId: string };
+  /** When the global root list was last refreshed from `SESSION_INGEST`. */
+  globalRefreshedAt?: number;
 };
 
 export type KiloFacadeNativeTailOpener = (params: {
@@ -147,19 +162,16 @@ export type KiloFacadeRequestDeps = {
     env: Env;
     userId: string;
     kiloSessionId: string;
+    tenant?: HostedTenant;
   }) => Promise<{ cloudAgentSessionId: string } | null>;
   admitPrompt?: (params: {
     env: Env;
+    ctx?: SecretsExecutionContext;
     userId: string;
     cloudAgentSessionId: string;
     request: SubmittedSessionMessageRequest;
   }) => Promise<SessionMessageAdmissionResult>;
-  validatePromptBalance?: (params: {
-    env: Env;
-    authToken: string;
-    userId: string;
-    cloudAgentSessionId: string;
-  }) => Promise<BalanceOnlyResult>;
+  validatePromptBalance?: (params: PromptBalanceParams) => Promise<BalanceOnlyResult>;
   interruptPrompt?: (params: {
     env: Env;
     userId: string;
@@ -184,12 +196,7 @@ export type KiloFacadeRequestDeps = {
    * Opens the bounded SSE system feed for an owned hosted session's
    * infrastructure lifecycle (preparation, Cloud status, sandbox status).
    */
-  systemFeed?: (params: {
-    env: Env;
-    userId: string;
-    cloudAgentSessionId: string;
-    kiloSessionId: string;
-  }) => Response;
+  systemFeed?: typeof openSystemFeedStream;
   globalEvents?: KiloFacadeGlobalEvents;
 };
 
@@ -233,11 +240,24 @@ function parseRootSessionRoute(kiloPath: string): {
 }
 
 function isSessionIngestKiloSessionId(kiloSessionId: string): boolean {
-  return kiloSessionId.startsWith('ses_') && kiloSessionId.length === 30;
+  return sessionIdSchema.safeParse(kiloSessionId).success;
 }
 
 function missingRootKiloSessionResponse(): Response {
   return facadeError(404, 'KILO_SESSION_NOT_FOUND', 'Cloud Agent root Kilo session was not found');
+}
+
+/**
+ * Projects a failed payer balance check. A payer scope the caller cannot reach
+ * reads as a hidden root, so it does not confirm that the session exists.
+ */
+function promptBalanceFailureResponse(
+  balance: Extract<BalanceOnlyResult, { success: false }>
+): Response {
+  if (balance.status === 404) return missingRootKiloSessionResponse();
+  const response = facadeError(balance.status, 'KILO_BALANCE_VALIDATION_FAILED', balance.message);
+  if (balance.status === 503) response.headers.set('Retry-After', '1');
+  return response;
 }
 
 function pendingSessionSnapshotResponse(): Response {
@@ -431,7 +451,7 @@ function parseSessionMessagesQuery(
         'Session messages before requires a positive limit'
       );
     }
-    if (!validateKiloSdkMessagesCursor(before)) {
+    if (!validateKiloSdkMessagesCursor(before) && !isV2HistoryCursor(before)) {
       return facadeError(
         400,
         'KILO_QUERY_INVALID',
@@ -441,6 +461,15 @@ function parseSessionMessagesQuery(
     params.before = before;
   }
   return params;
+}
+
+function isV2HistoryCursor(cursor: string): boolean {
+  try {
+    decodeSessionHistoryCursor(cursor);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function isExactSessionDetailRead(method: string, kiloPath: string, routePath: string): boolean {
@@ -555,18 +584,10 @@ async function readRequestJson(request: Request): Promise<ReadRequestJsonResult>
   }
 }
 
-async function defaultValidatePromptBalance(params: {
-  env: Env;
-  authToken: string;
-  userId: string;
-  cloudAgentSessionId: string;
-}): Promise<BalanceOnlyResult> {
-  const orgId = await fetchOrgIdForSession(params.env, params.userId, params.cloudAgentSessionId);
-  return validateBalanceOnly(params.authToken, orgId, params.env);
-}
-
 async function defaultAdmitPrompt(params: {
   env: Env;
+  /** The invocation's context, for a secret read's bundle revalidation. */
+  ctx?: SecretsExecutionContext;
   userId: string;
   cloudAgentSessionId: string;
   request: SubmittedSessionMessageRequest;
@@ -578,6 +599,7 @@ async function defaultAdmitPrompt(params: {
   try {
     payload = await buildControlPlaneMessagePayload({
       env: params.env,
+      ctx: params.ctx,
       userId: params.userId,
       sessionId,
       metadata,
@@ -594,16 +616,15 @@ async function defaultAdmitPrompt(params: {
       error: error instanceof ControlPlaneMessageInputError ? error.detail : 'Invalid message',
     };
   }
-  const result = await withDORetry<DurableObjectStub<SandboxSessionV2>, ControlPlaneSendResult>(
-    () => getSandboxSessionStub(params.env, params.userId, sessionId),
-    stub => stub.send(payload),
-    'send'
-  );
+  const result = await getSandboxSessionStub(params.env, params.userId, sessionId).send(payload);
   if (result.type === 'session-not-found') {
     return { success: false, code: 'NOT_FOUND', error: 'Session not found' };
   }
   if (result.type === 'queue-full') {
     return pendingQueueFullAdmissionFailure();
+  }
+  if (result.type === 'bot-runtime-stopped') {
+    return { success: false, code: 'FORBIDDEN', error: 'Bot runtime stopped' };
   }
   return {
     success: true,
@@ -616,6 +637,8 @@ async function defaultAdmitPrompt(params: {
 async function admitBasicPrompt(params: {
   request: Request;
   env: Env;
+  /** The invocation's context, for a secret read's bundle revalidation. */
+  ctx?: SecretsExecutionContext;
   userId: string;
   authToken?: string;
   cloudAgentSessionId: string;
@@ -645,12 +668,13 @@ async function admitBasicPrompt(params: {
   }
   const balance = await (params.deps?.validatePromptBalance ?? defaultValidatePromptBalance)({
     env: params.env,
+    ctx: params.ctx,
     authToken: params.authToken,
     userId: params.userId,
     cloudAgentSessionId: params.cloudAgentSessionId,
   });
   if (!balance.success) {
-    return facadeError(balance.status, 'KILO_BALANCE_VALIDATION_FAILED', balance.message);
+    return promptBalanceFailureResponse(balance);
   }
   const command = {
     turn: {
@@ -668,11 +692,17 @@ async function admitBasicPrompt(params: {
   try {
     return await preflightAndAdmitPromptMessage(
       { cloudAgentSessionId: params.cloudAgentSessionId, ...command },
-      { env: params.env, userId: params.userId, authToken: params.authToken },
+      {
+        env: params.env,
+        executionCtx: params.ctx,
+        userId: params.userId,
+        authToken: params.authToken,
+      },
       'kilo.prompt_async',
       () =>
         admitPrompt({
           env: params.env,
+          ctx: params.ctx,
           userId: params.userId,
           cloudAgentSessionId: params.cloudAgentSessionId,
           request,
@@ -686,6 +716,8 @@ async function admitBasicPrompt(params: {
 async function handlePromptAsyncMutation(params: {
   request: Request;
   env: Env;
+  /** The invocation's context, for a secret read's bundle revalidation. */
+  ctx?: SecretsExecutionContext;
   userId: string;
   authToken?: string;
   cloudAgentSessionId: string;
@@ -705,18 +737,16 @@ async function defaultInterruptPrompt(params: {
   env: Env;
   userId: string;
   cloudAgentSessionId: string;
-}): Promise<{ success: boolean; message?: string }> {
+}): Promise<Response> {
   const receipt = await interruptControlSession({
     env: params.env,
     ownerId: params.userId,
     sessionId: params.cloudAgentSessionId,
   });
-  return receipt?.state === 'rejected'
-    ? { success: false, message: receipt.message }
-    : {
-        success: receipt !== undefined,
-        ...(receipt ? {} : { message: 'No session work to interrupt' }),
-      };
+  if (receipt?.state === 'workspace-stop-retry') {
+    return facadeError(409, 'KILO_WORKSPACE_STOP_RETRY_REQUIRED', WORKSPACE_STOP_RETRY_MESSAGE);
+  }
+  return Response.json(true);
 }
 
 async function handleAbortMutation(params: {
@@ -725,7 +755,8 @@ async function handleAbortMutation(params: {
   cloudAgentSessionId: string;
   deps?: KiloFacadeRequestDeps;
 }): Promise<Response> {
-  await (params.deps?.interruptPrompt ?? defaultInterruptPrompt)({
+  if (params.deps?.interruptPrompt === undefined) return defaultInterruptPrompt(params);
+  await params.deps.interruptPrompt({
     env: params.env,
     userId: params.userId,
     cloudAgentSessionId: params.cloudAgentSessionId,
@@ -757,7 +788,7 @@ async function persistedSessionDetailResponse(params: {
   userId: string;
   kiloSessionId: string;
 }): Promise<Response> {
-  const snapshot = await params.env.SESSION_INGEST.getCloudAgentRootSessionSnapshot({
+  const snapshot = await sessionIngest(params.env).getCloudAgentRootSessionSnapshot({
     kiloUserId: params.userId,
     kiloSessionId: params.kiloSessionId,
   });
@@ -796,7 +827,7 @@ async function groupedPendingSessionDetailResponse(params: {
   kiloSessionId: string;
   cloudAgentSessionId: string;
 }): Promise<Response | null> {
-  const snapshot = await params.env.SESSION_INGEST.getCloudAgentRootSessionSnapshot({
+  const snapshot = await sessionIngest(params.env).getCloudAgentRootSessionSnapshot({
     kiloUserId: params.userId,
     kiloSessionId: params.kiloSessionId,
   });
@@ -890,10 +921,50 @@ async function persistedSessionMessagesResponse(params: {
   env: Env;
   userId: string;
   kiloSessionId: string;
+  cloudAgentSessionId: string;
   url: URL;
   query: Pick<GetCloudAgentRootSessionMessagesParams, 'limit' | 'before'>;
 }): Promise<Response> {
-  const result = await params.env.SESSION_INGEST.getCloudAgentRootSessionMessages({
+  let source;
+  try {
+    source = await getSandboxSessionStub(
+      params.env,
+      params.userId,
+      params.cloudAgentSessionId
+    ).getSessionHistorySource(params.kiloSessionId);
+  } catch {
+    return retryableSessionReadResponse();
+  }
+  if (source === null) return missingRootKiloSessionResponse();
+  if (source === 'v2') {
+    if (!validatePublicV2HistoryCursor(params))
+      return facadeError(
+        400,
+        'KILO_QUERY_INVALID',
+        'Session messages before is not a valid cursor'
+      );
+    const history = await readPublicV2History(params);
+    switch (history.kind) {
+      case 'not_found':
+        return missingRootKiloSessionResponse();
+      case 'retryable_failure':
+        return retryableSessionReadResponse();
+      case 'invalid_data':
+        return invalidPersistedSessionDataResponse('messages');
+      case 'too_large':
+        return transcriptTooLargeResponse();
+      case 'success':
+        return messagesPageResponse(
+          params.url,
+          history.messages,
+          history.nextCursor,
+          history.omittedItemCount
+        );
+    }
+  }
+  if (params.query.before !== undefined && !validateKiloSdkMessagesCursor(params.query.before))
+    return facadeError(400, 'KILO_QUERY_INVALID', 'Session messages before is not a valid cursor');
+  const result = await sessionIngest(params.env).getCloudAgentRootSessionMessages({
     kiloUserId: params.userId,
     kiloSessionId: params.kiloSessionId,
     ...params.query,
@@ -934,6 +1005,7 @@ function persistedSessionReadResponse(params: {
   env: Env;
   userId: string;
   kiloSessionId: string;
+  cloudAgentSessionId: string;
   url: URL;
   read: PersistedSessionRead;
 }): Promise<Response> {
@@ -967,11 +1039,13 @@ export async function defaultResolveRootSessionForKiloSession(params: {
   env: Env;
   userId: string;
   kiloSessionId: string;
+  tenant?: HostedTenant;
 }): Promise<{ cloudAgentSessionId: string } | null> {
-  return params.env.SESSION_INGEST.resolveCloudAgentRootSessionForKiloSession({
-    kiloUserId: params.userId,
-    kiloSessionId: params.kiloSessionId,
-  });
+  const lookup = { kiloUserId: params.userId, kiloSessionId: params.kiloSessionId };
+  const ingest = sessionIngest(params.env);
+  return params.tenant
+    ? ingest.resolveTenantCloudAgentRootSession(params.tenant.organizationId, lookup)
+    : ingest.resolveCloudAgentRootSessionForKiloSession(lookup);
 }
 
 /**
@@ -982,6 +1056,7 @@ export async function defaultResolveRootSessionForKiloSession(params: {
 async function resolvePublicEventTarget(params: {
   env: Env;
   userId: string;
+  tenant?: HostedTenant;
   deps?: KiloFacadeRequestDeps;
   url: URL;
 }): Promise<{ kiloSessionId: string; cloudAgentSessionId: string } | Response> {
@@ -1016,7 +1091,12 @@ async function resolvePublicEventTarget(params: {
   }
   const resolveRoot =
     params.deps?.resolveRootSessionForKiloSession ?? defaultResolveRootSessionForKiloSession;
-  const root = await resolveRoot({ env: params.env, userId: params.userId, kiloSessionId });
+  const root = await resolveRoot({
+    env: params.env,
+    userId: params.userId,
+    kiloSessionId,
+    tenant: params.tenant,
+  });
   if (!root) {
     return missingRootKiloSessionResponse();
   }
@@ -1029,12 +1109,14 @@ async function resolvePublicEventTarget(params: {
 async function eventStreamResponse(params: {
   request: Request;
   env: Env;
+  ctx?: SecretsExecutionContext;
   userId: string;
+  tenant?: HostedTenant;
   deps?: KiloFacadeRequestDeps;
   url: URL;
   kiloPath: string;
 }): Promise<Response | null> {
-  const { request, env, userId, deps, url, kiloPath } = params;
+  const { request, env, userId, tenant, deps, url, kiloPath } = params;
   if (kiloPath === '/global/event') {
     if (request.method !== 'GET') {
       return facadeError(501, 'KILO_ROUTE_UNSUPPORTED', 'Kilo facade route is not supported');
@@ -1044,6 +1126,13 @@ async function eventStreamResponse(params: {
         400,
         'KILO_EVENT_SELECTOR_UNSUPPORTED',
         'Global event selectors are not supported'
+      );
+    }
+    if (tenant !== undefined) {
+      return facadeError(
+        403,
+        'KILO_TENANT_GLOBAL_UNSUPPORTED',
+        'Global event stream is not available to a tenant-bound credential'
       );
     }
     const globalEvents = deps?.globalEvents;
@@ -1057,13 +1146,13 @@ async function eventStreamResponse(params: {
     if (request.method !== 'GET') {
       return facadeError(501, 'KILO_ROUTE_UNSUPPORTED', 'Kilo facade route is not supported');
     }
-    const target = await resolvePublicEventTarget({ env, userId, deps, url });
+    const target = await resolvePublicEventTarget({ env, userId, tenant, deps, url });
     if (target instanceof Response) {
       return target;
     }
-    const openSystemFeed = deps?.systemFeed ?? openSystemFeedStream;
-    return openSystemFeed({
+    return (deps?.systemFeed ?? openSystemFeedStream)({
       env,
+      ctx: params.ctx,
       userId,
       cloudAgentSessionId: target.cloudAgentSessionId,
       kiloSessionId: target.kiloSessionId,
@@ -1076,7 +1165,7 @@ async function eventStreamResponse(params: {
   if (request.method !== 'GET') {
     return facadeError(501, 'KILO_ROUTE_UNSUPPORTED', 'Kilo facade route is not supported');
   }
-  const target = await resolvePublicEventTarget({ env, userId, deps, url });
+  const target = await resolvePublicEventTarget({ env, userId, tenant, deps, url });
   if (target instanceof Response) {
     return target;
   }
@@ -1144,6 +1233,7 @@ async function readOwnedKiloSession(params: {
     env: params.env,
     userId: params.userId,
     kiloSessionId: params.kiloSessionId,
+    cloudAgentSessionId: params.cloudAgentSessionId,
     url: params.url,
     read: params.read,
   });
@@ -1152,15 +1242,28 @@ async function readOwnedKiloSession(params: {
 export async function handleKiloFacadeRequest(params: {
   request: Request;
   env: Env;
+  /** The invocation's context for background cleanup and secret bundle revalidation. */
+  ctx?: SecretsExecutionContext;
   userId: string;
+  /** A hosted CLI token's tenant; every session it reaches must belong to it. */
+  tenant?: HostedTenant;
   authToken?: string;
   deps?: KiloFacadeRequestDeps;
 }): Promise<Response> {
-  const { request, env, userId, authToken, deps } = params;
+  const { request, env, ctx, userId, tenant, authToken, deps } = params;
   const url = new URL(request.url);
   const kiloPath = kiloRelativePath(url.pathname);
 
-  const streamResponse = await eventStreamResponse({ request, env, userId, deps, url, kiloPath });
+  const streamResponse = await eventStreamResponse({
+    request,
+    env,
+    ctx,
+    userId,
+    tenant,
+    deps,
+    url,
+    kiloPath,
+  });
   if (streamResponse) {
     return streamResponse;
   }
@@ -1170,10 +1273,14 @@ export async function handleKiloFacadeRequest(params: {
     if (query instanceof Response) {
       return query;
     }
-    const sessions = await env.SESSION_INGEST.listCloudAgentRootSessions({
+    const sessions = await listHostedRootSessions(env, ctx, {
+      userId,
+      organizationId: tenant?.organizationId ?? null,
       ...query,
-      kiloUserId: userId,
     });
+    if (sessions === null) {
+      return Response.json({ error: 'Session Sync summaries are unavailable' }, { status: 503 });
+    }
     return Response.json(sessions.items.map(projectPublicListedSession));
   }
 
@@ -1187,22 +1294,26 @@ export async function handleKiloFacadeRequest(params: {
 
   const collectionNativeRoute = classifyNativeRoute(request.method, kiloPath, null);
   if (collectionNativeRoute?.kind === 'answering') {
-    const session = await resolveNativeRouteSession({ env, userId, deps, url });
+    const session = await resolveNativeRouteSession({ env, userId, tenant, deps, url });
     if (session instanceof Response) return session;
     return answerOwnedNativeInteraction({
       request,
       env,
+      ctx,
       userId,
+      authToken,
       cloudAgentSessionId: session.cloudAgentSessionId,
       route: collectionNativeRoute,
+      deps,
     });
   }
   if (collectionNativeRoute !== null) {
     return handleCollectionNativeRoute({
       request,
       env,
+      ctx,
       userId,
-      authToken,
+      tenant,
       deps,
       url,
       route: collectionNativeRoute,
@@ -1219,7 +1330,7 @@ export async function handleKiloFacadeRequest(params: {
 
   const resolveRoot =
     deps?.resolveRootSessionForKiloSession ?? defaultResolveRootSessionForKiloSession;
-  const root = await resolveRoot({ env, userId, kiloSessionId: route.kiloSessionId });
+  const root = await resolveRoot({ env, userId, kiloSessionId: route.kiloSessionId, tenant });
   if (!root) {
     return missingRootKiloSessionResponse();
   }
@@ -1237,9 +1348,12 @@ export async function handleKiloFacadeRequest(params: {
     return answerOwnedNativeInteraction({
       request,
       env,
+      ctx,
       userId,
+      authToken,
       cloudAgentSessionId: root.cloudAgentSessionId,
       route: sessionNativeRoute,
+      deps,
     });
   }
 
@@ -1247,6 +1361,7 @@ export async function handleKiloFacadeRequest(params: {
     return handleSessionNativeRoute({
       request,
       env,
+      ctx,
       userId,
       authToken,
       deps,
@@ -1281,6 +1396,7 @@ export async function handleKiloFacadeRequest(params: {
     return handlePromptAsyncMutation({
       request,
       env,
+      ctx,
       userId,
       authToken,
       cloudAgentSessionId: root.cloudAgentSessionId,
@@ -1341,7 +1457,9 @@ function nativeReadErrorResponse(outcome: NativeReadOutcome): Response {
           : 500;
     return facadeError(status, outcome.code, outcome.message);
   }
-  return Response.json(outcome.body);
+  return new Response(outcome.encodedBody, {
+    headers: { 'content-type': 'application/json' },
+  });
 }
 
 /**
@@ -1352,6 +1470,7 @@ function nativeReadErrorResponse(outcome: NativeReadOutcome): Response {
 async function resolveNativeRouteSession(params: {
   env: Env;
   userId: string;
+  tenant?: HostedTenant;
   deps?: KiloFacadeRequestDeps;
   url: URL;
 }): Promise<{ kiloSessionId: string; cloudAgentSessionId: string } | Response> {
@@ -1378,6 +1497,7 @@ async function resolveNativeRouteSession(params: {
     env: params.env,
     userId: params.userId,
     kiloSessionId,
+    tenant: params.tenant,
   });
   if (!root) return missingRootKiloSessionResponse();
   if (!isControlSession(root.cloudAgentSessionId)) return missingRootKiloSessionResponse();
@@ -1387,13 +1507,15 @@ async function resolveNativeRouteSession(params: {
 async function handleCollectionNativeRoute(params: {
   request: Request;
   env: Env;
+  /** The invocation's context, for a secret read's bundle revalidation. */
+  ctx?: SecretsExecutionContext;
   userId: string;
-  authToken?: string;
+  tenant?: HostedTenant;
   deps?: KiloFacadeRequestDeps;
   url: URL;
-  route: NativeSessionRoute;
+  route: Exclude<NativeSessionRoute, { kind: 'answering' }>;
 }): Promise<Response> {
-  const { request, env, userId, deps, route } = params;
+  const { env, userId, deps, route } = params;
   const session = await resolveNativeRouteSession(params);
   if (session instanceof Response) return session;
 
@@ -1412,22 +1534,14 @@ async function handleCollectionNativeRoute(params: {
     });
     return nativeReadErrorResponse(outcome);
   }
-  if (route.kind === 'answering') {
-    const body = await parseNativeAnswerBody(request, route);
-    if (!body.ok) return facadeError(body.status, body.code, body.message);
-    return answerHostedNativeInteraction({
-      env,
-      userId,
-      cloudAgentSessionId: session.cloudAgentSessionId,
-      reply: body.reply,
-    });
-  }
   return facadeError(501, 'KILO_ROUTE_UNSUPPORTED', 'Kilo facade route is not supported');
 }
 
 async function handleSessionNativeRoute(params: {
   request: Request;
   env: Env;
+  /** The invocation's context, for a secret read's bundle revalidation. */
+  ctx?: SecretsExecutionContext;
   userId: string;
   authToken?: string;
   deps?: KiloFacadeRequestDeps;
@@ -1436,7 +1550,8 @@ async function handleSessionNativeRoute(params: {
   cloudAgentSessionId: string;
   route: NativeSessionRoute;
 }): Promise<Response> {
-  const { request, env, userId, deps, url, kiloSessionId, cloudAgentSessionId, route } = params;
+  const { request, env, ctx, userId, deps, url, kiloSessionId, cloudAgentSessionId, route } =
+    params;
   const selectorResponse = validateIdScopedSelectors(url, kiloSessionId, new Set());
   if (selectorResponse) return selectorResponse;
 
@@ -1462,6 +1577,7 @@ async function handleSessionNativeRoute(params: {
   if (!body.ok) return facadeError(body.status, body.code, body.message);
   return admitHostedCommand({
     env,
+    ctx,
     userId,
     authToken: params.authToken,
     cloudAgentSessionId,
@@ -1473,30 +1589,43 @@ async function handleSessionNativeRoute(params: {
 async function answerOwnedNativeInteraction(params: {
   request: Request;
   env: Env;
+  /** The invocation's context, for a secret read's bundle revalidation. */
+  ctx?: SecretsExecutionContext;
   userId: string;
+  authToken?: string;
   cloudAgentSessionId: string;
   route: Extract<NativeSessionRoute, { kind: 'answering' }>;
+  deps?: KiloFacadeRequestDeps;
 }): Promise<Response> {
   const body = await parseNativeAnswerBody(params.request, params.route);
   if (!body.ok) return facadeError(body.status, body.code, body.message);
   return answerHostedNativeInteraction({
     env: params.env,
+    ctx: params.ctx,
     userId: params.userId,
+    ...(params.authToken === undefined ? {} : { authToken: params.authToken }),
     cloudAgentSessionId: params.cloudAgentSessionId,
     reply: body.reply,
+    ...(params.deps === undefined ? {} : { deps: params.deps }),
   });
 }
 
 /**
  * Questions and permissions route through the Session DO's answer path, which
  * names the route itself and validates membership of the pending set. A stale
- * runtime id or a sibling attachment therefore cannot answer anything.
+ * runtime id or a sibling attachment therefore cannot answer anything. An
+ * answer that would become a new turn is preflighted here, with the caller's
+ * verified bearer, exactly like a prompt.
  */
 async function answerHostedNativeInteraction(params: {
   env: Env;
+  /** The invocation's context, for a secret read's bundle revalidation. */
+  ctx?: SecretsExecutionContext;
   userId: string;
+  authToken?: string;
   cloudAgentSessionId: string;
   reply: Extract<NativeSessionRoute, { kind: 'answering' }>['reply'];
+  deps?: KiloFacadeRequestDeps;
 }): Promise<Response> {
   const payload: ControlPlaneAnswerReply =
     params.reply.action === 'question.reply'
@@ -1508,19 +1637,64 @@ async function answerHostedNativeInteraction(params: {
             permissionId: params.reply.permissionId,
             response: params.reply.response,
           };
-  const result = await withDORetry<DurableObjectStub<SandboxSessionV2>, ControlPlaneDispatchResult>(
-    () => getSandboxSessionStub(params.env, params.userId, params.cloudAgentSessionId),
-    stub => stub.answer({ sessionId: params.cloudAgentSessionId, reply: payload }),
-    'answer'
-  );
-  if (result === 'not_connected') {
-    return facadeError(
-      409,
-      'KILO_INTERACTION_UNAVAILABLE',
-      'The session does not wait on this interaction'
-    );
+  let outcome: AnswerAdmissionOutcome;
+  try {
+    outcome = await answerWithAdmission({
+      env: params.env,
+      ctx: params.ctx,
+      userId: params.userId,
+      ...(params.authToken === undefined ? {} : { authToken: params.authToken }),
+      cloudAgentSessionId: params.cloudAgentSessionId,
+      reply: payload,
+      ...(params.deps?.validatePromptBalance === undefined
+        ? {}
+        : { deps: { validatePromptBalance: params.deps.validatePromptBalance } }),
+    });
+  } catch (error) {
+    return promptPreflightError(error);
   }
-  return Response.json(true);
+  if (outcome.outcome === 'sent') return Response.json(true);
+  if (outcome.outcome === 'balance') {
+    // Same projection a prompt uses, so one payer scope failure reads the same
+    // on every mutation of the session.
+    return promptBalanceFailureResponse({
+      success: false,
+      status: outcome.status,
+      message: outcome.message,
+    });
+  }
+  if (outcome.outcome === 'not_found') {
+    return missingRootKiloSessionResponse();
+  }
+  if (outcome.outcome === 'unavailable') {
+    return facadeError(500, 'KILO_FACADE_UNAVAILABLE', 'Durable prompt admission is unavailable');
+  }
+  if (outcome.outcome === 'queue-full') {
+    // The same retryable capacity refusal a prompt reports.
+    return facadeError(429, 'KILO_PROMPT_QUEUE_FULL', pendingQueueFullAdmissionFailure().error);
+  }
+  if (outcome.outcome === 'invalid') {
+    // The reply carries nothing to send. The interaction still waits, so a
+    // distinct 400 keeps a client from reading it as a dead interaction.
+    return facadeError(400, 'KILO_ANSWER_INVALID', 'The answer carries no text; reply again');
+  }
+  if (outcome.outcome === 'retryable') {
+    // The interaction still waits, but the session moved on, so the same reply
+    // is admitted once it settles again. A distinct code keeps a client from
+    // reading a retry as a dead interaction.
+    const response = facadeError(
+      409,
+      'KILO_ANSWER_RETRY_REQUIRED',
+      'The session moved on; send the answer again'
+    );
+    response.headers.set('Retry-After', '1');
+    return response;
+  }
+  return facadeError(
+    409,
+    'KILO_INTERACTION_UNAVAILABLE',
+    'The session does not wait on this interaction'
+  );
 }
 
 /**
@@ -1530,6 +1704,8 @@ async function answerHostedNativeInteraction(params: {
  */
 async function admitHostedCommand(params: {
   env: Env;
+  /** The invocation's context, for a secret read's bundle revalidation. */
+  ctx?: SecretsExecutionContext;
   userId: string;
   authToken?: string;
   cloudAgentSessionId: string;
@@ -1541,12 +1717,13 @@ async function admitHostedCommand(params: {
   }
   const balance = await (params.deps?.validatePromptBalance ?? defaultValidatePromptBalance)({
     env: params.env,
+    ctx: params.ctx,
     authToken: params.authToken,
     userId: params.userId,
     cloudAgentSessionId: params.cloudAgentSessionId,
   });
   if (!balance.success) {
-    return facadeError(balance.status, 'KILO_BALANCE_VALIDATION_FAILED', balance.message);
+    return promptBalanceFailureResponse(balance);
   }
   const messageId = params.body.messageID ?? createMessageId();
   const command = {
@@ -1571,11 +1748,17 @@ async function admitHostedCommand(params: {
   try {
     admission = await preflightAndAdmitPromptMessage(
       { cloudAgentSessionId: params.cloudAgentSessionId, ...command },
-      { env: params.env, userId: params.userId, authToken: params.authToken },
+      {
+        env: params.env,
+        executionCtx: params.ctx,
+        userId: params.userId,
+        authToken: params.authToken,
+      },
       'kilo.command',
       () =>
         admitPrompt({
           env: params.env,
+          ctx: params.ctx,
           userId: params.userId,
           cloudAgentSessionId: params.cloudAgentSessionId,
           request,
@@ -1597,6 +1780,41 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
   /** Per subscriber, one live-only tail for every owned control root. */
   private readonly globalNativeTails = new Map<string, Map<string, { close(): void }>>();
   private readonly globalRefreshes = new Map<string, Promise<void>>();
+  /**
+   * One successful global root page for this facade's user, reused for one refresh window.
+   * Subscribers refresh every `GLOBAL_NATIVE_REFRESH_INTERVAL_MS`, and the page spans the personal
+   * index plus every accessible organization, so the fans-out read is shared instead of repeated
+   * per subscriber. A failed read is not cached, so the next refresh retries it.
+   */
+  private globalRootPage: {
+    userId: string;
+    readAt: number;
+    page: CloudAgentRootSessionsPage;
+  } | null = null;
+
+  private async readGlobalRootPage(
+    userId: string
+  ): Promise<{ page: CloudAgentRootSessionsPage; readAt: number } | null> {
+    const now = Date.now();
+    const cached = this.globalRootPage;
+    if (
+      cached !== null &&
+      cached.userId === userId &&
+      now - cached.readAt < GLOBAL_NATIVE_REFRESH_INTERVAL_MS
+    ) {
+      return { page: cached.page, readAt: cached.readAt };
+    }
+    const page = await listHostedRootSessions(this.env, undefined, {
+      userId,
+      // An unbound subscriber tails every root it can reach, as the retired reader did. Each
+      // bound request stays scoped to its tenant.
+      organizationId: undefined,
+      limit: 100,
+    });
+    if (page === null) return null;
+    this.globalRootPage = { userId, readAt: now, page };
+    return { page, readAt: now };
+  }
 
   async fetch(request: Request): Promise<Response> {
     const userId = request.headers.get(KILO_FACADE_USER_ID_HEADER);
@@ -1604,11 +1822,16 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
       return facadeError(401, 'UNAUTHENTICATED', 'Missing authenticated user context');
     }
     const authToken = request.headers.get(KILO_FACADE_AUTH_TOKEN_HEADER) ?? undefined;
+    const tenant = request.headers.get(KILO_FACADE_TENANT_HEADER);
 
     return handleKiloFacadeRequest({
       request,
       env: this.env,
+      ctx: this.ctx,
       userId,
+      ...(tenant === null
+        ? {}
+        : { tenant: { organizationId: tenant === 'personal' ? null : tenant } }),
       authToken,
       deps: { globalEvents: this },
     });
@@ -1641,9 +1864,11 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
     event: PublicCloudAgentExtensionEvent;
   }): Promise<void> {
     if (input.organizationId) {
-      const sessionIngest = this.env.SESSION_INGEST;
-      if (!sessionIngest) return;
-      const resolved = await sessionIngest.resolveCloudAgentRootSessionForKiloSession({
+      if (!this.env.SESSION_INGEST) return;
+      const resolved = await sessionIngest(
+        this.env,
+        this.ctx
+      ).resolveCloudAgentRootSessionForKiloSession({
         kiloUserId: input.kiloUserId,
         kiloSessionId: input.kiloSessionId,
       });
@@ -1678,13 +1903,21 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
             scope,
             heartbeat: setInterval(() => {
               if (globalUserId !== undefined) {
-                this.ctx.waitUntil(
-                  this.refreshGlobalNativeTails(
-                    subscriberId,
-                    globalUserId,
-                    openNativeTail ?? defaultOpenNativeTail
-                  )
-                );
+                const now = Date.now();
+                const refreshedAt = subscriber.globalRefreshedAt;
+                if (
+                  refreshedAt === undefined ||
+                  now - refreshedAt >= GLOBAL_NATIVE_REFRESH_INTERVAL_MS
+                ) {
+                  subscriber.globalRefreshedAt = now;
+                  this.ctx.waitUntil(
+                    this.refreshGlobalNativeTails(
+                      subscriberId,
+                      globalUserId,
+                      openNativeTail ?? defaultOpenNativeTail
+                    )
+                  );
+                }
               }
               if (this.nativeWaiters.has(subscriberId)) return;
               this.sendCommentToSubscriber(subscriberId, 'heartbeat');
@@ -1694,6 +1927,7 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
           if (globalUserId === undefined) {
             this.sendToSubscriber(subscriberId, publicConnectionEvent());
           } else {
+            subscriber.globalRefreshedAt = Date.now();
             this.ctx.waitUntil(
               this.refreshGlobalNativeTails(
                 subscriberId,
@@ -1880,12 +2114,14 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
     openNativeTail: KiloFacadeNativeTailOpener
   ): Promise<void> {
     if (!this.subscribers.has(subscriberId)) return;
-    const sessionIngest = this.env.SESSION_INGEST;
-    if (!sessionIngest) return;
-    const { items: roots } = await sessionIngest.listCloudAgentRootSessions({
-      kiloUserId: userId,
-      limit: 100,
-    });
+    const read = await this.readGlobalRootPage(userId);
+    // An unavailable list must not close a live tail: keep what the subscriber already has.
+    if (read === null) return;
+    // Schedule the next refresh from when this page was read, so a page served from the cache
+    // does not stretch one refresh window into two for a newly connected subscriber.
+    const subscriber = this.subscribers.get(subscriberId);
+    if (subscriber !== undefined) subscriber.globalRefreshedAt = read.readAt;
+    const roots = read.page.items;
     if (!this.subscribers.has(subscriberId)) return;
     let tails = this.globalNativeTails.get(subscriberId);
     if (tails === undefined) {

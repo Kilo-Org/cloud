@@ -96,6 +96,58 @@ describe('applySessionStatusUpdated', () => {
     ).toBe('permission');
   });
 
+  it('ignores a dated transition older than the cached row', () => {
+    const current = [
+      makeCached({
+        id: 'a',
+        status: 'running',
+        statusUpdatedAt: '2026-12-03T20:55:30.000Z',
+      }),
+    ];
+
+    const result = applySessionStatusUpdated(current, {
+      sessionId: 'a',
+      status: 'question',
+      statusUpdatedAt: '2026-12-03T20:55:26.000Z',
+    });
+
+    expect(result).toEqual(current);
+    expect(result[0]?.status).toBe('running');
+  });
+
+  it('applies a dated transition newer than the cached row', () => {
+    const current = [
+      makeCached({
+        id: 'a',
+        status: 'running',
+        statusUpdatedAt: '2026-12-03T20:55:26.000Z',
+      }),
+    ];
+
+    const result = applySessionStatusUpdated(current, {
+      sessionId: 'a',
+      status: 'question',
+      statusUpdatedAt: '2026-12-03T20:55:30.000Z',
+    });
+
+    expect(result[0]?.status).toBe('question');
+    expect(result[0]?.statusUpdatedAt).toBe('2026-12-03T20:55:30.000Z');
+  });
+
+  it('applies an undated transition over a dated row as before', () => {
+    const current = [
+      makeCached({
+        id: 'a',
+        status: 'running',
+        statusUpdatedAt: '2026-12-03T20:55:30.000Z',
+      }),
+    ];
+
+    expect(applySessionStatusUpdated(current, { sessionId: 'a', status: 'idle' })[0]?.status).toBe(
+      'idle'
+    );
+  });
+
   it('ignores unknown session ids', () => {
     const current = [makeCached({ id: 'a', status: 'question' })];
     const result = applySessionStatusUpdated(current, { sessionId: 'other', status: 'idle' });

@@ -14,6 +14,14 @@ const GooglePlayNotificationBodySchema = z.object({
   }),
 });
 
+// Lazily constructed so module import order doesn't matter for tests mocking OAuth2Client,
+// and so the client's built-in OIDC certificate cache is reused across requests.
+let oauth2Client: OAuth2Client | undefined;
+function getOAuth2Client(): OAuth2Client {
+  oauth2Client ??= new OAuth2Client();
+  return oauth2Client;
+}
+
 async function verifyGooglePlayRtdnToken(idToken: string): Promise<void> {
   const audience = getEnvVariable('GOOGLE_PLAY_RTDN_PUSH_AUDIENCE');
   if (!audience) {
@@ -23,8 +31,7 @@ async function verifyGooglePlayRtdnToken(idToken: string): Promise<void> {
   if (!expectedEmail) {
     throw new Error('GOOGLE_PLAY_RTDN_PUSH_SERVICE_ACCOUNT_EMAIL is not set');
   }
-  const client = new OAuth2Client();
-  const ticket = await client.verifyIdToken({ idToken, audience });
+  const ticket = await getOAuth2Client().verifyIdToken({ idToken, audience });
   const payload = ticket.getPayload();
   if (!payload?.email || payload.email_verified !== true) {
     throw new Error('Play RTDN push token email is not verified');

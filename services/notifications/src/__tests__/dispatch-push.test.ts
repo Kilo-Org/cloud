@@ -1,12 +1,13 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { getTableName } from 'drizzle-orm';
-import type { DispatchPushInput, PushData } from '@kilocode/notifications';
+import { DrizzleQueryError, getTableName } from 'drizzle-orm';
+import type { DispatchPushInput, DispatchPushOutcome, PushData } from '@kilocode/notifications';
 
+import { diagnosticMessageAcrossRpc } from '../lib/diagnostic-error';
 import { sendPushNotifications } from '../lib/expo-push';
 import { setPushSinkModeForTesting } from '../lib/push-sink';
 import * as dbClient from '@kilocode/db/client';
-import type { NotificationChannelDO } from '../dos/NotificationChannelDO';
+import { NotificationChannelDO } from '../dos/NotificationChannelDO';
 
 vi.mock('../lib/expo-push', () => ({
   sendPushNotifications: vi.fn(async () => ({
@@ -17,9 +18,21 @@ vi.mock('../lib/expo-push', () => ({
 }));
 
 type DbState = {
-  tokens: { user_id: string; token: string; app_version?: string | null; locale?: string | null }[];
+  tokens: {
+    user_id: string;
+    token: string;
+    id?: string;
+    updatedAt?: string;
+    app_version?: string | null;
+    locale?: string | null;
+    uts_sid?: string | null;
+  }[];
   staleTokensToDelete?: string[];
   deleteCalls?: number;
+  /** When set, every delete throws this error. */
+  deleteError?: Error;
+  /** When set, the `user_push_tokens` read throws this error. */
+  tokenLookupError?: Error;
   // When set, the `user_notification_preferences` read returns this value.
   // When unset, the read returns an absent row (treated as 'generic').
   previews?: 'generic' | 'full';
@@ -42,10 +55,14 @@ function installDbMock(state: DbState) {
         const readRows = async () => {
           const tableName = getTableName(table);
           if (tableName === 'user_push_tokens') {
+            if (state.tokenLookupError) throw state.tokenLookupError;
             return state.tokens.map(t => ({
+              id: t.id ?? `id-${t.token}`,
               token: t.token,
               app_version: t.app_version ?? null,
               locale: t.locale ?? null,
+              utsSid: t.uts_sid ?? null,
+              updatedAt: t.updatedAt ?? '1700000000.5',
             }));
           }
           if (tableName === 'user_notification_preferences') {
@@ -86,6 +103,7 @@ function installDbMock(state: DbState) {
     }),
     delete: () => ({
       where: async () => {
+        if (state.deleteError) throw state.deleteError;
         state.deleteCalls = (state.deleteCalls ?? 0) + 1;
         const staleTokens = new Set(state.staleTokensToDelete ?? []);
         state.tokens = state.tokens.filter(row => !staleTokens.has(row.token));
@@ -105,7 +123,7 @@ const baseInput = (over: Partial<DispatchPushInput> = {}): DispatchPushInput => 
   push: {
     title: 'T',
     body: 'B',
-    data: { type: 'chat.message', sandboxId: 'sb1', conversationId: 'conv1', messageId: 'm1' },
+    data: { type: 'cloud_agent_session', cliSessionId: 'ses_1', category: 'attention' },
     sound: 'default',
     priority: 'high',
   },
@@ -115,6 +133,14 @@ const baseInput = (over: Partial<DispatchPushInput> = {}): DispatchPushInput => 
 function getDO(name = 'user-1') {
   const id = env.NOTIFICATION_CHANNEL_DO.idFromName(name);
   return env.NOTIFICATION_CHANNEL_DO.get(id);
+}
+
+// Mark legacy migration complete so cleanup alarm assertions verify the push
+// path itself rather than the empty-source migration marker's alarm.
+async function markMigrated(stub: DurableObjectStub<NotificationChannelDO>) {
+  await runInDurableObject(stub, async (_inst, state) => {
+    await state.storage.put('meta:migrated_v1', { state: 'done' });
+  });
 }
 
 afterEach(() => {
@@ -144,6 +170,7 @@ describe('NotificationChannelDO.dispatchPush', () => {
       .mockResolvedValueOnce(true)
       .mockResolvedValueOnce(false);
     const stub = getDO('user-suppressed-idem');
+    await markMigrated(stub);
     const input = baseInput({
       userId: 'user-suppressed-idem',
       idempotencyKey: 'k-suppressed-idem',
@@ -238,7 +265,9 @@ describe('NotificationChannelDO.dispatchPush', () => {
 
   it('delivers and increments badges when presence lookup rejects', async () => {
     installDbMock({ tokens: [{ user_id: 'u', token: 'tok1' }] });
-    vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockRejectedValueOnce(new Error('rpc down'));
+    vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockRejectedValueOnce(
+      new Error('rpc down for user-presence-fail-open')
+    );
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const stub = getDO('user-presence-fail-open');
 
@@ -256,7 +285,7 @@ describe('NotificationChannelDO.dispatchPush', () => {
         {
           presenceContext: '/presence/kiloclaw/sb1/conv1',
           badgeBucket: 'conv1',
-          error: 'rpc down',
+          error: 'notifications_presence_lookup_failed (Error)',
         }
       );
       expect(sendPushNotifications).toHaveBeenCalledOnce();
@@ -442,6 +471,116 @@ describe('NotificationChannelDO.dispatchPush', () => {
     expect(dbState.deleteCalls).toBe(1);
   });
 
+  // A database error's message is the SQL plus its params: here, the push token.
+  const staleCleanupError = new DrizzleQueryError(
+    'delete from "user_push_tokens" where "user_push_tokens"."token" in ($1)',
+    ['ExponentPushToken[stale-secret]'],
+    new Error('connection reset')
+  );
+
+  it('throws only a fixed label when stale push token cleanup fails', async () => {
+    installDbMock({
+      tokens: [{ user_id: 'user-stale-cleanup-fails', token: 'ExponentPushToken[stale-secret]' }],
+      deleteError: staleCleanupError,
+    });
+    vi.mocked(sendPushNotifications).mockResolvedValueOnce({
+      ticketTokenPairs: [],
+      staleTokens: ['ExponentPushToken[stale-secret]'],
+      ticketErrors: [],
+    });
+    const stub = getDO('user-stale-cleanup-fails');
+
+    const failure = await stub
+      .dispatchPush(
+        baseInput({ userId: 'user-stale-cleanup-fails', idempotencyKey: 'k-stale-cleanup-fails' })
+      )
+      .then(
+        () => null,
+        (error: unknown) => error
+      );
+
+    expect(failure).toBeInstanceOf(Error);
+    const message = failure instanceof Error ? failure.message : '';
+    expect(message).toBe('notifications_stale_push_token_cleanup_failed (DrizzleQueryError)');
+    expect(message).not.toContain('stale-secret');
+    expect(diagnosticMessageAcrossRpc('expo_send', failure)).toBe(
+      'notifications_stale_push_token_cleanup_failed (DrizzleQueryError)'
+    );
+    // Still thrown, so the dispatch stays retryable from its badge-time marker.
+    const stored = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.get<{ stage: string }>('idem:k-stale-cleanup-fails')
+    );
+    expect(stored).toMatchObject({ stage: 'pending' });
+  });
+
+  it('reports and repairs a failed accepted stale cleanup with fixed labels only', async () => {
+    installDbMock({
+      tokens: [
+        { user_id: 'user-accepted-cleanup-fails', token: 'tok-accepted' },
+        { user_id: 'user-accepted-cleanup-fails', token: 'ExponentPushToken[stale-secret]' },
+      ],
+      deleteError: staleCleanupError,
+    });
+    vi.mocked(sendPushNotifications).mockResolvedValueOnce({
+      ticketTokenPairs: [{ ticketId: 'ticket-accepted', token: 'tok-accepted' }],
+      staleTokens: ['ExponentPushToken[stale-secret]'],
+      ticketErrors: [],
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const stub = getDO('user-accepted-cleanup-fails');
+    const expected =
+      'Accepted push bookkeeping failed: notifications_stale_push_token_cleanup_failed (DrizzleQueryError)';
+
+    const result = await stub.dispatchPush(
+      baseInput({
+        userId: 'user-accepted-cleanup-fails',
+        badge: null,
+        idempotencyKey: 'k-accepted-cleanup-fails',
+      })
+    );
+    await runInDurableObject(stub, async instance => {
+      await (instance as unknown as { alarm: () => Promise<void> }).alarm();
+    });
+
+    expect(result).toEqual({ kind: 'failed', error: expected });
+    expect(warn).toHaveBeenCalledWith('Accepted push bookkeeping repair failed', {
+      error: expected,
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('stale-secret');
+    expect(sendPushNotifications).toHaveBeenCalledOnce();
+    const stored = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.get<{ stage: string }>('idem:k-accepted-cleanup-fails')
+    );
+    expect(stored).toMatchObject({ stage: 'accepted' });
+    warn.mockRestore();
+  });
+
+  it('throws only a fixed label when the push token lookup fails', async () => {
+    installDbMock({
+      tokens: [],
+      tokenLookupError: new DrizzleQueryError(
+        'select "token" from "user_push_tokens" where "user_push_tokens"."user_id" = $1',
+        ['lookup-secret-param'],
+        new Error('timeout')
+      ),
+    });
+
+    const failure = await getDO('user-lookup-fails')
+      .dispatchPush(baseInput({ userId: 'user-lookup-fails', idempotencyKey: 'k-lookup-fails' }))
+      .then(
+        () => null,
+        (error: unknown) => error
+      );
+
+    expect(failure).toBeInstanceOf(Error);
+    const message = failure instanceof Error ? failure.message : '';
+    expect(message).toBe('notifications_push_token_lookup_failed (DrizzleQueryError)');
+    expect(message).not.toContain('lookup-secret-param');
+    expect(diagnosticMessageAcrossRpc('expo_send', failure)).toBe(
+      'notifications_push_token_lookup_failed (DrizzleQueryError)'
+    );
+  });
+
   it('records accepted ticket history despite mixed errors and replay', async () => {
     const state: DbState = {
       tokens: [
@@ -474,7 +613,7 @@ describe('NotificationChannelDO.dispatchPush', () => {
     expect(state.historyInserts).toHaveLength(1);
     expect(state.historyInserts?.[0]).toMatchObject({
       user_id: 'user-partial-ticket-error',
-      push_type: 'chat.message',
+      push_type: 'cloud_agent_session',
       idempotency_key: 'k-partial-ticket-error',
     });
 
@@ -487,7 +626,16 @@ describe('NotificationChannelDO.dispatchPush', () => {
     const [[messages]] = vi.mocked(sendPushNotifications).mock.calls;
     expect(messages.map(message => message.to)).toEqual(['tok-accepted', 'tok-rate-limited']);
     expect(receiptSpy).toHaveBeenCalledWith(
-      { ticketTokenPairs: [{ ticketId: 'ticket-accepted', token: 'tok-accepted' }] },
+      {
+        ticketTokenPairs: [
+          {
+            registrationId: 'id-tok-accepted',
+            registrationUpdatedAt: '1700000000.5',
+            ticketId: 'ticket-accepted',
+            token: 'tok-accepted',
+          },
+        ],
+      },
       { delaySeconds: 900 }
     );
     await expect(stub.listNonZeroBuckets()).resolves.toEqual([
@@ -609,7 +757,7 @@ describe('NotificationChannelDO.dispatchPush', () => {
 
     expect(firstResult).toEqual({
       kind: 'failed',
-      error: 'Accepted push bookkeeping failed: receipt queue unavailable',
+      error: 'Accepted push bookkeeping failed: notifications_receipt_enqueue_failed (Error)',
     });
     expect(retryResult).toEqual({ kind: 'duplicate' });
     expect(sendPushNotifications).toHaveBeenCalledOnce();
@@ -656,11 +804,13 @@ describe('NotificationChannelDO.dispatchPush', () => {
     const stub = getDO('user-alarm-setup-fail');
 
     const result = await runInDurableObject(stub, async (instance, state) => {
+      // Mark legacy migration complete so the injected setAlarm failure lands on
+      // the push bookkeeping path rather than the empty-source migration marker.
+      await state.storage.put('meta:migrated_v1', { state: 'done' });
       const originalSetAlarm = state.storage.setAlarm.bind(state.storage);
       vi.spyOn(state.storage, 'setAlarm')
         .mockRejectedValueOnce(new Error('alarm unavailable'))
         .mockImplementation(originalSetAlarm);
-
       return instance.dispatchPush(
         baseInput({
           userId: 'user-alarm-setup-fail',
@@ -677,6 +827,25 @@ describe('NotificationChannelDO.dispatchPush', () => {
       state.storage.get<{ stage: string; ts: number }>('idem:k-alarm-setup-fail')
     );
     expect(stored).toMatchObject({ stage: 'delivered' });
+  });
+
+  it('reports a rejected Expo access token by its allowlisted code and status only', async () => {
+    installDbMock({ tokens: [{ user_id: 'user-expo-unauthorized', token: 'tok1' }] });
+    vi.mocked(sendPushNotifications).mockRejectedValueOnce(
+      Object.assign(new Error('bearer secret-access-token is not valid'), {
+        code: 'UNAUTHORIZED',
+        statusCode: 401,
+      })
+    );
+
+    const result = await getDO('user-expo-unauthorized').dispatchPush(
+      baseInput({ userId: 'user-expo-unauthorized', idempotencyKey: 'k-expo-unauthorized' })
+    );
+
+    expect(result).toEqual({
+      kind: 'failed',
+      error: 'notifications_expo_send_failed (Error; expo_code=UNAUTHORIZED; status=401)',
+    });
   });
 
   it('does not write idempotency key on Expo failure', async () => {
@@ -737,6 +906,7 @@ describe('NotificationChannelDO.dispatchPush', () => {
     vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockResolvedValue(false);
     vi.mocked(sendPushNotifications).mockRejectedValueOnce(new Error('boom'));
     const stub = getDO('user-pending-alarm');
+    await markMigrated(stub);
 
     const result = await stub.dispatchPush(baseInput({ idempotencyKey: 'k-pending-alarm' }));
     expect(result.kind).toBe('failed');
@@ -777,6 +947,7 @@ describe('NotificationChannelDO.dispatchPush', () => {
     installDbMock({ tokens: [{ user_id: 'u', token: 'tok1' }] });
     vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockResolvedValue(false);
     const stub = getDO('user-alarm');
+    await markMigrated(stub);
 
     await stub.dispatchPush(baseInput({ idempotencyKey: 'k-alarm-1' }));
     const firstAlarm = await runInDurableObject(stub, (_inst, state) => state.storage.getAlarm());
@@ -967,6 +1138,7 @@ describe('NotificationChannelDO.dispatchPush — agent rate limit', () => {
     installDbMock({ tokens: [{ user_id: 'user-rl-alarm', token: 'tok1' }] });
     vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockResolvedValue(false);
     const stub = getDO('user-rl-alarm');
+    await markMigrated(stub);
 
     const firstAlarmBefore = await runInDurableObject(stub, (_inst, state) =>
       state.storage.getAlarm()
@@ -1070,6 +1242,7 @@ describe('NotificationChannelDO.dispatchPush — local push sink', () => {
     installDbMock({ tokens: [{ user_id: 'user-sink-on', token: 'tok-real' }] });
     vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockResolvedValue(false);
     const stub = getDO('user-sink-on');
+    await markMigrated(stub);
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const idemKey = 'agent-notification:ses_sink:n-sink-1';
 
@@ -1338,32 +1511,6 @@ describe('NotificationChannelDO preview mode and channel', () => {
     }
   );
 
-  it('adds channelId and time-sensitive level to every chat message', async () => {
-    installDbMock({
-      tokens: [
-        { user_id: 'user-chan', token: 'tok1', app_version: '1.0.12' },
-        { user_id: 'user-chan', token: 'tok2', app_version: '1.0.12' },
-      ],
-    });
-    const stub = getDO('user-chan');
-    const result = await stub.dispatchPush(
-      baseInput({ userId: 'user-chan', idempotencyKey: 'k-chan' })
-    );
-    expect(result.kind).toBe('delivered');
-    const [[messages]] = vi.mocked(sendPushNotifications).mock.calls;
-    expect(messages).toHaveLength(2);
-    for (const message of messages) {
-      // iOS has no per-kind channel: the interruption level is the iOS
-      // equivalent of the Android channel and breaks through Focus / DND.
-      expect(message.channelId).toBe('needs-input');
-      expect(message.interruptionLevel).toBe('time-sensitive');
-      // A needs-input push is never dropped by the per-Focus filter, so it
-      // skips the notification service extension entirely.
-      expect(message.mutableContent).toBeUndefined();
-      expect(message.categoryId).toBeUndefined();
-    }
-  });
-
   it('routes a status push to the agent-progress channel with an active level', async () => {
     installDbMock({
       tokens: [{ user_id: 'user-status', token: 'tok-status', app_version: '1.0.12' }],
@@ -1492,10 +1639,10 @@ describe('NotificationChannelDO preview mode and channel', () => {
     const oldMessage = messages.find(m => m.to === 'tok-old');
     const splitMessage = messages.find(m => m.to === 'tok-split');
     const newMessage = messages.find(m => m.to === 'tok-new');
-    // Unknown clients omit the id; known pre-split clients retain the chat
-    // channel they created. Only the split build creates needs-input.
+    // Unknown clients omit the id; known pre-split clients retain the legacy
+    // agent channel they created. Only the split build creates needs-input.
     expect(oldMessage?.channelId).toBeUndefined();
-    expect(splitMessage?.channelId).toBe('chat');
+    expect(splitMessage?.channelId).toBe('agent');
     expect(newMessage?.channelId).toBe('needs-input');
     // The interruption level has no older-client failure mode (unlike the
     // Android channel), so it is attached to every message.
@@ -1649,6 +1796,70 @@ describe('NotificationChannelDO per-token locale translation', () => {
     expect(esMessage?.title).not.toBe(enMessage?.title);
   });
 
+  it('reads the shared body entry of a security finding push in the token language', async () => {
+    installDbMock({
+      tokens: [{ user_id: 'user-security', token: 'tok-security', locale: 'es' }],
+      previews: 'full',
+    });
+    const stub = getDO('user-security');
+    await stub.dispatchPush(
+      baseInput({
+        userId: 'user-security',
+        idempotencyKey: 'k-security',
+        push: {
+          title: 'SLA warning',
+          body: 'XSS in admin in acme/api',
+          i18nKey: 'internal.securityFindingSlaWarning',
+          i18nParams: {
+            severity: 'high',
+            findingTitle: 'XSS in admin',
+            repoFullName: 'acme/api',
+          },
+          data: { type: 'security_finding', findingId: 'finding-1', scope: 'org-1' },
+          sound: 'default',
+          priority: 'high',
+        },
+      })
+    );
+
+    const [[messages]] = vi.mocked(sendPushNotifications).mock.calls;
+    expect(messages[0].title).toBe('Aviso de SLA');
+    expect(messages[0].body).toBe('XSS in admin en acme/api');
+    expect(messages[0].title).not.toBe('SLA warning');
+    expect(messages[0].body).not.toBe('XSS in admin in acme/api');
+  });
+
+  it('translates a finding severity in a pt-BR token', async () => {
+    installDbMock({
+      tokens: [{ user_id: 'user-severity', token: 'tok-severity', locale: 'pt-BR' }],
+      previews: 'full',
+    });
+    const stub = getDO('user-severity');
+    await stub.dispatchPush(
+      baseInput({
+        userId: 'user-severity',
+        idempotencyKey: 'k-severity',
+        push: {
+          title: 'New security finding (high)',
+          body: 'XSS in admin in acme/api',
+          i18nKey: 'internal.securityFindingNew',
+          i18nParams: {
+            severity: 'high',
+            findingTitle: 'XSS in admin',
+            repoFullName: 'acme/api',
+          },
+          data: { type: 'security_finding', findingId: 'finding-2', scope: 'org-1' },
+          sound: 'default',
+          priority: 'high',
+        },
+      })
+    );
+
+    const [[messages]] = vi.mocked(sendPushNotifications).mock.calls;
+    expect(messages[0].title).toBe('Novo achado de segurança (Nível alto)');
+    expect(messages[0].body).toBe('XSS in admin em acme/api');
+  });
+
   it('treats a null locale as English', async () => {
     installDbMock({
       tokens: [{ user_id: 'user-null-locale', token: 'tok-null', locale: null }],
@@ -1688,12 +1899,7 @@ describe('NotificationChannelDO per-token locale translation', () => {
         push: {
           title: 'My raw title',
           body: 'My raw body',
-          data: {
-            type: 'chat.message',
-            sandboxId: 'sb1',
-            conversationId: 'conv1',
-            messageId: 'm1',
-          },
+          data: { type: 'low_balance', organizationId: 'org-1' },
           sound: 'default',
           priority: 'high',
         },
@@ -1880,6 +2086,23 @@ describe('NotificationChannelDO morning briefing', () => {
     expect(messages?.[0]?.body?.length).toBeGreaterThan(0);
   });
 
+  it('gives an English briefing token its own generic body, not the active-agents one', async () => {
+    installDbMock({
+      ...eligibleState(),
+      tokens: [{ user_id: 'user', token: 'tok1', locale: 'en', app_version: '1.0.12' }],
+    });
+    const result = await getDO('briefing-english-copy').dispatchPush(
+      briefingInput('briefing-english-copy')
+    );
+    expect(result.kind).toBe('delivered');
+    const [messages] = vi.mocked(sendPushNotifications).mock.calls[0] ?? [];
+    expect(messages?.[0]).toMatchObject({
+      title: 'Kilo',
+      body: 'Your agent brief is ready',
+    });
+    expect(messages?.[0]?.body).not.toBe('Active agents have an update');
+  });
+
   it('keeps user/date dedup across later context publications, summary attachments, and cleanup', async () => {
     installDbMock(eligibleState());
     const stub = getDO('briefing-one-per-morning');
@@ -1924,7 +2147,7 @@ describe('NotificationChannelDO.dispatchPush — notification history', () => {
     setPushSinkModeForTesting(undefined);
   });
 
-  const chatPush = (idempotencyKey: string): DispatchPushInput =>
+  const historyPush = (idempotencyKey: string): DispatchPushInput =>
     baseInput({
       presenceContext: null,
       badge: null,
@@ -1932,9 +2155,9 @@ describe('NotificationChannelDO.dispatchPush — notification history', () => {
       push: {
         title: 'Fallback title',
         body: 'Fallback body',
-        data: { type: 'chat.message', sandboxId: 'sb1', conversationId: 'conv1', messageId: 'm1' },
-        i18nKey: 'chat.message',
-        i18nParams: { conversationTitle: 'Private conversation' },
+        data: { type: 'cloud_agent_session', cliSessionId: 'ses_1', category: 'status' },
+        i18nKey: 'agentSession.notification',
+        i18nParams: { sessionTitle: 'Private session', message: 'Finished' },
       },
     });
 
@@ -1942,18 +2165,18 @@ describe('NotificationChannelDO.dispatchPush — notification history', () => {
     const state: DbState = { tokens: [{ user_id: 'user-1', token: 'tok1' }] };
     installDbMock(state);
 
-    const input = chatPush('history-accepted');
+    const input = historyPush('history-accepted');
     const result = await getDO('history-accepted').dispatchPush(input);
 
     expect(result.kind).toBe('delivered');
     expect(state.historyInserts).toEqual([
       {
         user_id: 'user-1',
-        category: 'chatMessages',
-        push_type: 'chat.message',
+        category: 'sessionStatus',
+        push_type: 'cloud_agent_session',
         payload: input.push.data,
-        i18n_key: 'chat.message',
-        i18n_params: { conversationTitle: 'Private conversation' },
+        i18n_key: 'agentSession.notification',
+        i18n_params: { sessionTitle: 'Private session', message: 'Finished' },
         fallback_title: 'Fallback title',
         fallback_body: 'Fallback body',
         idempotency_key: 'history-accepted',
@@ -1966,7 +2189,7 @@ describe('NotificationChannelDO.dispatchPush — notification history', () => {
     const state: DbState = { tokens: [{ user_id: 'user-1', token: 'tok1' }] };
     installDbMock(state);
     const stub = getDO('history-replay');
-    const input = chatPush('history-replay-key');
+    const input = historyPush('history-replay-key');
 
     expect((await stub.dispatchPush(input)).kind).toBe('delivered');
     expect((await stub.dispatchPush(input)).kind).toBe('duplicate');
@@ -1980,7 +2203,7 @@ describe('NotificationChannelDO.dispatchPush — notification history', () => {
     vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockResolvedValueOnce(true);
 
     const result = await getDO('history-presence').dispatchPush({
-      ...chatPush('history-presence-key'),
+      ...historyPush('history-presence-key'),
       presenceContext: '/presence/sb1/conv1',
     });
 
@@ -1992,7 +2215,9 @@ describe('NotificationChannelDO.dispatchPush — notification history', () => {
     const state: DbState = { tokens: [] };
     installDbMock(state);
 
-    const result = await getDO('history-no-tokens').dispatchPush(chatPush('history-no-tokens-key'));
+    const result = await getDO('history-no-tokens').dispatchPush(
+      historyPush('history-no-tokens-key')
+    );
 
     expect(result.kind).toBe('no_tokens');
     expect(state.historyInserts ?? []).toHaveLength(0);
@@ -2004,10 +2229,10 @@ describe('NotificationChannelDO.dispatchPush — notification history', () => {
     const stub = getDO('history-rate-limit');
     const rateLimit = { key: 'history-rate-limit', limit: 1, windowSeconds: 60 };
 
-    expect((await stub.dispatchPush({ ...chatPush('history-rl-1'), rateLimit })).kind).toBe(
+    expect((await stub.dispatchPush({ ...historyPush('history-rl-1'), rateLimit })).kind).toBe(
       'delivered'
     );
-    expect((await stub.dispatchPush({ ...chatPush('history-rl-2'), rateLimit })).kind).toBe(
+    expect((await stub.dispatchPush({ ...historyPush('history-rl-2'), rateLimit })).kind).toBe(
       'suppressed_rate_limit'
     );
 
@@ -2049,7 +2274,7 @@ describe('NotificationChannelDO.dispatchPush — notification history', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
     const result = await getDO('history-write-fails').dispatchPush(
-      chatPush('history-write-fails-key')
+      historyPush('history-write-fails-key')
     );
 
     expect(result.kind).toBe('delivered');
@@ -2057,7 +2282,7 @@ describe('NotificationChannelDO.dispatchPush — notification history', () => {
     // The failure is logged content-free: never the row, the user, or the
     // provider error text.
     expect(warn).toHaveBeenCalledWith('notification_history_write_failed', {
-      pushType: 'chat.message',
+      pushType: 'cloud_agent_session',
       errorName: 'Error',
     });
     warn.mockRestore();
@@ -2069,10 +2294,347 @@ describe('NotificationChannelDO.dispatchPush — notification history', () => {
     installDbMock(state);
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
 
-    const result = await getDO('history-sink').dispatchPush(chatPush('history-sink-key'));
+    const result = await getDO('history-sink').dispatchPush(historyPush('history-sink-key'));
 
     expect(result.kind).toBe('delivered');
     expect(state.historyInserts).toHaveLength(1);
     log.mockRestore();
+  });
+});
+
+describe('NotificationChannelDO.dispatchPush — secrets source', () => {
+  // Synthetic values; each source holds a different one, so a read of the
+  // wrong source, or a fallback to it, cannot pass.
+  const STORE_TOKEN = 'store-expo-fixture';
+  const BUNDLE_TOKEN = 'bundle-expo-fixture';
+
+  function stsBinding(secrets: Record<string, string>, missing: string[] = []) {
+    const getBundle = vi.fn(async () => ({
+      status: 'ok' as const,
+      workload: 'notifications',
+      environment: 'production' as const,
+      etag: '"0123456789abcdef"',
+      stale: false,
+      fetchedAt: '2026-11-26T00:00:00.000Z',
+      secrets: Object.fromEntries(
+        Object.entries(secrets).map(([name, value]) => [name, { value, version: 1 }])
+      ),
+      missing,
+    }));
+    return { getBundle };
+  }
+
+  /** Runs a fresh object on the real storage with the given environment and STS binding. */
+  function dispatchWith(
+    workerEnv: string,
+    sts: { getBundle(): Promise<unknown> },
+    userId: string
+  ): Promise<DispatchPushOutcome> {
+    const objectEnv = {
+      HYPERDRIVE: env.HYPERDRIVE,
+      EVENT_SERVICE: env.EVENT_SERVICE,
+      RECEIPTS_QUEUE: env.RECEIPTS_QUEUE,
+      PUSH_SINK_MODE: '',
+      EXPO_ACCESS_TOKEN: env.EXPO_ACCESS_TOKEN,
+      WORKER_ENV: workerEnv,
+      STS: sts,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-notifications-test-broker-key',
+    };
+    return runInDurableObject(getDO(userId), (_instance, state) =>
+      new NotificationChannelDO(state, objectEnv as never).dispatchPush(
+        baseInput({ userId, idempotencyKey: `k-${userId}`, presenceContext: null })
+      )
+    );
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each([
+    ['development', STORE_TOKEN],
+    ['production', BUNDLE_TOKEN],
+  ])('sends in %s with the Expo token of its source', async (workerEnv, expected) => {
+    const userId = `user-source-${workerEnv}`;
+    installDbMock({ tokens: [{ user_id: userId, token: 'tok1' }] });
+    const storeRead = vi.spyOn(env.EXPO_ACCESS_TOKEN, 'get').mockResolvedValue(STORE_TOKEN);
+    const sts = stsBinding({ NOTIFICATIONS_EXPO_ACCESS_TOKEN: BUNDLE_TOKEN });
+
+    const result = await dispatchWith(workerEnv, sts, userId);
+
+    expect(result.kind).toBe('delivered');
+    expect(vi.mocked(sendPushNotifications).mock.calls[0]?.[1]).toBe(expected);
+    expect(storeRead).toHaveBeenCalledTimes(workerEnv === 'production' ? 0 : 1);
+    expect(sts.getBundle).toHaveBeenCalledTimes(workerEnv === 'production' ? 1 : 0);
+  });
+
+  it('fails in production when the bundle lacks the token, without reading the store', async () => {
+    const userId = 'user-source-missing';
+    installDbMock({ tokens: [{ user_id: userId, token: 'tok1' }] });
+    const storeRead = vi.spyOn(env.EXPO_ACCESS_TOKEN, 'get').mockResolvedValue(STORE_TOKEN);
+    const sts = stsBinding({}, ['NOTIFICATIONS_EXPO_ACCESS_TOKEN']);
+
+    await expect(dispatchWith('production', sts, userId)).rejects.toThrow(
+      /NOTIFICATIONS_EXPO_ACCESS_TOKEN/
+    );
+    expect(sendPushNotifications).not.toHaveBeenCalled();
+    expect(storeRead).not.toHaveBeenCalled();
+  });
+});
+
+describe('NotificationChannelDO.dispatchPush with UTS delivery grants', () => {
+  const LIVE_SID = '0b0e7c1e-4a5c-4f43-9a51-5b3c8f6f0a11';
+  const DEAD_SID = '6a8f8e43-1d2f-4c84-9f62-0d6c4c1b2e33';
+  const asked: unknown[] = [];
+
+  function grantsAnswer(status: number) {
+    vi.spyOn(env.STS, 'mintTokens').mockImplementation(async request => ({
+      status: 'ok',
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: 'minted.uts.token',
+        jti: crypto.randomUUID(),
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    }));
+    const utsFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const body = (await new Request(input, init).json()) as {
+        pairs: { user_id: string; sid: string }[];
+      };
+      asked.push(body.pairs);
+      return status === 200
+        ? Response.json({
+            live: body.pairs.filter(pair => pair.sid === LIVE_SID),
+            held: [],
+          })
+        : new Response(null, { status });
+    });
+    restoreFetch = () => utsFetch.mockRestore();
+    return utsFetch;
+  }
+
+  let restoreFetch = () => {};
+  /** The tokens Expo received: what the send's own admission let through before submitting. */
+  const submitted: string[] = [];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    asked.length = 0;
+    submitted.length = 0;
+    vi.spyOn(env.EXPO_ACCESS_TOKEN, 'get').mockResolvedValue('test-token');
+    vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockResolvedValue(false);
+    vi.mocked(sendPushNotifications).mockImplementation(
+      async (messages, _accessToken, _isCurrent, admit) => {
+        const sent = admit === undefined ? messages : await admit(messages);
+        submitted.push(...sent.map(message => String(message.to)));
+        return {
+          ticketTokenPairs: sent.map((message, index) => ({
+            ticketId: `t${index}`,
+            token: String(message.to),
+          })),
+          staleTokens: [],
+          ticketErrors: [],
+        };
+      }
+    );
+    installDbMock({
+      tokens: [
+        { user_id: 'user-1', token: 'legacy-token' },
+        { user_id: 'user-1', token: 'live-token', uts_sid: LIVE_SID },
+        { user_id: 'user-1', token: 'revoked-token', uts_sid: DEAD_SID },
+      ],
+    });
+  });
+
+  afterEach(() => {
+    restoreFetch();
+    restoreFetch = () => {};
+    // Later suites get the module mock's fixed answer back.
+    vi.mocked(sendPushNotifications).mockImplementation(async () => ({
+      ticketTokenPairs: [{ ticketId: 't1', token: 'tok1' }],
+      staleTokens: [],
+      ticketErrors: [],
+    }));
+  });
+
+  it('sends to a legacy token and a live grant, never to a revoked grant', async () => {
+    grantsAnswer(200);
+
+    const result = await getDO('grants-live').dispatchPush(baseInput({ idempotencyKey: 'g1' }));
+
+    expect(result.kind).toBe('delivered');
+    expect(submitted.sort()).toEqual(['legacy-token', 'live-token']);
+    // Once at the token read and again right before the Expo submission.
+    expect(asked).toEqual([
+      [
+        { user_id: 'user-1', sid: LIVE_SID },
+        { user_id: 'user-1', sid: DEAD_SID },
+      ],
+      [{ user_id: 'user-1', sid: LIVE_SID }],
+    ]);
+  });
+
+  it('skips every stamped token while UTS cannot answer, and still sends the legacy one', async () => {
+    grantsAnswer(503);
+
+    const result = await getDO('grants-outage').dispatchPush(baseInput({ idempotencyKey: 'g2' }));
+
+    expect(result.kind).toBe('delivered');
+    expect(submitted).toEqual(['legacy-token']);
+  });
+
+  it('skips a grant revoked between the token read and the Expo batch', async () => {
+    const utsFetch = grantsAnswer(200);
+    utsFetch.mockImplementationOnce(async (input, init) => {
+      const body = (await new Request(input, init).json()) as {
+        pairs: { user_id: string; sid: string }[];
+      };
+      asked.push(body.pairs);
+      return Response.json({
+        live: body.pairs.filter(pair => pair.sid === LIVE_SID),
+        held: [],
+      });
+    });
+    utsFetch.mockImplementationOnce(async () => Response.json({ live: [], held: [] }));
+
+    const result = await getDO('grants-revoked-late').dispatchPush(
+      baseInput({ idempotencyKey: 'g4' })
+    );
+
+    expect(result.kind).toBe('delivered');
+    expect(submitted).toEqual(['legacy-token']);
+  });
+
+  it('answers no_tokens when every token belongs to a grant that is not live, for good', async () => {
+    grantsAnswer(200);
+    installDbMock({
+      tokens: [{ user_id: 'user-1', token: 'revoked-token', uts_sid: DEAD_SID }],
+    });
+    const stub = getDO('grants-dead');
+
+    const result = await stub.dispatchPush(baseInput({ idempotencyKey: 'g3' }));
+
+    expect(result).toEqual({ kind: 'no_tokens' });
+    expect(sendPushNotifications).not.toHaveBeenCalled();
+    // A complete answer that names nothing live is terminal: a replay sends nothing.
+    expect(await stub.dispatchPush(baseInput({ idempotencyKey: 'g3' }))).toEqual({
+      kind: 'duplicate',
+    });
+    expect(sendPushNotifications).not.toHaveBeenCalled();
+  });
+
+  it('stays retryable when UTS cannot answer at the token read, and a replay after recovery sends', async () => {
+    const utsFetch = grantsAnswer(200);
+    installDbMock({
+      tokens: [{ user_id: 'user-1', token: 'live-token', uts_sid: LIVE_SID }],
+    });
+    utsFetch.mockImplementationOnce(async () => new Response(null, { status: 503 }));
+    const stub = getDO('grants-outage-read');
+
+    const first = await stub.dispatchPush(baseInput({ idempotencyKey: 'g6' }));
+
+    expect(first.kind).toBe('failed');
+    expect(sendPushNotifications).not.toHaveBeenCalled();
+
+    const replay = await stub.dispatchPush(baseInput({ idempotencyKey: 'g6' }));
+
+    expect(replay.kind).toBe('delivered');
+    expect(submitted).toEqual(['live-token']);
+    // The replay reused the first attempt's badge increment.
+    await expect(stub.listNonZeroBuckets()).resolves.toEqual([
+      { badgeBucket: 'conv1', badgeCount: 1 },
+    ]);
+  });
+
+  it('stays retryable when UTS cannot answer right before the send, and a replay after recovery sends', async () => {
+    const utsFetch = grantsAnswer(200);
+    installDbMock({
+      tokens: [{ user_id: 'user-1', token: 'live-token', uts_sid: LIVE_SID }],
+    });
+    utsFetch.mockImplementationOnce(async () =>
+      Response.json({ live: [{ user_id: 'user-1', sid: LIVE_SID }] })
+    );
+    utsFetch.mockImplementationOnce(async () => new Response(null, { status: 503 }));
+    const stub = getDO('grants-outage-send');
+
+    const first = await stub.dispatchPush(baseInput({ idempotencyKey: 'g7' }));
+
+    expect(first.kind).toBe('failed');
+    expect(submitted).toEqual([]);
+
+    const replay = await stub.dispatchPush(baseInput({ idempotencyKey: 'g7' }));
+
+    expect(replay.kind).toBe('delivered');
+    expect(submitted).toEqual(['live-token']);
+    await expect(stub.listNonZeroBuckets()).resolves.toEqual([
+      { badgeBucket: 'conv1', badgeCount: 1 },
+    ]);
+  });
+
+  it('never replays a legacy push it already sent while a stamped token waited on UTS', async () => {
+    grantsAnswer(503);
+    const stub = getDO('grants-outage-mixed');
+
+    const first = await stub.dispatchPush(baseInput({ idempotencyKey: 'g8' }));
+
+    expect(first.kind).toBe('delivered');
+    expect(submitted).toEqual(['legacy-token']);
+    expect(await stub.dispatchPush(baseInput({ idempotencyKey: 'g8' }))).toEqual({
+      kind: 'duplicate',
+    });
+    expect(submitted).toEqual(['legacy-token']);
+  });
+
+  it('suppresses a grant a prepared hold masks, stays retryable, and sends after the abort', async () => {
+    const utsFetch = grantsAnswer(200);
+    installDbMock({
+      tokens: [{ user_id: 'user-1', token: 'held-token', uts_sid: DEAD_SID }],
+    });
+    // The hold masks the account: the grant is held, not ended, and nothing is retired.
+    utsFetch.mockImplementationOnce(async (input, init) => {
+      const body = (await new Request(input, init).json()) as {
+        pairs: { user_id: string; sid: string }[];
+      };
+      asked.push(body.pairs);
+      return Response.json({ live: [], held: body.pairs });
+    });
+    // After the abort every pair is live again, at both the token read and the admission.
+    utsFetch.mockImplementation(async (input, init) => {
+      const body = (await new Request(input, init).json()) as {
+        pairs: { user_id: string; sid: string }[];
+      };
+      asked.push(body.pairs);
+      return Response.json({ live: body.pairs, held: [] });
+    });
+    const stub = getDO('grants-held');
+
+    const first = await stub.dispatchPush(baseInput({ idempotencyKey: 'g9' }));
+
+    // A retryable failure with no terminal marker, so the replay after the abort sends.
+    expect(first.kind).toBe('failed');
+    expect(sendPushNotifications).not.toHaveBeenCalled();
+    const replay = await stub.dispatchPush(baseInput({ idempotencyKey: 'g9' }));
+    expect(replay.kind).toBe('delivered');
+    expect(submitted).toEqual(['held-token']);
+  });
+
+  it('answers no_tokens when the only grant ends between the token read and the send', async () => {
+    const utsFetch = grantsAnswer(200);
+    installDbMock({
+      tokens: [{ user_id: 'user-1', token: 'live-token', uts_sid: LIVE_SID }],
+    });
+    utsFetch.mockImplementationOnce(async () =>
+      Response.json({ live: [{ user_id: 'user-1', sid: LIVE_SID }], held: [] })
+    );
+    utsFetch.mockImplementationOnce(async () => Response.json({ live: [], held: [] }));
+
+    const result = await getDO('grants-ended-late').dispatchPush(
+      baseInput({ idempotencyKey: 'g5' })
+    );
+
+    expect(result).toEqual({ kind: 'no_tokens' });
+    expect(submitted).toEqual([]);
   });
 });

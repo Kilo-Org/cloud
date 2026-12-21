@@ -8,7 +8,7 @@ Cloudflare Worker that powers Kilocode Cloud Agents. It exposes tRPC APIs for cr
 
 Every session is a `workspace_*` control-plane session. The Session DO (`SandboxSessionV2`, exported as `SandboxSession`) owns message, route and event state. The Sandbox DO (`SandboxControlV2`, exported as `SandboxControl`) owns allocations, provider lifecycle and wrapper connections. The wrapper in `wrapper/src/control-plane/` runs inside the sandbox and supervises Kilo. The retired `agent_*` plane has no code path and old session IDs are rejected.
 
-The Durable Objects are durable coordinators: they queue messages when a sandbox or wrapper is not ready, persist metadata and event replay state, schedule alarms, prepare or restore sandboxes, and deliver work to the wrapper. Most product behavior after the sandbox is available belongs on the wrapper/Kilo side. Keep the DOs focused on coordination, not feature logic.
+The Durable Objects are durable coordinators: they queue messages when a sandbox or wrapper is not ready, persist metadata and event replay state, schedule alarms, prepare or restore sandboxes, fence wrapper connections, and deliver work to the wrapper. Most product behavior after the sandbox is available belongs on the wrapper/Kilo side. Keep the DOs focused on coordination, not feature logic; a helper with no durable coordination belongs in a small helper module.
 
 Git tokens (GitHub App installation tokens, managed GitLab tokens) are resolved via the shared `git-token-service` Worker. The wrapper connects to the Sandbox DO, forwards Kilo events through it to the Session DO, and owns the job lifecycle inside the sandbox. In the sandbox, git authenticates through the platform's read-only credential helper (`scripts/kilo-git-credential`, pinned by `SYSTEM_GIT_CONFIG_ENV`) and the per-session credential record in the runtime home. HTTP(S) worktree remotes use canonical URLs; SSH remotes retain their login.
 
@@ -28,8 +28,9 @@ Git tokens (GitHub App installation tokens, managed GitLab tokens) are resolved 
 - `pnpm run test` - Unit tests (Vitest Node)
 - `pnpm run test:integration` - Integration tests in Workers runtime (Miniflare)
 - `pnpm run test:fake-llm` - Fake-LLM Worker + Durable Object tests in Miniflare (`vitest.fake-llm.config.ts`)
+- `pnpm run test:wrapper` - Wrapper runtime tests (`pnpm -C wrapper run test`, Bun)
 - `pnpm run typecheck:fake-llm` - Typecheck for the fake LLM implementation and its Worker test
-- `pnpm run test:all` - Unit + integration
+- `pnpm run test:all` - Unit + Workers integration + wrapper tests (`vitest run && vitest run --config vitest.workers.config.ts && pnpm run test:wrapper`)
 
 ### Local fake-LLM smoke harness
 
@@ -48,8 +49,8 @@ Git tokens (GitHub App installation tokens, managed GitLab tokens) are resolved 
 ### Code Quality
 
 - `pnpm run lint` - oxlint
-- `pnpm run format` - oxfmt write (src only)
-- `pnpm run format:check` - oxfmt check (src only)
+- `pnpm run format` - oxfmt write (src, scripts, test/postgres)
+- `pnpm run format:check` - oxfmt check (src, scripts, test/postgres)
 - `pnpm run typecheck:wrapper` - TypeScript (tsgo) + wrapper typecheck
 - `pnpm run test:checkers` - Duplication checker fixtures
 - `pnpm run check:duplication` - Production duplicate-code ratchet
@@ -77,9 +78,11 @@ Git tokens (GitHub App installation tokens, managed GitLab tokens) are resolved 
 ### Durable Objects
 
 - `src/control-plane/session/session-do.ts` - Session DO
+- `src/control-plane/workspace/workspace-do.ts` - Workspace Cloud Agent authority and child registry
 - `src/control-plane/sandbox/sandbox-do.ts` - Sandbox DO
 - `src/control-plane/*/sqlite-schema.ts` and `src/control-plane/*/drizzle/` - DO SQLite schemas and migrations
 - `src/persistence/StreamTicketNonceDO.ts` - Stream-ticket replay nonce
+- `src/preview-tunnel/preview-tunnel-do.ts` - `PreviewTunnel` DO: the wrapper's preview tunnel for one allocation (`docs/control-plane.md`, Preview tunnel)
 
 ### Sandbox + Execution
 
@@ -91,7 +94,7 @@ Git tokens (GitHub App installation tokens, managed GitLab tokens) are resolved 
 
 ### Wrapper
 
-- `wrapper/` - Wrapper runtime published as immutable downloaded artifacts; native and BYOC Vercel sandboxes download it at startup
+- `wrapper/` - Wrapper runtime published as immutable downloaded artifacts; native sandboxes download it at startup
 - `wrapper/src/control-plane/main.ts` - Wrapper entrypoint
 - `wrapper/control-plane-supervisor.sh` - Container supervisor
 - `wrapper/src/control-plane/session-supervisor.ts` - Per-process Kilo supervision and execution clocks
@@ -129,13 +132,13 @@ This pattern blocks API endpoints from running for external contributors who don
 - Sandbox ownership has exactly two supported forms: one standalone session without a workspace per sandbox, or one workspace per sandbox with any number of sessions in that workspace. Independent workspaces and standalone sessions never share a sandbox. The `workspace_*` session ID prefix does not imply workspace membership.
 - Build all new functionality for that exclusive ownership model. Do not add support, fallback paths, or test matrices for sandboxes shared across independent workspaces or standalone sessions. Existing legacy shared-sandbox decoding and cleanup are compatibility-only, not a supported topology or a requirement for new features.
 - One state value per message, route, and allocation. Do not add a flag, proof, or counter that encodes a state the spec already names.
-- The wrapper socket is the liveness signal. A close, or 45 seconds without a heartbeat, moves the allocation to `disconnected`. It then stops at the earlier of the reconnect window and the idle deadline (`connection_lost` or `sandbox_stopped`), and the next message prepares a new sandbox. Do not add a provider poll for a killed container. `sandbox_lost` is not that case: a confirmed provider stop during worktree deletion, or a Vercel network-policy failure on session release.
+- The wrapper socket is the liveness signal. A close, or 45 seconds without a heartbeat, moves the allocation to `disconnected`. It then stops at the earlier of the reconnect window and the idle deadline (`connection_lost` or `sandbox_stopped`), and the next message prepares a new sandbox. Do not add a provider poll for a killed container. `sandbox_lost` is not that case: a confirmed provider stop during worktree deletion, or a direct `provider-gone` stop.
 - A failure the user can hit has a specific reason. A new message or Stop starts recovery. Do not leave a session waiting on a condition the system already knows.
 - Every native Kilo execution, including autonomous and unrouted work, is supervised per process by `wrapper/src/control-plane/session-supervisor.ts`. After 20 minutes without real assistant/tool progress it fails `no_progress`, including silent running tools; user waits pause only that clock. If Kilo was retrying the model request since the last progress, the stall fails as that retried assistant failure (for example a rate limit), not as a platform `no_progress`. The separate 12-hour wall-clock cap fails `execution_limit`; a `superseded` turn-close (Kilo handing off to a queued follow-up) continues the same execution, so follow-ups do not restart either clock. Descendant progress benefits ancestors, never unrelated roots. Runtime supervisors own compute activity, snapshots and bounded interruption; `turn.ts` owns Cloud message delivery, finalization and outcomes and must not regain a native watchdog. Pending delivery is separately bounded. An expired native execution is not re-dispatched.
 - Treat `messageId` as the durable user-message identity. Queued/accepted admission may replay idempotently, but completed/failed/interrupted IDs are final and must not be re-admitted. The split responses keep `executionId` only as a compatibility alias.
 - The split public endpoints accept flat input; handlers adapt it at the boundary into grouped `SessionCreateRequest` or queue input.
-- One workspace (the worktree directory and its shared runtime) owns the runtime and MCP configuration. Configure it once when the workspace is created; a rehydrated workspace restores its stored configuration. Sibling chats in that workspace do not get per-chat isolation or their own MCP configuration, while independent workspaces stay isolated. The built-in Cloud Agent MCP server uses the canonical workspace parent for authority, and credential refresh is not a configuration change.
-- Scoped MCP management is limited to direct spawned children of the canonical workspace parent. Check current parent authorization and child lineage on every operation; an owner-wide list or matching organization is not sufficient. Child registry entries are discovery hints, not authority, and transient access failures must not appear as an empty list. Follow-ups reuse message IDs and existing child delegation rather than creating broader authority.
+- One workspace (the worktree directory and its shared runtime) owns the runtime and MCP configuration. Configure it once when the workspace is created; a rehydrated workspace restores its stored configuration. Sibling chats in that workspace do not get per-chat isolation or their own MCP configuration, while independent workspaces stay isolated. The built-in Cloud Agent MCP server uses the workspace's own authority (`src/control-plane/workspace/`), never a chat's authorization, and credential refresh is not a configuration change.
+- Scoped MCP management is limited to direct children of the workspace, including chats created through scoped tools. Each eligible child workspace can launch and manage its own direct children. Bot sessions do not receive child-session authority. The workspace Durable Object owns the authority, revocation state and child registry; it is adopted once from the chat that created the workspace and survives that chat. Only a user send in the workspace renews an expired authority; nothing restores a revoked one. Check current workspace authority, live bindings and child lineage on every operation; an owner-wide list or matching organization is not sufficient. Child registry entries are discovery hints, not authority, and transient access failures must not appear as an empty list. Follow-ups reuse message IDs and existing child delegation rather than creating broader authority.
 - New session metadata writes must use grouped `SessionMetadata` with `metadataSchemaVersion: 2`.
 - Legacy flat metadata reads are allowed only inside `src/persistence/session-metadata.ts` via `parseSessionMetadata`. Application code should consume current grouped metadata only.
 - Grouped `start` sends its already accepted canonical initial turn through `createSessionWithInitialAdmission`; retries must preserve the stored immutable intent and complete queue event/drain side effects without duplicate queue events. The retained prepared-session adapter reconstructs stored initial turns before admission.
@@ -145,20 +148,18 @@ This pattern blocks API endpoints from running for external contributors who don
 - Wrapper production code may import Worker code only through `src/shared`; Worker production code must not import `wrapper`.
 - Public `start` must authorize any supplied `kilocodeOrganizationId` against `organization_memberships` before resolving profile layers or creating session ownership state. Balance validation is billing-only and `x-skip-balance-check` must never bypass organization authorization.
 - A control-plane session must remain recoverable after the physical sandbox dies: a new message in the same `workspace_*` session prepares a new sandbox (`docs/control-plane.md`).
-- The DOs should remain durable coordinators: queue messages, persist metadata/events, fence wrapper connections, schedule alarms, and prepare/restore sandbox state.
 - Put Kilo/job behavior in `wrapper/` or Kilo SDK integration code when it does not require durable DO coordination.
-- Avoid growing the control-plane DOs with product behavior that can live in the wrapper, Kilo SDK layer, or a small helper module.
 
 ### Runtime Guidelines
 
-- Durable Object calls should be retried using `withDORetry` (this service's logger-bound wrapper is `src/utils/do-retry.ts`). See the `durable-objects` skill (`references/repo-conventions.md`) for the shared `withDORetry` pattern used across services.
-- Execute commands inside a session context (use `session.exec(...)`, not `sandbox.exec(...)`)
+- Durable Object methods that are provably pure reads are marked with `retryable()` from `cloudflare:durable-objects`; a caller bounds a stub call with `withCallScope` and `stubRetryForDeadline` from `@kilocode/worker-utils`, and every other call runs once. Do not retry a write in an outer loop.
 
 ### Testing Standards
 
-- Unit tests: `src/**/*.test.ts` (Vitest Node)
-- Integration tests: `test/**/*.test.ts` (Workers runtime)
-- Use `vitest.workers.config.ts` for Workers runtime tests
+- Unit tests (`vitest.config.ts`, Vitest Node): `src/**/*.test.ts`, `scripts/**/*.test.ts`, and `test/unit/**/*.test.ts` (excluding `test/integration/**/*.test.ts`)
+- Integration tests (`vitest.workers.config.ts`, Workers runtime): `test/integration/**/*.test.ts`
+- Other `test/` subtrees use dedicated configs: `vitest.fake-llm.config.ts` (`test/fake-llm/**/*.test.ts`), `vitest.e2e-workers.config.ts` (`test/e2e/workers/**/*.test.ts`), `vitest.postgres.config.ts` (`test/postgres/**/*.test.ts`), and `vitest.uts-sandbox-grant.config.ts` (`test/uts-sandbox-grant/**/*.test.ts`)
+- Wrapper tests run separately with `pnpm run test:wrapper`
 
 ### Git Workflow
 
@@ -172,6 +173,7 @@ This pattern blocks API endpoints from running for external contributors who don
 - `src/websocket/` - Client stream and filters
 - `src/utils/` - Shared helpers (encryption, retries, SQL helpers)
 - `wrangler.jsonc` - Bindings: R2, Hyperdrive, queues, containers, service bindings (`GIT_TOKEN_SERVICE`)
-- `vitest.config.ts` - Unit test config
-- `vitest.workers.config.ts` - Integration test config
+- `vitest.config.ts` - Unit test config (Node)
+- `vitest.workers.config.ts` - Workers integration test config
+- `vitest.fake-llm.config.ts`, `vitest.e2e-workers.config.ts`, `vitest.postgres.config.ts`, `vitest.uts-sandbox-grant.config.ts` - Dedicated test configs for other `test/` subtrees
 - `wrapper/` - Control wrapper and supervisor shipped into the sandbox

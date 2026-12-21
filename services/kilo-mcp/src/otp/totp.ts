@@ -27,40 +27,12 @@ const CODE_PATTERN = /^[0-9]{6}$/;
 /** RFC 4648 §6 base32 alphabet, uppercase. */
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
-/** RFC 6238 asks for at least 128 bits of shared secret; 160 bits is the app default. */
-const SECRET_BYTES = 20;
-
-/** The issuer in the `otpauth://` URI and its query parameter. */
-const ISSUER = 'Kilo';
-
 /** Thrown for a secret that is not canonical RFC 4648 base32. Carries no input. */
 export class InvalidBase32Error extends Error {
   constructor(reason: string) {
     super(`Invalid base32 secret: ${reason}`);
     this.name = 'InvalidBase32Error';
   }
-}
-
-/**
- * RFC 4648 base32, unpadded. `generateAuthenticatorSecret` emits exactly this
- * form; `decodeBase32` accepts it plus the padded form an external app may use.
- */
-export function encodeBase32(bytes: Uint8Array): string {
-  let bits = 0;
-  let value = 0;
-  let out = '';
-  for (const byte of bytes) {
-    value = (value << 8) | byte;
-    bits += 8;
-    while (bits >= 5) {
-      out += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
-      bits -= 5;
-    }
-  }
-  if (bits > 0) {
-    out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
-  }
-  return out;
 }
 
 /**
@@ -104,16 +76,6 @@ export function decodeBase32(secret: string): Uint8Array {
     throw new InvalidBase32Error('trailing bits');
   }
   return out;
-}
-
-/**
- * A fresh 160-bit shared secret: 20 random bytes as unpadded uppercase base32
- * (32 characters). Uses the platform CSPRNG; callers store the encoded form.
- */
-export function generateAuthenticatorSecret(): string {
-  const bytes = new Uint8Array(SECRET_BYTES);
-  crypto.getRandomValues(bytes);
-  return encodeBase32(bytes);
 }
 
 /**
@@ -217,29 +179,4 @@ export async function verifyTotp(
     }
   }
   return { ok: false };
-}
-
-/** The label and secret an authenticator app enrols. */
-export type AuthenticatorUriInput = {
-  /** The unpadded base32 shared secret shown to the admin exactly once. */
-  secret: string;
-  /** The account identifier embedded in the label (`Kilo:MCP-<account>`). */
-  account: string;
-};
-
-/**
- * The `otpauth://totp/…` URI an authenticator app scans or imports. Every
- * component is URL-encoded; the output is deterministic for one input.
- */
-export function authenticatorUri({ secret, account }: AuthenticatorUriInput): string {
-  const label = encodeURIComponent(`${ISSUER}:MCP-${account}`);
-  const parameters: Array<[string, string]> = [
-    ['secret', secret],
-    ['issuer', ISSUER],
-    ['algorithm', 'SHA1'],
-    ['digits', String(AUTHENTICATOR_DIGITS)],
-    ['period', String(AUTHENTICATOR_STEP_SECONDS)],
-  ];
-  const query = parameters.map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join('&');
-  return `otpauth://totp/${label}?${query}`;
 }

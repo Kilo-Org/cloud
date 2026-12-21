@@ -3,6 +3,7 @@ import type { User } from '@kilocode/db/schema';
 import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 const mockGetUserFromAuthOrRedirect = jest.fn<Promise<User>, []>();
+const mockHeaders = jest.fn<Promise<Headers>, []>();
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -10,8 +11,14 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuthOrRedirect: () => mockGetUserFromAuthOrRedirect(),
 }));
 
+jest.mock('next/headers', () => ({ headers: mockHeaders }));
+
 jest.mock('@/components/usage-analytics/UsageAnalyticsDashboard', () => ({
   UsageAnalyticsDashboard: () => null,
+}));
+
+jest.mock('@/components/organizations/request-logs/RequestLogsPage', () => ({
+  RequestLogsPage: () => null,
 }));
 
 jest.mock('@/components/security-agent/SecurityAgentContext', () => ({
@@ -41,6 +48,13 @@ const protectedRouteEntries: ProtectedRouteEntry[] = [
     },
   },
   {
+    route: '/request-logs',
+    render: async () => {
+      const { default: RequestLogsPage } = await import('@/app/(app)/request-logs/page');
+      return RequestLogsPage();
+    },
+  },
+  {
     route: '/security-agent/config',
     render: renderSecurityAgentLayout,
   },
@@ -55,6 +69,7 @@ describe('protected app routes', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockHeaders.mockResolvedValue(new Headers());
   });
 
   it.each(protectedRouteEntries)('checks authentication before rendering $route', async entry => {

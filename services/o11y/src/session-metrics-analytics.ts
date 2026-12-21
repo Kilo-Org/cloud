@@ -1,8 +1,30 @@
+import { KNOWN_SESSION_PLATFORMS } from './session-metrics-schema';
 import type { SessionMetricsParams } from './session-metrics-schema';
+import { scheduleStreamSend } from './stream-export';
+
+const KNOWN_SESSION_PLATFORM_SET: ReadonlySet<string> = new Set(KNOWN_SESSION_PLATFORMS);
+const UNKNOWN_PLATFORM_INDEX = 'unknown';
+
+/**
+ * Bound the Analytics Engine sampling index to the canonical platform allowlist.
+ * Unrecognized client-supplied platforms collapse to a single `unknown` index while the
+ * raw value is preserved in blob2 and the exported stream.
+ */
+export function normalizeSessionMetricsPlatformIndex(platform: string): string {
+  if (KNOWN_SESSION_PLATFORM_SET.has(platform)) {
+    return platform;
+  }
+  const normalized = platform.trim().toLowerCase();
+  return KNOWN_SESSION_PLATFORM_SET.has(normalized) ? normalized : UNKNOWN_PLATFORM_INDEX;
+}
 
 /**
  * Write a session metrics data point to Analytics Engine,
  * and dual-write a structured event to a Stream for R2/Snowflake export.
+ *
+ * The Analytics Engine write is synchronous and happens first. The stream send is scheduled
+ * in the invocation context and never awaited: a slow or stalled Pipelines stream must not
+ * become this caller's latency or error. A stalled export can therefore cancel its row.
  *
  * AE Schema:
  *   index1  = platform (for per-platform querying)
@@ -25,10 +47,11 @@ import type { SessionMetricsParams } from './session-metrics-schema';
  *   double12 = metricsBounded (1 when the counted figures cover only the newest part of the
  *              session, 0 otherwise; totalCost stays exact in both cases)
  */
-export async function writeSessionMetricsDataPoint(
+export function writeSessionMetricsDataPoint(
   params: SessionMetricsParams,
-  env: Env
-): Promise<void> {
+  env: Env,
+  waitUntil: (promise: Promise<unknown>) => void
+): void {
   const totalTokensSum =
     params.totalTokens.input +
     params.totalTokens.output +
@@ -37,7 +60,7 @@ export async function writeSessionMetricsDataPoint(
     params.totalTokens.cacheWrite;
 
   env.O11Y_SESSION_METRICS.writeDataPoint({
-    indexes: [params.platform],
+    indexes: [normalizeSessionMetricsPlatformIndex(params.platform)],
     blobs: [
       params.terminationReason,
       params.platform,
@@ -64,7 +87,9 @@ export async function writeSessionMetricsDataPoint(
   // Changing this schema? Stream schemas are immutable — run:
   //   ./pipelines/recreate-stream.sh o11y_session_metrics_stream pipelines/session-metrics-schema.json \
   //     o11y_session_metrics_pipeline o11y_session_metrics_sink
-  await env.SESSION_METRICS_STREAM.send([
+  scheduleStreamSend(
+    env.SESSION_METRICS_STREAM,
+    'session_metrics',
     {
       platform: params.platform,
       termination_reason: params.terminationReason,
@@ -84,5 +109,6 @@ export async function writeSessionMetricsDataPoint(
       ingest_version: params.ingestVersion,
       created_at: Date.now(),
     },
-  ]);
+    waitUntil
+  );
 }

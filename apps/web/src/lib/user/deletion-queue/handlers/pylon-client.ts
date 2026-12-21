@@ -1,4 +1,5 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   USER_DELETION_PROVIDER_TIMEOUT_MS,
   USER_DELETION_PYLON_API_BASE,
@@ -20,8 +21,8 @@ export function pylonHost(): string {
   return configured || USER_DELETION_PYLON_API_BASE;
 }
 
-export function pylonConfig(): { apiKey: string } | DeletionHandlerOutcome {
-  const apiKey = getEnvVariable('PYLON_API_KEY').trim();
+export async function pylonConfig(): Promise<{ apiKey: string } | DeletionHandlerOutcome> {
+  const apiKey = (await readServerSecret('PYLON_API_KEY').catch(() => '')).trim();
   if (!apiKey) return configurationMissing();
   return { apiKey };
 }
@@ -126,7 +127,9 @@ export async function fetchPylonIssueForPreflight(
 ): Promise<PylonPreflightFetchResult<PylonIssueForPreflight>> {
   const issueId = normalizePylonTicket(ticket);
   if (!issueId) return { kind: 'attention', code: 'pylon_ticket_invalid' };
-  const fetched = await pylonGetJson(`/issues/${encodeURIComponent(issueId)}`);
+  const config = await pylonConfig();
+  if (!('apiKey' in config)) return { kind: 'attention', code: 'configuration_missing' };
+  const fetched = await pylonGetJson(`/issues/${encodeURIComponent(issueId)}`, config.apiKey);
   if (fetched.kind !== 'ok') return fetched;
   const data = pylonData(fetched.value);
   if (!isRecord(data)) {
@@ -152,11 +155,16 @@ export async function fetchPylonIssueForPreflight(
 export async function fetchPylonIssueMessagesForPreflight(
   issueId: string
 ): Promise<PylonPreflightFetchResult<PylonMessageForPreflight[]>> {
+  const config = await pylonConfig();
+  if (!('apiKey' in config)) return { kind: 'attention', code: 'configuration_missing' };
   const messages: PylonMessageForPreflight[] = [];
   let cursor: string | undefined;
   do {
     const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : '';
-    const fetched = await pylonGetJson(`/issues/${encodeURIComponent(issueId)}/messages${query}`);
+    const fetched = await pylonGetJson(
+      `/issues/${encodeURIComponent(issueId)}/messages${query}`,
+      config.apiKey
+    );
     if (fetched.kind !== 'ok') return fetched;
     const data = pylonData(fetched.value);
     if (!Array.isArray(data)) {
@@ -201,13 +209,14 @@ function parsePylonMessageForPreflight(entry: unknown): PylonMessageForPreflight
   };
 }
 
-async function pylonGetJson(path: string): Promise<PylonPreflightFetchResult<unknown>> {
-  const config = pylonConfig();
-  if (!('apiKey' in config)) return { kind: 'attention', code: 'configuration_missing' };
+async function pylonGetJson(
+  path: string,
+  apiKey: string
+): Promise<PylonPreflightFetchResult<unknown>> {
   let response: Response;
   try {
     response = await fetch(`${pylonHost()}${path}`, {
-      headers: pylonHeaders(config.apiKey),
+      headers: pylonHeaders(apiKey),
       signal: AbortSignal.timeout(USER_DELETION_PROVIDER_TIMEOUT_MS),
     });
   } catch {

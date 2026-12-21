@@ -1,31 +1,42 @@
-import { api_request_log, type User } from '@kilocode/db/schema';
-import type { CustomPricingTiers } from '@kilocode/db/schema-types';
-import { detectToolCallArgumentErrors } from '@kilocode/web-shared/lib/ai-gateway/api-request-log-errors';
+import { api_request_log_2, type User } from '@kilocode/db/schema';
+import {
+  createToolCallArgumentErrorAccumulator,
+  detectToolCallArgumentErrors,
+  type ToolCallArgumentErrorAccumulator,
+} from '@kilocode/web-shared/lib/ai-gateway/api-request-log-errors';
+import { redactApiRequestLogRequest } from '@kilocode/web-shared/lib/ai-gateway/api-request-log-redaction';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { getReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import type {
   ProviderType,
   ProviderResponseTransforms,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { getDynamicRequestLoggingMode } from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins';
+import { stripNulBytesInPlace } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { sanitizeJsonbValue } from '@kilocode/web-shared/lib/sanitize-jsonb';
 import {
-  uploadApiRequestLogBlobs,
+  apiRequestLogBlobKey,
+  uploadApiRequestLogBlob,
   type EnkryptRequestLog,
 } from '@kilocode/web-shared/lib/r2/api-request-log';
 import { after, type NextResponse } from 'next/server';
 import type {
   RequestLogCapture,
+  ResponseIdRewrite,
   ResponseUsageContext,
+  StreamObserver,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
+import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
+import type { ChatGptSharingLimitCode } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
 import { rewriteModelResponse_ChatCompletions } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.chatCompletions';
 import { rewriteModelResponse_Messages } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.messages';
 import { rewriteModelResponse_Responses } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.responses';
+import { rewriteModelResponse_GenerateContent } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.generateContent';
 
 export type RequestLoggingParams = {
+  /** The `microdollar_usage` id of the request, which is also the log row id. */
+  usage_id: string;
   user: User | null;
   organization_id: string | null;
   session_id: string | null;
@@ -37,67 +48,55 @@ export type RequestLoggingParams = {
 export type LogUnrewrittenResponseParams = {
   response: Response;
   model: string;
-  providerId: ProviderType;
   logging: RequestLoggingParams;
-  /** Merged into the row's `error`, e.g. to mark a response the gateway produced itself. */
+  /** Merged into the logged `error`, e.g. to mark a response the gateway produced itself. */
   error: Record<string, string> | null;
 };
 
 export type RewriteModelResponseParams = {
+  streamObserver?: StreamObserver;
   response: Response;
   model: string;
   providerId: ProviderType;
   kind: GatewayRequest['kind'];
   isFree: boolean;
   userByok: boolean;
-  customLlmPricing: CustomPricingTiers | null;
+  pricing: ResponseUsageContext['pricing'];
   logging: RequestLoggingParams;
   responseTransforms: ProviderResponseTransforms | null;
+  providerMetadataCapture?: Pick<
+    AiProviderMetadataCapture,
+    'captureUpstreamId' | 'captureUpstreamErrorCode'
+  >;
+  onUsageLimit?: (code: ChatGptSharingLimitCode) => void;
+  /** Only for the Cloud Agent runtime proxy caller; see `startFirstByteKeepAlive`. */
+  keepAliveUntilFirstByte?: boolean;
 };
 
 type CapturedResponseBody =
   | { text: string; readError?: never }
   | { readError: string; text?: string };
 
-export function redactApiRequestLogRequest(request: GatewayRequest): Record<string, unknown> {
-  const gateway = request.body.providerOptions?.gateway;
-  if (!gateway?.byok) {
-    return { ...request.body };
-  }
-
-  const redactedByok = Object.fromEntries(
-    Object.entries(gateway.byok).map(([provider, credentials]) => [
-      provider,
-      credentials.map(() => ({ apiKey: '[redacted]' })),
-    ])
-  );
-
-  return {
-    ...request.body,
-    providerOptions: {
-      ...request.body.providerOptions,
-      gateway: { ...gateway, byok: redactedByok },
-    },
-  };
-}
-
 async function createRequestLogCapture(
   response: Response,
   model: string,
-  provider: string,
   logging: RequestLoggingParams,
   extraError: Record<string, string> | null
-): Promise<RequestLogCapture | null> {
-  const { user, organization_id, session_id, vercel_request_id, request } = logging;
+): Promise<(RequestLogCapture & { setErrorCode(code: string): void }) | null> {
+  const { usage_id, user, organization_id, session_id, request } = logging;
   const loggingMode = await getDynamicRequestLoggingMode({
     accountId: user?.id ?? null,
     organizationId: organization_id,
   });
-  if (loggingMode === null) {
+  // Anonymous requests have neither an account nor an organization to opt in, so they never match.
+  if (loggingMode === null || user === null) {
     if (logging.enkrypt) after(async () => void (await logging.enkrypt?.(false)));
     return null;
   }
   const status = response.status;
+  let generationId: string | null = null;
+  let responseFormat: 'unset' | 'sse' | 'json' = 'unset';
+  let toolErrorAccumulator: ToolCallArgumentErrorAccumulator | null = null;
 
   let resolveCaptured: (result: CapturedResponseBody) => void = () => {};
   const captured = new Promise<CapturedResponseBody>(resolve => {
@@ -124,14 +123,22 @@ async function createRequestLogCapture(
       );
     }
     try {
+      const detectedErrors =
+        responseText === undefined
+          ? null
+          : responseFormat === 'sse'
+            ? (toolErrorAccumulator?.finalize() ?? null)
+            : responseFormat === 'json'
+              ? null
+              : detectToolCallArgumentErrors(responseText, request);
       const responseError =
         responseText !== undefined
           ? responseReadError !== undefined
             ? {
-                ...(detectToolCallArgumentErrors(responseText, request) ?? {}),
+                ...(detectedErrors ?? {}),
                 response_body_read_error: responseReadError,
               }
-            : detectToolCallArgumentErrors(responseText, request)
+            : detectedErrors
           : { response_body_read_error: responseReadError };
       const detectedError =
         extraError === null ? responseError : { ...(responseError ?? {}), ...extraError };
@@ -139,48 +146,49 @@ async function createRequestLogCapture(
         await logging.enkrypt?.(false);
         return;
       }
-      const { columns: blobColumns, uploadError } = await uploadApiRequestLogBlobs({
+      const row = {
+        id: usage_id,
+        created_at: new Date().toISOString(),
+        generation_id: generationId,
+        kilo_user_id: user.id,
+        organization_id,
+        session_id,
+        requested_model: model,
+      };
+      // The session ID comes from client headers and the generation ID from the upstream
+      // response; Postgres text rejects NUL bytes. Stripping them, as microdollar_usage_metadata
+      // does, keeps the session ID equal to the one stored there.
+      stripNulBytesInPlace(row, []);
+      const uploadError = await uploadApiRequestLogBlob(apiRequestLogBlobKey(row), {
         request: redactApiRequestLogRequest(request),
-        response: responseText,
+        response: responseText ?? null,
+        error: detectedError,
         enkrypt: await logging.enkrypt?.(),
       });
-      const r2UploadError = uploadError?.substring(0, 4000);
-      if (r2UploadError !== undefined) {
+      if (uploadError !== null) {
         logExceptInTest(
-          `[rewriteModelResponse] failed to upload api_request_log blobs to R2 (user=${user?.id}, status=${status}, model=${model}): ${r2UploadError}`
+          `[rewriteModelResponse] failed to upload api_request_log_2 blob to R2 (user=${user.id}, status=${status}, model=${model})`,
+          uploadError
         );
+        return;
       }
-      const error =
-        r2UploadError === undefined
-          ? detectedError
-          : { ...(detectedError ?? {}), r2_upload_error: r2UploadError };
-      const apiRequestLogId = await db
-        .insert(api_request_log)
-        .values({
-          kilo_user_id: user?.id,
-          organization_id,
-          session_id,
-          vercel_request_id,
-          status_code: status,
-          model,
-          provider,
-          error: sanitizeJsonbValue(error),
-          ...blobColumns,
-        })
-        .returning({ id: api_request_log.id });
-      logExceptInTest(
-        '[rewriteModelResponse] Inserted into api_request_log',
-        apiRequestLogId[0].id
-      );
+      await db.insert(api_request_log_2).values(row);
+      logExceptInTest('[rewriteModelResponse] Inserted into api_request_log_2', usage_id);
     } catch (e) {
       const cause = e instanceof Error ? e.cause : undefined;
       logExceptInTest(
-        `[rewriteModelResponse] failed to insert api_request_log (user=${user?.id}, status=${status}, model=${model}) cause (truncated): ${String(cause).substring(0, 4000)} error (truncated): ${String(e).substring(0, 4000)}`
+        `[rewriteModelResponse] failed to insert api_request_log_2 (user=${user.id}, status=${status}, model=${model}) cause (truncated): ${String(cause).substring(0, 4000)} error (truncated): ${String(e).substring(0, 4000)}`
       );
     }
   });
 
   return {
+    setErrorCode: code => {
+      extraError = { ...extraError, error_code: code };
+    },
+    setGenerationId: id => {
+      generationId ??= id;
+    },
     setBody: text => settleOnce({ text }),
     setReadError: (error, partialBody) =>
       settleOnce(
@@ -188,6 +196,24 @@ async function createRequestLogCapture(
           ? { text: partialBody, readError: String(error).substring(0, 4000) }
           : { readError: String(error).substring(0, 4000) }
       ),
+    onSseStreamStart: () => {
+      if (isSettled) return;
+      if (responseFormat === 'unset') responseFormat = 'sse';
+    },
+    onSseEvent: event => {
+      if (isSettled) return;
+      if (responseFormat === 'unset') responseFormat = 'sse';
+      (toolErrorAccumulator ??= createToolCallArgumentErrorAccumulator(request)).addEvent(event);
+    },
+    onSseParseError: () => {
+      if (isSettled) return;
+      if (responseFormat === 'unset') responseFormat = 'sse';
+      (toolErrorAccumulator ??= createToolCallArgumentErrorAccumulator(request)).markParseError();
+    },
+    onJsonResponse: () => {
+      if (isSettled) return;
+      responseFormat = 'json';
+    },
   };
 }
 
@@ -195,11 +221,10 @@ async function createRequestLogCapture(
 export async function logUnrewrittenResponse({
   response,
   model,
-  providerId,
   logging,
   error,
 }: LogUnrewrittenResponseParams): Promise<void> {
-  const capture = await createRequestLogCapture(response, model, providerId, logging, error);
+  const capture = await createRequestLogCapture(response, model, logging, error);
   if (!capture) {
     return;
   }
@@ -217,19 +242,26 @@ export async function rewriteModelResponse({
   kind,
   isFree,
   userByok,
-  customLlmPricing,
+  pricing,
   logging,
   responseTransforms,
+  providerMetadataCapture,
+  onUsageLimit,
+  streamObserver,
+  keepAliveUntilFirstByte,
 }: RewriteModelResponseParams): Promise<NextResponse> {
-  const capture = await createRequestLogCapture(response, model, providerId, logging, null);
+  const capture = await createRequestLogCapture(response, model, logging, null);
   const usageContext: ResponseUsageContext = {
     requested_model: model,
     provider: providerId,
     api_kind: kind,
     is_free: isFree,
     user_byok: userByok,
-    custom_llm_pricing: customLlmPricing,
-    custom_pricing_config: await getCustomPricingConfig(),
+    pricing,
+  };
+  const responseIds: ResponseIdRewrite = {
+    usageId: logging.usage_id,
+    onUpstreamId: id => providerMetadataCapture?.captureUpstreamId(id),
   };
 
   console.debug('[rewriteModelResponse] rewriting response for %s', model);
@@ -237,30 +269,56 @@ export async function rewriteModelResponse({
   const reasoningEffort = getReasoningEffort(logging.request);
   if (kind === 'chat_completions') {
     return rewriteModelResponse_ChatCompletions({
+      streamObserver,
       response,
       usageContext,
+      responseIds,
       capture,
       reasoningEffort,
       vercelRequestId,
       responseTransforms,
+      keepAliveUntilFirstByte,
     });
   }
   if (kind === 'responses') {
     return rewriteModelResponse_Responses({
+      streamObserver,
+      onUpstreamErrorCode: code => {
+        onUsageLimit?.(code);
+        providerMetadataCapture?.captureUpstreamErrorCode(code);
+        capture?.setErrorCode(code);
+      },
       response,
       usageContext,
+      responseIds,
       capture,
       reasoningEffort,
       vercelRequestId,
+      keepAliveUntilFirstByte,
+    });
+  }
+  if (kind === 'generate_content') {
+    return rewriteModelResponse_GenerateContent({
+      streamObserver,
+      response,
+      usageContext,
+      responseIds,
+      capture,
+      reasoningEffort,
+      vercelRequestId,
+      keepAliveUntilFirstByte,
     });
   }
   if (kind === 'messages') {
     return rewriteModelResponse_Messages({
+      streamObserver,
       response,
       usageContext,
+      responseIds,
       capture,
       reasoningEffort,
       vercelRequestId,
+      keepAliveUntilFirstByte,
     });
   }
 

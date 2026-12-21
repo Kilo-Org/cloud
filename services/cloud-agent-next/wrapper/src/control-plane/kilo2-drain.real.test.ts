@@ -60,7 +60,7 @@ suite('real Kilo v2 drain completion', () => {
             childStarted = true;
             await childGate.promise;
             delta = { role: 'assistant', content: 'background child finished' };
-          } else if (body.includes('<subagent')) {
+          } else if (body.includes('background child finished')) {
             parentResumed = true;
             await parentGate.promise;
             delta = { role: 'assistant', content: 'parent processed background result' };
@@ -79,7 +79,6 @@ suite('real Kilo v2 drain completion', () => {
                       agent: 'drain_child',
                       description: 'Drain proof child',
                       prompt: 'Do background work',
-                      background: true,
                     }),
                   },
                 },

@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import type * as ZodModule from 'zod';
 import {
   adjustRunningAssistantCostUsd,
   assistantMessageCostUsd,
@@ -9,8 +10,40 @@ import {
   runningAssistantCostMicrodollars,
   storedAssistantMessageCostUsd,
   storedMessageCostUsd,
+  terminationReasonForClose,
   type DecideLivePersistArgs,
 } from '../dos/session-metrics';
+
+const zodSafeParseCalls = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock('zod', async importOriginal => {
+  const actual = await importOriginal<typeof ZodModule>();
+
+  function wrapObjectSchema<T extends object>(schema: T): T {
+    return new Proxy(schema, {
+      get(target, prop, receiver) {
+        if (prop === 'safeParse') {
+          return (...args: unknown[]) => {
+            zodSafeParseCalls.count++;
+            const parse = Reflect.get(target, prop, receiver) as (
+              ...parseArgs: unknown[]
+            ) => unknown;
+            return parse.apply(target, args);
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+  }
+
+  const object = new Proxy(actual.z.object, {
+    apply(target, thisArg, argArray) {
+      return wrapObjectSchema(Reflect.apply(target, thisArg, argArray) as object);
+    },
+  }) as typeof actual.z.object;
+
+  return { ...actual, z: { ...actual.z, object } };
+});
 
 function makeItem(item_type: string, data: Record<string, unknown>) {
   return { item_type, item_data: JSON.stringify(data) };
@@ -299,6 +332,57 @@ describe('computeSessionMetrics', () => {
     expect(result.totalTurns).toBe(1);
   });
 
+  it('ignores non-object and unknown-discriminant messages and parts', () => {
+    const items = [
+      { item_type: 'message', item_data: 'null' },
+      { item_type: 'message', item_data: '[1,2]' },
+      { item_type: 'message', item_data: '42' },
+      makeItem('message', { role: 'system', time: { created: 1000 } }),
+      { item_type: 'part', item_data: 'null' },
+      { item_type: 'part', item_data: '[]' },
+      makeItem('part', { type: 'text', text: 'ignored' }),
+    ];
+    const result = computeSessionMetrics(items, 'completed');
+    expect(result.totalTurns).toBe(0);
+    expect(result.totalSteps).toBe(0);
+    expect(result.totalErrors).toBe(0);
+    expect(result.toolCallsByType).toEqual({});
+    expect(result.compactionCount).toBe(0);
+  });
+
+  it('dispatches on role and type without speculative Zod parses', () => {
+    zodSafeParseCalls.count = 0;
+    const items = [
+      { item_type: 'message', item_data: 'null' },
+      { item_type: 'message', item_data: '[1,2]' },
+      makeItem('message', { role: 'system', time: { created: 1000 } }),
+      makeItem('message', { role: 'user', time: { created: 1000 } }),
+      makeItem('message', {
+        role: 'assistant',
+        time: { created: 1500 },
+        tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+        cost: 0.1,
+      }),
+      { item_type: 'part', item_data: 'null' },
+      makeItem('part', { type: 'step-finish', tokens: { input: 1, output: 1 } }),
+      makeItem('part', { type: 'text', text: 'ignored' }),
+      makeItem('part', {
+        type: 'tool',
+        tool: 'read_file',
+        state: { status: 'completed', input: {} },
+      }),
+      makeItem('part', { type: 'compaction', auto: true }),
+    ];
+
+    const result = computeSessionMetrics(items, 'completed');
+    expect(result.totalTurns).toBe(1);
+    expect(result.totalSteps).toBe(1);
+    expect(result.compactionCount).toBe(1);
+    expect(result.toolCallsByType).toEqual({ read_file: 1 });
+    // Only user, assistant, tool part, and compaction part are parsed.
+    expect(zodSafeParseCalls.count).toBe(4);
+  });
+
   it('clamps negative session duration to 0', () => {
     const items = [makeItem('session', { time: { created: 61000, updated: 1000 } })];
     const result = computeSessionMetrics(items, 'completed');
@@ -515,6 +599,15 @@ describe('assistantMessageCostUsd', () => {
   it('contributes nothing for other item shapes', () => {
     expect(assistantMessageCostUsd({ role: 'user', time: { created: 1000 } })).toBe(0);
     expect(assistantMessageCostUsd(undefined)).toBe(0);
+  });
+
+  it('returns zero without parsing non-assistant payloads', () => {
+    zodSafeParseCalls.count = 0;
+    expect(assistantMessageCostUsd(null)).toBe(0);
+    expect(assistantMessageCostUsd([])).toBe(0);
+    expect(assistantMessageCostUsd('assistant')).toBe(0);
+    expect(assistantMessageCostUsd({ role: 'user', time: { created: 1000 } })).toBe(0);
+    expect(zodSafeParseCalls.count).toBe(0);
   });
 });
 
@@ -793,5 +886,18 @@ describe('decideLivePersist', () => {
         })
       )
     ).toEqual({ persistActivity: true, persistCost: true });
+  });
+});
+
+describe('terminationReasonForClose', () => {
+  it.each(['completed', 'error', 'interrupted'] as const)(
+    'keeps the %s close reason unchanged',
+    reason => {
+      expect(terminationReasonForClose(reason)).toBe(reason);
+    }
+  );
+
+  it('counts a superseded handoff as a completed turn', () => {
+    expect(terminationReasonForClose('superseded')).toBe('completed');
   });
 });

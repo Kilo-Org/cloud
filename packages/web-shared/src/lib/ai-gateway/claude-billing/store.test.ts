@@ -2,7 +2,7 @@ import { describe, expect, it } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { claude_billing_connections } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import {
   clearClaudeBillingRefusal,
   getClaudeBillingConnection,
@@ -82,6 +82,42 @@ describe('Claude billing refusal transitions', () => {
     ]);
   });
 
+  it('leaves an already-null refusal row untouched and still clears a recorded refusal', async () => {
+    const user = await insertTestUser();
+    const profileId = `uprof_${user.id}`;
+    const connectedAt = '2026-06-01T00:00:00Z';
+    await db.insert(claude_billing_connections).values({
+      kilo_user_id: user.id,
+      user_profile_id: profileId,
+      created_by: user.id,
+      status: 'connected',
+      connected_at: connectedAt,
+    });
+    const rowVersion = async () => {
+      const { rows } = await db.execute<{ xmin: string }>(sql`
+        SELECT xmin::text AS xmin
+        FROM claude_billing_connections
+        WHERE user_profile_id = ${profileId}
+      `);
+      return rows[0]?.xmin;
+    };
+
+    const beforeNoop = await rowVersion();
+    await clearClaudeBillingRefusal(profileId, connectedAt);
+    expect(await rowVersion()).toBe(beforeNoop);
+
+    await db
+      .update(claude_billing_connections)
+      .set({ last_refusal_at: new Date().toISOString() })
+      .where(eq(claude_billing_connections.user_profile_id, profileId));
+    const beforeClear = await rowVersion();
+    await clearClaudeBillingRefusal(profileId, connectedAt);
+    expect(await rowVersion()).not.toBe(beforeClear);
+    expect(
+      await getClaudeBillingConnection({ kind: 'personal', kiloUserId: user.id })
+    ).toMatchObject({ last_refusal_code: null, last_refusal_at: null });
+  });
+
   it('keeps updated_at on refusal bookkeeping so an approval in flight stays valid', async () => {
     const user = await insertTestUser();
     const profileId = `uprof_${user.id}`;
@@ -112,6 +148,114 @@ describe('Claude billing refusal transitions', () => {
     expect(row.updated_at).toBe(inserted.updated_at);
   });
 
+  it('keeps a specific refusal when a status-only refusal of the same class follows', async () => {
+    const user = await insertTestUser();
+    const profileId = `uprof_${user.id}`;
+    const connectedAt = '2026-04-01T00:00:00Z';
+    await db.insert(claude_billing_connections).values({
+      kilo_user_id: user.id,
+      user_profile_id: profileId,
+      created_by: user.id,
+      status: 'connected',
+      connected_at: connectedAt,
+    });
+
+    await recordClaudeBillingRefusal(
+      profileId,
+      'linked_organization_spend_limit_reached',
+      connectedAt
+    );
+    await recordClaudeBillingRefusal(profileId, 'billing_error', connectedAt);
+
+    expect(
+      await getClaudeBillingConnection({ kind: 'personal', kiloUserId: user.id })
+    ).toMatchObject({
+      status: 'connected',
+      last_refusal_code: 'linked_organization_spend_limit_reached',
+    });
+  });
+
+  it('records a status-only refusal that has no specific code behind it', async () => {
+    const user = await insertTestUser();
+    const profileId = `uprof_${user.id}`;
+    const connectedAt = '2026-04-02T00:00:00Z';
+    await db.insert(claude_billing_connections).values({
+      kilo_user_id: user.id,
+      user_profile_id: profileId,
+      created_by: user.id,
+      status: 'connected',
+      connected_at: connectedAt,
+    });
+
+    await recordClaudeBillingRefusal(profileId, 'permission_error', connectedAt);
+
+    expect(
+      await getClaudeBillingConnection({ kind: 'personal', kiloUserId: user.id })
+    ).toMatchObject({ status: 'connected', last_refusal_code: 'permission_error' });
+  });
+
+  it('replaces a status-only refusal with a specific one and with a refusal of another class', async () => {
+    const user = await insertTestUser();
+    const profileId = `uprof_${user.id}`;
+    const connectedAt = '2026-04-03T00:00:00Z';
+    await db.insert(claude_billing_connections).values({
+      kilo_user_id: user.id,
+      user_profile_id: profileId,
+      created_by: user.id,
+      status: 'connected',
+      connected_at: connectedAt,
+    });
+    const lastRefusalCode = async () =>
+      (await getClaudeBillingConnection({ kind: 'personal', kiloUserId: user.id }))
+        ?.last_refusal_code;
+
+    await recordClaudeBillingRefusal(profileId, 'billing_error', connectedAt);
+    await recordClaudeBillingRefusal(
+      profileId,
+      'linked_organization_billing_unavailable',
+      connectedAt
+    );
+    expect(await lastRefusalCode()).toBe('linked_organization_billing_unavailable');
+
+    await recordClaudeBillingRefusal(profileId, 'permission_error', connectedAt);
+    expect(await lastRefusalCode()).toBe('permission_error');
+
+    await clearClaudeBillingRefusal(profileId, connectedAt);
+    expect(await lastRefusalCode()).toBeNull();
+  });
+
+  it('writes a refusal on the caller transaction and loses it when that transaction rolls back', async () => {
+    const user = await insertTestUser();
+    const profileId = `uprof_${user.id}`;
+    const connectedAt = '2026-05-01T00:00:00Z';
+    await db.insert(claude_billing_connections).values({
+      kilo_user_id: user.id,
+      user_profile_id: profileId,
+      created_by: user.id,
+      status: 'connected',
+      connected_at: connectedAt,
+    });
+    await recordClaudeBillingRefusal(profileId, 'permission_error', connectedAt);
+
+    await expect(
+      db.transaction(async tx => {
+        await recordClaudeBillingRefusal(profileId, 'billing_error', connectedAt, tx);
+        const inTransaction = await getClaudeBillingConnection(
+          { kind: 'personal', kiloUserId: user.id },
+          tx
+        );
+        expect(inTransaction?.last_refusal_code).toBe('billing_error');
+        throw new Error('roll back the refusal');
+      })
+    ).rejects.toThrow('roll back the refusal');
+
+    const committed = await getClaudeBillingConnection({
+      kind: 'personal',
+      kiloUserId: user.id,
+    });
+    expect(committed?.last_refusal_code).toBe('permission_error');
+  });
+
   it.each([
     [403, { error: { message: 'model access denied' } }, 'permission_error', false],
     [
@@ -125,6 +269,40 @@ describe('Claude billing refusal transitions', () => {
       { error: { type: 'permission_error', details: { error_code: 'user_profile_not_billable' } } },
       'user_profile_not_billable',
       true,
+    ],
+    [
+      403,
+      {
+        error: {
+          type: 'permission_error',
+          details: { error_code: 'user_profile_billing_not_authorized' },
+        },
+      },
+      'user_profile_billing_not_authorized',
+      true,
+    ],
+    [
+      402,
+      {
+        error: {
+          type: 'billing_error',
+          details: { error_code: 'linked_organization_billing_unavailable' },
+        },
+      },
+      'linked_organization_billing_unavailable',
+      false,
+    ],
+    [
+      402,
+      { error: { type: 'billing_error', details: { error_code: 'linked_organization_limit' } } },
+      'billing_error',
+      false,
+    ],
+    [
+      403,
+      { error: { type: 'permission_error', details: { error_code: 'organization_not_allowed' } } },
+      'permission_error',
+      false,
     ],
     [402, { error: { code: 'billing_error' } }, 'billing_error', false],
     [

@@ -4,17 +4,18 @@
  * Dispatches Cloud Agent Next sessions and tracks callback-based completion.
  */
 
+import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import {
-  createCloudAgentNextFetchClient,
   CloudAgentNextBillingError,
   CloudAgentNextError,
-  deriveCallbackToken,
-  type CloudAgentNextFetchClient,
-  type CloudAgentPrepareSessionInput,
   type CloudAgentSessionHealthOutput,
   type CloudAgentTerminalReason,
 } from '@kilocode/worker-utils';
+import {
+  isSelectedModelActionRequiredMessage,
+  type CancelReviewTerminalReason,
+} from '@kilocode/app-shared/code-review';
 import type {
   Env,
   CodeReview,
@@ -25,7 +26,20 @@ import type {
   ReviewAgentsConfig,
 } from './types';
 import { InternalStatusResponseSchema } from './types';
+import { normalizeSandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 import { doNameForAttempt } from './do-name';
+import { readCodeReviewInfraSecret } from './secrets';
+import { buildPrepareSessionInput } from './prepare-session-input';
+import { traceHeaders, traceLogFields, withTraceHeaders, type TraceContext } from './trace';
+import {
+  createCloudAgentNextCaller,
+  type CloudAgentNextCaller,
+} from './cloud-agent-next-caller-auth';
+import {
+  derivedCallbackHeaders,
+  deriveReviewAttemptProof,
+  statusCallbackCredential,
+} from './status-callback-auth';
 import {
   buildGitHubCloudReviewSkillCue,
   GITHUB_CLOUD_REVIEW_SKILL,
@@ -94,20 +108,31 @@ function callbackUrlForAttempt(apiUrl: string, reviewId: string, attemptId?: str
   return url.toString();
 }
 
+/**
+ * The private callback target for Cloud Agent Next. Store authorization for both delivery modes
+ * independently of the orchestrator's own status sender selector.
+ */
 async function callbackTargetForAttempt(
   apiUrl: string,
   reviewId: string,
   attemptId: string | undefined,
-  callbackTokenSecret: string
-): Promise<{ url: string; headers: { 'X-Callback-Token': string } }> {
+  callbackTokenSecret: string,
+  traceContext?: TraceContext
+): Promise<{ url: string; headers: Record<string, string> }> {
   return {
     url: callbackUrlForAttempt(apiUrl, reviewId, attemptId),
     headers: {
-      'X-Callback-Token': await deriveCallbackToken({
-        secret: callbackTokenSecret,
-        scope: 'code-review-status-callback',
-        resourceParts: [reviewId, attemptId ?? ''],
-      }),
+      ...(await derivedCallbackHeaders(callbackTokenSecret, reviewId, attemptId)),
+      ...(attemptId
+        ? {
+            'X-Code-Review-Attempt-Proof': await deriveReviewAttemptProof(
+              callbackTokenSecret,
+              reviewId,
+              attemptId
+            ),
+          }
+        : {}),
+      ...(traceContext ? traceHeaders(traceContext) : {}),
     },
   };
 }
@@ -119,23 +144,6 @@ function canContinueCloudAgentNextSession(health: CloudAgentSessionHealthOutput)
     health.sandboxStatus === 'healthy' &&
     health.executionHealth === 'none' &&
     health.activeExecutionId === undefined
-  );
-}
-
-const SELECTED_MODEL_UNAVAILABLE_MESSAGE =
-  'selected model is not available for this cloud agent session';
-const REQUESTED_MODEL_NOT_ALLOWED_FOR_TEAM_MESSAGE =
-  'the requested model is not allowed for your team';
-
-function isSelectedModelActionRequiredMessage(message: string): boolean {
-  return (
-    message.includes(SELECTED_MODEL_UNAVAILABLE_MESSAGE) ||
-    message.includes(REQUESTED_MODEL_NOT_ALLOWED_FOR_TEAM_MESSAGE) ||
-    message.includes('provider_not_allowed') ||
-    message.includes('no eligible provider can serve the selected model.') ||
-    message.includes('no allowed providers are specified.') ||
-    message.includes('no allowed providers are available for the selected model.') ||
-    message.includes('no endpoints found matching your data policy')
   );
 }
 
@@ -171,6 +179,22 @@ function parseJsonBody(body: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+const PREPARE_SESSION_CONFIGURATION_REFUSAL_MESSAGES: ReadonlySet<string> = new Set([
+  'service token refused',
+  'internal api secret not configured',
+]);
+
+function parseTrpcErrorBody(body: string): { code?: string; message?: string } | undefined {
+  const parsed = parseJsonBody(body);
+  if (!isRecord(parsed) || !isRecord(parsed.error)) return undefined;
+  const error = parsed.error;
+  const data = isRecord(error.data) ? error.data : undefined;
+  return {
+    code: typeof data?.code === 'string' ? data.code : undefined,
+    message: typeof error.message === 'string' ? error.message : undefined,
+  };
 }
 
 function isTerminalStatus(status: CodeReviewStatus): boolean {
@@ -455,11 +479,28 @@ function classifyCloudAgentNextFreshSessionRetry(
  * Persists review state in storage and maintains connection to cloud agent.
  */
 export class CodeReviewOrchestrator extends DurableObject<Env> {
-  /** In-memory cache of current review state */
-  private state!: CodeReview;
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    // Both are storage reads: no state, alarm, credential, or counter write.
+    retryable(this.prototype.getStatus, this.prototype.status);
+  }
+  /* oxlint-enable typescript/unbound-method */
 
-  /** Shared typed client for cloud-agent-next tRPC endpoints */
-  private cloudAgentNextClient: CloudAgentNextFetchClient | undefined;
+  /** In-memory cache of the review loaded from storage; undefined when none is stored. */
+  private reviewState: CodeReview | undefined;
+
+  /**
+   * The loaded review. Every caller loads it first, and the throw keeps a missing load from
+   * reading through `undefined` instead.
+   */
+  private get state(): CodeReview {
+    if (!this.reviewState) {
+      throw new Error('CodeReviewOrchestrator: review state is not loaded');
+    }
+    return this.reviewState;
+  }
+
+  private cloudAgentNextCaller: CloudAgentNextCaller | undefined;
 
   /** Cleanup delay after review completion (7 days) */
   private static readonly CLEANUP_DELAY_MS = 7 * 24 * 60 * 60 * 1000;
@@ -474,13 +515,19 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
   /** Prevents retry scheduling after cancellation. */
   private cancelled = false;
 
+  /**
+   * The terminal reason the cancelling caller chose. Kept for the deferred retry write in
+   * `runReview`, because a failed first write must still record the caller's reason.
+   */
+  private cancellationTerminalReason?: CancelReviewTerminalReason;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
   }
 
-  private getCloudAgentNextClient(): CloudAgentNextFetchClient {
-    this.cloudAgentNextClient ??= createCloudAgentNextFetchClient(this.env.CLOUD_AGENT_NEXT_URL);
-    return this.cloudAgentNextClient;
+  private getCloudAgentNextCaller(): CloudAgentNextCaller {
+    this.cloudAgentNextCaller ??= createCloudAgentNextCaller(this.env);
+    return this.cloudAgentNextCaller;
   }
 
   private static getAutoRetryDelayMs(): number {
@@ -514,38 +561,35 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     });
   }
 
+  /**
+   * The reason a fresh-session retry must not requeue the review, or undefined when it may.
+   * A concurrent cancel() sets the in-memory flag, interrupts the session, and records the
+   * terminal status, so the retry helper re-reads all three after any await.
+   */
+  private freshSessionRetrySkipReason(): string | undefined {
+    if (this.state.sandboxRetryAttempted === true) {
+      return 'retry_already_attempted';
+    }
+
+    if (this.cancelled) {
+      return 'review_cancelled';
+    }
+
+    if (isTerminalStatus(this.state.status)) {
+      return 'review_already_terminal';
+    }
+
+    return undefined;
+  }
+
   private async tryRetryFreshSessionAfterSandboxError(
     source: string,
     error: unknown,
     classification: CloudAgentNextFreshRetryClassification
   ): Promise<boolean> {
-    if (this.state.sandboxRetryAttempted === true) {
-      this.logCloudAgentNextFreshSessionRetrySkipped(
-        source,
-        error,
-        classification,
-        'retry_already_attempted'
-      );
-      return false;
-    }
-
-    if (this.cancelled) {
-      this.logCloudAgentNextFreshSessionRetrySkipped(
-        source,
-        error,
-        classification,
-        'review_cancelled'
-      );
-      return false;
-    }
-
-    if (isTerminalStatus(this.state.status)) {
-      this.logCloudAgentNextFreshSessionRetrySkipped(
-        source,
-        error,
-        classification,
-        'review_already_terminal'
-      );
+    const skipReason = this.freshSessionRetrySkipReason();
+    if (skipReason) {
+      this.logCloudAgentNextFreshSessionRetrySkipped(source, error, classification, skipReason);
       return false;
     }
 
@@ -555,15 +599,35 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     const previousCliSessionId = this.state.cliSessionId;
     const previousSandboxId = this.state.sandboxId;
 
-    this.state.sandboxRetryAttempted = true;
-    this.state.previousCloudAgentSessionId = undefined;
-    this.state.sessionId = undefined;
-    this.state.cliSessionId = undefined;
-    this.state.sandboxId = undefined;
-    this.state.status = 'queued';
-    this.state.updatedAt = new Date().toISOString();
+    await this.interruptDiscardedSessions(source, 'retry_replaces_session');
+
+    // The stop requests can overlap a cancellation that already owns the review: cancel()
+    // interrupts the session and records the terminal status while this wait is in flight, so
+    // requeueing here would resurrect a cancelled review after a Durable Object restart.
+    const interruptedSkipReason = this.freshSessionRetrySkipReason();
+    if (interruptedSkipReason) {
+      this.logCloudAgentNextFreshSessionRetrySkipped(
+        source,
+        error,
+        classification,
+        interruptedSkipReason
+      );
+      return false;
+    }
+
+    const retryState: CodeReview = {
+      ...this.state,
+      sandboxRetryAttempted: true,
+      previousCloudAgentSessionId: undefined,
+      sessionId: undefined,
+      cliSessionId: undefined,
+      sandboxId: undefined,
+      status: 'queued',
+      updatedAt: new Date().toISOString(),
+    };
     const retryDelayMs = CodeReviewOrchestrator.getAutoRetryDelayMs();
-    await this.saveState();
+    await this.ctx.storage.put('state', retryState);
+    this.reviewState = retryState;
     await this.ctx.storage.setAlarm(Date.now() + retryDelayMs);
 
     console.warn(
@@ -587,19 +651,34 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
   }
 
   private async runFreshCloudAgentNextFallback(previousSessionId: string): Promise<void> {
-    this.state.previousCloudAgentSessionId = undefined;
+    // Persist the cleared continuation before updating memory; if the write fails, settle the
+    // review as failed rather than stranding it in `running` with no active execution.
+    const nextState: CodeReview = { ...this.state, previousCloudAgentSessionId: undefined };
+    let statePersisted = false;
 
     try {
+      await this.ctx.storage.put('state', nextState);
+      this.reviewState = nextState;
+      statePersisted = true;
+
       await this.runWithCloudAgentNext();
     } catch (freshError) {
-      // runWithCloudAgentNext handles its own error/status updates, so this catch
-      // is only for unexpected throws that bypass its internal error handling.
       const freshErrorMessage = freshError instanceof Error ? freshError.message : 'Unknown error';
       console.error('[CodeReviewOrchestrator] Fresh session fallback also failed', {
-        reviewId: this.state.reviewId,
+        reviewId: nextState.reviewId,
         previousCloudAgentSessionId: previousSessionId,
         error: freshErrorMessage,
       });
+      if (!statePersisted) {
+        await this.updateStatus('failed', {
+          errorMessage: `Failed to start fresh review session fallback: ${freshErrorMessage}`,
+        }).catch(statusError => {
+          console.error('[CodeReviewOrchestrator] Failed to record fallback failure status', {
+            reviewId: nextState.reviewId,
+            error: statusError instanceof Error ? statusError.message : String(statusError),
+          });
+        });
+      }
     }
   }
 
@@ -611,7 +690,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       await this.loadState();
 
       // Guard against missing state (already cleaned up or never initialized)
-      if (!this.state) {
+      if (!this.reviewState) {
         console.log('[CodeReviewOrchestrator] Alarm fired but no state found, skipping');
         return;
       }
@@ -626,10 +705,14 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
           reviewId: this.state.reviewId,
           status: this.state.status,
         });
+        await this.ctx.storage.deleteAlarm();
         await this.ctx.storage.deleteAll();
+        // The object stays warm; a deleted review must not answer from memory afterwards.
+        this.reviewState = undefined;
       } else if (this.state.status === 'queued') {
         console.log('[CodeReviewOrchestrator] Queued review alarm starting review', {
           reviewId: this.state.reviewId,
+          ...traceLogFields(this.state.traceContext),
         });
         await this.runReview();
       } else if (this.state.status === 'running') {
@@ -645,8 +728,8 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       }
     } catch (error) {
       console.error('[CodeReviewOrchestrator] Alarm handler crashed:', {
-        reviewId: this.state?.reviewId,
-        status: this.state?.status,
+        reviewId: this.reviewState?.reviewId,
+        status: this.reviewState?.status,
         errorType: (error as Error)?.constructor?.name,
         errorMessage: error instanceof Error ? error.message : String(error),
       });
@@ -658,22 +741,16 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
    */
   private async loadState(): Promise<void> {
     const storedState = await this.ctx.storage.get<CodeReview>('state');
+    // Assign unconditionally: empty storage must clear a cache left warm, never preserve it.
+    this.reviewState = storedState;
 
     if (storedState) {
-      this.state = storedState;
-
       console.log('[CodeReviewOrchestrator] State loaded from storage', {
         reviewId: storedState.reviewId,
         status: storedState.status,
+        ...traceLogFields(storedState.traceContext),
       });
     }
-  }
-
-  /**
-   * Save current state to durable storage.
-   */
-  private async saveState(): Promise<void> {
-    await this.ctx.storage.put('state', this.state);
   }
 
   /**
@@ -686,24 +763,28 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       cliSessionId?: string;
       errorMessage?: string;
       terminalReason?: CloudAgentTerminalReason;
-    }
+    },
+    traceContext?: TraceContext
   ): Promise<UpdateStatusResult> {
+    // Read the cache once: the whole update is computed from it and persisted as one object.
+    const current = this.state;
+
     // Check if there are any actual changes to process
-    const statusChanged = this.state.status !== status;
+    const statusChanged = current.status !== status;
     const sessionIdChanged =
-      options !== undefined && 'sessionId' in options && options.sessionId !== this.state.sessionId;
+      options !== undefined && 'sessionId' in options && options.sessionId !== current.sessionId;
     const cliSessionIdChanged =
       options !== undefined &&
       'cliSessionId' in options &&
-      options.cliSessionId !== this.state.cliSessionId;
+      options.cliSessionId !== current.cliSessionId;
     const errorMessageChanged =
       options !== undefined &&
       'errorMessage' in options &&
-      options.errorMessage !== this.state.errorMessage;
+      options.errorMessage !== current.errorMessage;
     const terminalReasonChanged =
       options !== undefined &&
       'terminalReason' in options &&
-      options.terminalReason !== this.state.terminalReason;
+      options.terminalReason !== current.terminalReason;
 
     // Early return only if nothing has changed
     if (
@@ -718,66 +799,73 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       }
 
       try {
-        return await this.updateDBStatus(status, options);
+        return await this.updateDBStatus(status, options, traceContext);
       } catch (error) {
-        console.error('[CodeReviewOrchestrator] Failed to refresh DB running status:', error);
+        console.error('[CodeReviewOrchestrator] Failed to refresh DB running status:', {
+          error: error instanceof Error ? error.message : String(error),
+          ...traceLogFields(traceContext ?? this.state.traceContext),
+        });
         return 'updated';
       }
     }
 
-    // Update status if it changed
+    // Build the next state and persist it before this object can see it: a failed write must
+    // leave both storage and the in-memory cache on the previous state.
+    const nextState: CodeReview = { ...current };
+
     if (statusChanged) {
-      this.state.status = status;
+      nextState.status = status;
 
       // Update timestamps based on status
-      if (status === 'running' && !this.state.startedAt) {
-        this.state.startedAt = new Date().toISOString();
+      if (status === 'running' && !nextState.startedAt) {
+        nextState.startedAt = new Date().toISOString();
       }
 
       if (status === 'completed' || status === 'failed' || status === 'cancelled') {
-        this.state.completedAt = new Date().toISOString();
-
-        // Schedule cleanup alarm for 7 days from now
-        await this.ctx.storage.setAlarm(Date.now() + CodeReviewOrchestrator.CLEANUP_DELAY_MS);
-
-        console.log('[CodeReviewOrchestrator] Scheduled cleanup alarm', {
-          reviewId: this.state.reviewId,
-          status,
-          cleanupIn: '7 days',
-        });
+        nextState.completedAt = new Date().toISOString();
       }
     }
 
     // Update metadata (sessionId, cliSessionId, errorMessage) even if status didn't change
-    if (options !== undefined && 'sessionId' in options) {
-      // Only apply if it's a non-empty string (sessionId should be meaningful)
-      if (options.sessionId) {
-        this.state.sessionId = options.sessionId;
-      }
+    if (options !== undefined && 'sessionId' in options && options.sessionId) {
+      nextState.sessionId = options.sessionId;
     }
 
-    if (options !== undefined && 'cliSessionId' in options) {
-      // Only apply if it's a non-empty string (cliSessionId should be meaningful)
-      if (options.cliSessionId) {
-        this.state.cliSessionId = options.cliSessionId;
-      }
+    if (options !== undefined && 'cliSessionId' in options && options.cliSessionId) {
+      nextState.cliSessionId = options.cliSessionId;
     }
 
     if (options !== undefined && 'errorMessage' in options) {
       // Error messages can be empty strings (though unusual)
-      this.state.errorMessage = options.errorMessage;
+      nextState.errorMessage = options.errorMessage;
     }
 
     if (options !== undefined && 'terminalReason' in options) {
-      this.state.terminalReason = options.terminalReason;
+      nextState.terminalReason = options.terminalReason;
     }
 
-    this.state.updatedAt = new Date().toISOString();
-    await this.saveState();
+    nextState.updatedAt = new Date().toISOString();
+
+    await this.ctx.storage.put('state', nextState);
+    this.reviewState = nextState;
+
+    if (
+      statusChanged &&
+      (status === 'completed' || status === 'failed' || status === 'cancelled')
+    ) {
+      // Schedule cleanup alarm for 7 days from now
+      await this.ctx.storage.setAlarm(Date.now() + CodeReviewOrchestrator.CLEANUP_DELAY_MS);
+
+      console.log('[CodeReviewOrchestrator] Scheduled cleanup alarm', {
+        reviewId: nextState.reviewId,
+        status,
+        cleanupIn: '7 days',
+      });
+    }
 
     // Update Next.js DB via internal API
     try {
-      const dbUpdateResult = await this.updateDBStatus(status, options);
+      const dbUpdateResult = await this.updateDBStatus(status, options, traceContext);
       if (dbUpdateResult === 'db-terminal') {
         return 'db-terminal';
       }
@@ -802,16 +890,17 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     status: Extract<CodeReviewStatus, 'completed' | 'failed' | 'cancelled'>,
     terminalReason?: CloudAgentTerminalReason | null
   ): Promise<void> {
-    this.state.status = status;
+    const nextState: CodeReview = { ...this.state, status };
     if (terminalReason !== undefined) {
-      this.state.terminalReason = terminalReason ?? undefined;
+      nextState.terminalReason = terminalReason ?? undefined;
     }
-    this.state.completedAt = this.state.completedAt ?? new Date().toISOString();
-    this.state.updatedAt = new Date().toISOString();
+    nextState.completedAt = nextState.completedAt ?? new Date().toISOString();
+    nextState.updatedAt = new Date().toISOString();
+    await this.ctx.storage.put('state', nextState);
+    this.reviewState = nextState;
     await this.ctx.storage.setAlarm(Date.now() + CodeReviewOrchestrator.CLEANUP_DELAY_MS);
-    await this.saveState();
     console.log('[CodeReviewOrchestrator] Local state synced to terminal DB status', {
-      reviewId: this.state.reviewId,
+      reviewId: nextState.reviewId,
       status,
     });
   }
@@ -826,14 +915,16 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       cliSessionId?: string;
       errorMessage?: string;
       terminalReason?: CloudAgentTerminalReason;
-    }
+    },
+    traceContext?: TraceContext
   ): Promise<UpdateStatusResult> {
-    // Use path-based endpoint (same as callback endpoint for consistency)
-    const callbackTarget = await callbackTargetForAttempt(
-      this.env.API_URL,
+    const effectiveTraceContext = traceContext ?? this.state.traceContext;
+    const credential = await statusCallbackCredential(
+      this.env,
+      this.ctx,
       this.state.reviewId,
       this.state.attemptId,
-      this.env.CALLBACK_TOKEN_SECRET
+      this.env.API_URL
     );
 
     // Payload without reviewId (it's in the URL path)
@@ -845,14 +936,20 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       terminalReason: options?.terminalReason,
     };
 
-    const response = await fetch(callbackTarget.url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...callbackTarget.headers,
-      },
-      body: JSON.stringify(payload),
-    });
+    const response = await fetch(
+      callbackUrlForAttempt(this.env.API_URL, this.state.reviewId, this.state.attemptId),
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(effectiveTraceContext ? traceHeaders(effectiveTraceContext) : {}),
+          ...credential.headers,
+        },
+        body: JSON.stringify(payload),
+        // A redirect must never carry the callback credential to another location.
+        redirect: 'manual',
+      }
+    );
 
     if (!response.ok) {
       const errorText = await response.text();
@@ -868,7 +965,10 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     return 'updated';
   }
 
-  private getTerminalReason(error: unknown): CloudAgentTerminalReason | undefined {
+  private getTerminalReason(
+    error: unknown,
+    retryClassification: CloudAgentNextFreshRetryClassification
+  ): CloudAgentTerminalReason | undefined {
     if (error instanceof CloudAgentNextBillingError) {
       return 'billing';
     }
@@ -890,6 +990,26 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     ) {
       return 'timeout';
     }
+
+    // Structured prepareSession server errors become upstream_error so the
+    // recovery sweep can retry them; known configuration refusals stay unclassified.
+    if (
+      retryClassification.failureCategory === 'unclassified_5xx' &&
+      error instanceof CloudAgentNextError &&
+      error.procedure === 'prepareSession' &&
+      error.status >= 500 &&
+      error.status < 600
+    ) {
+      const trpcError = parseTrpcErrorBody(error.body);
+      if (
+        trpcError?.code === 'INTERNAL_SERVER_ERROR' &&
+        trpcError.message !== undefined &&
+        !PREPARE_SESSION_CONFIGURATION_REFUSAL_MESSAGES.has(trpcError.message.trim().toLowerCase())
+      ) {
+        return 'upstream_error';
+      }
+    }
+
     if (
       message.includes('upstream') ||
       message.includes('internal server') ||
@@ -923,21 +1043,22 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     repositorySize?: string | null;
     runReviewDelayMs?: number;
     reviewAgents?: ReviewAgentsConfig;
+    traceContext?: TraceContext;
   }): Promise<{ status: CodeReviewStatus }> {
-    if (!this.state) {
+    if (!this.reviewState) {
       await this.loadState();
     }
 
-    if (this.state) {
+    if (this.reviewState) {
       console.log('[CodeReviewOrchestrator] Duplicate start ignored', {
-        reviewId: this.state.reviewId,
-        status: this.state.status,
+        reviewId: this.reviewState.reviewId,
+        status: this.reviewState.status,
       });
 
-      return { status: this.state.status };
+      return { status: this.reviewState.status };
     }
 
-    this.state = {
+    const state: CodeReview = {
       reviewId: params.reviewId,
       attemptId: params.attemptId,
       authToken: params.authToken,
@@ -952,13 +1073,16 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
           : params.previousCloudAgentSessionId,
       repositorySize: params.repositorySize,
       reviewAgents: params.reviewAgents,
+      ...(params.traceContext ? { traceContext: params.traceContext } : {}),
     };
-    await this.saveState();
+    // Persist before the cache sees it: a failed write must leave no review behind.
+    await this.ctx.storage.put('state', state);
+    this.reviewState = state;
 
     // Forward plumbing: today execution consumes only the standard reviewer settings
     // (agents[0] / sessionInput). Log the full selection for observability ahead of
     // council (multi-agent) mode, which will consume the rest. This is a pure
-    // observability log sitting between saveState() and setAlarm(): a malformed
+    // observability log sitting between the state write and setAlarm(): a malformed
     // payload (non-array agents, null entries, etc.) must never throw here, or the
     // review would be persisted as queued but never scheduled. Keep it total.
     if (params.reviewAgents) {
@@ -977,11 +1101,13 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     console.log('[CodeReviewOrchestrator] Review created and queued', {
       reviewId: params.reviewId,
       owner: params.owner,
+      ...traceLogFields(params.traceContext),
     });
 
     console.log('[CodeReviewOrchestrator] Scheduled queued review fallback alarm', {
       reviewId: params.reviewId,
       fallbackInMs: runReviewDelayMs,
+      ...traceLogFields(params.traceContext),
     });
 
     return { status: this.state.status };
@@ -1000,11 +1126,11 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
   }
 
   async getStatus(): Promise<CodeReviewStatusResult> {
-    if (!this.state) {
+    if (!this.reviewState) {
       await this.loadState();
     }
 
-    if (!this.state) {
+    if (!this.reviewState) {
       return null;
     }
 
@@ -1028,11 +1154,20 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
   async retryFreshAfterInfraFailure(params: {
     sessionId?: string;
     reason: string;
+    /**
+     * Fresh workflow token minted by the caller for this retry. The token the
+     * original dispatch stored expires one hour after that dispatch, so a retry
+     * must carry its own. Absent only for a web release that predates the field:
+     * the stored token is used then, so a rollout keeps retries that can still run.
+     * Remove the fallback after every web deployment sends the field.
+     */
+    authToken?: string;
     retryAttemptId?: string;
+    traceContext?: TraceContext;
   }): Promise<boolean> {
     await this.loadState();
 
-    if (!this.state) {
+    if (!this.reviewState) {
       return false;
     }
 
@@ -1056,36 +1191,42 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       return false;
     }
 
-    this.state.sandboxRetryAttempted = true;
-    await this.saveState();
+    const retryState: CodeReview = { ...this.state, sandboxRetryAttempted: true };
+    const retryTraceContext = params.traceContext ?? retryState.traceContext;
+    await this.ctx.storage.put('state', retryState);
+    this.reviewState = retryState;
     const retryDelayMs = CodeReviewOrchestrator.getAutoRetryDelayMs();
 
+    // Everything below reads the local snapshot: a cleanup alarm during the child RPC can clear
+    // this object's cache, and the retry was already decided and persisted.
     const retryId = this.env.CODE_REVIEW_ORCHESTRATOR.idFromName(
-      doNameForAttempt(this.state.reviewId, params.retryAttemptId)
+      doNameForAttempt(retryState.reviewId, params.retryAttemptId)
     );
     const retryStub = this.env.CODE_REVIEW_ORCHESTRATOR.get(retryId);
     const started = await retryStub.start({
-      reviewId: this.state.reviewId,
+      reviewId: retryState.reviewId,
       attemptId: params.retryAttemptId,
-      authToken: this.state.authToken,
-      sessionInput: this.state.sessionInput,
-      owner: this.state.owner,
-      skipBalanceCheck: this.state.skipBalanceCheck,
+      authToken: params.authToken ?? retryState.authToken,
+      sessionInput: retryState.sessionInput,
+      owner: retryState.owner,
+      skipBalanceCheck: retryState.skipBalanceCheck,
       previousCloudAgentSessionId: undefined,
-      repositorySize: this.state.repositorySize,
-      reviewAgents: this.state.reviewAgents,
+      repositorySize: retryState.repositorySize,
+      reviewAgents: retryState.reviewAgents,
       runReviewDelayMs: retryDelayMs,
+      ...(retryTraceContext ? { traceContext: retryTraceContext } : {}),
     });
 
     console.warn(
       '[CodeReviewOrchestrator] Retrying review with fresh session after infra failure',
       {
-        reviewId: this.state.reviewId,
-        failedAttemptId: this.state.attemptId,
+        reviewId: retryState.reviewId,
+        failedAttemptId: retryState.attemptId,
         retryAttemptId: params.retryAttemptId,
         reason: params.reason,
         status: started.status,
         retryDelayMs,
+        ...traceLogFields(retryTraceContext),
       }
     );
 
@@ -1094,14 +1235,25 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
 
   /**
    * RPC method: Cancel a running review.
-   * Prevents retries and interrupts the Cloud Agent Next session.
+   * Prevents retries, interrupts the Cloud Agent Next session, and keeps the
+   * review cancellable when the terminal status write fails.
+   *
+   * `terminalReason` is the cancelling caller's structured decision (a user
+   * cancellation, supersession, and so on). It is stored with the cancellation
+   * so the review's outcome is not left unattributed.
    */
-  async cancel(reason?: string): Promise<boolean> {
+  async cancel(
+    reason?: string,
+    terminalReason?: CancelReviewTerminalReason,
+    traceContext?: TraceContext
+  ): Promise<boolean> {
     await this.loadState();
 
-    if (!this.state) {
+    if (!this.reviewState) {
       return false;
     }
+
+    const effectiveTraceContext = traceContext ?? this.state.traceContext;
 
     // Only cancel if review is queued or running
     const cancellableStatuses: CodeReviewStatus[] = ['queued', 'running'];
@@ -1109,48 +1261,104 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       return false;
     }
 
+    // A repeated cancel can omit the reason. Keep the reason the first caller chose, so a
+    // retry write cannot erase it.
+    const effectiveTerminalReason = terminalReason ?? this.cancellationTerminalReason;
+
     this.cancelled = true;
+    this.cancellationTerminalReason = effectiveTerminalReason;
 
     const errorMessage = reason ? `Review cancelled: ${reason}` : 'Review cancelled';
-    await this.updateStatus('cancelled', { errorMessage });
 
-    // If we have a sessionId, interrupt the cloud agent session to stop it from posting comments
+    // Stop the remote execution first: it must not depend on the status write.
     if (this.state.sessionId) {
       try {
-        await this.interruptCloudAgentSession(this.state.sessionId);
+        await this.interruptCloudAgentSession(this.state.sessionId, effectiveTraceContext);
         console.log('[CodeReviewOrchestrator] Cloud agent session interrupted', {
           reviewId: this.state.reviewId,
           sessionId: this.state.sessionId,
+          ...traceLogFields(effectiveTraceContext),
         });
       } catch (interruptError) {
-        // Log but don't fail - the review is already marked as cancelled
         console.warn('[CodeReviewOrchestrator] Failed to interrupt cloud agent session', {
           reviewId: this.state.reviewId,
           sessionId: this.state.sessionId,
           error: interruptError instanceof Error ? interruptError.message : String(interruptError),
+          ...traceLogFields(effectiveTraceContext),
         });
       }
+    }
+
+    // Snapshot the durable inputs so a failed status write can be rolled back.
+    try {
+      await this.persistCancellation(errorMessage, effectiveTerminalReason, effectiveTraceContext);
+    } catch (error) {
+      console.warn('[CodeReviewOrchestrator] Cancellation status write failed; restored state', {
+        reviewId: this.state.reviewId,
+        attemptId: this.state.attemptId,
+        status: this.state.status,
+        error: error instanceof Error ? error.message : String(error),
+        ...traceLogFields(effectiveTraceContext),
+      });
+
+      throw error;
     }
 
     console.log('[CodeReviewOrchestrator] Review cancelled', {
       reviewId: this.state.reviewId,
       reason,
+      terminalReason: effectiveTerminalReason,
+      ...traceLogFields(effectiveTraceContext),
     });
 
     return true;
   }
 
+  /**
+   * Record the terminal cancellation status. When the status write fails, restore the
+   * previous review state and alarm so the review stays cancellable, then rethrow.
+   */
+  private async persistCancellation(
+    errorMessage: string,
+    terminalReason?: CancelReviewTerminalReason,
+    traceContext?: TraceContext
+  ): Promise<void> {
+    const previousState = structuredClone(this.state);
+    const previousAlarm = await this.ctx.storage.getAlarm();
+
+    try {
+      await this.updateStatus('cancelled', { errorMessage, terminalReason }, traceContext);
+    } catch (error) {
+      // Restore storage first, then the cache: a failed rollback write must not leave the object
+      // believing a cancellation that storage never held.
+      await this.ctx.storage.put('state', previousState);
+      this.reviewState = previousState;
+
+      if (previousAlarm === null) {
+        await this.ctx.storage.deleteAlarm();
+      } else {
+        await this.ctx.storage.setAlarm(previousAlarm);
+      }
+
+      throw error;
+    }
+  }
+
   /** Interrupt the cloud agent session to stop it from running and posting comments. */
-  private async interruptCloudAgentSession(sessionId: string): Promise<void> {
-    await this.getCloudAgentNextClient().interruptSession(
-      { Authorization: `Bearer ${this.state.authToken}` },
+  private async interruptCloudAgentSession(
+    sessionId: string,
+    traceContext: TraceContext | undefined = this.state.traceContext
+  ): Promise<void> {
+    await this.getCloudAgentNextCaller().client.interruptSession(
+      withTraceHeaders({ Authorization: `Bearer ${this.state.authToken}` }, traceContext),
       { sessionId }
     );
   }
 
   /**
    * Stop a cloud-agent-next session that must not run or keep running.
-   * The review is already terminal, so a failed interrupt must not throw.
+   * The caller has decided the review no longer needs the session, so a failed
+   * interrupt must not throw.
    */
   private async interruptAbandonedSession(
     source: string,
@@ -1177,6 +1385,21 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         cloudAgentSessionId,
         error: interruptError instanceof Error ? interruptError.message : String(interruptError),
       });
+    }
+  }
+
+  /**
+   * Interrupt every cloud-agent-next session the caller is about to discard.
+   * Session ids that are unset or repeated across the recorded fields are
+   * interrupted once, in the order the session and the previous session are recorded.
+   */
+  private async interruptDiscardedSessions(source: string, reason: string): Promise<void> {
+    const sessionIds = [this.state.sessionId, this.state.previousCloudAgentSessionId].filter(
+      (sessionId): sessionId is string => typeof sessionId === 'string' && sessionId.length > 0
+    );
+
+    for (const cloudAgentSessionId of new Set(sessionIds)) {
+      await this.interruptAbandonedSession(source, cloudAgentSessionId, reason);
     }
   }
 
@@ -1228,11 +1451,30 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     await this.loadState();
 
     // Guard: only run if queued (prevents double execution)
-    if (!this.state || this.state.status !== 'queued') {
+    if (!this.reviewState || this.reviewState.status !== 'queued') {
       console.log('[CodeReviewOrchestrator] runReview skipped - not in queued state', {
-        reviewId: this.state?.reviewId,
-        status: this.state?.status,
+        reviewId: this.reviewState?.reviewId,
+        status: this.reviewState?.status,
       });
+      return;
+    }
+
+    // A cancellation that has not completed must not start work. Retry recording the
+    // terminal status so a recovered backend reconciles the record; a queued review has
+    // no session, so settling it locally is equivalent and lets cleanup reclaim it.
+    if (this.cancelled) {
+      try {
+        await this.persistCancellation('Review cancelled', this.cancellationTerminalReason);
+      } catch (error) {
+        console.warn(
+          '[CodeReviewOrchestrator] Pending cancellation not recorded; settled locally',
+          {
+            reviewId: this.state.reviewId,
+            error: error instanceof Error ? error.message : String(error),
+          }
+        );
+        await this.setLocalTerminalStateFromDB('cancelled', this.cancellationTerminalReason);
+      }
       return;
     }
 
@@ -1258,7 +1500,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
    */
   private async runWithCloudAgentNext(): Promise<void> {
     const runStartTime = Date.now();
-    const client = this.getCloudAgentNextClient();
+    const { client, credential } = this.getCloudAgentNextCaller();
 
     try {
       const statusUpdateResult = await this.updateStatus('running');
@@ -1267,6 +1509,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       console.log('[CodeReviewOrchestrator] Starting review via cloud-agent-next', {
         reviewId: this.state.reviewId,
         timestamp: new Date().toISOString(),
+        ...traceLogFields(this.state.traceContext),
       });
 
       // A review that was ended while this run was queued must not allocate a session.
@@ -1284,10 +1527,11 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       // Build common headers for prepareSession (internalApiProtectedProcedure)
       const internalHeaders: Record<string, string> = {
         Authorization: `Bearer ${this.state.authToken}`,
-        'x-internal-api-key': this.env.INTERNAL_API_SECRET,
+        ...(await credential('prepare', this.ctx)),
       };
       if (this.state.skipBalanceCheck) {
         internalHeaders['x-skip-balance-check'] = 'true';
+        Object.assign(internalHeaders, await credential('balance', this.ctx));
       }
 
       // Step 1: Prepare session with callback target
@@ -1295,7 +1539,8 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         this.env.API_URL,
         this.state.reviewId,
         this.state.attemptId,
-        this.env.CALLBACK_TOKEN_SECRET
+        await readCodeReviewInfraSecret(this.env, 'CODE_REVIEW_CALLBACK_TOKEN_SECRET', this.ctx),
+        this.state.traceContext
       );
 
       const sessionInput = this.state.sessionInput;
@@ -1318,18 +1563,19 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         : bitbucketCloudReviewSkillAttached
           ? [BITBUCKET_CLOUD_REVIEW_SKILL]
           : undefined;
-      const prepareInput: CloudAgentPrepareSessionInput = {
-        ...sessionInput,
+      const prepareInput = buildPrepareSessionInput({
+        sessionInput,
         prompt: skillCue ? `${skillCue}\n\n${sessionInput.prompt}` : sessionInput.prompt,
-        runtimeSkills,
-        createdOnPlatform: 'code-review' as const,
+        ...(runtimeSkills === undefined ? {} : { runtimeSkills }),
         callbackTarget,
-      };
+      });
 
       console.log('[CodeReviewOrchestrator] Calling prepareSession', {
         reviewId: this.state.reviewId,
         callbackUrl: callbackTarget.url,
+        ...traceLogFields(this.state.traceContext),
         createdOnPlatform: prepareInput.createdOnPlatform,
+        sandboxAllocation: prepareInput.sandboxAllocation ?? null,
         skipBalanceCheck: this.state.skipBalanceCheck,
         githubCloudReviewSkill: {
           attached: githubCloudReviewSkillAttached,
@@ -1344,7 +1590,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       });
 
       const { cloudAgentSessionId, kiloSessionId } = await client.prepareSession(
-        internalHeaders,
+        withTraceHeaders(internalHeaders, this.state.traceContext),
         prepareInput
       );
 
@@ -1357,6 +1603,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         kiloSessionId,
         repositorySize,
         repositorySizeKnown: repositorySize !== null,
+        ...traceLogFields(this.state.traceContext),
       });
 
       // Store session IDs immediately (no stream parsing needed)
@@ -1376,23 +1623,28 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       };
       if (this.state.skipBalanceCheck) {
         userHeaders['x-skip-balance-check'] = 'true';
-        userHeaders['x-internal-api-key'] = this.env.INTERNAL_API_SECRET;
+        Object.assign(userHeaders, await credential('balance', this.ctx));
       }
 
       console.log('[CodeReviewOrchestrator] Calling initiateFromKilocodeSessionV2', {
         reviewId: this.state.reviewId,
         cloudAgentSessionId,
+        ...traceLogFields(this.state.traceContext),
       });
 
-      const initiateResult = await client.initiateFromPreparedSession(userHeaders, {
-        cloudAgentSessionId,
-      });
+      const initiateResult = await client.initiateFromPreparedSession(
+        withTraceHeaders(userHeaders, this.state.traceContext),
+        {
+          cloudAgentSessionId,
+        }
+      );
 
       console.log('[CodeReviewOrchestrator] Execution started', {
         reviewId: this.state.reviewId,
         cloudAgentSessionId,
         executionId: initiateResult.executionId,
         status: initiateResult.status,
+        ...traceLogFields(this.state.traceContext),
       });
 
       // Done — cloud-agent-next callback will deliver terminal status
@@ -1400,6 +1652,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         reviewId: this.state.reviewId,
         sessionId: cloudAgentSessionId,
         note: 'Callback will update final status',
+        ...traceLogFields(this.state.traceContext),
       });
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
@@ -1440,7 +1693,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         retryClassification
       );
 
-      const terminalReason = this.getTerminalReason(error);
+      const terminalReason = this.getTerminalReason(error, retryClassification);
 
       await this.updateStatus('failed', { errorMessage, terminalReason });
 
@@ -1481,7 +1734,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     if (!previousSessionId) {
       throw new Error('runWithCloudAgentNextFollowup called without previousCloudAgentSessionId');
     }
-    const client = this.getCloudAgentNextClient();
+    const { client, credential } = this.getCloudAgentNextCaller();
 
     console.log('[CodeReviewOrchestrator] Attempting session continuation via sendMessageV2', {
       reviewId: this.state.reviewId,
@@ -1497,14 +1750,17 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       };
       if (this.state.skipBalanceCheck) {
         userHeaders['x-skip-balance-check'] = 'true';
-        userHeaders['x-internal-api-key'] = this.env.INTERNAL_API_SECRET;
+        Object.assign(userHeaders, await credential('balance', this.ctx));
       }
 
       let health: CloudAgentSessionHealthOutput;
       try {
-        health = await client.getSessionHealth(userHeaders, {
-          cloudAgentSessionId: previousSessionId,
-        });
+        health = await client.getSessionHealth(
+          withTraceHeaders(userHeaders, this.state.traceContext),
+          {
+            cloudAgentSessionId: previousSessionId,
+          }
+        );
       } catch (error) {
         if (error instanceof CloudAgentNextBillingError) {
           throw error;
@@ -1532,10 +1788,41 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         return;
       }
 
+      // A continuation stays on the previous sandbox, so it may reuse the
+      // session only while the review's compute choice still matches that
+      // sandbox and the owner may still select it. The default placement is
+      // always authorized; an older Worker that reports neither field is
+      // reused only on that default path.
+      const effectiveAllocation =
+        this.state.sessionInput.sandboxAllocation === undefined
+          ? undefined
+          : normalizeSandboxAllocation(this.state.sessionInput.sandboxAllocation);
+      const storedAllocation =
+        health.sandboxAllocation === undefined
+          ? undefined
+          : normalizeSandboxAllocation(health.sandboxAllocation);
+      const placementMatches = storedAllocation === effectiveAllocation;
+      const allocationAuthorized =
+        effectiveAllocation === undefined || health.sandboxAllocationAuthorized === true;
+      if (!placementMatches || !allocationAuthorized) {
+        console.warn(
+          '[CodeReviewOrchestrator] Previous session placement changed or is no longer authorized',
+          {
+            reviewId: this.state.reviewId,
+            previousCloudAgentSessionId: previousSessionId,
+            storedAllocation: storedAllocation ?? null,
+            effectiveAllocation: effectiveAllocation ?? null,
+            allocationAuthorized,
+          }
+        );
+        await this.runFreshCloudAgentNextFallback(previousSessionId);
+        return;
+      }
+
       // Build internal headers (internalApiProtectedProcedure — API key + Bearer token)
       const internalHeaders: Record<string, string> = {
         Authorization: `Bearer ${this.state.authToken}`,
-        'x-internal-api-key': this.env.INTERNAL_API_SECRET,
+        ...(await credential('update', this.ctx)),
       };
       if (this.state.skipBalanceCheck) {
         internalHeaders['x-skip-balance-check'] = 'true';
@@ -1548,10 +1835,11 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         this.env.API_URL,
         this.state.reviewId,
         this.state.attemptId,
-        this.env.CALLBACK_TOKEN_SECRET
+        await readCodeReviewInfraSecret(this.env, 'CODE_REVIEW_CALLBACK_TOKEN_SECRET', this.ctx),
+        this.state.traceContext
       );
 
-      await client.updateSession(internalHeaders, {
+      await client.updateSession(withTraceHeaders(internalHeaders, this.state.traceContext), {
         cloudAgentSessionId: previousSessionId,
         callbackTarget,
       });
@@ -1572,15 +1860,18 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         callbackUrl: callbackTarget.url,
       });
 
-      const sendResult = await client.sendMessageV2(userHeaders, {
-        cloudAgentSessionId: previousSessionId,
-        prompt: this.state.sessionInput.prompt,
-        mode: this.state.sessionInput.mode,
-        model: this.state.sessionInput.model,
-        variant: this.state.sessionInput.variant,
-        githubToken: this.state.sessionInput.githubToken,
-        gitToken: this.state.sessionInput.gitToken,
-      });
+      const sendResult = await client.sendMessageV2(
+        withTraceHeaders(userHeaders, this.state.traceContext),
+        {
+          cloudAgentSessionId: previousSessionId,
+          prompt: this.state.sessionInput.prompt,
+          mode: this.state.sessionInput.mode,
+          model: this.state.sessionInput.model,
+          variant: this.state.sessionInput.variant,
+          githubToken: this.state.sessionInput.githubToken,
+          gitToken: this.state.sessionInput.gitToken,
+        }
+      );
 
       // Store session ID (reusing the previous one); a cancellation that landed while the
       // message was being sent abandons the execution instead of reporting it as started.

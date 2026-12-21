@@ -1,8 +1,16 @@
 import { createCallerForUser } from '@/routers/test-utils';
+import { rootRouter } from '@/routers/root-router';
+import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { cli_sessions_v2 } from '@kilocode/db/schema';
+import {
+  cli_sessions_v2,
+  organization_memberships,
+  organization_sso_domains,
+  organizations,
+} from '@kilocode/db/schema';
 import { eq, inArray } from 'drizzle-orm';
 import type { User } from '@kilocode/db/schema';
 
@@ -18,6 +26,17 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
 
 let regularUser: User;
 let otherUser: User;
+
+const createRootCaller = createCallerFactory(rootRouter);
+
+/** Test-only caller bound to a real user row and a signed organization claim. */
+async function createSignedCallerForUser(userId: string, signedOrganizationId: string) {
+  const user = await findUserById(userId);
+  if (!user) {
+    throw new Error(`Test user not found: ${userId}`);
+  }
+  return createRootCaller({ user, signedOrganizationId });
+}
 
 function mockWorkerSessions(
   sessions: Array<Record<string, unknown>>,
@@ -422,13 +441,14 @@ describe('active-sessions-router.list', () => {
     }
   });
 
-  it('degrades to empty sessions when the worker returns a malformed response', async () => {
+  it('reports a malformed worker response as unavailable', async () => {
     fetchSpy = mockMalformedWorkerResponse();
 
     const caller = await createCallerForUser(regularUser.id);
-    const result = await caller.activeSessions.list();
 
-    expect(result).toEqual({ sessions: [] });
+    await expect(caller.activeSessions.list()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
   });
 
   describe('organization context filter and title enrichment', () => {
@@ -607,6 +627,116 @@ describe('active-sessions-router.list', () => {
       const result = await caller.activeSessions.list();
 
       expect(result.sessions.map(s => s.id).sort()).toEqual([personalId, orgId, noRowId].sort());
+    });
+
+    it('filters unfiltered rows from an SSO-required organization for a non-SSO caller', async () => {
+      const ssoUser = await insertTestUser({
+        google_user_email: 'active-sessions-list-sso@example.com',
+        google_user_name: 'Active Sessions List SSO',
+        is_admin: false,
+      });
+      const ssoOrganization = await createTestOrganization(
+        'Active Sessions List SSO Org',
+        ssoUser.id,
+        0
+      );
+      await db.insert(organization_sso_domains).values({
+        organization_id: ssoOrganization.id,
+        domain: 'active-sessions-list-sso.example',
+      });
+      const ssoOrgSessionId = 'ses_active_sso_filter_org_1234';
+      const ssoPersonalSessionId = 'ses_active_sso_filter_personal_1234';
+      await db.insert(cli_sessions_v2).values([
+        {
+          session_id: ssoPersonalSessionId,
+          kilo_user_id: ssoUser.id,
+          created_on_platform: 'cli',
+          organization_id: null,
+        },
+        {
+          session_id: ssoOrgSessionId,
+          kilo_user_id: ssoUser.id,
+          created_on_platform: 'cli',
+          organization_id: ssoOrganization.id,
+        },
+      ]);
+      fetchSpy = mockWorkerSessions([
+        {
+          id: ssoPersonalSessionId,
+          status: 'busy',
+          title: 'personal',
+          connectionId: 'conn-sso-p',
+        },
+        {
+          id: ssoOrgSessionId,
+          status: 'busy',
+          title: 'sso org',
+          connectionId: 'conn-sso-o',
+        },
+      ]);
+
+      try {
+        const caller = await createCallerForUser(ssoUser.id);
+        const result = await caller.activeSessions.list();
+
+        expect(result.sessions.map(s => s.id)).toEqual([ssoPersonalSessionId]);
+      } finally {
+        await db
+          .delete(cli_sessions_v2)
+          .where(inArray(cli_sessions_v2.session_id, [ssoPersonalSessionId, ssoOrgSessionId]));
+        await db
+          .delete(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, ssoOrganization.id));
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.organization_id, ssoOrganization.id));
+        await db.delete(organizations).where(eq(organizations.id, ssoOrganization.id));
+      }
+    });
+
+    it('fails closed when enrichment fails for a non-SSO caller in an SSO-required organization', async () => {
+      const ssoUser = await insertTestUser({
+        google_user_email: 'active-sessions-list-enrich-sso@example.com',
+        google_user_name: 'Active Sessions List Enrich SSO',
+        is_admin: false,
+      });
+      const ssoOrganization = await createTestOrganization(
+        'Active Sessions List Enrich SSO Org',
+        ssoUser.id,
+        0
+      );
+      await db.insert(organization_sso_domains).values({
+        organization_id: ssoOrganization.id,
+        domain: 'active-sessions-list-enrich-sso.example',
+      });
+      fetchSpy = mockWorkerSessions([
+        {
+          id: 'ses_active_enrich_fail_sso_1234',
+          status: 'busy',
+          title: 'unattributed',
+          connectionId: 'conn-sso-enrich-fail',
+        },
+      ]);
+      const caller = await createCallerForUser(ssoUser.id);
+      const selectSpy = jest.spyOn(db, 'select').mockImplementationOnce(() => {
+        throw new Error('synthetic enrichment db failure sso');
+      });
+
+      try {
+        await expect(caller.activeSessions.list()).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'This organization requires SSO sign-in',
+        });
+      } finally {
+        selectSpy.mockRestore();
+        await db
+          .delete(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, ssoOrganization.id));
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.organization_id, ssoOrganization.id));
+        await db.delete(organizations).where(eq(organizations.id, ssoOrganization.id));
+      }
     });
 
     it('rejects list for an organization the user is not a member of', async () => {
@@ -910,6 +1040,155 @@ describe('active-sessions-router.list', () => {
       expect(result.sessions[0]?.organizationId).toBeNull();
       // Unenriched rows never carry totalCostMicrodollars — the key is absent.
       expect(result.sessions[0]).not.toHaveProperty('totalCostMicrodollars');
+    });
+  });
+
+  describe('signed organization credential', () => {
+    const personalSessionId = 'ses_signed_org_personal_1234';
+    const orgASessionId = 'ses_signed_org_a_1234';
+    const orgBSessionId = 'ses_signed_org_b_1234';
+
+    afterEach(async () => {
+      await db
+        .delete(cli_sessions_v2)
+        .where(
+          inArray(cli_sessions_v2.session_id, [personalSessionId, orgASessionId, orgBSessionId])
+        );
+    });
+
+    it('defaults an omitted context to its organization and refuses personal or foreign contexts', async () => {
+      const orgA = await createTestOrganization('Active Sessions Signed Org A', regularUser.id, 0);
+      const orgB = await createTestOrganization('Active Sessions Signed Org B', regularUser.id, 0);
+
+      await db.insert(cli_sessions_v2).values([
+        {
+          session_id: personalSessionId,
+          kilo_user_id: regularUser.id,
+          created_on_platform: 'cli',
+          organization_id: null,
+        },
+        {
+          session_id: orgASessionId,
+          kilo_user_id: regularUser.id,
+          created_on_platform: 'cli',
+          organization_id: orgA.id,
+        },
+        {
+          session_id: orgBSessionId,
+          kilo_user_id: regularUser.id,
+          created_on_platform: 'cli',
+          organization_id: orgB.id,
+        },
+      ]);
+
+      fetchSpy = mockWorkerSessions([
+        { id: personalSessionId, status: 'busy', title: 'personal', connectionId: 'conn-sp' },
+        { id: orgASessionId, status: 'busy', title: 'org a', connectionId: 'conn-sa' },
+        { id: orgBSessionId, status: 'busy', title: 'org b', connectionId: 'conn-sb' },
+      ]);
+
+      const signed = await createSignedCallerForUser(regularUser.id, orgA.id);
+      const scoped = await signed.activeSessions.list();
+
+      // The omitted-context read never falls through to the account-wide roster.
+      expect(scoped.sessions.map(session => session.id)).toEqual([orgASessionId]);
+
+      for (const organizationId of [null, orgB.id]) {
+        await expect(signed.activeSessions.list({ organizationId })).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Organization does not match the credential',
+        });
+      }
+
+      // An unbound caller keeps the account-wide unfiltered default.
+      const unbound = await createCallerForUser(regularUser.id);
+      const all = await unbound.activeSessions.list();
+      expect(all.sessions.map(session => session.id).sort()).toEqual(
+        [personalSessionId, orgASessionId, orgBSessionId].sort()
+      );
+    });
+
+    it('reads the roster its credential signs however the organization UUID is spelled', async () => {
+      const orgA = await createTestOrganization('Active Sessions Signed Case A', regularUser.id, 0);
+
+      await db.insert(cli_sessions_v2).values({
+        session_id: orgASessionId,
+        kilo_user_id: regularUser.id,
+        created_on_platform: 'cli',
+        organization_id: orgA.id,
+      });
+      fetchSpy = mockWorkerSessions([
+        { id: orgASessionId, status: 'busy', title: 'org a', connectionId: 'conn-sa' },
+      ]);
+
+      const signed = await createSignedCallerForUser(regularUser.id, orgA.id);
+      const lower = await signed.activeSessions.list({ organizationId: orgA.id });
+      const upper = await signed.activeSessions.list({ organizationId: orgA.id.toUpperCase() });
+
+      // One canonical spelling reaches the same scoped roster, not an empty filter miss.
+      expect(lower.sessions.map(session => session.id)).toEqual([orgASessionId]);
+      expect(upper).toEqual(lower);
+
+      // A genuinely different organization still refuses the credential.
+      await expect(
+        signed.activeSessions.list({ organizationId: '00000000-0000-4000-8000-00000000000b' })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+    });
+
+    it('widgetSnapshot refuses a null or foreign target for organization-scoped credentials', async () => {
+      const orgA = await createTestOrganization('Widget Signed Org A', regularUser.id, 0);
+      const orgB = await createTestOrganization('Widget Signed Org B', regularUser.id, 0);
+      const user = await findUserById(regularUser.id);
+      if (!user) {
+        throw new Error(`Test user not found: ${regularUser.id}`);
+      }
+      fetchSpy = mockWorkerSessions([]);
+
+      const callers = [
+        await createSignedCallerForUser(regularUser.id, orgA.id),
+        createRootCaller({ user, utsSignedOrganizationId: orgA.id }),
+      ];
+
+      for (const caller of callers) {
+        for (const organizationId of [null, orgB.id]) {
+          await expect(
+            caller.activeSessions.widgetSnapshot({ organizationId })
+          ).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+            message: 'Organization does not match the credential',
+          });
+        }
+        // The refused targets never reach the upstream session read.
+        expect(fetchSpy).not.toHaveBeenCalled();
+        const response = await caller.activeSessions.widgetSnapshot({
+          organizationId: orgA.id,
+        });
+        expect(response.snapshot.needsInput).toBe(0);
+        fetchSpy.mockClear();
+      }
+    });
+
+    it('widgetSnapshot keeps personal behavior for personal-only credentials', async () => {
+      const orgA = await createTestOrganization('Widget Personal Org A', regularUser.id, 0);
+      const user = await findUserById(regularUser.id);
+      if (!user) {
+        throw new Error(`Test user not found: ${regularUser.id}`);
+      }
+      fetchSpy = mockWorkerSessions([]);
+      const caller = createRootCaller({ user, utsPersonalScopeOnly: true as const });
+
+      const response = await caller.activeSessions.widgetSnapshot({ organizationId: null });
+      expect(response.snapshot.needsInput).toBe(0);
+
+      await expect(
+        caller.activeSessions.widgetSnapshot({ organizationId: orgA.id })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
     });
   });
 });

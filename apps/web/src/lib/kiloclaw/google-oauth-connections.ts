@@ -2,10 +2,8 @@ import 'server-only';
 
 import { and, eq } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import {
-  GOOGLE_WORKSPACE_OAUTH_CLIENT_ID,
-  GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY,
-} from '@kilocode/web-shared/lib/config.server';
+import { GOOGLE_WORKSPACE_OAUTH_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { encryptWithSymmetricKey } from '@kilocode/web-shared/lib/encryption';
 import {
   kiloclaw_google_oauth_connections,
@@ -56,12 +54,15 @@ function effectiveCapabilitiesFromGrants(grants: GrantsBySource): string[] {
   return normalizeCapabilities([...(grants.legacy ?? []), ...(grants.oauth ?? [])]);
 }
 
-function encryptRefreshToken(refreshToken: string): string {
-  if (!GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY) {
+async function encryptRefreshToken(refreshToken: string): Promise<string> {
+  const key = await readServerSecret('GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY').catch(
+    () => ''
+  );
+  if (!key) {
     throw new Error('GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY is not configured');
   }
 
-  return encryptWithSymmetricKey(refreshToken, GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY);
+  return encryptWithSymmetricKey(refreshToken, key);
 }
 
 function equalSortedLists(a: readonly string[], b: readonly string[]): boolean {
@@ -88,7 +89,7 @@ export async function upsertKiloClawGoogleOAuthConnection(
     .limit(1);
 
   let encryptedRefreshToken = input.refreshToken
-    ? encryptRefreshToken(input.refreshToken)
+    ? await encryptRefreshToken(input.refreshToken)
     : (existing?.refresh_token_encrypted ?? null);
 
   if (!existing && !encryptedRefreshToken) {
@@ -121,7 +122,6 @@ export async function upsertKiloClawGoogleOAuthConnection(
         account_email: input.accountEmail,
         account_subject: input.accountSubject,
         oauth_client_id: GOOGLE_WORKSPACE_OAUTH_CLIENT_ID,
-        oauth_client_secret_encrypted: null,
         credential_profile: 'kilo_owned',
         refresh_token_encrypted: encryptedRefreshToken,
         scopes: nextScopes,
@@ -156,7 +156,6 @@ export async function upsertKiloClawGoogleOAuthConnection(
       account_email: input.accountEmail,
       account_subject: input.accountSubject,
       oauth_client_id: GOOGLE_WORKSPACE_OAUTH_CLIENT_ID,
-      oauth_client_secret_encrypted: null,
       credential_profile: 'kilo_owned',
       refresh_token_encrypted: encryptedRefreshToken,
       scopes: nextScopes,
@@ -173,7 +172,6 @@ export async function upsertKiloClawGoogleOAuthConnection(
         account_email: input.accountEmail,
         account_subject: input.accountSubject,
         oauth_client_id: GOOGLE_WORKSPACE_OAUTH_CLIENT_ID,
-        oauth_client_secret_encrypted: null,
         credential_profile: 'kilo_owned',
         refresh_token_encrypted: encryptedRefreshToken,
         scopes: nextScopes,

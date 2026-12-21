@@ -5,7 +5,6 @@ import {
   type CloudAgentRunStateReport,
 } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import {
-  CLOUD_AGENT_FAILURE_CODES,
   type CloudAgentAssistantFailureReason,
   type CloudAgentFailureCode,
   type CloudAgentProviderOwnership,
@@ -19,27 +18,46 @@ import {
   type SafeFailureProjection,
 } from '../../session/safe-failure-projection.js';
 import {
+  catalogLoadMessage,
+  resolveAssistantProviderOwnership,
+} from '../../shared/assistant-failure.js';
+import {
   failedRunDiagnosticMessage,
   buildRunStateReport,
   type RunReportAnchor,
 } from '../../telemetry/queue-reports.js';
 import {
   classifyControlPlaneRunFailure,
+  type ControlPlaneFailureClassification,
+  type ControlPlaneFailureClassificationOptions,
   type ControlPlaneRunFailure,
 } from '../../telemetry/control-plane-failure.js';
 import type { ReportAnchor } from '../../sandbox-session/report-outbox.js';
+import { messageFailureText, storedDiagnosticText } from './failure-messages.js';
 import type { SessionMessage } from './messages.js';
 
 /**
- * Bounded assistant facts that only the outcome carries. The message row stores
- * no assistant facts (spec §5), so a report built after settlement must be told
- * them by the settling caller.
+ * Bounded facts supplied by the settling caller and retained in the message's
+ * settlement record for polling (spec §5).
  */
 export type ControlPlaneReportFacts = {
   assistantReason?: CloudAgentAssistantFailureReason;
   providerOwnership?: CloudAgentProviderOwnership;
   workspaceSubtype?: WorkspaceFailureSubtype;
   gateResult?: 'pass' | 'fail';
+};
+
+/**
+ * Subtypes added after the public failure contract froze. The callback and public
+ * projection keep their specific message but name a legacy subtype, so an older
+ * strict reader still accepts the record and its classifier keeps the right category.
+ */
+const PUBLIC_LEGACY_WORKSPACE_SUBTYPES: Partial<
+  Record<WorkspaceFailureSubtype, WorkspaceFailureSubtype>
+> = {
+  commit_read_timeout: 'workspace_setup_unknown',
+  git_ip_allow_list_blocked: 'git_authentication_failed',
+  git_remote_server_error: 'git_network_failed',
 };
 
 /** The message state vocabulary maps onto the report `run.status` (spec §10). */
@@ -67,7 +85,8 @@ export function reportAnchorForQueue(anchor: ReportAnchor): RunReportAnchor {
  */
 export function classifySettledMessageFailure(
   message: SessionMessage,
-  facts: ControlPlaneReportFacts
+  facts: ControlPlaneReportFacts,
+  options?: ControlPlaneFailureClassificationOptions
 ): ControlPlaneRunFailure {
   return classifyControlPlaneRunFailure({
     reason: message.reason ?? undefined,
@@ -81,32 +100,70 @@ export function classifySettledMessageFailure(
     ...(message.intent.agent.model === undefined
       ? {}
       : { admittedModel: message.intent.agent.model }),
+    ...(options?.computeAccountLimitCode === undefined
+      ? {}
+      : { computeAccountLimitCode: options.computeAccountLimitCode }),
   });
 }
+
+export type SettledMessageFailure = SafeFailureProjection & ControlPlaneFailureClassification;
 
 /**
  * The structured failure a terminal callback carries. It mirrors the legacy
  * plane's `projectSafeFailure(state)` so a receiver can classify the failure
  * from structure (stage, code, workspace subtype, assistant reason) rather than
- * matching error text. Returns `undefined` for a non-terminal message.
+ * matching error text. Only failed or cancelled messages have a failure.
  */
 export function projectSettledMessageFailure(
   message: SessionMessage,
-  facts: ControlPlaneReportFacts
-): SafeFailureProjection | undefined {
+  facts: ControlPlaneReportFacts,
+  options?: ControlPlaneFailureClassificationOptions
+): SettledMessageFailure | undefined {
   if (message.state !== 'failed' && message.state !== 'cancelled') return undefined;
-  const classification = classifySettledMessageFailure(message, facts);
-  return projectSafeFailure({
+  const classification = classifySettledMessageFailure(message, facts, options);
+  // The wrapper leaves ownership unknown unless it saw a BYOK marker. The
+  // callback reports an admitted model as managed so a receiver separates a
+  // Kilo-side rate limit from a BYOK one; the receiver does not get the
+  // admitted model and so cannot make that distinction itself.
+  const providerOwnership = resolveAssistantProviderOwnership(
+    facts.providerOwnership,
+    facts.assistantReason,
+    message.intent.agent.model
+  );
+  const projected = projectSafeFailure({
     failureStage: classification.stage,
     failureCode: classification.code,
-    ...(facts.workspaceSubtype === undefined ? {} : { failureSubtype: facts.workspaceSubtype }),
-    ...(facts.assistantReason === undefined
-      ? {}
-      : { assistantFailureReason: facts.assistantReason }),
-    ...(facts.providerOwnership === undefined
-      ? {}
-      : { providerOwnership: facts.providerOwnership }),
+    failureSubtype: facts.workspaceSubtype,
+    assistantFailureReason: facts.assistantReason,
+    safeFailureMessage:
+      classification.code === 'assistant_error'
+        ? reportedCatalogMessage(message, facts)
+        : classification.code === 'admission_billing_unavailable' &&
+            message.reason === 'compute_admission_unavailable'
+          ? messageFailureText(message.reason)
+          : undefined,
+    providerOwnership,
   });
+  const publicSubtype =
+    projected?.subtype === undefined
+      ? undefined
+      : PUBLIC_LEGACY_WORKSPACE_SUBTYPES[projected.subtype];
+  return {
+    ...projected,
+    // Callback targets and public polling are not version-locked with this
+    // Worker. The projected message keeps the specific cause, but the public
+    // subtype stays the legacy value an older reader already accepts, so a
+    // strict pre-upgrade reader still reads the whole failure record.
+    ...(publicSubtype === undefined ? {} : { subtype: publicSubtype }),
+    stage: classification.stage,
+    code: classification.code,
+  };
+}
+
+function reportedCatalogMessage(message: SessionMessage, facts: ControlPlaneReportFacts) {
+  return facts.assistantReason === 'model_catalog_unavailable'
+    ? catalogLoadMessage(message.reason)
+    : undefined;
 }
 
 function timestamp(value: number): string {
@@ -115,18 +172,23 @@ function timestamp(value: number): string {
 
 function diagnosticForFailure(
   message: SessionMessage,
-  code: string,
+  code: CloudAgentFailureCode,
   facts: ControlPlaneReportFacts
 ): CloudAgentRunStateReport['run']['diagnostic'] {
-  let errorMessageRedacted = CLOUD_AGENT_FAILURE_CODES.includes(code as CloudAgentFailureCode)
-    ? failedRunDiagnosticMessage(code as CloudAgentFailureCode)
-    : undefined;
+  let errorMessageRedacted = failedRunDiagnosticMessage(code);
   if (code === 'workspace_setup_failed') {
     errorMessageRedacted = facts.workspaceSubtype
       ? workspaceFailureMessage(facts.workspaceSubtype)
-      : 'Workspace setup failed';
+      : (storedDiagnosticText(message.reason) ?? 'Workspace setup failed');
   } else if (code === 'assistant_error') {
-    errorMessageRedacted = assistantFailureMessage(facts.assistantReason ?? 'unknown');
+    errorMessageRedacted =
+      reportedCatalogMessage(message, facts) ??
+      assistantFailureMessage(facts.assistantReason ?? 'unknown');
+  } else if (
+    code === 'admission_billing_unavailable' &&
+    message.reason === 'compute_admission_unavailable'
+  ) {
+    errorMessageRedacted = 'Sandbox compute admission could not be verified';
   }
   return {
     errorMessageRedacted: errorMessageRedacted ?? 'Run failed without a classified cause',
@@ -145,6 +207,7 @@ export function buildControlPlaneMessageReport(params: {
   anchor?: RunReportAnchor;
   facts?: ControlPlaneReportFacts;
   occurrenceAt?: number;
+  computeAccountLimitCode?: boolean;
 }): CloudAgentQueueReport | undefined {
   const { message } = params;
   if (message.settledAt === null) return undefined;
@@ -159,7 +222,9 @@ export function buildControlPlaneMessageReport(params: {
       ...(message.container === undefined ? {} : { container: message.container }),
     };
     if (message.state === 'failed' || message.state === 'cancelled') {
-      const classification = classifySettledMessageFailure(message, facts);
+      const classification = classifySettledMessageFailure(message, facts, {
+        computeAccountLimitCode: params.computeAccountLimitCode === true,
+      });
       // The report status is owned by the mapping, never re-derived here.
       run.status = classification.reportStatus;
       run.failureStage = classification.stage;

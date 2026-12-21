@@ -1,0 +1,1246 @@
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { drizzle } from 'drizzle-orm/durable-sqlite';
+import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
+import { expect, it, onTestFinished } from 'vitest';
+import type { SandboxControlSessionEventInput } from '../../sandbox-session/sandbox-control-event.js';
+import {
+  materializePreparationEvent,
+  readLatestPreparationAttemptForMessage,
+} from '../../session/preparation-history.js';
+import type { PreparingEventDataV2 } from '../../shared/protocol.js';
+import migrations from './drizzle/migrations.js';
+import { createSessionEventQueries } from './event-queries.js';
+import { persistSessionEvent } from './native-events.js';
+import { createPartTextBuffer } from './part-text-buffer.js';
+
+const sessionId = 'workspace_child';
+const kiloSessionId = 'ses_child';
+const userMessageId = 'msg_prompt';
+const source = {
+  version: 'v2',
+  session: {
+    id: kiloSessionId,
+    location: { directory: '/workspace/app' },
+    time: { created: 1, updated: 2 },
+  },
+};
+
+async function fixture() {
+  const sqlite = new DatabaseSync(':memory:');
+  onTestFinished(() => sqlite.close());
+  const statements: { sql: string; params: SQLInputValue[] }[] = [];
+  const storage = {
+    sql: {
+      exec(query: string, ...params: SQLInputValue[]) {
+        statements.push({ sql: query, params });
+        const statement = sqlite.prepare(query);
+        const columns = statement.columns();
+        const rows = statement.all(...params);
+        return {
+          toArray: () => rows,
+          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
+          [Symbol.iterator]: () => rows[Symbol.iterator](),
+        };
+      },
+    },
+    transactionSync<T>(action: () => T): T {
+      sqlite.exec('BEGIN');
+      try {
+        const result = action();
+        sqlite.exec('COMMIT');
+        return result;
+      } catch (error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  } as unknown as DurableObjectStorage;
+  const db = drizzle(storage);
+  await migrate(db, migrations);
+  const queries = createSessionEventQueries(db, storage);
+  const partText = createPartTextBuffer({
+    queries,
+    onFlushError: error => {
+      throw error;
+    },
+  });
+  return {
+    queries,
+    sqlite,
+    statements,
+    partText,
+    publish: (event: SandboxControlSessionEventInput, seed = false, onBuffered?: () => void) =>
+      persistSessionEvent({ sessionId, queries, partText, event, seed, onBuffered }),
+  };
+}
+
+function selectFrom(sql: string, table: string): boolean {
+  return (
+    /^\s*select\b/i.test(sql.trim()) && new RegExp(`\\bfrom\\s+"?${table}"?\\b`, 'i').test(sql)
+  );
+}
+
+function insertInto(sql: string, table: string): boolean {
+  return new RegExp(`^\\s*insert\\s+into\\s+"?${table}"?\\b`, 'i').test(sql);
+}
+
+function assistantUpdate(id: string, text: string, parentID?: string, sessionID = kiloSessionId) {
+  return {
+    type: 'conversation.message.updated',
+    properties: {
+      sessionID,
+      source: { ...source, session: { ...source.session, id: sessionID } },
+      message: {
+        id,
+        type: 'assistant',
+        time: { created: 2, completed: 3 },
+        content: [{ type: 'text', text }],
+      },
+      ...(parentID === undefined ? {} : { parentID }),
+    },
+  };
+}
+
+it('rejects a buffered text update whose row is missing and rolls back its batch', async () => {
+  const { queries } = await fixture();
+  const existingId = queries.insert({
+    executionId: 'exec_missing_row',
+    sessionId,
+    streamEventType: 'kilocode',
+    payload: '{"event":"conversation.message.updated"}',
+    timestamp: 1,
+  });
+  queries.insert({
+    executionId: 'exec_missing_row',
+    sessionId,
+    streamEventType: 'kilocode',
+    payload: '{"event":"message.part.updated"}',
+    timestamp: 2,
+  });
+  const beforeCursor = queries.getUpdateCursor();
+
+  expect(() =>
+    queries.updateBufferedTextRows([
+      {
+        id: existingId,
+        payload: '{"event":"conversation.message.updated","updated":true}',
+        timestamp: 3,
+      },
+      { id: 999_999, payload: '{}', timestamp: 4 },
+    ])
+  ).toThrow(/no event row 999999/);
+
+  expect(queries.getUpdateCursor()).toBe(beforeCursor);
+  expect(queries.findById(existingId)?.payload).toBe('{"event":"conversation.message.updated"}');
+});
+
+it('reports a buffered text delta before its text is stored', async () => {
+  const { queries, publish } = await fixture();
+  publish({
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'prt_delta',
+        messageID: 'msg_delta',
+        sessionID: kiloSessionId,
+        type: 'text',
+        text: 'Hello',
+      },
+    },
+  });
+  let buffered = 0;
+  const stored = publish(
+    {
+      type: 'message.part.delta',
+      properties: {
+        messageID: 'msg_delta',
+        sessionID: kiloSessionId,
+        partID: 'prt_delta',
+        field: 'text',
+        delta: ' world',
+      },
+    },
+    false,
+    () => {
+      buffered += 1;
+    }
+  );
+  expect(buffered).toBe(1);
+  expect(stored?.id).toBeGreaterThan(0);
+  const row = queries.findByEntityId('part/msg_delta/prt_delta');
+  expect(JSON.parse(row?.payload ?? 'null')).toMatchObject({
+    properties: { part: { text: 'Hello' } },
+  });
+});
+
+it('reuses the cursor from advanceCursor for buffered native deltas without a cursor read', async () => {
+  const { queries, statements, publish } = await fixture();
+  publish({
+    type: 'conversation.message.updated',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: 'msg_cursor_reuse',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text: 'Hello' }],
+      },
+    },
+  });
+  statements.length = 0;
+  const stored = publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_cursor_reuse',
+        type: 'session.text.delta',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: 'msg_cursor_reuse',
+          ordinal: 0,
+          delta: ' world',
+        },
+      },
+    },
+  });
+
+  expect(stored?.id).toBeGreaterThan(0);
+  const cursorReads = statements.filter(statement =>
+    selectFrom(statement.sql, 'event_mutation_cursor')
+  );
+  expect(cursorReads).toHaveLength(0);
+  expect(stored?.mutation_cursor).toBe(queries.getUpdateCursor());
+});
+
+it('reuses the cursor from advanceCursor for buffered v1 deltas without a cursor read', async () => {
+  const { queries, statements, publish } = await fixture();
+  publish({
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'prt_cursor_reuse',
+        messageID: 'msg_v1_cursor_reuse',
+        sessionID: kiloSessionId,
+        type: 'text',
+        text: 'Hello',
+      },
+    },
+  });
+  statements.length = 0;
+  const stored = publish({
+    type: 'message.part.delta',
+    properties: {
+      messageID: 'msg_v1_cursor_reuse',
+      sessionID: kiloSessionId,
+      partID: 'prt_cursor_reuse',
+      field: 'text',
+      delta: ' world',
+    },
+  });
+
+  expect(stored?.id).toBeGreaterThan(0);
+  const cursorReads = statements.filter(statement =>
+    selectFrom(statement.sql, 'event_mutation_cursor')
+  );
+  expect(cursorReads).toHaveLength(0);
+  expect(stored?.mutation_cursor).toBe(queries.getUpdateCursor());
+});
+
+it('returns the persisted mutation cursor without reading event_mutation_cursor on event writes', async () => {
+  const { queries, statements, publish } = await fixture();
+  const cases: {
+    name: string;
+    event: SandboxControlSessionEventInput;
+    seed?: boolean;
+  }[] = [
+    { name: 'v1 insert', event: { type: 'session.error', properties: {} } },
+    {
+      name: 'v1 upsert',
+      event: {
+        type: 'message.updated',
+        properties: {
+          info: {
+            id: 'msg_upsert_cursor',
+            sessionID: kiloSessionId,
+            role: 'assistant',
+            time: { created: 1 },
+          },
+        },
+      },
+    },
+    {
+      name: 'v1 insertUnique',
+      seed: true,
+      event: {
+        type: 'message.updated',
+        properties: {
+          info: {
+            id: 'msg_unique_cursor',
+            sessionID: kiloSessionId,
+            role: 'assistant',
+            time: { created: 1 },
+          },
+        },
+      },
+    },
+    {
+      name: 'conversation source',
+      event: {
+        type: 'conversation.source',
+        properties: {
+          sessionID: kiloSessionId,
+          source: { ...source, session: { ...source.session, id: kiloSessionId } },
+        },
+      },
+    },
+    {
+      name: 'conversation message',
+      event: {
+        type: 'conversation.message.updated',
+        properties: {
+          sessionID: kiloSessionId,
+          source: { ...source, session: { ...source.session, id: kiloSessionId } },
+          message: {
+            id: 'msg_native_cursor',
+            type: 'assistant',
+            time: { created: 2 },
+            content: [{ type: 'text', text: 'Hello' }],
+          },
+        },
+      } as SandboxControlSessionEventInput,
+    },
+  ];
+  for (const testCase of cases) {
+    statements.length = 0;
+    const stored = publish(testCase.event, testCase.seed);
+    expect(stored, testCase.name).not.toBeNull();
+    if (stored === null) continue;
+    expect(
+      statements.filter(statement => selectFrom(statement.sql, 'event_mutation_cursor')),
+      testCase.name
+    ).toHaveLength(0);
+    expect(stored.mutation_cursor, testCase.name).toBe(queries.getUpdateCursor());
+    expect(queries.findById(stored.id)?.mutation_cursor, testCase.name).toBe(
+      stored.mutation_cursor
+    );
+  }
+
+  publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_done_cursor',
+        type: 'session.text.delta',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: 'msg_native_cursor',
+          ordinal: 0,
+          delta: ' world',
+        },
+      },
+    },
+  });
+  statements.length = 0;
+  const done = publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_done_cursor_final',
+        type: 'session.text.done',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: 'msg_native_cursor',
+          ordinal: 0,
+          text: 'Hello world',
+        },
+      },
+    },
+  });
+  expect(done).not.toBeNull();
+  expect(
+    statements.filter(statement => selectFrom(statement.sql, 'event_mutation_cursor'))
+  ).toHaveLength(0);
+  expect(done?.mutation_cursor).toBe(queries.getUpdateCursor());
+});
+
+it('writes a buffered conversation .done event once without flushing or reading the row back', async () => {
+  const { queries, statements, publish } = await fixture();
+  publish({
+    type: 'conversation.message.updated',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: 'msg_done_once',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text: 'Hello' }],
+      },
+    },
+  });
+  publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_done_delta',
+        type: 'session.text.delta',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: 'msg_done_once',
+          ordinal: 0,
+          delta: ' world',
+        },
+      },
+    },
+  });
+
+  statements.length = 0;
+  const stored = publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_done_final',
+        type: 'session.text.done',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: 'msg_done_once',
+          ordinal: 0,
+          text: 'Hello world!',
+        },
+      },
+    },
+  });
+
+  expect(stored?.mutation_cursor).toBe(queries.getUpdateCursor());
+  const eventInserts = statements.filter(statement => insertInto(statement.sql, 'events'));
+  expect(eventInserts).toHaveLength(1);
+  const rowReadBacks = statements.filter(
+    statement => selectFrom(statement.sql, 'events') && statement.sql.includes('"mutation_cursor"')
+  );
+  expect(rowReadBacks).toHaveLength(0);
+  expect(
+    JSON.parse(queries.findByEntityId('message/msg_done_once')?.payload ?? 'null')
+  ).toMatchObject({
+    properties: { message: { content: [{ type: 'text', text: 'Hello world!' }] } },
+  });
+});
+
+it('flushes a buffered message when a .done event names another session', async () => {
+  const { queries, partText, statements, publish } = await fixture();
+  publish({
+    type: 'conversation.message.updated',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: 'msg_done_mismatch',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text: 'Hello' }],
+      },
+    },
+  });
+  publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_mismatch_delta',
+        type: 'session.text.delta',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: 'msg_done_mismatch',
+          ordinal: 0,
+          delta: ' buffered',
+        },
+      },
+    },
+  });
+
+  statements.length = 0;
+  const stored = publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: 'ses_other',
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_mismatch_done',
+        type: 'session.text.done',
+        data: {
+          sessionID: 'ses_other',
+          assistantMessageID: 'msg_done_mismatch',
+          ordinal: 0,
+          text: 'ignore',
+        },
+      },
+    },
+  });
+
+  expect(stored?.id).toBe(0);
+  expect(partText.get('message/msg_done_mismatch', 'message')).toBeUndefined();
+  expect(
+    JSON.parse(queries.findByEntityId('message/msg_done_mismatch')?.payload ?? 'null')
+  ).toMatchObject({
+    properties: { message: { content: [{ type: 'text', text: 'Hello buffered' }] } },
+  });
+});
+
+it('restores the buffered message when a .done upsert throws inside the transaction', async () => {
+  const { queries, partText, publish } = await fixture();
+  publish({
+    type: 'conversation.message.updated',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: 'msg_done_rollback',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text: 'Hello' }],
+      },
+    },
+  });
+  publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_rollback_delta',
+        type: 'session.text.delta',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: 'msg_done_rollback',
+          ordinal: 0,
+          delta: ' buffered',
+        },
+      },
+    },
+  });
+
+  const upsert = queries.upsertWithCursor;
+  queries.upsertWithCursor = () => {
+    throw new Error('write failed');
+  };
+  try {
+    expect(() =>
+      partText.transaction(() =>
+        publish({
+          type: 'conversation.event',
+          properties: {
+            sessionID: kiloSessionId,
+            source: { version: 'v2' },
+            event: {
+              id: 'evt_rollback_done',
+              type: 'session.text.done',
+              data: {
+                sessionID: kiloSessionId,
+                assistantMessageID: 'msg_done_rollback',
+                ordinal: 0,
+                text: 'Hello buffered!',
+              },
+            },
+          },
+        })
+      )
+    ).toThrow('write failed');
+  } finally {
+    queries.upsertWithCursor = upsert;
+  }
+  expect(partText.get('message/msg_done_rollback', 'message')?.properties.message.content).toEqual([
+    { type: 'text', text: 'Hello buffered' },
+  ]);
+});
+
+it('skips the stored-message lookup when message.updated already has a finite created time', async () => {
+  const { statements, publish } = await fixture();
+  statements.length = 0;
+  const stored = publish({
+    type: 'message.updated',
+    properties: {
+      info: {
+        id: 'msg_created',
+        sessionID: kiloSessionId,
+        role: 'assistant',
+        time: { created: 123 },
+      },
+    },
+  });
+
+  expect(stored?.id).toBeGreaterThan(0);
+  const entityLookups = statements.filter(
+    statement => selectFrom(statement.sql, 'events') && statement.sql.includes('"mutation_cursor"')
+  );
+  expect(entityLookups).toHaveLength(0);
+});
+
+it('does not re-read a written message row to update session cost totals', async () => {
+  const { queries, statements, publish } = await fixture();
+  const update = (cost: number) => ({
+    type: 'conversation.message.updated' as const,
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: 'msg_cost_write',
+        type: 'assistant',
+        time: { created: 2 },
+        cost,
+        content: [{ type: 'text', text: 'Hello' }],
+      },
+    },
+  });
+  publish(update(0.25));
+  statements.length = 0;
+  publish(update(1));
+
+  const readBacks = statements.filter(
+    statement => selectFrom(statement.sql, 'events') && /"events"\."id"\s*=/i.test(statement.sql)
+  );
+  expect(readBacks).toHaveLength(0);
+  expect(queries.getTotalCostMicrodollars(sessionId, kiloSessionId)).toBe(1_000_000);
+});
+
+it('batches flushed streamed text updates and keeps the row warm for the next delta', async () => {
+  const { queries, partText, statements, publish } = await fixture();
+  publish({
+    type: 'conversation.message.updated',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: 'msg_flush_batch',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text: 'Hello' }],
+      },
+    },
+  });
+  const delta = (text: string) =>
+    publish({
+      type: 'conversation.event',
+      properties: {
+        sessionID: kiloSessionId,
+        source: { version: 'v2' },
+        event: {
+          id: `evt_${text}`,
+          type: 'session.text.delta',
+          data: {
+            sessionID: kiloSessionId,
+            assistantMessageID: 'msg_flush_batch',
+            ordinal: 0,
+            delta: text,
+          },
+        },
+      },
+    });
+
+  delta(' one');
+  statements.length = 0;
+  partText.flush();
+
+  const flushInserts = statements.filter(statement => insertInto(statement.sql, 'events'));
+  const flushReads = statements.filter(statement => selectFrom(statement.sql, 'events'));
+  const flushUpdates = statements.filter(
+    statement =>
+      /^\s*update\s+"?events"?/i.test(statement.sql.trim()) &&
+      /"events"\."id"\s*=/i.test(statement.sql)
+  );
+  expect(flushInserts).toHaveLength(0);
+  expect(flushReads).toHaveLength(0);
+  expect(flushUpdates).toHaveLength(1);
+  const cursorAfterFlush = queries.getUpdateCursor();
+  expect(cursorAfterFlush).toBeGreaterThan(0);
+
+  statements.length = 0;
+  const stored = delta(' two');
+  expect(stored?.id).toBeGreaterThan(0);
+  const deltaReads = statements.filter(statement => selectFrom(statement.sql, 'events'));
+  expect(deltaReads).toHaveLength(0);
+  expect(partText.get('message/msg_flush_batch', 'message')?.properties.message.content).toEqual([
+    { type: 'text', text: 'Hello one two' },
+  ]);
+
+  statements.length = 0;
+  partText.flush();
+  expect(queries.getUpdateCursor()).toBeGreaterThan(cursorAfterFlush);
+  expect(
+    JSON.parse(queries.findByEntityId('message/msg_flush_batch')?.payload ?? 'null')
+  ).toMatchObject({
+    properties: { message: { content: [{ type: 'text', text: 'Hello one two' }] } },
+  });
+});
+
+it('invalidates a warm buffered row when a full message update replaces it', async () => {
+  const { partText, publish } = await fixture();
+  const update = (text: string) =>
+    publish({
+      type: 'conversation.message.updated',
+      properties: {
+        sessionID: kiloSessionId,
+        source: { ...source, session: { ...source.session, id: kiloSessionId } },
+        message: {
+          id: 'msg_invalidate',
+          type: 'assistant',
+          time: { created: 2 },
+          content: [{ type: 'text', text }],
+        },
+      },
+    });
+  update('Hello');
+  publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_invalidate_1',
+        type: 'session.text.delta',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: 'msg_invalidate',
+          ordinal: 0,
+          delta: ' stale',
+        },
+      },
+    },
+  });
+  partText.flush();
+
+  update('Replacement');
+  publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_invalidate_2',
+        type: 'session.text.delta',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: 'msg_invalidate',
+          ordinal: 0,
+          delta: ' extended',
+        },
+      },
+    },
+  });
+  partText.flush();
+
+  expect(partText.get('message/msg_invalidate', 'message')?.properties.message.content).toEqual([
+    { type: 'text', text: 'Replacement extended' },
+  ]);
+});
+
+it('reports a buffered native text delta before its text is stored', async () => {
+  const { queries, publish } = await fixture();
+  publish({
+    type: 'conversation.message.updated',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: 'msg_native_delta',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text: 'Hello' }],
+      },
+    },
+  });
+  let buffered = 0;
+  const stored = publish(
+    {
+      type: 'conversation.event',
+      properties: {
+        sessionID: kiloSessionId,
+        source: { version: 'v2' },
+        event: {
+          id: 'evt_delta',
+          type: 'session.text.delta',
+          data: {
+            sessionID: kiloSessionId,
+            assistantMessageID: 'msg_native_delta',
+            ordinal: 0,
+            delta: ' world',
+          },
+        },
+      },
+    },
+    false,
+    () => {
+      buffered += 1;
+    }
+  );
+  expect(buffered).toBe(1);
+  expect(stored?.id).toBeGreaterThan(0);
+  const row = queries.findByEntityId('message/msg_native_delta');
+  expect(JSON.parse(row?.payload ?? 'null')).toMatchObject({
+    properties: { message: { content: [{ type: 'text', text: 'Hello' }] } },
+  });
+});
+
+it.each([
+  { update: 'omitted', parentID: undefined },
+  { update: 'empty', parentID: '' },
+])('keeps the final callback answer when parentID is $update', async ({ parentID }) => {
+  const { queries, publish } = await fixture();
+  publish(assistantUpdate('msg_assistant_1', 'Earlier activity', userMessageId));
+  const initial = publish(assistantUpdate('msg_assistant_2', '', userMessageId));
+  const updated = publish(assistantUpdate('msg_assistant_2', 'Final answer', parentID));
+
+  const row = queries.findByEntityId('message/msg_assistant_2');
+  expect(updated?.id).toBe(initial?.id);
+  expect(JSON.parse(row?.payload ?? 'null')).toMatchObject({
+    properties: { parentID: userMessageId },
+  });
+  const answer = { text: 'Final answer', tools: [] };
+  expect(queries.getAssistantAnswerForUserMessage(sessionId, kiloSessionId, userMessageId)).toEqual(
+    answer
+  );
+  expect(
+    queries.getRecentAssistantAnswersForUserMessage(sessionId, kiloSessionId, userMessageId)
+  ).toEqual([{ text: 'Earlier activity', tools: [] }, answer]);
+});
+
+it('reads the same final answer by turn or by assistant ID after a mid-turn synthetic message', async () => {
+  const { queries, publish } = await fixture();
+  const conversationMessage = (message: Record<string, unknown>) => ({
+    type: 'conversation.message.updated',
+    properties: { sessionID: kiloSessionId, source, message },
+  });
+  publish(
+    conversationMessage({ id: userMessageId, type: 'user', time: { created: 1 }, text: 'Go' })
+  );
+  publish(assistantUpdate('msg_assistant_1', 'Start Docker in the background.', userMessageId));
+  publish(
+    conversationMessage({
+      id: 'msg_synthetic',
+      type: 'synthetic',
+      time: { created: 2 },
+      text: 'Background task finished.',
+    })
+  );
+  publish(assistantUpdate('msg_assistant_2', 'Final answer', 'msg_synthetic'));
+  publish(
+    {
+      type: 'message.updated',
+      properties: {
+        info: {
+          id: 'msg_assistant_0',
+          sessionID: kiloSessionId,
+          role: 'assistant',
+          parentID: 'msg_older_prompt',
+          time: { created: 0 },
+        },
+      },
+    },
+    true
+  );
+  publish(
+    {
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: 'prt_older_answer',
+          messageID: 'msg_assistant_0',
+          sessionID: kiloSessionId,
+          type: 'text',
+          text: 'Older answer from hydrated history',
+        },
+      },
+    },
+    true
+  );
+
+  const answer = { text: 'Final answer', tools: [] };
+  expect(queries.getAssistantAnswerForUserMessage(sessionId, kiloSessionId, userMessageId)).toEqual(
+    answer
+  );
+  expect(
+    queries.getAssistantAnswerMessageIdForUserMessage(sessionId, kiloSessionId, userMessageId)
+  ).toBe('msg_assistant_2');
+  expect(queries.getAssistantAnswerByMessageId(sessionId, 'msg_assistant_2')).toEqual(answer);
+  expect(queries.getAssistantAnswerByMessageId(sessionId, userMessageId)).toBeNull();
+  expect(queries.getAssistantAnswerByMessageId('workspace_other', 'msg_assistant_2')).toBeNull();
+  expect(
+    queries.getRecentAssistantAnswersForUserMessage(sessionId, kiloSessionId, userMessageId)
+  ).toEqual([{ text: 'Start Docker in the background.', tools: [] }, answer]);
+});
+
+it('fills recent activity past removed messages from legacy history', async () => {
+  const { queries, publish } = await fixture();
+  for (let index = 1; index <= 7; index++) {
+    const messageID = `msg_assistant_${index}`;
+    publish({
+      type: 'message.updated',
+      timestamp: new Date(2).toISOString(),
+      properties: {
+        info: {
+          id: messageID,
+          role: 'assistant',
+          sessionID: kiloSessionId,
+          parentID: userMessageId,
+          time: { created: 1 },
+        },
+      },
+    });
+    publish({
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: `prt_${index}`,
+          messageID,
+          sessionID: kiloSessionId,
+          type: 'text',
+          text: `${index}`,
+        },
+      },
+    });
+  }
+  for (const index of [3, 6, 7]) {
+    queries.insert({
+      sessionId,
+      executionId: '',
+      streamEventType: 'kilocode',
+      payload: JSON.stringify({
+        event: 'message.removed',
+        properties: { sessionID: kiloSessionId, messageID: `msg_assistant_${index}` },
+      }),
+      timestamp: index === 3 ? 1 : 2,
+    });
+  }
+  expect(
+    queries.getRecentAssistantAnswersForUserMessage(sessionId, kiloSessionId, userMessageId)
+  ).toEqual(['1', '2', '3', '4', '5'].map(text => ({ text, tools: [] })));
+});
+
+it('keeps removed final answers and reads recent activity in one indexed query', async () => {
+  const { queries, publish, sqlite, statements } = await fixture();
+  for (let index = 1; index <= 7; index++) {
+    const messageID = `msg_turn_${index}`;
+    publish({
+      type: 'message.updated',
+      timestamp: new Date(2).toISOString(),
+      properties: {
+        info: {
+          id: messageID,
+          role: 'assistant',
+          sessionID: kiloSessionId,
+          parentID: userMessageId,
+          time: { created: 1 },
+        },
+      },
+    });
+    publish({
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: `prt_turn_${index}`,
+          messageID,
+          sessionID: kiloSessionId,
+          type: 'text',
+          text: `${index}`,
+        },
+      },
+    });
+  }
+  queries.insert({
+    sessionId,
+    executionId: '',
+    streamEventType: 'kilocode',
+    payload: JSON.stringify({
+      event: 'message.removed',
+      properties: { sessionID: kiloSessionId, messageID: 'msg_turn_7' },
+    }),
+    timestamp: 2,
+  });
+
+  const expectedFinalAnswer = queries.getAssistantAnswerForUserMessage(
+    sessionId,
+    kiloSessionId,
+    userMessageId
+  );
+  statements.length = 0;
+  const snapshot = queries.getTurnAssistantAnswersForUserMessage(
+    sessionId,
+    kiloSessionId,
+    userMessageId
+  );
+  expect(snapshot.finalAnswer).toEqual({ text: '7', tools: [] });
+  expect(snapshot.finalAnswer).toEqual(expectedFinalAnswer);
+  expect(snapshot.recentAnswers).toEqual(
+    ['2', '3', '4', '5', '6'].map(text => ({ text, tools: [] }))
+  );
+
+  const selects = statements.filter(statement => /^\s*SELECT/i.test(statement.sql));
+  expect(selects.length).toBeLessThanOrEqual(3);
+  for (const statement of selects) {
+    const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${statement.sql}`).all(...statement.params);
+    expect(plan.map(row => String(row.detail)).some(detail => detail.includes('SCAN events'))).toBe(
+      false
+    );
+  }
+});
+
+it('reconstructs v1 answers through indexed batched queries without N+1 part lookups', async () => {
+  const { queries, publish, sqlite, statements } = await fixture();
+  for (let index = 1; index <= 5; index++) {
+    const messageID = `msg_regression_${index}`;
+    const baseTimestamp = index * 10;
+    publish({
+      type: 'message.updated',
+      timestamp: new Date(baseTimestamp).toISOString(),
+      properties: {
+        info: {
+          id: messageID,
+          role: 'assistant',
+          sessionID: kiloSessionId,
+          parentID: userMessageId,
+          time: { created: index },
+        },
+      },
+    });
+    publish({
+      type: 'message.part.updated',
+      timestamp: new Date(baseTimestamp + 1).toISOString(),
+      properties: {
+        part: {
+          id: `prt_${index}_a`,
+          messageID,
+          sessionID: kiloSessionId,
+          type: 'text',
+          text: `${index}`,
+        },
+      },
+    });
+    if (index % 2 === 0) {
+      publish({
+        type: 'message.part.updated',
+        timestamp: new Date(baseTimestamp + 2).toISOString(),
+        properties: {
+          part: {
+            id: `prt_${index}_b`,
+            messageID,
+            sessionID: kiloSessionId,
+            type: 'text',
+            text: `${index}!`,
+          },
+        },
+      });
+      queries.insert({
+        sessionId,
+        executionId: '',
+        streamEventType: 'kilocode',
+        payload: JSON.stringify({
+          type: 'message.part.removed',
+          event: 'message.part.removed',
+          properties: {
+            messageID,
+            sessionID: kiloSessionId,
+            partID: `prt_${index}_a`,
+          },
+        }),
+        timestamp: baseTimestamp + 3,
+      });
+    }
+  }
+
+  statements.length = 0;
+  const answers = queries.getRecentAssistantAnswersForUserMessage(
+    sessionId,
+    kiloSessionId,
+    userMessageId
+  );
+  expect(answers).toEqual([
+    { text: '1', tools: [] },
+    { text: '2!', tools: [] },
+    { text: '3', tools: [] },
+    { text: '4!', tools: [] },
+    { text: '5', tools: [] },
+  ]);
+
+  const selects = statements.filter(statement => /^\s*SELECT/i.test(statement.sql));
+  const partSelects = selects.filter(
+    statement =>
+      statement.sql.includes('message.part.updated') ||
+      statement.sql.includes('message.part.removed')
+  );
+  expect(partSelects).toHaveLength(1);
+  expect(partSelects[0]?.sql).toContain("stream_event_type = 'kilocode'");
+  expect(partSelects[0]?.sql).toContain('json_valid(payload)');
+  expect(partSelects[0]?.sql).toContain(
+    "json_extract(payload, '$.event') = 'message.part.removed'"
+  );
+  const messageRemovalSelects = selects.filter(statement =>
+    statement.sql.includes("'message.removed'")
+  );
+  expect(messageRemovalSelects.length).toBeGreaterThan(0);
+  for (const statement of messageRemovalSelects) {
+    expect(statement.sql).toContain("'kilocode'");
+    expect(statement.sql).toContain('json_valid(');
+    expect(statement.sql).not.toMatch(/stream_event_type"\s*=\s*\?/);
+  }
+  expect(selects.length).toBeLessThanOrEqual(3);
+
+  for (const statement of selects) {
+    const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${statement.sql}`).all(...statement.params);
+    const details = plan.map(row => String(row.detail));
+    expect(details.some(detail => detail.includes('SCAN events'))).toBe(false);
+    expect(details.some(detail => detail.includes('idx_events_type'))).toBe(false);
+    if (statement.sql === partSelects[0]?.sql) {
+      expect(details.some(detail => detail.includes('events_entity_id_unique'))).toBe(true);
+      expect(details.some(detail => detail.includes('idx_events_kilocode_removals'))).toBe(true);
+    }
+    if (messageRemovalSelects.some(candidate => candidate.sql === statement.sql)) {
+      expect(details.some(detail => detail.includes('idx_events_kilocode_removals'))).toBe(true);
+    }
+  }
+});
+
+it('ignores malformed kilocode payloads across assistant answer reads', async () => {
+  const { queries, publish, sqlite } = await fixture();
+  const messageID = 'msg_resilient';
+  publish({
+    type: 'message.updated',
+    timestamp: new Date(10).toISOString(),
+    properties: {
+      info: {
+        id: messageID,
+        role: 'assistant',
+        sessionID: kiloSessionId,
+        parentID: userMessageId,
+        time: { created: 1 },
+      },
+    },
+  });
+  publish({
+    type: 'message.part.updated',
+    timestamp: new Date(11).toISOString(),
+    properties: {
+      part: {
+        id: 'prt_resilient',
+        messageID,
+        sessionID: kiloSessionId,
+        type: 'text',
+        text: 'answer',
+      },
+    },
+  });
+  const insertMalformed = sqlite.prepare(
+    `INSERT INTO events (execution_id, session_id, stream_event_type, payload, timestamp, entity_id)
+     VALUES ('', ?, 'kilocode', '{', ?, ?)`
+  );
+  insertMalformed.run(sessionId, 12, 'message/msg_zzz_malformed');
+  insertMalformed.run(sessionId, 13, `part/${messageID}/prt_malformed`);
+  insertMalformed.run(sessionId, 14, null);
+
+  const answer = { text: 'answer', tools: [] };
+  expect(
+    queries.getRecentAssistantAnswersForUserMessage(sessionId, kiloSessionId, userMessageId)
+  ).toEqual([answer]);
+  expect(queries.getAssistantAnswerForUserMessage(sessionId, kiloSessionId, userMessageId)).toEqual(
+    answer
+  );
+  expect(queries.getAssistantAnswerByMessageId(sessionId, messageID)).toEqual(answer);
+  expect(queries.getAssistantAnswerByMessageId(sessionId, 'msg_zzz_malformed')).toBeNull();
+});
+
+it('does not inherit a callback parent from another Kilo session', async () => {
+  const { queries, publish } = await fixture();
+  const entityId = 'message/msg_assistant_2';
+  publish(assistantUpdate('msg_assistant_2', 'Other answer', userMessageId, 'ses_other'));
+  expect(JSON.parse(queries.findByEntityId(entityId)?.payload ?? 'null')).toMatchObject({
+    properties: { sessionID: 'ses_other', parentID: userMessageId },
+  });
+
+  publish(assistantUpdate('msg_assistant_2', 'Unattributed answer'));
+  const stored = JSON.parse(queries.findByEntityId(entityId)?.payload ?? 'null');
+  expect(stored).toMatchObject({ properties: { sessionID: kiloSessionId } });
+  expect(stored.properties).not.toHaveProperty('parentID');
+  expect(
+    queries.getAssistantAnswerForUserMessage(sessionId, kiloSessionId, userMessageId)
+  ).toBeNull();
+});
+
+it.each([
+  { order: 'start time', laterRowStartedAt: 100, expectedAttempt: 'attempt-a-first' },
+  {
+    order: 'row ID on a start time tie',
+    laterRowStartedAt: 200,
+    expectedAttempt: 'attempt-a-last',
+  },
+])(
+  'reads only the requested message’s latest preparation attempt and steps by $order',
+  async ({ laterRowStartedAt, expectedAttempt }) => {
+    const { queries } = await fixture();
+    const messageA = 'msg_a';
+    const messageB = 'msg_b';
+    const attempts = [
+      { attemptId: 'attempt-a-first', triggerMessageId: messageA, startedAt: 200, outputAt: 210 },
+      { attemptId: 'attempt-b', triggerMessageId: messageB, startedAt: 300, outputAt: 310 },
+      {
+        attemptId: 'attempt-a-last',
+        triggerMessageId: messageA,
+        startedAt: laterRowStartedAt,
+        outputAt: 320,
+      },
+    ];
+    for (const { attemptId, triggerMessageId, startedAt, outputAt } of attempts) {
+      const common = {
+        version: 2,
+        attemptId,
+        triggerMessageId,
+        step: 'workspace_setup',
+        message: 'Preparing environment',
+      } as const;
+      const events: PreparingEventDataV2[] = [
+        { ...common, action: 'attempt_started', revision: 1, timestamp: startedAt },
+        {
+          ...common,
+          action: 'step_started',
+          stepId: 'setup-command',
+          kind: 'setup_command',
+          label: 'Setup command',
+          revision: 2,
+          timestamp: startedAt + 1,
+        },
+        {
+          ...common,
+          action: 'step_output',
+          stepId: 'setup-command',
+          output: `Output from ${attemptId}`,
+          revision: 3,
+          timestamp: outputAt,
+        },
+      ];
+      for (const event of events) {
+        expect(
+          materializePreparationEvent(
+            queries,
+            { session_id: sessionId, execution_id: '', timestamp: event.timestamp },
+            event
+          )
+        ).toBe(true);
+      }
+    }
+
+    expect(readLatestPreparationAttemptForMessage(queries, messageA)).toMatchObject({
+      id: expectedAttempt,
+      triggerMessageId: messageA,
+      steps: [{ id: 'setup-command', outputTail: `Output from ${expectedAttempt}` }],
+    });
+    expect(readLatestPreparationAttemptForMessage(queries, 'msg_unknown')).toBeNull();
+  }
+);

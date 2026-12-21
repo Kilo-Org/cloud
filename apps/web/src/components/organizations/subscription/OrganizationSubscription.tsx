@@ -8,7 +8,10 @@ import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/or
 import { ErrorCard } from '@/components/ErrorCard';
 import { LoadingCard } from '@/components/LoadingCard';
 import { OrganizationPageHeader } from '../OrganizationPageHeader';
-import { OrganizationContextProvider } from '../OrganizationContext';
+import {
+  OrganizationAdminContextProvider,
+  useEffectiveOrganizationRole,
+} from '../OrganizationContextWrapper';
 import { Card, CardDescription, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Mail } from 'lucide-react';
@@ -16,7 +19,6 @@ import { SubscriptionOverviewCard } from './SubscriptionOverviewCard';
 import { SubscriptionQuickActions } from '@/components/organizations/subscription/SubscriptionQuickActions';
 import { SeatPurchasesTable } from './SeatPurchasesTable';
 import { LockableContainer } from '../LockableContainer';
-import { useRoleTesting } from '@/contexts/RoleTestingContext';
 import { CreateSubscriptionButton } from '@/components/organizations/subscription/CreateSubscriptionButton';
 
 export function OrganizationSubscription({
@@ -26,8 +28,6 @@ export function OrganizationSubscription({
   organizationId: string;
   role?: OrganizationRole;
 }) {
-  const { assumedRole } = useRoleTesting();
-
   const {
     data: subscriptionData,
     isLoading,
@@ -36,13 +36,11 @@ export function OrganizationSubscription({
   } = useOrganizationSubscription(organizationId);
   const { data: orgData } = useOrganizationWithMembers(organizationId);
 
-  // Use assumed role if available, otherwise use actual role
-  const currentRole = assumedRole === 'KILO ADMIN' ? 'owner' : assumedRole || role || 'member';
-  const isKiloAdmin = assumedRole === 'KILO ADMIN';
+  const { userRole: currentRole, isKiloAdmin } = useEffectiveOrganizationRole(role);
   const planLabel = orgData?.plan === 'enterprise' ? 'Kilo Enterprise Plan' : 'Kilo Teams Plan';
 
   return (
-    <OrganizationContextProvider value={{ userRole: currentRole, isKiloAdmin }}>
+    <OrganizationAdminContextProvider role={role ?? 'member'}>
       <div className="flex w-full flex-col gap-y-4">
         <OrganizationPageHeader
           organizationId={organizationId}
@@ -137,6 +135,6 @@ export function OrganizationSubscription({
           </>
         )}
       </div>
-    </OrganizationContextProvider>
+    </OrganizationAdminContextProvider>
   );
 }

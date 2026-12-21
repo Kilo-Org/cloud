@@ -1,11 +1,17 @@
 import 'server-only';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import * as gitlabService from '@/lib/integrations/gitlab-service';
 import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertOrganizationSso,
+  assertSignedOrganizationScope,
+  ensureMemberOrganizationAccess,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import {
   resolveOwner,
   resolveAuthorizedOwner,
@@ -68,9 +74,25 @@ export const gitlabRouter = createTRPCRouter({
         organizationId: z.string().uuid().optional(),
       })
     )
+    .use(async ({ ctx, input, next }) => {
+      // The credential's signed organization decides the target before the resolver stores the
+      // token: a tenant-bound credential may not fall through to the personal namespace. Its live
+      // SSO policy then decides the named organization.
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      if (input.organizationId !== undefined) {
+        await assertOrganizationSso(ctx, input.organizationId);
+      }
+      return next();
+    })
     .mutation(async ({ ctx, input }) => {
+      // Storing an organization credential is membership-only: a staff or
+      // support grant never stands in (SUPPORT_NEVER_KEYS).
       if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_BILLING_ROLES);
+        await ensureMemberOrganizationAccess(
+          ctx.user,
+          input.organizationId,
+          ORGANIZATION_BILLING_ROLES
+        );
       }
       const owner = resolveOwner(ctx, input.organizationId);
       return gitlabService.connectWithPAT(owner, input.token, input.instanceUrl, ctx.user.id);
@@ -122,16 +144,19 @@ export const gitlabRouter = createTRPCRouter({
    * Disconnects GitLab integration.
    * Works for both user and org contexts via optional organizationId.
    */
-  disconnect: baseProcedure.input(optionalOrgInput).mutation(async ({ ctx, input }) => {
-    const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
-    const integration = await gitlabService.getGitLabIntegration(owner);
+  disconnect: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
+    .input(optionalOrgInput)
+    .mutation(async ({ ctx, input }) => {
+      const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
+      const integration = await gitlabService.getGitLabIntegration(owner);
 
-    if (!integration) {
-      return { success: false, message: 'Integration not found' };
-    }
+      if (!integration) {
+        return { success: false, message: 'Integration not found' };
+      }
 
-    return gitlabService.disconnectGitLabIntegration(owner, ctx.user.id);
-  }),
+      return gitlabService.disconnectGitLabIntegration(owner, ctx.user.id);
+    }),
 
   refreshRepositories: baseProcedure
     .input(
@@ -228,7 +253,9 @@ export const gitlabRouter = createTRPCRouter({
   regenerateWebhookSecret: baseProcedure.mutation(async ({ ctx }) => {
     // Self-only: resolve the caller's own owner directly. The org
     // surface uses `organizations.reviewAgent.rotateGitLabWebhookSecret`
-    // with `organizationBillingMutationProcedure` gating.
+    // with `organizationBillingMutationProcedure` gating. A credential
+    // bound to an organization never covers that personal owner.
+    assertSignedOrganizationScope(ctx, undefined);
     const owner = { type: 'user' as const, id: ctx.user.id };
 
     // Generate the new secret here so we can re-sync the Kilo-managed
@@ -293,7 +320,7 @@ export const gitlabRouter = createTRPCRouter({
       // UPDATED in place with the new secret (nothing is deleted).
       const syncOutcome = await syncWebhooksForRepositories(
         accessToken,
-        newSecret,
+        { secret: newSecret, integrationId: integration.id },
         configuredRepoIds,
         [],
         configuredWebhooks,
@@ -313,6 +340,12 @@ export const gitlabRouter = createTRPCRouter({
         errorCount: webhookSyncResult.errors.length,
       });
     } catch (webhookError) {
+      updatedWebhooks = Object.fromEntries(
+        Object.entries(configuredWebhooks).map(([id, hook]) => [
+          id,
+          { ...hook, signing_key_version: undefined },
+        ])
+      );
       // Re-sync failure MUST NOT lose the new secret: persist it
       // anyway so the operator can recover via manual reconfiguration.
       logExceptInTest('[gitlab.regenerateWebhookSecret] Webhook re-sync failed', {

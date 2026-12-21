@@ -2,56 +2,67 @@ import { beforeEach, describe, expect, test } from '@jest/globals';
 import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
 import { NextRequest, NextResponse } from 'next/server';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { verifyGitHubBotLinkState } from '@/lib/bot/github-link-state';
+import { getUserFromAuth, readScopedUtsBrowserSession } from '@kilocode/web-shared/lib/user/server';
+import { consumeGitHubBotConsent, verifyGitHubBotLinkState } from '@/lib/bot/github-link-state';
 import { exchangeGitHubOAuthCode } from '@/lib/integrations/platforms/github/adapter';
 import { linkKiloUser } from '@/lib/bot-identity';
-import { bot } from '@/lib/bot';
+import type { PlatformBot } from '@/lib/bot';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { consumeInstallState } from '@/lib/integrations/github/install-state';
+import { createAppShellFlowToken } from '@/lib/integrations/oauth/app-shell-flow';
+import { bindAppShellSession } from '@/lib/app-shell/session';
 import {
   bindGitHubIntegrationToCanonicalInstallation,
   connectVerifiedGitHubInstallation,
   observeGitHubInstallationLifecycle,
 } from '@/lib/integrations/db/github-installations';
 import type * as InstallStateModule from '@/lib/integrations/github/install-state';
+import type * as CallbackRoute from './route';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  admin_action_audit_logs,
   github_install_states,
   kilocode_users,
-  organizations,
   platform_integrations,
   type GitHubInstallState,
 } from '@kilocode/db/schema';
-import { and, eq } from 'drizzle-orm';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { eq } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
-import type { Owner } from '@/lib/integrations/core/types';
-import type * as PlatformIntegrationsModule from '@/lib/integrations/db/platform-integrations';
 import {
   findGitHubBotLinkIntegrations,
   findIntegrationByInstallationId,
   findIntegrationByInstallationIdForOwner,
-  upsertPlatformIntegrationForOwner,
 } from '@/lib/integrations/db/platform-integrations';
 import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
 import { verifyGitHubInstallationAuthorization } from '@/lib/integrations/github/installation-authorization';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import type { StateAdapter } from 'chat';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
-import { assertUserAdministersInstallation } from '@/lib/integrations/platforms/github/app-selector';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  GITHUB_INSTALLATION_ADMINISTRATION_LISTING,
+  GitHubListingBudgetExceededError,
+} from '@/lib/integrations/platforms/github/listing-budget';
 
 const mockState = { kind: 'state' } as unknown as StateAdapter;
 
 jest.mock('@kilocode/web-shared/lib/user/server');
+jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
+  isUserBlacklistedByDomain: jest.fn(async () => false),
+}));
 jest.mock('@/lib/bot/github-link-state');
+jest.mock('@/lib/bot-grants', () => ({
+  enrollBotGrant: jest.fn(async () => 'linked'),
+}));
 jest.mock('@/lib/bot-identity');
 jest.mock('@/lib/integrations/platforms/github/adapter');
-jest.mock('@/lib/bot', () => ({
-  bot: {
+jest.mock('@/lib/bot', () => {
+  const bot = {
     initialize: jest.fn(async () => undefined),
     getState: jest.fn(() => mockState),
-  },
-}));
+  };
+  return { getBot: async () => bot, bot };
+});
 jest.mock('@octokit/rest', () => ({
   Octokit: jest.fn().mockImplementation(() => ({
     apps: {
@@ -72,7 +83,6 @@ jest.mock('@/lib/integrations/platforms/github/app-selector', () => ({
     appName: 'KiloConnect',
     webhookSecret: 'webhook-secret',
   })),
-  assertUserAdministersInstallation: jest.fn(async () => true),
 }));
 jest.mock('@/lib/integrations/github/installation-authorization', () => ({
   verifyGitHubInstallationAuthorization: jest.fn(async () => ({
@@ -86,14 +96,13 @@ jest.mock('@/lib/integrations/github/installation-authorization', () => ({
   })),
 }));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
-  ensureOrganizationAccess: jest.fn(),
+  ensureMemberOrganizationAccess: jest.fn(),
 }));
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   createPendingIntegration: jest.fn(),
   findGitHubBotLinkIntegrations: jest.fn(),
   findIntegrationByInstallationId: jest.fn(),
   findIntegrationByInstallationIdForOwner: jest.fn(),
-  upsertPlatformIntegrationForOwner: jest.fn(async () => ({ ok: true })),
 }));
 jest.mock('@/lib/integrations/db/github-installations', () => ({
   connectVerifiedGitHubInstallation: jest.fn(),
@@ -119,8 +128,10 @@ jest.mock('@/lib/integrations/github/install-state', () => ({
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedVerifyGitHubBotLinkState = jest.mocked(verifyGitHubBotLinkState);
+const mockedConsumeGitHubBotConsent = jest.mocked(consumeGitHubBotConsent);
 const mockedExchangeGitHubOAuthCode = jest.mocked(exchangeGitHubOAuthCode);
 const mockedLinkKiloUser = jest.mocked(linkKiloUser);
+const bot = jest.requireMock<{ bot: PlatformBot<'github'> }>('@/lib/bot').bot;
 const mockedBot = jest.mocked(bot);
 const mockedFindIntegrationByInstallationId = jest.mocked(findIntegrationByInstallationId);
 const mockedFindGitHubBotLinkIntegrations = jest.mocked(findGitHubBotLinkIntegrations);
@@ -129,7 +140,6 @@ const mockedFindIntegrationByInstallationIdForOwner = jest.mocked(
 );
 const mockedCreateAppAuth = jest.mocked(createAppAuth);
 const mockedOctokit = jest.mocked(Octokit);
-const mockedUpsertPlatformIntegrationForOwner = jest.mocked(upsertPlatformIntegrationForOwner);
 const mockedIsOrganizationMember = jest.mocked(isOrganizationMember);
 const mockedConsumeInstallState = jest.mocked(consumeInstallState);
 const mockedVerifyGitHubInstallationAuthorization = jest.mocked(
@@ -137,8 +147,7 @@ const mockedVerifyGitHubInstallationAuthorization = jest.mocked(
 );
 const mockedCaptureException = jest.mocked(captureException);
 const mockedCaptureMessage = jest.mocked(captureMessage);
-const mockedEnsureOrganizationAccess = jest.mocked(ensureOrganizationAccess);
-const mockedAssertUserAdministersInstallation = jest.mocked(assertUserAdministersInstallation);
+const mockedEnsureMemberOrganizationAccess = jest.mocked(ensureMemberOrganizationAccess);
 const mockedObserveGitHubInstallationLifecycle = jest.mocked(observeGitHubInstallationLifecycle);
 const mockedConnectVerifiedGitHubInstallation = jest.mocked(connectVerifiedGitHubInstallation);
 const mockedBindGitHubIntegrationToCanonicalInstallation = jest.mocked(
@@ -156,19 +165,14 @@ const INSTALLATION_ID = '98765';
 const INSTALL_STATE_TOKEN = 'valid-database-token-for-callback-tests';
 
 beforeEach(() => {
-  let writtenOwner: Owner = { type: 'user', id: USER_ID };
   mockedConsumeInstallState.mockReset();
   mockedConsumeInstallState.mockResolvedValue({ status: 'unusable', reason: 'not_found' });
-  mockedUpsertPlatformIntegrationForOwner.mockImplementation(async owner => {
-    writtenOwner = owner;
-    return { ok: true };
-  });
   mockedFindIntegrationByInstallationId.mockImplementation(
     async () =>
       ({
         id: '00000000-0000-4000-8000-000000000099',
-        owned_by_user_id: writtenOwner.type === 'user' ? writtenOwner.id : null,
-        owned_by_organization_id: writtenOwner.type === 'org' ? writtenOwner.id : null,
+        owned_by_user_id: USER_ID,
+        owned_by_organization_id: null,
         github_app_type: 'standard',
       }) as never
   );
@@ -177,8 +181,8 @@ beforeEach(() => {
       [
         {
           id: '00000000-0000-4000-8000-000000000099',
-          owned_by_user_id: writtenOwner.type === 'user' ? writtenOwner.id : null,
-          owned_by_organization_id: writtenOwner.type === 'org' ? writtenOwner.id : null,
+          owned_by_user_id: USER_ID,
+          owned_by_organization_id: null,
           platform_installation_id: INSTALLATION_ID,
           github_app_type: 'standard',
         },
@@ -204,7 +208,10 @@ beforeEach(() => {
       accountType: 'Organization',
     },
   });
-  mockedAssertUserAdministersInstallation.mockResolvedValue(true);
+  mockedConnectVerifiedGitHubInstallation.mockResolvedValue({
+    ok: true,
+    integrationId: '00000000-0000-4000-8000-000000000099',
+  });
 });
 
 function makeRequest(pathWithQuery: string) {
@@ -221,14 +228,12 @@ function expectRedirectLocation(response: Response, expectedPathWithQuery: strin
 describe('GET /api/integrations/github/callback bot link flow', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    process.env.GITHUB_CONNECTION_MANAGEMENT_ENABLED = 'false';
-    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
 
     mockedGetUserFromAuth.mockResolvedValue({
       user: { id: USER_ID },
       authFailedResponse: null,
     } as never);
-    mockedVerifyGitHubBotLinkState.mockReturnValue({
+    mockedVerifyGitHubBotLinkState.mockResolvedValue({
       userId: USER_ID,
       installationId: INSTALLATION_ID,
       callbackPath: '/github/link',
@@ -255,6 +260,7 @@ describe('GET /api/integrations/github/callback bot link flow', () => {
       } as never,
     ]);
     mockedIsOrganizationMember.mockResolvedValue(true);
+    mockedConsumeGitHubBotConsent.mockResolvedValue(true);
   });
 
   test('redirects unauthenticated bot-link callbacks to existing callback auth fallback', async () => {
@@ -274,7 +280,7 @@ describe('GET /api/integrations/github/callback bot link flow', () => {
   });
 
   test('rejects invalid bot-link state without running installation callback logic', async () => {
-    mockedVerifyGitHubBotLinkState.mockReturnValue(null);
+    mockedVerifyGitHubBotLinkState.mockResolvedValue(null);
 
     const { GET } = await import('./route');
     const response = await GET(
@@ -288,7 +294,7 @@ describe('GET /api/integrations/github/callback bot link flow', () => {
   });
 
   test('rejects bot-link state user mismatches', async () => {
-    mockedVerifyGitHubBotLinkState.mockReturnValue({
+    mockedVerifyGitHubBotLinkState.mockResolvedValue({
       userId: OTHER_USER_ID,
       installationId: INSTALLATION_ID,
       callbackPath: '/github/link',
@@ -354,43 +360,8 @@ describe('GET /api/integrations/github/callback bot link flow', () => {
     );
   });
 
-  test('allows one healthy legacy no-ID state while management and sharing are disabled', async () => {
-    mockedVerifyGitHubBotLinkState.mockReturnValue({
-      userId: USER_ID,
-      installationId: INSTALLATION_ID,
-      callbackPath: '/github/link',
-    });
-    const { GET } = await import('./route');
-    const response = await GET(
-      makeRequest('/api/integrations/github/callback?code=abc&state=signed') as never
-    );
-    expect(response.status).toBe(200);
-    expect(mockedFindGitHubBotLinkIntegrations).toHaveBeenCalledWith({
-      installationId: INSTALLATION_ID,
-      appType: 'standard',
-      platformIntegrationId: undefined,
-    });
-  });
-
-  test('rejects a no-ID state after connection management is enabled', async () => {
-    process.env.GITHUB_CONNECTION_MANAGEMENT_ENABLED = 'true';
-    mockedVerifyGitHubBotLinkState.mockReturnValue({
-      userId: USER_ID,
-      installationId: INSTALLATION_ID,
-      callbackPath: '/github/link',
-    });
-    const { GET } = await import('./route');
-    const response = await GET(
-      makeRequest('/api/integrations/github/callback?code=abc&state=signed') as never
-    );
-    expect(response.status).toBe(404);
-    expect(mockedExchangeGitHubOAuthCode).not.toHaveBeenCalled();
-  });
-
-  test('rejects a no-ID state after shared-installation admission is enabled', async () => {
-    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS =
-      '00000000-0000-4000-8000-000000000001';
-    mockedVerifyGitHubBotLinkState.mockReturnValue({
+  test('rejects a bot-link state without a signed platform integration id', async () => {
+    mockedVerifyGitHubBotLinkState.mockResolvedValue({
       userId: USER_ID,
       installationId: INSTALLATION_ID,
       callbackPath: '/github/link',
@@ -404,7 +375,7 @@ describe('GET /api/integrations/github/callback bot link flow', () => {
   });
 
   test('routes a Lite bot-link callback through the Lite app identity', async () => {
-    mockedVerifyGitHubBotLinkState.mockReturnValue({
+    mockedVerifyGitHubBotLinkState.mockResolvedValue({
       userId: USER_ID,
       installationId: INSTALLATION_ID,
       callbackPath: '/github/link',
@@ -504,15 +475,14 @@ describe('GET /api/integrations/github/callback installation flow', () => {
 
     expect(response.status).toBe(307);
     expectRedirectLocation(response, '/github-app?github_install=success');
-    expect(mockedUpsertPlatformIntegrationForOwner).toHaveBeenCalledWith(
+    expect(mockedConnectVerifiedGitHubInstallation).toHaveBeenCalledWith(
       { type: 'user', id: USER_ID },
       expect.objectContaining({
-        platform: 'github',
-        integrationType: 'app',
         platformInstallationId: INSTALLATION_ID,
         platformAccountLogin: 'securexg',
-      }),
-      expect.anything()
+        kiloUserId: USER_ID,
+        githubUserId: GITHUB_USER_ID,
+      })
     );
   });
 });
@@ -531,7 +501,7 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
       },
       authFailedResponse: null,
     } as never);
-    mockedVerifyGitHubBotLinkState.mockReturnValue(null);
+    mockedVerifyGitHubBotLinkState.mockResolvedValue(null);
     mockedCreateAppAuth.mockReturnValue(
       jest.fn(async () => ({ token: 'github-app-token' })) as never
     );
@@ -580,14 +550,13 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
     expect(DB_TOKEN).not.toContain('|');
     expect(DB_TOKEN).not.toContain('return');
     expect(mockedConsumeInstallState).toHaveBeenCalledWith(DB_TOKEN, USER_ID);
-    expect(mockedUpsertPlatformIntegrationForOwner).toHaveBeenCalledWith(
+    expect(mockedConnectVerifiedGitHubInstallation).toHaveBeenCalledWith(
       { type: 'user', id: USER_ID },
       expect.objectContaining({
-        platform: 'github',
-        integrationType: 'app',
         platformInstallationId: INSTALLATION_ID,
-      }),
-      expect.anything()
+        kiloUserId: USER_ID,
+        githubUserId: GITHUB_USER_ID,
+      })
     );
   });
 
@@ -623,7 +592,7 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
     expect(response.status).toBe(307);
     expectRedirectLocation(response, '/github-app?error=install_state_invalid');
     expect(mockedConsumeInstallState).toHaveBeenCalledWith(suffixed, USER_ID);
-    expect(mockedUpsertPlatformIntegrationForOwner).not.toHaveBeenCalled();
+    expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
   });
 
   test('rejects foreign state before any GitHub or integration side effects', async () => {
@@ -643,7 +612,7 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
     expect(response.status).toBe(307);
     expectRedirectLocation(response, '/github-app?error=install_state_user_mismatch');
     expect(mockedConsumeInstallState).toHaveBeenCalledWith(DB_TOKEN, USER_ID);
-    expect(mockedUpsertPlatformIntegrationForOwner).not.toHaveBeenCalled();
+    expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
     expect(mockedExchangeGitHubOAuthCode).not.toHaveBeenCalled();
     expect(mockedCreateAppAuth).not.toHaveBeenCalled();
     expect(mockedOctokit).not.toHaveBeenCalled();
@@ -678,7 +647,7 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
     expect(response.status).toBe(307);
     expectRedirectLocation(response, '/github-app?error=install_state_user_mismatch&fromApp=1');
     expect(mockedConsumeInstallState).toHaveBeenCalledWith(DB_TOKEN, USER_ID);
-    expect(mockedUpsertPlatformIntegrationForOwner).not.toHaveBeenCalled();
+    expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
   });
 
   test('a callback after a session switch leaves real state usable by its initiator', async () => {
@@ -714,7 +683,7 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
         .from(github_install_states)
         .where(eq(github_install_states.token, token));
       expect(state).toEqual({ consumedAt: null });
-      expect(mockedUpsertPlatformIntegrationForOwner).not.toHaveBeenCalled();
+      expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
       expect(mockedExchangeGitHubOAuthCode).not.toHaveBeenCalled();
       expect(mockedOctokit).not.toHaveBeenCalled();
 
@@ -724,15 +693,14 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
       } as never);
       const accepted = await GET(makeRequest(callbackPath));
       expectRedirectLocation(accepted, '/github-app?fromApp=1&github_install=success');
-      expect(mockedUpsertPlatformIntegrationForOwner).toHaveBeenCalledTimes(1);
-      expect(mockedUpsertPlatformIntegrationForOwner).toHaveBeenCalledWith(
+      expect(mockedConnectVerifiedGitHubInstallation).toHaveBeenCalledTimes(1);
+      expect(mockedConnectVerifiedGitHubInstallation).toHaveBeenCalledWith(
         { type: 'user', id: initiatorId },
-        expect.anything(),
-        expect.anything()
+        expect.objectContaining({ platformInstallationId: INSTALLATION_ID })
       );
       const replayed = await GET(makeRequest(callbackPath));
       expectRedirectLocation(replayed, '/github-app?error=install_state_invalid');
-      expect(mockedUpsertPlatformIntegrationForOwner).toHaveBeenCalledTimes(1);
+      expect(mockedConnectVerifiedGitHubInstallation).toHaveBeenCalledTimes(1);
     } finally {
       await db.delete(kilocode_users).where(eq(kilocode_users.id, initiatorId));
     }
@@ -750,7 +718,7 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
       response,
       '/github-app?error=install_state_user_mismatch&fromApp=1&organizationId=test-organization'
     );
-    expect(mockedUpsertPlatformIntegrationForOwner).not.toHaveBeenCalled();
+    expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
   });
 
   test.each(['consumed', 'expired', 'not_found', 'unavailable'] as const)(
@@ -768,7 +736,7 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
       expect(response.status).toBe(307);
       expectRedirectLocation(response, '/github-app?error=install_state_invalid');
       expect(mockedConsumeInstallState).toHaveBeenCalledWith(DB_TOKEN, USER_ID);
-      expect(mockedUpsertPlatformIntegrationForOwner).not.toHaveBeenCalled();
+      expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
       expect(mockedExchangeGitHubOAuthCode).not.toHaveBeenCalled();
       expect(mockedCreateAppAuth).not.toHaveBeenCalled();
       const { createPendingIntegration } =
@@ -813,13 +781,12 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
     expectRedirectLocation(response, '/github-app?github_install=success');
     expect(mockedConsumeInstallState).toHaveBeenCalledWith(PREFIXED_DB_TOKEN, USER_ID);
     // The owner always comes from the database row, never from token contents.
-    expect(mockedUpsertPlatformIntegrationForOwner).toHaveBeenCalledWith(
+    expect(mockedConnectVerifiedGitHubInstallation).toHaveBeenCalledWith(
       { type: 'org', id: 'org-db-owner' },
-      expect.objectContaining({ platform: 'github' }),
-      expect.anything()
+      expect.objectContaining({ platformInstallationId: INSTALLATION_ID })
     );
-    expect(mockedEnsureOrganizationAccess).toHaveBeenCalledWith(
-      expect.objectContaining({ user: expect.objectContaining({ id: USER_ID }) }),
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
       'org-db-owner',
       ['owner', 'admin']
     );
@@ -837,7 +804,9 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
       consumed_at: null,
       created_at: new Date().toISOString(),
     });
-    mockedEnsureOrganizationAccess.mockRejectedValueOnce(new Error('Organization role required'));
+    mockedEnsureMemberOrganizationAccess.mockRejectedValueOnce(
+      new Error('Organization role required')
+    );
 
     const { GET } = await import('./route');
     const response = await GET(
@@ -847,7 +816,7 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
     );
 
     expectRedirectLocation(response, '/?error=installation_failed');
-    expect(mockedUpsertPlatformIntegrationForOwner).not.toHaveBeenCalled();
+    expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
   });
 
   test('handles a database-minted token with returnTo', async () => {
@@ -865,7 +834,7 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
 
     // Override to return the matching org owner
     jest.doMock('@kilocode/web-shared/routers/organizations/utils', () => ({
-      ensureOrganizationAccess: jest.fn(),
+      ensureMemberOrganizationAccess: jest.fn(),
     }));
 
     const { GET } = await import('./route');
@@ -906,7 +875,7 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
     expect(response.status).toBe(307);
     // Must redirect to /github-app fallback page, not /cloud/sessions.
     expectRedirectLocation(response, '/github-app?fromApp=1&github_install=success');
-    expect(mockedUpsertPlatformIntegrationForOwner).toHaveBeenCalled();
+    expect(mockedConnectVerifiedGitHubInstallation).toHaveBeenCalled();
   });
 
   test('redirects to /github-app fallback for app-initiated pending approval', async () => {
@@ -936,7 +905,7 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
 
     expect(response.status).toBe(307);
     expectRedirectLocation(response, '/github-app?fromApp=1&github_pending_approval=true');
-    expect(mockedUpsertPlatformIntegrationForOwner).not.toHaveBeenCalled();
+    expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
   });
 
   test('rejects non-/cloud/ returnTo as non-app (no fallback redirect)', async () => {
@@ -954,7 +923,7 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
     });
 
     jest.doMock('@kilocode/web-shared/routers/organizations/utils', () => ({
-      ensureOrganizationAccess: jest.fn(),
+      ensureMemberOrganizationAccess: jest.fn(),
     }));
 
     const { GET } = await import('./route');
@@ -984,7 +953,7 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
       consumed_at: null,
       created_at: new Date().toISOString(),
     });
-    mockedUpsertPlatformIntegrationForOwner.mockResolvedValue({
+    mockedConnectVerifiedGitHubInstallation.mockResolvedValue({
       ok: false,
       reason: 'claimed_by_other_owner',
     });
@@ -1022,7 +991,7 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
 
     expect(response.status).toBe(307);
     expectRedirectLocation(response, '/github-app?fromApp=1&error=missing_installation_id');
-    expect(mockedUpsertPlatformIntegrationForOwner).not.toHaveBeenCalled();
+    expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
   });
 
   test('app-initiated installation_not_found redirects to /github-app fallback', async () => {
@@ -1059,7 +1028,7 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
 
     expect(response.status).toBe(307);
     expectRedirectLocation(response, '/github-app?fromApp=1&error=installation_not_found');
-    expect(mockedUpsertPlatformIntegrationForOwner).not.toHaveBeenCalled();
+    expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
   });
 
   test('ambiguous app-initiated pending request returns successful pending no-op', async () => {
@@ -1088,7 +1057,6 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
 
   test('app-initiated org success preserves organizationId on redirect', async () => {
     const ORG_ID = 'org-789';
-    mockedUpsertPlatformIntegrationForOwner.mockResolvedValue({ ok: true });
     mockConsumedInstallState({
       token: DB_TOKEN,
       kilo_user_id: USER_ID,
@@ -1102,7 +1070,7 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
     });
 
     jest.doMock('@kilocode/web-shared/routers/organizations/utils', () => ({
-      ensureOrganizationAccess: jest.fn(),
+      ensureMemberOrganizationAccess: jest.fn(),
     }));
 
     const { GET } = await import('./route');
@@ -1117,11 +1085,10 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
       response,
       `/github-app?fromApp=1&github_install=success&organizationId=${ORG_ID}`
     );
-    expect(mockedUpsertPlatformIntegrationForOwner).toHaveBeenCalled();
+    expect(mockedConnectVerifiedGitHubInstallation).toHaveBeenCalled();
   });
 
   test('app-initiated user success omits organizationId', async () => {
-    mockedUpsertPlatformIntegrationForOwner.mockResolvedValue({ ok: true });
     mockConsumedInstallState({
       token: DB_TOKEN,
       kilo_user_id: USER_ID,
@@ -1145,17 +1112,13 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
     // No organizationId for user-scoped install.
     expectRedirectLocation(response, '/github-app?fromApp=1&github_install=success');
     expect(mockedObserveGitHubInstallationLifecycle).toHaveBeenCalledWith(
-      expect.objectContaining({ installationId: INSTALLATION_ID, state: 'active' }),
-      expect.anything()
+      expect.objectContaining({ installationId: INSTALLATION_ID, state: 'active' })
     );
-    expect(mockedBindGitHubIntegrationToCanonicalInstallation).toHaveBeenCalledWith(
-      {
-        integrationId: '00000000-0000-4000-8000-000000000099',
-        installationId: INSTALLATION_ID,
-        appType: 'standard',
-      },
-      expect.anything()
-    );
+    expect(mockedBindGitHubIntegrationToCanonicalInstallation).toHaveBeenCalledWith({
+      integrationId: '00000000-0000-4000-8000-000000000099',
+      installationId: INSTALLATION_ID,
+      appType: 'standard',
+    });
   });
 
   test('app-initiated org pending approval preserves organizationId', async () => {
@@ -1178,7 +1141,7 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
     mockedCreatePending.mockResolvedValue(undefined as never);
 
     jest.doMock('@kilocode/web-shared/routers/organizations/utils', () => ({
-      ensureOrganizationAccess: jest.fn(),
+      ensureMemberOrganizationAccess: jest.fn(),
     }));
 
     const { GET } = await import('./route');
@@ -1195,8 +1158,7 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
     );
   });
 
-  test('does not block a management-enabled install when a shared tenant already owns the installation', async () => {
-    process.env.GITHUB_CONNECTION_MANAGEMENT_ENABLED = 'true';
+  test('does not block an install when a shared tenant already owns the installation', async () => {
     const competitorId = `oauth/cb-shared-competitor-${randomUUID()}`;
     await db.insert(kilocode_users).values({
       id: competitorId,
@@ -1232,9 +1194,6 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
         consumed_at: null,
         created_at: new Date().toISOString(),
       });
-      // The verified writer already admitted this association (including
-      // sharing admission), so the legacy competing-tenant guard must not
-      // run and report the connection as already claimed.
       mockedConnectVerifiedGitHubInstallation.mockResolvedValue({
         ok: true,
         integrationId: '00000000-0000-4000-8000-0000000000aa',
@@ -1249,161 +1208,13 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
 
       expect(response.status).toBe(307);
       expectRedirectLocation(response, '/github-app?github_install=success');
+      expect(mockedConnectVerifiedGitHubInstallation).toHaveBeenCalledWith(
+        { type: 'user', id: USER_ID },
+        expect.objectContaining({ platformInstallationId: INSTALLATION_ID })
+      );
     } finally {
       await db.delete(platform_integrations).where(eq(platform_integrations.id, competitor.id));
       await db.delete(kilocode_users).where(eq(kilocode_users.id, competitorId));
-    }
-  });
-
-  test('refuses the legacy bind when a competitor of the other owner type owns the installation', async () => {
-    process.env.GITHUB_CONNECTION_MANAGEMENT_ENABLED = 'false';
-    const organizationRows = await db
-      .insert(organizations)
-      .values({ name: `Callback guard org ${randomUUID()}` })
-      .returning();
-    const organization = organizationRows[0];
-    if (!organization) throw new Error('Expected the competing organization');
-    const inserted = await db
-      .insert(platform_integrations)
-      .values({
-        owned_by_organization_id: organization.id,
-        platform: 'github',
-        integration_type: 'app',
-        platform_installation_id: INSTALLATION_ID,
-        github_app_type: 'standard',
-        integration_status: 'active',
-        repository_access: 'all',
-      })
-      .returning();
-    const competitor = inserted[0];
-    if (!competitor) throw new Error('Expected the competing association');
-
-    try {
-      mockConsumedInstallState({
-        token: DB_TOKEN,
-        kilo_user_id: USER_ID,
-        owner_type: 'user',
-        owner_id: USER_ID,
-        github_app_type: 'standard',
-        return_to: '/github-app',
-        expires_at: new Date(Date.now() + 300_000).toISOString(),
-        consumed_at: null,
-        created_at: new Date().toISOString(),
-      });
-      mockedUpsertPlatformIntegrationForOwner.mockResolvedValue({ ok: true });
-
-      const { GET } = await import('./route');
-      const response = await GET(
-        makeRequest(
-          `/api/integrations/github/callback?installation_id=${INSTALLATION_ID}&setup_action=install&state=${DB_TOKEN}&code=abc`
-        ) as never
-      );
-
-      expect(response.status).toBe(307);
-      expectRedirectLocation(response, '/github-app?error=installation_already_claimed');
-      expect(mockedBindGitHubIntegrationToCanonicalInstallation).not.toHaveBeenCalled();
-      // The guard runs before the write, so nothing was committed for the
-      // caller either.
-      await expect(
-        db
-          .select()
-          .from(platform_integrations)
-          .where(
-            and(
-              eq(platform_integrations.owned_by_user_id, USER_ID),
-              eq(platform_integrations.platform_installation_id, INSTALLATION_ID)
-            )
-          )
-      ).resolves.toHaveLength(0);
-    } finally {
-      await db.delete(platform_integrations).where(eq(platform_integrations.id, competitor.id));
-      await db.delete(organizations).where(eq(organizations.id, organization.id));
-    }
-  });
-
-  test('rolls back the legacy write when the canonical bind fails', async () => {
-    process.env.GITHUB_CONNECTION_MANAGEMENT_ENABLED = 'false';
-    const actualPlatformIntegrations = jest.requireActual<typeof PlatformIntegrationsModule>(
-      '@/lib/integrations/db/platform-integrations'
-    );
-    mockedUpsertPlatformIntegrationForOwner.mockImplementation(
-      actualPlatformIntegrations.upsertPlatformIntegrationForOwner
-    );
-    mockedBindGitHubIntegrationToCanonicalInstallation.mockRejectedValueOnce(
-      new Error('bind failed')
-    );
-
-    const legacyOwnerId = `oauth/cb-legacy-bind-${randomUUID()}`;
-    await db.insert(kilocode_users).values({
-      id: legacyOwnerId,
-      google_user_email: `cb-legacy-bind-${randomUUID()}@example.com`,
-      google_user_name: 'Legacy Bind Owner',
-      google_user_image_url: '',
-      stripe_customer_id: 'cus_cb_legacy_bind',
-    });
-
-    try {
-      mockedGetUserFromAuth.mockResolvedValue({
-        user: {
-          id: legacyOwnerId,
-          google_user_email: 'cb-legacy-bind@example.com',
-          google_user_name: 'Legacy Bind Owner',
-        },
-        authFailedResponse: null,
-      } as never);
-      mockConsumedInstallState({
-        token: DB_TOKEN,
-        kilo_user_id: legacyOwnerId,
-        owner_type: 'user',
-        owner_id: legacyOwnerId,
-        github_app_type: 'standard',
-        return_to: '/github-app',
-        expires_at: new Date(Date.now() + 300_000).toISOString(),
-        consumed_at: null,
-        created_at: new Date().toISOString(),
-      });
-
-      const { GET } = await import('./route');
-      const response = await GET(
-        makeRequest(
-          `/api/integrations/github/callback?installation_id=${INSTALLATION_ID}&setup_action=install&state=${DB_TOKEN}&code=abc`
-        ) as never
-      );
-      // The failed bind surfaces through the callback's generic error path...
-      expect(response.status).toBe(307);
-      expectRedirectLocation(response, '/?error=installation_failed');
-      expect(mockedBindGitHubIntegrationToCanonicalInstallation).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.anything()
-      );
-
-      // The write ran inside the caller's transaction (not its own), which is
-      // what makes the rollback below possible.
-      expect(mockedUpsertPlatformIntegrationForOwner).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({ platformInstallationId: INSTALLATION_ID }),
-        expect.anything()
-      );
-
-      // The write and the bind share one transaction, so the failed bind
-      // leaves no committed active-but-unbound association behind.
-      await expect(
-        db
-          .select()
-          .from(platform_integrations)
-          .where(
-            and(
-              eq(platform_integrations.owned_by_user_id, legacyOwnerId),
-              eq(platform_integrations.platform_installation_id, INSTALLATION_ID)
-            )
-          )
-      ).resolves.toHaveLength(0);
-    } finally {
-      mockedUpsertPlatformIntegrationForOwner.mockImplementation(async () => ({ ok: true }));
-      await db
-        .delete(platform_integrations)
-        .where(eq(platform_integrations.owned_by_user_id, legacyOwnerId));
-      await db.delete(kilocode_users).where(eq(kilocode_users.id, legacyOwnerId));
     }
   });
 });
@@ -1420,7 +1231,7 @@ describe('GET /api/integrations/github/callback plaintext state rejection', () =
       },
       authFailedResponse: null,
     } as never);
-    mockedVerifyGitHubBotLinkState.mockReturnValue(null);
+    mockedVerifyGitHubBotLinkState.mockResolvedValue(null);
     mockedConsumeInstallState.mockResolvedValue({ status: 'unusable', reason: 'not_found' });
   });
 
@@ -1434,7 +1245,7 @@ describe('GET /api/integrations/github/callback plaintext state rejection', () =
 
     expect(response.status).toBe(307);
     expectRedirectLocation(response, '/github-app?error=install_state_invalid');
-    expect(mockedUpsertPlatformIntegrationForOwner).not.toHaveBeenCalled();
+    expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
     expect(mockedExchangeGitHubOAuthCode).not.toHaveBeenCalled();
     expect(mockedCreateAppAuth).not.toHaveBeenCalled();
     const serializedMessage = JSON.stringify(mockedCaptureMessage.mock.calls);
@@ -1446,10 +1257,6 @@ describe('GET /api/integrations/github/callback plaintext state rejection', () =
 describe('GET /api/integrations/github/callback admin proof', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    // Most tests in this describe exercise the legacy access-list admin
-    // check; the connection-management-enabled test below opts back in
-    // explicitly so it does not leak into the tests that follow it.
-    process.env.GITHUB_CONNECTION_MANAGEMENT_ENABLED = 'false';
 
     mockedGetUserFromAuth.mockResolvedValue({
       user: {
@@ -1459,7 +1266,7 @@ describe('GET /api/integrations/github/callback admin proof', () => {
       },
       authFailedResponse: null,
     } as never);
-    mockedVerifyGitHubBotLinkState.mockReturnValue(null);
+    mockedVerifyGitHubBotLinkState.mockResolvedValue(null);
     mockConsumedInstallState({
       token: INSTALL_STATE_TOKEN,
       kilo_user_id: USER_ID,
@@ -1491,7 +1298,6 @@ describe('GET /api/integrations/github/callback admin proof', () => {
           },
         }) as never
     );
-    mockedUpsertPlatformIntegrationForOwner.mockResolvedValue({ ok: true });
     mockedVerifyGitHubInstallationAuthorization.mockResolvedValue({
       identity: { id: GITHUB_USER_ID, login: 'octocat' },
       candidate: {
@@ -1518,13 +1324,13 @@ describe('GET /api/integrations/github/callback admin proof', () => {
 
     expect(response.status).toBe(307);
     expectRedirectLocation(response, `/integrations/github?error=not_installation_admin`);
-    expect(mockedUpsertPlatformIntegrationForOwner).not.toHaveBeenCalled();
+    expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
     expect(mockedExchangeGitHubOAuthCode).not.toHaveBeenCalled();
     expect(mockedVerifyGitHubInstallationAuthorization).not.toHaveBeenCalled();
     expect(mockedCreateAppAuth).not.toHaveBeenCalled();
   });
 
-  test('completes an install when code is present and user is admin', async () => {
+  test('completes an install when code is present and the user is authorized', async () => {
     const { GET } = await import('./route');
     const response = await GET(
       makeRequest(
@@ -1535,53 +1341,24 @@ describe('GET /api/integrations/github/callback admin proof', () => {
     expect(response.status).toBe(307);
     expectRedirectLocation(response, `/integrations/github?success=installed`);
     expect(mockedExchangeGitHubOAuthCode).toHaveBeenCalledWith('abc', 'standard');
-    expect(mockedAssertUserAdministersInstallation).toHaveBeenCalledWith({
+    expect(mockedVerifyGitHubInstallationAuthorization).toHaveBeenCalledWith({
       accessToken: 'ghu_test-token',
+      expectedAppId: 'app-id',
       installationId: INSTALLATION_ID,
+      githubAppType: 'standard',
     });
-    expect(mockedUpsertPlatformIntegrationForOwner).toHaveBeenCalled();
-    // Even on the legacy access-list admin check path, the OAuth code
-    // exchange resolved a real GitHub identity — it must still be recorded
-    // as authorization provenance rather than left null.
-    expect(mockedUpsertPlatformIntegrationForOwner).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        kiloUserId: USER_ID,
-        githubUserId: GITHUB_USER_ID,
-      }),
-      expect.anything()
-    );
-  });
-
-  test('routes a management-enabled install through the verified writer with both identities', async () => {
-    process.env.GITHUB_CONNECTION_MANAGEMENT_ENABLED = 'true';
-    mockedConnectVerifiedGitHubInstallation.mockResolvedValue({
-      ok: true,
-      integrationId: '00000000-0000-4000-8000-0000000000aa',
-    });
-
-    const { GET } = await import('./route');
-    const response = await GET(
-      makeRequest(
-        `/api/integrations/github/callback?installation_id=${INSTALLATION_ID}&setup_action=install&state=${INSTALL_STATE_TOKEN}&code=abc`
-      ) as never
-    );
-
-    expect(response.status).toBe(307);
-    expect(mockedVerifyGitHubInstallationAuthorization).toHaveBeenCalled();
-    expect(mockedAssertUserAdministersInstallation).not.toHaveBeenCalled();
-    expect(mockedUpsertPlatformIntegrationForOwner).not.toHaveBeenCalled();
     expect(mockedConnectVerifiedGitHubInstallation).toHaveBeenCalledWith(
       { type: 'user', id: USER_ID },
       expect.objectContaining({
         kiloUserId: USER_ID,
         githubUserId: GITHUB_USER_ID,
+        accountType: 'Organization',
+        platformInstallationId: INSTALLATION_ID,
       })
     );
   });
 
   test('redirects with installation_unavailable when the installation itself refuses completion', async () => {
-    process.env.GITHUB_CONNECTION_MANAGEMENT_ENABLED = 'true';
     mockedConnectVerifiedGitHubInstallation.mockResolvedValue({
       ok: false,
       reason: 'installation_unavailable',
@@ -1598,8 +1375,86 @@ describe('GET /api/integrations/github/callback admin proof', () => {
     expectRedirectLocation(response, `/integrations/github?error=installation_unavailable`);
   });
 
-  test('rejects an install when admin check returns false', async () => {
-    mockedAssertUserAdministersInstallation.mockResolvedValue(false);
+  test('redirects with installation_unavailable for a suspended installation and writes nothing', async () => {
+    mockedOctokit.mockImplementation(
+      () =>
+        ({
+          apps: {
+            getInstallation: jest.fn(async () => ({
+              data: {
+                account: { id: 12_345, login: 'securexg' },
+                created_at: '2026-07-09T19:00:00.000Z',
+                events: ['issues'],
+                permissions: { contents: 'write' },
+                repository_selection: 'all',
+                suspended_at: '2026-11-20T08:00:00.000Z',
+                suspended_by: { login: 'octocat' },
+              },
+            })),
+            listReposAccessibleToInstallation: jest.fn(),
+          },
+        }) as never
+    );
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest(
+        `/api/integrations/github/callback?installation_id=${INSTALLATION_ID}&setup_action=install&state=${INSTALL_STATE_TOKEN}&code=abc`
+      ) as never
+    );
+
+    expect(response.status).toBe(307);
+    expectRedirectLocation(response, `/integrations/github?error=installation_unavailable`);
+    expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
+    expect(mockedObserveGitHubInstallationLifecycle).not.toHaveBeenCalled();
+  });
+
+  test('redirects with installation_unavailable for a suspended installation when the connection is app-initiated', async () => {
+    mockConsumedInstallState({
+      token: INSTALL_STATE_TOKEN,
+      kilo_user_id: USER_ID,
+      owner_type: 'user',
+      owner_id: USER_ID,
+      github_app_type: 'standard',
+      return_to: '/cloud/sessions',
+      expires_at: new Date(Date.now() + 300_000).toISOString(),
+      consumed_at: null,
+      created_at: new Date().toISOString(),
+    });
+    mockedOctokit.mockImplementation(
+      () =>
+        ({
+          apps: {
+            getInstallation: jest.fn(async () => ({
+              data: {
+                account: { id: 12_345, login: 'securexg' },
+                created_at: '2026-07-09T19:00:00.000Z',
+                events: ['issues'],
+                permissions: { contents: 'write' },
+                repository_selection: 'all',
+                suspended_at: '2026-11-20T08:00:00.000Z',
+                suspended_by: { login: 'octocat' },
+              },
+            })),
+            listReposAccessibleToInstallation: jest.fn(),
+          },
+        }) as never
+    );
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest(
+        `/api/integrations/github/callback?installation_id=${INSTALLATION_ID}&setup_action=install&state=${INSTALL_STATE_TOKEN}&code=abc`
+      ) as never
+    );
+
+    expect(response.status).toBe(307);
+    expectRedirectLocation(response, '/github-app?fromApp=1&error=installation_unavailable');
+    expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
+  });
+
+  test('rejects an install when installation authorization fails', async () => {
+    mockedVerifyGitHubInstallationAuthorization.mockResolvedValue(null);
 
     const { GET } = await import('./route');
     const response = await GET(
@@ -1611,8 +1466,8 @@ describe('GET /api/integrations/github/callback admin proof', () => {
     expect(response.status).toBe(307);
     expectRedirectLocation(response, `/integrations/github?error=not_installation_admin`);
     expect(mockedExchangeGitHubOAuthCode).toHaveBeenCalled();
-    expect(mockedAssertUserAdministersInstallation).toHaveBeenCalled();
-    expect(mockedUpsertPlatformIntegrationForOwner).not.toHaveBeenCalled();
+    expect(mockedVerifyGitHubInstallationAuthorization).toHaveBeenCalled();
+    expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
     expect(mockedCreateAppAuth).not.toHaveBeenCalled();
   });
 
@@ -1628,12 +1483,54 @@ describe('GET /api/integrations/github/callback admin proof', () => {
 
     expect(response.status).toBe(307);
     expectRedirectLocation(response, `/integrations/github?error=not_installation_admin`);
-    expect(mockedUpsertPlatformIntegrationForOwner).not.toHaveBeenCalled();
+    expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
     expect(mockedCreateAppAuth).not.toHaveBeenCalled();
   });
 
-  test('redirects with installation_already_claimed when upsert detects cross-owner claim', async () => {
-    mockedUpsertPlatformIntegrationForOwner.mockResolvedValue({
+  test('reports the authorization listing outcome at the page bound', async () => {
+    mockedVerifyGitHubInstallationAuthorization.mockRejectedValue(
+      new GitHubListingBudgetExceededError(
+        'GitHub pagination limit exceeded: installation administration listing returned more than 100 pages',
+        GITHUB_INSTALLATION_ADMINISTRATION_LISTING
+      )
+    );
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest(
+        `/api/integrations/github/callback?installation_id=${INSTALLATION_ID}&setup_action=install&state=${INSTALL_STATE_TOKEN}&code=abc`
+      ) as never
+    );
+
+    expect(response.status).toBe(307);
+    expectRedirectLocation(response, `/integrations/github?error=installation_listing_too_large`);
+    expect(mockedVerifyGitHubInstallationAuthorization).toHaveBeenCalled();
+    expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
+  });
+
+  test('rejects a membership read at the bound as a non-admin install', async () => {
+    mockedVerifyGitHubInstallationAuthorization.mockRejectedValue(
+      new GitHubListingBudgetExceededError(
+        'GitHub pagination limit exceeded: GitHub organization membership listing returned more than 100 pages',
+        'GitHub organization membership listing'
+      )
+    );
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest(
+        `/api/integrations/github/callback?installation_id=${INSTALLATION_ID}&setup_action=install&state=${INSTALL_STATE_TOKEN}&code=abc`
+      ) as never
+    );
+
+    expect(response.status).toBe(307);
+    expectRedirectLocation(response, `/integrations/github?error=not_installation_admin`);
+    expect(mockedVerifyGitHubInstallationAuthorization).toHaveBeenCalled();
+    expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
+  });
+
+  test('redirects with installation_already_claimed when verified connection detects cross-owner claim', async () => {
+    mockedConnectVerifiedGitHubInstallation.mockResolvedValue({
       ok: false,
       reason: 'claimed_by_other_owner',
     });
@@ -1662,7 +1559,7 @@ describe('GET /api/integrations/github/callback admin proof', () => {
       consumed_at: null,
       created_at: new Date().toISOString(),
     });
-    mockedUpsertPlatformIntegrationForOwner.mockResolvedValue({
+    mockedConnectVerifiedGitHubInstallation.mockResolvedValue({
       ok: false,
       reason: 'multiple_installations_disabled',
     });
@@ -1703,7 +1600,7 @@ describe('GET /api/integrations/github/callback admin proof', () => {
     logSpy.mockClear();
 
     // Case 2: code present but non-admin — should log fail_non_admin.
-    mockedAssertUserAdministersInstallation.mockResolvedValue(false);
+    mockedVerifyGitHubInstallationAuthorization.mockResolvedValue(null);
     await GET(
       makeRequest(
         `/api/integrations/github/callback?installation_id=${INSTALLATION_ID}&setup_action=install&state=${INSTALL_STATE_TOKEN}&code=abc`
@@ -1720,6 +1617,55 @@ describe('GET /api/integrations/github/callback admin proof', () => {
 
     logSpy.mockRestore();
   });
+
+  test('refuses an organization install by a Kilo admin without a manage membership and records no staff elevation', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const organizationId = randomUUID();
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null } as never);
+    mockConsumedInstallState({
+      token: INSTALL_STATE_TOKEN,
+      kilo_user_id: admin.id,
+      owner_type: 'org',
+      owner_id: organizationId,
+      github_app_type: 'standard',
+      return_to: `/organizations/${organizationId}/integrations/github#repositories`,
+      expires_at: new Date(Date.now() + 300_000).toISOString(),
+      consumed_at: null,
+      created_at: new Date().toISOString(),
+    });
+    mockedEnsureMemberOrganizationAccess.mockRejectedValueOnce(
+      new Error('Organization role required')
+    );
+
+    try {
+      const { GET } = await import('./route');
+      const response = await GET(
+        makeRequest(
+          `/api/integrations/github/callback?installation_id=${INSTALLATION_ID}&setup_action=install&state=${INSTALL_STATE_TOKEN}&code=abc`
+        ) as never
+      );
+
+      expectRedirectLocation(response, '/?error=installation_failed');
+      expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+        expect.objectContaining({ id: admin.id }),
+        organizationId,
+        ['owner', 'admin']
+      );
+      expect(mockedExchangeGitHubOAuthCode).not.toHaveBeenCalled();
+      expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
+      expect(
+        await db
+          .select()
+          .from(admin_action_audit_logs)
+          .where(eq(admin_action_audit_logs.actor_id, admin.id))
+      ).toEqual([]);
+    } finally {
+      await db
+        .delete(admin_action_audit_logs)
+        .where(eq(admin_action_audit_logs.actor_id, admin.id));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, admin.id));
+    }
+  });
 });
 
 describe('GET /api/integrations/github/callback Sentry redaction', () => {
@@ -1734,7 +1680,7 @@ describe('GET /api/integrations/github/callback Sentry redaction', () => {
       },
       authFailedResponse: null,
     } as never);
-    mockedVerifyGitHubBotLinkState.mockReturnValue(null);
+    mockedVerifyGitHubBotLinkState.mockResolvedValue(null);
     mockedConsumeInstallState.mockResolvedValue({ status: 'unusable', reason: 'not_found' });
     mockedCreateAppAuth.mockReturnValue(
       jest.fn(async () => ({ token: 'github-app-token' })) as never
@@ -1756,7 +1702,6 @@ describe('GET /api/integrations/github/callback Sentry redaction', () => {
           },
         }) as never
     );
-    mockedUpsertPlatformIntegrationForOwner.mockResolvedValue({ ok: true });
   });
 
   test('unrecognized-state warning does not include the raw state token', async () => {
@@ -1857,5 +1802,254 @@ describe('GET /api/integrations/github/callback Sentry redaction', () => {
     expect(serializedMessage).toContain('install_token');
     expect(serializedMessage).toContain('missing_installation_id');
     expect(serializedMessage).toContain('setupAction');
+  });
+});
+
+describe('GET /api/integrations/github/callback app shell flow', () => {
+  const stateModule = jest.requireActual<typeof InstallStateModule>(
+    '@/lib/integrations/github/install-state'
+  );
+
+  async function createShellUser(): Promise<string> {
+    const id = `oauth/callback-shell-${randomUUID()}`;
+    await db.insert(kilocode_users).values({
+      id,
+      google_user_email: `callback-shell-${randomUUID()}@example.com`,
+      google_user_name: 'Test Shell User',
+      google_user_image_url: '',
+      stripe_customer_id: 'cus_test_callback_shell',
+    });
+    return id;
+  }
+
+  function shellRequest(pathWithQuery: string, cookie?: string) {
+    return new NextRequest(`http://localhost:3000${pathWithQuery}`, {
+      headers: cookie ? { cookie } : undefined,
+    });
+  }
+
+  function callbackPath(token: string, action: string) {
+    return `/api/integrations/github/callback?installation_id=${INSTALLATION_ID}&setup_action=${action}&state=${token}`;
+  }
+
+  async function deleteShellState(token: string) {
+    await db.delete(github_install_states).where(eq(github_install_states.token, token));
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    // The in-app browser has no web session: identity can only come from the
+    // install state plus the shell's per-attempt binding cookie.
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: null,
+      authFailedResponse: NextResponse.json(failureResult('unauthenticated'), { status: 401 }),
+    });
+    mockedConsumeInstallState.mockImplementation(stateModule.consumeInstallState);
+  });
+
+  test('a leaked install-state URL alone does not complete an install', async () => {
+    const userId = await createShellUser();
+    const token = await stateModule.createInstallState({
+      kiloUserId: userId,
+      ownerType: 'user',
+      ownerId: userId,
+      githubAppType: 'standard',
+      returnTo: '/app-shell/github-app',
+      flow: 'shell',
+    });
+    try {
+      const { GET } = await import('./route');
+      const response = await GET(shellRequest(callbackPath(token, 'delete')));
+
+      expectRedirectLocation(response, '/');
+      // The state survives, so the browser that started the flow can finish it.
+      await expect(stateModule.checkInstallState(token, userId)).resolves.toEqual({
+        status: 'valid',
+      });
+    } finally {
+      await deleteShellState(token);
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, userId));
+    }
+  });
+
+  test('a flow cookie minted for another state does not identify the caller', async () => {
+    const userId = await createShellUser();
+    const token = await stateModule.createInstallState({
+      kiloUserId: userId,
+      ownerType: 'user',
+      ownerId: userId,
+      githubAppType: 'standard',
+      returnTo: '/app-shell/github-app',
+      flow: 'shell',
+    });
+    try {
+      const cookie = `kilo_app_shell_flow=${await createAppShellFlowToken({
+        session: bindAppShellSession(userId, null),
+        state: 'a-different-attempt-token',
+      })}`;
+      const { GET } = await import('./route');
+      const response = await GET(shellRequest(callbackPath(token, 'delete'), cookie));
+
+      // The cookie says this browser is in the app, so it stays there.
+      expectRedirectLocation(response, '/app-shell/expired');
+    } finally {
+      await deleteShellState(token);
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, userId));
+    }
+  });
+
+  test('a matched flow cookie with an expired install state lands on the shell terminal page', async () => {
+    const userId = await createShellUser();
+    const token = await stateModule.createInstallState({
+      kiloUserId: userId,
+      ownerType: 'user',
+      ownerId: userId,
+      githubAppType: 'standard',
+      returnTo: '/app-shell/github-app',
+      flow: 'shell',
+    });
+    const cookie = `kilo_app_shell_flow=${await createAppShellFlowToken({
+      session: bindAppShellSession(userId, null),
+      state: token,
+    })}`;
+    await deleteShellState(token);
+    try {
+      const { GET } = await import('./route');
+      const response = await GET(shellRequest(callbackPath(token, 'delete'), cookie));
+
+      expectRedirectLocation(response, '/app-shell/expired');
+    } finally {
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, userId));
+    }
+  });
+
+  test('a shell install state naming a blocked account ends in the shell', async () => {
+    const userId = await createShellUser();
+    const token = await stateModule.createInstallState({
+      kiloUserId: userId,
+      ownerType: 'user',
+      ownerId: userId,
+      githubAppType: 'standard',
+      returnTo: '/app-shell/github-app',
+      flow: 'shell',
+    });
+    await db
+      .update(kilocode_users)
+      .set({ blocked_at: new Date().toISOString(), blocked_reason: 'abuse' })
+      .where(eq(kilocode_users.id, userId));
+    try {
+      const cookie = `kilo_app_shell_flow=${await createAppShellFlowToken({
+        session: bindAppShellSession(userId, null),
+        state: token,
+      })}`;
+      const { GET } = await import('./route');
+      const response = await GET(shellRequest(callbackPath(token, 'delete'), cookie));
+
+      expectRedirectLocation(response, '/app-shell/account-unavailable');
+    } finally {
+      await deleteShellState(token);
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, userId));
+    }
+  });
+
+  test('the matching flow cookie completes the install and consumes the state', async () => {
+    const userId = await createShellUser();
+    const token = await stateModule.createInstallState({
+      kiloUserId: userId,
+      ownerType: 'user',
+      ownerId: userId,
+      githubAppType: 'standard',
+      returnTo: '/app-shell/github-app',
+      flow: 'shell',
+    });
+    try {
+      const cookie = `kilo_app_shell_flow=${await createAppShellFlowToken({
+        session: bindAppShellSession(userId, null),
+        state: token,
+      })}`;
+      const { GET } = await import('./route');
+      const response = await GET(shellRequest(callbackPath(token, 'delete'), cookie));
+
+      expectRedirectLocation(response, '/app-shell/github-app?github_action=delete');
+      const [state] = await db
+        .select({ consumedAt: github_install_states.consumed_at })
+        .from(github_install_states)
+        .where(eq(github_install_states.token, token));
+      expect(state.consumedAt).not.toBeNull();
+    } finally {
+      await deleteShellState(token);
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, userId));
+    }
+  });
+
+  test('a web login cannot substitute for the original live UTS shell session', async () => {
+    const user = await insertTestUser();
+    const token = await stateModule.createInstallState({
+      kiloUserId: user.id,
+      ownerType: 'user',
+      ownerId: user.id,
+      githubAppType: 'standard',
+      returnTo: '/app-shell/github-app',
+      flow: 'shell',
+    });
+    const originalSession = 'original-browser-session';
+    const cookie = `kilo_app_shell_flow=${await createAppShellFlowToken({
+      session: bindAppShellSession(user.id, user.web_session_pepper, originalSession),
+      state: token,
+    })}`;
+    try {
+      mockedGetUserFromAuth.mockResolvedValue({ user, authFailedResponse: null });
+      const mockScoped = jest.mocked(readScopedUtsBrowserSession);
+      mockScoped.mockResolvedValue(null);
+      const { GET } = jest.requireActual<typeof CallbackRoute>('./route');
+      const path = callbackPath(token, 'delete');
+      for (const cookies of [undefined, cookie]) {
+        const response = await GET(shellRequest(path, cookies));
+        expectRedirectLocation(response, '/app-shell/expired');
+        await expect(stateModule.checkInstallState(token, user.id)).resolves.toEqual({
+          status: 'valid',
+        });
+      }
+      mockScoped.mockResolvedValue({
+        status: 'active',
+        user,
+        userId: user.id,
+        sessionId: originalSession,
+      });
+      const accepted = await GET(shellRequest(path, cookie));
+      expectRedirectLocation(accepted, '/app-shell/github-app?github_action=delete');
+    } finally {
+      await deleteShellState(token);
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    }
+  });
+
+  test('a flow cookie minted before the web-session pepper rotated lands on the shell terminal page', async () => {
+    const userId = await createShellUser();
+    const token = await stateModule.createInstallState({
+      kiloUserId: userId,
+      ownerType: 'user',
+      ownerId: userId,
+      githubAppType: 'standard',
+      returnTo: '/app-shell/github-app',
+      flow: 'shell',
+    });
+    const cookie = `kilo_app_shell_flow=${await createAppShellFlowToken({
+      session: bindAppShellSession(userId, null),
+      state: token,
+    })}`;
+    await db
+      .update(kilocode_users)
+      .set({ web_session_pepper: randomUUID() })
+      .where(eq(kilocode_users.id, userId));
+    try {
+      const { GET } = await import('./route');
+      const response = await GET(shellRequest(callbackPath(token, 'delete'), cookie));
+
+      expectRedirectLocation(response, '/app-shell/expired');
+    } finally {
+      await deleteShellState(token);
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, userId));
+    }
   });
 });

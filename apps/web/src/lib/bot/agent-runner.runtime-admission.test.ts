@@ -2,7 +2,7 @@ import type { PlatformIntegration, User } from '@kilocode/db';
 import type { Thread } from 'chat';
 import jwt from 'jsonwebtoken';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createRuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization';
 import { prepareCloudAgentWorkflowUser } from '@/lib/auth/cloud-agent-workflow-user';
 import { createCloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
@@ -20,13 +20,17 @@ type TestAgentOptions = {
   };
 };
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
-  isResourceTokenIssuanceEnabled: () => true,
-}));
 jest.mock('@/lib/auth/cloud-agent-workflow-user', () => ({
   prepareCloudAgentWorkflowUser: jest.fn(),
 }));
+jest.mock('./inference-authorization', () => ({
+  botInferenceAuthorization: jest.fn(async () => null),
+}));
+jest.mock('./cloud-agent-authorization', () => ({
+  botCloudAgentToken: jest.fn(async () => null),
+  BotCloudAgentReconnectRequired: class BotCloudAgentReconnectRequired extends Error {},
+}));
+jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn() }));
 jest.mock('@ai-sdk/openai-compatible', () => ({ createOpenAICompatible: jest.fn() }));
 jest.mock(
   'chat',
@@ -56,12 +60,10 @@ jest.mock('ai', () => ({
   generateText: jest.fn(async () => ({ text: 'Audit dependencies' })),
 }));
 jest.mock('@/lib/bot/platforms', () => ({
-  botPlatforms: {
-    requireByAdapter: () => ({
-      getConversationContext: async () => '',
-      documentationUrl: 'https://example.test/docs',
-    }),
-  },
+  getBotPlatform: async () => ({
+    getConversationContext: async () => '',
+    documentationUrl: 'https://example.test/docs',
+  }),
 }));
 jest.mock('@/lib/bot/organization-model', () => ({
   resolveOrganizationBotModel: jest.fn(
@@ -70,7 +72,6 @@ jest.mock('@/lib/bot/organization-model', () => ({
 }));
 jest.mock('@/lib/bot/request-logging', () => ({
   updateBotRequest: jest.fn(),
-  linkBotRequestToSession: jest.fn(),
   recordBotRequestCloudAgentSession: jest.fn(),
 }));
 jest.mock('@/lib/slack-bot/github-repository-context', () => ({
@@ -88,19 +89,24 @@ jest.mock('@/lib/integrations/db/platform-integrations', () => ({
     platform_installation_id: 'installation-1',
     github_app_type: 'standard',
   }),
+  getIntegrationForOwner: jest.fn(),
 }));
 jest.mock('@/lib/integrations/github/runtime-authorization', () => ({
   assertGitHubInstallationRuntimeAuthorized: jest.fn(async () => undefined),
 }));
+jest.mock('@/lib/integrations/core/health', () => ({ isPlatformIntegrationHealthy: () => true }));
+jest.mock('@/lib/integrations/gitlab-service', () => ({ getValidGitLabToken: jest.fn() }));
 jest.mock('@/lib/cloud-agent/gitlab-integration-helpers', () => ({}));
 jest.mock('@/lib/bot-users/bot-user-service', () => ({}));
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   createCloudAgentNextClient: jest.fn(),
   InsufficientCreditsError: class InsufficientCreditsError extends Error {},
 }));
-jest.mock('@/lib/web-config.server', () => ({ CALLBACK_TOKEN_SECRET: 'test-callback-secret' }));
+beforeEach(() => {
+  process.env.CALLBACK_TOKEN_SECRET = 'test-callback-secret';
+});
 jest.mock('@kilocode/web-shared/lib/ai-gateway/is-free-model', () => ({
-  isFreeModel: () => false,
+  isFreeModel: async () => false,
 }));
 
 const user = { id: 'oauth/bot-owner', api_token_pepper: 'current-pepper' } as User;
@@ -118,24 +124,42 @@ const mockPrepare = jest.fn();
 const mockOnSessionReady = jest.fn();
 let membershipAvailable = true;
 
-function run(platformIntegration: PlatformIntegration, inputUser = user) {
-  return runBotAgent({
-    thread: {
-      adapter: { name: 'slack' },
-      startTyping: jest.fn(),
-      postEphemeral: jest.fn(async () => undefined),
-    } as unknown as Thread,
-    message: {
-      id: 'message-1',
-      text: 'Audit dependencies',
-      author: { userId: user.id, userName: 'Owner', fullName: 'Owner', isBot: false, isMe: false },
-    },
-    platformIntegration,
-    user: inputUser,
-    botRequestId: 'request-1',
-    prompt: 'Audit dependencies',
-    onSessionReady: mockOnSessionReady,
-  });
+async function run(platformIntegration: PlatformIntegration, inputUser = user) {
+  // Workflow control tokens stamp their `env` claim from process.env.NODE_ENV,
+  // which is `production` in the deployed web app the Worker admits against.
+  const previousNodeEnv = process.env.NODE_ENV;
+  Object.assign(process.env, { NODE_ENV: 'production' });
+  try {
+    return await runBotAgent({
+      thread: {
+        adapter: { name: 'slack' },
+        startTyping: jest.fn(),
+        postEphemeral: jest.fn(async () => undefined),
+      } as unknown as Thread,
+      message: {
+        id: 'message-1',
+        text: 'Audit dependencies',
+        author: {
+          userId: user.id,
+          userName: 'Owner',
+          fullName: 'Owner',
+          isBot: false,
+          isMe: false,
+        },
+      },
+      platformIntegration,
+      user: inputUser,
+      botRequestId: 'request-1',
+      prompt: 'Audit dependencies',
+      onSessionReady: mockOnSessionReady,
+    });
+  } finally {
+    if (previousNodeEnv === undefined) {
+      Reflect.deleteProperty(process.env, 'NODE_ENV');
+    } else {
+      Reflect.set(process.env, 'NODE_ENV', previousNodeEnv);
+    }
+  }
 }
 
 beforeEach(() => {
@@ -147,10 +171,11 @@ beforeEach(() => {
     mockPrepare.mockImplementation(async (input: PrepareSessionInput) => {
       const runtime = await createRuntimeAuthorization({
         token,
-        secret: NEXTAUTH_SECRET,
+        secret: getEnvVariable('NEXTAUTH_SECRET'),
         connectionString: 'postgres://unused',
         resourceKind: 'cloud-agent-next',
         resourceId: 'workspace_test',
+        environment: 'production',
         organizationId: input.kilocodeOrganizationId,
         adapters: {
           getPrincipal: async ({ userId }) =>
@@ -169,7 +194,9 @@ beforeEach(() => {
               : null,
         },
       });
-      expect(jwt.verify(runtime.token, NEXTAUTH_SECRET)).toMatchObject({
+      expect(
+        jwt.verify(runtime.tokens['kilo-api'], getEnvVariable('NEXTAUTH_SECRET'))
+      ).toMatchObject({
         runtimeAuthorization: { resourceKind: 'cloud-agent-next', resourceId: 'workspace_test' },
       });
       return { cloudAgentSessionId: 'workspace_test', kiloSessionId: 'ses_test' };
@@ -190,7 +217,7 @@ it.each([
     const result = await run(integration);
     expect(result.startedCloudAgentSession).toBe(true);
     const controlToken = jest.mocked(createCloudAgentNextClient).mock.calls[0][0];
-    const claims = jwt.verify(controlToken, NEXTAUTH_SECRET);
+    const claims = jwt.verify(controlToken, getEnvVariable('NEXTAUTH_SECRET'));
     expect(claims).toMatchObject({
       kiloUserId: user.id,
       aud: 'cloud-agent-next',
@@ -223,7 +250,9 @@ it.each([
 
     const providerOptions = jest.mocked(createOpenAICompatible).mock.calls[0][0];
     expect(providerOptions.apiKey).toBeDefined();
-    expect(jwt.verify(providerOptions.apiKey ?? '', NEXTAUTH_SECRET)).toMatchObject({
+    expect(
+      jwt.verify(providerOptions.apiKey ?? '', getEnvVariable('NEXTAUTH_SECRET'))
+    ).toMatchObject({
       kiloUserId: user.id,
       internalApiUse: true,
     });

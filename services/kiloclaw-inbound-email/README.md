@@ -16,6 +16,10 @@ Cloudflare Email Routing
                 → OpenClaw /hooks/email
 ```
 
+## Secrets
+
+The queue consumer authenticates to KiloClaw's platform route with an STS bearer token in production (`src/platform-auth.ts`) and never reads `INTERNAL_API_SECRET` there. Local `wrangler dev` (`development`, from `.dev.vars.example`) keeps the legacy `x-internal-api-key` header: `WORKER_ENV` fixes the secret source (`src/secrets.ts`), reading the Secrets Store binding `pnpm dev:env` seeds; set `KILOCLAW_PLATFORM_AUTH=sts` locally to mint instead. Any other `WORKER_ENV` value refuses the read, so the delivery throws and the queue retries.
+
 ## Observability
 
 To make logs reach Axiom, the worker needs **both** flags in `wrangler.jsonc`:

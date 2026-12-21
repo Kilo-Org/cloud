@@ -1,23 +1,28 @@
-import { authorizeInternalApiRequest } from '@/lib/internal-api-auth';
+import { authorizeUsageRecordRequest } from '@/lib/usage-record-auth';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 
 import { saveUsageRelatedDataLocally } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
-import { UsageRecordRequestSchema, type UsageRecordResponse } from '@kilocode/usage-contracts';
+import {
+  USAGE_WRITER_OVERLOADED_ERROR,
+  UsageRecordRequestSchema,
+  type UsageRecordResponse,
+} from '@kilocode/usage-contracts';
 import { queueWriterAdmission } from '@kilocode/web-shared/lib/ai-gateway/usage-writer-admission';
 import {
   createPhaseTimer,
   emitUsageRecordTiming,
+  isDependencyUnavailableError,
   readPoolGauges,
   shouldEmitUsageRecordTiming,
+  type UsageRecordTiming,
 } from '@kilocode/web-shared/lib/ai-gateway/usage-record-diagnostics';
 
 /**
  * Frankfurt-local sink for usage writes against the PostgreSQL primary.
  *
  * `writer_caller` comes from `x-usage-write-source`: `queue` (the usage-ingest
- * consumer), `queue_vercel` (the staging Vercel queue consumer),
- * `region_handoff` (an SFO `kilocode-ai-gateway` handoff through
+ * consumer), `region_handoff` (an SFO `kilocode-ai-gateway` handoff through
  * `recordUsageInPrimaryRegion`), or `unknown` when that header is missing or
  * any other value. Executing the write here collapses the row-lock hold on
  * `kilocode_users` / `organizations` / `organization_user_usage` from hundreds
@@ -36,9 +41,10 @@ export const maxDuration = 150;
 
 const POOL_WAITING_SAMPLE_INTERVAL_MS = 100;
 const QUEUE_ADMISSION_MAX_WAIT_MS = 250;
+const DEPENDENCY_UNAVAILABLE_RETRY_AFTER_SECONDS = 30;
 
-export async function POST(request: NextRequest): Promise<NextResponse> {
-  const unauthorized = authorizeInternalApiRequest(request);
+export async function POST(request: NextRequest): Promise<Response> {
+  const unauthorized = await authorizeUsageRecordRequest(request, '/api/internal/usage/record');
   if (unauthorized) return unauthorized;
 
   // Phase timings, paired with the in-process pool gauges, are what identified that
@@ -53,7 +59,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     poolWaitingPeak = Math.max(poolWaitingPeak, gauges.waiting);
     return gauges;
   };
-  const reportTiming = (usageId: string, outcome: UsageRecordResponse['status']) => {
+  const reportTiming = (usageId: string, outcome: UsageRecordTiming['outcome']) => {
     const totalMs = timer.totalMs();
     if (!shouldEmitUsageRecordTiming(totalMs)) return;
     try {
@@ -76,7 +82,19 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
   };
 
-  const rawBody: unknown = await request.json().catch(() => null);
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch (error) {
+    // A body that cannot be read as JSON is a distinct failure from a valid-JSON
+    // payload that fails schema validation. A body-read error message can quote the
+    // request body or carry credentials, so only a bounded name/category is logged.
+    console.error('usage record request body could not be read as JSON', {
+      error_name: error instanceof Error ? error.name : typeof error,
+    });
+    return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
+  }
+
   const parsed = UsageRecordRequestSchema.safeParse(rawBody);
   timer.mark('validate');
   if (!parsed.success) {
@@ -92,7 +110,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     parsed.data;
   const source = request.headers.get('x-usage-write-source');
   const admission =
-    source === 'queue' || source === 'queue_vercel'
+    source === 'queue'
       ? await queueWriterAdmission.acquire(source, core.id, {
           maxWaitMs: QUEUE_ADMISSION_MAX_WAIT_MS,
           signal: request.signal,
@@ -100,7 +118,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       : null;
   if (admission && !admission.admitted) {
     return NextResponse.json(
-      { error: 'Usage writer overloaded', reason: admission.reason },
+      { error: USAGE_WRITER_OVERLOADED_ERROR, reason: admission.reason },
       { status: 429 }
     );
   }
@@ -119,12 +137,29 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       bouncer_usage_event ?? null,
       {
         entrypoint: 'writer_endpoint',
-        writer_caller:
-          source === 'queue' || source === 'queue_vercel' || source === 'region_handoff'
-            ? source
-            : 'unknown',
+        writer_caller: source === 'queue' || source === 'region_handoff' ? source : 'unknown',
       }
     );
+  } catch (error) {
+    if (isDependencyUnavailableError(error)) {
+      timer.mark('write');
+      reportTiming(core.id, 'unavailable');
+      console.error('usage record write failed: dependency unavailable', {
+        usageId: core.id,
+        error_name: error instanceof Error ? error.name : typeof error,
+      });
+      return NextResponse.json(
+        { error: 'TEMPORARILY_UNAVAILABLE' },
+        {
+          status: 503,
+          headers: {
+            'Cache-Control': 'no-store',
+            'Retry-After': String(DEPENDENCY_UNAVAILABLE_RETRY_AFTER_SECONDS),
+          },
+        }
+      );
+    }
+    throw error;
   } finally {
     clearInterval(poolSampler);
     // Keep the slot through actual completion, including awaited post-commit work.

@@ -4,6 +4,7 @@ import '../lib/load-env';
 // get all folders in the src/scripts directory excluding './lib'
 import { readdirSync } from 'fs';
 import { join } from 'path';
+import { exitCodeForOutcome } from './lib/script-outcome';
 
 // set this to true so other files can look & see if different config is needed
 // primarily used in the database file to configure database connections
@@ -23,7 +24,6 @@ function isMissingDrizzleConfigError(error: unknown): boolean {
     message.includes('POSTGRES_URL not configured') ||
     message.includes('POSTGRES_URL_PRODUCTION not configured') ||
     message.includes('Missing required environment variable POSTGRES_CONNECT_TIMEOUT') ||
-    message.includes('Missing required environment variable POSTGRES_MAX_QUERY_TIME') ||
     message.includes('Missing required environment variable POSTGRES_SCRIPT_URL')
   );
 }
@@ -71,15 +71,21 @@ if (folders.includes(scriptFolder)) {
         const res = module.run(...args.slice(2));
         if (!res || !(res instanceof Promise)) {
           console.error(`The run function in ${scriptFile} must return a Promise.`);
-          process.exit(1);
+          process.exitCode = 1;
+          return;
         }
-        await res;
+        const outcome: unknown = await res;
         // Close database pool after successful script completion
         await closeAllDrizzleConnectionsIfConfigured();
-        process.exit(0);
+        // Set the code instead of calling process.exit: stdout to a pipe is asynchronous, and an
+        // immediate exit truncates the result the operator runner parses. A script can resolve
+        // `{ exitCode }` (a ScriptOutcome) to report a non-failure outcome, such as an incomplete
+        // run. The code must be an integer from 0 to 255; any other resolved value is reported as
+        // an error and exits 1, and resolving nothing exits 0. A throw still exits 1.
+        process.exitCode = exitCodeForOutcome(outcome);
       } else {
         console.error(`No run function found in ${scriptFile}`);
-        process.exit(1);
+        process.exitCode = 1;
       }
     })
     .catch(async err => {
@@ -90,11 +96,11 @@ if (folders.includes(scriptFolder)) {
       } catch (closeErr) {
         console.error('Error closing database connections:', closeErr);
       }
-      process.exit(1);
+      process.exitCode = 1;
     });
 } else {
   console.error(
     `Script folder ${scriptFolder} does not exist. Available folders: ${folders.join(', ')}`
   );
-  process.exit(1);
+  process.exitCode = 1;
 }

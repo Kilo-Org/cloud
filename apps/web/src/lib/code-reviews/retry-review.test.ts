@@ -31,6 +31,12 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   setCommitStatus: jest.fn(),
 }));
 
+jest.mock('@/lib/integrations/platforms/gitlab/commit-status-ref', () => ({
+  resolveGitLabCommitStatusRef: jest.fn(
+    async ({ fallbackRef }: { fallbackRef: string }) => fallbackRef
+  ),
+}));
+
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabProjectAccessToken: jest.fn(),
   getValidGitLabToken: jest.fn(),
@@ -56,8 +62,11 @@ import { createCheckRun, updateCheckRun } from '@/lib/integrations/platforms/git
 import { setCommitStatus } from '@/lib/integrations/platforms/gitlab/adapter';
 import {
   AUTOMATIC_RETRY_ATTEMPT_LIMIT,
+  AUTOMATIC_RETRY_TERMINAL_REASONS,
+  canRetryFailedSessionUsage,
   isAutomaticallyRetryableFailure,
   isAutomaticallyRetryableReview,
+  isPullRequestClosedCancellation,
   retryFailedCodeReview,
 } from './retry-review';
 
@@ -116,7 +125,7 @@ function makeReview(overrides: Partial<CloudAgentCodeReview> = {}): CloudAgentCo
 beforeEach(() => {
   jest.clearAllMocks();
   mockedEnsureAttempt.mockResolvedValue({ id: 'attempt-1' } as never);
-  mockedReset.mockResolvedValue(1);
+  mockedReset.mockResolvedValue({ outcome: 'reset', count: 1 });
   mockedCreateAttempt.mockResolvedValue({ id: 'attempt-2' } as never);
   mockedGetReview.mockResolvedValue(makeReview({ status: 'queued' }));
   mockedUpdateCheckRunId.mockResolvedValue(undefined);
@@ -128,7 +137,7 @@ beforeEach(() => {
     metadata: null,
   } as never);
   mockedCreateCheckRun.mockResolvedValue(990);
-  mockedSetCommitStatus.mockResolvedValue(undefined);
+  mockedSetCommitStatus.mockResolvedValue('set');
   mockedGitLabProjectToken.mockResolvedValue('project-token');
   mockedGitLabToken.mockResolvedValue('group-token');
   mockedGetAgentConfig.mockResolvedValue({
@@ -140,12 +149,21 @@ beforeEach(() => {
 });
 
 describe('isAutomaticallyRetryableReview', () => {
+  it('includes upstream_error in the automatically retryable set', () => {
+    expect(AUTOMATIC_RETRY_TERMINAL_REASONS.has('upstream_error')).toBe(true);
+  });
+
   it.each([
     ['assistant_timeout', 'failed', 1, true],
     ['assistant_unauthorized', 'failed', 1, true],
     ['timeout', 'failed', 1, true],
+    ['upstream_error', 'failed', 1, true],
+    ['upstream_error', 'failed', AUTOMATIC_RETRY_ATTEMPT_LIMIT, false],
     ['workspace_capacity', 'failed', 2, true],
     ['repository_clone_failed', 'failed', 1, true],
+    ['model_catalog_unavailable', 'failed', 1, true],
+    ['model_catalog_unavailable', 'failed', 2, true],
+    ['model_catalog_unavailable', 'failed', AUTOMATIC_RETRY_ATTEMPT_LIMIT, false],
     ['assistant_unauthorized', 'failed', 1, true],
     ['assistant_unauthorized', 'failed', AUTOMATIC_RETRY_ATTEMPT_LIMIT, false],
     ['billing', 'failed', 1, false],
@@ -180,7 +198,10 @@ describe('isAutomaticallyRetryableFailure', () => {
     ['workspace_capacity', 'failed', true],
     ['repository_clone_failed', 'failed', true],
     ['assistant_unauthorized', 'failed', true],
+    ['upstream_error', 'failed', true],
+    ['model_catalog_unavailable', 'failed', true],
     ['billing', 'failed', false],
+    ['compute_account_limit_reached', 'failed', false],
     ['repository_auth_failed', 'failed', false],
     [null, 'failed', false],
     ['assistant_timeout', 'cancelled', false],
@@ -192,6 +213,31 @@ describe('isAutomaticallyRetryableFailure', () => {
         terminal_reason: reason,
       } as Pick<CloudAgentCodeReview, 'status' | 'terminal_reason'>)
     ).toBe(expected);
+  });
+});
+
+describe('isPullRequestClosedCancellation', () => {
+  it.each([
+    ['cancelled', 'pull_request_closed', true],
+    ['cancelled', 'superseded', false],
+    ['failed', 'pull_request_closed', false],
+    ['pending', null, false],
+  ])('status %s with reason %s answers %s', (status, terminalReason, expected) => {
+    expect(isPullRequestClosedCancellation({ status, terminal_reason: terminalReason })).toBe(
+      expected
+    );
+  });
+});
+
+describe('canRetryFailedSessionUsage', () => {
+  it.each([
+    [{ totalTokensIn: 0, totalTokensOut: 0, totalCostMusd: 0 }, true],
+    [{ totalTokensIn: 500_000, totalTokensOut: 500_000, totalCostMusd: 0 }, true],
+    [{ totalTokensIn: 50_000, totalTokensOut: 49_999, totalCostMusd: 1 }, true],
+    [{ totalTokensIn: 50_000, totalTokensOut: 50_000, totalCostMusd: 1 }, false],
+    [{ totalTokensIn: 1_000, totalTokensOut: 100, totalCostMusd: 200_000 }, false],
+  ])('usage %o answers %s', (usage, expected) => {
+    expect(canRetryFailedSessionUsage(usage)).toBe(expected);
   });
 });
 
@@ -227,8 +273,25 @@ describe('retryFailedCodeReview', () => {
     expect(mockedDispatch).toHaveBeenCalledWith(OWNER);
   });
 
+  it('restarts a review cancelled because its pull request closed unmerged', async () => {
+    const result = await retryFailedCodeReview({
+      review: makeReview({ status: 'cancelled', terminal_reason: 'pull_request_closed' }),
+      owner: OWNER,
+      retryReason: 'manual_retrigger',
+    });
+
+    expect(result).toEqual({ outcome: 'retried' });
+    expect(mockedReset).toHaveBeenCalledWith('review-1');
+    expect(mockedCreateAttempt).toHaveBeenCalledWith(
+      expect.objectContaining({ retryReason: 'manual_retrigger' })
+    );
+    expect(mockedDispatch).toHaveBeenCalledWith(OWNER);
+  });
+
   it('answers already_in_flight without recording or dispatching when the reset matches no row', async () => {
-    mockedReset.mockResolvedValue(0);
+    mockedReset.mockResolvedValue({ outcome: 'reset', count: 0 });
+    // A concurrent retrigger (not a newer push) holds the review.
+    mockedGetReview.mockResolvedValue(makeReview({ status: 'pending', terminal_reason: null }));
 
     const result = await retryFailedCodeReview({
       review: makeReview(),
@@ -237,6 +300,66 @@ describe('retryFailedCodeReview', () => {
     });
 
     expect(result).toEqual({ outcome: 'already_in_flight' });
+    expect(mockedGetReview).toHaveBeenCalledWith('review-1');
+    expect(mockedCreateAttempt).not.toHaveBeenCalled();
+    expect(mockedDispatch).not.toHaveBeenCalled();
+  });
+
+  it('answers active_review when another review holds the pull request active slot', async () => {
+    mockedReset.mockResolvedValue({ outcome: 'active_publisher_conflict' });
+
+    const result = await retryFailedCodeReview({
+      review: makeReview(),
+      owner: OWNER,
+      retryReason: 'manual_retrigger',
+    });
+
+    expect(result).toEqual({ outcome: 'active_review' });
+    expect(mockedCreateAttempt).not.toHaveBeenCalled();
+    expect(mockedDispatch).not.toHaveBeenCalled();
+    expect(mockedUpdateCheckRunId).not.toHaveBeenCalled();
+  });
+
+  it('refuses a review a newer push replaced without resetting it', async () => {
+    const result = await retryFailedCodeReview({
+      review: makeReview({ terminal_reason: 'superseded' }),
+      owner: OWNER,
+      retryReason: 'automatic_recovery',
+    });
+
+    expect(result).toEqual({ outcome: 'refused', reason: 'superseded' });
+    expect(mockedReset).not.toHaveBeenCalled();
+    expect(mockedCreateAttempt).not.toHaveBeenCalled();
+    expect(mockedDispatch).not.toHaveBeenCalled();
+  });
+
+  it.each([null, 'https://old.gitlab.example.com'])(
+    'refuses a GitLab provider retry with unavailable instance %s',
+    async gitlab_instance_url => {
+      const result = await retryFailedCodeReview({
+        review: makeReview({ platform: 'gitlab', platform_project_id: 42, gitlab_instance_url }),
+        owner: OWNER,
+        retryReason: 'manual_retrigger',
+      });
+      expect(result).toEqual({ outcome: 'refused', reason: 'gitlab_instance_unavailable' });
+      expect(mockedReset).not.toHaveBeenCalled();
+      expect(mockedSetCommitStatus).not.toHaveBeenCalled();
+    }
+  );
+
+  it('answers refused/superseded when a newer push superseded the review before the reset', async () => {
+    mockedReset.mockResolvedValue({ outcome: 'reset', count: 0 });
+    mockedGetReview.mockResolvedValue(
+      makeReview({ status: 'cancelled', terminal_reason: 'superseded' })
+    );
+
+    const result = await retryFailedCodeReview({
+      review: makeReview({ terminal_reason: 'assistant_timeout' }),
+      owner: OWNER,
+      retryReason: 'manual_retrigger',
+    });
+
+    expect(result).toEqual({ outcome: 'refused', reason: 'superseded' });
     expect(mockedCreateAttempt).not.toHaveBeenCalled();
     expect(mockedDispatch).not.toHaveBeenCalled();
   });
@@ -335,11 +458,20 @@ describe('retryFailedCodeReview', () => {
 
   it('closes the commit status of a GitLab review that did not start', async () => {
     mockedGetReview.mockResolvedValue(
-      makeReview({ status: 'failed', platform: 'gitlab', platform_project_id: 42 })
+      makeReview({
+        status: 'failed',
+        platform: 'gitlab',
+        platform_project_id: 42,
+        gitlab_instance_url: 'https://gitlab.com',
+      })
     );
 
     const result = await retryFailedCodeReview({
-      review: makeReview({ platform: 'gitlab', platform_project_id: 42 }),
+      review: makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        gitlab_instance_url: 'https://gitlab.com',
+      }),
       owner: OWNER,
       retryReason: 'automatic_recovery',
     });

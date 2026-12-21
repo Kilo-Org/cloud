@@ -8,7 +8,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Button } from '@/components/Button';
+import { Button, LinkButton } from '@/components/Button';
 import { Lock } from 'lucide-react';
 import type { OrganizationWithMembersResponse } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { OrganizationTrialDisplayStatus } from '@kilocode/web-shared/lib/organizations/trial-utils';
@@ -18,7 +18,9 @@ type FreeTrialWarningDialogProps = {
   daysExpired: number;
   organization: OrganizationWithMembersResponse;
   onClose?: () => void;
-  onUpgradeClick: () => void;
+  onUpgradeClick?: () => void;
+  contactBilling?: string;
+  invoicesHref?: string;
   container?: HTMLElement | null;
   modal?: boolean;
 };
@@ -29,6 +31,8 @@ export function FreeTrialWarningDialog({
   organization,
   onClose,
   onUpgradeClick,
+  contactBilling,
+  invoicesHref,
   container,
   modal = true,
 }: FreeTrialWarningDialogProps) {
@@ -62,21 +66,26 @@ export function FreeTrialWarningDialog({
         <div className="my-4 rounded-lg border border-red-900 bg-red-950/50 p-4">
           <p className="text-center text-sm text-gray-300">
             <strong>{organization.name}</strong> has been locked due to an expired trial. Editing
-            and new actions are disabled. Upgrade now to restore full access to all features and
-            data.
+            and new actions are disabled.{' '}
+            {onUpgradeClick ? 'Upgrade to restore access.' : contactBilling}
           </p>
         </div>
 
         <DialogFooter className="flex-col gap-3 sm:flex-col">
-          <Button
-            onClick={onUpgradeClick}
-            className="w-full bg-red-600 py-3 font-semibold text-white hover:bg-red-700"
-          >
-            Upgrade to Restore Access
-          </Button>
-          <p className="text-center text-xs text-gray-400">
-            All your data is safe and will be restored immediately after upgrading
-          </p>
+          {onUpgradeClick && (
+            <Button
+              onClick={onUpgradeClick}
+              className="w-full bg-red-600 py-3 font-semibold text-white hover:bg-red-700"
+            >
+              Upgrade to Restore Access
+            </Button>
+          )}
+
+          {isHardLock && invoicesHref && (
+            <LinkButton href={invoicesHref} variant="secondary" className="w-full">
+              View Invoices
+            </LinkButton>
+          )}
 
           {trialStatus === 'trial_expired_soft' ? (
             <Button

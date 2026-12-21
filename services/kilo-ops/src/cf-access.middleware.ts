@@ -47,6 +47,7 @@ export function withCloudflareAccess({
       const { payload } = await jwtVerify(token, getJWKS(teamDomain), {
         issuer: teamDomain,
         audience,
+        algorithms: ['RS256'],
       });
 
       // User tokens carry 'email', service tokens carry 'common_name'. Reject
@@ -66,7 +67,6 @@ export function withCloudflareAccess({
       );
       return c.json({ error: 'Unauthorized' }, 401);
     }
-
     await next();
   };
 }

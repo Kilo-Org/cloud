@@ -1,17 +1,104 @@
-import { Octokit } from '@octokit/rest';
+import type { Octokit } from '@octokit/rest';
 import { createAppAuth } from '@octokit/auth-app';
 import { z } from 'zod';
+import { GitHubEgressError, type GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 import crypto from 'crypto';
 import type { InstallationToken } from '@/lib/integrations/core/types';
 import { MAX_INLINE_COMMENT_BODY_CHARS } from '@/lib/code-reviews/core/constants';
-import { type GitHubAppType, getGitHubAppCredentials } from './app-selector';
+import {
+  type GitHubAppType,
+  getGitHubAppCredentials,
+  getGitHubAppPreviousWebhookSecret,
+  getGitHubAppWebhookSecret,
+} from './app-selector';
 import { isGitHubOwnerName, isGitHubRepositoryName } from './repository-coordinates';
+import { isGitHubIpAllowListDenial } from './ip-allow-list';
 import { lastLinkedPage } from './link-header';
-import { assertGitHubInstallationRuntimeAuthorized } from '../../github/runtime-authorization';
+import {
+  checkGitHubPaginationBounds,
+  GitHubListingBudget,
+  withListingDeadline,
+} from './listing-budget';
+import {
+  assertGitHubInstallationRuntimeAuthorized,
+  GitHubRuntimeAuthorizationError,
+  type GitHubRuntimePurpose,
+} from '../../github/runtime-authorization';
+import { assertGitHubInstallationDeletable } from './protected-installation';
+import { gitHubEgressFetchForInstallation } from './egress';
+import { createGitHubOctokit } from './octokit';
+import { fetchGitHubBranchRefSha } from './branch-ref';
+import { encodeGitHubPath } from './safe-paths';
+import {
+  GITHUB_CHECK_RUN_UPDATE_DEADLINE_MS,
+  GITHUB_CHECK_RUN_UPDATE_DEADLINE_REASON,
+  GitHubCheckRunUpdateError,
+} from './check-run-update-error';
 
 export type { GitHubAppType } from './app-selector';
+
+/**
+ * The installation's Octokit client. An installation-token call for an organization with the
+ * GitHub egress admin setting enabled goes through the shared egress; every other installation
+ * keeps the direct path. An enabled installation with no usable egress configuration throws
+ * here, before any GitHub request, and never falls back to the direct transport.
+ */
+async function installationOctokit(installationId: string, token: string): Promise<Octokit> {
+  return createGitHubOctokit({
+    auth: token,
+    egress: await gitHubEgressFetchForInstallation(installationId),
+  });
+}
+
+export type GitHubInstallationClientScope = {
+  get(installationId: string, appType: GitHubAppType): Promise<Octokit>;
+};
+
+/**
+ * One request-local cache of authorized installation clients. The in-flight
+ * promise is memoized per installation and app type, so authorization and token
+ * minting happen once per request. Authorization denials stay cached for the
+ * request, while transient non-authorization rejections are evicted so later
+ * effects can retry.
+ */
+export function createGitHubInstallationClientScope(): GitHubInstallationClientScope {
+  const clients = new Map<string, Promise<Octokit>>();
+  return {
+    get(installationId, appType) {
+      const normalizedAppType: GitHubAppType = appType === 'lite' ? 'lite' : 'standard';
+      const key = `${installationId}:${normalizedAppType}`;
+      const existing = clients.get(key);
+      if (existing) return existing;
+      const client = (async () => {
+        const tokenData = await generateGitHubInstallationToken(installationId, normalizedAppType);
+        return await installationOctokit(installationId, tokenData.token);
+      })();
+      const trackedClient = client.catch(error => {
+        if (
+          !(error instanceof GitHubRuntimeAuthorizationError) &&
+          clients.get(key) === trackedClient
+        ) {
+          clients.delete(key);
+        }
+        throw error;
+      });
+      clients.set(key, trackedClient);
+      return trackedClient;
+    },
+  };
+}
+
+async function resolveInstallationClient(
+  installationId: string,
+  appType: GitHubAppType,
+  clientScope?: GitHubInstallationClientScope
+): Promise<Octokit> {
+  if (clientScope) return await clientScope.get(installationId, appType);
+  const tokenData = await generateGitHubInstallationToken(installationId, appType);
+  return await installationOctokit(installationId, tokenData.token);
+}
 
 export type GitHubInstallationRequest = {
   id: string;
@@ -24,24 +111,49 @@ export type GitHubInstallationRequest = {
 export async function fetchGitHubInstallationRequests(
   appType: GitHubAppType = 'standard'
 ): Promise<GitHubInstallationRequest[]> {
-  const credentials = getGitHubAppCredentials(appType);
+  const credentials = await getGitHubAppCredentials(appType);
   const auth = createAppAuth({ appId: credentials.appId, privateKey: credentials.privateKey });
   const { token } = await auth({ type: 'app' });
-  const octokit = new Octokit({ auth: token });
-  const requests = await octokit.paginate(
-    octokit.apps.listInstallationRequestsForAuthenticatedApp,
-    {
-      per_page: 100,
-    }
-  );
+  const octokit = createGitHubOctokit({ auth: token });
 
-  return requests.map(request => ({
-    id: request.id.toString(),
-    accountId: request.account.id.toString(),
-    accountLogin: 'login' in request.account ? request.account.login : request.account.slug,
-    requesterId: request.requester?.id?.toString() ?? null,
-    requesterLogin: request.requester?.login ?? null,
-  }));
+  const perPage = 100;
+  const context = 'installation request listing';
+  const budget = new GitHubListingBudget(context);
+  try {
+    const requests: GitHubInstallationRequest[] = [];
+    let page = 1;
+
+    while (true) {
+      const { data } = await withListingDeadline(budget, () =>
+        octokit.apps.listInstallationRequestsForAuthenticatedApp({
+          per_page: perPage,
+          page,
+          request: { signal: budget.signal },
+        })
+      );
+      budget.retain(Buffer.byteLength(JSON.stringify(data)));
+
+      requests.push(
+        ...data.map(request => ({
+          id: request.id.toString(),
+          accountId: request.account.id.toString(),
+          accountLogin: 'login' in request.account ? request.account.login : request.account.slug,
+          requesterId: request.requester?.id?.toString() ?? null,
+          requesterLogin: request.requester?.login ?? null,
+        }))
+      );
+
+      if (data.length === 0) break;
+      const isLastPage = data.length < perPage;
+      checkGitHubPaginationBounds(page, requests.length, context);
+      if (isLastPage) break;
+      page++;
+    }
+
+    return requests;
+  } finally {
+    budget.dispose();
+  }
 }
 
 /**
@@ -50,69 +162,101 @@ export async function fetchGitHubInstallationRequests(
  * `unconfigured` means the app's webhook secret is absent, so no delivery can be
  * authenticated on this deployment: an HMAC computed with an empty key is not a
  * credential, and accepting it would let any caller forge a delivery.
+ *
+ * During a secret rotation, a delivery signed with the optional previous secret is
+ * also `valid`; the previous secret never makes an unconfigured app acceptable.
  */
 export type GitHubWebhookSignatureStatus = 'valid' | 'invalid' | 'unconfigured';
 
-export function verifyGitHubWebhookSignature(
+export async function verifyGitHubWebhookSignature(
   payload: string,
   signature: string,
   appType: GitHubAppType = 'standard'
-): GitHubWebhookSignatureStatus {
-  const credentials = getGitHubAppCredentials(appType);
-  if (!credentials.webhookSecret) {
+): Promise<GitHubWebhookSignatureStatus> {
+  const webhookSecret = await getGitHubAppWebhookSecret(appType);
+  if (!webhookSecret) {
     return 'unconfigured';
   }
 
-  const hmac = crypto.createHmac('sha256', credentials.webhookSecret);
-  const digest = 'sha256=' + hmac.update(payload).digest('hex');
+  if (signatureMatches(payload, signature, webhookSecret)) return 'valid';
 
-  try {
-    return crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(digest))
-      ? 'valid'
-      : 'invalid';
-  } catch {
-    return 'invalid';
-  }
+  const previousSecret = await getGitHubAppPreviousWebhookSecret(appType);
+  return previousSecret && signatureMatches(payload, signature, previousSecret)
+    ? 'valid'
+    : 'invalid';
+}
+
+function signatureMatches(payload: string, signature: string, secret: string): boolean {
+  const expected = Buffer.from(
+    'sha256=' + crypto.createHmac('sha256', secret).update(payload).digest('hex')
+  );
+  const actual = Buffer.from(signature);
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 }
 
 export async function generateGitHubInstallationToken(
   installationId: string,
   appType: GitHubAppType = 'standard',
   expectedIntegrationId?: string,
-  purpose: 'workflow' | 'agent' | 'management' = 'workflow',
-  signal?: AbortSignal
+  purpose: GitHubRuntimePurpose = 'workflow',
+  signal?: AbortSignal,
+  repositoryId?: number
 ): Promise<InstallationToken> {
   signal?.throwIfAborted();
   await assertGitHubInstallationRuntimeAuthorized(
     installationId,
     appType,
     expectedIntegrationId,
-    purpose
+    purpose,
+    repositoryId
   );
   signal?.throwIfAborted();
   return await generateGitHubInstallationTokenForMaintenance(installationId, appType, signal);
 }
 
+/**
+ * Installation token restricted to one repository identified by its immutable GitHub ID.
+ */
+export async function generateGitHubRepositoryInstallationToken(
+  installationId: string,
+  repositoryId: number,
+  appType: GitHubAppType = 'standard'
+): Promise<InstallationToken> {
+  await assertGitHubInstallationRuntimeAuthorized(installationId, appType, undefined, 'workflow');
+  return await generateGitHubInstallationTokenForMaintenance(installationId, appType, undefined, [
+    repositoryId,
+  ]);
+}
+
 export async function generateGitHubInstallationTokenForMaintenance(
   installationId: string,
   appType: GitHubAppType = 'standard',
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  repositoryIds?: number[]
 ): Promise<InstallationToken> {
   signal?.throwIfAborted();
-  const credentials = getGitHubAppCredentials(appType);
+  const credentials = await getGitHubAppCredentials(appType);
 
   if (!credentials.appId || !credentials.privateKey) {
     throw new Error(`GitHub ${appType} App credentials not configured`);
   }
 
+  const egress = await gitHubEgressFetchForInstallation(installationId);
+  const request =
+    egress === null && signal === undefined
+      ? undefined
+      : createGitHubOctokit({ egress, signal }).request;
   const auth = createAppAuth({
     appId: credentials.appId,
     privateKey: credentials.privateKey,
     installationId,
-    ...(signal ? { request: new Octokit({ request: { signal } }).request } : {}),
+    ...(request === undefined ? {} : { request }),
   });
 
-  const authResult = await auth({ type: 'installation' });
+  const authResult = await auth({
+    type: 'installation',
+    ...(repositoryIds ? { repositoryIds } : {}),
+  });
 
   return {
     token: authResult.token,
@@ -120,11 +264,54 @@ export async function generateGitHubInstallationTokenForMaintenance(
   };
 }
 
+export async function verifyGitHubInstallationRepository(params: {
+  installationId: string;
+  integrationId: string;
+  appType: GitHubAppType;
+  repositoryId: number;
+  repositoryFullName: string;
+}) {
+  const { installationId, integrationId, appType, repositoryId, repositoryFullName } = params;
+  const [owner, repo, extra] = repositoryFullName.split('/');
+  if (!owner || !repo || extra !== undefined) return false;
+  const signal = AbortSignal.timeout(4000);
+  try {
+    await assertGitHubInstallationRuntimeAuthorized(
+      installationId,
+      appType,
+      integrationId,
+      'workflow'
+    );
+    const { token } = await generateGitHubInstallationTokenForMaintenance(
+      installationId,
+      appType,
+      signal,
+      [repositoryId]
+    );
+    const octokit = await installationOctokit(installationId, token);
+    const { data } = await octokit.repos.get({
+      owner,
+      repo,
+      request: { signal },
+    });
+    return data.id === repositoryId && data.full_name === repositoryFullName;
+  } catch (error) {
+    if (error instanceof GitHubRuntimeAuthorizationError) return false;
+    const rateLimit = toGitHubRateLimitError(error);
+    if (rateLimit) throw rateLimit;
+    if (isHttpError(error) && [401, 403, 404, 422].includes(error.status)) return false;
+    throw error;
+  }
+}
+
 export async function deleteGitHubInstallation(
   installationId: string,
   appType: GitHubAppType = 'standard'
 ): Promise<void> {
-  const credentials = getGitHubAppCredentials(appType);
+  // A local stack runs on the fixture app, and deleting its installation takes every forge fixture
+  // offline. The guard runs before the credentials are read, so no request leaves Kilo.
+  assertGitHubInstallationDeletable(installationId);
+  const credentials = await getGitHubAppCredentials(appType);
 
   if (!credentials.appId || !credentials.privateKey) {
     throw new Error(`GitHub ${appType} App credentials not configured`);
@@ -136,7 +323,7 @@ export async function deleteGitHubInstallation(
   });
 
   const { token } = await auth({ type: 'app' });
-  const octokit = new Octokit({ auth: token });
+  const octokit = createGitHubOctokit({ auth: token });
 
   await octokit.apps.deleteInstallation({
     installation_id: parseInt(installationId),
@@ -148,7 +335,8 @@ export async function verifyAndDeleteGitHubOrganizationInstallation(params: {
   accountId: string;
   appType: GitHubAppType;
 }): Promise<void> {
-  const credentials = getGitHubAppCredentials(params.appType);
+  assertGitHubInstallationDeletable(params.installationId);
+  const credentials = await getGitHubAppCredentials(params.appType);
   if (!credentials.appId || !credentials.privateKey)
     throw new Error('GitHub App credentials unavailable');
   const installationId = Number(params.installationId);
@@ -161,10 +349,7 @@ export async function verifyAndDeleteGitHubOrganizationInstallation(params: {
   try {
     const auth = createAppAuth({ appId: credentials.appId, privateKey: credentials.privateKey });
     const { token } = await auth({ type: 'app' });
-    const octokit = new Octokit({
-      auth: token,
-      log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
-    });
+    const octokit = createGitHubOctokit({ auth: token });
     const installation = await octokit.apps.getInstallation({
       installation_id: installationId,
       request: { signal: controller.signal },
@@ -212,47 +397,64 @@ type GitHubBranch = {
  */
 async function listInstallationRepositories(octokit: Octokit): Promise<GitHubRepository[]> {
   const perPage = 100;
-  const repositories: GitHubRepository[] = [];
-  let page = 1;
+  const context = 'repository listing';
+  const budget = new GitHubListingBudget(context);
 
-  while (true) {
-    const { data } = await octokit.apps.listReposAccessibleToInstallation({
-      per_page: perPage,
-      page,
-    });
+  try {
+    const repositories: GitHubRepository[] = [];
+    let page = 1;
 
-    repositories.push(
-      ...data.repositories
-        .filter(repository => !repository.archived)
-        .map(repository => ({
-          id: repository.id,
-          name: repository.name,
-          full_name: repository.full_name,
-          private: repository.private,
-          created_at: repository.created_at ?? new Date().toISOString(),
-        }))
-    );
+    while (true) {
+      const { data } = await withListingDeadline(budget, () =>
+        octokit.apps.listReposAccessibleToInstallation({
+          per_page: perPage,
+          page,
+          request: { signal: budget.signal },
+        })
+      );
+      budget.retain(Buffer.byteLength(JSON.stringify(data.repositories)));
 
-    if (data.repositories.length < perPage) break;
-    page++;
+      repositories.push(
+        ...data.repositories
+          .filter(repository => !repository.archived)
+          .map(repository => ({
+            id: repository.id,
+            name: repository.name,
+            full_name: repository.full_name,
+            private: repository.private,
+            created_at: repository.created_at ?? new Date().toISOString(),
+          }))
+      );
+
+      if (data.repositories.length === 0) break;
+      const isLastPage = data.repositories.length < perPage;
+      checkGitHubPaginationBounds(page, repositories.length, context);
+      if (isLastPage) break;
+      page++;
+    }
+
+    return repositories;
+  } finally {
+    budget.dispose();
   }
-
-  return repositories;
 }
 
 export async function fetchGitHubRepositories(
   installationId: string,
   appType: GitHubAppType = 'standard',
   expectedIntegrationId?: string,
-  purpose: 'workflow' | 'agent' | 'management' = 'workflow'
+  purpose: GitHubRuntimePurpose = 'workflow',
+  repositoryId?: number
 ): Promise<GitHubRepository[]> {
   const tokenData = await generateGitHubInstallationToken(
     installationId,
     appType,
     expectedIntegrationId,
-    purpose
+    purpose,
+    undefined,
+    repositoryId
   );
-  return listInstallationRepositories(new Octokit({ auth: tokenData.token }));
+  return listInstallationRepositories(await installationOctokit(installationId, tokenData.token));
 }
 
 export async function fetchGitHubRepositoriesForMaintenance(
@@ -260,7 +462,13 @@ export async function fetchGitHubRepositoriesForMaintenance(
   appType: GitHubAppType
 ): Promise<GitHubRepository[]> {
   const tokenData = await generateGitHubInstallationTokenForMaintenance(installationId, appType);
-  return listInstallationRepositories(new Octokit({ auth: tokenData.token }));
+  return listInstallationRepositories(await installationOctokit(installationId, tokenData.token));
+}
+
+function repositoryMovedOrRenamedError(repositoryFullName: string): Error {
+  return new Error(
+    `GitHub repository ${repositoryFullName} moved or was renamed. The shared egress does not follow redirects; use the current repository name.`
+  );
 }
 
 export async function fetchGitHubBranches(
@@ -268,7 +476,7 @@ export async function fetchGitHubBranches(
   repositoryFullName: string,
   appType: GitHubAppType = 'standard',
   expectedIntegrationId?: string,
-  purpose: 'workflow' | 'agent' = 'workflow'
+  purpose: GitHubRuntimePurpose = 'workflow'
 ): Promise<GitHubBranch[]> {
   const tokenData = await generateGitHubInstallationToken(
     installationId,
@@ -276,42 +484,69 @@ export async function fetchGitHubBranches(
     expectedIntegrationId,
     purpose
   );
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
 
   const [owner, repo] = repositoryFullName.split('/');
 
-  const { data: repoData } = await octokit.repos.get({
-    owner,
-    repo,
+  const repoResponse = await octokit.repos.get({ owner, repo }).catch((error: unknown) => {
+    if (isHttpError(error) && error.status >= 300 && error.status < 400) {
+      throw repositoryMovedOrRenamedError(repositoryFullName);
+    }
+    throw error;
   });
-  const defaultBranch = repoData.default_branch;
+  if (repoResponse.status >= 300 && repoResponse.status < 400) {
+    throw repositoryMovedOrRenamedError(repositoryFullName);
+  }
+  const defaultBranch = repoResponse.data?.default_branch;
+  if (!defaultBranch) {
+    throw repositoryMovedOrRenamedError(repositoryFullName);
+  }
 
   const branches: GitHubBranch[] = [];
-  let page = 1;
   const perPage = 100;
+  const context = 'branch listing';
+  const budget = new GitHubListingBudget(context);
 
-  while (true) {
-    const { data } = await octokit.repos.listBranches({
-      owner,
-      repo,
-      per_page: perPage,
-      page,
-    });
+  try {
+    let page = 1;
 
-    branches.push(
-      ...data.map(branch => ({
-        name: branch.name,
-        isDefault: branch.name === defaultBranch,
-      }))
-    );
+    while (true) {
+      const { data } = await withListingDeadline(budget, () =>
+        octokit.repos.listBranches({
+          owner,
+          repo,
+          per_page: perPage,
+          page,
+          request: { signal: budget.signal },
+        })
+      );
+      budget.retain(Buffer.byteLength(JSON.stringify(data)));
 
-    if (data.length < perPage) break;
-    page++;
+      branches.push(
+        ...data.map(branch => ({
+          name: branch.name,
+          isDefault: branch.name === defaultBranch,
+        }))
+      );
+
+      if (data.length === 0) break;
+      const isLastPage = data.length < perPage;
+      checkGitHubPaginationBounds(page, branches.length, context);
+      if (isLastPage) break;
+      page++;
+    }
+  } finally {
+    budget.dispose();
   }
 
   return branches;
 }
 
+/**
+ * The installation's current details, read with an App JWT. GitHub applies an organization's IP
+ * allow list to the App's own requests too, so an installation of an enrolled organization reads
+ * through the shared egress; a user-owned installation stays direct.
+ */
 export async function fetchGitHubInstallationDetails(
   installationId: string,
   appType: GitHubAppType = 'standard'
@@ -327,7 +562,7 @@ export async function fetchGitHubInstallationDetails(
   events: string[];
   created_at: string;
 }> {
-  const credentials = getGitHubAppCredentials(appType);
+  const credentials = await getGitHubAppCredentials(appType);
 
   if (!credentials.appId || !credentials.privateKey) {
     throw new Error(`GitHub ${appType} App credentials not configured`);
@@ -339,7 +574,10 @@ export async function fetchGitHubInstallationDetails(
   });
 
   const { token } = await auth({ type: 'app' });
-  const octokit = new Octokit({ auth: token });
+  const octokit = createGitHubOctokit({
+    auth: token,
+    egress: await gitHubEgressFetchForInstallation(installationId),
+  });
 
   const { data } = await octokit.apps.getInstallation({
     installation_id: parseInt(installationId),
@@ -368,10 +606,10 @@ export async function addReactionToPR(
   repo: string,
   prNumber: number,
   reaction: 'eyes' | '+1' | '-1' | 'laugh' | 'confused' | 'heart' | 'hooray' | 'rocket',
-  appType: GitHubAppType = 'standard'
+  appType: GitHubAppType = 'standard',
+  clientScope?: GitHubInstallationClientScope
 ): Promise<void> {
-  const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await resolveInstallationClient(installationId, appType, clientScope);
 
   await octokit.reactions.createForIssue({
     owner,
@@ -390,10 +628,10 @@ export async function createPRComment(
   repo: string,
   prNumber: number,
   body: string,
-  appType: GitHubAppType = 'standard'
+  appType: GitHubAppType = 'standard',
+  clientScope?: GitHubInstallationClientScope
 ): Promise<void> {
-  const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await resolveInstallationClient(installationId, appType, clientScope);
 
   await octokit.issues.createComment({
     owner,
@@ -416,11 +654,11 @@ export async function hasPRCommentWithMarker(
   repo: string,
   prNumber: number,
   marker: string,
-  appType: GitHubAppType = 'standard'
+  appType: GitHubAppType = 'standard',
+  clientScope?: GitHubInstallationClientScope
 ): Promise<boolean> {
-  const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
-  const appId = String(getGitHubAppCredentials(appType).appId);
+  const octokit = await resolveInstallationClient(installationId, appType, clientScope);
+  const appId = String((await getGitHubAppCredentials(appType)).appId);
 
   const { comments, reachedScanLimit } = await scanPRIssueComments(octokit, owner, repo, prNumber);
 
@@ -440,7 +678,16 @@ export async function hasPRCommentWithMarker(
 
 /**
  * Returns the permission string ('admin' | 'maintain' | 'write' | 'read' | 'none') or null
- * if the lookup fails (e.g. the App lacks permission to query collaborators).
+ * when GitHub gives a definitive non-answer: the collaborator is unknown (404), GitHub
+ * reports a permission outside the known set, a 403 or 422 from the token mint or the
+ * lookup, or the installation is unavailable (the mint answers 404 or the runtime
+ * authorization rejects the installation). Rate limits are thrown as typed
+ * {@link GitHubRateLimitError}s so callers can surface the reset time; other thrown
+ * failures — App-credential rejections (typed
+ * {@link GitHubCredentialRejectionError}), installation-token rejections on the
+ * lookup (raw 401), server errors, and network failures — are thrown so callers
+ * can decide whether to retry rather than treating a temporary failure as a
+ * denial.
  */
 export type CollaboratorPermission = 'admin' | 'maintain' | 'write' | 'read' | 'none';
 
@@ -454,14 +701,53 @@ export async function getCollaboratorPermissionLevel(
   appType: GitHubAppType = 'standard',
   expectedIntegrationId?: string
 ): Promise<CollaboratorPermission | null> {
+  let tokenData: InstallationToken;
   try {
-    const tokenData = await generateGitHubInstallationToken(
+    tokenData = await generateGitHubInstallationToken(
       installationId,
       appType,
       expectedIntegrationId
     );
-    const octokit = new Octokit({ auth: tokenData.token });
+  } catch (error) {
+    // GitHub answers the token mint for an installation it no longer exposes
+    // (removed or suspended) with a 404; without a token this App cannot query
+    // collaborators at all, so that is a definitive null.
+    if (isHttpError(error) && error.status === 404) return null;
+    // A rejected installation runtime authorization means no installation is
+    // connected for this request — a definitive "no installation connected"
+    // answer, not something to retry.
+    if (error instanceof GitHubRuntimeAuthorizationError) return null;
+    // 429 and rate-shaped 403s are typed rate-limit failures so callers can
+    // surface the reset time.
+    const rateLimit = toGitHubRateLimitError(error);
+    if (rateLimit) throw rateLimit;
+    // A 401 means the App credentials were rejected — Kilo's own failure, not
+    // a permission answer — so it must not settle the check as a denial. A
+    // fresh mint cannot clear it (the same credentials are sent again), so it
+    // is typed as a persistent configuration failure callers do not retry.
+    if (isHttpError(error) && error.status === 401) {
+      warnExceptInTest('[getCollaboratorPermissionLevel] Installation token mint failed', {
+        installationId,
+        owner,
+        repo,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw new GitHubCredentialRejectionError(error);
+    }
+    // Any other 4xx (403 the installation cannot query collaborators, 422) is
+    // a definitive non-answer, not something to retry.
+    if (isHttpError(error) && error.status >= 400 && error.status < 500) return null;
+    warnExceptInTest('[getCollaboratorPermissionLevel] Installation token mint failed', {
+      installationId,
+      owner,
+      repo,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
+  }
+  const octokit = await installationOctokit(installationId, tokenData.token);
 
+  try {
     const { data } = await octokit.repos.getCollaboratorPermissionLevel({
       owner,
       repo,
@@ -473,8 +759,38 @@ export async function getCollaboratorPermissionLevel(
       return data.permission as CollaboratorPermission;
     }
     return null;
-  } catch {
-    return null;
+  } catch (error) {
+    // GitHub answers for an unknown collaborator (or a repository the
+    // installation cannot reach) with a 404; that is a definitive null.
+    if (isHttpError(error) && error.status === 404) return null;
+    // 429 and rate-shaped 403s are typed rate-limit failures so callers can
+    // surface the reset time.
+    const rateLimit = toGitHubRateLimitError(error);
+    if (rateLimit) throw rateLimit;
+    // A 401 means the installation token was rejected — the permission was
+    // never evaluated, so it must not settle the check as a denial. Unlike the
+    // mint 401 this is not a credential-rejection class: a fresh mint can
+    // clear it (the installation token, not the App credentials, was
+    // refused), so the raw error is rethrown and stays retryable.
+    if (isHttpError(error) && error.status === 401) {
+      warnExceptInTest('[getCollaboratorPermissionLevel] Collaborator lookup failed', {
+        owner,
+        repo,
+        username,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    }
+    // Any other 4xx (403 the installation cannot query collaborators, 422) is
+    // a definitive non-answer, not something to retry.
+    if (isHttpError(error) && error.status >= 400 && error.status < 500) return null;
+    warnExceptInTest('[getCollaboratorPermissionLevel] Collaborator lookup failed', {
+      owner,
+      repo,
+      username,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
   }
 }
 
@@ -488,7 +804,7 @@ export async function replyToReviewComment(
   appType: GitHubAppType = 'standard'
 ): Promise<void> {
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
 
   await octokit.pulls.createReplyForReviewComment({
     owner,
@@ -501,7 +817,6 @@ export async function replyToReviewComment(
 
 const GitHubOAuthErrorResponseSchema = z.object({
   error: z.string().min(1),
-  error_description: z.string().optional(),
 });
 const GitHubOAuthTokenResponseSchema = z.object({
   access_token: z.string().min(1),
@@ -533,22 +848,33 @@ export async function exchangeGitHubOAuthCode(
   login: string;
   accessToken: string;
 }> {
-  const credentials = getGitHubAppCredentials(appType);
+  const credentials = await getGitHubAppCredentials(appType);
 
   if (!credentials.clientId || !credentials.clientSecret) {
     throw new Error(`Missing GitHub ${appType} App credentials`);
   }
 
-  const response = await fetch('https://github.com/login/oauth/access_token', {
-    method: 'POST',
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      client_id: credentials.clientId,
-      client_secret: credentials.clientSecret,
-      code,
-      ...(codeVerifier ? { code_verifier: codeVerifier } : {}),
-    }),
-  });
+  let response: Response;
+  try {
+    response = await fetch('https://github.com/login/oauth/access_token', {
+      method: 'POST',
+      signal: AbortSignal.timeout(10_000),
+      redirect: 'error',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_id: credentials.clientId,
+        client_secret: credentials.clientSecret,
+        code,
+        ...(codeVerifier ? { code_verifier: codeVerifier } : {}),
+      }),
+    });
+  } catch (error) {
+    logExceptInTest('[exchangeGitHubOAuthCode] Token exchange request failed');
+    if (error instanceof DOMException && error.name === 'TimeoutError') {
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    }
+    throw new Error('GitHub OAuth token exchange request failed');
+  }
   if (!response.ok) {
     throw new Error(`GitHub OAuth code exchange failed (${response.status})`);
   }
@@ -564,11 +890,7 @@ export async function exchangeGitHubOAuthCode(
   // already-used code), not a non-2xx status.
   const errorBody = GitHubOAuthErrorResponseSchema.safeParse(responseBody);
   if (errorBody.success) {
-    throw new Error(
-      `GitHub OAuth code exchange failed: ${errorBody.data.error}${
-        errorBody.data.error_description ? ` (${errorBody.data.error_description})` : ''
-      }`
-    );
+    throw new Error('GitHub OAuth code exchange failed');
   }
   const parsedToken = GitHubOAuthTokenResponseSchema.safeParse(responseBody);
   if (!parsedToken.success) {
@@ -577,11 +899,17 @@ export async function exchangeGitHubOAuthCode(
 
   const accessToken = parsedToken.data.access_token;
 
-  const octokit = new Octokit({
-    auth: accessToken,
-  });
+  const octokit = createGitHubOctokit({ auth: accessToken });
 
-  const { data: githubUser } = await octokit.rest.users.getAuthenticated();
+  const { data: githubUser } = await octokit.rest.users
+    .getAuthenticated({ request: { signal: AbortSignal.timeout(10_000) } })
+    .catch((error: unknown) => {
+      const message = 'GitHub OAuth authenticated user lookup failed';
+      if (isHttpError(error)) {
+        throw Object.assign(new Error(`${message} (${error.status})`), { status: error.status });
+      }
+      throw new Error(message);
+    });
 
   return {
     id: githubUser.id.toString(),
@@ -634,32 +962,52 @@ async function scanPRIssueComments(
     per_page: KILO_REVIEW_COMMENTS_PER_PAGE,
   };
 
-  const firstResponse = await octokit.issues.listComments({ ...base, page: 1 });
-  const lastPage = lastLinkedPage(firstResponse.headers.link) ?? 1;
-  const comments: PRIssueComment[] = [...firstResponse.data];
+  // One walk shares one signal and deadline: every page of this scan is charged to the same
+  // total duration.
+  const budget = new GitHubListingBudget('PR issue-comment scan');
 
-  if (lastPage <= MAX_KILO_REVIEW_COMMENT_PAGES) {
-    for (let page = 2; page <= lastPage; page++) {
-      const { data } = await octokit.issues.listComments({ ...base, page });
+  try {
+    const firstResponse = await withListingDeadline(budget, () =>
+      octokit.issues.listComments({ ...base, page: 1, request: { signal: budget.signal } })
+    );
+    budget.retain(Buffer.byteLength(JSON.stringify(firstResponse.data)));
+    const lastPage = lastLinkedPage(firstResponse.headers.link) ?? 1;
+    const comments: PRIssueComment[] = [...firstResponse.data];
+
+    if (lastPage <= MAX_KILO_REVIEW_COMMENT_PAGES) {
+      for (let page = 2; page <= lastPage; page++) {
+        const { data } = await withListingDeadline(budget, () =>
+          octokit.issues.listComments({ ...base, page, request: { signal: budget.signal } })
+        );
+        budget.retain(Buffer.byteLength(JSON.stringify(data)));
+        comments.push(...data);
+      }
+      return { comments, reachedScanLimit: false };
+    }
+
+    const pagesAfterTheFirst = MAX_KILO_REVIEW_COMMENT_PAGES - 1;
+    const headPages = Math.ceil(pagesAfterTheFirst / 2);
+    const tailPages = pagesAfterTheFirst - headPages;
+
+    for (let page = 2; page <= 1 + headPages; page++) {
+      const { data } = await withListingDeadline(budget, () =>
+        octokit.issues.listComments({ ...base, page, request: { signal: budget.signal } })
+      );
+      budget.retain(Buffer.byteLength(JSON.stringify(data)));
       comments.push(...data);
     }
-    return { comments, reachedScanLimit: false };
-  }
+    for (let page = lastPage - tailPages + 1; page <= lastPage; page++) {
+      const { data } = await withListingDeadline(budget, () =>
+        octokit.issues.listComments({ ...base, page, request: { signal: budget.signal } })
+      );
+      budget.retain(Buffer.byteLength(JSON.stringify(data)));
+      comments.push(...data);
+    }
 
-  const pagesAfterTheFirst = MAX_KILO_REVIEW_COMMENT_PAGES - 1;
-  const headPages = Math.ceil(pagesAfterTheFirst / 2);
-  const tailPages = pagesAfterTheFirst - headPages;
-
-  for (let page = 2; page <= 1 + headPages; page++) {
-    const { data } = await octokit.issues.listComments({ ...base, page });
-    comments.push(...data);
+    return { comments, reachedScanLimit: true };
+  } finally {
+    budget.dispose();
   }
-  for (let page = lastPage - tailPages + 1; page <= lastPage; page++) {
-    const { data } = await octokit.issues.listComments({ ...base, page });
-    comments.push(...data);
-  }
-
-  return { comments, reachedScanLimit: true };
 }
 
 /**
@@ -670,11 +1018,11 @@ export async function findKiloReviewComment(
   owner: string,
   repo: string,
   prNumber: number,
-  appType: GitHubAppType = 'standard'
+  appType: GitHubAppType = 'standard',
+  clientScope?: GitHubInstallationClientScope
 ): Promise<{ commentId: number; body: string } | null> {
-  const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
-  const appId = String(getGitHubAppCredentials(appType).appId);
+  const octokit = await resolveInstallationClient(installationId, appType, clientScope);
+  const appId = String((await getGitHubAppCredentials(appType)).appId);
 
   const { comments, reachedScanLimit } = await scanPRIssueComments(octokit, owner, repo, prNumber);
 
@@ -718,16 +1066,80 @@ export async function findKiloReviewComment(
   return null;
 }
 
+type PRIssueCommentDetail = {
+  id: number;
+  body?: string | null;
+  issue_url?: string | null;
+  performed_via_github_app?: { id?: number | string | null } | null;
+};
+
+function isKiloReviewCommentOnPullRequest(
+  comment: PRIssueCommentDetail,
+  owner: string,
+  repo: string,
+  prNumber: number,
+  appId: string
+): boolean {
+  if (!isAuthoredByApp(comment, appId)) return false;
+  if (!comment.body?.includes('<!-- kilo-review -->')) return false;
+  if (typeof comment.issue_url !== 'string') return false;
+  try {
+    const parts = new URL(comment.issue_url).pathname.split('/').filter(Boolean);
+    return (
+      parts.length === 5 &&
+      parts[0] === 'repos' &&
+      parts[1]?.toLowerCase() === owner.toLowerCase() &&
+      parts[2]?.toLowerCase() === repo.toLowerCase() &&
+      parts[3] === 'issues' &&
+      parts[4] === String(prNumber)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Reads one issue comment by id and returns its body only when it is still the
+ * Kilo review summary comment for this pull request. A missing comment (404) or
+ * one that fails authorship, marker, or PR-association validation is `null`.
+ */
+export async function readKiloReviewCommentIfFresh(
+  installationId: string,
+  owner: string,
+  repo: string,
+  prNumber: number,
+  commentId: number,
+  appType: GitHubAppType = 'standard',
+  clientScope?: GitHubInstallationClientScope
+): Promise<{ commentId: number; body: string } | null> {
+  const octokit = await resolveInstallationClient(installationId, appType, clientScope);
+  const appId = String((await getGitHubAppCredentials(appType)).appId);
+
+  try {
+    const { data } = await octokit.rest.issues.getComment({
+      owner,
+      repo,
+      comment_id: commentId,
+    });
+    if (data.id !== commentId) return null;
+    if (!isKiloReviewCommentOnPullRequest(data, owner, repo, prNumber, appId)) return null;
+    return { commentId: data.id, body: data.body ?? '' };
+  } catch (error) {
+    if (isHttpError(error) && error.status === 404) return null;
+    throw error;
+  }
+}
+
 export async function updateKiloReviewComment(
   installationId: string,
   owner: string,
   repo: string,
   commentId: number,
   body: string,
-  appType: GitHubAppType = 'standard'
+  appType: GitHubAppType = 'standard',
+  clientScope?: GitHubInstallationClientScope
 ): Promise<void> {
-  const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await resolveInstallationClient(installationId, appType, clientScope);
 
   await octokit.issues.updateComment({
     owner,
@@ -776,8 +1188,8 @@ export async function fetchPRInlineComments(
   }>
 > {
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
-  const appId = String(getGitHubAppCredentials(appType).appId);
+  const octokit = await installationOctokit(installationId, tokenData.token);
+  const appId = String((await getGitHubAppCredentials(appType)).appId);
 
   const comments: Array<{
     id: number;
@@ -793,41 +1205,53 @@ export async function fetchPRInlineComments(
   let reachedByteLimit = false;
   let storedBodyBytes = 0;
 
-  for (let page = 1; page <= MAX_KILO_REVIEW_COMMENT_PAGES; page++) {
-    const { data } = await octokit.pulls.listReviewComments({
-      owner,
-      repo,
-      pull_number: prNumber,
-      per_page: KILO_REVIEW_COMMENTS_PER_PAGE,
-      page,
-      // Newest comments first, so a page or byte cap keeps the freshest
-      // duplicate-detection hints and drops the oldest ones.
-      sort: 'created',
-      direction: 'desc',
-    });
-    const rows = data as Array<(typeof data)[number] & ReviewCommentExtras>;
+  // One walk shares one signal and deadline: every page of this listing is charged to the same
+  // total duration.
+  const budget = new GitHubListingBudget('PR inline comment listing');
 
-    for (const c of rows) {
-      const body = c.body.slice(0, MAX_INLINE_COMMENT_BODY_CHARS);
-      storedBodyBytes += Buffer.byteLength(body);
-      comments.push({
-        id: c.id,
-        path: c.path,
-        line: c.line ?? null,
-        body,
-        isOutdated: c.position == null,
-        authoredByKilo: isAuthoredByApp(c, appId),
-        user: { login: c.user?.login ?? 'unknown' },
-      });
+  try {
+    for (let page = 1; page <= MAX_KILO_REVIEW_COMMENT_PAGES; page++) {
+      const { data } = await withListingDeadline(budget, () =>
+        octokit.pulls.listReviewComments({
+          owner,
+          repo,
+          pull_number: prNumber,
+          per_page: KILO_REVIEW_COMMENTS_PER_PAGE,
+          page,
+          // Newest comments first, so a page or byte cap keeps the freshest
+          // duplicate-detection hints and drops the oldest ones.
+          sort: 'created',
+          direction: 'desc',
+          request: { signal: budget.signal },
+        })
+      );
+      budget.retain(Buffer.byteLength(JSON.stringify(data)));
+      const rows = data as Array<(typeof data)[number] & ReviewCommentExtras>;
 
-      if (storedBodyBytes >= MAX_PR_INLINE_COMMENT_BODY_BYTES) {
-        reachedByteLimit = true;
-        break;
+      for (const c of rows) {
+        const body = c.body.slice(0, MAX_INLINE_COMMENT_BODY_CHARS);
+        storedBodyBytes += Buffer.byteLength(body);
+        comments.push({
+          id: c.id,
+          path: c.path,
+          line: c.line ?? null,
+          body,
+          isOutdated: c.position == null,
+          authoredByKilo: isAuthoredByApp(c, appId),
+          user: { login: c.user?.login ?? 'unknown' },
+        });
+
+        if (storedBodyBytes >= MAX_PR_INLINE_COMMENT_BODY_BYTES) {
+          reachedByteLimit = true;
+          break;
+        }
       }
-    }
 
-    if (reachedByteLimit || data.length < KILO_REVIEW_COMMENTS_PER_PAGE) break;
-    reachedPageLimit = page === MAX_KILO_REVIEW_COMMENT_PAGES;
+      if (reachedByteLimit || data.length < KILO_REVIEW_COMMENTS_PER_PAGE) break;
+      reachedPageLimit = page === MAX_KILO_REVIEW_COMMENT_PAGES;
+    }
+  } finally {
+    budget.dispose();
   }
 
   logExceptInTest('[fetchPRInlineComments] Fetched comments', {
@@ -850,7 +1274,7 @@ export async function getPRHeadCommit(
   appType: GitHubAppType = 'standard'
 ): Promise<string> {
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
 
   const { data: pr } = await octokit.pulls.get({
     owner,
@@ -889,16 +1313,19 @@ export async function fetchGitHubRootTextFileAtRef(params: {
   repo: string;
   path: string;
   ref: string;
+  /** Sends the read through the shared egress; absent keeps the direct path. */
+  egress?: GitHubEgressFetch | null;
 }): Promise<string | null> {
   const { token, owner, repo, path, ref } = params;
-  const octokit = new Octokit({ auth: token });
+  const octokit = createGitHubOctokit({ auth: token, egress: params.egress });
+  const encodedPath = encodeGitHubPath(path, 'content');
 
   try {
-    const { data } = await octokit.repos.getContent({
+    const { data } = await octokit.request(`GET /repos/{owner}/{repo}/contents/${encodedPath}`, {
       owner,
       repo,
-      path,
       ref,
+      request: { signal: AbortSignal.timeout(10_000) },
     });
 
     if (Array.isArray(data)) return null;
@@ -921,20 +1348,46 @@ export async function fetchGitHubRepositoryDefaultBranch(params: {
   token: string;
   owner: string;
   repo: string;
+  /** Sends the read through the shared egress; absent keeps the direct path. */
+  egress?: GitHubEgressFetch | null;
 }): Promise<string> {
   const { token, owner, repo } = params;
-  const octokit = new Octokit({ auth: token });
-  const { data } = await octokit.repos.get({ owner, repo });
+  const octokit = createGitHubOctokit({ auth: token, egress: params.egress });
+  const { data } = await octokit.repos.get({
+    owner,
+    repo,
+    request: { signal: AbortSignal.timeout(10_000) },
+  });
   return data.default_branch;
+}
+
+export async function fetchGitHubRepositoryDefaultBranchSha(params: {
+  token: string;
+  owner: string;
+  repo: string;
+  /** Sends the reads through the shared egress; absent keeps the direct path. */
+  egress?: GitHubEgressFetch | null;
+}): Promise<string> {
+  const branch = await fetchGitHubRepositoryDefaultBranch(params);
+  const octokit = createGitHubOctokit({ auth: params.token, egress: params.egress });
+  return fetchGitHubBranchRefSha({
+    octokit,
+    owner: params.owner,
+    repo: params.repo,
+    branch,
+    signal: AbortSignal.timeout(10_000),
+  });
 }
 
 export async function fetchGitHubRepositorySize(params: {
   token: string;
   owner: string;
   repo: string;
+  /** Sends the read through the shared egress; absent keeps the direct path. */
+  egress?: GitHubEgressFetch | null;
 }): Promise<string | null> {
   const { token, owner, repo } = params;
-  const octokit = new Octokit({ auth: token });
+  const octokit = createGitHubOctokit({ auth: token, egress: params.egress });
   const { data } = await octokit.repos.get({ owner, repo });
 
   if (typeof data.size !== 'number') {
@@ -950,13 +1403,17 @@ export async function createGitHubBranch(params: {
   repo: string;
   branchName: string;
   baseBranch: string;
+  /** Sends the calls through the shared egress; absent keeps the direct path. */
+  egress?: GitHubEgressFetch | null;
 }): Promise<void> {
   const { token, owner, repo, branchName, baseBranch } = params;
-  const octokit = new Octokit({ auth: token });
-  const { data: baseRef } = await octokit.git.getRef({
+  const octokit = createGitHubOctokit({ auth: token, egress: params.egress });
+  const baseSha = await fetchGitHubBranchRefSha({
+    octokit,
     owner,
     repo,
-    ref: `heads/${baseBranch}`,
+    branch: baseBranch,
+    signal: AbortSignal.timeout(10_000),
   });
 
   try {
@@ -964,7 +1421,8 @@ export async function createGitHubBranch(params: {
       owner,
       repo,
       ref: `refs/heads/${branchName}`,
-      sha: baseRef.object.sha,
+      sha: baseSha,
+      request: { signal: AbortSignal.timeout(10_000) },
     });
   } catch (error) {
     if (
@@ -986,16 +1444,31 @@ export async function createOrUpdateGitHubRootTextFile(params: {
   branch: string;
   message: string;
   content: string;
+  /** Sends the calls through the shared egress; absent keeps the direct path. */
+  egress?: GitHubEgressFetch | null;
 }): Promise<void> {
   const { token, owner, repo, path, branch, message, content } = params;
-  const octokit = new Octokit({ auth: token });
+  const octokit = createGitHubOctokit({ auth: token, egress: params.egress });
+  const encodedPath = encodeGitHubPath(path, 'content');
   let sha: string | undefined;
 
   try {
-    const { data } = await octokit.repos.getContent({ owner, repo, path, ref: branch });
+    const { data } = await octokit.request(`GET /repos/{owner}/{repo}/contents/${encodedPath}`, {
+      owner,
+      repo,
+      ref: branch,
+      request: { signal: AbortSignal.timeout(10_000) },
+    });
     if (!Array.isArray(data)) {
       const existing = data as GitHubRepositoryContent;
       if (existing.type === 'file') {
+        if (
+          existing.encoding === 'base64' &&
+          typeof existing.content === 'string' &&
+          decodeGitHubBase64Content(existing.content) === content
+        ) {
+          return;
+        }
         sha = existing.sha;
       }
     }
@@ -1005,14 +1478,14 @@ export async function createOrUpdateGitHubRootTextFile(params: {
     }
   }
 
-  await octokit.repos.createOrUpdateFileContents({
+  await octokit.request(`PUT /repos/{owner}/{repo}/contents/${encodedPath}`, {
     owner,
     repo,
-    path,
     branch,
     message,
     content: Buffer.from(content, 'utf8').toString('base64'),
     ...(sha ? { sha } : {}),
+    request: { signal: AbortSignal.timeout(10_000) },
   });
 }
 
@@ -1024,9 +1497,11 @@ export async function createGitHubPullRequest(params: {
   body: string;
   headBranch: string;
   baseBranch: string;
+  /** Sends the calls through the shared egress; absent keeps the direct path. */
+  egress?: GitHubEgressFetch | null;
 }): Promise<{ number: number; url: string }> {
   const { token, owner, repo, title, body, headBranch, baseBranch } = params;
-  const octokit = new Octokit({ auth: token });
+  const octokit = createGitHubOctokit({ auth: token, egress: params.egress });
   const { data } = await octokit.pulls.create({
     owner,
     repo,
@@ -1034,9 +1509,40 @@ export async function createGitHubPullRequest(params: {
     body,
     head: headBranch,
     base: baseBranch,
+    request: { signal: AbortSignal.timeout(10_000) },
   });
 
   return { number: data.number, url: data.html_url };
+}
+
+export type GitHubHeadPullRequest = { number: number; url: string };
+
+/**
+ * Lists the repository's pull requests for a head branch, preferring the open
+ * one; the API returns newest first.
+ */
+export async function fetchGitHubPullRequestForHeadBranch(params: {
+  token: string;
+  owner: string;
+  repo: string;
+  headBranch: string;
+  /** Sends the read through the shared egress; absent keeps the direct path. */
+  egress?: GitHubEgressFetch | null;
+}): Promise<GitHubHeadPullRequest | null> {
+  const { token, owner, repo, headBranch } = params;
+  const octokit = createGitHubOctokit({ auth: token, egress: params.egress });
+  const { data } = await octokit.pulls.list({
+    owner,
+    repo,
+    state: 'all',
+    head: `${owner}:${headBranch}`,
+    per_page: 100,
+    request: { signal: AbortSignal.timeout(10_000) },
+  });
+
+  const matching = data.filter(pull => pull.head.ref === headBranch);
+  const pull = matching.find(candidate => candidate.state === 'open') ?? matching[0];
+  return pull ? { number: pull.number, url: pull.html_url } : null;
 }
 
 export async function getGitHubReviewComment(
@@ -1049,10 +1555,14 @@ export async function getGitHubReviewComment(
   id: number;
   body: string;
   userLogin: string | null;
+  /** GitHub account type of the comment author: 'User' | 'Bot' | 'Organization'. */
+  userType: string | null;
+  /** Numeric GitHub user id of the comment author; survives an App rename. */
+  userId: number | null;
   inReplyToId: number | null;
 } | null> {
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
 
   try {
     const { data } = await octokit.pulls.getReviewComment({
@@ -1064,6 +1574,8 @@ export async function getGitHubReviewComment(
       id: data.id,
       body: data.body,
       userLogin: data.user?.login ?? null,
+      userType: data.user?.type ?? null,
+      userId: data.user?.id ?? null,
       inReplyToId: data.in_reply_to_id ?? null,
     };
   } catch (error) {
@@ -1074,8 +1586,14 @@ export async function getGitHubReviewComment(
   }
 }
 
+/**
+ * Whether the error is a GitHub HTTP answer. An egress refusal or transport failure is not: it
+ * carries a status of its own, but it says nothing about the repository's existence or the
+ * caller's permission, so callers must not read it as a definitive GitHub answer.
+ */
 function isHttpError(error: unknown): error is { status: number; message: string } {
   return (
+    !(error instanceof GitHubEgressError) &&
     typeof error === 'object' &&
     error !== null &&
     'status' in error &&
@@ -1145,6 +1663,41 @@ export class GitHubRateLimitError extends Error {
     this.name = 'GitHubRateLimitError';
     this.resetAt = resetAt;
   }
+}
+
+/**
+ * Thrown when a GraphQL response body reports a top-level `errors` list or
+ * omits data the caller asked for. GitHub answers those with HTTP 200, so
+ * without this the failed read would look like a definite answer and callers
+ * would store it as one.
+ */
+export class GitHubGraphQlError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GitHubGraphQlError';
+  }
+}
+
+/**
+ * Thrown when GitHub rejects the App credentials with a 401 on the
+ * installation-token mint in {@link getCollaboratorPermissionLevel}. A mint
+ * 401 means the App ID or private key Kilo configured is not accepted, a
+ * persistent Kilo-side configuration failure that no retry or fresh mint can
+ * clear, so callers classify it as configuration instead of retrying. A 401 on
+ * the collaborator lookup is NOT wrapped: there a fresh mint can clear the
+ * rejection (the installation token was refused, not the App credentials), so
+ * the lookup rethrows the raw error and callers may retry.
+ */
+export class GitHubCredentialRejectionError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'GitHubCredentialRejectionError';
+    this.cause = cause;
+  }
+}
+
+export function isGitHubCredentialRejection(error: unknown): boolean {
+  return error instanceof GitHubCredentialRejectionError;
 }
 
 function getResponseHeader(error: unknown, name: string): string | undefined {
@@ -1237,6 +1790,45 @@ export function toGitHubRateLimitError(error: unknown): GitHubRateLimitError | n
   return new GitHubRateLimitError(parseRateLimitResetAt(error));
 }
 
+// GraphQL reports rate limiting in a HTTP 200 body; scan every entry because
+// the limiting error is not guaranteed to be first.
+const GRAPHQL_RATE_LIMIT_CODES = new Set([
+  'RATE_LIMITED',
+  'SECONDARY_RATE_LIMIT',
+  'ABUSE_DETECTION',
+]);
+
+export const graphQlEnvelopeSchema = z.object({
+  data: z.unknown().optional(),
+  errors: z.array(z.unknown()).optional(),
+});
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+export function isRateLimitGraphQlError(entry: unknown): boolean {
+  if (!isRecord(entry)) return false;
+  const codes: unknown[] = [entry.type];
+  if (isRecord(entry.extensions)) codes.push(entry.extensions.code);
+  return codes.some(
+    code => typeof code === 'string' && GRAPHQL_RATE_LIMIT_CODES.has(code.toUpperCase())
+  );
+}
+
+/**
+ * GraphQL answers rate limits with HTTP 200, so there are no rate headers to
+ * classify. Reuse the adapter's header parser against a synthetic 429 carrying
+ * the response's actual headers to keep one deadline rule.
+ */
+export function graphQlRateLimitError(headers: unknown): GitHubRateLimitError | null {
+  return toGitHubRateLimitError({
+    status: 429,
+    message: 'GitHub GraphQL rate limit',
+    response: { headers },
+  });
+}
+
 /**
  * Look up a pull request by its number using an installation token.
  *
@@ -1295,7 +1887,7 @@ export async function fetchPullRequestByNumber(params: {
   ).catch((error: unknown) => {
     throw toGitHubRateLimitError(error) ?? error;
   });
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(String(installationId), tokenData.token);
 
   try {
     const { data: pr } = await octokit.pulls.get({
@@ -1381,7 +1973,9 @@ export async function fetchPullRequestByNumber(params: {
   }
 }
 
-/** One open pull request a recovery sweep may reconsider. */
+/**
+ * One open pull request a recovery sweep may reconsider.
+ */
 export type OpenPullRequest = {
   number: number;
   title: string;
@@ -1406,6 +2000,70 @@ export type OpenPullRequest = {
   baseRepoName: string;
   baseRepoFullName: string;
 };
+
+type GitHubPullRequestForRecovery = {
+  number: number;
+  title: string;
+  body?: string | null;
+  draft?: boolean | null;
+  html_url: string;
+  created_at: string;
+  updated_at: string;
+  user?: {
+    id?: number | null;
+    login?: string | null;
+    avatar_url?: string | null;
+    type?: string | null;
+  } | null;
+  labels?: Array<string | { name?: string | null }>;
+  head: {
+    sha: string;
+    ref: string;
+    repo?: {
+      full_name?: string | null;
+      clone_url?: string | null;
+      html_url?: string | null;
+    } | null;
+  };
+  base: {
+    sha: string;
+    ref: string;
+    repo?: { id?: number | null; name?: string | null; full_name?: string | null } | null;
+  };
+};
+
+function mapOpenPullRequest(pull: GitHubPullRequestForRecovery): OpenPullRequest {
+  const baseRepo = pull.base.repo;
+  if (!baseRepo || typeof baseRepo.id !== 'number') {
+    throw new Error('Pull request response is missing its base repository');
+  }
+  return {
+    number: pull.number,
+    title: pull.title,
+    body: pull.body ?? null,
+    draft: pull.draft === true,
+    htmlUrl: pull.html_url,
+    createdAt: pull.created_at,
+    updatedAt: pull.updated_at,
+    authorId: pull.user?.id ?? 0,
+    authorLogin: pull.user?.login ?? '',
+    authorAvatarUrl: pull.user?.avatar_url ?? '',
+    authorType: pull.user?.type ?? 'User',
+    labels: (pull.labels ?? [])
+      .map(label => (typeof label === 'string' ? label : (label.name ?? '')))
+      .filter(name => name !== ''),
+    headSha: pull.head.sha,
+    headRef: pull.head.ref,
+    headRepoFullName: pull.head.repo?.full_name ?? null,
+    headRepoCloneUrl: pull.head.repo?.clone_url ?? null,
+    headRepoHtmlUrl: pull.head.repo?.html_url ?? null,
+    baseSha: pull.base.sha,
+    baseRef: pull.base.ref,
+    baseRepoId: baseRepo.id,
+    baseRepoName: baseRepo.name ?? '',
+    baseRepoFullName: baseRepo.full_name ?? '',
+  };
+}
 
 /**
  * Lists the most recently updated open pull requests of one repository, newest
@@ -1434,7 +2092,7 @@ export async function fetchOpenPullRequests(params: {
   ).catch((error: unknown) => {
     throw toGitHubRateLimitError(error) ?? error;
   });
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
 
   try {
     const { data } = await octokit.pulls.list({
@@ -1447,34 +2105,53 @@ export async function fetchOpenPullRequests(params: {
       ...requestOptions,
     });
 
-    return data.map(pull => ({
-      number: pull.number,
-      title: pull.title,
-      body: pull.body ?? null,
-      draft: pull.draft === true,
-      htmlUrl: pull.html_url,
-      createdAt: pull.created_at,
-      updatedAt: pull.updated_at,
-      authorId: pull.user?.id ?? 0,
-      authorLogin: pull.user?.login ?? '',
-      authorAvatarUrl: pull.user?.avatar_url ?? '',
-      authorType: pull.user?.type ?? 'User',
-      labels: pull.labels
-        .map(label => (typeof label === 'string' ? label : (label.name ?? '')))
-        .filter(name => name !== ''),
-      headSha: pull.head.sha,
-      headRef: pull.head.ref,
-      headRepoFullName: pull.head.repo?.full_name ?? null,
-      headRepoCloneUrl: pull.head.repo?.clone_url ?? null,
-      headRepoHtmlUrl: pull.head.repo?.html_url ?? null,
-      baseSha: pull.base.sha,
-      baseRef: pull.base.ref,
-      baseRepoId: pull.base.repo.id,
-      baseRepoName: pull.base.repo.name,
-      baseRepoFullName: pull.base.repo.full_name,
-    }));
+    return data.map(mapOpenPullRequest);
   } catch (error) {
     throw toGitHubRateLimitError(error) ?? error;
+  }
+}
+
+/**
+ * Fetches one open pull request by number. The recovery sweep knows the pull
+ * request from a stored review, so it must not depend on the pull request
+ * remaining inside the repository's most recently updated open list.
+ */
+export async function fetchOpenPullRequestByNumber(params: {
+  installationId: string;
+  owner: string;
+  repo: string;
+  number: number;
+  appType?: GitHubAppType;
+  signal?: AbortSignal;
+}): Promise<OpenPullRequest | null> {
+  const { installationId, owner, repo, number, appType = 'standard', signal } = params;
+
+  const requestOptions = signal ? { request: { signal } } : {};
+  const tokenData = await generateGitHubInstallationToken(
+    installationId,
+    appType,
+    undefined,
+    'workflow',
+    signal
+  ).catch((error: unknown) => {
+    throw toGitHubRateLimitError(error) ?? error;
+  });
+  const octokit = await installationOctokit(installationId, tokenData.token);
+
+  try {
+    const { data: pull } = await octokit.pulls.get({
+      owner,
+      repo,
+      pull_number: number,
+      ...requestOptions,
+    });
+    if (pull.state !== 'open') return null;
+    return mapOpenPullRequest(pull);
+  } catch (error) {
+    const rateLimitError = toGitHubRateLimitError(error);
+    if (rateLimitError) throw rateLimitError;
+    if (isHttpError(error) && error.status === 404) return null;
+    throw error;
   }
 }
 
@@ -1499,6 +2176,12 @@ function normalizeReviewDecision(decision: string | null | undefined): ReviewDec
       return null;
   }
 }
+
+const reviewDecisionEntrySchema = z
+  .object({
+    pullRequest: z.object({ reviewDecision: z.string().nullable() }).nullable(),
+  })
+  .nullable();
 
 /** Largest PR number GitHub's GraphQL `Int` argument can carry. */
 const GRAPHQL_INT_MAX = 2_147_483_647;
@@ -1532,15 +2215,20 @@ type ReviewDecisionQueryEntry = {
 /**
  * Fetches `reviewDecision` for multiple PRs in a single aliased GraphQL query.
  * All PRs must belong to the same installation (one token is generated).
- * Returns a Map from alias → ReviewDecision|null. Entries that are not
- * actionable (see {@link isActionableReviewDecisionInput}) are absent from the
- * Map, which callers read as "no review decision".
+ * Returns a Map from alias → ReviewDecision|null, where `null` means GitHub
+ * definitively reported no review decision. Entries that are not actionable
+ * (see {@link isActionableReviewDecisionInput}) are absent from the Map, which
+ * callers read as "no review decision".
  *
  * Repository coordinates and PR numbers cross the GraphQL boundary as
  * operation variables, so the document text holds only fixed literals and the
  * generated `pr<N>` aliases.
  *
- * @throws {GitHubRateLimitError} on 403 secondary rate limit.
+ * @throws {GitHubGraphQlError} when GitHub's response reports errors or does
+ *   not carry a decision for every requested PR, so a failed read is never
+ *   returned as a definite `null`.
+ * @throws {GitHubRateLimitError} on a GraphQL rate limit or a 403 secondary
+ *   rate limit.
  */
 export async function fetchBatchedReviewDecisions(args: {
   installationId: string;
@@ -1562,7 +2250,7 @@ export async function fetchBatchedReviewDecisions(args: {
   if (entries.length === 0) return result;
 
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
 
   const variableDeclarations = entries
     .map((_, index) => `$owner${index}: String!, $name${index}: String!, $number${index}: Int!`)
@@ -1581,33 +2269,68 @@ export async function fetchBatchedReviewDecisions(args: {
   });
 
   try {
-    const response = (await octokit.request('POST /graphql', {
+    const response = await octokit.request('POST /graphql', {
       query: `query(${variableDeclarations}) {\n${fields}\n}`,
       variables,
-    })) as {
-      data: {
-        data: Record<string, { pullRequest: { reviewDecision: string | null } | null } | null>;
-      };
-    };
+    });
+
+    const body = graphQlEnvelopeSchema.safeParse(response.data);
+    if (!body.success) {
+      throw new GitHubGraphQlError(
+        'GitHub returned an invalid GraphQL response for review decisions'
+      );
+    }
+    if (body.data.errors && body.data.errors.length > 0) {
+      if (body.data.errors.some(isRateLimitGraphQlError)) {
+        const rateError = graphQlRateLimitError(response.headers);
+        if (rateError) throw rateError;
+      }
+      throw new GitHubGraphQlError('GitHub reported errors while reading review decisions');
+    }
+    const data = body.data.data;
+    if (!isRecord(data)) {
+      throw new GitHubGraphQlError('GitHub did not return review decision data');
+    }
 
     for (const { callerAlias, fieldAlias } of entries) {
-      const repoData = response.data.data?.[fieldAlias];
-      result.set(callerAlias, normalizeReviewDecision(repoData?.pullRequest?.reviewDecision));
+      if (!(fieldAlias in data)) {
+        throw new GitHubGraphQlError(
+          'GitHub did not return a review decision for every requested pull request'
+        );
+      }
+      const entry = reviewDecisionEntrySchema.safeParse(data[fieldAlias]);
+      if (!entry.success) {
+        throw new GitHubGraphQlError(
+          'GitHub returned an invalid GraphQL response for review decisions'
+        );
+      }
+      result.set(callerAlias, normalizeReviewDecision(entry.data?.pullRequest?.reviewDecision));
     }
     return result;
   } catch (error) {
     const rateLimitError = toGitHubRateLimitError(error);
     if (rateLimitError) throw rateLimitError;
-    throw error;
+    if (error instanceof GitHubGraphQlError) throw error;
+    const message = 'GitHub GraphQL request failed while reading review decisions';
+    if (isHttpError(error)) {
+      throw Object.assign(new GitHubGraphQlError(`${message} (${error.status})`), {
+        status: error.status,
+        ...(isGitHubIpAllowListDenial(error) && { ipAllowListDenied: true }),
+      });
+    }
+    throw new GitHubGraphQlError(message);
   }
 }
 
 /**
  * Fetches the rolled-up `reviewDecision` for a single PR via GitHub's GraphQL API.
- * Returns lowercase values matching our DB enum, or `null` when GitHub returns
- * null (no required reviewers and no review submitted yet). A coordinate or PR
- * number that is not actionable yields `null` without any request.
- * @throws {GitHubRateLimitError} on 403 secondary rate limit.
+ * Returns lowercase values matching our DB enum, or `null` only when GitHub
+ * definitively reports null (no required reviewers and no review submitted
+ * yet). A coordinate or PR number that is not actionable yields `null` without
+ * any request.
+ * @throws {GitHubGraphQlError} when the read did not complete.
+ * @throws {GitHubRateLimitError} on a GraphQL rate limit or a 403 secondary
+ *   rate limit.
  */
 export async function fetchPullRequestReviewDecision(args: {
   installationId: string;
@@ -1637,7 +2360,7 @@ export async function getRepositoryDetails(
   isPrivate: boolean;
 } | null> {
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
 
   const [owner, repo] = repoFullName.split('/');
   if (!owner || !repo) {
@@ -1696,7 +2419,7 @@ export async function getInstallationSettingsUrl(
   installationId: string,
   appType: GitHubAppType = 'standard'
 ): Promise<string> {
-  const credentials = getGitHubAppCredentials(appType);
+  const credentials = await getGitHubAppCredentials(appType);
 
   if (!credentials.appId || !credentials.privateKey) {
     throw new Error(`GitHub ${appType} App credentials not configured`);
@@ -1708,7 +2431,7 @@ export async function getInstallationSettingsUrl(
   });
 
   const { token } = await auth({ type: 'app' });
-  const octokit = new Octokit({ auth: token });
+  const octokit = createGitHubOctokit({ auth: token });
 
   const { data } = await octokit.apps.getInstallation({
     installation_id: parseInt(installationId),
@@ -1731,7 +2454,7 @@ export async function checkExistingFork(
   appType: GitHubAppType = 'standard'
 ): Promise<{ exists: boolean; fullName: string | null }> {
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
 
   try {
     const { data: repo } = await octokit.repos.get({
@@ -1786,7 +2509,7 @@ export async function resolveMergeHeadContent(args: {
 }): Promise<MergeHeadContent> {
   try {
     const tokenData = await generateGitHubInstallationToken(args.installationId, args.appType);
-    const octokit = new Octokit({ auth: tokenData.token });
+    const octokit = await installationOctokit(args.installationId, tokenData.token);
     const shas: string[] = [];
     let current = args.headSha;
 
@@ -1895,10 +2618,10 @@ export async function createCheckRun(
     // finished review covered: the run is created completed with that conclusion.
     conclusion?: CheckRunConclusion;
   } = {},
-  appType: GitHubAppType = 'standard'
+  appType: GitHubAppType = 'standard',
+  clientScope?: GitHubInstallationClientScope
 ): Promise<number> {
-  const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await resolveInstallationClient(installationId, appType, clientScope);
   const completed = options.conclusion !== undefined;
 
   const { data } = await octokit.checks.create({
@@ -1943,7 +2666,7 @@ export async function findLatestCheckRunId(
 ): Promise<number | undefined> {
   try {
     const tokenData = await generateGitHubInstallationToken(installationId, appType);
-    const octokit = new Octokit({ auth: tokenData.token });
+    const octokit = await installationOctokit(installationId, tokenData.token);
     const { data } = await octokit.checks.listForRef({
       owner,
       repo,
@@ -1974,7 +2697,7 @@ export async function getCheckRunConclusion(
 ): Promise<CheckRunConclusion | undefined> {
   try {
     const tokenData = await generateGitHubInstallationToken(installationId, appType);
-    const octokit = new Octokit({ auth: tokenData.token });
+    const octokit = await installationOctokit(installationId, tokenData.token);
     const { data } = await octokit.checks.get({
       owner,
       repo,
@@ -1988,12 +2711,30 @@ export async function getCheckRunConclusion(
   }
 }
 
+/** Waits between retries of a check run update that GitHub answered with a 5xx. */
+const CHECK_RUN_UPDATE_RETRY_DELAYS_MS = [250, 750] as const;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function isTransientGitHubError(error: unknown): error is { status: number } {
+  return isHttpError(error) && error.status >= 500 && error.status <= 599;
+}
+
 /**
  * Updates an existing GitHub Check Run.
  *
  * Called as the review progresses through its lifecycle:
  * - queued  -> in_progress  (review starts running)
  * - in_progress -> completed (review finishes, with a conclusion)
+ *
+ * A 5xx is a transient GitHub failure and is retried a bounded number of times:
+ * a terminal update that gives up leaves the check unfinished on the pull
+ * request, which blocks merging when the check is required. The whole loop shares
+ * one deadline, including the backoff and any in-flight request, because the
+ * completion callback has its own limited time budget. A 404 is not retried; the
+ * check run or its repository is gone and will not come back.
  */
 export async function updateCheckRun(
   installationId: string,
@@ -2006,12 +2747,20 @@ export async function updateCheckRun(
     detailsUrl?: string;
     output?: CheckRunOutput;
   },
-  appType: GitHubAppType = 'standard'
+  appType: GitHubAppType = 'standard',
+  clientScope?: GitHubInstallationClientScope
 ): Promise<void> {
-  const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await resolveInstallationClient(installationId, appType, clientScope);
 
-  await octokit.checks.update({
+  const deadline = Date.now() + GITHUB_CHECK_RUN_UPDATE_DEADLINE_MS;
+  const abortController = new AbortController();
+  const deadlineTimer = setTimeout(
+    () => abortController.abort(),
+    GITHUB_CHECK_RUN_UPDATE_DEADLINE_MS
+  );
+  deadlineTimer.unref?.();
+
+  const request = {
     owner,
     repo,
     check_run_id: checkRunId,
@@ -2020,7 +2769,57 @@ export async function updateCheckRun(
     ...(options.detailsUrl ? { details_url: options.detailsUrl } : {}),
     ...(options.output ? { output: options.output } : {}),
     ...(options.status === 'completed' ? { completed_at: new Date().toISOString() } : {}),
-  });
+    request: { signal: abortController.signal },
+  };
+
+  let attempts = 0;
+  const deadlineExceeded = (cause?: unknown) =>
+    new GitHubCheckRunUpdateError(undefined, attempts, {
+      reason: GITHUB_CHECK_RUN_UPDATE_DEADLINE_REASON,
+      cause,
+    });
+
+  try {
+    for (;;) {
+      if (abortController.signal.aborted || Date.now() >= deadline) {
+        throw deadlineExceeded();
+      }
+
+      attempts++;
+      try {
+        await octokit.checks.update(request);
+        break;
+      } catch (error) {
+        // An aborted request reaches here as an AbortError, which Octokit's fetch wrapper
+        // reports with status 500. The signal, not the status, decides what happened.
+        if (abortController.signal.aborted) throw deadlineExceeded(error);
+
+        const retryDelay = CHECK_RUN_UPDATE_RETRY_DELAYS_MS[attempts - 1];
+        if (!isTransientGitHubError(error) || retryDelay === undefined) {
+          throw new GitHubCheckRunUpdateError(
+            isHttpError(error) ? error.status : undefined,
+            attempts,
+            { cause: error }
+          );
+        }
+
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw deadlineExceeded(error);
+
+        logExceptInTest(
+          JSON.stringify({
+            event: 'github_check_run_update_retry',
+            checkRunId,
+            httpStatus: error.status,
+            attempt: attempts,
+          })
+        );
+        await sleep(Math.min(retryDelay, remaining));
+      }
+    }
+  } finally {
+    clearTimeout(deadlineTimer);
+  }
 
   logExceptInTest('[updateCheckRun] Updated check run', {
     owner,

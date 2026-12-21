@@ -21,8 +21,43 @@ import {
   SESSION_METRICS_WINDOW_MAX_ROW_BYTES,
   SESSION_METRICS_WINDOW_MAX_ROWS,
 } from '../../src/dos/session-metrics-window';
+import type { SessionIngestDO } from '../../src/dos/SessionIngestDO';
 import { INGEST_CHUNK_MAX_BYTES, MAX_INGEST_ITEM_BYTES } from '../../src/util/ingest-limits';
 import type { SessionMetricsParamsInput } from '@kilocode/worker-utils';
+import { SESSION_INGEST_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
+import { finalizeCompletedAnalysisCallbackFromEnv } from '../../../security-auto-analysis/src/callbacks';
+
+const analysisCallbackFixture = vi.hoisted(() => ({
+  getFinding: vi.fn(),
+  getActiveClaim: vi.fn(),
+  getActor: vi.fn(),
+  settle: vi.fn(),
+}));
+
+vi.mock('../../../security-auto-analysis/src/db/queries', () => ({
+  getSecurityFindingById: analysisCallbackFixture.getFinding,
+  getActiveAnalysisAttemptToken: analysisCallbackFixture.getActiveClaim,
+  getAnalysisActorById: analysisCallbackFixture.getActor,
+}));
+vi.mock('../../../security-auto-analysis/src/analysis-start-lifecycle', () => ({
+  transitionAnalysisCallbackLifecycle: analysisCallbackFixture.settle,
+}));
+vi.mock('../../../security-auto-analysis/src/extraction', () => ({
+  extractSandboxAnalysis: async ({ rawMarkdown }: { rawMarkdown: string }) => ({
+    rawMarkdown,
+    extractionStatus: 'succeeded',
+  }),
+}));
+vi.mock('../../../security-auto-analysis/src/auto-dismiss', () => ({
+  maybeAutoDismissCompletedAnalysis: async () => undefined,
+}));
+vi.mock('../../../security-auto-analysis/src/posthog', () => ({
+  trackSecurityAnalysisCompleted: async () => undefined,
+}));
+vi.mock('../../../security-auto-analysis/src/remediation', () => ({
+  maybeAdmitAutoRemediationForCompletedAnalysis: async () => undefined,
+  dispatchSecurityLifecycleEventForFinding: async () => undefined,
+}));
 
 const encoder = new TextEncoder();
 
@@ -88,6 +123,235 @@ describe('SessionIngestDO integration', () => {
       } finally {
         await stub.clear();
       }
+    });
+  });
+
+  describe('latest assistant result', () => {
+    it('uses only the newest assistant text in ingest order across stored part layouts', async () => {
+      const stub = getStub(kiloUserId, 'ses_assistant_result_fixture01');
+      await runInDurableObject(stub, (_instance, { storage }) => {
+        const rows: Array<[string, string, object, number]> = [
+          ['message/msg_old', 'message', { role: 'assistant' }, 1],
+          ['msg_old/part_old', 'part', { type: 'text', text: 'Older turn' }, 2],
+          ['message/msg_result', 'message', { role: 'assistant' }, 3],
+          ['part/msg_result/part_b', 'part', { type: 'text', text: 'result' }, 5],
+          ['msg_result/part_a', 'part', { type: 'text', text: 'Final ' }, 4],
+          ['message/msg_tool', 'message', { role: 'assistant' }, 6],
+          ['part/msg_tool/part_tool', 'part', { type: 'tool', text: 'Unrelated tool' }, 7],
+          ['message/msg_user', 'message', { role: 'user' }, 8],
+          ['part/msg_user/part_user', 'part', { type: 'text', text: 'Unrelated prompt' }, 9],
+          ['session_diff', 'session_diff', { patch: 'Unrelated workspace diff' }, 10],
+        ];
+        for (const [id, type, data, at] of rows) {
+          storage.sql.exec(
+            'INSERT INTO ingest_items (item_id, item_type, item_data, ingested_at) VALUES (?, ?, ?, ?)',
+            id,
+            type,
+            JSON.stringify(data),
+            at
+          );
+        }
+      });
+      await expect(stub.readLatestAssistantResult()).resolves.toEqual({
+        kind: 'value',
+        text: 'Final result',
+      });
+    });
+
+    it('reads the final answer without loading the offloaded tool result beside it', async () => {
+      const sessionId = 'ses_assistant_result_fixture03';
+      const stub = getStub(kiloUserId, sessionId);
+      const itemId = 'part/msg_result/part_tool';
+      const key = `items/${kiloUserId}/${sessionId}/${itemId}/1000`;
+      await env.SESSION_INGEST_R2.put(
+        key,
+        JSON.stringify({ type: 'tool', output: 'x'.repeat(2 * 1024 * 1024) })
+      );
+      try {
+        await stub.ingest(
+          [
+            { type: 'message', data: { id: 'msg_result', role: 'assistant' } },
+            { type: 'part', data: { id: 'part_tool', messageID: 'msg_result', type: 'other' } },
+            {
+              type: 'part',
+              data: {
+                id: 'part_text',
+                messageID: 'msg_result',
+                type: 'text',
+                text: 'Final result',
+              },
+            },
+          ],
+          kiloUserId,
+          sessionId,
+          1,
+          1000,
+          { [itemId]: key }
+        );
+        await expect(stub.readLatestAssistantResult()).resolves.toEqual({
+          kind: 'value',
+          text: 'Final result',
+        });
+      } finally {
+        await env.SESSION_INGEST_R2.delete(key);
+      }
+    });
+
+    it('recovers offloaded text whose kind was omitted by an earlier writer', async () => {
+      const sessionId = 'ses_assistant_result_fixture04';
+      const stub = getStub(kiloUserId, sessionId);
+      const itemId = 'part/msg_result/part_text';
+      const key = `items/${kiloUserId}/${sessionId}/${itemId}/1000`;
+      await env.SESSION_INGEST_R2.put(key, JSON.stringify({ type: 'text', text: 'Final result' }));
+      try {
+        await stub.ingest(
+          [
+            { type: 'message', data: { id: 'msg_older', role: 'assistant' } },
+            {
+              type: 'part',
+              data: { id: 'part_older', messageID: 'msg_older', type: 'text', text: 'Old' },
+            },
+            { type: 'message', data: { id: 'msg_result', role: 'assistant' } },
+            { type: 'part', data: { id: 'part_text', messageID: 'msg_result' } },
+          ],
+          kiloUserId,
+          sessionId,
+          1,
+          1000,
+          { [itemId]: key }
+        );
+        await expect(stub.readLatestAssistantResult()).resolves.toEqual({
+          kind: 'value',
+          text: 'Final result',
+        });
+      } finally {
+        await env.SESSION_INGEST_R2.delete(key);
+      }
+    });
+
+    it('uses the legacy transcript for an existing attempt with an oversized unclassified part', async () => {
+      const sessionId = 'ses_assistant_result_fixture05';
+      const stub = getStub(kiloUserId, sessionId);
+      const itemId = 'part/msg_result/part_large';
+      const key = `items/${kiloUserId}/${sessionId}/${itemId}/1000`;
+      const origin = SESSION_INGEST_PRODUCTION_ORIGIN;
+      const findingId = crypto.randomUUID();
+      const claim = crypto.randomUUID();
+      const cloudAgentSessionId = 'agent_fixture';
+      await env.SESSION_INGEST_R2.put(
+        key,
+        JSON.stringify({ id: 'part_large', type: 'tool', output: 'x'.repeat(2 * 1024 * 1024) })
+      );
+      try {
+        await stub.ingest(
+          [
+            { type: 'message', data: { id: 'msg_result', role: 'assistant' } },
+            { type: 'part', data: { id: 'part_large', messageID: 'msg_result' } },
+            {
+              type: 'part',
+              data: {
+                id: 'part_text',
+                messageID: 'msg_result',
+                type: 'text',
+                text: 'Final result',
+              },
+            },
+          ],
+          kiloUserId,
+          sessionId,
+          1,
+          1000,
+          { [itemId]: key }
+        );
+        await expect(stub.readLatestAssistantResult()).resolves.toEqual({ kind: 'unavailable' });
+        analysisCallbackFixture.getFinding.mockResolvedValue({
+          id: findingId,
+          session_id: cloudAgentSessionId,
+          cli_session_id: sessionId,
+          ignored_reason: null,
+          analysis_status: 'running',
+          analysis: { triggeredByUserId: kiloUserId, analyzedAt: new Date().toISOString() },
+        });
+        analysisCallbackFixture.getActiveClaim.mockResolvedValue(claim);
+        analysisCallbackFixture.getActor.mockResolvedValue({
+          id: kiloUserId,
+          api_token_pepper: null,
+        });
+        analysisCallbackFixture.settle.mockResolvedValue({ status: 'completed' });
+        const mintTokens = vi.fn(async () => {
+          throw new Error('Legacy results do not mint STS');
+        });
+        const fetchExport = vi.fn(async (url: string) => {
+          expect(url).toBe(`${origin}/api/session/${sessionId}/export`);
+          return new Response(await stub.getAllStream());
+        });
+        vi.stubGlobal('fetch', fetchExport);
+        const callbackEnv = {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          HYPERDRIVE: { connectionString: 'postgres://postgres@127.0.0.1:5432/postgres' },
+          ENVIRONMENT: 'development',
+          NEXTAUTH_SECRET: { get: async () => crypto.randomUUID() },
+          SESSION_INGEST_WORKER_URL: origin,
+          STS: { mintTokens },
+        } as unknown as Parameters<typeof finalizeCompletedAnalysisCallbackFromEnv>[0]['env'];
+        await expect(
+          finalizeCompletedAnalysisCallbackFromEnv({
+            env: callbackEnv,
+            findingId,
+            attemptToken: claim,
+            payload: {
+              sessionId,
+              cloudAgentSessionId,
+              kiloSessionId: sessionId,
+              executionId: 'exec_fixture',
+              status: 'completed',
+            },
+          })
+        ).resolves.toEqual({ status: 'completed-finalized' });
+        expect(analysisCallbackFixture.settle).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({
+            findingId,
+            attemptToken: claim,
+            outcome: {
+              type: 'completed',
+              analysis: expect.objectContaining({ rawMarkdown: 'Final result' }),
+            },
+          })
+        );
+        expect(fetchExport).toHaveBeenCalledOnce();
+        expect(mintTokens).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+        await env.SESSION_INGEST_R2.delete(key);
+      }
+    });
+
+    it('refuses an over-limit UTF-8 result rather than returning a partial or older turn', async () => {
+      const stub = getStub(kiloUserId, 'ses_assistant_result_fixture02');
+      await stub.ingest(
+        [
+          { type: 'message', data: { id: 'msg_older', role: 'assistant' } },
+          {
+            type: 'part',
+            data: { id: 'part_older', messageID: 'msg_older', type: 'text', text: 'Old' },
+          },
+          { type: 'message', data: { id: 'msg_later', role: 'assistant' } },
+          {
+            type: 'part',
+            data: {
+              id: 'part_later',
+              messageID: 'msg_later',
+              type: 'text',
+              text: 'é'.repeat(128 * 1024 + 1),
+            },
+          },
+        ],
+        kiloUserId,
+        'ses_assistant_result_fixture02',
+        1
+      );
+      await expect(stub.readLatestAssistantResult()).resolves.toEqual({ kind: 'too_large' });
     });
   });
 
@@ -785,6 +1049,7 @@ describe('SessionIngestDO integration', () => {
         ['msg_2', ['part_2']],
       ]);
       expect(cut.sessionDiff).toEqual([]);
+      expect(await stub.getAllStream('msg_9')).toBeNull();
 
       const full = JSON.parse(await stub.getAllStream().then(s => new Response(s).text()));
       expect(full.messages).toHaveLength(3);
@@ -1325,6 +1590,304 @@ describe('SessionIngestDO integration', () => {
       expect(await stub.readSessionDiff()).toEqual({ kind: 'value', files: [] });
     });
 
+    it('discards a diff that became organization content during the read before projection', async () => {
+      const sessionId = 'ses_diff_read_org_move_0000001';
+      const stub = getStub(kiloUserId, sessionId);
+      await stub.ingest(
+        [
+          { type: 'kilo_meta', data: { platform: 'cli' } },
+          { type: 'session_diff', orgId: null, data: [] },
+        ],
+        kiloUserId,
+        sessionId,
+        1,
+        1000,
+        undefined,
+        true
+      );
+      expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'value', files: [] });
+
+      await runInDurableObject(stub, async instance => {
+        const digest = crypto.subtle.digest.bind(crypto.subtle);
+        const delayedRead = vi
+          .spyOn(crypto.subtle, 'digest')
+          .mockImplementationOnce(async (...args) => {
+            await instance.ingest(
+              [
+                {
+                  type: 'kilo_meta',
+                  data: { platform: 'cli', orgId: '11111111-1111-4111-8111-111111111111' },
+                },
+              ],
+              kiloUserId,
+              sessionId,
+              1,
+              1001
+            );
+            return digest(...args);
+          });
+        try {
+          expect(await instance.readPersonalSessionDiff()).toBeNull();
+        } finally {
+          delayedRead.mockRestore();
+        }
+      });
+      expect(await stub.readPersonalSessionDiff()).toBeNull();
+      expect(await stub.readSessionDiff()).toEqual({ kind: 'value', files: [] });
+    });
+
+    it('returns a retryable result when another proven personal diff wins during a read', async () => {
+      const sessionId = 'ses_diff_read_replaced_000001';
+      const stub = getStub(kiloUserId, sessionId);
+      await stub.ingest(
+        [{ type: 'session_diff', orgId: null, data: [] }],
+        kiloUserId,
+        sessionId,
+        1,
+        1000,
+        undefined,
+        true
+      );
+
+      await runInDurableObject(stub, async instance => {
+        const digest = crypto.subtle.digest.bind(crypto.subtle);
+        const delayedRead = vi
+          .spyOn(crypto.subtle, 'digest')
+          .mockImplementationOnce(async (...args) => {
+            await instance.ingest(
+              [{ type: 'session_diff', orgId: null, data: [modifiedFile] }],
+              kiloUserId,
+              sessionId,
+              1,
+              1001,
+              undefined,
+              true
+            );
+            return digest(...args);
+          });
+        try {
+          expect(await instance.readPersonalSessionDiff()).toEqual({ kind: 'retryable_failure' });
+        } finally {
+          delayedRead.mockRestore();
+        }
+      });
+      expect(await stub.readPersonalSessionDiff()).toEqual({
+        kind: 'value',
+        files: [modifiedFile],
+      });
+    });
+
+    it('cannot publish a receipt after an equal-timestamp unmarked write of identical bytes', async () => {
+      const sessionId = 'ses_diff_read_receipt_0000001';
+      const stub = getStub(kiloUserId, sessionId);
+      await stub.ingest(
+        [{ type: 'session_diff', orgId: null, data: [] }],
+        kiloUserId,
+        sessionId,
+        1,
+        999,
+        undefined,
+        true
+      );
+      expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'value', files: [] });
+      const ingestedAt = Date.now();
+      const stored = await stub.ingest(
+        [{ type: 'session_diff', orgId: null, data: [modifiedFile] }],
+        kiloUserId,
+        sessionId,
+        1,
+        ingestedAt,
+        undefined,
+        { uploadKey: 'upload' }
+      );
+      if (!stored.accepted || !stored.personalDiff) throw new Error('missing queued diff receipt');
+      expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'retryable_failure' });
+      await stub.ingest(
+        [{ type: 'session_diff', data: [modifiedFile] }],
+        kiloUserId,
+        sessionId,
+        1,
+        ingestedAt
+      );
+      await stub.publishPersonalDiff(stored.personalDiff.receipt, stored.personalDiff.version);
+      expect(await stub.readPersonalSessionDiff()).toBeNull();
+      expect(await stub.readSessionDiff()).toEqual({ kind: 'value', files: [modifiedFile] });
+    });
+
+    it('stops presenting an abandoned pending proof and refuses to publish it later', async () => {
+      const sessionId = 'ses_diff_read_abandoned_000001';
+      const stub = getStub(kiloUserId, sessionId);
+      const stored = await stub.ingest(
+        [{ type: 'session_diff', orgId: null, data: [modifiedFile] }],
+        kiloUserId,
+        sessionId,
+        1,
+        Date.now(),
+        undefined,
+        { uploadKey: 'diff-upload' }
+      );
+      if (!stored.accepted || !stored.personalDiff) throw new Error('missing queued diff receipt');
+      expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'retryable_failure' });
+      await stub.abandonPendingPersonalDiff('status-upload');
+      expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'retryable_failure' });
+      await stub.abandonPendingPersonalDiff('diff-upload');
+      expect(await stub.readPersonalSessionDiff()).toBeNull();
+      await stub.publishPersonalDiff(stored.personalDiff.receipt, stored.personalDiff.version);
+      expect(await stub.readPersonalSessionDiff()).toBeNull();
+    });
+
+    async function expirePendingReceipt(stub: DurableObjectStub<SessionIngestDO>) {
+      await runInDurableObject(stub, async (_instance, state) => {
+        const [row] = [
+          ...state.storage.sql.exec<{ value: string }>(
+            "SELECT value FROM ingest_meta WHERE key = 'pendingPersonalDiffReceipt'"
+          ),
+        ];
+        const value = row?.value;
+        if (value === undefined) throw new Error('missing pending receipt');
+        const receiptEnd = value.indexOf(':', value.indexOf(':') + 1);
+        const receipt = value.slice(value.indexOf(':') + 1, receiptEnd);
+        const uploadKey = value.slice(receiptEnd + 1);
+        state.storage.sql.exec(
+          "UPDATE ingest_meta SET value = ? WHERE key = 'pendingPersonalDiffReceipt'",
+          `${Date.now() - 1}:${receipt}:${uploadKey}`
+        );
+      });
+    }
+
+    function pendingReceiptValue(stub: DurableObjectStub<SessionIngestDO>) {
+      return runInDurableObject(stub, async (_instance, state) => {
+        const [row] = [
+          ...state.storage.sql.exec<{ value: string | null }>(
+            "SELECT value FROM ingest_meta WHERE key = 'pendingPersonalDiffReceipt'"
+          ),
+        ];
+        return row?.value ?? null;
+      });
+    }
+
+    it('expires a pending proof that no delivery settles', async () => {
+      const sessionId = 'ses_diff_read_expired_0000001';
+      const stub = getStub(kiloUserId, sessionId);
+      const now = Date.now();
+      const stored = await stub.ingest(
+        [{ type: 'session_diff', orgId: null, data: [modifiedFile] }],
+        kiloUserId,
+        sessionId,
+        1,
+        now,
+        undefined,
+        { uploadKey: 'upload' }
+      );
+      if (!stored.accepted || !stored.personalDiff) throw new Error('missing queued diff receipt');
+      await expirePendingReceipt(stub);
+      expect(await stub.readPersonalSessionDiff()).toBeNull();
+
+      // A later delivery re-materializes the diff and starts a fresh window, so the queue can
+      // still certify the first materialization instead of dropping the only copy.
+      const retry = await stub.ingest(
+        [{ type: 'session_diff', orgId: null, data: [modifiedFile] }],
+        kiloUserId,
+        sessionId,
+        1,
+        now,
+        undefined,
+        { uploadKey: 'upload' }
+      );
+      if (!retry.accepted || !retry.personalDiff) throw new Error('missing retried receipt');
+      await stub.publishPersonalDiff(retry.personalDiff.receipt, retry.personalDiff.version);
+      expect(await stub.readPersonalSessionDiff()).toEqual({
+        kind: 'value',
+        files: [modifiedFile],
+      });
+    });
+
+    it('keeps the certified diff on exact redelivery after the original deadline', async () => {
+      const sessionId = 'ses_diff_read_exact_replay01';
+      const stub = getStub(kiloUserId, sessionId);
+      const now = Date.now();
+      const deliver = (uploadKey: string) =>
+        stub.ingest(
+          [{ type: 'session_diff', orgId: null, data: [modifiedFile] }],
+          kiloUserId,
+          sessionId,
+          1,
+          now,
+          undefined,
+          { uploadKey }
+        );
+      const stored = await deliver('upload');
+      if (!stored.accepted || !stored.personalDiff) throw new Error('missing queued diff receipt');
+      await stub.publishPersonalDiff(stored.personalDiff.receipt, stored.personalDiff.version);
+      await deliver('upload');
+      expect(await stub.readPersonalSessionDiff()).toEqual({
+        kind: 'value',
+        files: [modifiedFile],
+      });
+
+      const expiryOf = (value: string | null) =>
+        value === null ? null : value.slice(0, value.indexOf(':'));
+      await deliver('different-upload');
+      const first = await pendingReceiptValue(stub);
+      await deliver('different-upload');
+      expect(expiryOf(await pendingReceiptValue(stub))).toBe(expiryOf(first));
+      expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'retryable_failure' });
+    });
+
+    it('never presents a receipt with no valid deadline as pending', async () => {
+      const stub = getStub(kiloUserId, 'ses_diff_read_undated_0000001');
+      await runInDurableObject(stub, async (instance, state) => {
+        state.storage.sql.exec(
+          'INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
+          'pendingPersonalDiffReceipt',
+          'invalid:receipt:upload'
+        );
+        expect(await instance.readPersonalSessionDiff()).toBeNull();
+      });
+    });
+
+    it('never serves an unproven diff committed before a later chunk reports the organization', async () => {
+      const sessionId = 'ses_diff_read_org_later_000001';
+      const stub = getStub(kiloUserId, sessionId);
+      await stub.ingest(
+        [
+          { type: 'kilo_meta', data: { platform: 'cli' } },
+          { type: 'session_diff', orgId: null, data: [] },
+        ],
+        kiloUserId,
+        sessionId,
+        1,
+        1000,
+        undefined,
+        true
+      );
+      expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'value', files: [] });
+
+      await stub.ingest(
+        [{ type: 'session_diff', data: [modifiedFile] }],
+        kiloUserId,
+        sessionId,
+        1,
+        1001
+      );
+      expect(await stub.readSessionDiff()).toEqual({ kind: 'value', files: [modifiedFile] });
+      expect(await stub.readPersonalSessionDiff()).toBeNull();
+
+      await stub.ingest(
+        [
+          {
+            type: 'kilo_meta',
+            data: { platform: 'cli', orgId: '11111111-1111-4111-8111-111111111111' },
+          },
+        ],
+        kiloUserId,
+        sessionId,
+        1,
+        1001
+      );
+      expect(await stub.readPersonalSessionDiff()).toBeNull();
+    });
+
     it('reads the latest diff, drops patchless historical entries and unknown keys', async () => {
       const sessionId = 'ses_diff_read_value_00000000001';
       const stub = getStub(kiloUserId, sessionId);
@@ -1376,11 +1939,21 @@ describe('SessionIngestDO integration', () => {
         r2Key,
         JSON.stringify([{ ...modifiedFile, patch: 'x'.repeat(MAX_SESSION_DIFF_READ_BYTES) }])
       );
-      await stub.ingest([{ type: 'session_diff', data: [] }], kiloUserId, sessionId, 1, 1000, {
-        session_diff: r2Key,
-      });
+      await stub.ingest(
+        [{ type: 'session_diff', orgId: null, data: [] }],
+        kiloUserId,
+        sessionId,
+        1,
+        1000,
+        { session_diff: r2Key },
+        true
+      );
 
       expect(await stub.readSessionDiff()).toEqual({
+        kind: 'too_large',
+        maximumBytes: MAX_SESSION_DIFF_READ_BYTES,
+      });
+      expect(await stub.readPersonalSessionDiff()).toEqual({
         kind: 'too_large',
         maximumBytes: MAX_SESSION_DIFF_READ_BYTES,
       });
@@ -1840,6 +2413,437 @@ describe('SessionIngestDO integration', () => {
       });
 
       expect(rowsRead).toBeLessThan(100);
+    });
+
+    it('hydrates compact inline parts without per-part SQLite reads', async () => {
+      const messageFor = (sessionId: string, id: string) => ({
+        id,
+        sessionID: sessionId,
+        role: 'user' as const,
+        time: { created: 100 },
+        agent: 'build',
+        model: { providerID: 'provider', modelID: 'model' },
+      });
+      const partFor = (sessionId: string, messageId: string, id: string, text: string) => ({
+        id,
+        sessionID: sessionId,
+        messageID: messageId,
+        type: 'text',
+        text,
+      });
+
+      async function seedAndCount(
+        sessionId: string,
+        parts: Array<{
+          id: string;
+          sessionID: string;
+          messageID: string;
+          type: string;
+          text: string;
+        }>
+      ) {
+        const stub = getStub(kiloUserId, sessionId);
+        const info = messageFor(sessionId, 'msg_compact');
+        await stub.ingest(
+          [
+            { type: 'message' as const, data: info },
+            ...parts.map(data => ({ type: 'part' as const, data })),
+          ],
+          kiloUserId,
+          sessionId,
+          1
+        );
+        const counted = await runInDurableObject(stub, async (instance, state) => {
+          const sqlStorage: SqlStorage = Object.getPrototypeOf(state.storage.sql);
+          const exec = sqlStorage.exec;
+          let sqlExecutions = 0;
+          sqlStorage.exec = function (this: SqlStorage, ...args: Parameters<SqlStorage['exec']>) {
+            sqlExecutions += 1;
+            return exec.apply(this, args);
+          };
+          try {
+            const result = await instance.readKiloSdkMessages({ limit: 1 });
+            return { result, sqlExecutions };
+          } finally {
+            sqlStorage.exec = exec;
+          }
+        });
+        return { ...counted, info };
+      }
+
+      const oneSessionId = 'ses_sdk_page_compact_one_000001';
+      const onePart = [partFor(oneSessionId, 'msg_compact', 'prt_000', 'one')];
+      const one = await seedAndCount(oneSessionId, onePart);
+      expect(one.result).toEqual({
+        messages: [{ info: one.info, parts: onePart }],
+        nextCursor: null,
+        omittedItemCount: 0,
+      });
+
+      const manySessionId = 'ses_sdk_page_compact_many_000001';
+      const manyParts = Array.from({ length: 32 }, (_, index) => {
+        const id = `prt_${String(index).padStart(3, '0')}`;
+        const text =
+          index === 0
+            ? 'é'.repeat(100)
+            : index === 1
+              ? 'é'.repeat(600)
+              : index === 2
+                ? 'x'.repeat(1100)
+                : `part-${index}`;
+        return partFor(manySessionId, 'msg_compact', id, text);
+      });
+      // The first part fits the 1 KiB ceiling in UTF-8 bytes; the second fits in
+      // characters but not bytes, and the third exceeds it either way.
+      expect(encoder.encode(JSON.stringify(manyParts[0])).byteLength).toBeLessThanOrEqual(1024);
+      expect(JSON.stringify(manyParts[1]).length).toBeLessThanOrEqual(1024);
+      expect(encoder.encode(JSON.stringify(manyParts[1])).byteLength).toBeGreaterThan(1024);
+      expect(encoder.encode(JSON.stringify(manyParts[2])).byteLength).toBeGreaterThan(1024);
+      const many = await seedAndCount(manySessionId, manyParts);
+      expect(many.result).toEqual({
+        messages: [{ info: many.info, parts: manyParts }],
+        nextCursor: null,
+        omittedItemCount: 0,
+      });
+      // Only the two over-ceiling parts keep their point reads; the other 29 added
+      // parts must not add a SQLite execution each.
+      expect(many.sqlExecutions - one.sqlExecutions).toBe(2);
+
+      const freshSessionId = 'ses_sdk_page_compact_fresh_00001';
+      const freshStub = getStub(kiloUserId, freshSessionId);
+      const freshInfo = messageFor(freshSessionId, 'msg_compact_fresh');
+      const r2Part = partFor(freshSessionId, freshInfo.id, 'prt_000', 'from r2');
+      const stalePart = partFor(freshSessionId, freshInfo.id, 'prt_001', 'stale inline');
+      const freshPart = { ...stalePart, text: 'fresh inline' };
+      const r2Key = `items/${freshSessionId}/compact-r2-part`;
+      try {
+        await env.SESSION_INGEST_R2.put(r2Key, JSON.stringify(r2Part));
+        await freshStub.ingest(
+          [
+            { type: 'message' as const, data: freshInfo },
+            { type: 'part' as const, data: r2Part },
+            { type: 'part' as const, data: stalePart },
+          ],
+          kiloUserId,
+          freshSessionId,
+          1,
+          1000,
+          { [`part/${freshInfo.id}/${r2Part.id}`]: r2Key }
+        );
+        const fresh = await runInDurableObject(freshStub, async (instance, state) => {
+          const originalEnv: unknown = Reflect.get(instance, 'env');
+          if (typeof originalEnv !== 'object' || originalEnv === null) {
+            throw new Error('Expected Durable Object env binding');
+          }
+          const bucket = env.SESSION_INGEST_R2;
+          let replaced = false;
+          Object.defineProperty(instance, 'env', {
+            value: {
+              ...originalEnv,
+              SESSION_INGEST_R2: {
+                head: async (key: string) => {
+                  if (key === r2Key && !replaced) {
+                    replaced = true;
+                    state.storage.sql.exec(
+                      'UPDATE ingest_items SET item_data = ? WHERE item_id = ?',
+                      JSON.stringify(freshPart),
+                      `part/${freshInfo.id}/${freshPart.id}`
+                    );
+                  }
+                  return bucket.head(key);
+                },
+                get: (key: string) => bucket.get(key),
+              },
+            },
+            configurable: true,
+          });
+          try {
+            const result = await instance.readKiloSdkMessages({ limit: 1 });
+            return { result, replaced };
+          } finally {
+            Object.defineProperty(instance, 'env', {
+              value: originalEnv,
+              configurable: true,
+            });
+          }
+        });
+        expect(fresh.replaced).toBe(true);
+        expect(fresh.result).toEqual({
+          messages: [{ info: freshInfo, parts: [r2Part, freshPart] }],
+          nextCursor: null,
+          omittedItemCount: 0,
+        });
+      } finally {
+        await env.SESSION_INGEST_R2.delete(r2Key);
+      }
+    });
+
+    it('reads compact inline message infos without per-message SQLite body reads', async () => {
+      const messageFor = (sessionId: string, id: string, created: number, system = '') => ({
+        id,
+        sessionID: sessionId,
+        role: 'user' as const,
+        time: { created },
+        agent: 'build',
+        model: { providerID: 'provider', modelID: 'model' },
+        system,
+      });
+      type CompactInfo = {
+        id: string;
+        sessionID: string;
+        role: 'user';
+        time: { created: number };
+        agent: string;
+        model: { providerID: string; modelID: string };
+        system: string;
+      };
+
+      async function seedAndCount(sessionId: string, infos: CompactInfo[]) {
+        const stub = getStub(kiloUserId, sessionId);
+        await stub.ingest(
+          infos.map(data => ({ type: 'message' as const, data })),
+          kiloUserId,
+          sessionId,
+          1
+        );
+        return { stub, ...(await countRead(stub, { limit: infos.length })) };
+      }
+
+      async function countRead(
+        stub: DurableObjectStub<SessionIngestDO>,
+        params: { limit: number; before?: string }
+      ) {
+        return runInDurableObject(stub, async (instance, state) => {
+          const sqlStorage: SqlStorage = Object.getPrototypeOf(state.storage.sql);
+          const exec = sqlStorage.exec;
+          let sqlExecutions = 0;
+          sqlStorage.exec = function (this: SqlStorage, ...args: Parameters<SqlStorage['exec']>) {
+            sqlExecutions += 1;
+            return exec.apply(this, args);
+          };
+          try {
+            const result = await instance.readKiloSdkMessages(params);
+            return { result, sqlExecutions };
+          } finally {
+            sqlStorage.exec = exec;
+          }
+        });
+      }
+
+      const oneSessionId = 'ses_sdk_page_cinfo_one_00000001';
+      const oneInfos = [messageFor(oneSessionId, 'msg_cinfo_000', 100)];
+      const one = await seedAndCount(oneSessionId, oneInfos);
+      expect(one.result).toEqual({
+        messages: [{ info: oneInfos[0], parts: [] }],
+        nextCursor: null,
+        omittedItemCount: 0,
+      });
+
+      const manySessionId = 'ses_sdk_page_cinfo_many_0000001';
+      const manyInfos = Array.from({ length: 32 }, (_, index) =>
+        messageFor(manySessionId, `msg_cinfo_${String(index).padStart(3, '0')}`, 100 + index)
+      );
+      const many = await seedAndCount(manySessionId, manyInfos);
+      expect(many.result).toEqual({
+        messages: manyInfos.map(info => ({ info, parts: [] })),
+        nextCursor: null,
+        omittedItemCount: 0,
+      });
+      // Each additional compact message adds only its part-range read, not a body point read.
+      expect(many.sqlExecutions - one.sqlExecutions).toBe(31);
+
+      const mixedSessionId = 'ses_sdk_page_cinfo_mixed_000001';
+      const mixedInfos = Array.from({ length: 32 }, (_, index) => {
+        const system =
+          index === 0
+            ? 'é'.repeat(100)
+            : index === 1
+              ? 'é'.repeat(450)
+              : index === 2
+                ? 'x'.repeat(1100)
+                : '';
+        return messageFor(
+          mixedSessionId,
+          `msg_cinfo_${String(index).padStart(3, '0')}`,
+          100 + index,
+          system
+        );
+      });
+      // The first message fits the 1 KiB ceiling in UTF-8 bytes; the second fits in
+      // characters but not bytes, and the third exceeds it either way.
+      expect(encoder.encode(JSON.stringify(mixedInfos[0])).byteLength).toBeLessThanOrEqual(1024);
+      expect(JSON.stringify(mixedInfos[1]).length).toBeLessThanOrEqual(1024);
+      expect(encoder.encode(JSON.stringify(mixedInfos[1])).byteLength).toBeGreaterThan(1024);
+      expect(encoder.encode(JSON.stringify(mixedInfos[2])).byteLength).toBeGreaterThan(1024);
+      const mixed = await seedAndCount(mixedSessionId, mixedInfos);
+      expect(mixed.result).toEqual({
+        messages: mixedInfos.map(info => ({ info, parts: [] })),
+        nextCursor: null,
+        omittedItemCount: 0,
+      });
+      // Only the two over-ceiling messages keep their body point reads.
+      expect(mixed.sqlExecutions - many.sqlExecutions).toBe(2);
+
+      const latestPage = await countRead(many.stub, { limit: 10 });
+      expect(latestPage.result.messages.map(entry => entry.info.id)).toEqual(
+        manyInfos.slice(22).map(info => info.id)
+      );
+      expect(latestPage.result.nextCursor).toBeTruthy();
+      const earlierPage = await countRead(many.stub, {
+        limit: 22,
+        before: latestPage.result.nextCursor!,
+      });
+      expect(earlierPage.result.messages.map(entry => entry.info.id)).toEqual(
+        manyInfos.slice(0, 22).map(info => info.id)
+      );
+      expect(earlierPage.result.nextCursor).toBeNull();
+      expect(
+        [...earlierPage.result.messages, ...latestPage.result.messages].map(entry => entry.info.id)
+      ).toEqual(manyInfos.map(info => info.id));
+    });
+
+    it('reloads compact message infos after R2 reads and follows replaced R2 references', async () => {
+      const messageFor = (sessionId: string, id: string, created: number, system = '') => ({
+        id,
+        sessionID: sessionId,
+        role: 'user' as const,
+        time: { created },
+        agent: 'build',
+        model: { providerID: 'provider', modelID: 'model' },
+        system,
+      });
+
+      async function readWithHeadHook(
+        stub: DurableObjectStub<SessionIngestDO>,
+        limit: number,
+        onHead: (state: DurableObjectState, key: string) => void
+      ) {
+        return runInDurableObject(stub, async (instance, state) => {
+          const originalEnv: unknown = Reflect.get(instance, 'env');
+          if (typeof originalEnv !== 'object' || originalEnv === null) {
+            throw new Error('Expected Durable Object env binding');
+          }
+          const bucket = env.SESSION_INGEST_R2;
+          let hooked = false;
+          Object.defineProperty(instance, 'env', {
+            value: {
+              ...originalEnv,
+              SESSION_INGEST_R2: {
+                head: async (key: string) => {
+                  if (!hooked) {
+                    hooked = true;
+                    onHead(state, key);
+                  }
+                  return bucket.head(key);
+                },
+                get: (key: string) => bucket.get(key),
+              },
+            },
+            configurable: true,
+          });
+          try {
+            const result = await instance.readKiloSdkMessages({ limit });
+            return { result, hooked };
+          } finally {
+            Object.defineProperty(instance, 'env', {
+              value: originalEnv,
+              configurable: true,
+            });
+          }
+        });
+      }
+
+      const freshSessionId = 'ses_sdk_page_cinfo_fresh_000001';
+      const freshStub = getStub(kiloUserId, freshSessionId);
+      const staleInfo = messageFor(freshSessionId, 'msg_cinfo_old', 100, 'stale inline');
+      const freshInfo = { ...staleInfo, system: 'fresh inline' };
+      const r2Info = messageFor(freshSessionId, 'msg_cinfo_r2', 200, 'from r2');
+      const r2Key = `items/${freshSessionId}/compact-r2-message`;
+      try {
+        await env.SESSION_INGEST_R2.put(r2Key, JSON.stringify(r2Info));
+        await freshStub.ingest(
+          [{ type: 'message' as const, data: staleInfo }],
+          kiloUserId,
+          freshSessionId,
+          1
+        );
+        await freshStub.ingest(
+          [{ type: 'message' as const, data: r2Info }],
+          kiloUserId,
+          freshSessionId,
+          1,
+          1000,
+          { [`message/${r2Info.id}`]: r2Key }
+        );
+        const fresh = await readWithHeadHook(freshStub, 2, (state, key) => {
+          if (key !== r2Key) throw new Error('Expected the R2-backed message head');
+          state.storage.sql.exec(
+            'UPDATE ingest_items SET item_data = ? WHERE item_id = ?',
+            JSON.stringify(freshInfo),
+            `message/${freshInfo.id}`
+          );
+        });
+        expect(fresh.hooked).toBe(true);
+        expect(fresh.result).toEqual({
+          messages: [
+            { info: freshInfo, parts: [] },
+            { info: r2Info, parts: [] },
+          ],
+          nextCursor: null,
+          omittedItemCount: 0,
+        });
+      } finally {
+        await env.SESSION_INGEST_R2.delete(r2Key);
+      }
+
+      const replacedSessionId = 'ses_sdk_page_cinfo_replaced_0001';
+      const replacedStub = getStub(kiloUserId, replacedSessionId);
+      const replacedInfo = messageFor(replacedSessionId, 'msg_cinfo_replaced', 100, 'current r2');
+      const missingKey = `items/${replacedSessionId}/missing-old-message`;
+      const currentKey = `items/${replacedSessionId}/current-new-message`;
+      try {
+        await env.SESSION_INGEST_R2.put(currentKey, JSON.stringify(replacedInfo));
+        await replacedStub.ingest(
+          [{ type: 'message' as const, data: replacedInfo }],
+          kiloUserId,
+          replacedSessionId,
+          1,
+          1000,
+          { [`message/${replacedInfo.id}`]: missingKey }
+        );
+        const replaced = await readWithHeadHook(replacedStub, 1, (state, key) => {
+          if (key !== missingKey) throw new Error('Expected the stale R2 reference head');
+          state.storage.sql.exec(
+            'UPDATE ingest_items SET item_data_r2_key = ? WHERE item_id = ?',
+            currentKey,
+            `message/${replacedInfo.id}`
+          );
+        });
+        expect(replaced.hooked).toBe(true);
+        expect(replaced.result).toEqual({
+          messages: [{ info: replacedInfo, parts: [] }],
+          nextCursor: null,
+          omittedItemCount: 0,
+        });
+      } finally {
+        await env.SESSION_INGEST_R2.delete(currentKey);
+      }
+
+      const missingSessionId = 'ses_sdk_page_cinfo_missing_00001';
+      const missingStub = getStub(kiloUserId, missingSessionId);
+      const missingInfo = messageFor(missingSessionId, 'msg_cinfo_missing', 100);
+      await missingStub.ingest(
+        [{ type: 'message' as const, data: missingInfo }],
+        kiloUserId,
+        missingSessionId,
+        1,
+        1000,
+        { [`message/${missingInfo.id}`]: `items/${missingSessionId}/missing-message` }
+      );
+      await expect(missingStub.readKiloSdkMessages({ limit: 1 })).resolves.toEqual({
+        kind: 'retryable_failure',
+        phase: 'message_scan',
+      });
     });
 
     it('clamps oversized direct DO page requests to the shared positive page maximum', async () => {
@@ -2486,6 +3490,138 @@ describe('SessionIngestDO integration', () => {
             type: 'text',
             text: 'contradictory identity',
           })
+        );
+      });
+
+      await expect(stub.readKiloSdkMessages({ limit: 1 })).resolves.toEqual({
+        kind: 'invalid_data',
+      });
+    });
+
+    it('serves a stored native display part instead of failing the page as invalid_data', async () => {
+      const sessionId = 'ses_sdk_page_native_part_0000001';
+      const stub = getStub(kiloUserId, sessionId);
+      const info = {
+        id: 'msg_native',
+        sessionID: sessionId,
+        role: 'user' as const,
+        time: { created: 100 },
+        agent: 'build',
+        model: { providerID: 'provider', modelID: 'model' },
+      };
+      // Persistence stores a part under `id` + `messageID` only, and the native
+      // v2 display projection keeps its own id family: the message id plus the
+      // display suffix. Neither family may turn the whole page into invalid_data.
+      const part = {
+        id: 'msg_native_000001',
+        messageID: info.id,
+        type: 'text',
+        text: 'native display',
+      };
+      await stub.ingest([{ type: 'message', data: info }], kiloUserId, sessionId, 1);
+      await runInDurableObject(stub, async (_instance, state) => {
+        state.storage.sql.exec(
+          'INSERT INTO ingest_items (item_id, item_type, item_data) VALUES (?, ?, ?)',
+          `part/${info.id}/${part.id}`,
+          'part',
+          JSON.stringify(part)
+        );
+      });
+
+      await expect(stub.readKiloSdkMessages({ limit: 1 })).resolves.toEqual({
+        messages: [{ info, parts: [part] }],
+        nextCursor: null,
+        omittedItemCount: 0,
+      });
+    });
+
+    it('counts a native display part when later-shell rows are counted instead of hydrated', async () => {
+      const sessionId = 'ses_sdk_page_native_count_000001';
+      const stub = getStub(kiloUserId, sessionId);
+      const message = (id: string, created: number) => ({
+        id,
+        sessionID: sessionId,
+        role: 'user' as const,
+        time: { created },
+        agent: 'build',
+        model: { providerID: 'provider', modelID: 'model' },
+      });
+      const older = message('msg_100_older_parts', 100);
+      const newest = message('msg_200_newest_parts', 200);
+      // Enough part bytes on the newest message to exhaust the aggregate budget, so the older
+      // message's parts are only counted (the `partHydrationStopped` branch) and never hydrated.
+      const newestParts = [
+        'prt_200_first',
+        'prt_300_second',
+        'prt_400_third',
+        'prt_500_fourth',
+        'prt_600_fifth',
+        'prt_700_sixth',
+      ].map(id => ({
+        id,
+        sessionID: sessionId,
+        messageID: newest.id,
+        type: 'text' as const,
+        text: 'x'.repeat(1536 * 1024),
+      }));
+      const olderPart = {
+        id: 'msg_100_older_parts_000001',
+        messageID: older.id,
+        type: 'text' as const,
+        text: 'native display child of the counted shell',
+      };
+      await stub.ingest(
+        [
+          { type: 'message', data: older },
+          { type: 'part' as const, data: olderPart },
+          { type: 'message', data: newest },
+          ...newestParts.map(data => ({ type: 'part' as const, data })),
+        ],
+        kiloUserId,
+        sessionId,
+        1
+      );
+
+      const page = await stub.readKiloSdkMessages({ limit: 2 });
+      expect(page.messages.map(entry => entry.info.id)).toEqual([older.id, newest.id]);
+      expect(page.messages[0].parts).toEqual([]);
+      expect(page.messages[1].parts.map(part => part.id)).toEqual([
+        'prt_200_first',
+        'prt_300_second',
+        'prt_400_third',
+        'prt_500_fourth',
+        'prt_600_fifth',
+      ]);
+      expect(page.omittedItemCount).toBe(2);
+      expect(page.nextCursor).toBeNull();
+    });
+
+    it('returns invalid_data for a native display part id that names another message', async () => {
+      const sessionId = 'ses_sdk_page_native_foreign_0001';
+      const stub = getStub(kiloUserId, sessionId);
+      const info = {
+        id: 'msg_native',
+        sessionID: sessionId,
+        role: 'user' as const,
+        time: { created: 100 },
+        agent: 'build',
+        model: { providerID: 'provider', modelID: 'model' },
+      };
+      // The stored item id puts the part under this message, but the native display id names
+      // another one. The client contract rejects that pair, so the DO must not serve it.
+      const part = {
+        id: 'msg_other_000001',
+        messageID: info.id,
+        type: 'text',
+        text: 'native display naming another message',
+      };
+      await stub.ingest([{ type: 'message', data: info }], kiloUserId, sessionId, 1);
+      await runInDurableObject(stub, async (_instance, state) => {
+        state.storage.sql.exec(
+          'INSERT INTO ingest_items (item_id, item_type, item_data) VALUES (?, ?, ?)',
+          `part/${info.id}/${part.id}`,
+          'part',
+          JSON.stringify(part)
         );
       });
 
@@ -3338,6 +4474,45 @@ describe('SessionIngestDO integration', () => {
       expect(result.changes.find(c => c.name === 'orgId')?.value).toBe(
         '11111111-1111-1111-1111-111111111111'
       );
+    });
+  });
+
+  describe('live summary state', () => {
+    it('derives the list step target from the CLI filePath key', async () => {
+      const suffix = crypto.randomUUID().replaceAll('-', '');
+      const liveUserId = `usr_live_list_${suffix}`;
+      const sessionId = `ses_${suffix.slice(0, 26)}`;
+      const stub = getStub(liveUserId, sessionId);
+
+      await stub.ingest(
+        [
+          { type: 'session_open', data: {} },
+          { type: 'message', data: { id: 'msg_list_1', role: 'assistant', content: '' } },
+          {
+            type: 'part',
+            data: {
+              id: 'p_list_1',
+              messageID: 'msg_list_1',
+              type: 'tool',
+              tool: 'list',
+              state: { status: 'running', input: { filePath: '/repo/src/index.ts' } },
+            },
+          },
+        ],
+        liveUserId,
+        sessionId,
+        1
+      );
+
+      await runInDurableObject(stub, async (_instance, state) => {
+        const [row] = [
+          ...state.storage.sql.exec<{ value: string }>(
+            'SELECT value FROM ingest_meta WHERE key = ?',
+            'liveSummaryState'
+          ),
+        ];
+        expect(JSON.parse(row.value).step).toEqual({ verb: 'searching', target: 'index.ts' });
+      });
     });
   });
 

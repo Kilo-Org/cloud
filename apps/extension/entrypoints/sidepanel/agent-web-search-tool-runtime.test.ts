@@ -1,5 +1,6 @@
+/* eslint-disable sort-keys -- each context mirrors the executor's documented fields */
 import { describe, expect, it, vi } from 'vitest';
-import type { FetchLike } from '@/src/shared/auth';
+import type { FetchLike } from '@/src/shared/kilo-api-url';
 import {
   createWebSearchExecutor,
   executeWebSearchToolCall,
@@ -14,7 +15,7 @@ const context = (fetchMock: FetchLike) => ({
   apiBaseUrl: 'https://app.kilo.ai',
   fetch: fetchMock,
   organizationId: 'org-1',
-  token: 'token-1',
+  getToken: () => Promise.resolve('token-1'),
 });
 
 describe('web search tool runtime', () => {
@@ -62,6 +63,41 @@ describe('web search tool runtime', () => {
         'x-kilocode-organizationid': 'org-1',
       },
       method: 'POST',
+    });
+  });
+
+  it('accepts nullable result fields and omits them from the compact output', async () => {
+    const fetchMock = vi.fn<FetchLike>().mockResolvedValue(
+      jsonResponse(200, {
+        results: [
+          {
+            publishedDate: null,
+            text: null,
+            title: null,
+            url: 'https://example.org/nullable',
+          },
+          {
+            publishedDate: '2020-01-01',
+            text: 'ok',
+            title: '',
+            url: 'https://example.org/empty-title',
+          },
+        ],
+      })
+    );
+
+    const result = await executeWebSearchToolCall(webSearchCall('nullable'), {
+      ...context(fetchMock),
+    });
+
+    expect(result).toStrictEqual({
+      ok: true,
+      value: {
+        results: [
+          { url: 'https://example.org/nullable' },
+          { publishedDate: '2020-01-01', text: 'ok', url: 'https://example.org/empty-title' },
+        ],
+      },
     });
   });
 

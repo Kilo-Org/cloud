@@ -13,10 +13,10 @@
  * so settle-plus-outbox is atomic, and ONLY the helpers in this file insert
  * `analytics_event_outbox` rows (grep-enforced invariant).
  *
- * Retention: rows expire `LEDGER_RETENTION_DAYS` (30) after `admitted_at`. An
- * expired row (any status) is deleted and re-admitted by the next admit.
+ * Retention defaults to `LEDGER_RETENTION_DAYS` (30) after `admitted_at`.
+ * An expired row can be deleted and re-admitted by the next admit.
  * `canonical_result` is bounded at `MAX_CANONICAL_RESULT_BYTES` (4096)
- * serialized bytes; the settle helper rejects larger payloads.
+ * serialized bytes.
  *
  * Event identity: a definitive outbox `event_uuid` is a deterministic UUIDv5
  * of `` `${ledger_row_id}:${event_name}` ``. An ambiguous phase adds the
@@ -41,7 +41,7 @@ import {
 
 // ----- constants -----------------------------------------------------------
 
-/** Ledger rows are retained 30 days after admission (the dedupe window). */
+/** Default retention in days after admission (the dedupe window). */
 export const LEDGER_RETENTION_DAYS = 30;
 
 /** `canonical_result` is bounded at 4096 serialized bytes (DEC-01). */
@@ -62,6 +62,7 @@ export const OPERATION_DOMAINS = [
   'code_review',
   'purchase',
   'admin_kiloclaw_stripe_renewals',
+  'sandbox_v1',
 ] as const;
 export type OperationDomain = (typeof OPERATION_DOMAINS)[number];
 
@@ -111,6 +112,13 @@ export class OutboxEventValidationError extends Error {
   }
 }
 
+export class SandboxClaimError extends Error {
+  constructor(readonly code: 'claim_token_required' | 'claim_token_reused') {
+    super(code);
+    this.name = 'SandboxClaimError';
+  }
+}
+
 // ----- input / output types ---------------------------------------------------
 
 export type AdmitOperationInput = {
@@ -120,15 +128,23 @@ export type AdmitOperationInput = {
   orgId?: string | null;
   domain: OperationDomain;
   intent: string;
-  /** Client-generated UUID, stable across retries of one user intent. */
+  /** Stable key for retries of one user intent. */
   operationKey: string;
   /** Domain resource identity (for example `owner/repo#number`). Never analytics. */
   resourceKey?: string | null;
   taxonomy: OperationTaxonomy;
   /** Lease duration for the `admitted` claim, in seconds. */
   leaseSeconds: number;
+  /** Retention from first admission, in seconds. Defaults to 30 days. */
+  retentionSeconds?: number;
   /** Canonical data written atomically with a newly admitted row. */
   initialCanonicalResult?: Record<string, unknown> | null;
+  /** Check a field on an existing live row before classifying or claiming it. */
+  expectedCanonicalField?: { key: string; value: string };
+  /** Re-admit a failed operation without changing its retention deadline. */
+  retryFailed?: boolean;
+  /** New token for this attempt. Required for sandbox_v1. Pass it back when marking or settling. */
+  claimToken?: string;
 };
 
 export type AdmitOperationResult =
@@ -138,6 +154,7 @@ export type AdmitOperationResult =
   | { admission: 'takeover'; row: OperationLedgerRow }
   | { admission: 'duplicate_reconcile_pending'; row: OperationLedgerRow }
   | { admission: 'duplicate_reconcile_in_progress'; row: OperationLedgerRow }
+  | { admission: 'canonical_mismatch'; row: OperationLedgerRow }
   /**
    * The live row for this identity was admitted in a different organization
    * scope, so it belongs to a different operation. No row is returned.
@@ -156,6 +173,8 @@ export type OutboxEventInput = {
 
 export type SettleOperationInput = {
   rowId: string;
+  /** Current claim token, required for sandbox_v1 rows. */
+  expectedClaimToken?: string;
   status: TerminalOperationStatus;
   outcomeCode?: string | null;
   canonicalResult?: Record<string, unknown> | null;
@@ -168,6 +187,8 @@ export type SettleOperationResult =
 
 export type MarkReconcilePendingInput = {
   rowId: string;
+  /** Current claim token, required for sandbox_v1 rows. */
+  expectedClaimToken?: string;
   outboxEvent?: OutboxEventInput | null;
 };
 
@@ -197,9 +218,16 @@ async function runInTransaction<T>(
  */
 function mergeCanonicalResult(
   row: OperationLedgerRow,
-  patch: Record<string, unknown> | null | undefined
+  patch: Record<string, unknown> | null | undefined,
+  claimToken?: string
 ): Record<string, unknown> {
   const merged = { ...(row.canonical_result ?? {}), ...(patch ?? {}) };
+  if (claimToken !== undefined) {
+    merged._claimToken = claimToken;
+  } else if (row.domain === 'sandbox_v1' && '_claimToken' in merged) {
+    // Only claim admission can change the fence.
+    merged._claimToken = row.canonical_result?._claimToken;
+  }
   assertCanonicalResultSize(merged);
   return merged;
 }
@@ -213,8 +241,71 @@ function assertCanonicalResultSize(result: Record<string, unknown>): void {
 
 // ----- admission ----------------------------------------------------------------
 
+type ClaimWriteAction =
+  | 'settle'
+  | 'mark_reconcile_pending'
+  | 'record_progress'
+  | 'record_acceptance';
+
+function logSandboxLedgerRefusal(
+  action: 'admit' | ClaimWriteAction,
+  reason: SandboxClaimError['code'] | 'claim_token_mismatch' | 'canonical_mismatch'
+): void {
+  console.warn({ event: 'sandbox_v1_ledger_refused', action, reason });
+}
+
+function canWriteClaimedOperation(
+  row: OperationLedgerRow,
+  expectedClaimToken: string | undefined,
+  action: ClaimWriteAction
+): boolean {
+  const storedToken = row.canonical_result?._claimToken;
+  if (row.domain !== 'sandbox_v1') {
+    return expectedClaimToken === undefined || expectedClaimToken === storedToken;
+  }
+  if (!expectedClaimToken?.trim()) {
+    logSandboxLedgerRefusal(action, 'claim_token_required');
+    return false;
+  }
+  if (expectedClaimToken !== storedToken) {
+    logSandboxLedgerRefusal(action, 'claim_token_mismatch');
+    return false;
+  }
+  return true;
+}
+
+export function formatSandboxV1OperationKey(parts: {
+  orgId: string | null;
+  operation: string;
+  parentId?: string;
+  idempotencyKey: string;
+}): string {
+  return JSON.stringify([
+    parts.orgId ?? '',
+    parts.operation,
+    parts.parentId ?? '',
+    parts.idempotencyKey,
+  ]);
+}
+
+function claimedCanonicalResult(
+  row: OperationLedgerRow,
+  claimToken: string | undefined
+): Record<string, unknown> | undefined {
+  if (row.domain === 'sandbox_v1' && claimToken === row.canonical_result?._claimToken) {
+    logSandboxLedgerRefusal('admit', 'claim_token_reused');
+    throw new SandboxClaimError('claim_token_reused');
+  }
+  if (claimToken === undefined) return undefined;
+  return mergeCanonicalResult(row, null, claimToken);
+}
+
 function admissionInsertValues(input: AdmitOperationInput, now: Date): NewOperationLedgerRow {
-  const canonicalResult = input.initialCanonicalResult ?? null;
+  const retentionSeconds = input.retentionSeconds ?? LEDGER_RETENTION_DAYS * 86_400;
+  const canonicalResult =
+    input.claimToken === undefined
+      ? (input.initialCanonicalResult ?? null)
+      : { ...input.initialCanonicalResult, _claimToken: input.claimToken };
   if (canonicalResult !== null) assertCanonicalResultSize(canonicalResult);
   return {
     operation_key: input.operationKey,
@@ -228,31 +319,49 @@ function admissionInsertValues(input: AdmitOperationInput, now: Date): NewOperat
     canonical_result: canonicalResult,
     admitted_at: now.toISOString(),
     lease_expires_at: new Date(now.getTime() + input.leaseSeconds * 1000).toISOString(),
-    expires_at: new Date(now.getTime() + LEDGER_RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString(),
+    expires_at: new Date(now.getTime() + retentionSeconds * 1000).toISOString(),
   };
 }
 
 /**
  * Admits an operation. Concurrent same-key admits produce exactly one
  * `admitted` row; the loser receives the typed duplicate outcome. An expired
- * row (`expires_at` past, any status) is deleted and re-inserted in one
- * transaction. An operation's identity includes its organization scope, so an
- * unexpired row admitted in a different scope is `organization_mismatch` and
- * carries no row. A live-lease `admitted` row is `duplicate_in_flight`; an
- * expired-lease `admitted` row is a compare-and-set `takeover` that renews
+ * row can be replaced in one transaction after `expires_at`. A sandbox row
+ * with a live claim stays in flight past that deadline. An operation's identity
+ * includes its organization scope. A retained row in a different scope is
+ * `organization_mismatch` and carries no row. A live-lease `admitted` row is
+ * `duplicate_in_flight`; an expired-lease `admitted` row is a `takeover` that renews
  * the lease. A `reconcile_pending` row with an expired/claimable lease is
  * claimed by exactly one retry (`duplicate_reconcile_pending`); concurrent
  * retries during the live reconciliation lease receive
  * `duplicate_reconcile_in_progress` and must not run the effect.
  */
+export function admitOperation(
+  database: LedgerDatabase,
+  input: AdmitOperationInput & { expectedCanonicalField?: undefined }
+): Promise<Exclude<AdmitOperationResult, { admission: 'canonical_mismatch' }>>;
+export function admitOperation(
+  database: LedgerDatabase,
+  input: AdmitOperationInput
+): Promise<AdmitOperationResult>;
 export async function admitOperation(
   database: LedgerDatabase,
   input: AdmitOperationInput
 ): Promise<AdmitOperationResult> {
+  if (input.domain === 'sandbox_v1' && !input.claimToken?.trim()) {
+    logSandboxLedgerRefusal('admit', 'claim_token_required');
+    throw new SandboxClaimError('claim_token_required');
+  }
+  if (
+    input.retentionSeconds !== undefined &&
+    (!Number.isFinite(input.retentionSeconds) || input.retentionSeconds <= 0)
+  ) {
+    throw new RangeError('Operation ledger retentionSeconds must be positive and finite');
+  }
   return runInTransaction(database, tx => admitOperationInTransaction(tx, input));
 }
 
-/** Read one unexpired operation identity without admitting a missing row. */
+/** Read an unexpired operation or a hosted teardown whose runtime identity is pinned. */
 export async function getOperation(
   database: LedgerDatabase,
   input: { userId: string; domain: string; operationKey: string }
@@ -265,7 +374,10 @@ export async function getOperation(
         eq(operation_ledgers.kilo_user_id, input.userId),
         eq(operation_ledgers.domain, input.domain),
         eq(operation_ledgers.operation_key, input.operationKey),
-        sql`${operation_ledgers.expires_at} >= ${new Date().toISOString()}::timestamptz`
+        sql`(${operation_ledgers.expires_at} >= ${new Date().toISOString()}::timestamptz OR (
+          ${operation_ledgers.domain} = 'session' AND ${operation_ledgers.intent} = 'delete_workspace_session'
+          AND ${operation_ledgers.organization_id} IS NULL AND ${operation_ledgers.canonical_result} ? 'generation'
+        ))`
       )
     )
     .limit(1);
@@ -343,8 +455,19 @@ async function evaluateExistingRow(
   input: AdmitOperationInput,
   now: Date
 ): Promise<AdmitOperationResult> {
-  // Expired row (any status): delete + fresh insert in one transaction.
-  if (new Date(row.expires_at).getTime() < now.getTime()) {
+  const nowMs = now.getTime();
+  const leaseExpiresAt = new Date(row.lease_expires_at).getTime();
+  const hasLiveSandboxClaim =
+    row.domain === 'sandbox_v1' &&
+    OPERATION_NON_TERMINAL_STATUSES.some(status => status === row.status) &&
+    leaseExpiresAt >= nowMs;
+  const pinnedHostedTeardown =
+    row.domain === 'session' &&
+    row.intent === 'delete_workspace_session' &&
+    row.organization_id === null &&
+    row.canonical_result !== null &&
+    'generation' in row.canonical_result;
+  if (!pinnedHostedTeardown && !hasLiveSandboxClaim && new Date(row.expires_at).getTime() < nowMs) {
     await tx.delete(operation_ledgers).where(eq(operation_ledgers.id, row.id));
     const [fresh] = await tx
       .insert(operation_ledgers)
@@ -363,15 +486,40 @@ async function evaluateExistingRow(
     return { admission: 'organization_mismatch' };
   }
 
+  const expected = input.expectedCanonicalField;
+  if (expected && row.canonical_result?.[expected.key] !== expected.value) {
+    if (row.domain === 'sandbox_v1') logSandboxLedgerRefusal('admit', 'canonical_mismatch');
+    return { admission: 'canonical_mismatch', row };
+  }
+
+  if (row.status === 'failed' && input.retryFailed) {
+    // The row lock serializes retries, so only one can clear the failure.
+    const [retried] = await tx
+      .update(operation_ledgers)
+      .set({
+        status: 'admitted',
+        outcome_code: null,
+        settled_at: null,
+        lease_expires_at: new Date(nowMs + input.leaseSeconds * 1000).toISOString(),
+        canonical_result: claimedCanonicalResult(row, input.claimToken),
+      })
+      .where(eq(operation_ledgers.id, row.id))
+      .returning();
+    return { admission: 'takeover', row: retried };
+  }
+
   if (row.status === 'admitted') {
-    if (new Date(row.lease_expires_at).getTime() >= now.getTime()) {
+    if (leaseExpiresAt >= nowMs) {
       return { admission: 'duplicate_in_flight', row };
     }
     // Compare-and-set lease takeover: renew only while the lease is still expired.
-    const renewedLease = new Date(now.getTime() + input.leaseSeconds * 1000).toISOString();
+    const renewedLease = new Date(nowMs + input.leaseSeconds * 1000).toISOString();
     const [renewed] = await tx
       .update(operation_ledgers)
-      .set({ lease_expires_at: renewedLease })
+      .set({
+        lease_expires_at: renewedLease,
+        canonical_result: claimedCanonicalResult(row, input.claimToken),
+      })
       .where(
         and(
           eq(operation_ledgers.id, row.id),
@@ -387,16 +535,19 @@ async function evaluateExistingRow(
     // A live reconciliation lease means another retry already claimed it and
     // is reconciling; the caller must surface an in-progress response and must
     // not run the effect.
-    if (new Date(row.lease_expires_at).getTime() > now.getTime()) {
+    if (hasLiveSandboxClaim || leaseExpiresAt > nowMs) {
       return { admission: 'duplicate_reconcile_in_progress', row };
     }
     // Compare-and-set lease claim: reconcile only while the lease is still
     // claimable. The row lock serializes concurrent claims; the CAS guards a
     // claim renewed between the read and the update.
-    const claimedLease = new Date(now.getTime() + input.leaseSeconds * 1000).toISOString();
+    const claimedLease = new Date(nowMs + input.leaseSeconds * 1000).toISOString();
     const [claimed] = await tx
       .update(operation_ledgers)
-      .set({ lease_expires_at: claimedLease })
+      .set({
+        lease_expires_at: claimedLease,
+        canonical_result: claimedCanonicalResult(row, input.claimToken),
+      })
       .where(
         and(
           eq(operation_ledgers.id, row.id),
@@ -413,18 +564,25 @@ async function evaluateExistingRow(
 
 // ----- progress and provider reference ------------------------------------------
 
+type ProgressWriteResult = OperationLedgerRow | { settled: false; row: OperationLedgerRow } | null;
+
 /**
  * Locks the row, merges `patch` into `canonical_result`, and writes it back
  * under a compare-and-set on non-terminal status. Optionally overwrites
  * `provider_ref` in the same statement. Returns null when the row is missing,
- * terminal, or the CAS did not match.
+ * terminal, or the CAS did not match. Sandbox writes also verify the claim
+ * under the row lock.
  */
 async function updateNonTerminalRow(
   database: LedgerDatabase,
   rowId: string,
   patch: Record<string, unknown>,
-  options: { providerRef?: string | null } = {}
-): Promise<OperationLedgerRow | null> {
+  options: {
+    action: 'record_progress' | 'record_acceptance';
+    expectedClaimToken?: string;
+    providerRef?: string | null;
+  }
+): Promise<ProgressWriteResult> {
   return runInTransaction(database, async tx => {
     const [row] = await tx
       .select()
@@ -432,7 +590,16 @@ async function updateNonTerminalRow(
       .where(eq(operation_ledgers.id, rowId))
       .for('update');
 
-    if (!row || isTerminalOperationStatus(row.status)) {
+    if (!row) {
+      return null;
+    }
+    if (
+      row.domain === 'sandbox_v1' &&
+      !canWriteClaimedOperation(row, options.expectedClaimToken, options.action)
+    ) {
+      return options.expectedClaimToken === undefined ? null : { settled: false, row };
+    }
+    if (isTerminalOperationStatus(row.status)) {
       return null;
     }
 
@@ -462,13 +629,31 @@ async function updateNonTerminalRow(
  * not match). The merged result is bounded at `MAX_CANONICAL_RESULT_BYTES`
  * serialized bytes: an oversized merge throws `CanonicalResultTooLargeError`
  * and leaves the row unchanged.
+ * Sandbox writes require the current claim token. An invalid supplied token
+ * returns the same refusal as settlement. Omitting the token returns null.
  */
+export function recordOperationProgress(
+  database: LedgerDatabase,
+  rowId: string,
+  partialResult: Record<string, unknown>,
+  expectedClaimToken?: undefined
+): Promise<OperationLedgerRow | null>;
+export function recordOperationProgress(
+  database: LedgerDatabase,
+  rowId: string,
+  partialResult: Record<string, unknown>,
+  expectedClaimToken?: string
+): Promise<ProgressWriteResult>;
 export async function recordOperationProgress(
   database: LedgerDatabase,
   rowId: string,
-  partialResult: Record<string, unknown>
-): Promise<OperationLedgerRow | null> {
-  return updateNonTerminalRow(database, rowId, partialResult);
+  partialResult: Record<string, unknown>,
+  expectedClaimToken?: string
+): Promise<ProgressWriteResult> {
+  return updateNonTerminalRow(database, rowId, partialResult, {
+    action: 'record_progress',
+    expectedClaimToken,
+  });
 }
 
 export type RecordAcceptanceInput = {
@@ -488,13 +673,24 @@ export type RecordAcceptanceInput = {
  * `recordOperationProgress`: only non-terminal rows are updated, the merged
  * result is bounded at `MAX_CANONICAL_RESULT_BYTES` (an oversized merge
  * throws `CanonicalResultTooLargeError` and leaves the row unchanged), and a
- * missing or terminal row returns null.
+ * missing or terminal row returns null. Sandbox rows use the same claim
+ * token and refusal rules as `recordOperationProgress`.
  */
+export function recordOperationAcceptance(
+  database: LedgerDatabase,
+  input: RecordAcceptanceInput & { expectedClaimToken?: undefined }
+): Promise<OperationLedgerRow | null>;
+export function recordOperationAcceptance(
+  database: LedgerDatabase,
+  input: RecordAcceptanceInput & { expectedClaimToken?: string }
+): Promise<ProgressWriteResult>;
 export async function recordOperationAcceptance(
   database: LedgerDatabase,
-  input: RecordAcceptanceInput
-): Promise<OperationLedgerRow | null> {
+  input: RecordAcceptanceInput & { expectedClaimToken?: string }
+): Promise<ProgressWriteResult> {
   return updateNonTerminalRow(database, input.rowId, input.canonicalResult, {
+    action: 'record_acceptance',
+    expectedClaimToken: input.expectedClaimToken,
     providerRef: input.providerRef,
   });
 }
@@ -527,6 +723,10 @@ async function settleOperationInTransaction(
 
   if (!row) {
     return { settled: false, row: null };
+  }
+
+  if (!canWriteClaimedOperation(row, input.expectedClaimToken, 'settle')) {
+    return { settled: false, row };
   }
 
   if (isTerminalOperationStatus(row.status)) {
@@ -579,7 +779,7 @@ async function settleOperationInTransaction(
  * claimable (`lease_expires_at` set to now), so the next same-key retry can
  * atomically claim it and reconcile instead of waiting out the original
  * admitted lease. Returns the stored row when the CAS did not match (missing
- * or not `admitted`).
+ * or not `admitted`). An invalid or missing required claim token returns null.
  */
 export async function markReconcilePending(
   database: LedgerDatabase,
@@ -593,6 +793,9 @@ export async function markReconcilePending(
       .for('update');
 
     if (!row) {
+      return null;
+    }
+    if (!canWriteClaimedOperation(row, input.expectedClaimToken, 'mark_reconcile_pending')) {
       return null;
     }
     if (row.status !== 'admitted') {

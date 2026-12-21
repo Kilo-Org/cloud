@@ -30,7 +30,7 @@
  * The same line is drawn in `e2e/tool-matrix.ts`, for the same reason.
  */
 import { Effect, Layer } from 'effect';
-import type { ApiKind } from '../src/core/catalog.js';
+import { apiKinds, type ApiKind } from '../src/core/catalog.js';
 import { said } from '../src/core/model.js';
 import { openSession } from '../src/core/run.js';
 import { type Tool, type ToolCall, ToolRegistry } from '../src/core/tool.js';
@@ -135,7 +135,7 @@ for (const model of models) {
   console.log(`\nmodel ${model}`);
   console.log('\nshape             calls  answered');
 
-  const shapes = ['messages', 'responses', 'chat_completions'] as const;
+  const shapes = apiKinds;
   const called: ApiKind[] = [];
   for (const kind of shapes) {
     if (await runShape(model, kind)) {

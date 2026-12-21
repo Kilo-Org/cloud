@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@jest/globals';
+import { describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -11,6 +11,7 @@ import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
 import type { SecurityFindingAnalysis } from '@kilocode/db/schema-types';
 import { eq, and, inArray } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
   buildSecurityFindingAuditHumanActor,
   buildSecurityFindingAuditSnapshot,
@@ -18,9 +19,9 @@ import {
 } from '@kilocode/worker-utils/security-finding-audit';
 import {
   upsertSecurityFinding,
-  supersedeDuplicateFindings,
   getLastSyncTime,
   listSecurityFindings,
+  getSecurityFindingsSummary,
   deleteFindingsByRepository,
   DELETE_FINDINGS_CHUNK_SIZE,
 } from './security-findings';
@@ -539,6 +540,26 @@ describe('listSecurityFindings', () => {
     expect(byRepo.totalCount).toBe(1);
   });
 
+  it('projects only raw_data.updated_at on list rows', async () => {
+    const user = await insertTestUser();
+    const repoFullName = `test-org/raw-projection-${randomUUID()}`;
+    const created = await upsertSecurityFinding({
+      ...makeFinding(),
+      owner: { userId: user.id },
+      repoFullName,
+    });
+
+    const result = await listSecurityFindings({
+      owner: { userId: user.id },
+      repoFullName,
+    });
+
+    expect(result.findings).toHaveLength(1);
+    const finding = result.findings[0]!;
+    expect(finding.id).toBe(created.findingId);
+    expect(finding.raw_data).toEqual({ updated_at: rawDependabotAlertFixture.updated_at });
+  });
+
   it.each([
     ['safe_to_dismiss', 'dismiss'],
     ['needs_review', 'manual_review'],
@@ -599,220 +620,116 @@ describe('listSecurityFindings', () => {
       expect(emptyPage.totalCount).toBe(1);
     }
   );
-});
 
-describe('supersedeDuplicateFindings', () => {
-  it('supersedes older duplicate for same ghsa/package/manifest, keeping highest source_id', async () => {
+  it('executes a single query for populated and empty pages with JSONB outcome filters', async () => {
     const user = await insertTestUser();
-    const owner: SecurityReviewOwner = { userId: user.id };
-    const repo = 'test-org/supersede-basic-repo';
-
-    // Insert two findings with different source_ids but same ghsa/package/manifest
-    const older = await upsertSecurityFinding({
-      ...makeFinding({ source_id: '5', ghsa_id: 'GHSA-aaaa-bbbb-cccc' }),
-      owner,
-      repoFullName: repo,
+    const repoFullName = `test-org/single-query-${randomUUID()}`;
+    const created = await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'single-query-1' }),
+      owner: { userId: user.id },
+      repoFullName,
     });
-    const newer = await upsertSecurityFinding({
-      ...makeFinding({ source_id: '10', ghsa_id: 'GHSA-aaaa-bbbb-cccc' }),
-      owner,
-      repoFullName: repo,
-    });
+    await db
+      .update(security_findings)
+      .set({ analysis_status: 'completed', analysis: completedAnalysis('dismiss') })
+      .where(eq(security_findings.id, created.findingId));
 
-    const result = await supersedeDuplicateFindings(repo, owner);
-    expect(result.count).toBe(1);
-    expect(result.supersededFindingIds).toEqual([older.findingId]);
+    const querySpy = jest.spyOn(pool, 'query');
+    try {
+      const populated = await listSecurityFindings({
+        owner: { userId: user.id },
+        repoFullName,
+        outcomeFilter: 'safe_to_dismiss',
+      });
 
-    const [olderRow] = await db
-      .select()
-      .from(security_findings)
-      .where(eq(security_findings.id, older.findingId));
+      expect(querySpy).toHaveBeenCalledTimes(1);
+      expect(populated.findings.map(finding => finding.id)).toEqual([created.findingId]);
+      expect(populated.totalCount).toBe(1);
 
-    expect(olderRow.status).toBe('ignored');
-    expect(olderRow.ignored_reason).toBe(`superseded:${newer.findingId}`);
-    expect(olderRow.ignored_by).toBe('system');
+      querySpy.mockClear();
 
-    const [newerRow] = await db
-      .select()
-      .from(security_findings)
-      .where(eq(security_findings.id, newer.findingId));
+      const outOfRange = await listSecurityFindings({
+        owner: { userId: user.id },
+        repoFullName,
+        outcomeFilter: 'safe_to_dismiss',
+        limit: 1,
+        offset: 5,
+      });
 
-    expect(newerRow.status).toBe('open');
+      expect(querySpy).toHaveBeenCalledTimes(1);
+      expect(outOfRange.findings).toEqual([]);
+      expect(outOfRange.totalCount).toBe(1);
+    } finally {
+      querySpy.mockRestore();
+    }
   });
 
-  it('does not supersede findings with different manifest paths', async () => {
+  it('preserves totalCount, sorting, and null raw_data across edge cases', async () => {
     const user = await insertTestUser();
-    const owner: SecurityReviewOwner = { userId: user.id };
-    const repo = 'test-org/supersede-manifest-repo';
-
-    await upsertSecurityFinding({
-      ...makeFinding({
-        source_id: '30',
-        ghsa_id: 'GHSA-dddd-eeee-ffff',
-        manifest_path: 'package.json',
-      }),
-      owner,
-      repoFullName: repo,
+    const repoFullName = `test-org/list-edge-cases-${randomUUID()}`;
+    const low = await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'edge-low', severity: 'low' }),
+      owner: { userId: user.id },
+      repoFullName,
     });
-    await upsertSecurityFinding({
-      ...makeFinding({
-        source_id: '31',
-        ghsa_id: 'GHSA-dddd-eeee-ffff',
-        manifest_path: 'apps/web/package.json',
-      }),
-      owner,
-      repoFullName: repo,
+    const critical = await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'edge-critical', severity: 'critical' }),
+      owner: { userId: user.id },
+      repoFullName,
     });
 
-    const result = await supersedeDuplicateFindings(repo, owner);
-    expect(result.count).toBe(0);
-    expect(result.supersededFindingIds).toEqual([]);
+    await db
+      .update(security_findings)
+      .set({ sla_due_at: '2026-01-01T00:00:00.000Z' })
+      .where(eq(security_findings.id, low.findingId));
+    await db
+      .update(security_findings)
+      .set({ sla_due_at: '2026-02-01T00:00:00.000Z', raw_data: null })
+      .where(eq(security_findings.id, critical.findingId));
 
-    const rows = await db
-      .select()
-      .from(security_findings)
-      .where(and(eq(security_findings.repo_full_name, repo), eq(security_findings.status, 'open')));
-
-    expect(rows).toHaveLength(2);
-  });
-
-  it('does not supersede findings with null ghsa_id', async () => {
-    const user = await insertTestUser();
-    const owner: SecurityReviewOwner = { userId: user.id };
-    const repo = 'test-org/supersede-null-ghsa-repo';
-
-    await upsertSecurityFinding({
-      ...makeFinding({ source_id: '40', ghsa_id: null }),
-      owner,
-      repoFullName: repo,
+    const severityDesc = await listSecurityFindings({
+      owner: { userId: user.id },
+      repoFullName,
+      sortBy: 'severity_desc',
     });
-    await upsertSecurityFinding({
-      ...makeFinding({ source_id: '41', ghsa_id: null }),
-      owner,
-      repoFullName: repo,
+    expect(severityDesc.findings.map(finding => finding.id)).toEqual([
+      critical.findingId,
+      low.findingId,
+    ]);
+    expect(severityDesc.findings[0]?.raw_data).toBeNull();
+    expect(severityDesc.totalCount).toBe(2);
+
+    const severityAsc = await listSecurityFindings({
+      owner: { userId: user.id },
+      repoFullName,
+      sortBy: 'severity_asc',
     });
+    expect(severityAsc.findings.map(finding => finding.id)).toEqual([
+      low.findingId,
+      critical.findingId,
+    ]);
 
-    const result = await supersedeDuplicateFindings(repo, owner);
-    expect(result.count).toBe(0);
-    expect(result.supersededFindingIds).toEqual([]);
-  });
-
-  it('does not supersede findings that are not open', async () => {
-    const user = await insertTestUser();
-    const owner: SecurityReviewOwner = { userId: user.id };
-    const repo = 'test-org/supersede-status-repo';
-
-    await upsertSecurityFinding({
-      ...makeFinding({ source_id: '50', ghsa_id: 'GHSA-gggg-hhhh-iiii', status: 'fixed' }),
-      owner,
-      repoFullName: repo,
+    const slaAsc = await listSecurityFindings({
+      owner: { userId: user.id },
+      repoFullName,
+      sortBy: 'sla_due_at_asc',
     });
-    await upsertSecurityFinding({
-      ...makeFinding({ source_id: '51', ghsa_id: 'GHSA-gggg-hhhh-iiii', status: 'open' }),
-      owner,
-      repoFullName: repo,
+    expect(slaAsc.findings.map(finding => finding.id)).toEqual([low.findingId, critical.findingId]);
+
+    const zeroLimit = await listSecurityFindings({
+      owner: { userId: user.id },
+      repoFullName,
+      limit: 0,
     });
+    expect(zeroLimit.findings).toEqual([]);
+    expect(zeroLimit.totalCount).toBe(2);
 
-    const result = await supersedeDuplicateFindings(repo, owner);
-    expect(result.count).toBe(0);
-    expect(result.supersededFindingIds).toEqual([]);
-
-    // The open one should remain open (it's the only open one in the group)
-    const [openRow] = await db
-      .select()
-      .from(security_findings)
-      .where(and(eq(security_findings.repo_full_name, repo), eq(security_findings.status, 'open')));
-
-    expect(openRow).toBeDefined();
-    expect(openRow.source_id).toBe('51');
-  });
-
-  it('is idempotent', async () => {
-    const user = await insertTestUser();
-    const owner: SecurityReviewOwner = { userId: user.id };
-    const repo = 'test-org/supersede-idempotent-repo';
-
-    await upsertSecurityFinding({
-      ...makeFinding({ source_id: '60', ghsa_id: 'GHSA-jjjj-kkkk-llll' }),
-      owner,
-      repoFullName: repo,
+    const noMatches = await listSecurityFindings({
+      owner: { userId: user.id },
+      repoFullName: `test-org/missing-${randomUUID()}`,
     });
-    await upsertSecurityFinding({
-      ...makeFinding({ source_id: '61', ghsa_id: 'GHSA-jjjj-kkkk-llll' }),
-      owner,
-      repoFullName: repo,
-    });
-
-    const firstResult = await supersedeDuplicateFindings(repo, owner);
-    expect(firstResult.count).toBe(1);
-
-    const secondResult = await supersedeDuplicateFindings(repo, owner);
-    expect(secondResult.count).toBe(0);
-    expect(secondResult.supersededFindingIds).toEqual([]);
-  });
-
-  it('handles multiple duplicate groups in the same repo independently', async () => {
-    const user = await insertTestUser();
-    const owner: SecurityReviewOwner = { userId: user.id };
-    const repo = 'test-org/supersede-multi-group-repo';
-
-    // Group 1: GHSA-aaaa with two findings
-    const group1Older = await upsertSecurityFinding({
-      ...makeFinding({ source_id: '70', ghsa_id: 'GHSA-mmmm-nnnn-oooo', package_name: 'lodash' }),
-      owner,
-      repoFullName: repo,
-    });
-    const group1Newer = await upsertSecurityFinding({
-      ...makeFinding({ source_id: '71', ghsa_id: 'GHSA-mmmm-nnnn-oooo', package_name: 'lodash' }),
-      owner,
-      repoFullName: repo,
-    });
-
-    // Group 2: GHSA-bbbb with two findings
-    const group2Older = await upsertSecurityFinding({
-      ...makeFinding({ source_id: '80', ghsa_id: 'GHSA-pppp-qqqq-rrrr', package_name: 'express' }),
-      owner,
-      repoFullName: repo,
-    });
-    const group2Newer = await upsertSecurityFinding({
-      ...makeFinding({ source_id: '81', ghsa_id: 'GHSA-pppp-qqqq-rrrr', package_name: 'express' }),
-      owner,
-      repoFullName: repo,
-    });
-
-    const result = await supersedeDuplicateFindings(repo, owner);
-    expect(result.count).toBe(2);
-    expect(result.supersededFindingIds).toEqual(
-      expect.arrayContaining([group1Older.findingId, group2Older.findingId])
-    );
-
-    // Verify group 1
-    const [g1OlderRow] = await db
-      .select()
-      .from(security_findings)
-      .where(eq(security_findings.id, group1Older.findingId));
-    expect(g1OlderRow.status).toBe('ignored');
-    expect(g1OlderRow.ignored_reason).toBe(`superseded:${group1Newer.findingId}`);
-
-    const [g1NewerRow] = await db
-      .select()
-      .from(security_findings)
-      .where(eq(security_findings.id, group1Newer.findingId));
-    expect(g1NewerRow.status).toBe('open');
-
-    // Verify group 2
-    const [g2OlderRow] = await db
-      .select()
-      .from(security_findings)
-      .where(eq(security_findings.id, group2Older.findingId));
-    expect(g2OlderRow.status).toBe('ignored');
-    expect(g2OlderRow.ignored_reason).toBe(`superseded:${group2Newer.findingId}`);
-
-    const [g2NewerRow] = await db
-      .select()
-      .from(security_findings)
-      .where(eq(security_findings.id, group2Newer.findingId));
-    expect(g2NewerRow.status).toBe('open');
+    expect(noMatches.findings).toEqual([]);
+    expect(noMatches.totalCount).toBe(0);
   });
 });
 
@@ -1038,6 +955,31 @@ describe('deleteFindingsByRepository', () => {
     );
   });
 
+  it('rolls back deletes when the audit insert fails', async () => {
+    const user = await insertTestUser();
+    const repo = `test-org/bulk-delete-rollback-${randomUUID()}`;
+    const [finding] = await db
+      .insert(security_findings)
+      .values(findingRow(user.id, repo, 'rollback'))
+      .returning({ id: security_findings.id });
+    const findingId = finding!.id;
+    const invalidActor = { ...actor, email: 'not-an-email' } as typeof actor;
+
+    await expect(
+      deleteFindingsByRepository({
+        owner: { userId: user.id },
+        repoFullName: repo,
+        actor: invalidActor,
+      })
+    ).rejects.toThrow();
+
+    const remaining = await db
+      .select({ id: security_findings.id })
+      .from(security_findings)
+      .where(eq(security_findings.id, findingId));
+    expect(remaining).toEqual([{ id: findingId }]);
+  });
+
   it('reports zero and writes no audit event when the repository has no findings', async () => {
     const user = await insertTestUser();
     const repo = `test-org/bulk-delete-empty-${randomUUID()}`;
@@ -1060,5 +1002,191 @@ describe('deleteFindingsByRepository', () => {
         )
       );
     expect(auditRows).toEqual([]);
+  });
+});
+
+describe('getSecurityFindingsSummary', () => {
+  it('executes a single query and returns severity and status counts across filters', async () => {
+    const user = await insertTestUser();
+    const repo = `test-org/summary-${randomUUID()}`;
+    const owner = { userId: user.id };
+
+    await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'summary-critical', severity: 'critical', status: 'open' }),
+      owner,
+      repoFullName: repo,
+    });
+    await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'summary-high', severity: 'high', status: 'fixed' }),
+      owner,
+      repoFullName: repo,
+    });
+    await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'summary-medium', severity: 'medium', status: 'ignored' }),
+      owner,
+      repoFullName: repo,
+    });
+    await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'summary-low', severity: 'low', status: 'open' }),
+      owner,
+      repoFullName: repo,
+    });
+    // Another owner's row with the same repository must not leak into the summary.
+    const otherUser = await insertTestUser();
+    await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'summary-foreign', severity: 'critical', status: 'open' }),
+      owner: { userId: otherUser.id },
+      repoFullName: repo,
+    });
+
+    const querySpy = jest.spyOn(pool, 'query');
+    try {
+      const all = await getSecurityFindingsSummary({ owner, repoFullName: repo });
+      expect(querySpy).toHaveBeenCalledTimes(1);
+      expect(all).toEqual({
+        total: 4,
+        critical: 1,
+        high: 1,
+        medium: 1,
+        low: 1,
+        open: 2,
+        fixed: 1,
+        ignored: 1,
+      });
+      for (const value of Object.values(all)) {
+        expect(typeof value).toBe('number');
+        expect(Number.isInteger(value)).toBe(true);
+      }
+
+      querySpy.mockClear();
+      const openOnly = await getSecurityFindingsSummary({
+        owner,
+        repoFullName: repo,
+        status: 'open',
+      });
+      expect(querySpy).toHaveBeenCalledTimes(1);
+      expect(openOnly).toEqual({
+        total: 2,
+        critical: 1,
+        high: 0,
+        medium: 0,
+        low: 1,
+        open: 2,
+        fixed: 0,
+        ignored: 0,
+      });
+
+      querySpy.mockClear();
+      const closedOnly = await getSecurityFindingsSummary({
+        owner,
+        repoFullName: repo,
+        status: 'closed',
+      });
+      expect(querySpy).toHaveBeenCalledTimes(1);
+      expect(closedOnly).toEqual({
+        total: 2,
+        critical: 0,
+        high: 1,
+        medium: 1,
+        low: 0,
+        open: 0,
+        fixed: 1,
+        ignored: 1,
+      });
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
+  it('returns zeros with a single query for empty result sets', async () => {
+    const user = await insertTestUser();
+    const querySpy = jest.spyOn(pool, 'query');
+    try {
+      const summary = await getSecurityFindingsSummary({
+        owner: { userId: user.id },
+        repoFullName: `test-org/missing-${randomUUID()}`,
+      });
+      expect(querySpy).toHaveBeenCalledTimes(1);
+      expect(summary).toEqual({
+        total: 0,
+        critical: 0,
+        high: 0,
+        medium: 0,
+        low: 0,
+        open: 0,
+        fixed: 0,
+        ignored: 0,
+      });
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
+  it('keeps organization and user findings isolated', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`summary-org-${randomUUID()}`, user.id, 0);
+    const repo = `test-org/summary-org-${randomUUID()}`;
+
+    await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'summary-user-row', severity: 'low', status: 'open' }),
+      owner: { userId: user.id },
+      repoFullName: repo,
+    });
+    await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'summary-org-row', severity: 'critical', status: 'ignored' }),
+      owner: { organizationId: organization.id },
+      repoFullName: repo,
+    });
+
+    const userSummary = await getSecurityFindingsSummary({
+      owner: { userId: user.id },
+      repoFullName: repo,
+    });
+    expect(userSummary).toMatchObject({ total: 1, low: 1, open: 1, critical: 0, ignored: 0 });
+
+    const orgSummary = await getSecurityFindingsSummary({
+      owner: { organizationId: organization.id },
+      repoFullName: repo,
+    });
+    expect(orgSummary).toMatchObject({ total: 1, critical: 1, ignored: 1, low: 0, open: 0 });
+  });
+
+  it('excludes unrecognized severities from total while counting their statuses', async () => {
+    const user = await insertTestUser();
+    const repo = `test-org/summary-unknown-${randomUUID()}`;
+
+    await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'summary-known', severity: 'high', status: 'fixed' }),
+      owner: { userId: user.id },
+      repoFullName: repo,
+    });
+    await pool.query(
+      `INSERT INTO security_findings (
+        owned_by_user_id, repo_full_name, source, source_id, severity,
+        package_name, package_ecosystem, title, status
+      ) VALUES ($1, $2, 'dependabot', $3, 'unknown', 'pkg', 'npm', 'Unknown severity', 'open')`,
+      [user.id, repo, `summary-unknown-${randomUUID()}`]
+    );
+
+    const summary = await getSecurityFindingsSummary({
+      owner: { userId: user.id },
+      repoFullName: repo,
+    });
+    expect(summary).toEqual({
+      total: 1,
+      critical: 0,
+      high: 1,
+      medium: 0,
+      low: 0,
+      open: 1,
+      fixed: 1,
+      ignored: 0,
+    });
+  });
+
+  it('throws for an invalid owner', async () => {
+    await expect(getSecurityFindingsSummary({ owner: {} as SecurityReviewOwner })).rejects.toThrow(
+      'Invalid owner'
+    );
   });
 });

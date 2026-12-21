@@ -303,6 +303,18 @@ describe('candidate screening', () => {
     ]);
   });
 
+  it('does not invent variants from reasoning_options for the pinned CLI', () => {
+    const model = ScreeningCatalogSchema.parse({
+      data: [
+        {
+          ...catalogModel,
+          opencode: { reasoning_options: [{ type: 'effort', values: ['low', 'high', 'max'] }] },
+        },
+      ],
+    }).data[0];
+    expect(screenVariants(model)).toEqual([null]);
+  });
+
   it('samples identical cases per route independently of dataset order and excludes agentic routes', () => {
     for (const suite of ['efficient', 'frontier'] as const) {
       const cases = selectSweepCases(suite);
@@ -344,6 +356,29 @@ describe('candidate screening', () => {
       estimateRequestCostUsd({ avgCostUsd: 0.001, pricing }, profile)
     );
     expect(screenMetrics([{ ...result, ttftMs: null }], pricing, null).p50TtftMs).toBeNull();
+  });
+
+  it('grades container empty-answer failures consistently with sweep summaries', () => {
+    const metrics = screenMetrics(
+      [
+        result,
+        {
+          ...result,
+          score: 0,
+          costUsd: null,
+          error: 'Container response is missing answer content',
+        },
+      ],
+      pricing,
+      null
+    );
+    expect(metrics).toMatchObject({
+      cases: 2,
+      pricedCases: 1,
+      errors: 0,
+      accuracy: 0.5,
+      avgCostUsd: 0.001,
+    });
   });
 
   it('requires one variant to beat two routes instead of combining one win per variant', () => {

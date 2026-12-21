@@ -1,169 +1,144 @@
 import type { Part, TextPart } from '@kilocode/app-shared/opencode';
+import type { ReadonlyPart } from '../types';
 import { partSettledAt } from '../part-utils';
-import { isPreviewOfStoredTool } from '../tool-detail-marker';
-import type { MessageInfo } from '../types';
+import { isPreviewOfStoredTool, TOOL_DETAIL_MARKER_FIELD } from '../tool-detail-marker';
+import type { SessionSubscriptionKey } from './types';
 
-function compareIds(left: string, right: string): number {
-  if (left < right) return -1;
-  return left > right ? 1 : 0;
+function messageIdKey(value: string): string {
+  return value;
 }
 
-type OrderRow = {
-  id: string;
-  /** Rank key: the row's server time, or its array position when times cannot be read. */
-  key: number;
-  /** A client row without a server time; its turn sorts after every placed turn. */
-  unplaced: boolean;
-  /** Array position of the row that opens this row's turn. */
-  turn: number;
-};
+const partIdKey = (part: Part): string => part.id;
 
 /**
- * The transcript's row order, one turn after another.
- *
- * A turn is a user row and the assistant rows that answer it (`parentID`,
- * followed through assistant parents). Turns are ordered by the time of the
- * row that opens them, and the other rows of a turn follow it in their own time
- * order. So a turn stays together: a prompt queued while an earlier turn still
- * runs sorts after every step of that turn, and a reply never sorts above the
- * prompt it answers. An assistant row whose prompt is not in the store (an
- * older page, another session) opens a turn of its own.
- *
- * The store keeps `messageIds` sorted by id because that order is the only one
- * it can maintain incrementally. A session written by another client, an
- * import, or an older id scheme holds ids in any order, and the worker's
- * history read orders every page by `time.created`
- * (`compareKiloSdkMessageInfo`), so the id order never stands in for the
- * transcript's order.
- *
- * A row is placed by server time: `time.created` of a stored row, and
- * `queuedAt` (the server queue time) of a client-materialised `synthetic` row.
- * A synthetic row without `queuedAt` carries only the device clock, which
- * cannot be ranked against server times. It is the newest submission, so its
- * turn sorts after every placed turn.
- *
- * Returns `ids` itself while the array already follows that order, so an
- * unchanged transcript keeps its reference. While a placed row has no readable
- * time, turns keep the array's order: the wire boundary rejects such a row,
- * and a guess would reorder a transcript on data the store cannot place.
+ * Deep structural equality for the plain JSON-like data stored in messages and
+ * parts. Identity is checked first so unchanged references are O(1); distinct
+ * equal values are compared key by key so an identical update can be skipped.
  */
-function orderMessageIds(
-  ids: readonly string[],
-  messages: ReadonlyMap<string, MessageInfo>
-): readonly string[] {
-  const positions = new Map<string, number>();
-  for (let index = 0; index < ids.length; index += 1) positions.set(ids[index] ?? '', index);
-
-  const times: Array<{ time: number; unplaced: boolean } | undefined> = [];
-  let timesReadable = true;
-  for (const id of ids) {
-    const placement = readPlacement(messages.get(id));
-    if (placement === undefined) timesReadable = false;
-    times.push(placement);
+function structurallyEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) {
+    return false;
   }
-
-  const rows: OrderRow[] = ids.map((id, index) => {
-    const placement = times[index];
-    return {
-      id,
-      key: timesReadable && placement ? placement.time : index,
-      unplaced: timesReadable && placement?.unplaced === true,
-      turn: turnStart(index, ids, positions, messages),
-    };
-  });
-
-  const compare = (left: OrderRow, right: OrderRow): number => {
-    const leftTurn = rows[left.turn];
-    const rightTurn = rows[right.turn];
-    if (leftTurn === undefined || rightTurn === undefined) return 0;
-    if (leftTurn !== rightTurn) return compareOrderRows(leftTurn, rightTurn);
-    if (left === right) return 0;
-    if (left === leftTurn) return -1;
-    if (right === rightTurn) return 1;
-    return compareOrderRows(left, right);
-  };
-  if (rows.every((row, index) => index === 0 || compare(rows[index - 1] ?? row, row) <= 0)) {
-    return ids;
+  if (a instanceof Date || b instanceof Date) {
+    return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
   }
-  const ordered = [...rows].sort(compare);
-  return ordered.every((row, index) => row.id === ids[index]) ? ids : ordered.map(row => row.id);
-}
-
-function readPlacement(
-  info: MessageInfo | undefined
-): { time: number; unplaced: boolean } | undefined {
-  const created: unknown = info?.time?.created;
-  const readableCreated = typeof created === 'number' && Number.isFinite(created) ? created : 0;
-  if (info?.role === 'user' && info.synthetic === true) {
-    const queuedAt: unknown = info.queuedAt;
-    return typeof queuedAt === 'number' && Number.isFinite(queuedAt)
-      ? { time: queuedAt, unplaced: false }
-      : { time: readableCreated, unplaced: true };
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!structurallyEqual(a[i], b[i])) return false;
+    }
+    return true;
   }
-  if (typeof created !== 'number' || !Number.isFinite(created)) return undefined;
-  return { time: created, unplaced: false };
+  const aRecord = a as Record<string, unknown>;
+  const bRecord = b as Record<string, unknown>;
+  const aKeys = Object.keys(aRecord);
+  const bKeys = Object.keys(bRecord);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (!Object.prototype.hasOwnProperty.call(bRecord, key)) return false;
+    if (!structurallyEqual(aRecord[key], bRecord[key])) return false;
+  }
+  return true;
 }
 
 /**
- * The array position of the row that opens the turn of the row at `index`. A
- * missing parent, a self reference, a parent in another session, or a parent
- * cycle ends the chain at the row itself, so no row is ever hidden.
+ * Insert `item` before the first element whose sort key is not less than the
+ * item's key, so equal keys keep their arriving order. Returns a new array and
+ * leaves `arr` untouched.
  */
-function turnStart(
-  index: number,
-  ids: readonly string[],
-  positions: ReadonlyMap<string, number>,
-  messages: ReadonlyMap<string, MessageInfo>
-): number {
-  let current = index;
-  for (let steps = 0; steps <= ids.length; steps += 1) {
-    const info = messages.get(ids[current] ?? '');
-    if (info?.role !== 'assistant') return current;
-    const parent = positions.get(info.parentID);
-    if (parent === undefined || parent === current) return current;
-    if (messages.get(ids[parent] ?? '')?.sessionID !== info.sessionID) return current;
-    current = parent;
-  }
-  return index;
-}
-
-function compareOrderRows(left: OrderRow, right: OrderRow): number {
-  if (left.unplaced !== right.unplaced) return left.unplaced ? 1 : -1;
-  if (left.key !== right.key) return left.key < right.key ? -1 : 1;
-  return compareIds(left.id, right.id);
-}
-
-function insertSorted(arr: string[], id: string): string[] {
-  const result = [...arr];
-  let low = 0,
-    high = result.length;
+function insertSortedBy<T>(arr: readonly T[], item: T, key: (value: T) => string): T[] {
+  const itemKey = key(item);
+  let low = 0;
+  let high = arr.length;
   while (low < high) {
     const mid = (low + high) >>> 1;
-    if ((result[mid] ?? '') < id) low = mid + 1;
+    const midValue = arr[mid];
+    if (midValue !== undefined && key(midValue) < itemKey) low = mid + 1;
     else high = mid;
   }
-  result.splice(low, 0, id);
+  const result = new Array<T>(arr.length + 1);
+  let write = 0;
+  for (const value of arr) {
+    if (write === low) {
+      result[write] = item;
+      write += 1;
+    }
+    result[write] = value;
+    write += 1;
+  }
+  if (write === low) result[write] = item;
   return result;
 }
 
-function insertPartSorted(arr: Part[], part: Part): Part[] {
-  const result = [...arr];
-  let low = 0,
-    high = result.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    const midPart = result[mid];
-    if (midPart !== undefined && midPart.id < part.id) low = mid + 1;
-    else high = mid;
+function compareStringIds(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Merge two ascending unique id lists in O(n + m), keeping the base's order on ties. */
+function mergeSortedIds(base: readonly string[], additions: readonly string[]): string[] {
+  const merged: string[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < base.length && j < additions.length) {
+    const a = base[i];
+    const b = additions[j];
+    if (a === undefined || b === undefined) break;
+    if (compareStringIds(a, b) <= 0) {
+      merged.push(a);
+      i += 1;
+    } else {
+      merged.push(b);
+      j += 1;
+    }
   }
-  result.splice(low, 0, part);
-  return result;
+  for (; i < base.length; i++) {
+    const id = base[i];
+    if (id !== undefined) merged.push(id);
+  }
+  for (; j < additions.length; j++) {
+    const id = additions[j];
+    if (id !== undefined) merged.push(id);
+  }
+  return merged;
+}
+
+/**
+ * Fold a batch's message-id edits into the ordered id list once. `ops` maps a
+ * message id to its last operation in the batch (`true` insert, `false`
+ * delete). A delete-only batch costs one O(N) filter; a batch with insertions
+ * sorts only the new ids and merges them into the base in O(N log N).
+ */
+function applyMessageIdBatch(base: readonly string[], ops: ReadonlyMap<string, boolean>): string[] {
+  let anyInsert = false;
+  const removed = new Set<string>();
+  for (const [id, inserted] of ops) {
+    if (inserted) anyInsert = true;
+    else removed.add(id);
+  }
+  let retained = base as string[];
+  if (removed.size > 0) {
+    const filtered = base.filter(id => !removed.has(id));
+    if (filtered.length !== base.length) retained = filtered;
+  }
+  if (!anyInsert) return retained;
+  const present = new Set(retained);
+  const additions: string[] = [];
+  for (const [id, inserted] of ops) {
+    if (inserted && !present.has(id)) {
+      present.add(id);
+      additions.push(id);
+    }
+  }
+  if (additions.length === 0) return retained;
+  additions.sort(compareStringIds);
+  return mergeSortedIds(retained, additions);
 }
 
 /**
  * Ordering evidence of the last accepted update for a stored part: the event
  * time it was accepted on (or the settle time that ordered it), keyed by the
- * part's message and id.
+ * message id the backend buckets the part under and the part id.
  *
  * The backend owns this store next to its parts. Keeping the evidence off the
  * part matters: a part is plain data the UI renders and `structuredClone`
@@ -174,30 +149,69 @@ function insertPartSorted(arr: Part[], part: Part): Part[] {
  */
 type PartOrderingEvidence = Map<string, number>;
 
-function partOrderingKey(messageID: string, partId: string): string {
-  return `${messageID}\u0000${partId}`;
+/** Per-message cached part views: the views, an invalidation marker, or nothing. */
+type PartsSnapshot = Map<string, readonly ReadonlyPart[] | null>;
+
+/**
+ * Immutable views of the stored parts of one backend, keyed by message and
+ * then by part id, so a rebuild only visits the parts of the message it is
+ * rebuilding.
+ *
+ * A view wraps the stored part directly, so it may be reused only while the
+ * part now stored is the very object the view was built from. Every storage
+ * path replaces a part object instead of mutating it (`applyTextDeltas` returns
+ * a new object and `upsertPart` stores the incoming part object directly), so
+ * a replaced part always misses this cache and is rebuilt, and a reused view
+ * can never show content the store has already moved past.
+ */
+type PartViewCache = Map<string, Map<string, { source: Part; view: ReadonlyPart }>>;
+
+function createPartViewCache(): PartViewCache {
+  return new Map<string, Map<string, { source: Part; view: ReadonlyPart }>>();
 }
 
+/**
+ * Key of one part's ordering evidence. The message id is the one the storage
+ * keeps the parts under, not the label the part object carries, so the insert,
+ * the stale check and `forgetPartUpdateTime` all address the same entry.
+ */
+function partOrderingKey(messageId: string, partId: string): string {
+  return `${messageId}\u0000${partId}`;
+}
+
+/**
+ * Record the event time of an accepted update under the bucket the part is
+ * stored in.
+ */
 function rememberPartUpdateTime(
   evidence: PartOrderingEvidence,
-  part: Part,
+  messageId: string,
+  partId: string,
   eventTime: number | undefined
 ): void {
   if (eventTime === undefined) return;
-  evidence.set(partOrderingKey(part.messageID, part.id), eventTime);
+  evidence.set(partOrderingKey(messageId, partId), eventTime);
 }
 
-function storedPartUpdateTime(evidence: PartOrderingEvidence, part: Part): number | undefined {
-  return evidence.get(partOrderingKey(part.messageID, part.id));
+function storedPartUpdateTime(
+  evidence: PartOrderingEvidence,
+  messageId: string,
+  partId: string
+): number | undefined {
+  return evidence.get(partOrderingKey(messageId, partId));
 }
 
-/** Drop the ordering evidence of a part the backend no longer keeps. */
+/**
+ * Drop the ordering evidence of a part the backend no longer keeps. It takes
+ * the same message id the upsert keyed the evidence with, so the delete always
+ * finds the entry.
+ */
 function forgetPartUpdateTime(
   evidence: PartOrderingEvidence,
-  messageID: string,
+  messageId: string,
   partId: string
 ): void {
-  evidence.delete(partOrderingKey(messageID, partId));
+  evidence.delete(partOrderingKey(messageId, partId));
 }
 
 function toolLifecycleRank(part: Part): number | null {
@@ -233,25 +247,74 @@ function toolRunningStartedAt(part: Part): number | undefined {
   return undefined;
 }
 
+/** Ordering evidence of a terminal update: its event time, else its settle time. */
+function terminalOrder(part: Part, eventTime: number | undefined): number | undefined {
+  return eventTime ?? partSettledAt(part);
+}
+
+/**
+ * Ordering evidence of a stored running part: the later of the event time the
+ * update that applied it carried and the run's `time.start`.
+ */
+function runningOrder(stored: Part, storedEventTime: number | undefined): number | undefined {
+  const startedAt = toolRunningStartedAt(stored);
+  if (storedEventTime === undefined || startedAt === undefined) {
+    return storedEventTime ?? startedAt;
+  }
+  return Math.max(storedEventTime, startedAt);
+}
+
+/** A terminal update over a stored terminal applies only when it postdates it. */
+function terminalBeatsTerminal(
+  stored: Part,
+  incoming: Part,
+  storedEventTime: number | undefined,
+  eventTime: number | undefined
+): boolean {
+  const incomingOrder = terminalOrder(incoming, eventTime);
+  const storedOrder = terminalOrder(stored, storedEventTime);
+  if (incomingOrder === undefined || storedOrder === undefined) return false;
+  return incomingOrder > storedOrder;
+}
+
+/** A terminal update over a stored running part applies only when it postdates both evidence pieces. */
+function terminalBeatsRunning(
+  stored: Part,
+  incoming: Part,
+  storedEventTime: number | undefined,
+  eventTime: number | undefined
+): boolean {
+  const incomingOrder = terminalOrder(incoming, eventTime);
+  if (incomingOrder === undefined) return false;
+  // The stored running part carries two pieces of evidence: the event time of
+  // the update that last applied it (which can be inherited from an older part
+  // replaced on the same id) and the run's own `time.start`. A terminal must
+  // postdate both, so bound the guard by the later one — inherited older
+  // evidence must not drop it below the live run.
+  const storedOrder = runningOrder(stored, storedEventTime);
+  return storedOrder === undefined || incomingOrder > storedOrder;
+}
+
+/** A running update over a stored terminal applies only when the run started after its settle time. */
+function runningReopensTerminal(stored: Part, incoming: Part): boolean {
+  const runningStartedAt = toolRunningStartedAt(incoming);
+  const storedSettledAt = partSettledAt(stored);
+  return (
+    runningStartedAt !== undefined &&
+    storedSettledAt !== undefined &&
+    runningStartedAt > storedSettledAt
+  );
+}
+
 /**
  * A tool part advances pending → running → terminal and never moves backwards.
  * A snapshot, history or DO replay can re-deliver an older part version over
- * newer live state, so a lower-ranked update is dropped, and a terminal update
- * is applied only when it carries ordering evidence that it postdates the
- * stored update (the event's own time, or the tool state's `time.end` when a
- * replay carries no event time). Over a running part, that evidence must also
- * postdate the stored running update's ordering evidence — the later of its
- * recorded event time (when the update came from the wire) and the run's
- * `time.start` (the only evidence a replayed running part carries, and the bound
- * that keeps an inherited older event time from dropping the guard below the
- * live run): a terminal whose settle time predates the live run is an
- * out-of-order replay, not a completion. A terminal with no evidence at all
- * never replaces a live running task.
- *
- * The same ordering evidence settles the mirror case: a run whose `time.start`
- * postdates a stored terminal's settle time is a newer observation of that part
- * (a reopen replay of the live run over a stale cached terminal), so it
- * replaces it instead of being dropped as a backwards lifecycle step.
+ * newer live state, so a lower-ranked update is dropped (unless it reopens a
+ * settled run — see `runningReopensTerminal`), and a terminal update is applied
+ * only when it carries ordering evidence that it postdates the stored update
+ * (the event's own time, or the tool state's `time.end` when a replay carries
+ * no event time). A terminal with no evidence at all never replaces a live
+ * running task.
  */
 function isStaleToolLifecycleUpdate(
   stored: Part,
@@ -268,75 +331,53 @@ function isStaleToolLifecycleUpdate(
   }
 
   if (incomingRank < storedRank) {
+    // Running (1) over terminal (2): the run reopens the settled run only when
+    // its start postdates the settle time. Every other lower-ranked update is
+    // stale.
     if (incomingRank === 1 && storedRank === 2) {
-      const runningStartedAt = toolRunningStartedAt(incoming);
-      const storedSettledAt = partSettledAt(stored);
-      if (
-        runningStartedAt !== undefined &&
-        storedSettledAt !== undefined &&
-        runningStartedAt > storedSettledAt
-      ) {
-        return false;
-      }
+      return !runningReopensTerminal(stored, incoming);
     }
     return true;
   }
 
   if (incomingRank === 2 && storedRank === 2) {
-    const incomingOrder = eventTime ?? partSettledAt(incoming);
-    const storedOrder = storedEventTime ?? partSettledAt(stored);
-    if (incomingOrder === undefined || storedOrder === undefined) return true;
-    return incomingOrder <= storedOrder;
+    return !terminalBeatsTerminal(stored, incoming, storedEventTime, eventTime);
   }
 
   if (incomingRank === 2 && storedRank === 1) {
-    const incomingOrder = eventTime ?? partSettledAt(incoming);
-    if (incomingOrder === undefined) return true;
-    // The stored running part carries two pieces of evidence: the event time of
-    // the update that last applied it (which can be inherited from an older part
-    // replaced on the same id) and the run's own `time.start`. A terminal must
-    // postdate both, so bound the guard by the later one — inherited older
-    // evidence must not drop it below the live run.
-    const runningStartedAt = toolRunningStartedAt(stored);
-    const storedOrder =
-      storedEventTime === undefined || runningStartedAt === undefined
-        ? (storedEventTime ?? runningStartedAt)
-        : Math.max(storedEventTime, runningStartedAt);
-    if (storedOrder !== undefined && incomingOrder <= storedOrder) return true;
+    return !terminalBeatsRunning(stored, incoming, storedEventTime, eventTime);
   }
 
   return false;
 }
 
 function upsertPartDroppingStaleSyntheticParts(
+  messageId: string,
   arr: Part[],
   part: Part,
   eventTime: number | undefined,
   evidence: PartOrderingEvidence,
   authoritative = false
 ): Part[] {
-  const nextPart = clonePart(part);
+  const incomingId = part.id;
+  const incomingType = part.type;
   const incomingIsSynthetic = Reflect.get(part, 'synthetic') === true;
   // A non-synthetic text or file part drops the synthetic placeholder parts of
   // the same type on its message: the optimistic text row and the optimistic
   // file placeholders both reconcile to one authoritative part set.
   const shouldDropSynthetic =
-    !incomingIsSynthetic && (part.type === 'text' || part.type === 'file');
-  const filtered = shouldDropSynthetic
-    ? arr.filter(
-        existing =>
-          existing.id === part.id ||
-          existing.messageID !== part.messageID ||
-          existing.type !== part.type ||
-          Reflect.get(existing, 'synthetic') !== true
-      )
-    : arr;
-  const idx = filtered.findIndex(p => p.id === part.id);
+    !incomingIsSynthetic && (incomingType === 'text' || incomingType === 'file');
+  const idx = arr.findIndex(p => p.id === incomingId);
+  const dropsSynthetic = (existing: Part): boolean =>
+    existing.id !== incomingId &&
+    existing.messageID === messageId &&
+    existing.type === incomingType &&
+    Reflect.get(existing, 'synthetic') === true;
 
   if (idx >= 0) {
-    const existing = filtered[idx];
+    const existing = arr[idx];
     const storedEventTime =
-      existing === undefined ? undefined : storedPartUpdateTime(evidence, existing);
+      existing === undefined ? undefined : storedPartUpdateTime(evidence, messageId, existing.id);
     if (
       existing !== undefined &&
       !authoritative &&
@@ -346,37 +387,103 @@ function upsertPartDroppingStaleSyntheticParts(
     }
     // A later history page or replay may carry a bounded preview of a tool call
     // this storage already holds in full; keep the complete copy.
-    if (existing !== undefined && isPreviewOfStoredTool(existing, part)) return arr;
-    const nextArr = [...filtered];
-    nextArr[idx] = nextPart;
+    if (
+      existing !== undefined &&
+      existing.type === 'tool' &&
+      part.type === 'tool' &&
+      Reflect.get(part, TOOL_DETAIL_MARKER_FIELD) != null &&
+      isPreviewOfStoredTool(existing, part)
+    )
+      return arr;
+    if (
+      existing !== undefined &&
+      structurallyEqual(existing, part) &&
+      !(shouldDropSynthetic && arr.some(dropsSynthetic))
+    ) {
+      rememberPartUpdateTime(
+        evidence,
+        messageId,
+        part.id,
+        eventTime ?? partSettledAt(part) ?? storedEventTime
+      );
+      return arr;
+    }
+    // The rejection paths above drop the incoming part, so they must not pay
+    // for an allocation or a payload read. Accepted parts are immutable and
+    // stored as is; build the next array in a single allocation.
+    const nextPart = part;
+    let nextArr: Part[];
+    if (shouldDropSynthetic) {
+      nextArr = new Array<Part>(arr.length);
+      let write = 0;
+      for (let i = 0; i < arr.length; i += 1) {
+        if (i === idx) {
+          nextArr[write] = nextPart;
+          write += 1;
+          continue;
+        }
+        const candidate = arr[i];
+        if (candidate === undefined || dropsSynthetic(candidate)) continue;
+        nextArr[write] = candidate;
+        write += 1;
+      }
+      nextArr.length = write;
+    } else {
+      nextArr = [...arr];
+      nextArr[idx] = nextPart;
+    }
     // Remember the ordering evidence the accepted update actually won on: its
     // own event time, else the settle time that ordered it here. Dropping that
     // evidence for an older recorded event time would let a later out-of-order
     // terminal whose event time falls between the two win.
     rememberPartUpdateTime(
       evidence,
-      nextPart,
+      messageId,
+      nextPart.id,
       eventTime ?? partSettledAt(nextPart) ?? storedEventTime
     );
     return nextArr;
   }
 
-  rememberPartUpdateTime(evidence, nextPart, eventTime);
-  return insertPartSorted(filtered, nextPart);
+  const nextPart = part;
+  rememberPartUpdateTime(evidence, messageId, nextPart.id, eventTime);
+  if (shouldDropSynthetic) {
+    const nextArr = new Array<Part>(arr.length + 1);
+    let write = 0;
+    let inserted = false;
+    const itemKey = partIdKey(nextPart);
+    for (let i = 0; i < arr.length; i += 1) {
+      const candidate = arr[i];
+      if (candidate === undefined || dropsSynthetic(candidate)) continue;
+      if (!inserted && partIdKey(candidate) >= itemKey) {
+        nextArr[write] = nextPart;
+        write += 1;
+        inserted = true;
+      }
+      nextArr[write] = candidate;
+      write += 1;
+    }
+    if (!inserted) {
+      nextArr[write] = nextPart;
+      write += 1;
+    }
+    nextArr.length = write;
+    return nextArr;
+  }
+  return insertSortedBy(arr, nextPart, partIdKey);
 }
 
-const STRUCTURAL_PART_FIELDS = new Set(['id', 'messageID', 'sessionID', 'type']);
 const SUPPORTED_DELTA_FIELDS = new Set(['text']);
 
 function isSupportedDeltaField(field: string): boolean {
-  return SUPPORTED_DELTA_FIELDS.has(field) && !STRUCTURAL_PART_FIELDS.has(field);
+  return SUPPORTED_DELTA_FIELDS.has(field);
 }
 
 function clonePart(part: Part): Part {
   return structuredClone(part);
 }
 
-function createReadonlyPartView(part: Part): Part {
+function createReadonlyPartView(part: Part): ReadonlyPart {
   return new Proxy(part, {
     set() {
       return true;
@@ -388,6 +495,73 @@ function createReadonlyPartView(part: Part): Part {
       return true;
     },
   });
+}
+
+/**
+ * Read-only view whose `text` is materialized on first read, so a presence or
+ * metadata check on a part with buffered deltas does not concatenate them.
+ */
+function createLazyTextPartView(part: Part, readText: () => string): ReadonlyPart {
+  let materialized = false;
+  let text = '';
+  let materialize: (() => string) | null = readText;
+  const resolveText = (): string => {
+    if (!materialized) {
+      text = materialize ? materialize() : '';
+      materialize = null;
+      materialized = true;
+    }
+    return text;
+  };
+  const textDescriptor = Object.getOwnPropertyDescriptor(part, 'text');
+  // Proxy `get` / `getOwnPropertyDescriptor` traps cannot report a different
+  // value for a non-configurable target property (e.g. a frozen `Part`), so
+  // shadow onto a shallow copy only when needed.
+  const targetPart = textDescriptor && !textDescriptor.configurable ? { ...part } : part;
+  return new Proxy(targetPart, {
+    get(target, prop, receiver) {
+      if (prop === 'text') return resolveText();
+      return Reflect.get(target, prop, receiver);
+    },
+    getOwnPropertyDescriptor(target, prop) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(target, prop);
+      if (prop === 'text' && descriptor && 'value' in descriptor) {
+        return { ...descriptor, value: resolveText() };
+      }
+      return descriptor;
+    },
+    set() {
+      return true;
+    },
+    deleteProperty() {
+      return true;
+    },
+    defineProperty() {
+      return true;
+    },
+  });
+}
+
+/**
+ * Merge pending part ids into an ascending stored id list without draining the
+ * pending deltas. Returns a fresh array; ids already stored keep their order.
+ */
+function mergePendingPartIds(
+  storedIds: readonly string[],
+  pendingIds: ReadonlyMap<string, unknown>
+): string[] {
+  const merged = [...storedIds];
+  if (pendingIds.size === 0) return merged;
+  const stored = new Set(storedIds);
+  const additions: string[] = [];
+  for (const partId of pendingIds.keys()) {
+    if (stored.has(partId)) continue;
+    stored.add(partId);
+    additions.push(partId);
+  }
+  if (additions.length === 0) return merged;
+  additions.sort(compareStringIds);
+  return mergeSortedIds(merged, additions);
 }
 
 /**
@@ -430,7 +604,7 @@ function appendPartTextChunks(
   const existing = idx >= 0 ? arr[idx] : undefined;
   if (!existing) {
     // Part not yet known for this message — create it with the chunks as seed.
-    return insertPartSorted(arr, createSeedTextPart(messageId, partId, chunks.join('')));
+    return insertSortedBy(arr, createSeedTextPart(messageId, partId, chunks.join('')), partIdKey);
   }
   const updatedPart = applyTextDeltas(existing, chunks);
   if (updatedPart === existing) {
@@ -447,12 +621,65 @@ function appendPartTextChunks(
  * snapshot.
  */
 function publishPartsChanged(
-  snapshot: Map<string, Part[] | null>,
-  subscribers: Map<string, Set<() => void>>,
+  snapshot: PartsSnapshot,
+  subscribers: SubscriberRegistry,
   messageId: string
 ): void {
   snapshot.set(messageId, null);
-  notify(subscribers, `parts:${messageId}`);
+  subscribers.notifyParts(messageId);
+}
+
+/**
+ * One parts read for the whole message: the cached snapshot when this message
+ * already has one, `EMPTY_PARTS` when it stores nothing, else the snapshot
+ * recorded for later reads, assembled from the immutable views `views` already
+ * holds for the parts that did not change and fresh view builds for the ones
+ * that did. A `null` marker (a change that dropped the snapshot) is falsy, so
+ * it rebuilds.
+ *
+ * The cache is per message, so a rebuild costs one visit to this message's own
+ * parts: a part whose stored object is still the one its cached view came from
+ * is reused as is, and a streamed delta batch that replaced a single part
+ * builds a view only for that part. Entries are swept after each build to the
+ * ids the message still stores, so a deleted part cannot leak its view.
+ */
+function readPartsSnapshot(
+  messageId: string,
+  arr: Part[] | undefined,
+  snapshot: PartsSnapshot,
+  views: PartViewCache
+): readonly ReadonlyPart[] {
+  const cached = snapshot.get(messageId);
+  if (cached) return cached;
+
+  if (!arr || arr.length === 0) {
+    views.delete(messageId);
+    return EMPTY_PARTS;
+  }
+
+  let byPart = views.get(messageId);
+  if (!byPart) {
+    byPart = new Map<string, { source: Part; view: ReadonlyPart }>();
+    views.set(messageId, byPart);
+  }
+
+  const built = arr.map(part => {
+    const entry = byPart.get(part.id);
+    if (entry && entry.source === part) return entry.view;
+    const view = createReadonlyPartView(part);
+    byPart.set(part.id, { source: part, view });
+    return view;
+  });
+
+  if (byPart.size !== built.length) {
+    const stored = new Set(built.map(part => part.id));
+    for (const partId of [...byPart.keys()]) {
+      if (!stored.has(partId)) byPart.delete(partId);
+    }
+  }
+
+  snapshot.set(messageId, built);
+  return built;
 }
 
 function createSeedTextPart(messageId: string, partId: string, text: string): TextPart {
@@ -465,11 +692,63 @@ function createSeedTextPart(messageId: string, partId: string, text: string): Te
   };
 }
 
-function notify(subscribers: Map<string, Set<() => void>>, key: string): void {
-  const subs = subscribers.get(key);
-  if (subs) {
-    for (const cb of subs) cb();
-  }
+const messageIdsKey: SessionSubscriptionKey = 'messageIds';
+
+/** Subscription key of one message row's channel. */
+function messageKey(messageId: string): SessionSubscriptionKey {
+  return `message:${messageId}`;
+}
+
+/** Subscription key of one message's parts channel. */
+function partsKey(messageId: string): SessionSubscriptionKey {
+  return `parts:${messageId}`;
+}
+
+type SubscriberRegistry = {
+  subscribe(key: SessionSubscriptionKey, callback: () => void): () => void;
+  notify(key: SessionSubscriptionKey): void;
+  notifyMessageIds(): void;
+  notifyMessage(messageId: string): void;
+  notifyParts(messageId: string): void;
+};
+
+function createSubscriberRegistry(): SubscriberRegistry {
+  const subscribers = new Map<string, Set<() => void>>();
+  const notify = (key: SessionSubscriptionKey): void => {
+    const subs = subscribers.get(key);
+    if (!subs) return;
+    for (const cb of subs) {
+      try {
+        cb();
+      } catch (error) {
+        console.error(`[Storage] Subscriber threw for ${key}:`, error);
+      }
+    }
+  };
+  return {
+    subscribe(key, callback) {
+      let set = subscribers.get(key);
+      if (!set) {
+        set = new Set();
+        subscribers.set(key, set);
+      }
+      set.add(callback);
+      return () => {
+        set.delete(callback);
+        if (set.size === 0) subscribers.delete(key);
+      };
+    },
+    notify,
+    notifyMessageIds() {
+      notify(messageIdsKey);
+    },
+    notifyMessage(messageId) {
+      notify(messageKey(messageId));
+    },
+    notifyParts(messageId) {
+      notify(partsKey(messageId));
+    },
+  };
 }
 
 const EMPTY_PARTS: readonly Part[] = Object.freeze([]);
@@ -479,15 +758,30 @@ export {
   appendPartTextChunks,
   applyTextDeltas,
   clonePart,
+  createLazyTextPartView,
+  createPartViewCache,
   createReadonlyPartView,
   createSeedTextPart,
+  mergePendingPartIds,
+  createSubscriberRegistry,
   forgetPartUpdateTime,
-  insertPartSorted,
-  insertSorted,
-  orderMessageIds,
+  applyMessageIdBatch,
+  insertSortedBy,
   isSupportedDeltaField,
-  notify,
+  structurallyEqual,
+  messageIdsKey,
+  messageKey,
+  messageIdKey,
+  partsKey,
   publishPartsChanged,
+  readPartsSnapshot,
   upsertPartDroppingStaleSyntheticParts,
 };
-export type { PartOrderingEvidence };
+export { orderMessageIds } from './message-order';
+export type {
+  PartOrderingEvidence,
+  PartViewCache,
+  PartsSnapshot,
+  SessionSubscriptionKey,
+  SubscriberRegistry,
+};

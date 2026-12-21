@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "credentialed-fetch", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "credentialed-fetch/require-redirect-refusal": "error"
+  }
+}

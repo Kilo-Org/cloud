@@ -1,47 +1,55 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { Effect } from 'effect';
-import { authProviderFor, credentialFor, type RemoteMcpOAuthOption } from './credential.js';
+import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Effect, Exit } from 'effect';
+import { authProviderFor, credentialFor } from './credential.js';
+import { open, type Connection, type Opening, type PooledConnection } from './connection-open.js';
 import { failed } from './failure.js';
-import { bounded, defaultCallTimeoutMs, headersFor, makeDeadline, type Deadline } from './http.js';
+import { defaultCallTimeoutMs, destinationPolicyFor, makeDeadline, type Deadline } from './http.js';
 import type { RemoteMcpClientDeps } from './deps.js';
+import {
+  closeConnection,
+  connectionKey,
+  createSessionPool,
+  idleSessionTtlMs,
+  maxIdleSessions,
+  maxIdleSessionsPerKey,
+} from './pool.js';
 import type { RemoteMcpError, RemoteMcpServer } from './server.js';
-import type { RemoteMcpTransport } from './transport.js';
-import { permissiveJsonSchemaValidator } from './validator.js';
 
-/**
- * One connection to one server: how it is opened, and the one operation that
- * opens it, uses it, and closes it again. Everything the client value offers —
- * discovery, a call, a resource — runs inside `withServer`, so each operation
- * reads the credential accessor again and is bounded by its own deadline.
- */
-
-/** Everything one operation needs, opened once and closed at the end. */
-interface Connection {
-  readonly client: Client;
-  readonly transport: RemoteMcpTransport;
+/** One operation checking a connection out of the pool, or opening a fresh one. */
+interface Checkout extends Opening {
+  readonly reusePool: boolean;
 }
 
-/** What a connection is opened from. One object, because it is one decision. */
-interface Opening {
-  readonly server: RemoteMcpServer;
-  readonly deps: RemoteMcpClientDeps;
-  readonly credential: Readonly<Record<string, string>>;
-  readonly oauth: RemoteMcpOAuthOption;
+/** A connection checked out for one operation, and whether it needs connecting. */
+interface Lease {
+  readonly state: PooledConnection;
+  readonly fresh: boolean;
+  readonly revision: number;
+}
+
+/** One operation attempt against one lease, and whether it reused a pooled session. */
+interface Attempt<A> extends Opening {
   readonly deadline: Deadline;
+  readonly use: (connection: Connection) => Effect.Effect<A, RemoteMcpError>;
+  readonly reused: { value: boolean };
+  readonly invalidated: { value: boolean };
 }
 
-const open = ({ server, deps, credential, oauth, deadline }: Opening): Connection => {
-  const transport: RemoteMcpTransport = new StreamableHTTPClientTransport(new URL(server.url), {
-    fetch: bounded(deps, deadline),
-    requestInit: { headers: headersFor(server, credential) },
-    ...oauth,
-  });
-  const client = new Client(
-    { name: 'kilo-harness', version: '0.0.0' },
-    { jsonSchemaValidator: deps.jsonSchemaValidator ?? permissiveJsonSchemaValidator }
-  );
-  return { client, transport };
+const sessions = createSessionPool<PooledConnection>({
+  maxSize: maxIdleSessions,
+  maxIdlePerKey: maxIdleSessionsPerKey,
+  idleTtlMs: idleSessionTtlMs,
+  dispose: closeConnection,
+});
+
+const removeClosed = (state: PooledConnection): void => {
+  if (state.closed) {
+    return;
+  }
+  state.closed = true;
+  state.lifetime.abort();
+  state.lifetime.stop();
+  sessions.remove(state.key, state);
 };
 
 const connected = (
@@ -53,10 +61,102 @@ const connected = (
     catch: cause => failed(server, cause),
   });
 
-/**
- * One operation: a deadline, a credential, a connection, and it all closed
- * again. The deadline comes first, so it bounds the credential too.
- */
+const acquire = ({ server, deps, credential, key, reusePool }: Checkout): Lease => {
+  if (reusePool) {
+    const idle = sessions.take(key);
+    if (idle !== undefined) {
+      if (!idle.value.closed) {
+        return { state: idle.value, fresh: false, revision: idle.revision };
+      }
+      sessions.discard(idle.value.url);
+    }
+  }
+  const state = open({ server, deps, credential, key });
+  Object.assign(state.connection.client, {
+    onclose: () => {
+      removeClosed(state);
+    },
+  });
+  const revision = sessions.checkout(server.url);
+  return { state, fresh: true, revision };
+};
+
+const release = (lease: Lease, succeeded: boolean): void => {
+  const { state } = lease;
+  if (succeeded && !state.closed && !state.lifetime.signal.aborted) {
+    const pooled = sessions.put({
+      key: state.key,
+      url: state.url,
+      value: state,
+      revision: lease.revision,
+    });
+    if (pooled) {
+      return;
+    }
+  }
+  sessions.discard(state.url);
+  if (!state.closed) {
+    closeConnection(state);
+  }
+};
+
+/** Whether a reused pooled session answered that its server-side session is gone. */
+const staleSession = (error: RemoteMcpError, deadline: Deadline): boolean =>
+  error.kind === 'missing' &&
+  !deadline.signal.aborted &&
+  error.cause instanceof StreamableHTTPError &&
+  error.cause.code === 404;
+
+/** Drops every idle session for one server, after its credentials changed. */
+const invalidateSessions = (serverUrl: string): void => {
+  sessions.invalidateUrl(serverUrl);
+};
+
+/** Drops every idle session and invalidates every checked-out one, as signing out does. */
+const clearSessions = (): void => {
+  sessions.clear();
+};
+
+const runAttempt = <A>(
+  { server, deps, credential, key, deadline, use, reused, invalidated }: Attempt<A>,
+  reusePool: boolean
+): Effect.Effect<A, RemoteMcpError> =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      let succeeded = false;
+      const lease = yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const held = acquire({ server, deps, credential, key, reusePool });
+          reused.value = !held.fresh;
+          return held;
+        }),
+        held =>
+          Effect.sync(() => {
+            held.state.lifetime.unlink(deadline.signal);
+            const current = sessions.isCurrent(held.state.url, held.revision);
+            if (!current) {
+              invalidated.value = true;
+            }
+            release(held, succeeded && current);
+          })
+      );
+      lease.state.lifetime.link(deadline.signal);
+      return yield* Effect.onExit(
+        Effect.gen(function* () {
+          if (lease.fresh) {
+            yield* connected(lease.state.connection, server);
+          }
+          return yield* use(lease.state.connection);
+        }),
+        exit =>
+          Effect.sync(() => {
+            succeeded = Exit.isSuccess(exit);
+          })
+      );
+    })
+  );
+
+/** One operation: deadline, credential, pooled connection, clean release on success. */
 const withServer = <A>(
   server: RemoteMcpServer,
   deps: RemoteMcpClientDeps,
@@ -69,15 +169,33 @@ const withServer = <A>(
         made => Effect.sync(made.stop)
       );
       const credential = yield* credentialFor(server, deps.token, deadline);
-      const oauth = yield* authProviderFor(server, deps.authProvider);
-      const connection = yield* Effect.acquireRelease(
-        Effect.sync(() => open({ server, deps, credential, oauth, deadline })),
-        closed => Effect.ignore(Effect.tryPromise(() => closed.client.close()))
+      if (server.auth.type === 'oauth' && deps.authProvider === undefined) {
+        yield* authProviderFor(
+          server,
+          deps.authProvider,
+          destinationPolicyFor(deps, deadline, server.url)
+        );
+      }
+      const key = connectionKey(server, deps, credential);
+      const attempt: Attempt<A> = {
+        server,
+        deps,
+        credential,
+        key,
+        deadline,
+        use,
+        reused: { value: false },
+        invalidated: { value: false },
+      };
+      return yield* runAttempt(attempt, true).pipe(
+        Effect.catch(error =>
+          attempt.reused.value && !attempt.invalidated.value && staleSession(error, deadline)
+            ? runAttempt(attempt, false)
+            : Effect.fail(error)
+        )
       );
-      yield* connected(connection, server);
-      return yield* use(connection);
     })
   );
 
 export type { Connection };
-export { withServer };
+export { clearSessions, invalidateSessions, withServer };

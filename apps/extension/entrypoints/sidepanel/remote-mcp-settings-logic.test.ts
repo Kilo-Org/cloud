@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- cohesive unit suite for the remote MCP settings logic: draft building, storage application and formatting helpers */
 import { describe, expect, it } from 'vitest';
 import type { RemoteMcpStore } from '../../src/shared/remote-mcp';
 import {
@@ -190,9 +191,40 @@ describe('remote-mcp-settings pure logic', () => {
     it('bearer edit — empty field + existing token preserves existing token', () => {
       const draft = buildDraftFromForm(
         { ...baseFields, authType: 'bearer' },
-        { token: 'saved-tok', type: 'bearer' }
+        { token: 'saved-tok', type: 'bearer' },
+        baseFields.url
       );
       expect(draft.auth).toStrictEqual({ token: 'saved-tok', type: 'bearer' });
+    });
+
+    it('bearer edit — cosmetic URL difference still preserves existing token', () => {
+      const draft = buildDraftFromForm(
+        { ...baseFields, authType: 'bearer', url: ` ${baseFields.url}/ ` },
+        { token: 'saved-tok', type: 'bearer' },
+        baseFields.url
+      );
+      expect(draft.auth).toStrictEqual({ token: 'saved-tok', type: 'bearer' });
+    });
+
+    it('bearer edit — changed URL drops existing token', () => {
+      const draft = buildDraftFromForm(
+        { ...baseFields, authType: 'bearer', url: 'https://other.example.com/mcp' },
+        { token: 'saved-tok', type: 'bearer' },
+        baseFields.url
+      );
+      expect(draft.auth).toStrictEqual({ type: 'bearer' });
+    });
+
+    it('bearer edit — missing or invalid existing URL drops existing token', () => {
+      const savedAuth = { token: 'saved-tok', type: 'bearer' as const };
+      const withoutUrl = buildDraftFromForm({ ...baseFields, authType: 'bearer' }, savedAuth);
+      const withInvalidUrl = buildDraftFromForm(
+        { ...baseFields, authType: 'bearer' },
+        savedAuth,
+        'not a url'
+      );
+      expect(withoutUrl.auth).toStrictEqual({ type: 'bearer' });
+      expect(withInvalidUrl.auth).toStrictEqual({ type: 'bearer' });
     });
 
     it('bearer edit — new value typed overrides existing token', () => {
@@ -203,10 +235,25 @@ describe('remote-mcp-settings pure logic', () => {
       expect(draft.auth).toStrictEqual({ token: 'new-tok', type: 'bearer' });
     });
 
+    it('bearer edit — new value typed is saved even when URL changed', () => {
+      const draft = buildDraftFromForm(
+        {
+          ...baseFields,
+          authType: 'bearer',
+          bearerToken: 'new-tok',
+          url: 'https://other.example.com/mcp',
+        },
+        { token: 'saved-tok', type: 'bearer' },
+        baseFields.url
+      );
+      expect(draft.auth).toStrictEqual({ token: 'new-tok', type: 'bearer' });
+    });
+
     it('header edit — empty field + existing headerValue preserves existing value', () => {
       const draft = buildDraftFromForm(
         { ...baseFields, authType: 'header' },
-        { headerName: 'X-Key', headerValue: 'saved-val', type: 'header' }
+        { headerName: 'X-Key', headerValue: 'saved-val', type: 'header' },
+        baseFields.url
       );
       expect(draft.auth).toStrictEqual({
         headerName: 'X-Key',
@@ -215,10 +262,62 @@ describe('remote-mcp-settings pure logic', () => {
       });
     });
 
+    it('header edit — cosmetic URL difference still preserves existing value', () => {
+      const draft = buildDraftFromForm(
+        { ...baseFields, authType: 'header', url: ` ${baseFields.url}/ ` },
+        { headerName: 'X-Key', headerValue: 'saved-val', type: 'header' },
+        baseFields.url
+      );
+      expect(draft.auth).toStrictEqual({
+        headerName: 'X-Key',
+        headerValue: 'saved-val',
+        type: 'header',
+      });
+    });
+
+    it('header edit — changed URL drops existing value', () => {
+      const draft = buildDraftFromForm(
+        { ...baseFields, authType: 'header', url: 'https://other.example.com/mcp' },
+        { headerName: 'X-Key', headerValue: 'saved-val', type: 'header' },
+        baseFields.url
+      );
+      expect(draft.auth).toStrictEqual({ headerName: 'X-Key', type: 'header' });
+    });
+
+    it('header edit — missing or invalid existing URL drops existing value', () => {
+      const savedAuth = { headerName: 'X-Key', headerValue: 'saved-val', type: 'header' as const };
+      const withoutUrl = buildDraftFromForm({ ...baseFields, authType: 'header' }, savedAuth);
+      const withInvalidUrl = buildDraftFromForm(
+        { ...baseFields, authType: 'header' },
+        savedAuth,
+        'not a url'
+      );
+      expect(withoutUrl.auth).toStrictEqual({ headerName: 'X-Key', type: 'header' });
+      expect(withInvalidUrl.auth).toStrictEqual({ headerName: 'X-Key', type: 'header' });
+    });
+
     it('header edit — new value typed overrides existing value', () => {
       const draft = buildDraftFromForm(
         { ...baseFields, authType: 'header', headerValue: 'new-val' },
         { headerName: 'X-Key', headerValue: 'saved-val', type: 'header' }
+      );
+      expect(draft.auth).toStrictEqual({
+        headerName: 'X-Key',
+        headerValue: 'new-val',
+        type: 'header',
+      });
+    });
+
+    it('header edit — new value typed is saved even when URL changed', () => {
+      const draft = buildDraftFromForm(
+        {
+          ...baseFields,
+          authType: 'header',
+          headerValue: 'new-val',
+          url: 'https://other.example.com/mcp',
+        },
+        { headerName: 'X-Key', headerValue: 'saved-val', type: 'header' },
+        baseFields.url
       );
       expect(draft.auth).toStrictEqual({
         headerName: 'X-Key',
@@ -234,6 +333,59 @@ describe('remote-mcp-settings pure logic', () => {
 
     it('add-new bearer with empty token — no token field', () => {
       const draft = buildDraftFromForm({ ...baseFields, authType: 'bearer' });
+      expect(draft.auth).toStrictEqual({ type: 'bearer' });
+    });
+
+    const savedOAuth = {
+      clientInformation: { client_id: 'c1' },
+      codeVerifier: 'v1',
+      tokens: { access_token: 't1', token_type: 'Bearer' },
+    };
+    const savedOAuthAuth = { oauth: savedOAuth, type: 'oauth' as const };
+
+    it('oauth edit — existing oauth state is preserved when the URL is unchanged', () => {
+      const draft = buildDraftFromForm(
+        { ...baseFields, authType: 'oauth' },
+        savedOAuthAuth,
+        baseFields.url
+      );
+      expect(draft.auth).toStrictEqual(savedOAuthAuth);
+    });
+
+    it('oauth edit — cosmetic URL difference still preserves the blob', () => {
+      const draft = buildDraftFromForm(
+        { ...baseFields, authType: 'oauth', url: 'https://example.com/mcp/' },
+        savedOAuthAuth,
+        'https://example.com/mcp'
+      );
+      expect(draft.auth).toStrictEqual(savedOAuthAuth);
+    });
+
+    it('oauth edit — changed URL drops the blob', () => {
+      const draft = buildDraftFromForm(
+        { ...baseFields, authType: 'oauth', url: 'https://other.example.com/mcp' },
+        savedOAuthAuth,
+        'https://example.com/mcp'
+      );
+      expect(draft.auth).toStrictEqual({ type: 'oauth' });
+    });
+
+    it('oauth edit — invalid existing URL drops the blob instead of throwing', () => {
+      const draft = buildDraftFromForm(
+        { ...baseFields, authType: 'oauth' },
+        savedOAuthAuth,
+        'not a url'
+      );
+      expect(draft.auth).toStrictEqual({ type: 'oauth' });
+    });
+
+    it('oauth edit without existing state — no oauth blob', () => {
+      const draft = buildDraftFromForm({ ...baseFields, authType: 'oauth' });
+      expect(draft.auth).toStrictEqual({ type: 'oauth' });
+    });
+
+    it('oauth server switched to bearer — oauth blob dropped', () => {
+      const draft = buildDraftFromForm({ ...baseFields, authType: 'bearer' }, savedOAuthAuth);
       expect(draft.auth).toStrictEqual({ type: 'bearer' });
     });
   });

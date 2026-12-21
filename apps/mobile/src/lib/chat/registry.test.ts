@@ -1,9 +1,10 @@
 /* eslint-disable max-lines -- the registry suite pins one question at a time, the moves onto another model or tool set, and the MCP discovery around an open on one fake SDK harness. */
 import { type ModelEvent, type ModelUsage, type PartDraft, type Turn } from '@kilocode/harness-sdk';
-import { Effect, Layer, Queue, Stream } from 'effect';
+import { Cause, Effect, Layer, Queue, Stream } from 'effect';
 import { type StoredChatBackend } from './backend-store';
 import { backendTargetId, CREDITS_FAILURE_KEY } from './backend-target';
 import { asMessages } from './turns';
+import { chatFlagBehind, type ChatFlagName } from './chat-flag';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
@@ -46,6 +47,8 @@ let storedEffort: string | null = null;
 let storedTools: readonly string[] | null = null;
 /** Ends the answer that is arriving, so a test decides when a turn finishes. */
 let finish: (() => void) | undefined = undefined;
+/** Fails the answer that is arriving without a done event, so a test decides when a turn breaks. */
+let crash: (() => void) | undefined = undefined;
 let emitEvent: ((event: ModelEvent) => void) | undefined = undefined;
 let storedHistory: readonly Turn[] | undefined = undefined;
 /** A session id whose reopen fails, so the failed-open path can be exercised. */
@@ -54,8 +57,17 @@ let failOpenFor: string | undefined = undefined;
 let missingToolsFor: string | undefined = undefined;
 /** A session id whose stored names no longer resolve when it is cloned onto. */
 let missingCloneFor: string | undefined = undefined;
-/** A session id whose history read fails, so the half-open path can be exercised. */
+let failCloneFor: string | undefined = undefined;
+/** A session id whose next clone fails, whatever it is cloned onto, once. */
+let failCloneOnce: string | undefined = undefined;
+/** A session whose history read fails, so the half-open path can be exercised. */
 let failHistoryFor: string | undefined = undefined;
+/**
+ * A session whose scope refuses to close, the way a database that is full or
+ * already shut does: the store writes the conversation as the scope closes, and
+ * that write is what can fail.
+ */
+let refuseCloseFor: string | undefined = undefined;
 /** A cleanup failure after a move installed its session, before onto returned. */
 let failForgetFor: string | undefined = undefined;
 let failAnswerFor: string | undefined = undefined;
@@ -103,6 +115,8 @@ const routedTotals = new Map<string, ReadonlyMap<string, ModelUsage>>();
 const recorded = vi.hoisted(() => new Map<string, unknown>());
 /** Makes the next usage write throw, the way a closed database does. */
 const recordFailure = vi.hoisted(() => ({ next: false }));
+/** Makes the next record read throw, the way a closed database does. */
+const recordReadFailure = vi.hoisted(() => ({ next: false }));
 /** The names a stored session was opened with, which must resolve for it to continue. */
 let continuesWith: readonly string[] = [];
 /** Every session whose scope was closed, so a leaked one can be told from one released. */
@@ -111,6 +125,7 @@ const released: string[] = [];
  * Holds a scope's close open, so a test can open the same chat again while the
  * close still runs, which is the moment the ordering is about.
  */
+let cloning: Promise<void> | undefined = undefined;
 let closing: Promise<void> | undefined = undefined;
 
 /**
@@ -121,6 +136,7 @@ const mcp = vi.hoisted(() => ({
   tools: [] as { readonly definition: { readonly name: string } }[],
   /** The per-chat setting, absent meaning on. */
   enabled: new Map<string, boolean>(),
+  refuseNextWrite: false,
   ensure: vi.fn(async () => {
     await Promise.resolve();
     return {
@@ -128,6 +144,14 @@ const mcp = vi.hoisted(() => ({
       tools: [] as { readonly definition: { readonly name: string } }[],
     };
   }),
+}));
+const toolReads = vi.hoisted((): { sessionId: string | null; gate: Promise<void> | undefined } => ({
+  sessionId: null,
+  gate: undefined,
+}));
+const questionRead = vi.hoisted((): { gate: Promise<undefined> | undefined; started: boolean } => ({
+  gate: undefined,
+  started: false,
 }));
 
 vi.mock('./local-models', () => ({ localModelProvider: () => undefined }));
@@ -183,7 +207,7 @@ const handleFor = (id: string) => {
           modelError.failed({ reason: 'status', status: 402, cause: PAYMENT_REQUIRED_BODY })
         );
       }
-      return Stream.callback<ModelEvent>(queue =>
+      return Stream.callback<ModelEvent, Error>(queue =>
         Effect.sync(() => {
           asked.push(said);
           emitEvent = event => {
@@ -201,6 +225,9 @@ const handleFor = (id: string) => {
             });
             Queue.offerUnsafe(queue, { kind: 'done', usage: CALL, stop: 'end' });
             Queue.endUnsafe(queue);
+          };
+          crash = () => {
+            Queue.failCauseUnsafe(queue, Cause.fail(new Error('the answer failed mid-stream')));
           };
           return Effect.void;
         })
@@ -228,6 +255,9 @@ const openInScope = (id: string) =>
     Effect.promise(async () => {
       await closing;
       released.push(id);
+      if (refuseCloseFor === id) {
+        throw new Error('the conversation could not be written down');
+      }
     })
   );
 
@@ -240,13 +270,14 @@ vi.mock('@kilocode/harness-sdk', () => {
     }
   }
   return {
+    EFFORTS: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const,
     ToolMissingError: FakeToolMissingError,
     // Failure copy is read from the error itself before any model error cause.
     ModelError: modelError.ModelError,
     zeroUsage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
     openSession: (options: { readonly tools?: readonly string[] }) => {
       openedWith = options;
-      return Effect.succeed(handleFor('s1'));
+      return openInScope('s1');
     },
     continueSession: (id: string) => {
       continued.push(id);
@@ -266,13 +297,24 @@ vi.mock('@kilocode/harness-sdk', () => {
       onto: { readonly tools?: readonly string[]; readonly model?: string } | undefined
     ) => {
       clonedWith = onto;
+      if (failCloneFor === id) {
+        return Effect.fail(new Error('the session could not be cloned'));
+      }
+      /* A backend can refuse the copy for any reason; this is that refusal. */
+      if (failCloneOnce === id) {
+        failCloneOnce = undefined;
+        return Effect.fail(new FakeToolMissingError());
+      }
       /* A clone that names no tools keeps the stored set, so it is the one that
          fails when the registry no longer holds those names. */
       if (missingCloneFor === id && onto?.tools === undefined) {
         return Effect.fail(new FakeToolMissingError());
       }
       clonesMade += 1;
-      return Effect.succeed(handleFor(`s${clonesMade + 1}`));
+      const sessionId = `s${clonesMade + 1}`;
+      return Effect.promise(async () => {
+        await cloning;
+      }).pipe(Effect.andThen(openInScope(sessionId)));
     },
   };
 });
@@ -327,12 +369,26 @@ vi.mock('./remote-mcp', () => ({
 }));
 vi.mock('./kilo-mcp', () => ({
   ensureKiloMcp: mcp.ensure,
+  mcpChoiceFor: async (sessionId: string) => {
+    await Promise.resolve();
+    return mcp.enabled.get(sessionId) === undefined ? null : false;
+  },
   mcpEnabledFor: async (sessionId: string) => {
+    if (sessionId === toolReads.sessionId) {
+      await toolReads.gate;
+    }
     await Promise.resolve();
     return mcp.enabled.get(sessionId) ?? true;
   },
-  setMcpEnabled: async (sessionId: string, enabled: boolean) => {
+  setMcpEnabled: async (sessionId: string, enabled: boolean, signal?: AbortSignal) => {
     await Promise.resolve();
+    if (signal?.aborted) {
+      throw new Error('cancelled');
+    }
+    if (mcp.refuseNextWrite) {
+      mcp.refuseNextWrite = false;
+      throw new Error('the choice could not be written');
+    }
     if (enabled) {
       mcp.enabled.delete(sessionId);
       return;
@@ -349,28 +405,90 @@ vi.mock('./kilo-mcp', () => ({
     }
     mcp.enabled.set(to, held);
   },
+  forgetMcpEnabled: (sessionIds: readonly string[]) => {
+    for (const sessionId of sessionIds) {
+      mcp.enabled.delete(sessionId);
+    }
+    return Promise.resolve();
+  },
   kiloMcpTools: () => mcp.tools,
   kiloMcpToolNames: () => mcp.tools.map(tool => tool.definition.name),
 }));
 const storedQuestions = vi.hoisted(() => new Map<string, string>());
-vi.mock('@/lib/persist/encrypted-kv', () => ({
-  encryptedDatabase: async () => {
-    await Promise.resolve();
-    return {};
-  },
-  getItem: async (scope: string, key: string) => {
-    await Promise.resolve();
-    return storedQuestions.get(`${scope}:${key}`) ?? null;
-  },
-  setItem: async (scope: string, key: string, value: string) => {
-    await Promise.resolve();
-    storedQuestions.set(`${scope}:${key}`, value);
-  },
-  removeItem: async (scope: string, key: string) => {
-    await Promise.resolve();
-    storedQuestions.delete(`${scope}:${key}`);
-  },
+/**
+ * Holds the next per-chat choice write open, and refuses the next few, so a test
+ * decides when a tap's write lands and whether it is refused.
+ */
+const choiceWrites = vi.hoisted(() => ({
+  scope: 'chat-web-search',
+  gate: undefined as Promise<void> | undefined,
+  refuse: 0,
 }));
+/**
+ * Refuses the next web-search choice write once the source key is already gone,
+ * which is a move refused halfway rather than a write refused outright.
+ */
+const moveChoiceFailure = vi.hoisted(() => ({ next: false }));
+/** Every session whose rows were deleted, so a copy left under no row is told. */
+const deletedSessions = vi.hoisted(() => [] as string[]);
+vi.mock('@/lib/persist/encrypted-kv', () => {
+  const setItem = async (
+    scope: string,
+    key: string,
+    write: string | { value: string; signal?: AbortSignal }
+  ) => {
+    const value = typeof write === 'string' ? write : write.value;
+    const signal = typeof write === 'string' ? undefined : write.signal;
+    await Promise.resolve();
+    if (scope === choiceWrites.scope) {
+      await choiceWrites.gate;
+      if (choiceWrites.refuse > 0) {
+        choiceWrites.refuse -= 1;
+        throw new Error('the choice could not be written');
+      }
+      if (moveChoiceFailure.next) {
+        moveChoiceFailure.next = false;
+        throw new Error('the choice could not be moved');
+      }
+    }
+    if (signal?.aborted) {
+      throw new Error('cancelled');
+    }
+    storedQuestions.set(`${scope}:${key}`, value);
+  };
+  return {
+    encryptedDatabase: async () => {
+      await Promise.resolve();
+      return {};
+    },
+    getItem: async (scope: string, key: string) => {
+      await Promise.resolve();
+      const stored = storedQuestions.get(`${scope}:${key}`) ?? null;
+      if (scope === 'chat-asked-target' && questionRead.gate !== undefined) {
+        questionRead.started = true;
+        await questionRead.gate;
+      }
+      return stored;
+    },
+    setItem,
+    setItemWithSignal: setItem,
+    removeItem: async (scope: string, key: string, signal?: AbortSignal) => {
+      await Promise.resolve();
+      if (signal?.aborted) {
+        throw new Error('cancelled');
+      }
+      storedQuestions.delete(`${scope}:${key}`);
+    },
+    removeItemIfValue: async (scope: string, key: string, value: string) => {
+      await Promise.resolve();
+      if (storedQuestions.get(`${scope}:${key}`) !== value) {
+        return false;
+      }
+      storedQuestions.delete(`${scope}:${key}`);
+      return true;
+    },
+  };
+});
 /**
  * The scope recorded for each chat, which is what the store's `chats` row holds.
  * A start writes it and a move carries it to the session the chat moved onto.
@@ -391,6 +509,9 @@ const scopes = vi.hoisted(() => {
         held.set(to, scope);
       }
     },
+    forget: (sessionId: string) => {
+      held.delete(sessionId);
+    },
     clear: () => {
       held.clear();
     },
@@ -398,6 +519,20 @@ const scopes = vi.hoisted(() => {
 });
 /** Every session a reopen asked the SDK for, so an open that never ran is told. */
 let continued: string[] = [];
+
+/**
+ * What the registry released from the on-device model, in order. The model
+ * client itself is proved in its own suite; here it is the call site that
+ * matters — Stop, a close and a sign-out all have to reach it with the chat's
+ * session id.
+ */
+const releasedRounds = vi.hoisted(() => ({ owners: [] as string[] }));
+vi.mock('./native-round-slot', () => ({
+  releaseNativeModelRound: async (owner: string) => {
+    await Promise.resolve();
+    releasedRounds.owners.push(owner);
+  },
+}));
 
 vi.mock('./store', () => ({
   forgetSession: (_database: unknown, sessionId: string) => {
@@ -420,16 +555,27 @@ vi.mock('./store', () => ({
     scopes.record(chat.sessionId, chat.scope);
   },
   scopeOfChat: (_database: unknown, sessionId: string) => scopes.of(sessionId),
+  deleteChat: (_database: unknown, sessionId: string) => {
+    deletedSessions.push(sessionId);
+    scopes.forget(sessionId);
+    recorded.delete(sessionId);
+  },
   touchChat: () => undefined,
   toolsOfSession: () => storedTools,
   NO_RECORD: { createdAt: null, updatedAt: null, usage: {}, prompted: 0, effort: null },
-  recordOfChat: (_database: unknown, sessionId: string) => ({
-    createdAt: 1,
-    updatedAt: 1,
-    usage: recorded.get(sessionId) ?? {},
-    prompted: 0,
-    effort: null,
-  }),
+  recordOfChat: (_database: unknown, sessionId: string) => {
+    if (recordReadFailure.next) {
+      recordReadFailure.next = false;
+      throw new Error('database closed');
+    }
+    return {
+      createdAt: 1,
+      updatedAt: 1,
+      usage: recorded.get(sessionId) ?? {},
+      prompted: 0,
+      effort: null,
+    };
+  },
   recordUsage: (_database: unknown, sessionId: string, usage: unknown) => {
     if (recordFailure.next) {
       recordFailure.next = false;
@@ -443,14 +589,16 @@ const {
   enterChat,
   refreshChatTools,
   releaseChat,
+  releaseEveryChat,
   retryChat,
+  retryChatFlag,
   retryKiloMcp,
   say,
-  setMcpEnabled,
-  setWebSearchEnabled,
+  setChatFlag,
   startChat,
   stopChat,
 } = await import('./registry');
+const { chatFlagValueOf } = await import('./chat-flag');
 const { change, snapshotOf } = await import('./state');
 const { chatPlaceOf } = await import('./scope');
 const { askedIn, firstQuestionIn, forgetAsked, keptIn } = await import('./pending');
@@ -504,19 +652,33 @@ beforeEach(async () => {
   asked.length = 0;
   released.length = 0;
   closing = undefined;
+  cloning = undefined;
+  toolReads.sessionId = null;
+  toolReads.gate = undefined;
+  questionRead.gate = undefined;
+  questionRead.started = false;
   finish = undefined;
+  crash = undefined;
   emitEvent = undefined;
   storedHistory = undefined;
   failOpenFor = undefined;
   missingToolsFor = undefined;
   missingCloneFor = undefined;
+  failCloneOnce = undefined;
   failHistoryFor = undefined;
+  refuseCloseFor = undefined;
+  failCloneFor = undefined;
   failForgetFor = undefined;
   failAnswerFor = undefined;
   creditsFailureFor = undefined;
   storedQuestions.clear();
+  choiceWrites.gate = undefined;
+  choiceWrites.refuse = 0;
+  moveChoiceFailure.next = false;
+  deletedSessions.length = 0;
   clonedWith = undefined;
   clonesMade = 0;
+  releasedRounds.owners.length = 0;
   storedEffort = null;
   openedWith = undefined;
   storedTools = null;
@@ -524,9 +686,11 @@ beforeEach(async () => {
   scopes.clear();
   continued = [];
   recordFailure.next = false;
+  recordReadFailure.next = false;
   settingsSwitch.enabled = true;
   mcp.tools.length = 0;
   mcp.enabled.clear();
+  mcp.refuseNextWrite = false;
   remote.tools.length = 0;
   remote.offered.length = 0;
   continuesWith = [];
@@ -595,6 +759,111 @@ describe('what a chat is opened with', () => {
   });
 });
 
+describe('an exchange that fails before its tools answer', () => {
+  it('releases the on-device round it leaves waiting', async () => {
+    /* The exchange can fail between two tool rounds — the model became
+       unavailable while its tools ran — and `settle` ends it without `halt`.
+       The round it left waiting can never be answered, so it is released here
+       or every other chat on that model stays refused. */
+    failAnswerFor = opened;
+    await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+
+    expect(snapshotOf(opened).failed).not.toBeNull();
+    expect(releasedRounds.owners).toEqual(['s1']);
+  });
+});
+
+describe('ending an exchange while its tools run', () => {
+  it('releases the on-device round on Stop, on closing the chat and on sign-out', async () => {
+    /* An interrupted exchange can leave an on-device generation waiting for tool
+       results nobody will supply. Every teardown path has to hand its session id
+       to the release, or the next chat's ask is refused as busy. */
+    await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+
+    await stopChat(opened);
+    await settled();
+    expect(releasedRounds.owners).toEqual(['s1']);
+
+    // The chat is closed and its row deleted: the same release, from endChat.
+    releasedRounds.owners.length = 0;
+    await say(opened, { text: 'second', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+    await releaseChat(opened);
+    await settled();
+    expect(releasedRounds.owners).toEqual(['s1']);
+
+    // Signing out ends every open chat through the same path.
+    releasedRounds.owners.length = 0;
+    opened = await startChat(place, { model: 'kilo/one', effort: null });
+    await settled();
+    await say(opened, { text: 'third', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+    await releaseEveryChat();
+    expect(releasedRounds.owners).toEqual(['s1']);
+  });
+});
+
+describe('a tool change queued while an answer was arriving', () => {
+  it('keeps the queued change when its move fails on a session the store has not written', async () => {
+    /* The store has no row, so the pending change is the only reason to move.
+       A move that fails must leave it for the retry: clearing it first drops the
+       switch the person flipped and asks the question on the old tool set. */
+    storedTools = null;
+    settingsSwitch.enabled = false;
+    await refreshChatTools();
+    await settled();
+    failCloneOnce = opened;
+
+    await say(opened, { text: 'hello', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+
+    expect(clonedWith).toEqual({ tools: BASE });
+    expect(snapshotOf(opened).sessionId).toBe('s1');
+    expect(snapshotOf(opened).failed).not.toBeNull();
+
+    /* The retry proves the change survived: without it the chat has no reason
+       to move, and the question goes out on the names it was opened with. */
+    clonedWith = undefined;
+    await say(opened, { text: 'hello again', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+
+    expect(clonedWith).toEqual({ tools: BASE });
+    expect(snapshotOf(opened).sessionId).toBe('s2');
+  });
+
+  it('clears the applied change on the chat the move installed', async () => {
+    storedTools = null;
+    await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+
+    /* The switch moves while the answer is still arriving, so the change waits
+       for the settle instead of being applied under the answer. */
+    settingsSwitch.enabled = false;
+    await refreshChatTools();
+    await settled();
+    expect(clonedWith).toBeUndefined();
+    expect(clonesMade).toBe(0);
+
+    finish?.();
+    await settled();
+
+    expect(clonedWith).toEqual({ tools: BASE });
+    expect(clonesMade).toBe(1);
+    expect(snapshotOf(opened).sessionId).toBe('s2');
+
+    /* The change landed on the session it moved to. A second round must move
+       again only if the installed chat still waits on it. */
+    await say(opened, { text: 'second', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+    finish?.();
+    await settled();
+
+    expect(clonesMade).toBe(1);
+  });
+});
+
 describe('the Kilo MCP tools a chat is opened with', () => {
   /** The one tool the fake server offers, named the way the harness names it. */
   const discovered = { definition: { name: 'mcp_kilo_read-file' } };
@@ -635,7 +904,7 @@ describe('the Kilo MCP tools a chat is opened with', () => {
     expect(mcp.ensure).not.toHaveBeenCalled();
 
     mcp.ensure.mockResolvedValueOnce({ status: 'ready', tools: mcp.tools });
-    await setMcpEnabled(opened, true);
+    await setChatFlag({ sessionId: opened, place, flag: 'kiloTools', next: true });
     await settled();
 
     expect(mcp.ensure).toHaveBeenCalledWith(
@@ -653,7 +922,7 @@ describe('the Kilo MCP tools a chat is opened with', () => {
     await settled();
     expect(snapshotOf(opened).sessionId).toBe('s1');
 
-    await setMcpEnabled(opened, false);
+    await setChatFlag({ sessionId: opened, place, flag: 'kiloTools', next: false });
     await settled();
 
     /* The tool set is frozen for the life of a session, so turning it off is a
@@ -671,7 +940,7 @@ describe('the Kilo MCP tools a chat is opened with', () => {
     await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
     await settled();
 
-    await setMcpEnabled(opened, false);
+    await setChatFlag({ sessionId: opened, place, flag: 'kiloTools', next: false });
     await settled();
 
     /* Never under an answer that is still coming: the chat has not moved. */
@@ -683,6 +952,38 @@ describe('the Kilo MCP tools a chat is opened with', () => {
 
     expect(clonedWith).toEqual({ tools: [...BASE, ...SETTINGS] });
     expect(snapshotOf(opened).sessionId).toBe('s2');
+  });
+
+  it('reports a saved choice whose move was refused as behind, and the retry moves the chat onto it', async () => {
+    mcp.tools.push(discovered);
+    await releaseChat(opened);
+    opened = await startChat(place, { model: 'kilo/one', effort: null });
+    await settled();
+
+    failCloneFor = opened;
+    await setChatFlag({ sessionId: opened, place, flag: 'kiloTools', next: false });
+
+    /* The choice is the person's and the store holds it; only this session is
+       not on it. So the flag is saved and says how far behind it is, rather than
+       reporting the tap as a failure that lost the choice. */
+    expect(snapshotOf(opened).kiloTools).toEqual({
+      kind: 'saved',
+      choice: false,
+      application: 'behind',
+    });
+    expect(mcp.enabled.get(opened)).toBe(false);
+
+    failCloneFor = undefined;
+    await retryChatFlag({ sessionId: opened, place, flag: 'kiloTools' });
+    await settled();
+
+    expect(clonedWith).toEqual({ tools: [...BASE, ...SETTINGS] });
+    expect(snapshotOf(opened).sessionId).toBe('s2');
+    expect(snapshotOf(opened).kiloTools).toEqual({
+      kind: 'saved',
+      choice: false,
+      application: 'current',
+    });
   });
 
   it('opens a stored chat whose tool names no longer resolve, on the names now held', async () => {
@@ -787,7 +1088,7 @@ describe('web search in a chat', () => {
     expect(openedWith?.tools).toEqual(['time', ...SETTINGS]);
 
     storedTools = ['time', ...SETTINGS];
-    await setWebSearchEnabled(opened, true);
+    await setChatFlag({ sessionId: opened, place, flag: 'webSearch', next: true });
     await settled();
 
     expect(clonedWith).toEqual({ tools: [...BASE, ...SETTINGS] });
@@ -796,16 +1097,97 @@ describe('web search in a chat', () => {
   it('moves an idle Kilo chat off web search when the person turns it off', async () => {
     storedTools = [...BASE, ...SETTINGS];
 
-    await setWebSearchEnabled(opened, false);
+    await setChatFlag({ sessionId: opened, place, flag: 'webSearch', next: false });
     await settled();
 
     expect(clonedWith).toEqual({ tools: ['time', ...SETTINGS] });
     expect(snapshotOf(opened).sessionId).toBe('s2');
   });
 
+  it('keeps a tap that lands before the chat is entered when the stored choice is read', async () => {
+    /* The mount read used to resolve after a tap and put the stored value back
+       over it while the store held the tapped one. The read runs inside the
+       chat's turn now, so a tap enqueued first has already written. */
+    storedTools = [...BASE, ...SETTINGS];
+    storedQuestions.set(`${choiceWrites.scope}:${opened}`, 'on');
+    const gate = Promise.withResolvers<undefined>();
+    choiceWrites.gate = gate.promise;
+
+    const tap = setChatFlag({ sessionId: opened, place, flag: 'webSearch', next: false });
+    const enter = enterChat(place, opened);
+    gate.resolve(undefined);
+    await tap;
+    await enter;
+    await settled();
+
+    expect(snapshotOf(opened).webSearch).toEqual({
+      kind: 'saved',
+      choice: false,
+      application: 'current',
+    });
+    /* One move, onto the names turning it off implies, and the choice went with
+       the chat it moved onto. */
+    expect(clonesMade).toBe(1);
+    expect(clonedWith).toEqual({ tools: ['time', ...SETTINGS] });
+    expect(storedQuestions.get(`${choiceWrites.scope}:s2`)).toBe('off');
+  });
+
+  it('leaves the stored choice on screen when two taps are both refused', async () => {
+    storedQuestions.set(`${choiceWrites.scope}:${opened}`, 'off');
+    await enterChat(place, opened);
+    await settled();
+    expect(chatFlagValueOf(snapshotOf(opened).webSearch, true)).toBe(false);
+
+    choiceWrites.refuse = 2;
+    await expect(
+      setChatFlag({ sessionId: opened, place, flag: 'webSearch', next: true })
+    ).rejects.toThrow('the choice could not be written');
+    await expect(
+      setChatFlag({ sessionId: opened, place, flag: 'webSearch', next: false })
+    ).rejects.toThrow('the choice could not be written');
+
+    expect(chatFlagValueOf(snapshotOf(opened).webSearch, true)).toBe(false);
+    expect(storedQuestions.get(`${choiceWrites.scope}:${opened}`)).toBe('off');
+  });
+
+  it('keeps a first tap that landed when a second is refused', async () => {
+    storedQuestions.set(`${choiceWrites.scope}:${opened}`, 'off');
+    await enterChat(place, opened);
+    await settled();
+
+    await setChatFlag({ sessionId: opened, place, flag: 'webSearch', next: true });
+    choiceWrites.refuse = 1;
+    await expect(
+      setChatFlag({ sessionId: opened, place, flag: 'webSearch', next: false })
+    ).rejects.toThrow('the choice could not be written');
+
+    expect(chatFlagValueOf(snapshotOf(opened).webSearch, false)).toBe(true);
+  });
+
+  it('applies a tap and the question started together in one order', async () => {
+    /* The tap's write, the move it causes and the question's move are one queue
+       per chat: the question is asked on the session the tap made, and the
+       choice is carried to it rather than read and deleted in between. */
+    storedTools = [...BASE, ...SETTINGS];
+    const gate = Promise.withResolvers<undefined>();
+    choiceWrites.gate = gate.promise;
+
+    const tap = setChatFlag({ sessionId: opened, place, flag: 'webSearch', next: false });
+    const send = say(opened, { text: 'hello', images: [] }, { model: 'kilo/two', effort: null });
+    gate.resolve(undefined);
+    await tap;
+    await send;
+    await settled();
+
+    const landed = snapshotOf(opened).sessionId;
+    expect(landed).toBe('s3');
+    expect(storedQuestions.get(`${choiceWrites.scope}:${landed}`)).toBe('off');
+    expect(asked.at(-1)).toEqual({ sessionId: 's3', text: 'hello' });
+  });
+
   it('keeps the person choice when the chat moves onto another model', async () => {
     storedTools = [...BASE, ...SETTINGS];
-    await setWebSearchEnabled(opened, false);
+    await setChatFlag({ sessionId: opened, place, flag: 'webSearch', next: false });
     await settled();
     storedTools = ['time', ...SETTINGS];
 
@@ -869,6 +1251,27 @@ describe('a second question while the first is being answered', () => {
     expect(asked.map(one => one.text)).toEqual(['first', 'second']);
   });
 
+  it('keeps the line ahead of what Stop lets through when two are waiting', async () => {
+    await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+    // Two questions typed while the first answer is still arriving.
+    await say(opened, { text: 'B', images: [] }, { model: 'kilo/one', effort: null });
+    await say(opened, { text: 'C', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+    expect(waitingWords(opened)).toEqual(['B', 'C']);
+
+    // Stopping hands the line to ask in the order it was typed.
+    await stopChat(opened);
+    await settled();
+    expect(asked.map(one => one.text)).toEqual(['first', 'B']);
+
+    finish?.();
+    await settled();
+
+    expect(asked.map(one => one.text)).toEqual(['first', 'B', 'C']);
+    expect(snapshotOf(opened).waiting).toEqual([]);
+  });
+
   it('goes with the chat when the chat is closed', async () => {
     await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
     await settled();
@@ -879,6 +1282,119 @@ describe('a second question while the first is being answered', () => {
     await settled();
 
     expect(asked.map(one => one.text)).toEqual(['first']);
+  });
+});
+
+describe('an answer the person stops', () => {
+  /** What each drawn bubble says, by who said it. */
+  const said = (sessionId: string) =>
+    asMessages(snapshotOf(sessionId)).map(message => [
+      message.info.role,
+      message.parts.flatMap(part => (part.type === 'text' ? [part.text] : [])).join(''),
+    ]);
+
+  it('keeps the words that had arrived under the question, and writes them down', async () => {
+    storedHistory = [];
+    await say(opened, { text: 'tell a story', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+    emitEvent?.({ kind: 'delta', text: ' once upon a time' });
+    await settled();
+
+    await stopChat(opened);
+    await settled();
+
+    expect(said(opened)).toEqual([
+      ['user', 'tell a story'],
+      ['assistant', 'ok once upon a time'],
+    ]);
+    const written = await askedIn(opened);
+    expect(written?.answer).toBe('ok once upon a time');
+  });
+
+  it('keeps the words with the question when a later send takes its slot', async () => {
+    storedHistory = [];
+    await say(opened, { text: 'tell a story', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+    await stopChat(opened);
+    await settled();
+
+    await say(opened, { text: 'something else', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+
+    expect(snapshotOf(opened).displaced.map(one => one.answer)).toEqual(['ok']);
+    const written = await keptIn(opened);
+    expect(written.map(one => one.answer)).toEqual(['ok']);
+    expect(said(opened).slice(0, 3)).toEqual([
+      ['user', 'tell a story'],
+      ['assistant', 'ok'],
+      ['user', 'something else'],
+    ]);
+  });
+
+  it('draws the written words again when the chat opens', async () => {
+    storedHistory = [];
+    await releaseChat(opened);
+    storedChat('stopped', place);
+    storedQuestions.set(
+      'chat-asked-target:stopped',
+      JSON.stringify({
+        text: 'tell a story',
+        model: 'kilo/one',
+        effort: null,
+        images: [],
+        answer: 'once upon a time',
+      })
+    );
+
+    await enterChat(place, 'stopped');
+    await settled();
+
+    expect(said('stopped')).toEqual([
+      ['user', 'tell a story'],
+      ['assistant', 'once upon a time'],
+    ]);
+  });
+
+  it('drops the words of an earlier attempt once the question is asked again', async () => {
+    storedHistory = [];
+    await say(opened, { text: 'tell a story', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+    await stopChat(opened);
+    await settled();
+
+    await retryChat(opened);
+    await settled();
+
+    // The new attempt's words arrive in the answer, not under the question.
+    expect(snapshotOf(opened).askedAnswer).toBeNull();
+    expect(said(opened)).toEqual([
+      ['user', 'tell a story'],
+      ['assistant', 'ok'],
+    ]);
+    expect(asMessages(snapshotOf(opened)).at(-1)?.info.id).toBe(`${opened}:answering`);
+  });
+
+  it('keeps the words that had arrived when the stream fails, with the failure and a Retry', async () => {
+    storedHistory = [];
+    await say(opened, { text: 'tell a story', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+    emitEvent?.({ kind: 'delta', text: ' once upon a time' });
+    await settled();
+
+    crash?.();
+    await settled();
+
+    const held = snapshotOf(opened);
+    expect(held.status).toBe('idle');
+    expect(held.failureKey).not.toBeNull();
+    expect(held.asked).toBe('tell a story');
+    expect(said(opened)).toEqual([
+      ['user', 'tell a story'],
+      ['assistant', 'ok once upon a time'],
+    ]);
+    const written = await askedIn(opened);
+    expect(written?.answer).toBe('ok once upon a time');
+    expect(written?.failureKey).toBe(held.failureKey);
   });
 });
 
@@ -1215,6 +1731,43 @@ describe('a question a later send took the slot from', () => {
     expect(asked.map(one => one.text)).toEqual(['first']);
   });
 
+  it('is asked before a question sent while the failure is on screen', async () => {
+    /* What the person sent while the first answer was arriving is already a
+       question they asked, and a failed answer holds it in the line. A new send
+       while that failure waits joins the line as well: the questions reach the
+       model in the order they were typed, not with the newest one first. */
+    await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+    // The second question is typed while the first answer is still arriving, so
+    // it is held; the first answer's own end is what fails the attempt.
+    const endFirst = crash;
+    await say(opened, { text: 'second', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+    expect(waitingWords(opened)).toEqual(['second']);
+
+    // The first answer fails and leaves its Retry; the held question stays.
+    endFirst?.();
+    await settled();
+    expect(snapshotOf(opened).displaced).toEqual([]);
+    expect(snapshotOf(opened).asked).toBe('first');
+
+    // A new send takes the slot from the failed question, and the held one is
+    // asked rather than answered behind the newcomer.
+    asked.length = 0;
+    await say(opened, { text: 'third', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+
+    expect(asked.map(one => one.text)).toEqual(['second']);
+    expect(waitingWords(opened)).toEqual(['third']);
+    expect(snapshotOf(opened).displaced.map(one => one.text)).toEqual(['first']);
+
+    finish?.();
+    await settled();
+
+    expect(asked.map(one => one.text)).toEqual(['second', 'third']);
+    expect(snapshotOf(opened).waiting).toEqual([]);
+  });
+
   it('is queued once when its Retry is pressed twice while another answer arrives', async () => {
     creditsFailureFor = 's1';
     await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
@@ -1237,6 +1790,37 @@ describe('a question a later send took the slot from', () => {
     await settled();
 
     expect(waitingWords(opened)).toEqual(['first']);
+  });
+
+  it('asks its Retry ahead of the line when the failure already holds one', async () => {
+    /* The Retry names the attempt it asks again: it is that question, not a
+       newcomer, so it takes the slot back rather than waiting behind what the
+       failed answer is still holding. */
+    await say(opened, { text: 'kept', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+    crash?.();
+    await settled();
+    expect(snapshotOf(opened).displaced).toEqual([]);
+
+    // A second exchange runs and fails while another question is held.
+    await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+    const endFirst = crash;
+    await say(opened, { text: 'second', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+    endFirst?.();
+    await settled();
+
+    const displaced = snapshotOf(opened).displaced;
+    expect(displaced.map(one => one.text)).toEqual(['kept']);
+    expect(waitingWords(opened)).toEqual(['second']);
+
+    asked.length = 0;
+    await retryChat(opened, displaced[0]);
+    await settled();
+
+    expect(asked.map(one => one.text)).toEqual(['kept']);
+    expect(waitingWords(opened)).toEqual(['second']);
   });
 
   it('keeps a question said after it under its answer once it is asked again', async () => {
@@ -1821,6 +2405,63 @@ describe('a chat that moved', () => {
   });
 });
 
+describe('a chat that could not be started', () => {
+  it('gives back the session it opened when the setting cannot be written', async () => {
+    /* The session opens before there is a row, and only the live map reaches a
+       close: a refusal between the open and the install would leave a running
+       session no screen can end, and a row for a chat nothing can open. */
+    await releaseChat(opened);
+    released.length = 0;
+    mcp.refuseNextWrite = true;
+
+    await expect(startChat(place, { model: 'kilo/one', effort: null }, false)).rejects.toThrow(
+      'the choice could not be written'
+    );
+    await settled();
+
+    /* Opened in a scope of its own, and closing that scope is the only thing
+       that releases the handle. */
+    expect(released).toEqual(['s1']);
+    /* Nothing was installed either: releasing the id finds no live chat to
+       close, so the session was given back rather than kept. */
+    await releaseChat('s1');
+    expect(released).toEqual(['s1']);
+    expect(snapshotOf('s1').status).toBe('opening');
+  });
+
+  it('installs nothing when the record cannot be read, so no dead session stays live', async () => {
+    /* The record is a database read, and a refused one happening after the
+       install would leave a closed scope in the live map: releasing that chat
+       would close it twice and the map would answer with a dead session. It is
+       read before the install, so the rollback only ever runs when nothing was
+       installed. */
+    await releaseChat(opened);
+    released.length = 0;
+    recordReadFailure.next = true;
+
+    await expect(startChat(place, { model: 'kilo/one', effort: null })).rejects.toThrow(
+      'database closed'
+    );
+    await settled();
+
+    expect(released).toEqual(['s1']);
+    /* The row was written before the record read, so this is the rollback
+       deleting it: a row with no live chat is a list entry nothing can open. */
+    expect(scopes.of('s1')).toBeNull();
+    /* Releasing it finds no live chat, so the session was given back once. */
+    await releaseChat('s1');
+    expect(released).toEqual(['s1']);
+
+    /* And entering it opens the stored chat again rather than finding live. */
+    continued = [];
+    storedChat('s1', place);
+    await enterChat(place, 's1');
+
+    expect(continued).toEqual(['s1']);
+    expect(snapshotOf('s1')).toMatchObject({ status: 'idle', turns: [TURN] });
+  });
+});
+
 describe('a chat that could not be opened', () => {
   it('settles idle with the reason instead of staying on opening', async () => {
     failOpenFor = 'missing';
@@ -1923,13 +2564,9 @@ describe('opening a chat where it was recorded', () => {
     expect(snapshotOf(opened)).toMatchObject({ status: 'idle', turns: [TURN], failureKey: null });
   });
 
-  it('leaves a chat a tool retry moved while the chat was being let go', async () => {
-    /* The retry reads the chat, then waits on the server. The chat is let go
-       from another place in that wait, and the retry lands on the session it
-       moved onto after the chat has left the live ones. */
-    /* The chat this run starts carries no scope of its own, so it is opened
-       from the store first: the one that continues is the chat whose close a
-       test can hold open. */
+  it('does not revive a chat when a tool retry finishes discovery during its close', async () => {
+    /* Discovery starts first, but its move must wait for the close that took
+       the chat's turn while the server was answering. */
     await releaseChat(opened);
     await enterChat(place, opened);
     continued = [];
@@ -1951,21 +2588,18 @@ describe('opening a chat where it was recorded', () => {
 
     server.resolve(undefined);
     await settled();
-    const carried = snapshotOf(opened).sessionId;
-    expect(carried).toBe('s2');
+    expect(clonesMade).toBe(0);
 
     gate.resolve(undefined);
     await Promise.all([foreign, retrying]);
     await settled();
 
-    /* The let-go id settles for itself and says nothing about the chat that
-       carried on: that one is live, and it keeps its transcript. */
-    expect(snapshotOf(carried)).toMatchObject({
+    expect(clonesMade).toBe(0);
+    expect(snapshotOf(opened)).toMatchObject({
       status: 'idle',
-      turns: [TURN],
-      failureKey: null,
+      model: '',
+      failureKey: 'queryError.notFoundDescription',
     });
-    await releaseChat(carried);
   });
 
   it('keeps an organization’s chat out of the personal place', async () => {
@@ -2057,6 +2691,353 @@ describe('opening a chat where it was recorded', () => {
       turns: [],
       failureKey: 'queryError.notFoundDescription',
     });
+  });
+});
+
+describe('a tool retry queued behind send startup', () => {
+  it('keeps the answering session until its answer settles', async () => {
+    const cloneGate = Promise.withResolvers<undefined>();
+    cloning = cloneGate.promise;
+    const sending = say(opened, { text: 'first', images: [] }, { model: 'kilo/two', effort: null });
+    await settled();
+    mcp.tools.push({ definition: { name: 'mcp_kilo_read-file' } });
+    mcp.ensure.mockResolvedValueOnce({ status: 'ready', tools: mcp.tools });
+    const retrying = retryKiloMcp(opened);
+    await settled();
+    const namesGate = Promise.withResolvers<undefined>();
+    toolReads.sessionId = 's2';
+    toolReads.gate = namesGate.promise;
+    cloneGate.resolve(undefined);
+    await sending;
+    await settled();
+    expect(asked.at(-1)?.sessionId).toBe('s2');
+    namesGate.resolve(undefined);
+    await retrying;
+    await settled();
+
+    expect(clonesMade).toBe(1);
+    expect(snapshotOf(opened)).toMatchObject({ sessionId: 's2', status: 'working' });
+    finish?.();
+    await settled();
+    expect(snapshotOf(opened).sessionId).toBe('s3');
+    expect(snapshotOf(opened).turns).toEqual([TURN]);
+  });
+});
+describe('a refused flag choice whose session is already behind', () => {
+  it('keeps the saved switch value and the explicit application retry', async () => {
+    failCloneFor = opened;
+    await setChatFlag({ sessionId: opened, place, flag: 'kiloTools', next: false });
+    expect(chatFlagBehind(snapshotOf(opened).kiloTools)).toBe(true);
+    mcp.refuseNextWrite = true;
+    await expect(
+      setChatFlag({ sessionId: opened, place, flag: 'kiloTools', next: true })
+    ).rejects.toThrow('the choice could not be written');
+    const refused = snapshotOf(opened).kiloTools;
+    expect(chatFlagValueOf(refused, true)).toBe(false);
+    expect(chatFlagBehind(refused)).toBe(true);
+
+    failCloneFor = undefined;
+    await retryChatFlag({ sessionId: opened, place, flag: 'kiloTools' });
+    expect(snapshotOf(opened).sessionId).toBe('s2');
+    expect(chatFlagBehind(snapshotOf(opened).kiloTools)).toBe(false);
+    expect(chatFlagValueOf(snapshotOf(opened).kiloTools, true)).toBe(false);
+  });
+});
+
+describe('a flag applied after an answer', () => {
+  it.each(['webSearch', 'kiloTools'] satisfies readonly ChatFlagName[])(
+    'keeps %s moving until a deferred move settles and reports its refusal',
+    async flag => {
+      mcp.tools.push({ definition: { name: 'mcp_kilo_read-file' } });
+      storedTools = [...BASE, ...SETTINGS, 'mcp_kilo_read-file'];
+      await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
+      await settled();
+      await setChatFlag({ sessionId: opened, place, flag, next: false });
+      const readFlag = () =>
+        flag === 'webSearch' ? snapshotOf(opened).webSearch : snapshotOf(opened).kiloTools;
+      const whileAnswering = readFlag();
+      failCloneFor = opened;
+      finish?.();
+      await settled();
+
+      expect(whileAnswering).toMatchObject({ kind: 'saved', application: 'moving' });
+      expect(readFlag()).toEqual({ kind: 'saved', choice: false, application: 'behind' });
+      failCloneFor = undefined;
+      await retryChatFlag({ sessionId: opened, place, flag });
+      expect(readFlag()).toEqual({ kind: 'saved', choice: false, application: 'current' });
+    }
+  );
+});
+
+describe('account teardown preserving non-flag work', () => {
+  it('waits for a kept-question read before sign-out may wipe it', async () => {
+    failAnswerFor = opened;
+    await say(opened, { text: 'failed', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+    failAnswerFor = undefined;
+    const gate = Promise.withResolvers<undefined>();
+    questionRead.gate = gate.promise;
+    const sending = say(
+      opened,
+      { text: 'replacement', images: [] },
+      { model: 'kilo/one', effort: null }
+    );
+    await settled();
+    expect(questionRead.started).toBe(true);
+    const teardown = { finished: false };
+    const releasing = (async () => {
+      await releaseEveryChat();
+      teardown.finished = true;
+    })();
+    await settled();
+    const finishedBeforeRead = teardown.finished;
+    if (finishedBeforeRead) {
+      storedQuestions.clear();
+    }
+    gate.resolve(undefined);
+    await Promise.all([sending, releasing]);
+    if (!finishedBeforeRead) {
+      storedQuestions.clear();
+    }
+    await settled();
+
+    expect(finishedBeforeRead).toBe(false);
+    expect(storedQuestions.size).toBe(0);
+    expect(snapshotOf(opened).asked).toBeNull();
+  });
+
+  it('finishes preference migration before account switch returns', async () => {
+    storedQuestions.set(`${choiceWrites.scope}:${opened}`, 'off');
+    mcp.enabled.set(opened, false);
+    const gate = Promise.withResolvers<undefined>();
+    choiceWrites.gate = gate.promise;
+    const sending = say(opened, { text: 'moved', images: [] }, { model: 'kilo/two', effort: null });
+    await settled();
+    /* The copy is made and its choice is already being carried across, while
+       the row still names the session the chat moved off: the row is the last
+       durable step of a move, so nothing between the copy and the install can
+       leave it naming a session the map does not hold. */
+    expect(clonesMade).toBe(1);
+    expect(storedQuestions.get(`${choiceWrites.scope}:${opened}`)).toBeUndefined();
+    let finished = false;
+    const releasing = (async () => {
+      await releaseEveryChat();
+      finished = true;
+    })();
+    await settled();
+    const finishedBeforeCopy = finished;
+    gate.resolve(undefined);
+    await Promise.all([sending, releasing]);
+    opened = 's2';
+    await enterChat(place, opened);
+
+    expect(finishedBeforeCopy).toBe(false);
+    expect(storedQuestions.get(`${choiceWrites.scope}:${opened}`)).toBe('off');
+    expect(snapshotOf(opened).webSearch).toMatchObject({ kind: 'saved', choice: false });
+    expect(snapshotOf(opened).kiloTools).toMatchObject({ kind: 'saved', choice: false });
+  });
+
+  it('does not detach a held close while a start is discovering', async () => {
+    await releaseChat(opened);
+    await enterChat(place, opened);
+    const discovery = Promise.withResolvers<undefined>();
+    mcp.ensure.mockImplementationOnce(async () => {
+      await discovery.promise;
+      return { status: 'ready', tools: [] };
+    });
+    const starting = startChat(place, { model: 'kilo/one', effort: null });
+    await settled();
+    const closeGate = Promise.withResolvers<undefined>();
+    closing = closeGate.promise;
+    let finished = false;
+    vi.useFakeTimers();
+    const releasing = (async () => {
+      await releaseEveryChat();
+      finished = true;
+    })();
+    try {
+      await vi.advanceTimersByTimeAsync(1_100);
+    } finally {
+      vi.useRealTimers();
+    }
+    const finishedBeforeClose = finished;
+    discovery.resolve(undefined);
+    await starting;
+    closeGate.resolve(undefined);
+    await releasing;
+
+    expect(finishedBeforeClose).toBe(false);
+    expect(snapshotOf(opened).status).toBe('opening');
+  });
+});
+
+describe('account teardown during a flag turn', () => {
+  it('cancels a never-settling flag persist and fences its late continuation', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    choiceWrites.gate = gate.promise;
+    const picking = setChatFlag({
+      sessionId: opened,
+      place: null,
+      flag: 'webSearch',
+      next: false,
+    });
+    await settled();
+    let finished = false;
+    const releasing = (async () => {
+      await releaseEveryChat();
+      finished = true;
+    })();
+    try {
+      await vi.waitFor(
+        () => {
+          expect(finished).toBe(true);
+        },
+        { timeout: 1_500 }
+      );
+    } finally {
+      storedQuestions.clear();
+      gate.resolve(undefined);
+      await Promise.all([picking, releasing]);
+    }
+    await settled();
+    expect(storedQuestions.size).toBe(0);
+    expect(snapshotOf(opened).webSearch.kind).toBe('reading');
+    expect(snapshotOf('s2').model).toBe('');
+  });
+
+  it('waits for a flag session move once application has started', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    cloning = gate.promise;
+    const picking = setChatFlag({
+      sessionId: opened,
+      place,
+      flag: 'webSearch',
+      next: false,
+    });
+    await settled();
+    expect(clonesMade).toBe(1);
+    let finished = false;
+    const releasing = (async () => {
+      await releaseEveryChat();
+      finished = true;
+    })();
+    await settled();
+    const finishedBeforeMove = finished;
+    gate.resolve(undefined);
+    await Promise.all([picking, releasing]);
+
+    expect(finishedBeforeMove).toBe(false);
+    expect(storedQuestions.get(`${choiceWrites.scope}:s2`)).toBe('off');
+    expect(snapshotOf('s2').model).toBe('');
+  });
+});
+
+describe('releasing a chat with queued operations', () => {
+  it('releases the successor after a pending flag turn and its waiting successor settle', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    choiceWrites.gate = gate.promise;
+    const picking = setChatFlag({
+      sessionId: opened,
+      place,
+      flag: 'webSearch',
+      next: false,
+    });
+    await settled();
+    const waiting = setChatFlag({
+      sessionId: opened,
+      place: null,
+      flag: 'webSearch',
+      next: true,
+    });
+    const releasing = releaseChat(opened);
+    gate.resolve(undefined);
+    await Promise.all([picking, waiting, releasing]);
+
+    expect(clonesMade).toBe(1);
+    expect(snapshotOf('s2').model).toBe('');
+  });
+
+  it('settles a release without skipping a reopen waiting behind it', async () => {
+    await releaseChat(opened);
+    await enterChat(place, opened);
+    continued = [];
+    const gate = Promise.withResolvers<undefined>();
+    closing = gate.promise;
+    const releasing = releaseChat(opened);
+    await settled();
+    const reopening = enterChat(place, opened);
+    gate.resolve(undefined);
+    await Promise.all([releasing, reopening]);
+
+    expect(continued).toEqual([opened]);
+    expect(snapshotOf(opened).model).toBe('kilo/one');
+  });
+
+  it('cancels and forgets unopened flags before sign-out or account switch can continue', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    choiceWrites.gate = gate.promise;
+    const picking = setChatFlag({
+      sessionId: 'unopened',
+      place: null,
+      flag: 'webSearch',
+      next: false,
+    });
+    await settled();
+    const waiting = setChatFlag({
+      sessionId: 'unopened',
+      place: null,
+      flag: 'webSearch',
+      next: true,
+    });
+    await releaseEveryChat();
+    expect(snapshotOf('unopened').webSearch.kind).toBe('reading');
+    gate.resolve(undefined);
+    await Promise.all([picking, waiting]);
+
+    expect(storedQuestions.get(`${choiceWrites.scope}:unopened`)).toBeUndefined();
+    expect(snapshotOf('unopened').webSearch.kind).toBe('reading');
+  });
+});
+
+describe('signing out when a chat refuses to close', () => {
+  it('ends the chats after it and still resolves, so the wipe runs', async () => {
+    /* The conversation is written as the scope closes, and a database that is
+       full or already shut refuses. Sign-out runs the wipe straight after this,
+       so one refusal must not leave every later chat live, the runtimes
+       undisposed, or reach the caller as a failed sign-out that never wipes. */
+    await releaseChat(opened);
+    storedChat('other', place);
+    await enterChat(place, 'other');
+    await enterChat(place, opened);
+    released.length = 0;
+    const warnings: string[] = [];
+    const warned = vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+      warnings.push(args.join(' '));
+    });
+    refuseCloseFor = 'other';
+    try {
+      await releaseEveryChat();
+    } finally {
+      refuseCloseFor = undefined;
+      warned.mockRestore();
+    }
+
+    /* The refusing chat was attempted, and the one after it was closed. */
+    expect(released).toEqual(['other', opened]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('could not be closed');
+    /* Both were retired even though one close failed: a queue or a state left
+       behind would strand the chat, which nothing can close a second time. */
+    expect(snapshotOf('other').status).toBe('opening');
+    expect(snapshotOf(opened).status).toBe('opening');
+
+    continued = [];
+    await enterChat(place, 'other');
+
+    expect(continued).toEqual(['other']);
+    expect(snapshotOf('other')).toMatchObject({ status: 'idle', turns: [TURN] });
+
+    await releaseChat('other');
   });
 });
 
@@ -2384,12 +3365,12 @@ describe('custom backend question targets', () => {
       expect(asked.map(one => one.text)).toEqual([
         'first',
         'explicit Kilo recovery',
-        'explicit replacement question',
         'queued Kilo question',
+        'explicit replacement question',
       ]);
       expect(snapshotOf(opened)).toMatchObject({
         model: 'kilo/one',
-        asked: 'queued Kilo question',
+        asked: 'explicit replacement question',
         askedModel: 'kilo/one',
         waiting: [],
         failed: null,
@@ -2469,6 +3450,71 @@ describe('custom backend question targets', () => {
       failureKey: null,
     });
     expect(await askedIn('s2')).toBeNull();
+  });
+
+  it('keeps the chat on the session it moved off when the copy has no history', async () => {
+    backendState.profiles = [backend];
+    const target = backendTargetId(backend, 'same-model');
+    /* The person's own choice on the session the chat is on, written as the
+       switch writes it so it can be read back under the id it belongs to. */
+    storedQuestions.set('chat-web-search:s1', 'off');
+    mcp.enabled.set('s1', false);
+    failHistoryFor = 's2';
+
+    await say(opened, { text: 'custom question', images: [] }, { model: target, effort: null });
+    await settled();
+
+    /* Nothing durable moved, because the copy was read before the first write:
+       the row still names the old session and the copy is released rather than
+       left running with nothing holding it. */
+    expect(released).toContain('s2');
+    expect(scopes.of('s1')).toBe(place.chatScope);
+    expect(scopes.of('s2')).toBeNull();
+    expect(storedQuestions.get('chat-web-search:s1')).toBe('off');
+    expect(storedQuestions.get('chat-web-search:s2')).toBeUndefined();
+    expect(mcp.enabled.get('s1')).toBe(false);
+    expect(mcp.enabled.has('s2')).toBe(false);
+    expect(snapshotOf('s1').failed).toContain('history unreadable');
+  });
+
+  it('removes the copy the store wrote when the history cannot be read', async () => {
+    backendState.profiles = [backend];
+    const target = backendTargetId(backend, 'same-model');
+    /* The person's own choices on the session the chat is on, so a cleanup that
+       took them would be told from one that left them alone. */
+    storedQuestions.set('chat-web-search:s1', 'off');
+    mcp.enabled.set('s1', false);
+    failHistoryFor = 's2';
+
+    await say(opened, { text: 'custom question', images: [] }, { model: target, effort: null });
+    await settled();
+
+    /* The clone writes the copy's `sessions`, `turns` and `parts` rows eagerly,
+       and no `chats` row names the copy, so nothing else ever reaches them: a
+       sign-out wiping the list would leave a copy of the conversation behind. */
+    expect(deletedSessions).toContain('s2');
+    expect(storedQuestions.get('chat-web-search:s1')).toBe('off');
+    expect(mcp.enabled.get('s1')).toBe(false);
+    expect(snapshotOf('s1').failed).toContain('history unreadable');
+  });
+
+  it('restores the source choice when the preference move fails halfway', async () => {
+    backendState.profiles = [backend];
+    const target = backendTargetId(backend, 'same-model');
+    storedQuestions.set('chat-web-search:s1', 'off');
+    /* Refused once the source key is already gone, which is the half-applied
+       step the reverse move could not repair. */
+    moveChoiceFailure.next = true;
+
+    await say(opened, { text: 'custom question', images: [] }, { model: target, effort: null });
+    await settled();
+
+    /* The chat stays on the session it moved off, and its explicit choice is
+       still there for the next tap and the next open to read. */
+    expect(snapshotOf('s1').sessionId).toBe('s1');
+    expect(snapshotOf('s1').failed).toBe('the choice could not be moved');
+    expect(storedQuestions.get('chat-web-search:s1')).toBe('off');
+    expect(storedQuestions.get('chat-web-search:s2')).toBeUndefined();
   });
 
   it('retains the target when the custom request fails after a successful move', async () => {
@@ -2585,8 +3631,13 @@ describe('custom backend question targets', () => {
     await retryChat(opened);
     await settled();
 
+    /* A record with no target is not one this version wrote, so it is not
+       restored as a Kilo question and nothing is sent for it. It is also not a
+       reason to refuse the open: the unreadable record reads as absent and is
+       dropped, so the chat opens rather than failing on every entry. */
     expect(snapshotOf(opened)).toMatchObject({ status: 'idle', asked: null, askedModel: null });
-    expect(snapshotOf(opened).failed).not.toBeNull();
+    expect(snapshotOf(opened).failed).toBeNull();
+    expect(storedQuestions.has(`chat-asked-target:${opened}`)).toBe(false);
     expect(asked).toEqual([]);
   });
 
@@ -2709,6 +3760,33 @@ describe('what a chat has used', () => {
     expect(snapshotOf(opened).failed).not.toBeNull();
     expect(snapshotOf(opened).record.usage).toEqual({ 'vendor/summary': CALL });
     expect(recorded.get(opened)).toEqual({ 'vendor/summary': CALL });
+  });
+
+  it('counts what the session reported before the person stopped the answer', async () => {
+    routedTotals.set(opened, new Map([['vendor/summary', CALL]]));
+    await say(
+      opened,
+      { text: 'after compaction', images: [] },
+      { model: 'kilo/one', effort: null }
+    );
+    await settled();
+
+    await stopChat(opened);
+    await settled();
+
+    expect(snapshotOf(opened).record.usage).toEqual({ 'vendor/summary': CALL });
+    expect(recorded.get(opened)).toEqual({ 'vendor/summary': CALL });
+  });
+
+  it('counts nothing for a stopped call the provider never reported', async () => {
+    await answer('one', 'kilo/one');
+    await say(opened, { text: 'two', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+
+    await stopChat(opened);
+    await settled();
+
+    expect(snapshotOf(opened).record.usage).toEqual({ 'kilo/one': CALL });
   });
 });
 

@@ -27,8 +27,14 @@ function emit(line: string): void {
 const readyConnection: ControlPlaneConnection = {
   wrapperId: 'fixture',
   snapshot: () => ({ phase: 'idle', attempt: 0, outboxBytes: 0 }),
+  supportsTransferGrants: () => false,
+  supportsSandboxV1: () => false,
+  supportsAssistantOutcomeSubtype: () => false,
+  supportsGitFailureEvidence: () => false,
+  supportsAutoGit: () => false,
   start: () => undefined,
   send: () => undefined,
+  sendWakeupRequest: () => false,
   recycle: () => undefined,
   close: () => undefined,
 };

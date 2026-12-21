@@ -14,7 +14,7 @@
     "forceConsistentCasingInFileNames": true,
     "strict": true,
     "skipLibCheck": true,
-    "types": ["./worker-configuration.d.ts", "node", "@cloudflare/vitest-pool-workers/types"]
+    "types": ["./worker-configuration.d.ts", "node", "@cloudflare/vitest-plugin/types"]
   },
   "exclude": ["test", "src/__tests__"],
   "include": ["worker-configuration.d.ts", "src/**/*.ts"]

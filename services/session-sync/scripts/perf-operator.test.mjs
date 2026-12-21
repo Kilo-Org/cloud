@@ -10,9 +10,12 @@ import {
   assertGenerator,
   assertManifestIdentity,
   assertUnusedLimiters,
+  credentialFreeEnvironment,
   currentDeployment,
+  inspectLive,
   inventory,
   listWorkerScripts,
+  memoizeCredentials,
   observabilityIsDisabled,
   operatorAPI,
   OperatorHTTPError,
@@ -181,6 +184,179 @@ test('escaped/account-external operator paths never resolve credentials or reach
     assert.equal(local.requests.length, 1);
   } finally {
     await local.close();
+  }
+});
+
+test('credential environment sanitization strips all credentials without mutating source', () => {
+  const source = {
+    SESSION_SYNC_LOADTEST_CF_TOKEN: 'cf-token',
+    SESSION_SYNC_LOADTEST_OPERATOR_TOKEN: 'operator-token',
+    CLOUDFLARE_API_TOKEN: 'api-token',
+    CLOUDFLARE_API_KEY: 'api-key',
+    CLOUDFLARE_EMAIL: 'email',
+    PATH: '/usr/bin',
+    UNRELATED: 'value',
+  };
+  const environment = credentialFreeEnvironment(source);
+  for (const key of [
+    'SESSION_SYNC_LOADTEST_CF_TOKEN',
+    'SESSION_SYNC_LOADTEST_OPERATOR_TOKEN',
+    'CLOUDFLARE_API_TOKEN',
+    'CLOUDFLARE_API_KEY',
+    'CLOUDFLARE_EMAIL',
+  ])
+    assert.equal(Object.hasOwn(environment, key), false, `expected ${key} to be stripped`);
+  assert.equal(environment.PATH, '/usr/bin');
+  assert.equal(environment.UNRELATED, 'value');
+  assert.equal(source.CLOUDFLARE_EMAIL, 'email');
+  assert.equal(Object.keys(source).length, 7);
+});
+
+test('memoized operator credentials resolve once for concurrent and repeated lookups', async () => {
+  const local = await stub(() => ({ body: { success: true, result: [] } }));
+  let calls = 0;
+  let release;
+  const gate = new Promise(resolve => {
+    release = resolve;
+  });
+  const credentials = memoizeCredentials(async () => {
+    calls++;
+    await gate;
+    return 'synthetic-only';
+  });
+  try {
+    const api = operatorAPI(credentials, { fetch: local.fetch });
+    await assert.rejects(api('GET', `${account}/../other-account/workers/scripts`));
+    assert.equal(calls, 0);
+    const pending = Promise.all([
+      api('GET', `${account}/workers/scripts`),
+      api('GET', `${account}/workers/subdomain`),
+    ]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 1);
+    release();
+    await pending;
+    await api('GET', `${account}/workers/subdomain`);
+    assert.equal(calls, 1);
+  } finally {
+    await local.close();
+  }
+});
+
+test('live inspection reads independent resources concurrently and awaits zones before routes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'operator-live-inspect-'));
+  const zoneIDs = ['d'.repeat(32), 'e'.repeat(32)];
+  const manifest = {
+    ...identity(),
+    namespaces: [],
+    namespaceIDs: [],
+    baseURL: `https://session-sync-operator-probe-loadtest.test-sub.workers.dev/`,
+    databaseHost: 'db.example.test',
+    databaseName: 'session_sync_loadtest_db',
+    databaseUser: 'operator',
+    configFile: join(root, 'wrangler.json'),
+    databaseEvidenceFile: join(root, 'database-evidence.json'),
+  };
+  writeFileSync(
+    manifest.configFile,
+    JSON.stringify({
+      vars: {},
+      hyperdrive: [],
+      r2_buckets: [],
+      analytics_engine_datasets: [],
+      secrets_store_secrets: [],
+      ratelimits: [],
+    })
+  );
+  writeFileSync(
+    manifest.databaseEvidenceFile,
+    JSON.stringify({
+      host: manifest.databaseHost,
+      database: manifest.databaseName,
+      syntheticOnly: true,
+      ssl: true,
+      cloudflareOriginTLSVerified: true,
+    })
+  );
+  let active = 0;
+  let maxActive = 0;
+  let routeActive = 0;
+  let maxRouteActive = 0;
+  let zonesResolved = false;
+  const pause = () => new Promise(resolve => setTimeout(resolve, 15));
+  const api = async (method, path) => {
+    if (path.endsWith('/deployments'))
+      return {
+        result: {
+          deployments: [
+            {
+              id: manifest.deploymentID,
+              created_on: '2026-11-06',
+              versions: [{ percentage: 100, version_id: manifest.versionID }],
+            },
+          ],
+        },
+      };
+    if (path.includes(`/versions/${manifest.versionID}`))
+      return {
+        result: {
+          id: manifest.versionID,
+          annotations: { 'workers/tag': manifest.runID },
+          resources: { bindings: [] },
+        },
+      };
+    const isRoute = path.startsWith('/zones/') && path.includes('/workers/routes');
+    if (isRoute) {
+      assert.equal(zonesResolved, true, 'zone routes inspected before zones were listed');
+      routeActive++;
+      maxRouteActive = Math.max(maxRouteActive, routeActive);
+    }
+    active++;
+    maxActive = Math.max(maxActive, active);
+    try {
+      await pause();
+      if (path.startsWith('/zones?')) {
+        zonesResolved = true;
+        return { result: zoneIDs.map(id => ({ id, account: { id: approvedAccountID } })) };
+      }
+      if (path.startsWith('/zones/')) return { result: [] };
+      if (path.endsWith('/workers/subdomain')) return { result: { subdomain: 'test-sub' } };
+      if (path.includes('/script-settings'))
+        return { result: { logpush: true, observability: { enabled: false } } };
+      if (path.endsWith(`/workers/scripts/${manifest.workerName}/subdomain`))
+        return { result: { enabled: true } };
+      if (path.includes('/durable_objects/namespaces')) return { result: [] };
+      if (path.includes(`/hyperdrive/configs/${manifest.hyperdriveID}`))
+        return {
+          result: {
+            name: manifest.workerName,
+            caching: { disabled: true },
+            origin: {
+              host: manifest.databaseHost,
+              database: manifest.databaseName,
+              user: manifest.databaseUser,
+              scheme: 'postgres',
+            },
+          },
+        };
+      if (path.includes('/domains/managed'))
+        return { result: { enabled: false, bucketId: manifest.r2BucketID } };
+      if (path.includes('/domains/custom')) return { result: { domains: [] } };
+      if (path.includes('/workers/domains')) return { result: [] };
+      throw Error(`Unexpected inspection request ${method} ${path}`);
+    } finally {
+      active--;
+      if (isRoute) routeActive--;
+    }
+  };
+  try {
+    const proof = await inspectLive(manifest, api);
+    assert.equal(proof.deploymentID, manifest.deploymentID);
+    assert(maxActive >= 2, 'independent inspection reads must overlap');
+    assert(maxRouteActive >= 2, 'zone route reads must overlap across zones');
+    assert.equal(zonesResolved, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

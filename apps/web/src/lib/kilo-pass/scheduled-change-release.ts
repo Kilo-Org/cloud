@@ -75,6 +75,40 @@ export function maybeMapStripeScheduleStatusToDb(
   }
 }
 
+type StripeScheduleReleaseOutcome =
+  | { released: true; terminalStatus: null }
+  | { released: false; terminalStatus: KiloPassScheduledChangeStatus };
+
+/**
+ * Releases a Stripe schedule, treating an already-terminal schedule as
+ * idempotent success. Concurrent requests or webhooks can release the same
+ * schedule first, so a release failure is confirmed against Stripe before it
+ * is surfaced; any non-terminal failure rethrows the original error.
+ */
+async function releaseStripeScheduleOrConfirmTerminal(
+  stripe: StripeSubscriptionSchedulesClient,
+  scheduleId: string
+): Promise<StripeScheduleReleaseOutcome> {
+  try {
+    await stripe.subscriptionSchedules.release(scheduleId);
+    return { released: true, terminalStatus: null };
+  } catch (error) {
+    try {
+      // Call retrieve as a method so the Stripe SDK receiver stays bound.
+      const schedule = await stripe.subscriptionSchedules.retrieve?.(scheduleId);
+      if (schedule) {
+        const providerStatus = maybeMapStripeScheduleStatusToDb(schedule.status);
+        if (providerStatus && isTerminalKiloPassScheduleStatus(providerStatus)) {
+          return { released: false, terminalStatus: providerStatus };
+        }
+      }
+    } catch {
+      // Confirmation failed; surface the original release error below.
+    }
+    throw error;
+  }
+}
+
 export async function releaseScheduledChangeForSubscription(params: {
   dbOrTx: DbOrTx;
   stripe: StripeSubscriptionSchedulesClient;
@@ -117,7 +151,10 @@ export async function releaseScheduledChangeForSubscription(params: {
   if (!row) {
     if (!stripeScheduleIdIfMissingRow) return;
 
-    await stripe.subscriptionSchedules.release(stripeScheduleIdIfMissingRow);
+    const releaseOutcome = await releaseStripeScheduleOrConfirmTerminal(
+      stripe,
+      stripeScheduleIdIfMissingRow
+    );
     await appendKiloPassAuditLog(dbOrTx, {
       action: KiloPassAuditLogAction.StripeWebhookReceived,
       result: KiloPassAuditLogResult.Success,
@@ -129,9 +166,11 @@ export async function releaseScheduledChangeForSubscription(params: {
         type: 'subscription_schedule.release',
         scheduledChangeId: null,
         scheduleId: stripeScheduleIdIfMissingRow,
-        scheduleStatus: null,
+        scheduleStatus: releaseOutcome.terminalStatus,
         reason,
-        note: 'released_without_db_row',
+        note: releaseOutcome.released
+          ? 'released_without_db_row'
+          : 'released_without_db_row_already_terminal',
       },
     });
     return;
@@ -145,7 +184,10 @@ export async function releaseScheduledChangeForSubscription(params: {
   // scheduled-change row. In that situation we only want to release the newly-created schedule
   // (passed explicitly), not the concurrently-created one tracked in DB.
   if (stripeScheduleIdIfMissingRow && stripeScheduleIdIfMissingRow !== row.stripe_schedule_id) {
-    await stripe.subscriptionSchedules.release(stripeScheduleIdIfMissingRow);
+    const releaseOutcome = await releaseStripeScheduleOrConfirmTerminal(
+      stripe,
+      stripeScheduleIdIfMissingRow
+    );
     await appendKiloPassAuditLog(dbOrTx, {
       action: KiloPassAuditLogAction.StripeWebhookReceived,
       result: KiloPassAuditLogResult.Success,
@@ -157,9 +199,11 @@ export async function releaseScheduledChangeForSubscription(params: {
         type: 'subscription_schedule.release',
         scheduledChangeId: null,
         scheduleId: stripeScheduleIdIfMissingRow,
-        scheduleStatus: null,
+        scheduleStatus: releaseOutcome.terminalStatus,
         reason,
-        note: 'released_schedule_id_mismatch',
+        note: releaseOutcome.released
+          ? 'released_schedule_id_mismatch'
+          : 'released_schedule_id_mismatch_already_terminal',
         activeScheduledChangeId: row.id,
         activeScheduleId: row.stripe_schedule_id,
         activeScheduleStatus: row.status,
@@ -186,9 +230,9 @@ export async function releaseScheduledChangeForSubscription(params: {
   // Another caller or webhook won the state transition after our initial read.
   // Confirm a durable provider outcome before reporting idempotent success.
   if (claimedRows.length === 0) {
-    const retrieve = stripe.subscriptionSchedules.retrieve;
-    if (retrieve) {
-      const schedule = await retrieve(row.stripe_schedule_id);
+    // Method call keeps the Stripe SDK receiver bound.
+    const schedule = await stripe.subscriptionSchedules.retrieve?.(row.stripe_schedule_id);
+    if (schedule) {
       const providerStatus = maybeMapStripeScheduleStatusToDb(schedule.status);
       if (providerStatus && isTerminalKiloPassScheduleStatus(providerStatus)) return;
     }
@@ -201,9 +245,9 @@ export async function releaseScheduledChangeForSubscription(params: {
     let providerStatus: KiloPassScheduledChangeStatus | null = null;
     let providerStateError: unknown = null;
     try {
-      const retrieve = stripe.subscriptionSchedules.retrieve;
-      if (retrieve) {
-        const schedule = await retrieve(row.stripe_schedule_id);
+      // Method call keeps the Stripe SDK receiver bound.
+      const schedule = await stripe.subscriptionSchedules.retrieve?.(row.stripe_schedule_id);
+      if (schedule) {
         providerStatus = maybeMapStripeScheduleStatusToDb(schedule.status);
       }
     } catch (retrieveError) {

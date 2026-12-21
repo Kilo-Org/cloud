@@ -10,6 +10,7 @@ import {
   grantCreditForCategoryConfig,
 } from '@kilocode/web-shared/lib/promotionalCredits';
 import type { NonSelfServicePromoCreditCategoryConfig } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
+import { getPromoCreditCategory } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { CREDIT_CAMPAIGN_SLUG_FORMAT, isCampaignEligible } from '@/lib/credit-campaigns-shared';
 
 /**
@@ -81,8 +82,9 @@ export async function grantCreditCampaignBonus(
     const campaign = await lookupCampaignBySlug(slug);
     if (!campaign) return { granted: false, reason: 'not-found' };
 
-    const redemptionCount = await countCampaignRedemptions(campaign.credit_category);
-    const eligibility = isCampaignEligible(campaign, redemptionCount);
+    // Cap enforcement happens atomically inside grantCreditForCategoryConfig
+    // under the per-category advisory lock; skip the pre-count here.
+    const eligibility = isCampaignEligible(campaign, null);
     if (!eligibility.ok) return { granted: false, reason: eligibility.reason };
 
     const amount_usd = Number(campaign.amount_microdollars) / 1_000_000;
@@ -122,7 +124,7 @@ export async function grantCreditCampaignBonus(
       // boundary race, missing amount). Log for investigation.
       captureException(new Error(grant.message), {
         tags: { source: 'credit_campaign_grant_fail', slug },
-        extra: { userId: user.id, email: user.google_user_email },
+        extra: { userId: user.id },
       });
       return { granted: false, reason: 'error' };
     }
@@ -130,7 +132,7 @@ export async function grantCreditCampaignBonus(
   } catch (error) {
     captureException(error, {
       tags: { source: 'credit_campaign_grant', slug },
-      extra: { userId: user.id, email: user.google_user_email },
+      extra: { userId: user.id },
     });
     return { granted: false, reason: 'error' };
   }
@@ -139,14 +141,10 @@ export async function grantCreditCampaignBonus(
 /**
  * Admin-UI guard: a new campaign's derived `credit_category` must not
  * collide with any TS-defined category. Keeps the two systems
- * addressable without cross-contamination. Imported lazily inside the
- * guard so the module graph on public request paths doesn't pay for the
- * TS category map load.
+ * addressable without cross-contamination.
  */
 export async function isCreditCategoryCollision(credit_category: string): Promise<boolean> {
-  const { promoCreditCategoriesByKey } =
-    await import('@kilocode/web-shared/lib/promoCreditCategories');
-  return promoCreditCategoriesByKey.has(credit_category);
+  return (await getPromoCreditCategory(credit_category)) !== undefined;
 }
 
 /**

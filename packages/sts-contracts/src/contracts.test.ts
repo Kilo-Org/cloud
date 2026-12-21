@@ -1,0 +1,465 @@
+import { describe, expect, it } from 'vitest';
+import {
+  AUDIT_BATCH_MAX_COMPRESSED_BYTES,
+  AUDIT_BATCH_MAX_DECOMPRESSED_BYTES,
+  AUDIT_QUEUE_DLQ_SUFFIX,
+  AUDIT_QUEUE_PREFIX,
+  AUDIT_QUEUES,
+  AuditBatchDecompressionLimitError,
+  AuditBatchSchema,
+  AuditBatchTooLargeError,
+  type AuditEvent,
+  AuditStreamSchema,
+  INTERNAL_READ_PROXY_AUDIT_QUEUE_PREFIX,
+  auditDeadLetterQueue,
+  decodeAuditBatch,
+  encodeAuditBatch,
+  encodePrevalidatedAuditBatchJson,
+  isAuditDeadLetterQueue,
+  isAuditQueueName,
+  isInternalReadProxyAuditQueueName,
+  stripAuditDeadLetterSuffix,
+} from './audit';
+import {
+  BUNDLE_DENIED_REASONS,
+  BundleEtagSchema,
+  BundleResultSchema,
+  CALLER_DENIED_REASONS,
+  RetryAfterSchema,
+  STS_BUNDLE_HTTP_PATH,
+  bundleResultHttpStatus,
+} from './bundle';
+import { CI_CALLER_DENIED_REASONS, RetryAfterSchema as CiRouteRetryAfterSchema } from './ci-route';
+import {
+  CREDENTIAL_ISSUANCE_QUEUE_PREFIX,
+  CREDENTIAL_ISSUANCE_QUEUES,
+} from './credential-issuance';
+import { classifyHttpFailure } from './http-transport';
+import {
+  BotKeyRecordSchema,
+  PatRecordSchema,
+  RetryAfterSchema as RootRetryAfterSchema,
+  type BotKeyRecord,
+  type PatRecord,
+} from './index';
+import { InternalReadProxyManageResultSchema } from './internal-read-proxy';
+import {
+  SECRET_CHANGE_REQUEST_ACTIVE_STATUSES,
+  SECRET_CHANGE_REQUEST_STATUSES,
+  SecretCrudResultSchema,
+} from './secret-crud';
+import { MintResultSchema } from './token';
+import {
+  FEED_HEAD_TYPE,
+  FEED_INLINE_LIST_MAX_BYTES,
+  FEED_SHARD_COUNT,
+  parseIncompleteSignersHeader,
+  signerOfTokenKid,
+  UTS_FEED_KID_PREFIX,
+  UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
+  UTS_JWKS_OLDEST_AGE_HEADER,
+  UTS_JWKS_OLDEST_READ_AT_HEADER,
+  UTS_SIGNER_COUNT,
+  UTS_TOKEN_KID_PREFIX,
+} from './uts-verification';
+
+function auditEvent(filler: string): AuditEvent {
+  return {
+    specversion: '1.0',
+    id: crypto.randomUUID(),
+    source: 'kilo:sts:production',
+    type: 'ai.kilo.sts.bundle.delivered',
+    time: new Date().toISOString(),
+    datacontenttype: 'application/json',
+    data: {
+      classUid: 6003,
+      activityId: 2,
+      outcome: 'success',
+      actor: { kind: 'workload', id: 'o11y' },
+      attributes: { filler },
+    },
+  };
+}
+
+function randomFiller(bytes: number): string {
+  const random = crypto.getRandomValues(new Uint8Array(bytes));
+  let binary = '';
+  for (const byte of random) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+describe('audit batches', () => {
+  it('round-trips a gzipped batch through the queue encoding', async () => {
+    const batch = {
+      schemaVersion: 1 as const,
+      stream: 'sts:production:bundle:o11y',
+      fromSeq: 1,
+      toSeq: 3,
+      events: [auditEvent('a'), auditEvent('b'), auditEvent('c')],
+    };
+    const encoded = await encodeAuditBatch(batch);
+    expect(encoded.byteLength).toBeLessThan(AUDIT_BATCH_MAX_COMPRESSED_BYTES);
+    expect(await decodeAuditBatch(encoded)).toEqual(batch);
+  });
+
+  it('refuses a batch whose compressed size is above the queue message limit', async () => {
+    const batch = {
+      schemaVersion: 1 as const,
+      stream: 'sts:production:bundle:o11y',
+      fromSeq: 1,
+      toSeq: 500,
+      events: Array.from({ length: 500 }, () => auditEvent(randomFiller(300))),
+    };
+    await expect(encodeAuditBatch(batch)).rejects.toBeInstanceOf(AuditBatchTooLargeError);
+  });
+
+  it('refuses a batch that compresses small but inflates past the decompressed limit', async () => {
+    const repetitive = Object.fromEntries(
+      Array.from({ length: 60 }, (_unused, index) => [`k${index}`, 'a'.repeat(512)])
+    );
+    const event = auditEvent('a');
+    const batch = {
+      schemaVersion: 1 as const,
+      stream: 'sts:production:bundle:o11y',
+      fromSeq: 1,
+      toSeq: 40,
+      events: Array.from({ length: 40 }, () => ({
+        ...event,
+        id: crypto.randomUUID(),
+        data: { ...event.data, attributes: repetitive },
+      })),
+    };
+    expect(JSON.stringify(batch).length).toBeGreaterThan(AUDIT_BATCH_MAX_DECOMPRESSED_BYTES);
+    const error = await encodeAuditBatch(batch).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AuditBatchTooLargeError);
+    if (!(error instanceof AuditBatchTooLargeError)) throw new Error('expected a size error');
+    expect(error.compressedBytes).toBeLessThan(AUDIT_BATCH_MAX_COMPRESSED_BYTES);
+  });
+
+  it('stops inflating a gzip bomb past the decompressed limit', async () => {
+    const zeros = new Uint8Array(4 * AUDIT_BATCH_MAX_DECOMPRESSED_BYTES);
+    const source = new ReadableStream<BufferSource>({
+      start(controller) {
+        controller.enqueue(zeros);
+        controller.close();
+      },
+    });
+    const bomb = new Uint8Array(
+      await new Response(source.pipeThrough(new CompressionStream('gzip'))).arrayBuffer()
+    );
+    expect(bomb.byteLength).toBeLessThan(AUDIT_BATCH_MAX_COMPRESSED_BYTES);
+    await expect(decodeAuditBatch(bomb)).rejects.toBeInstanceOf(AuditBatchDecompressionLimitError);
+  });
+
+  it('references AuditStreamSchema for batch stream validation', async () => {
+    expect(AuditBatchSchema.shape.stream).toBe(AuditStreamSchema);
+    const invalidStream = 'Bad Stream';
+    expect(() =>
+      AuditBatchSchema.parse({
+        schemaVersion: 1,
+        stream: invalidStream,
+        fromSeq: 1,
+        toSeq: 1,
+        events: [auditEvent('a')],
+      })
+    ).toThrow();
+    await expect(
+      encodePrevalidatedAuditBatchJson({
+        stream: invalidStream,
+        fromSeq: 1,
+        toSeq: 1,
+        rawEventJsons: [JSON.stringify(auditEvent('a'))],
+      })
+    ).rejects.toThrow();
+  });
+
+  it('requires the sequence range to match the event count', () => {
+    const result = AuditBatchSchema.safeParse({
+      schemaVersion: 1,
+      stream: 'sts:production:bundle:o11y',
+      fromSeq: 1,
+      toSeq: 3,
+      events: [auditEvent('a')],
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it('rejects an event that carries an extra field', () => {
+    const event = { ...auditEvent('a'), extra: true };
+    expect(() =>
+      AuditBatchSchema.parse({
+        schemaVersion: 1,
+        stream: 'sts:production:bundle:o11y',
+        fromSeq: 1,
+        toSeq: 1,
+        events: [event],
+      })
+    ).toThrow();
+  });
+});
+
+describe('audit queue contract', () => {
+  it('fixes canonical audit queue names and dead-letter helpers', () => {
+    expect(AUDIT_QUEUE_PREFIX).toBe('kilo-audit');
+    expect(AUDIT_QUEUE_DLQ_SUFFIX).toBe('-dlq');
+    expect(INTERNAL_READ_PROXY_AUDIT_QUEUE_PREFIX).toBe('kilo-audit-internal-read-proxy');
+    expect(AUDIT_QUEUES).toEqual({
+      sts: { production: 'kilo-audit', development: 'kilo-audit-local' },
+      uts: { production: 'kilo-audit-uts', development: 'kilo-audit-uts-local' },
+      'internal-read-proxy': {
+        production: 'kilo-audit-internal-read-proxy',
+        development: 'kilo-audit-internal-read-proxy-local',
+      },
+    });
+
+    expect(auditDeadLetterQueue(AUDIT_QUEUES.sts.production)).toBe('kilo-audit-dlq');
+    expect(isAuditDeadLetterQueue('kilo-audit-dlq')).toBe(true);
+    expect(isAuditDeadLetterQueue('kilo-audit-local')).toBe(false);
+    expect(stripAuditDeadLetterSuffix('kilo-audit-local-dlq')).toBe('kilo-audit-local');
+    expect(stripAuditDeadLetterSuffix('kilo-audit-local')).toBe('kilo-audit-local');
+    expect(isAuditQueueName('kilo-audit')).toBe(true);
+    expect(isAuditQueueName('kilo-audit-uts-local-dlq')).toBe(true);
+    expect(isAuditQueueName('kilo-other')).toBe(false);
+    expect(isInternalReadProxyAuditQueueName('kilo-audit-internal-read-proxy-local')).toBe(true);
+    expect(isInternalReadProxyAuditQueueName('kilo-audit-internal-read-proxy-local-dlq')).toBe(
+      true
+    );
+    expect(isInternalReadProxyAuditQueueName('kilo-audit-local')).toBe(false);
+  });
+
+  it('derives credential issuance queues from the audit queue prefix', () => {
+    expect(CREDENTIAL_ISSUANCE_QUEUE_PREFIX).toBe('kilo-audit-credential-issuance-');
+    expect(CREDENTIAL_ISSUANCE_QUEUES).toEqual({
+      production: {
+        web: 'kilo-audit-credential-issuance-web',
+        uts: 'kilo-audit-credential-issuance-uts',
+      },
+      development: {
+        web: 'kilo-audit-credential-issuance-web-local',
+        uts: 'kilo-audit-credential-issuance-uts-local',
+      },
+    });
+    expect(isAuditQueueName(CREDENTIAL_ISSUANCE_QUEUES.development.web)).toBe(true);
+  });
+});
+
+describe('bundle results', () => {
+  const ok = {
+    status: 'ok' as const,
+    workload: 'o11y',
+    environment: 'production' as const,
+    etag: `"${'a'.repeat(43)}"`,
+    stale: false,
+    fetchedAt: new Date().toISOString(),
+    secrets: { O11Y_CF_AE_API_TOKEN: { value: 'value', version: 3 } },
+    missing: [],
+  };
+
+  it('parses a complete ok bundle and rejects one with an unknown field', () => {
+    expect(BundleResultSchema.parse(ok)).toEqual(ok);
+    expect(BundleResultSchema.safeParse({ ...ok, extra: 1 }).success).toBe(false);
+    expect(BundleResultSchema.safeParse({ ...ok, fetchedAt: 'yesterday' }).success).toBe(false);
+  });
+
+  it('maps each result to the HTTP status the caller outside the account sees', () => {
+    expect(bundleResultHttpStatus(ok)).toBe(200);
+    expect(bundleResultHttpStatus({ status: 'not_modified', ...notModified() })).toBe(304);
+    expect(bundleResultHttpStatus({ status: 'denied', reason: 'identity_rejected' })).toBe(401);
+    expect(bundleResultHttpStatus({ status: 'denied', reason: 'unknown_workload' })).toBe(403);
+    expect(bundleResultHttpStatus({ status: 'denied', reason: 'environment_mismatch' })).toBe(403);
+    expect(
+      bundleResultHttpStatus({
+        status: 'unavailable',
+        reason: 'manager_unreachable_no_copy',
+        retryAfterSeconds: 60,
+      })
+    ).toBe(503);
+  });
+
+  it('accepts only a quoted base64url ETag of the documented length', () => {
+    expect(BundleEtagSchema.safeParse(`"${'abc-_'.repeat(9)}"`).success).toBe(true);
+    expect(BundleEtagSchema.safeParse(`${'a'.repeat(43)}`).success).toBe(false);
+    expect(BundleEtagSchema.safeParse('""').success).toBe(false);
+  });
+
+  it('keeps the HTTP path the route table serves', () => {
+    expect(STS_BUNDLE_HTTP_PATH).toBe('/v1/bundle');
+  });
+
+  it('derives every caller denial reason list and schema from CALLER_DENIED_REASONS', () => {
+    expect(BUNDLE_DENIED_REASONS).toBe(CALLER_DENIED_REASONS);
+    expect(CI_CALLER_DENIED_REASONS).toBe(CALLER_DENIED_REASONS);
+    for (const reason of CALLER_DENIED_REASONS) {
+      expect(BundleResultSchema.safeParse({ status: 'denied', reason }).success).toBe(true);
+    }
+    expect(CALLER_DENIED_REASONS).toContain('environment_mismatch');
+  });
+});
+
+describe('retry-after contract', () => {
+  it('shares one RetryAfterSchema across all STS contract modules', () => {
+    expect(CiRouteRetryAfterSchema).toBe(RetryAfterSchema);
+    expect(RootRetryAfterSchema).toBe(RetryAfterSchema);
+    const schemas: readonly [
+      { safeParse(input: unknown): { success: boolean } },
+      Record<string, unknown>,
+    ][] = [
+      [BundleResultSchema, { status: 'unavailable', reason: 'internal' }],
+      [MintResultSchema, { status: 'unavailable' }],
+      [InternalReadProxyManageResultSchema, { status: 'unavailable' }],
+      [SecretCrudResultSchema, { status: 'unavailable' }],
+    ];
+    for (const [schema, base] of schemas) {
+      for (const retryAfterSeconds of [1, 3600]) {
+        expect(schema.safeParse({ ...base, retryAfterSeconds }).success).toBe(true);
+      }
+      for (const retryAfterSeconds of [0, 3601, 1.5]) {
+        expect(schema.safeParse({ ...base, retryAfterSeconds }).success).toBe(false);
+      }
+    }
+  });
+
+  it('applies the same bounds to Retry-After header parsing', () => {
+    const failure = (header: string) =>
+      classifyHttpFailure(
+        new Response(null, { status: 503, headers: { 'Retry-After': header } }),
+        'x'
+      );
+    expect(failure('3600').retryAfterSeconds).toBe(3600);
+    expect(failure('3601').retryAfterSeconds).toBeUndefined();
+    expect(failure('0').retryAfterSeconds).toBeUndefined();
+    expect(failure('1.5').retryAfterSeconds).toBeUndefined();
+  });
+});
+
+describe('org bot-key lookup record', () => {
+  const record: BotKeyRecord = {
+    botKeyId: '22222222-2222-4222-8222-222222222222',
+    org: '11111111-1111-4111-8111-111111111111',
+    audience: 'kilo-gateway',
+    scope: 'kilo-gateway:inference',
+    validUntil: 1_800_000_000,
+  };
+
+  it('accepts a valid record with optional botUserId', () => {
+    expect(BotKeyRecordSchema.parse(record)).toEqual(record);
+    expect(BotKeyRecordSchema.parse({ ...record, botUserId: null }).botUserId).toBeNull();
+    expect(BotKeyRecordSchema.parse({ ...record, botUserId: 'user-1' }).botUserId).toBe('user-1');
+  });
+
+  it('rejects malformed audience, scope and validity', () => {
+    for (const bad of [
+      { ...record, audience: '' },
+      { ...record, audience: 'Bad Audience' },
+      { ...record, scope: 'kilo-gateway' },
+      { ...record, scope: 'kilo-gateway:bad scope' },
+      { ...record, validUntil: -1 },
+      { ...record, validUntil: 1.5 },
+    ]) {
+      expect(BotKeyRecordSchema.safeParse(bad).success).toBe(false);
+    }
+  });
+
+  it('rejects unknown properties', () => {
+    expect(BotKeyRecordSchema.safeParse({ ...record, extra: true }).success).toBe(false);
+  });
+});
+
+describe('PAT lookup record', () => {
+  const record: PatRecord = {
+    patId: '22222222-2222-4222-8222-222222222222',
+    subject: 'user-1',
+    audience: 'kilo-gateway',
+    scope: 'kilo-gateway:inference',
+    org: '11111111-1111-4111-8111-111111111111',
+    expiresAt: 1_800_000_000,
+  };
+
+  it('accepts legacy single-scope, expanded multi-scope and SSO-proven records', () => {
+    expect(PatRecordSchema.parse(record)).toEqual(record);
+    const expanded = {
+      ...record,
+      scopes: ['kilo-gateway:inference', 'cloud-agent-next:sandboxes.v1.use'],
+      ssoOrg: 'org_workos_123',
+    };
+    expect(PatRecordSchema.parse(expanded)).toEqual(expanded);
+  });
+
+  it('rejects malformed audience, scope and cross-field records', () => {
+    for (const bad of [
+      { ...record, audience: '' },
+      { ...record, audience: '1gateway' },
+      { ...record, audience: 'Bad Audience' },
+      { ...record, scope: 'kilo-gateway' },
+      { ...record, scope: 'kilo-gateway:bad scope' },
+      { ...record, scope: 'other:inference' },
+      { ...record, scopes: [] },
+      { ...record, scopes: ['other:inference'] },
+      { ...record, expiresAt: -1 },
+      { ...record, expiresAt: 1.5 },
+      { ...record, extra: true },
+    ]) {
+      expect(PatRecordSchema.safeParse(bad).success).toBe(false);
+    }
+  });
+});
+
+function notModified() {
+  return {
+    etag: `"${'b'.repeat(43)}"`,
+    stale: true,
+    fetchedAt: new Date().toISOString(),
+  };
+}
+
+describe('UTS verification contract', () => {
+  const thumbprint = 'A'.repeat(43);
+
+  it('fixes the canonical wire constants', () => {
+    expect(UTS_SIGNER_COUNT).toBe(16);
+    expect(UTS_TOKEN_KID_PREFIX).toBe('uts-token-');
+    expect(UTS_FEED_KID_PREFIX).toBe('uts-feed-');
+    expect(UTS_JWKS_OLDEST_AGE_HEADER).toBe('Kilo-Key-Set-Oldest-Age');
+    expect(UTS_JWKS_OLDEST_READ_AT_HEADER).toBe('Kilo-Key-Set-Oldest-Read-At');
+    expect(UTS_JWKS_INCOMPLETE_SIGNERS_HEADER).toBe('Kilo-Key-Set-Incomplete-Signers');
+    expect(FEED_HEAD_TYPE).toBe('kilo-feed-head+jwt');
+    expect(FEED_SHARD_COUNT).toBe(16);
+    expect(FEED_INLINE_LIST_MAX_BYTES).toBe(512 * 1024);
+  });
+
+  it('parses token kids and refuses signers outside the range', () => {
+    expect(signerOfTokenKid(`uts-token-07-${thumbprint}`)).toBe(7);
+    expect(signerOfTokenKid(`uts-token-15-${thumbprint}`)).toBe(15);
+    expect(signerOfTokenKid(`uts-token-16-${thumbprint}`)).toBeNull();
+    expect(signerOfTokenKid(`uts-feed-1-${thumbprint}`)).toBeNull();
+  });
+
+  it('parses incomplete-signers headers and refuses malformed values', () => {
+    expect(parseIncompleteSignersHeader(new Headers())).toBeNull();
+    expect(
+      parseIncompleteSignersHeader(new Headers({ [UTS_JWKS_INCOMPLETE_SIGNERS_HEADER]: '7, 3, 7' }))
+    ).toEqual([3, 7]);
+    for (const malformed of ['', '16', '1,x', '-1', '1.5']) {
+      expect(() =>
+        parseIncompleteSignersHeader(
+          new Headers({ [UTS_JWKS_INCOMPLETE_SIGNERS_HEADER]: malformed })
+        )
+      ).toThrow('malformed incomplete-signers header');
+    }
+  });
+});
+
+describe('secret CRUD lifecycle contract', () => {
+  it('derives the active status subset from the canonical lifecycle enum', () => {
+    expect(SECRET_CHANGE_REQUEST_ACTIVE_STATUSES).toEqual([
+      'pending_approvals',
+      'approved_awaiting_write',
+      'executing',
+    ]);
+    expect(
+      SECRET_CHANGE_REQUEST_ACTIVE_STATUSES.every(status =>
+        SECRET_CHANGE_REQUEST_STATUSES.includes(status)
+      )
+    ).toBe(true);
+  });
+});

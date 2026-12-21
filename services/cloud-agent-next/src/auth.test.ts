@@ -1,13 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import jwt from 'jsonwebtoken';
 import {
   mintPreviewSessionToken,
-  mintWrapperDispatchTicket,
   validatePreviewEntryTicket,
   validatePreviewSessionToken,
   validateStreamTicket,
-  validateWrapperDispatchTicket,
-  type WrapperDispatchTicketClaims,
 } from './auth.js';
 
 const secret = 'test-secret';
@@ -30,21 +28,26 @@ describe('preview session token', () => {
   } as const;
 
   it('round-trips its claims and organization', () => {
-    const token = mintPreviewSessionToken({ ...claims, organizationId: 'org-1' }, secret);
+    const now = Math.floor(Date.now() / 1000);
+    const token = mintPreviewSessionToken({ ...claims, organizationId: 'org-1' }, secret, now);
     expect(validatePreviewSessionToken(token, secret)).toEqual({
       success: true,
       claims: { ...claims, organizationId: 'org-1' },
+      expiresAt: now + 3600,
     });
   });
 
   it('round-trips a workspace target', () => {
+    const now = Math.floor(Date.now() / 1000);
     const token = mintPreviewSessionToken(
       { userId: 'user-1', worktreeId: WORKTREE_ID, port: 5173, ...FENCE },
-      secret
+      secret,
+      now
     );
     expect(validatePreviewSessionToken(token, secret)).toEqual({
       success: true,
       claims: { userId: 'user-1', worktreeId: WORKTREE_ID, port: 5173, ...FENCE },
+      expiresAt: now + 3600,
     });
   });
 
@@ -90,6 +93,30 @@ describe('preview session token', () => {
   it('rejects a token signed with another secret', () => {
     const token = mintPreviewSessionToken(claims, 'other-secret');
     expect(validatePreviewSessionToken(token, secret)).toMatchObject({ success: false });
+  });
+
+  it('dual-verifies preview sessions across the dedicated-secret cutover', () => {
+    const dedicated = 'dedicated-preview-secret';
+    const dedicatedToken = mintPreviewSessionToken(claims, dedicated);
+    const legacyToken = mintPreviewSessionToken(claims, secret);
+    const wrongToken = mintPreviewSessionToken(claims, 'wrong-secret');
+
+    expect(validatePreviewSessionToken(dedicatedToken, [dedicated, secret])).toMatchObject({
+      success: true,
+    });
+    expect(validatePreviewSessionToken(legacyToken, [dedicated, secret])).toMatchObject({
+      success: true,
+    });
+    expect(validatePreviewSessionToken(wrongToken, [dedicated, secret])).toMatchObject({
+      success: false,
+    });
+    // Merge state: only the legacy secret configured.
+    expect(validatePreviewSessionToken(legacyToken, [undefined, secret])).toMatchObject({
+      success: true,
+    });
+    expect(validatePreviewSessionToken(dedicatedToken, [undefined, secret])).toMatchObject({
+      success: false,
+    });
   });
 
   it('rejects a stream ticket presented as a preview session token', () => {
@@ -187,6 +214,22 @@ describe('preview entry ticket', () => {
     });
   });
 
+  it('validates the preview entry audience from the shared preview contract', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => ({
+      ...(await importOriginal<typeof UtsContracts>()),
+      UTS_PREVIEW_TICKET_AUDIENCE: 'sentinel-preview-audience',
+    }));
+    try {
+      const freshAuth = await import('./auth.js');
+      const ticket = entryTicket({}, 'sentinel-preview-audience');
+      expect(freshAuth.validatePreviewEntryTicket(ticket, secret)).toMatchObject({ success: true });
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
+  });
+
   it('rejects the preview session token presented as an entry ticket', () => {
     const token = mintPreviewSessionToken(
       {
@@ -248,7 +291,7 @@ describe('validateStreamTicket', () => {
     });
   });
 
-  it.each(['cloud-agent-stream', 'cloud-agent-terminal'])(
+  it.each(['cloud-agent-stream', 'cloud-agent-preview'])(
     'requires an expiry claim on a ticket for the %s audience',
     audience => {
       const ticket = jwt.sign(
@@ -268,7 +311,7 @@ describe('validateStreamTicket', () => {
     }
   );
 
-  it('rejects a stream ticket presented with the terminal audience', () => {
+  it('rejects a stream ticket presented with the preview audience', () => {
     const ticket = jwt.sign(
       {
         type: 'stream_ticket',
@@ -279,162 +322,141 @@ describe('validateStreamTicket', () => {
       { algorithm: 'HS256', expiresIn: '1 minute', audience: 'cloud-agent-stream' }
     );
 
-    expect(validateStreamTicket(ticket, secret, 'cloud-agent-terminal')).toEqual({
+    expect(validateStreamTicket(ticket, secret, 'cloud-agent-preview')).toEqual({
       success: false,
       error: 'Invalid ticket audience',
     });
   });
 
-  it('rejects a terminal ticket presented with the stream audience', () => {
+  it.each(['abc', 'aaa.bbb', 'aaaa.bbbb.cccc'])(
+    'reports a value that is not a JWT as malformed: %s',
+    ticket => {
+      expect(validateStreamTicket(ticket, secret, 'cloud-agent-stream')).toEqual({
+        success: false,
+        error: 'Ticket malformed',
+      });
+    }
+  );
+
+  it('reports a ticket clipped after the second dot as malformed', () => {
     const ticket = jwt.sign(
       {
         type: 'stream_ticket',
-        purpose: 'terminal',
         userId: 'user-1',
         cloudAgentSessionId: 'session-1',
       },
       secret,
-      { algorithm: 'HS256', expiresIn: '1 minute', audience: 'cloud-agent-terminal' }
+      { algorithm: 'HS256', expiresIn: '1 minute', audience: 'cloud-agent-stream' }
+    );
+    const clipped = `${ticket.split('.').slice(0, 2).join('.')}.`;
+
+    expect(validateStreamTicket(clipped, secret, 'cloud-agent-stream')).toEqual({
+      success: false,
+      error: 'Ticket malformed',
+    });
+  });
+
+  it('reports a JWT header with a payload that is not JSON as malformed', () => {
+    const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+    const payload = Buffer.from('not json').toString('base64url');
+    const ticket = `${header}.${payload}.signature`;
+
+    expect(validateStreamTicket(ticket, secret, 'cloud-agent-stream')).toEqual({
+      success: false,
+      error: 'Ticket malformed',
+    });
+  });
+
+  it('dual-verifies stream tickets across the dedicated-secret cutover', () => {
+    const dedicated = 'dedicated-stream-secret';
+    const sign = (key: string) =>
+      jwt.sign({ type: 'stream_ticket', userId: 'user-1', cloudAgentSessionId: 'session-1' }, key, {
+        algorithm: 'HS256',
+        expiresIn: '1 minute',
+        audience: 'cloud-agent-stream',
+      });
+
+    expect(
+      validateStreamTicket(sign(dedicated), [dedicated, secret], 'cloud-agent-stream')
+    ).toMatchObject({
+      success: true,
+    });
+    expect(
+      validateStreamTicket(sign(secret), [dedicated, secret], 'cloud-agent-stream')
+    ).toMatchObject({
+      success: true,
+    });
+    expect(
+      validateStreamTicket(sign('wrong-secret'), [dedicated, secret], 'cloud-agent-stream')
+    ).toEqual({ success: false, error: 'Invalid ticket signature' });
+    // Merge state: only the legacy secret configured.
+    expect(
+      validateStreamTicket(sign(secret), [undefined, secret], 'cloud-agent-stream')
+    ).toMatchObject({
+      success: true,
+    });
+    expect(
+      validateStreamTicket(sign(dedicated), [undefined, secret], 'cloud-agent-stream')
+    ).toEqual({
+      success: false,
+      error: 'Invalid ticket signature',
+    });
+  });
+
+  it('reports a ticket signed with another secret as an invalid signature', () => {
+    const ticket = jwt.sign(
+      {
+        type: 'stream_ticket',
+        userId: 'user-1',
+        cloudAgentSessionId: 'session-1',
+      },
+      secret,
+      { algorithm: 'HS256', expiresIn: '1 minute', audience: 'cloud-agent-stream' }
+    );
+
+    expect(validateStreamTicket(ticket, 'another-secret', 'cloud-agent-stream')).toEqual({
+      success: false,
+      error: 'Invalid ticket signature',
+    });
+  });
+
+  it('reports a token with a disallowed algorithm as an invalid algorithm', () => {
+    const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+    const payload = Buffer.from(
+      JSON.stringify({
+        type: 'stream_ticket',
+        userId: 'user-1',
+        cloudAgentSessionId: 'session-1',
+        exp: Math.floor(Date.now() / 1000) + 60,
+      })
+    ).toString('base64url');
+    const ticket = `${header}.${payload}.signature`;
+
+    expect(validateStreamTicket(ticket, secret, 'cloud-agent-stream')).toEqual({
+      success: false,
+      error: 'Invalid ticket algorithm',
+    });
+  });
+
+  it('reports a ticket that is not yet valid as not active', () => {
+    const ticket = jwt.sign(
+      {
+        type: 'stream_ticket',
+        userId: 'user-1',
+        cloudAgentSessionId: 'session-1',
+      },
+      secret,
+      {
+        algorithm: 'HS256',
+        notBefore: '1 hour',
+        expiresIn: '2 hours',
+        audience: 'cloud-agent-stream',
+      }
     );
 
     expect(validateStreamTicket(ticket, secret, 'cloud-agent-stream')).toEqual({
       success: false,
-      error: 'Invalid ticket audience',
-    });
-  });
-});
-
-const wrapperDispatchTicketClaims: WrapperDispatchTicketClaims = {
-  type: 'wrapper_dispatch_ticket',
-  userId: 'user-1',
-  cloudAgentSessionId: 'session-1',
-  kiloSessionId: 'kilo-session-1',
-  wrapperRunId: 'run-1',
-  wrapperGeneration: 2,
-  wrapperConnectionId: 'connection-1',
-};
-
-describe('validateWrapperDispatchTicket', () => {
-  it('returns a configuration error when NEXTAUTH_SECRET is missing', async () => {
-    await expect(validateWrapperDispatchTicket('Bearer ticket', null)).resolves.toEqual({
-      success: false,
-      error: 'NEXTAUTH_SECRET is not configured on the worker',
-    });
-  });
-
-  it('returns an error when the Authorization header is missing or malformed', async () => {
-    await expect(validateWrapperDispatchTicket(null, secret)).resolves.toEqual({
-      success: false,
-      error: 'Missing or malformed Authorization header',
-    });
-    await expect(validateWrapperDispatchTicket('NotBearer ticket', secret)).resolves.toEqual({
-      success: false,
-      error: 'Missing or malformed Authorization header',
-    });
-  });
-
-  it('round-trips a minted ticket, preserving claims exactly', async () => {
-    const ticket = mintWrapperDispatchTicket(wrapperDispatchTicketClaims, secret);
-
-    await expect(validateWrapperDispatchTicket(`Bearer ${ticket}`, secret)).resolves.toEqual({
-      success: true,
-      claims: wrapperDispatchTicketClaims,
-    });
-  });
-
-  it('rejects a raw Kilo JWT / stream ticket by its type discriminant', async () => {
-    const streamTicket = jwt.sign(
-      { type: 'stream_ticket', userId: 'user-1', cloudAgentSessionId: 'session-1' },
-      secret,
-      { algorithm: 'HS256', expiresIn: '1 minute' }
-    );
-    const kiloJwt = jwt.sign({ kiloUserId: 'user-1' }, secret, {
-      algorithm: 'HS256',
-      expiresIn: '1 minute',
-    });
-
-    await expect(validateWrapperDispatchTicket(`Bearer ${streamTicket}`, secret)).resolves.toEqual({
-      success: false,
-      error: 'Invalid ticket type',
-    });
-    await expect(validateWrapperDispatchTicket(`Bearer ${kiloJwt}`, secret)).resolves.toEqual({
-      success: false,
-      error: 'Invalid ticket type',
-    });
-  });
-
-  it('rejects a plain Kilo user JWT', async () => {
-    const userToken = jwt.sign({ version: 3, kiloUserId: 'user-1' }, secret, {
-      algorithm: 'HS256',
-      expiresIn: '1 minute',
-    });
-
-    await expect(validateWrapperDispatchTicket(`Bearer ${userToken}`, secret)).resolves.toEqual({
-      success: false,
-      error: 'Invalid ticket type',
-    });
-  });
-
-  it.each([
-    ['the Cloud Agent Next REST audience', 'cloud-agent-next'],
-    ['an array containing the REST audience', ['other-service', 'cloud-agent-next']],
-    ['a different resource audience', 'kilo-gateway'],
-    ['a service audience', 'git-token-service'],
-    ['an explicit null audience', null],
-    ['an explicit empty audience', ''],
-    ['a malformed empty audience list', []],
-    ['a malformed null audience list', [null]],
-    ['a malformed audience object', { audience: 'cloud-agent-next' }],
-  ])('rejects a Kilo user JWT with %s', async (_description, aud) => {
-    const token = jwt.sign({ version: 3, kiloUserId: 'user-1', aud }, secret, {
-      algorithm: 'HS256',
-      expiresIn: '1 minute',
-    });
-
-    await expect(validateWrapperDispatchTicket(`Bearer ${token}`, secret)).resolves.toEqual({
-      success: false,
-      error: 'Invalid ticket type',
-    });
-  });
-
-  it('rejects an expired ticket', async () => {
-    const ticket = jwt.sign(wrapperDispatchTicketClaims, secret, {
-      algorithm: 'HS256',
-      expiresIn: -1,
-    });
-
-    await expect(validateWrapperDispatchTicket(`Bearer ${ticket}`, secret)).resolves.toEqual({
-      success: false,
-      error: 'Ticket expired',
-    });
-  });
-
-  it('rejects a malformed ticket', async () => {
-    await expect(validateWrapperDispatchTicket('Bearer not-a-jwt', secret)).resolves.toEqual({
-      success: false,
-      error: 'Invalid ticket signature',
-    });
-  });
-
-  it('rejects a ticket signed with the wrong secret', async () => {
-    const ticket = mintWrapperDispatchTicket(wrapperDispatchTicketClaims, 'other-secret');
-
-    await expect(validateWrapperDispatchTicket(`Bearer ${ticket}`, secret)).resolves.toEqual({
-      success: false,
-      error: 'Invalid ticket signature',
-    });
-  });
-
-  it('rejects a Kilo user JWT that carries additional session claims', async () => {
-    const userToken = jwt.sign(
-      { version: 3, kiloUserId: 'user-1', deviceSessionId: 'session-xyz-999' },
-      secret,
-      { algorithm: 'HS256', expiresIn: '1 minute' }
-    );
-
-    await expect(validateWrapperDispatchTicket(`Bearer ${userToken}`, secret)).resolves.toEqual({
-      success: false,
-      error: 'Invalid ticket type',
+      error: 'Ticket not active',
     });
   });
 });

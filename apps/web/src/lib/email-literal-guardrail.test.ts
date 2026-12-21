@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync, statSync } from 'fs';
 import { extname, join, relative } from 'path';
-import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
+import { SECURITY_EMAIL, SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 
 const REPOSITORY_ROOT = join(process.cwd(), '../..');
 const SOURCE_ROOTS = [join(process.cwd(), 'src'), join(REPOSITORY_ROOT, 'packages/web-shared/src')];
@@ -25,7 +25,12 @@ const PLACEHOLDER_DOMAINS = [
   'example.test',
   'test.local',
   'admin.example.com',
+  // Reserved non-deliverable TLD used for anonymized deleted-user addresses.
+  'deleted.invalid',
 ];
+// Google service accounts are non-human identifiers that never receive mail,
+// so infrastructure code may name them directly.
+const NON_DELIVERABLE_DOMAINS = ['.iam.gserviceaccount.com'];
 const EXCLUDED_PATH_PARTS = new Set(['tests', 'scripts']);
 const MAILGUN_ACCESS_PATTERNS = [
   /from ['"]mailgun\.js['"]/,
@@ -78,6 +83,7 @@ function listNonTestSourceFiles(dir: string): string[] {
 function isAllowedEmail(email: string): boolean {
   const normalized = email.toLowerCase();
   if (ALLOWED_EMAILS.has(normalized)) return true;
+  if (NON_DELIVERABLE_DOMAINS.some(domain => normalized.endsWith(domain))) return true;
   return PLACEHOLDER_DOMAINS.some(
     domain => normalized.endsWith(`@${domain}`) || normalized.endsWith(`.${domain}`)
   );
@@ -96,9 +102,10 @@ describe('email literal guardrail', () => {
     expect(findings).toEqual([]);
   });
 
-  it('defines the support email only in the shared support module', () => {
+  it('defines shared support and security emails only in the shared support module', () => {
     const extensions = new Set([...SOURCE_EXTENSIONS, '.html', '.json']);
     const definition = join(REPOSITORY_ROOT, 'packages/app-shared/src/support.ts');
+    const sharedEmails = new Set([SUPPORT_EMAIL, SECURITY_EMAIL].map(email => email.toLowerCase()));
     const findings = SUPPORT_SOURCE_ROOTS.flatMap(root =>
       listProductionSourceFiles(root, extensions)
     )
@@ -106,7 +113,7 @@ describe('email literal guardrail', () => {
       .flatMap(file => {
         const emails = Array.from(readFileSync(file, 'utf8').matchAll(EMAIL_REGEX));
         return emails
-          .filter(match => match[0].toLowerCase() === SUPPORT_EMAIL.toLowerCase())
+          .filter(match => sharedEmails.has(match[0].toLowerCase()))
           .map(match => `${relative(REPOSITORY_ROOT, file)}: ${match[0]}`);
       });
 

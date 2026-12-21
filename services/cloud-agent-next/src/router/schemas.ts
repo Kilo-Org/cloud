@@ -1,8 +1,11 @@
 import * as z from 'zod';
+import { associatedPrBackwardCompatSchema } from '@kilocode/app-shared/cloud-agent';
+import { setupCommandsSchema } from '@kilocode/cloud-agent-profile/setup-script';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import {
   getSandboxAllocation,
   sandboxAllocationInputSchema,
+  sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
   clientKiloSessionIdSchema,
@@ -10,6 +13,8 @@ import {
   sessionIdSchema as kiloSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { worktreeFileQuerySchema } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import { cloudAgentPromptSchema } from '@kilocode/worker-utils/cloud-agent-authority';
+import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
 import {
   sessionIdSchema,
   githubRepoSchema,
@@ -33,12 +38,23 @@ import {
   RuntimeAgentsSchema,
   RuntimeKiloCommandsSchema,
 } from '../persistence/schemas.js';
-import { AgentModeSchema, BUILTIN_AGENT_MODES, Limits } from '../schema.js';
+import { AgentModeSchema, AgentVariantSchema, Limits } from '../schema.js';
+import { validateModeForRuntimeAgents } from '../shared/agent-modes.js';
 import { MESSAGE_ID_FORMAT_DESCRIPTION, MESSAGE_ID_PATTERN } from '../session/message-id.js';
 import { SessionMessageCompletionSourceSchema } from '../session/session-message-state.js';
-import { SafeFailureProjectionSchema } from '../session/safe-failure-projection.js';
+import {
+  SAFE_FAILURE_MESSAGE_MAX_LENGTH,
+  SafeFailureProjectionSchema,
+} from '../session/safe-failure-projection.js';
 import { SandboxStatusSessionIdSchema } from '../shared/sandbox-status.js';
+import {
+  canonicalOrganizationId,
+  canonicalOrganizationIdSchema,
+  canonicalOrganizationUuidSchema,
+} from '../shared/organization-id.js';
 import { GetEgressAuditInputSchema } from '../shared/egress-audit.js';
+import { mcpServersRecordSchema } from '../shared/prepare-session-limits.js';
+import { bitbucketReviewTargetSchema } from '../shared/bitbucket-review-target.js';
 
 export { GetEgressAuditResponseSchema as GetEgressAuditOutput } from '../shared/egress-audit.js';
 export type { GetEgressAuditResponse } from '../shared/egress-audit.js';
@@ -109,9 +125,10 @@ export const ModeSlugSchema = z
   .regex(/^[a-z][a-z0-9-]*$/, 'Mode slug must start with a letter');
 
 /** True when the slug is a built-in agent mode (including `custom`). */
-export function isBuiltinMode(slug: string): boolean {
-  return BUILTIN_AGENT_MODES.has(slug);
-}
+export { isBuiltinMode } from '../shared/agent-modes.js';
+
+/** Thinking-effort variant for a model; the shared bound lives in `../schema.js`. */
+export { AgentVariantSchema };
 
 export type Attachments = z.infer<typeof AttachmentsSchema>;
 
@@ -150,11 +167,7 @@ export const PromptPayload = z.object({
     'Kilo Code execution mode (built-in slug or a custom slug from runtimeAgents)'
   ),
   model: modelIdSchema.describe('AI model to use (required)'),
-  variant: z
-    .string()
-    .max(50)
-    .regex(/^[a-zA-Z]+$/)
-    .optional(),
+  variant: AgentVariantSchema.optional(),
 });
 
 /**
@@ -166,11 +179,7 @@ export const PromptSendPayload = z.object({
   prompt: z.string().min(1, 'Prompt is required'),
   mode: ModeSlugSchema,
   model: modelIdSchema,
-  variant: z
-    .string()
-    .max(50)
-    .regex(/^[a-zA-Z]+$/)
-    .optional(),
+  variant: AgentVariantSchema.optional(),
 });
 
 /**
@@ -193,11 +202,7 @@ export const CommandSendPayload = z.object({
   arguments: z.string().default(''),
   mode: ModeSlugSchema.optional(),
   model: modelIdSchema.optional(),
-  variant: z
-    .string()
-    .max(50)
-    .regex(/^[a-zA-Z]+$/)
-    .optional(),
+  variant: AgentVariantSchema.optional(),
 });
 
 export const SendMessageV2Payload = z.discriminatedUnion('type', [
@@ -242,16 +247,12 @@ function validateModeAgainstInlineRuntimeAgents(
   ctx: z.RefinementCtx
 ): void {
   if (data.mode === null || data.mode === undefined) return;
-  if (isBuiltinMode(data.mode)) return;
-  if (data.runtimeAgents !== undefined) {
-    const slugs = new Set(data.runtimeAgents.map(a => a.slug));
-    if (!slugs.has(data.mode)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['mode'],
-        message: `Mode "${data.mode}" is not a built-in slug and does not match any runtimeAgents[].slug in this payload`,
-      });
-    }
+  // Omit the error only when runtimeAgents is absent: the session profile may
+  // still supply the slug, while an explicit payload list must match.
+  if (data.runtimeAgents === undefined) return;
+  const error = validateModeForRuntimeAgents(data.mode, data.runtimeAgents, { scope: 'payload' });
+  if (error) {
+    ctx.addIssue({ code: 'custom', path: ['mode'], message: error });
   }
 }
 
@@ -272,27 +273,22 @@ function validateModeAgainstInlineRuntimeAgentsGrouped(
 ): void {
   const mode = data.agent?.mode;
   if (mode === null || mode === undefined) return;
-  if (isBuiltinMode(mode)) return;
   const runtimeAgents = data.profile?.overrides?.runtimeAgents;
-  if (runtimeAgents !== undefined) {
-    const slugs = new Set(runtimeAgents.map(a => a.slug));
-    if (!slugs.has(mode)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['agent', 'mode'],
-        message: `Mode "${mode}" is not a built-in slug and does not match any runtimeAgents[].slug in this payload`,
-      });
-    }
+  if (runtimeAgents === undefined) return;
+  const error = validateModeForRuntimeAgents(mode, runtimeAgents, { scope: 'payload' });
+  if (error) {
+    ctx.addIssue({ code: 'custom', path: ['agent', 'mode'], message: error });
   }
 }
 
 /**
  * Input schema for initiateFromKilocodeSessionV2 with prepared sessions.
- * Client provides only cloudAgentSessionId - all other params come from DO metadata.
+ * All execution parameters come from DO metadata.
  */
 export const InitiateFromPreparedSessionInput = z
   .object({
     cloudAgentSessionId: sessionIdSchema.describe('Cloud-agent session ID from prepareSession'),
+    discordRunStream: z.literal(true).optional(),
   })
   .strict();
 
@@ -304,10 +300,7 @@ const SendMessageV2Options = z.object({
   cloudAgentSessionId: sessionIdSchema.describe(
     'Cloud agent session ID (required for V2 endpoints)'
   ),
-  autoCommit: z
-    .boolean()
-    .optional()
-    .describe('Automatically commit and push changes after execution'),
+  autoCommit: z.boolean().optional().describe('Automatically commit changes after execution'),
   condenseOnComplete: z
     .boolean()
     .optional()
@@ -352,13 +345,6 @@ export const SendMessageV2Input = z
             message: 'Attachments cannot be attached to slash commands',
           });
         }
-        if (input.payload.mode === 'custom') {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['payload', 'mode'],
-            message: 'custom mode requires appendSystemPrompt (use prepareSession/updateSession)',
-          });
-        }
         return;
       }
       rejectEmptyPromptWithoutAttachments(
@@ -387,10 +373,6 @@ export const SendMessageV2Input = z
     }
 
     return input;
-  })
-  .refine(data => !('mode' in data) || data.mode !== 'custom', {
-    message: 'custom mode requires appendSystemPrompt (use prepareSession/updateSession)',
-    path: ['mode'],
   });
 
 export type SendMessageV2InputPayload = z.infer<typeof SendMessageV2Payload>;
@@ -483,8 +465,8 @@ const requestedEnvironmentSchema = z
  *
  * Discriminated on `cloneFromKiloSessionId`: the non-clone variant keeps the
  * required `prompt` and the current optional initial fields, while the
- * clone-only variant requires the source session, `autoInitiate: true`, and a
- * stable `operationKey`, and forbids any synthetic initial turn fields.
+ * clone-only variant requires a source and an operation key. It admits either
+ * `autoInitiate: true` or a browser workspace continuation, without a turn.
  */
 const PrepareSessionSharedFields = {
   githubAccessPurpose: z.enum(['workflow', 'agent']).optional(),
@@ -495,6 +477,8 @@ const PrepareSessionSharedFields = {
       'Allow resolving GitHub credentials with the session user’s own authorization when available'
     ),
   requestedEnvironment: requestedEnvironmentSchema.optional(),
+  environmentSetupRunId: z.uuid().optional(),
+  verificationOf: z.object({ runId: z.uuid() }).strict().optional(),
   requireEnvironmentChoice: z
     .literal(true)
     .optional()
@@ -505,11 +489,7 @@ const PrepareSessionSharedFields = {
     'Kilo Code execution mode (built-in or custom slug from runtimeAgents)'
   ),
   model: modelIdSchema.describe('AI model to use'),
-  variant: z
-    .string()
-    .max(50)
-    .regex(/^[a-zA-Z]+$/)
-    .optional(),
+  variant: AgentVariantSchema.optional(),
 
   // Repository - one of these pairs required
   githubRepo: githubRepoSchema
@@ -520,6 +500,15 @@ const PrepareSessionSharedFields = {
     .uuid()
     .optional()
     .describe('GitHub platform integration ID that must authorize the selected repository'),
+  githubRepositoryId: z
+    .number()
+    .int()
+    .positive()
+    .safe()
+    .optional()
+    .describe(
+      'Internal: immutable GitHub repository ID set only by the Security Agent; sandbox credentials are then minted for this ID on every issue'
+    ),
   githubToken: z
     .string()
     .optional()
@@ -550,7 +539,7 @@ const PrepareSessionSharedFields = {
     .regex(/^[A-Za-z0-9_.-]+$/)
     .optional(),
   bitbucketIntegrationId: z.string().uuid().optional(),
-  bitbucketPullRequestId: z.number().int().positive().safe().optional(),
+  bitbucketPullRequestId: bitbucketReviewTargetSchema.shape.pullRequestId.optional(),
   githubPullRequestNumber: z
     .number()
     .int()
@@ -558,25 +547,28 @@ const PrepareSessionSharedFields = {
     .safe()
     .optional()
     .describe('GitHub pull request number the code review must publish its summary to'),
-  bitbucketExpectedHeadSha: z
-    .string()
-    .regex(/^[0-9a-f]{40}$/)
-    .optional(),
+  githubExpectedHeadSha: commitShaSchema
+    .optional()
+    .describe(
+      'Exact GitHub pull request head commit the code review checks out when its pull ref is missing'
+    ),
+  gitlabMergeRequestIid: z
+    .number()
+    .int()
+    .positive()
+    .safe()
+    .optional()
+    .describe('GitLab merge request IID the code review must publish its summary to'),
+  bitbucketExpectedHeadSha: bitbucketReviewTargetSchema.shape.expectedHeadSha.optional(),
 
   envVars: envVarsSchema.optional().describe('Environment variables to inject into the session'),
   encryptedSecrets: EncryptedSecretsSchema.optional().describe(
     'Encrypted secret env vars (from agent environment profiles). These are stored encrypted in the DO and decrypted only at execution time.'
   ),
-  setupCommands: z
-    .array(z.string().max(Limits.MAX_SETUP_COMMAND_LENGTH))
-    .max(Limits.MAX_SETUP_COMMANDS)
+  setupCommands: setupCommandsSchema
     .optional()
     .describe('Setup commands to run during session initialization'),
-  mcpServers: z
-    .record(z.string().max(100), MCPServerConfigSchema)
-    .refine(obj => Object.keys(obj).length <= Limits.MAX_MCP_SERVERS, {
-      message: `Maximum ${Limits.MAX_MCP_SERVERS} MCP servers allowed`,
-    })
+  mcpServers: mcpServersRecordSchema(MCPServerConfigSchema)
     .optional()
     .describe('MCP server configurations'),
   runtimeSkills: RuntimeSkillsSchema.optional().describe(
@@ -592,10 +584,11 @@ const PrepareSessionSharedFields = {
     .optional()
     .describe('Optional upstream branch to checkout during session initialization'),
   ...StackedWorkspaceFields,
-  autoCommit: z
+  autoCommit: z.boolean().optional().describe('Automatically commit changes after execution'),
+  autoBranch: z
     .boolean()
     .optional()
-    .describe('Automatically commit and push changes after execution'),
+    .describe('Create the session branch automatically; false uses the default branch'),
   condenseOnComplete: z
     .boolean()
     .optional()
@@ -610,7 +603,9 @@ const PrepareSessionSharedFields = {
     'Optional callback target configuration for execution completion notifications'
   ),
 
-  kilocodeOrganizationId: z.string().uuid().optional().describe('Organization ID (UUID, optional)'),
+  kilocodeOrganizationId: canonicalOrganizationUuidSchema
+    .optional()
+    .describe('Organization ID (UUID, optional)'),
 
   // Profile resolution — cloud-agent-next resolves the profile stack
   // (repo binding + default + explicit override) server-side and stacks
@@ -655,7 +650,7 @@ const PrepareSessionSharedFields = {
 };
 
 const PrepareSessionNonCloneVariant = z.object({
-  prompt: z.string().min(1).max(Limits.MAX_PROMPT_LENGTH).describe('The task prompt for Kilo Code'),
+  prompt: cloudAgentPromptSchema.describe('The task prompt for Kilo Code'),
   kiloSessionId: clientKiloSessionIdSchema
     .optional()
     .describe(
@@ -670,6 +665,7 @@ const PrepareSessionNonCloneVariant = z.object({
    */
   cloneFromKiloSessionId: z.undefined().optional(),
   cloneUpToMessageId: z.undefined().optional(),
+  workspaceContinuation: z.undefined().optional(),
   /**
    * When `true`, `prepareSession` also enqueues the initial user message
    * (mirroring the unified `start` endpoint) so callers that navigate
@@ -714,13 +710,12 @@ const PrepareSessionCloneVariant = z.object({
   cloneUpToMessageId: MessageIdSchema.optional().describe(
     'Inclusive cut: copy source messages up to and including this message ID; omit to copy the whole session'
   ),
-  autoInitiate: z.literal(true),
+  autoInitiate: z.literal(true).optional(),
+  workspaceContinuation: z.literal(true).optional(),
   operationKey: z
     .string()
     .uuid()
-    .describe(
-      'Client-generated UUID, stable across retries of one user intent. Admitted into the operation ledger only when autoInitiate is also true; otherwise ignored.'
-    ),
+    .describe('Client-generated UUID, stable across retries of one clone intent.'),
   ...PrepareSessionSharedFields,
 });
 
@@ -732,6 +727,34 @@ export const PrepareSessionInput = z
     path: ['githubRepo'],
   })
   .superRefine((data, ctx) => {
+    if (data.cloneFromKiloSessionId && !data.workspaceContinuation && !data.autoInitiate) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['autoInitiate'],
+        message: 'Clone requires autoInitiate',
+      });
+    }
+    if (
+      data.workspaceContinuation &&
+      (data.autoInitiate !== undefined ||
+        data.clientProvenance !== 'browser' ||
+        data.createdOnPlatform !== 'cloud-agent-web' ||
+        data.parentWorktreeId !== undefined ||
+        data.cloneUpToMessageId !== undefined)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['workspaceContinuation'],
+        message: 'Workspace continuation requires a browser full clone into a new workspace',
+      });
+    }
+    if (data.initialPayload?.type === 'prompt' && data.initialPayload.prompt.trim().length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['initialPayload', 'prompt'],
+        message: 'Prompt is required',
+      });
+    }
     if (data.baseBranch !== undefined && data.upstreamBranch !== undefined) {
       ctx.addIssue({
         code: 'custom',
@@ -760,11 +783,18 @@ export const PrepareSessionInput = z
         message: 'Sandbox allocation cannot be combined with devcontainer',
       });
     }
-    if (data.sandboxAllocation !== undefined && data.createdOnPlatform === 'code-review') {
+    if (
+      data.githubRepositoryId !== undefined &&
+      (data.githubRepo === undefined ||
+        data.githubIntegrationId === undefined ||
+        (data.createdOnPlatform !== 'security-agent' &&
+          data.createdOnPlatform !== 'security-remediation'))
+    ) {
       ctx.addIssue({
         code: 'custom',
-        path: ['sandboxAllocation'],
-        message: 'Sandbox allocation cannot be combined with code review',
+        path: ['githubRepositoryId'],
+        message:
+          'A GitHub repository ID is only accepted from the Security Agent with a GitHub integration',
       });
     }
 
@@ -782,6 +812,30 @@ export const PrepareSessionInput = z
         path: ['allowUserAuthorization'],
         message: 'GitHub user authorization is only valid for GitHub repositories',
       });
+    }
+
+    if (data.githubExpectedHeadSha !== undefined && data.githubRepo === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['githubExpectedHeadSha'],
+        message: 'GitHub expected head commit is only valid for GitHub repositories',
+      });
+    }
+
+    if (data.gitlabMergeRequestIid !== undefined) {
+      if (data.platform !== 'gitlab') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['gitlabMergeRequestIid'],
+          message: 'GitLab merge request identity is only valid for GitLab repositories',
+        });
+      } else if (data.createdOnPlatform !== 'code-review') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['gitlabMergeRequestIid'],
+          message: 'GitLab merge request identity is only valid for a GitLab code review',
+        });
+      }
     }
 
     const hasBitbucketIds =
@@ -961,16 +1015,8 @@ export const ProfileInputSchema = z
       .object({
         envVars: envVarsSchema.optional(),
         encryptedSecrets: EncryptedSecretsSchema.optional(),
-        setupCommands: z
-          .array(z.string().max(Limits.MAX_SETUP_COMMAND_LENGTH))
-          .max(Limits.MAX_SETUP_COMMANDS)
-          .optional(),
-        mcpServers: z
-          .record(z.string().max(100), MCPServerConfigSchema)
-          .refine(obj => Object.keys(obj).length <= Limits.MAX_MCP_SERVERS, {
-            message: `Maximum ${Limits.MAX_MCP_SERVERS} MCP servers allowed`,
-          })
-          .optional(),
+        setupCommands: setupCommandsSchema.optional(),
+        mcpServers: mcpServersRecordSchema(MCPServerConfigSchema).optional(),
         runtimeSkills: RuntimeSkillsSchema.optional(),
         runtimeAgents: RuntimeAgentsSchema.optional(),
         appendSystemPrompt: z.string().max(10000).optional(),
@@ -992,23 +1038,27 @@ export type ProfileInput = z.infer<typeof ProfileInputSchema>;
 export const StartSessionInput = z
   .object({
     operationKey: z.string().uuid().optional(),
-    message: z.object({
-      prompt: z.string().min(1).max(Limits.MAX_PROMPT_LENGTH),
-      ...AttachmentFieldsSchema,
-      id: MessageIdSchema.optional(),
-    }),
+    message: z
+      .object({
+        prompt: z.string().max(Limits.MAX_PROMPT_LENGTH),
+        ...AttachmentFieldsSchema,
+        id: MessageIdSchema.optional(),
+      })
+      .superRefine((message, ctx) =>
+        rejectEmptyPromptWithoutAttachments(
+          { prompt: message.prompt, attachments: message.attachments },
+          ctx
+        )
+      ),
     agent: z.object({
       mode: ModeSlugSchema,
       model: modelIdSchema,
-      variant: z
-        .string()
-        .max(50)
-        .regex(/^[a-zA-Z]+$/)
-        .optional(),
+      variant: AgentVariantSchema.optional(),
     }),
     finalization: z
       .object({
         autoCommit: z.boolean().optional(),
+        autoBranch: z.boolean().optional(),
         condenseOnComplete: z.boolean().optional(),
         gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
       })
@@ -1024,7 +1074,7 @@ export const StartSessionInput = z
       .optional(),
     options: z
       .object({
-        kilocodeOrganizationId: z.string().uuid().optional(),
+        kilocodeOrganizationId: canonicalOrganizationUuidSchema.optional(),
         createdOnPlatform: z.string().max(100).optional(),
       })
       .strict()
@@ -1076,43 +1126,34 @@ export const StartSessionOutput = z.object({
  * Repository auth is not accepted; existing session metadata and provider
  * integrations determine auth.
  */
-export const SendMessageInput = z
-  .object({
-    cloudAgentSessionId: sessionIdSchema,
-    message: z
-      .object({
-        prompt: z.string(),
-        ...AttachmentFieldsSchema,
-        id: MessageIdSchema.nullish(),
-      })
-      .superRefine((message, ctx) =>
-        rejectEmptyPromptWithoutAttachments(
-          { prompt: message.prompt, attachments: message.attachments },
-          ctx
-        )
-      ),
-    agent: z
-      .object({
-        mode: ModeSlugSchema,
-        model: modelIdSchema,
-        variant: z
-          .string()
-          .max(50)
-          .regex(/^[a-zA-Z]+$/)
-          .optional(),
-      })
-      .optional(),
-    finalization: z
-      .object({
-        autoCommit: z.boolean().optional(),
-        condenseOnComplete: z.boolean().optional(),
-      })
-      .optional(),
-  })
-  .refine(data => data.agent?.mode !== 'custom', {
-    message: 'custom mode requires appendSystemPrompt on the original session',
-    path: ['agent', 'mode'],
-  });
+export const SendMessageInput = z.object({
+  cloudAgentSessionId: sessionIdSchema,
+  message: z
+    .object({
+      prompt: z.string(),
+      ...AttachmentFieldsSchema,
+      id: MessageIdSchema.nullish(),
+    })
+    .superRefine((message, ctx) =>
+      rejectEmptyPromptWithoutAttachments(
+        { prompt: message.prompt, attachments: message.attachments },
+        ctx
+      )
+    ),
+  agent: z
+    .object({
+      mode: ModeSlugSchema,
+      model: modelIdSchema,
+      variant: AgentVariantSchema.optional(),
+    })
+    .optional(),
+  finalization: z
+    .object({
+      autoCommit: z.boolean().optional(),
+      condenseOnComplete: z.boolean().optional(),
+    })
+    .optional(),
+});
 
 /**
  * Input schema for updateSession endpoint.
@@ -1143,6 +1184,12 @@ export const GetSessionInput = z.object({
 
 export const GetEgressAuditInput = GetEgressAuditInputSchema.extend({
   cloudAgentSessionId: sessionIdSchema,
+  organizationId: z
+    .string()
+    .min(1)
+    .transform(canonicalOrganizationId)
+    .optional()
+    .describe('Organization pinned by a scoped Cloud Agent parent authority'),
   limit: z.number().int().min(1).max(100).default(50),
 }).strict();
 
@@ -1160,6 +1207,7 @@ export const WorktreeFileInput = worktreeFileQuerySchema.extend({
 export const SyncWorktreeBranchInput = z
   .object({
     cloudAgentSessionId: sessionIdSchema,
+    organizationId: canonicalOrganizationIdSchema.optional(),
     baseBranch: branchNameSchema.optional(),
     upstreamSha: commitShaSchema.optional(),
   })
@@ -1168,6 +1216,7 @@ export const SyncWorktreeBranchInput = z
 export const RestackWorktreeBranchInput = z
   .object({
     cloudAgentSessionId: sessionIdSchema,
+    organizationId: canonicalOrganizationIdSchema.optional(),
     baseBranch: branchNameSchema.optional(),
     upstreamSha: commitShaSchema.optional(),
   })
@@ -1237,6 +1286,14 @@ export const GetSessionHealthOutput = z.object({
     .string()
     .optional()
     .describe('Compatibility identity for active work: legacy executionId or current messageId'),
+  /** The compute allocation this session's stored metadata pins, when it has one. */
+  sandboxAllocation: sandboxAllocationSchema.optional(),
+  /**
+   * Code review only: whether the stored allocation is still offered to the
+   * owner for review work. A code-review session that chose no allocation
+   * reports `true`.
+   */
+  sandboxAllocationAuthorized: z.boolean().optional(),
 });
 
 export type GetSessionHealthResponse = z.infer<typeof GetSessionHealthOutput>;
@@ -1274,18 +1331,8 @@ export const GetSessionOutput = z.object({
   sessionId: z.string().describe('Cloud-agent session ID'),
   kiloSessionId: z.string().optional().describe('Kilo CLI session ID'),
   title: z.string().nullable().optional(),
-  associatedPr: z
-    .object({
-      url: z.string(),
-      number: z.number(),
-      state: z.string(),
-      title: z.string().nullable(),
-      headSha: z.string().nullable(),
-      lastSyncedAt: z.string().datetime(),
-      platform: z.string().optional(),
-      reviewDecision: z.enum(['approved', 'changes_requested', 'review_required']).nullable(),
-      reviewDecisionPending: z.boolean(),
-    })
+  associatedPr: associatedPrBackwardCompatSchema
+    .extend({ lastSyncedAt: z.string().datetime() })
     .nullable()
     .optional(),
   totalCostMicrodollars: z.number().finite().nonnegative().nullable().optional(),
@@ -1367,6 +1414,35 @@ export const GetSessionOutput = z.object({
 
   execution: ExecutionStatusSchema,
 
+  // Facts a setup authority reads back from the session it started: the
+  // admitted environment revision, the latest preparation outcome and the
+  // egress policy. They are optional because older sessions recorded none.
+  environment: z
+    .object({
+      environmentId: z.string(),
+      configurationRevision: z.number().int(),
+    })
+    .optional()
+    .describe('The admitted repository environment and the revision it resolved'),
+  latestPreparation: z
+    .object({
+      status: z.enum(['running', 'completed', 'failed']),
+      startedAt: z.number(),
+      completedAt: z.number().optional(),
+      setupDurationMs: z.number().int().nonnegative().optional(),
+      safeError: z.string().optional(),
+    })
+    .optional()
+    .describe('The most recent workspace preparation attempt'),
+  egress: z
+    .object({
+      mode: z.enum(['unrestricted', 'allowlist']),
+      allowlist: z.array(z.string()).optional(),
+      audit: z.boolean(),
+    })
+    .optional()
+    .describe('The admitted egress policy and whether auditing is on'),
+
   // Lifecycle timestamps (critical for idempotency)
   preparedAt: z.number().optional().describe('Timestamp when session was prepared'),
   initiatedAt: z.number().optional().describe('Timestamp when session was initiated'),
@@ -1379,6 +1455,13 @@ export const GetSessionOutput = z.object({
     .boolean()
     .optional()
     .describe('Whether the session currently has a ready route that can own a terminal'),
+
+  // Session Sync refused the hosted row because the tenant's storage budget is exhausted, so the
+  // chat's history cannot be saved. The reading surface shows the user this reason.
+  hostedStorageLimit: z
+    .boolean()
+    .optional()
+    .describe('Whether Session Sync refused hosted storage for this session'),
 
   // Callback configuration is intentionally NOT exposed here. The stored
   // `callbackTarget` may carry service-to-service auth headers (e.g. an
@@ -1419,6 +1502,7 @@ export const GetMessageResultInput = z
     organizationId: z
       .string()
       .min(1)
+      .transform(canonicalOrganizationId)
       .optional()
       .describe('Organization pinned by a scoped Cloud Agent parent authority'),
   })
@@ -1436,6 +1520,15 @@ export const GetMessageResultOutput = z
     completionSource: SessionMessageCompletionSourceSchema.optional(),
     failure: SafeFailureProjectionSchema.extend({ retryable: z.boolean() }).optional(),
     gateResult: z.enum(['pass', 'fail']).optional(),
+    branch: z.string().optional(),
+    preparation: z
+      .object({
+        status: z.enum(['running', 'completed', 'failed']),
+        failedStepLabel: z.string().optional(),
+        reason: z.string().max(SAFE_FAILURE_MESSAGE_MAX_LENGTH).optional(),
+      })
+      .strict()
+      .optional(),
     assistant: z
       .object({
         messageId: z.string(),
@@ -1446,10 +1539,8 @@ export const GetMessageResultOutput = z
   })
   .strict()
   .superRefine((result, ctx) => {
-    const isTerminal =
-      result.status === 'completed' ||
-      result.status === 'failed' ||
-      result.status === 'interrupted';
+    const isFailedOrInterrupted = result.status === 'failed' || result.status === 'interrupted';
+    const isTerminal = result.status === 'completed' || isFailedOrInterrupted;
     if (result.status === 'queued' && result.acceptedAt !== undefined) {
       ctx.addIssue({
         code: 'custom',
@@ -1471,11 +1562,15 @@ export const GetMessageResultOutput = z
         path: ['completionSource'],
       });
     }
-    if (
-      result.status !== 'failed' &&
-      result.status !== 'interrupted' &&
-      result.failure !== undefined
-    ) {
+    if (isFailedOrInterrupted) {
+      if (result.failure?.stage === undefined || result.failure.code === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Failed or interrupted results require failure stage and code',
+          path: ['failure'],
+        });
+      }
+    } else if (result.failure !== undefined) {
       ctx.addIssue({
         code: 'custom',
         message: 'Only failed or interrupted results can include failure details',
@@ -1526,6 +1621,7 @@ export type ExecutionResponse = z.infer<typeof ExecutionResponse>;
  */
 export const LegacyExecutionResponse = ExecutionResponse.extend({
   executionId: z.string().describe('Deprecated compatibility alias for messageId'),
+  discordRunStreamReference: z.uuid().optional(),
 });
 export type LegacyExecutionResponse = z.infer<typeof LegacyExecutionResponse>;
 
@@ -1541,12 +1637,7 @@ export type QueueAckResponse = ExecutionResponse;
  */
 export const TransientErrorResponse = z.object({
   error: z
-    .enum([
-      'SANDBOX_CONNECT_FAILED',
-      'WORKSPACE_SETUP_FAILED',
-      'KILO_SERVER_FAILED',
-      'WRAPPER_START_FAILED',
-    ])
+    .enum(RETRYABLE_RESULT_CODES)
     .describe('Error code indicating the type of transient failure'),
   message: z.string().describe('Human-readable error message'),
   retryable: z.literal(true).describe('Indicates this error is retryable'),

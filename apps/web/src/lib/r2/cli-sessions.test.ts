@@ -1,8 +1,10 @@
 import { describe, test, expect, beforeEach } from '@jest/globals';
 import { Readable } from 'node:stream';
 
+const mockR2Client = { send: jest.fn() };
+
 jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
-  r2Client: { send: jest.fn() },
+  getR2Client: async () => mockR2Client,
   r2CliSessionsBucketName: 'test-bucket',
 }));
 
@@ -34,14 +36,14 @@ import {
   generateSignedUrls,
   generateSignedUploadUrl,
   deleteBlobs,
+  deleteBlobsBatch,
   getBlobContent,
   copyBlobs,
   SessionBlobCopyTooLargeError,
 } from './cli-sessions';
-import { r2Client } from '@kilocode/web-shared/lib/r2/client';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
-const mockSend = r2Client.send as jest.Mock;
+const mockSend = mockR2Client.send;
 const mockGetSignedUrl = getSignedUrl as jest.Mock;
 
 describe('cli-sessions', () => {
@@ -201,7 +203,7 @@ describe('cli-sessions', () => {
 
       expect(mockGetSignedUrl).toHaveBeenCalledTimes(1);
       const signedUrlCall = mockGetSignedUrl.mock.calls[0] as unknown[];
-      expect(signedUrlCall?.[0]).toBe(r2Client);
+      expect(signedUrlCall?.[0]).toBe(mockR2Client);
       expect(signedUrlCall?.[2]).toEqual({
         expiresIn: 900,
         signableHeaders: new Set(['content-length']),
@@ -291,6 +293,89 @@ describe('cli-sessions', () => {
           Quiet: true,
         },
       });
+    });
+  });
+
+  describe('deleteBlobsBatch', () => {
+    test('deletes all keys in a single DeleteObjectsCommand', async () => {
+      mockSend.mockResolvedValueOnce({});
+
+      await deleteBlobsBatch(['sessions/a/ui_messages.json', 'sessions/b/task_metadata.json']);
+
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      const sendCall = mockSend.mock.calls[0] as unknown[];
+      const command = sendCall?.[0] as { input: Record<string, unknown> };
+      expect(command.input).toMatchObject({
+        Bucket: 'test-bucket',
+        Delete: {
+          Objects: [
+            { Key: 'sessions/a/ui_messages.json' },
+            { Key: 'sessions/b/task_metadata.json' },
+          ],
+          Quiet: true,
+        },
+      });
+    });
+
+    test('returns early for empty input', async () => {
+      await deleteBlobsBatch([]);
+
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+
+    test('chunks keys to the 1000-object limit', async () => {
+      mockSend.mockResolvedValueOnce({}).mockResolvedValueOnce({});
+      const keys = Array.from({ length: 1001 }, (_, i) => `sessions/s${i}/ui_messages.json`);
+
+      await deleteBlobsBatch(keys);
+
+      expect(mockSend).toHaveBeenCalledTimes(2);
+      const firstCommand = (mockSend.mock.calls[0] as unknown[])[0] as {
+        input: { Delete: { Objects: { Key: string }[] } };
+      };
+      const secondCommand = (mockSend.mock.calls[1] as unknown[])[0] as {
+        input: { Delete: { Objects: { Key: string }[] } };
+      };
+      expect(firstCommand.input.Delete.Objects).toHaveLength(1000);
+      expect(firstCommand.input.Delete.Objects[0]?.Key).toBe('sessions/s0/ui_messages.json');
+      expect(secondCommand.input.Delete.Objects).toHaveLength(1);
+      expect(secondCommand.input.Delete.Objects[0]?.Key).toBe('sessions/s1000/ui_messages.json');
+    });
+
+    test('forwards the abort signal', async () => {
+      mockSend.mockResolvedValueOnce({});
+      const signal = new AbortController().signal;
+
+      await deleteBlobsBatch(['sessions/a/ui_messages.json'], { signal });
+
+      const sendCall = mockSend.mock.calls[0] as unknown[];
+      expect(sendCall?.[1]).toEqual({ abortSignal: signal });
+    });
+
+    test('ignores missing-object errors in the response', async () => {
+      mockSend.mockResolvedValueOnce({
+        Errors: [
+          { Key: 'sessions/a/ui_messages.json', Code: 'NoSuchKey' },
+          { Key: 'sessions/b/ui_messages.json', Code: 'NotFound' },
+        ],
+      });
+
+      await expect(
+        deleteBlobsBatch(['sessions/a/ui_messages.json', 'sessions/b/ui_messages.json'])
+      ).resolves.toBeUndefined();
+    });
+
+    test('throws when the response contains a non-missing error', async () => {
+      mockSend.mockResolvedValueOnce({
+        Errors: [
+          { Key: 'sessions/a/ui_messages.json', Code: 'NoSuchKey' },
+          { Key: 'sessions/b/ui_messages.json', Code: 'InternalError' },
+        ],
+      });
+
+      await expect(
+        deleteBlobsBatch(['sessions/a/ui_messages.json', 'sessions/b/ui_messages.json'])
+      ).rejects.toMatchObject({ name: 'InternalError' });
     });
   });
 

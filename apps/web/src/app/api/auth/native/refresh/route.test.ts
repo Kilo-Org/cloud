@@ -1,11 +1,16 @@
 import { NextRequest } from 'next/server';
 
 jest.mock('@/lib/auth/device-sessions');
+jest.mock('@/lib/auth/native-token-rate-limit', () => ({
+  isNativeTokenAddressRateLimited: jest.fn(),
+}));
 
 import { POST } from './route';
 import { rotateRefreshToken } from '@/lib/auth/device-sessions';
+import { isNativeTokenAddressRateLimited } from '@/lib/auth/native-token-rate-limit';
 
 const mockRotateRefreshToken = jest.mocked(rotateRefreshToken);
+const mockAddressRateLimited = jest.mocked(isNativeTokenAddressRateLimited);
 
 describe('POST /api/auth/native/refresh', () => {
   const createRequest = (body: unknown) =>
@@ -24,6 +29,17 @@ describe('POST /api/auth/native/refresh', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockAddressRateLimited.mockResolvedValue(false);
+  });
+
+  it('answers 429 to a limited address without touching the refresh token', async () => {
+    mockAddressRateLimited.mockResolvedValue(true);
+
+    const response = await POST(createRequest({ refreshToken: 'valid-refresh' }));
+
+    expect(response.status).toBe(429);
+    expect(await response.json()).toEqual({ error: 'RATE_LIMITED' });
+    expect(mockRotateRefreshToken).not.toHaveBeenCalled();
   });
 
   it('returns 200 with new pair on successful rotation', async () => {
@@ -84,6 +100,28 @@ describe('POST /api/auth/native/refresh', () => {
     const response = await POST(createRequest({ refreshToken: 'blocked-user-refresh' }));
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ error: 'USER_BLOCKED' });
+  });
+
+  it('answers a retryable 503 when a server secret cannot be read, even inside a query error', async () => {
+    const unavailable = Object.assign(new Error('STS did not return a usable bundle'), {
+      name: 'SecretUnavailableError',
+      reason: 'unavailable',
+    });
+    mockRotateRefreshToken.mockRejectedValue(new Error('Failed query', { cause: unavailable }));
+
+    const response = await POST(createRequest({ refreshToken: 'valid-refresh' }));
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('30');
+    expect(await response.json()).toEqual({ error: 'TEMPORARILY_UNAVAILABLE' });
+  });
+
+  it('keeps any other failure a server error', async () => {
+    mockRotateRefreshToken.mockRejectedValue(new Error('Failed query'));
+
+    await expect(POST(createRequest({ refreshToken: 'valid-refresh' }))).rejects.toThrow(
+      'Failed query'
+    );
   });
 
   it('returns 400 for missing refreshToken', async () => {

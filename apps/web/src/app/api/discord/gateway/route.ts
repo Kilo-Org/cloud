@@ -1,12 +1,13 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
-import { Client, Events, GatewayIntentBits } from 'discord.js';
-import { DISCORD_BOT_TOKEN } from '@kilocode/web-shared/lib/config.server';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { Client, Events, GatewayIntentBits, Options } from 'discord.js';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import { discord_gateway_listener } from '@kilocode/db';
+import { readDiscordBotToken } from '@/lib/discord-bot/credentials';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import {
   parseForwardedGatewayMessageEvent,
   type ForwardedGatewayEvent,
@@ -18,7 +19,7 @@ export const maxDuration = 800;
 /**
  * Maximum duration for the Gateway listener (in ms).
  * On Vercel, this should be less than the function's maxDuration.
- * The cron job should run more frequently than this duration to ensure overlap.
+ * The schedule should run more frequently than this duration to ensure overlap.
  */
 const GATEWAY_DURATION_MS = 770 * 1000; // ~12.8 minutes (30s buffer before 800s maxDuration)
 
@@ -34,7 +35,7 @@ const FORWARD_TIMEOUT_MS = 10_000;
  * Discord Gateway listener with Postgres-based coordination.
  *
  * Architecture:
- * - This route is triggered by a cron job (every 9 minutes)
+ * - This route is triggered by a Vercel schedule (every 9 minutes)
  * - It connects to Discord's Gateway via WebSocket using discord.js
  * - Eligible bot mentions are sent to /discord/webhook for processing
  * - The listener runs for GATEWAY_DURATION_MS, then cleanly disconnects
@@ -50,18 +51,16 @@ const FORWARD_TIMEOUT_MS = 10_000;
  * - Forwarding has a fixed in-flight limit and a per-request deadline
  */
 export async function GET(request: NextRequest) {
-  // Verify cron secret to prevent unauthorized invocations
-  const authHeader = request.headers.get('authorization');
+  const unauthorized = await cronAuthorizationRefusal(request);
+  if (unauthorized) return unauthorized;
 
-  if (!CRON_SECRET) {
-    return new NextResponse('CRON_SECRET not configured', { status: 500 });
+  const botToken = await readDiscordBotToken()
+    .then(token => providerApiKeyHeaderValue(token, 'raw'))
+    .catch(() => null);
+  if (botToken === null) {
+    return NextResponse.json({ error: 'Discord Gateway credentials unavailable' }, { status: 503 });
   }
-
-  if (authHeader !== `Bearer ${CRON_SECRET}`) {
-    return new NextResponse('Unauthorized', { status: 401 });
-  }
-
-  if (!DISCORD_BOT_TOKEN) {
+  if (!botToken) {
     return NextResponse.json({ error: 'DISCORD_BOT_TOKEN is not configured' }, { status: 500 });
   }
 
@@ -79,15 +78,21 @@ export async function GET(request: NextRequest) {
     // Run the Gateway listener. Leader takeover + heartbeat start only after
     // the Discord connection is healthy (ClientReady), so a failed login never
     // causes the previous listener to shut down prematurely.
-    await runGatewayListener(webhookUrl, GATEWAY_DURATION_MS, abortController, listenerId, hp => {
-      heartbeatPromise = hp;
-    });
+    await runGatewayListener(
+      botToken,
+      webhookUrl,
+      GATEWAY_DURATION_MS,
+      abortController,
+      listenerId,
+      hp => {
+        heartbeatPromise = hp;
+      }
+    );
 
     return NextResponse.json({ status: 'completed', listenerId });
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    console.error('[DiscordGateway] Gateway listener error:', errorMessage);
-    return NextResponse.json({ error: errorMessage }, { status: 500 });
+  } catch {
+    console.error('[DiscordGateway] Gateway listener failed', { listenerId });
+    return NextResponse.json({ error: 'Discord Gateway listener failed' }, { status: 500 });
   } finally {
     // Always stop heartbeat polling, even if runGatewayListener rejects
     abortController?.abort();
@@ -180,6 +185,7 @@ async function runHeartbeat(listenerId: string, abortController: AbortController
  * Respects the abort signal for clean shutdown when superseded.
  */
 async function runGatewayListener(
+  botToken: string,
   webhookUrl: string,
   durationMs: number,
   abortController: AbortController,
@@ -189,13 +195,36 @@ async function runGatewayListener(
   const abortSignal = abortController.signal;
 
   const client = new Client({
-    intents: [
-      GatewayIntentBits.Guilds,
-      GatewayIntentBits.GuildMessages,
-      GatewayIntentBits.MessageContent,
-      GatewayIntentBits.DirectMessages,
-      GatewayIntentBits.GuildMessageReactions,
-    ],
+    intents: [GatewayIntentBits.GuildMessages],
+    // Without the Guilds intent no GUILD_CREATE packets arrive; skip the
+    // guild wait so ClientReady is emitted immediately after READY.
+    waitGuildTimeout: 0,
+    makeCache: Options.cacheWithLimits({
+      ApplicationCommandManager: 0,
+      ApplicationEmojiManager: 0,
+      AutoModerationRuleManager: 0,
+      BaseGuildEmojiManager: 0,
+      DMMessageManager: 0,
+      EntitlementManager: 0,
+      GuildBanManager: 0,
+      GuildEmojiManager: 0,
+      GuildForumThreadManager: 0,
+      GuildInviteManager: 0,
+      GuildMemberManager: 0,
+      GuildMessageManager: 0,
+      GuildScheduledEventManager: 0,
+      GuildStickerManager: 0,
+      GuildTextThreadManager: 0,
+      MessageManager: 0,
+      PresenceManager: 0,
+      ReactionManager: 0,
+      ReactionUserManager: 0,
+      StageInstanceManager: 0,
+      ThreadManager: 0,
+      ThreadMemberManager: 0,
+      UserManager: 0,
+      VoiceStateManager: 0,
+    }),
   });
 
   let isShuttingDown = false;
@@ -226,7 +255,7 @@ async function runGatewayListener(
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'x-discord-gateway-token': DISCORD_BOT_TOKEN,
+            'x-discord-gateway-token': botToken,
           },
           body,
           signal,
@@ -240,11 +269,8 @@ async function runGatewayListener(
         }
         console.error('[DiscordGateway] Failed to forward event:', response.status);
         return;
-      } catch (error) {
-        if (!abortSignal.aborted) {
-          const errorMessage = error instanceof Error ? error.message : String(error);
-          console.error('[DiscordGateway] Error forwarding event:', errorMessage);
-        }
+      } catch {
+        if (!abortSignal.aborted) console.error('[DiscordGateway] Error forwarding event');
         return;
       }
     }
@@ -297,8 +323,8 @@ async function runGatewayListener(
       });
   });
 
-  client.on(Events.Error, error => {
-    console.error('[DiscordGateway] Client error:', error.message);
+  client.on(Events.Error, () => {
+    console.error('[DiscordGateway] Client error', { listenerId });
   });
 
   client.on('raw', (packet: { t: string; d: unknown }) => {
@@ -326,6 +352,6 @@ async function runGatewayListener(
     void forward.finally(() => inFlight.delete(forward));
   });
 
-  client.login(DISCORD_BOT_TOKEN).catch(cleanup);
+  client.login(botToken).catch(() => cleanup(new Error('Discord Gateway login failed')));
   return promise;
 }

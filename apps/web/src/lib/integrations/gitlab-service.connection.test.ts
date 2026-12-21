@@ -4,7 +4,7 @@ import type { PlatformIntegration } from '@kilocode/db/schema';
 import type { isGitLabCredentialConnected as IsGitLabCredentialConnected } from './gitlab-service';
 
 const mockFetchGitLabCredential =
-  jest.fn<(actor: unknown, selector: unknown) => Promise<GitLabCredentialBrokerResult>>();
+  jest.fn<(...args: unknown[]) => Promise<GitLabCredentialBrokerResult>>();
 
 jest.mock('@/lib/integrations/platforms/gitlab/credential-broker-client', () => ({
   fetchGitLabCredential: (...args: unknown[]) =>
@@ -39,7 +39,9 @@ describe('isGitLabCredentialConnected', () => {
     await isGitLabCredentialConnected(integration, actor);
     expect(mockFetchGitLabCredential).toHaveBeenCalledWith(
       actor,
-      expect.objectContaining({ credential: 'integration', integrationId: integration.id })
+      expect.objectContaining({ credential: 'integration', integrationId: integration.id }),
+      'runtime',
+      expect.any(AbortSignal)
     );
   });
 
@@ -87,6 +89,9 @@ describe('isGitLabCredentialConnected', () => {
       const pending = isGitLabCredentialConnected(integration, actor);
       await jest.advanceTimersByTimeAsync(3_000);
       await expect(pending).resolves.toBe(true);
+      const signal = mockFetchGitLabCredential.mock.calls[0]?.[3] as AbortSignal | undefined;
+      expect(signal).toBeInstanceOf(AbortSignal);
+      expect(signal?.aborted).toBe(true);
     } finally {
       jest.useRealTimers();
     }

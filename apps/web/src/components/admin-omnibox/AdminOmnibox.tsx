@@ -2,7 +2,7 @@
 
 import { useState, useMemo, useCallback, useEffect } from 'react';
 import { usePathname } from 'next/navigation';
-import { useSession } from 'next-auth/react';
+import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import Link from 'next/link';
 import {
   Command,
@@ -47,11 +47,11 @@ function extractOrganizationId(pathname: string): string | null {
  */
 export function AdminOmnibox() {
   const [open, setOpen] = useState(false);
-  const session = useSession();
+  const viewer = useBrowserViewer();
   const { data: user } = useUser();
 
-  const isAuthenticated = session?.status === 'authenticated';
-  const isAdmin = session?.data?.isAdmin || user?.is_admin || false;
+  const isAuthenticated = viewer.status === 'authenticated';
+  const isAdmin = viewer.isAdmin || user?.is_admin === true;
 
   // Only render for authenticated admins
   if (!isAuthenticated || !isAdmin) {

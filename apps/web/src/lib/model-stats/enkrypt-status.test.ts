@@ -1,23 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { enkrypt_sync_state } from '@kilocode/db/schema';
 import type { NewEnkryptSyncState } from '@kilocode/db/schema';
 import { ENKRYPT_STALE_AFTER_MS, EnkryptFailureCategorySchema } from '@kilocode/db/schema-types';
 import type { EnkryptSyncCounts } from '@kilocode/db/schema-types';
 import { eq, sql } from 'drizzle-orm';
 import { getEnkryptSyncHealth } from './enkrypt-status';
-
-let mockEnabled = true;
-let mockApiKey: string | undefined = 'test-key';
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get ENKRYPT_SYNC_ENABLED() {
-    return mockEnabled;
-  },
-  get ENKRYPT_API_KEY() {
-    return mockApiKey;
-  },
-}));
 
 const now = Date.parse('2026-08-27T12:00:00.000Z');
 const hour = 60 * 60 * 1000;
@@ -58,8 +47,7 @@ describe('Enkrypt singleton health with PostgreSQL', () => {
   }
 
   beforeEach(async () => {
-    mockEnabled = true;
-    mockApiKey = 'test-key';
+    jest.replaceProperty(process, 'env', { ...process.env, ENKRYPT_API_KEY: 'test-key' });
     jest.spyOn(Date, 'now').mockReturnValue(now);
     await db.delete(enkrypt_sync_state).where(eq(enkrypt_sync_state.job_name, 'enkrypt'));
   });
@@ -67,13 +55,6 @@ describe('Enkrypt singleton health with PostgreSQL', () => {
   afterEach(async () => {
     jest.restoreAllMocks();
     await db.delete(enkrypt_sync_state).where(eq(enkrypt_sync_state.job_name, 'enkrypt'));
-  });
-
-  it('is disabled without database access or validation', async () => {
-    mockEnabled = false;
-    const select = jest.spyOn(db, 'select');
-    expect(await getEnkryptSyncHealth()).toEqual({ status: 'disabled', reason: null, ...empty });
-    expect(select).not.toHaveBeenCalled();
   });
 
   it('reports never succeeded without creating state', async () => {
@@ -242,7 +223,7 @@ describe('Enkrypt singleton health with PostgreSQL', () => {
   it.each([undefined, '', '  '])(
     'reports missing key %# without disguising it as healthy or never-run',
     async key => {
-      mockApiKey = key;
+      process.env.ENKRYPT_API_KEY = key;
       expect(await getEnkryptSyncHealth()).toEqual({
         status: 'degraded',
         reason: 'configuration',
@@ -256,6 +237,25 @@ describe('Enkrypt singleton health with PostgreSQL', () => {
       });
     }
   );
+
+  it('recognizes the selected STS key without reading it', async () => {
+    delete process.env.ENKRYPT_API_KEY;
+    const previous = globalThis.__kilocodeServerSecretRead;
+    const read = jest.fn(async () => 'synthetic-sts-key');
+    installServerSecretRead(
+      Object.assign(read, { fromSts: (name: string) => name === 'ENKRYPT_API_KEY' })
+    );
+    try {
+      expect(await getEnkryptSyncHealth()).toEqual({
+        status: 'never_succeeded',
+        reason: 'never_succeeded',
+        ...empty,
+      });
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previous;
+    }
+  });
 
   it('exposes no database errors, logs, or score payload on read failure', async () => {
     jest.spyOn(db, 'select').mockImplementationOnce(() => {
@@ -304,7 +304,9 @@ describe('Enkrypt singleton health with PostgreSQL', () => {
     { baseline_matched_count: 2 },
     { last_success_at: null },
     { last_success_counts: { ...counts, matchedCount: 0, updatedCount: 0 } },
+    { last_success_counts: { ...counts, matchedCount: 0, updatedCount: 0, unmatchedCount: 7 } },
     { last_success_counts: { ...counts, matchedCount: 2 } },
+    { last_success_counts: { ...counts, updatedCount: 4 } },
     { last_success_counts: { ...counts, updatedCount: -1 } },
     { last_success_counts: { ...counts, fetchedCount: 8 } },
     { last_success_counts: { ...counts, rejectedCount: 1 } },

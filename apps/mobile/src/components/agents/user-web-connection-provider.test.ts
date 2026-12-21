@@ -24,6 +24,7 @@ vi.mock('expo-secure-store', () => ({ getItemAsync: vi.fn() }));
 vi.mock('@/lib/auth/auth-context', () => ({
   useAuth: () => ({
     token: 'account-a-token',
+    hasSession: true,
     isLoading: false,
     isSigningOut: false,
     sessionEnded: false,

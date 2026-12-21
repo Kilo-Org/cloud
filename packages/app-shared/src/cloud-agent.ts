@@ -1,3 +1,9 @@
+import {
+  CLOUD_AGENT_PATH_ID_PREFIX_PATTERN,
+  CLOUD_AGENT_WORKSPACE_KIND_PATTERN,
+  KILO_SESSION_ID_PREFIX_PATTERN,
+} from '@kilocode/session-ingest-contracts';
+
 /**
  * Cloud agent attachment reference shared by the web and mobile apps.
  *
@@ -22,11 +28,31 @@ export type CloudAgentAttachments = {
  * the workspace root, so strip that form too.
  */
 const CONTAINER_WORKSPACE_ROOT = /^\/workspace\/app(?=\/|$)/;
-const PUBLIC_CLOUD_AGENT_ROOT = /^\/cloud-agent\/sessions\/ses_[^/]+(?=\/|$)/;
-const ABSOLUTE_CLOUD_AGENT_ROOT =
-  /^.*\/workspace\/(?:[^/]+\/)?[^/]+\/(?:sessions|worktrees)\/(?:ses_|sess_|agent_|workspace_|worktree_)[^/]+(?=\/|$)/;
-const RELATIVE_CLOUD_AGENT_ROOT =
-  /^(?:sessions|worktrees)\/(?:ses_|sess_|agent_|workspace_|worktree_)[^/]+(?=\/|$)/;
+// This segment names a Kilo session, and every writer that produces one mints or
+// validates the `ses_` prefix, so only that family reaches here. The private
+// roots below name a workspace directory instead, which can carry any of the
+// control plane's id families.
+const PUBLIC_CLOUD_AGENT_ROOT = new RegExp(
+  String.raw`^\/cloud-agent\/sessions\/${KILO_SESSION_ID_PREFIX_PATTERN}[^/]+(?=\/|$)`
+);
+/** Every root pattern ends at a path separator or the end of the string. */
+const ROOT_BOUNDARY = String.raw`(?=\/|$)`;
+const ABSOLUTE_CLOUD_AGENT_ROOT = new RegExp(
+  String.raw`^.*\/workspace\/(?:[^/]+\/)?[^/]+\/` +
+    CLOUD_AGENT_WORKSPACE_KIND_PATTERN +
+    String.raw`\/` +
+    CLOUD_AGENT_PATH_ID_PREFIX_PATTERN +
+    String.raw`[^/]+` +
+    ROOT_BOUNDARY
+);
+const RELATIVE_CLOUD_AGENT_ROOT = new RegExp(
+  String.raw`^` +
+    CLOUD_AGENT_WORKSPACE_KIND_PATTERN +
+    String.raw`\/` +
+    CLOUD_AGENT_PATH_ID_PREFIX_PATTERN +
+    String.raw`[^/]+` +
+    ROOT_BOUNDARY
+);
 
 /** The repo-relative label for a path from a Cloud Agent workspace. */
 export function cloudAgentFileLabel(path: string): string {
@@ -40,3 +66,63 @@ export function cloudAgentFileLabel(path: string): string {
   const relative = strippedRoot.replace(/^\//, '');
   return relative === '' ? '.' : relative;
 }
+
+/**
+ * Maximum prompt length (in characters) accepted by the cloud agent. Shared
+ * by worktree review serialization, the client SDK, and the worker request
+ * schemas so every surface enforces the same cap.
+ */
+export const CLOUD_AGENT_PROMPT_MAX_LENGTH = 100_000;
+
+export const SANDBOX_UNREACHABLE_MESSAGE = 'The sandbox service did not respond. Try again.';
+
+/** The stable failure-responsibility taxonomy shared across services. */
+export const CLOUD_AGENT_FAILURE_RESPONSIBILITIES = [
+  'platform',
+  'provider',
+  'user',
+  'unknown',
+] as const;
+
+export type CloudAgentFailureResponsibility = (typeof CLOUD_AGENT_FAILURE_RESPONSIBILITIES)[number];
+
+/**
+ * Canonical bounds for the slash-command catalog shared by the remote CLI
+ * parser and the cloud-agent wrapper that bounds its own catalog.
+ */
+export const SLASH_COMMAND_CATALOG_MAX_COMMANDS = 256;
+export const SLASH_COMMAND_CATALOG_MAX_HINTS = 32;
+export const SLASH_COMMAND_CATALOG_MAX_STRING_LENGTH = 2_000;
+export const SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES = 512 * 1024;
+
+/**
+ * Slash command catalog item from kilo. Mirrors the wire shape sent over
+ * `commands.available` events — `template` is intentionally omitted because
+ * kilo handles `$1`/`$2`/`$ARGUMENTS` substitution server-side.
+ */
+export type SlashCommandInfo = {
+  name: string;
+  description?: string | undefined;
+  agent?: string | undefined;
+  model?: string | undefined;
+  source?: 'command' | 'mcp' | 'skill' | undefined;
+  hints: string[];
+  subtask?: boolean | undefined;
+};
+
+/**
+ * Bound status the wrapper reports beside a `commands.available` catalog.
+ *
+ * Present only when the wrapper bounded the catalog to the shared command and
+ * serialized-byte limits: `dropped` counts the non-skill rows it removed, and
+ * `overLimit` means the rows it kept still exceed a bound because the skill
+ * rows alone are over it (a skill row is never truncated). A consumer shows a
+ * notice for it, so a catalog that is missing rows is never silent.
+ */
+export type SlashCommandCatalogStatus = {
+  dropped: number;
+  overLimit: boolean;
+};
+
+export * from './pr-observations';
+export * from './session-associated-pr';

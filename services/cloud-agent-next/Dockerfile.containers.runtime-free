@@ -1,12 +1,23 @@
-FROM --platform=linux/amd64 docker.io/library/debian:trixie-slim
+ARG SANDBOX_PLATFORM=linux/amd64
+FROM --platform=${SANDBOX_PLATFORM} docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
-ARG NODE_VERSION="24.22.1"
+ARG NODE_VERSION="24.24.0"
 ARG BUN_VERSION="1.4.4"
 ARG PNPM_VERSION="12.14.0"
 ARG GLAB_VERSION="1.124.0"
 ARG GH_VERSION="2.103.3"
 ARG GH_STACK_VERSION="0.3.0"
+ARG GLAB_SHA256="b27a358de7306ea4b10d971c9b1371cc832c30eb46eeeaf1dc4f8a6f203afd3b"
+ARG GLAB_SHA256_ARM64="fcfa81a00fb6411b5bb62f6c8d95619881fb6be1e60344f8a4e0fc2eb1dc5ac0"
+ARG GH_SHA256="4c806978ffce1cec70853302a56d70ac6da4f19bae7adca4e1a8ab00633dd91d"
+ARG GH_SHA256_ARM64="ee32df2323c8847f5fac6cb6b4b69ca75828e9329a8f22f677021f7b3306ce63"
+ARG NODE_SHA256="e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17"
+ARG NODE_SHA256_ARM64="1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31"
+ARG BUN_SHA256="bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c"
+ARG BUN_SHA256_ARM64="baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e"
+ARG PNPM_SHA256="ea206e35474bf87be9564a85ca70ed1c8ebdc45da55aafb0a3bf09d1ba69b179"
 ARG GH_STACK_SHA256="957e822cfa7e435cd84a297cd96c419b58e51e3ac58be249762c24bd9e45099b"
+ARG GH_STACK_SHA256_ARM64="803ec91eeba9b2ac38827e299a79830fe75ca7284f0c28d60e6a2704bb34ed13"
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -34,30 +45,62 @@ RUN set -eux; \
 ENV LC_ALL=en_US.UTF-8
 ENV LANG=en_US.UTF-8
 
-RUN wget -nv -O /tmp/glab.deb "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_amd64.deb" \
-	&& dpkg -i /tmp/glab.deb \
-	&& rm /tmp/glab.deb
-
-RUN wget -nv -O /tmp/gh.tar.gz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" \
-	&& tar -xzf /tmp/gh.tar.gz -C /tmp \
-	&& install -m 0755 "/tmp/gh_${GH_VERSION}_linux_amd64/bin/gh" /usr/local/bin/gh \
-	&& rm -rf /tmp/gh.tar.gz "/tmp/gh_${GH_VERSION}_linux_amd64"
-
-# gh-stack is baked into the image; the control-plane wrapper symlinks it into
-# the per-worktree runtime HOME at $XDG_DATA_HOME/gh/extensions.
-RUN wget -nv -O /tmp/gh-stack "https://github.com/github/gh-stack/releases/download/v${GH_STACK_VERSION}/linux-amd64" \
-	&& echo "${GH_STACK_SHA256}  /tmp/gh-stack" | sha256sum -c - \
-	&& install -D -m 0755 /tmp/gh-stack /usr/local/lib/gh-extensions/gh-stack/gh-stack \
-	&& rm /tmp/gh-stack
+RUN set -eux; \
+	arch="$(dpkg --print-architecture)"; \
+	case "$arch" in \
+		amd64) checksum="${GLAB_SHA256}" ;; \
+		arm64) checksum="${GLAB_SHA256_ARM64}" ;; \
+		*) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
+	esac; \
+	curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.3 \
+		--retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
+		-o /tmp/glab.deb "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${arch}.deb"; \
+	echo "${checksum}  /tmp/glab.deb" | sha256sum -c -; \
+	dpkg -i /tmp/glab.deb; \
+	rm /tmp/glab.deb
 
 RUN set -eux; \
 	arch="$(dpkg --print-architecture)"; \
 	case "$arch" in \
-		amd64) node_arch="x64" ;; \
-		arm64) node_arch="arm64" ;; \
+		amd64) checksum="${GH_SHA256}" ;; \
+		arm64) checksum="${GH_SHA256_ARM64}" ;; \
 		*) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
 	esac; \
-	curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" -o /tmp/node.tar.xz; \
+	curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.3 \
+		--retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
+		-o /tmp/gh.tar.gz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${arch}.tar.gz"; \
+	echo "${checksum}  /tmp/gh.tar.gz" | sha256sum -c -; \
+	tar -xzf /tmp/gh.tar.gz -C /tmp; \
+	install -m 0755 "/tmp/gh_${GH_VERSION}_linux_${arch}/bin/gh" /usr/local/bin/gh; \
+	rm -rf /tmp/gh.tar.gz "/tmp/gh_${GH_VERSION}_linux_${arch}"
+
+# gh-stack is baked into the image; the control-plane wrapper symlinks it into
+# the per-worktree runtime HOME at $XDG_DATA_HOME/gh/extensions.
+RUN set -eux; \
+	arch="$(dpkg --print-architecture)"; \
+	case "$arch" in \
+		amd64) checksum="${GH_STACK_SHA256}" ;; \
+		arm64) checksum="${GH_STACK_SHA256_ARM64}" ;; \
+		*) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
+	esac; \
+	curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.3 \
+		--retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
+		-o /tmp/gh-stack "https://github.com/github/gh-stack/releases/download/v${GH_STACK_VERSION}/linux-${arch}"; \
+	echo "${checksum}  /tmp/gh-stack" | sha256sum -c -; \
+	install -D -m 0755 /tmp/gh-stack /usr/local/lib/gh-extensions/gh-stack/gh-stack; \
+	rm /tmp/gh-stack
+
+RUN set -eux; \
+	arch="$(dpkg --print-architecture)"; \
+	case "$arch" in \
+		amd64) node_arch="x64"; checksum="${NODE_SHA256}" ;; \
+		arm64) node_arch="arm64"; checksum="${NODE_SHA256_ARM64}" ;; \
+		*) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
+	esac; \
+	curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.3 \
+		--retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
+		"https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" -o /tmp/node.tar.xz; \
+	echo "${checksum}  /tmp/node.tar.xz" | sha256sum -c -; \
 	tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1; \
 	rm /tmp/node.tar.xz; \
 	node --version; \
@@ -66,17 +109,36 @@ RUN set -eux; \
 RUN set -eux; \
 	arch="$(dpkg --print-architecture)"; \
 	case "$arch" in \
-		amd64) bun_arch="x64" ;; \
-		arm64) bun_arch="aarch64" ;; \
+		amd64) bun_arch="x64"; checksum="${BUN_SHA256}" ;; \
+		arm64) bun_arch="aarch64"; checksum="${BUN_SHA256_ARM64}" ;; \
 		*) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
 	esac; \
-	curl -fsSL "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-${bun_arch}.zip" -o /tmp/bun.zip; \
+	curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.3 \
+		--retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
+		"https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-${bun_arch}.zip" -o /tmp/bun.zip; \
+	echo "${checksum}  /tmp/bun.zip" | sha256sum -c -; \
 	unzip -o /tmp/bun.zip -d /tmp/bun; \
 	install -m 0755 "/tmp/bun/bun-linux-${bun_arch}/bun" /usr/local/bin/bun; \
 	rm -rf /tmp/bun /tmp/bun.zip; \
 	bun --version
 
-RUN npm install -g pnpm@${PNPM_VERSION}
+RUN set -eux; \
+	curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.3 \
+		--retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
+		"https://registry.npmjs.org/pnpm/-/pnpm-${PNPM_VERSION}.tgz" -o /tmp/pnpm.tgz; \
+	echo "${PNPM_SHA256}  /tmp/pnpm.tgz" | sha256sum -c -; \
+	npm install -g --offline --ignore-scripts /tmp/pnpm.tgz; \
+	rm /tmp/pnpm.tgz; \
+	pnpm --version
+
+# Workload commands run as this unprivileged identity. The wrapper starts as
+# root, hands the workspace tree to it, and refuses exec when the identity is
+# unavailable.
+RUN groupadd --gid 10001 kilo-workload \
+	&& useradd --uid 10001 --gid kilo-workload --no-create-home \
+		--home-dir /home/kilo-workload --shell /usr/sbin/nologin kilo-workload \
+	&& install -d -m 0700 -o kilo-workload -g kilo-workload /home/kilo-workload \
+	&& install -d -m 0700 -o root -g root /tmp/attachments
 
 RUN printf '%s\n' \
 	'#!/bin/sh' \

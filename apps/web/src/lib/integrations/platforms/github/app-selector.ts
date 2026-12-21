@@ -1,6 +1,5 @@
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { Octokit } from '@octokit/rest';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 /**
  * Type of GitHub App to use
@@ -39,26 +38,56 @@ export async function getGitHubAppTypeForOrganization(
   return organization.settings?.github_app_type ?? 'standard';
 }
 
-export function getGitHubAppCredentials(appType: GitHubAppType): GitHubAppCredentials {
-  if (appType === 'lite') {
-    return {
-      appId: process.env.GITHUB_LITE_APP_ID || '',
-      privateKey: getEnvVariable('GITHUB_LITE_APP_PRIVATE_KEY'),
-      clientId: process.env.GITHUB_LITE_APP_CLIENT_ID || '',
-      clientSecret: getEnvVariable('GITHUB_LITE_APP_CLIENT_SECRET'),
-      appName: process.env.NEXT_PUBLIC_GITHUB_LITE_APP_NAME || 'KiloConnect-Lite',
-      webhookSecret: getEnvVariable('GITHUB_LITE_APP_WEBHOOK_SECRET'),
-    };
-  }
+/** The configured numeric app id; empty when the deployment has none. */
+export function getGitHubAppId(appType: GitHubAppType): string {
+  return (appType === 'lite' ? process.env.GITHUB_LITE_APP_ID : process.env.GITHUB_APP_ID) || '';
+}
 
+export async function getGitHubAppCredentials(
+  appType: GitHubAppType
+): Promise<GitHubAppCredentials> {
+  const lite = appType === 'lite';
+  const [privateKey, clientSecret, webhookSecret] = await Promise.all([
+    readServerSecret(lite ? 'GITHUB_LITE_APP_PRIVATE_KEY' : 'GITHUB_APP_PRIVATE_KEY'),
+    readServerSecret(lite ? 'GITHUB_LITE_APP_CLIENT_SECRET' : 'GITHUB_APP_CLIENT_SECRET'),
+    getGitHubAppWebhookSecret(appType),
+  ]);
   return {
-    appId: process.env.GITHUB_APP_ID || '',
-    privateKey: getEnvVariable('GITHUB_APP_PRIVATE_KEY'),
-    clientId: process.env.GITHUB_APP_CLIENT_ID || '',
-    clientSecret: getEnvVariable('GITHUB_APP_CLIENT_SECRET'),
-    appName: process.env.NEXT_PUBLIC_GITHUB_APP_NAME || 'KiloConnect',
-    webhookSecret: getEnvVariable('GITHUB_APP_WEBHOOK_SECRET'),
+    appId: getGitHubAppId(appType),
+    privateKey,
+    clientId:
+      (lite ? process.env.GITHUB_LITE_APP_CLIENT_ID : process.env.GITHUB_APP_CLIENT_ID) || '',
+    clientSecret,
+    appName: getGitHubAppName(appType),
+    webhookSecret,
   };
+}
+
+export function getGitHubAppWebhookSecret(appType: GitHubAppType): Promise<string> {
+  return readServerSecret(
+    appType === 'lite' ? 'GITHUB_LITE_APP_WEBHOOK_SECRET' : 'GITHUB_APP_WEBHOOK_SECRET'
+  );
+}
+
+/**
+ * The optional secret retired by an in-flight webhook secret rotation; empty when no
+ * rotation is in progress.
+ */
+export function getGitHubAppPreviousWebhookSecret(appType: GitHubAppType): Promise<string> {
+  return readServerSecret(
+    appType === 'lite'
+      ? 'GITHUB_LITE_APP_WEBHOOK_SECRET_PREVIOUS'
+      : 'GITHUB_APP_WEBHOOK_SECRET_PREVIOUS'
+  ).catch((error: unknown) => {
+    if (
+      error instanceof Error &&
+      error.name === 'SecretUnavailableError' &&
+      'reason' in error &&
+      error.reason === 'missing'
+    )
+      return '';
+    throw error;
+  });
 }
 
 /**
@@ -73,47 +102,4 @@ export function getGitHubAppName(appType: GitHubAppType): string {
     return process.env.NEXT_PUBLIC_GITHUB_LITE_APP_NAME || 'KiloConnect-Lite';
   }
   return process.env.NEXT_PUBLIC_GITHUB_APP_NAME || 'KiloConnect';
-}
-
-/**
- * Asserts that the GitHub user administers the given installation.
- *
- * Calls GET /user/installations with the user access token through Octokit.
- * Paginates through all results. Returns true when installationId appears.
- *
- * @param params.accessToken - A user-scoped OAuth access token.
- * @param params.installationId - The GitHub App installation ID to check.
- * @returns true when the user administers the installation.
- * @throws Error for network or API failures — never returns false for those.
- */
-export async function assertUserAdministersInstallation(params: {
-  accessToken: string;
-  installationId: number | string;
-}): Promise<boolean> {
-  const { accessToken, installationId } = params;
-  const targetId =
-    typeof installationId === 'string' ? parseInt(installationId, 10) : installationId;
-
-  const octokit = new Octokit({ auth: accessToken });
-
-  let page = 1;
-  const perPage = 100;
-
-  while (true) {
-    const { data } = await octokit.rest.apps.listInstallationsForAuthenticatedUser({
-      per_page: perPage,
-      page,
-    });
-
-    for (const installation of data.installations) {
-      if (installation.id === targetId) {
-        return true;
-      }
-    }
-
-    if (data.installations.length < perPage) break;
-    page++;
-  }
-
-  return false;
 }

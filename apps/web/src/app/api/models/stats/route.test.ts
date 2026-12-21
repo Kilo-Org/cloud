@@ -7,13 +7,6 @@ import { getModelStatsSnapshot } from '@kilocode/web-shared/lib/model-stats/mode
 import type * as Cache from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
 import { fingerprintEnkryptScore } from '@kilocode/web-shared/lib/model-stats/enkrypt-fingerprint';
 
-let mockPublicationEnabled = true;
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get ENKRYPT_PUBLICATION_ENABLED() {
-    return mockPublicationEnabled;
-  },
-  ENKRYPT_SYNC_ENABLED: false,
-}));
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/model-stats/model-stats-cache', () => ({
@@ -70,7 +63,6 @@ function entry(
 }
 
 beforeEach(() => {
-  mockPublicationEnabled = true;
   entries = [entry()];
   jest.spyOn(Date, 'now').mockReturnValue(Date.parse(benchmark.ingestedAt));
   jest
@@ -124,28 +116,22 @@ describe('GET /api/models/stats', () => {
     });
   });
 
-  test.each([true, false])(
-    'gates scores with publication %s independently of sync',
-    async enabled => {
-      mockPublicationEnabled = enabled;
-      const [model] = await models();
-      expect(model.benchmarks).toEqual(enabled ? { ...siblings, enkrypt: published } : siblings);
-      expect(model.openrouterData).toEqual({
-        name: 'Raw name',
-        terminalBench: { overallScore: 0.7 },
-      });
-      expect(entries[0].stat.benchmarks?.enkrypt).toEqual(benchmark);
-      expect(entries[0].stat.openrouterData).toHaveProperty('enkrypt');
-    }
-  );
+  test('publishes scores without mutating stored rows', async () => {
+    const [model] = await models();
+    expect(model.benchmarks).toEqual({ ...siblings, enkrypt: published });
+    expect(model.openrouterData).toEqual({
+      name: 'Raw name',
+      terminalBench: { overallScore: 0.7 },
+    });
+    expect(entries[0].stat.benchmarks?.enkrypt).toEqual(benchmark);
+    expect(entries[0].stat.openrouterData).toHaveProperty('enkrypt');
+  });
 
-  test('recomputes freshness and applies the kill switch without mutating base rows', async () => {
+  test('recomputes freshness without mutating base rows', async () => {
     jest.mocked(Date.now).mockReturnValue(Date.parse(published.staleAfter) - 1);
     expect((await models())[0].benchmarks.enkrypt).toEqual(published);
     jest.mocked(Date.now).mockReturnValue(Date.parse(published.staleAfter));
     expect((await models())[0].benchmarks.enkrypt).toEqual({ ...published, freshness: 'stale' });
-    mockPublicationEnabled = false;
-    expect((await models())[0].benchmarks).toEqual(siblings);
     expect(entries[0].stat.benchmarks?.enkrypt).toEqual(benchmark);
   });
 

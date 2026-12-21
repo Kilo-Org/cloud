@@ -61,7 +61,6 @@ afterEach(() => {
 
 describe('the control-plane budgets', () => {
   test('the procedure budget is strictly under the client deadline', () => {
-    expect(CONTROL_PLANE_PROCEDURE_BUDGET_MS).toBe(10_000);
     expect(CONTROL_PLANE_PROCEDURE_BUDGET_MS).toBeLessThan(CONTROL_PLANE_DEADLINE_MS);
   });
 });
@@ -256,7 +255,7 @@ describe('withControlPlaneBudget', () => {
 });
 
 describe('the budget-exceeded line', () => {
-  test('emits one trpc_timing line naming the procedure path only', async () => {
+  test('emits one trpc_timing line distinguishing the outer procedure deadline', async () => {
     const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
 
     await runToDeadline({
@@ -274,6 +273,8 @@ describe('the budget-exceeded line', () => {
       surface: 'trpc',
       path: 'user.getMe',
       procedureType: 'query',
+      stage: 'procedure',
+      budget: 'mobile_control_plane',
       ok: false,
       client: 'mobile',
       platform: 'ios',

@@ -1,5 +1,5 @@
 import { onlineManager, useQuery } from '@tanstack/react-query';
-import { useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useTRPC } from '@/lib/trpc';
@@ -18,19 +18,41 @@ export function useCurrentUserId(options: UseCurrentUserIdOptions = {}) {
     listener => onlineManager.subscribe(listener),
     () => onlineManager.isOnline()
   );
-  const { data, error, isLoading, isError, isFetched, refetch } = useQuery({
+  const { data, error, isLoading, isError, isFetched, isFetching, refetch } = useQuery({
     ...trpc.user.getMe.queryOptions(),
     enabled: options.enabled ?? true,
     // Every surface gated on the identity waits on this read.
     ...SETTLE_WHILE_OFFLINE,
   });
   const refused = error !== null && isTerminalTrpcCode(readTrpcErrorField(error, 'code'));
+  // `refetch` is stable across renders, so this awaitable form is too: a caller
+  // that must sequence a gated read after it can keep it in a dependency list.
+  //
+  // It answers the user id the attempt produced, not merely that the attempt
+  // finished: React Query resolves `refetch` with a result rather than
+  // rejecting, so a caller that only awaited this could not tell an answer from
+  // a repeat failure and would start the reads this id gates with no id.
+  const refetchAsync = useCallback(async () => {
+    const result = await refetch();
+    return result.data?.id;
+  }, [refetch]);
 
   return {
     userId: data?.id,
     email: data?.email,
     isLoading,
+    // True while an attempt is in flight: a retry is running.
+    isFetching,
     isError: data === undefined && (isError || (isLoading && isFetched)),
+    /**
+     * The last attempt's error, for a surface that must name WHAT failed: a
+     * refusal and a terminal code are not transient failures, and the card that
+     * reads this identity must not offer a retry for them. It is also how a
+     * caller reads a server verdict out of the failure rather than only "the
+     * read failed" — the blocked-account explanation comes from the refusal
+     * this object carries.
+     */
+    error,
     // True when the latest attempt failed even though a cached identity is
     // still present. `isError` deliberately stays false there (a refetch
     // failure must not read as "signed out"), but a surface that presents the
@@ -51,5 +73,6 @@ export function useCurrentUserId(options: UseCurrentUserIdOptions = {}) {
     refetch: () => {
       void refetch();
     },
+    refetchAsync,
   };
 }

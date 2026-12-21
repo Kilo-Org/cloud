@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { SnapshotAdmission, SnapshotResolution } from '../../environment-build/coordinator.js';
 import type { SessionEnvironmentReference } from '../../environment-build/reference.js';
+import { BUILD_OUTCOMES, BUILD_STATES } from '../../environment-build/sqlite-schema.js';
+import { ACTIVE_STATES, isTerminal, TERMINAL_STATES } from '../../environment-build/store.js';
 import {
   environmentLaunchCandidate,
   environmentSnapshotDecision,
@@ -195,6 +197,9 @@ describe('environment snapshot lookup', () => {
     expect(lookup).toEqual({ kind: 'resolved', resolution: RESOLVED });
     expect(requests).toEqual([{ reference: REFERENCE, actorUserId: 'user-1', provider: 'vercel' }]);
     expect(snapshotStart(RESOLVED)).toEqual({
+      kind: 'environment',
+      buildId: RESOLVED.snapshot!.buildId,
+      provider: 'cloudflare-containers',
       snapshotId: 'snap-1',
       baseImage: 'registry.example/app:1',
     });
@@ -262,7 +267,14 @@ describe.each(ADMISSIONS)('environment snapshot selection with admission %j', ad
           )
         ).toEqual({
           kind: 'start',
-          snapshot: { snapshotId: 'snap-1', baseImage: 'registry.example/app:1' },
+          snapshot: {
+            kind: 'environment',
+            buildId: RESOLVED.snapshot!.buildId,
+            provider: 'cloudflare-containers',
+            snapshotId: 'snap-1',
+            baseImage: 'registry.example/app:1',
+            ...(stale === 'image' ? { currentBaseImage: 'registry.example/app:1' } : {}),
+          },
         });
       }
     }
@@ -445,7 +457,13 @@ describe('environmentSnapshotDecision', () => {
       environmentSnapshotDecision(candidate, { kind: 'resolved', resolution: RESOLVED })
     ).toEqual({
       kind: 'start',
-      snapshot: { snapshotId: 'snap-1', baseImage: 'registry.example/app:1' },
+      snapshot: {
+        kind: 'environment',
+        buildId: RESOLVED.snapshot!.buildId,
+        provider: 'cloudflare-containers',
+        snapshotId: 'snap-1',
+        baseImage: 'registry.example/app:1',
+      },
     });
   });
 
@@ -545,7 +563,7 @@ describe('environmentSnapshotDecision', () => {
     });
   });
 
-  it('uses the current image identity for an earlier-image snapshot', () => {
+  it('preserves both base identities for an earlier-image snapshot', () => {
     const resolution: SnapshotResolution = {
       ...RESOLVED,
       snapshot: {
@@ -557,8 +575,12 @@ describe('environmentSnapshotDecision', () => {
       admission: { status: 'admitted', buildId: BUILD_ID },
     };
     expect(snapshotStart(resolution)).toEqual({
+      kind: 'environment',
+      buildId: RESOLVED.snapshot!.buildId,
+      provider: 'cloudflare-containers',
       snapshotId: 'snap-1',
-      baseImage: 'registry.example/app:2',
+      baseImage: 'registry.example/app:previous',
+      currentBaseImage: 'registry.example/app:2',
     });
   });
 
@@ -608,4 +630,56 @@ describe('environmentSnapshotDecision', () => {
       buildId: BUILD_ID,
     });
   });
+});
+
+describe('build state partitions', () => {
+  it('partitions BUILD_STATES exhaustively from BUILD_OUTCOMES', () => {
+    expect(TERMINAL_STATES).toEqual(BUILD_OUTCOMES);
+    expect(ACTIVE_STATES).toEqual(
+      BUILD_STATES.filter(state => !(BUILD_OUTCOMES as readonly string[]).includes(state))
+    );
+    expect(new Set([...ACTIVE_STATES, ...TERMINAL_STATES])).toEqual(new Set(BUILD_STATES));
+    expect(ACTIVE_STATES.filter(state => TERMINAL_STATES.includes(state))).toEqual([]);
+    for (const state of BUILD_STATES) {
+      expect(isTerminal(state)).toBe(TERMINAL_STATES.includes(state));
+    }
+  });
+
+  it('classifies snapshot build activity for every build state', () => {
+    for (const state of BUILD_STATES) {
+      const decision = environmentSnapshotDecision(
+        { ...CANDIDATE, buildCommands: 1 },
+        {
+          kind: 'resolved',
+          resolution: {
+            snapshot: null,
+            reason: 'missing',
+            admission: { status: 'skipped', reason: 'backoff', retryAt: 5 },
+            build: { buildId: BUILD_ID, state, outcome: null, failureReason: null },
+          },
+        }
+      );
+      expect(decision.kind).toBe('blocked');
+      if (decision.kind !== 'blocked') continue;
+      const active = !TERMINAL_STATES.includes(state);
+      if (active) {
+        expect(decision.block.reason).toBe('environment_building');
+      } else {
+        expect(decision.block.reason).not.toBe('environment_building');
+      }
+    }
+  });
+});
+
+describe('BYOC environment snapshot provider identity', () => {
+  it.each(['vercel', 'aws-ec2'] as const)(
+    'preserves %s instead of using native restore',
+    provider => {
+      const snapshot = RESOLVED.snapshot;
+      if (!snapshot) throw new Error('Missing fixture snapshot');
+      expect(snapshotStart({ ...RESOLVED, snapshot: { ...snapshot, provider } })).toMatchObject({
+        provider,
+      });
+    }
+  );
 });

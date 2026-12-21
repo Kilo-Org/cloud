@@ -6,7 +6,12 @@
  */
 import type { ChatEvent, ServiceEvent } from './normalizer';
 import type { CloudAgentAttachments } from '@kilocode/app-shared/cloud-agent';
-import type { CloudAgentSessionId, KiloSessionId, SessionSnapshot } from './types';
+import type {
+  CloudAgentSessionId,
+  KiloSessionId,
+  SendMessagePayload,
+  SessionSnapshot,
+} from './types';
 import type { ModelRef, RemoteModelOverride } from './remote-model-catalog';
 
 /**
@@ -76,6 +81,12 @@ type CloudAgentStreamTicketResult = string | CloudAgentStreamTicket;
 type TransportSink = {
   onChatEvent: (event: ChatEvent) => void;
   onServiceEvent: (event: ServiceEvent) => void;
+  /**
+   * Optional batch boundary for a stored-message or multi-event replay. The
+   * session wires this to its storage so derived atoms recompute once per
+   * replay instead of once per event.
+   */
+  batch?: <T>(fn: () => T) => T;
   onReplayStarted?: () => void;
   onReplayCanceled?: () => void;
   /**
@@ -90,8 +101,9 @@ type TransportSink = {
 /**
  * Discriminated send payload — free-text prompt or structured slash command.
  *
- * Both variants ride the same `sendMessageV2` tRPC method on the worker;
- * the orchestrator branches at the final wrapper call (prompt vs command).
+ * Cloud Agent sessions send both variants through `CloudAgentApi.send`, backed
+ * by the worker's `sendMessageV2` tRPC mutation. Remote CLI sessions route
+ * prompts through WebSocket `send_message` and commands through `send_command`.
  */
 type SendPromptPayload = {
   type: 'prompt';
@@ -111,22 +123,10 @@ type SendCommandPayload = {
 };
 type TransportSendPayload = SendPromptPayload | SendCommandPayload;
 
-type CloudAgentPromptPayload = {
-  type: 'prompt';
-  prompt: string;
-  mode: string;
-  model: string;
-  variant?: string;
-};
-type CloudAgentCommandPayload = {
-  type: 'command';
-  command: string;
-  arguments: string;
-  mode?: string;
-  model?: string;
-  variant?: string;
-};
-type CloudAgentSendPayload = CloudAgentPromptPayload | CloudAgentCommandPayload;
+type CloudAgentPromptPayload = Extract<SendMessagePayload, { type: 'prompt' }>;
+type CloudAgentCommandPayload = Extract<SendMessagePayload, { type: 'command' }>;
+/** The wire name for `types.ts`'s `SendMessagePayload`. */
+type CloudAgentSendPayload = SendMessagePayload;
 
 type TransportSendInput = {
   payload: TransportSendPayload;
@@ -136,10 +136,12 @@ type TransportSendInput = {
   /**
    * Ready file parts to append to the remote CLI's `send_message` `parts`
    * array (after the text part). Distinct from the cloud-only `attachments`
-   * field: this path is for `remote` sessions whose CLI has not reported
-   * `capabilities.attachments: false` (unknown capabilities are optimistic).
-   * Transports that don't support the path (cloud-agent, read-only, a CLI
-   * that reported `attachments: false`) ignore it.
+   * field: only the remote CLI transport forwards them, and only for `remote`
+   * sessions whose CLI has not reported `capabilities.attachments: false`
+   * (unknown capabilities are optimistic). `SessionManager.send` rejects them
+   * with a typed error before they reach a transport for non-remote/read-only
+   * sessions, a CLI that reported `attachments: false`, and consumers without
+   * `supportsRemoteAttachmentParts`.
    */
   attachmentParts?: RemoteAttachmentPart[] | undefined;
 };
@@ -150,13 +152,18 @@ type Transport = {
   disconnect(): void;
   destroy(): void;
 
-  // Commands — present only on interactive transports
   send?: (payload: TransportSendInput) => Promise<unknown>;
   canSend?: () => boolean;
   retryRemoteModels?: () => void;
   /** Re-discover the remote slash command catalog for the current owner. No-op when no owner is known or a request is already in flight. */
   retryRemoteCommands?: () => void;
   retryBackgroundActivity?: () => void;
+  /**
+   * The pushed background-activity state changed: read the wrapper inventory
+   * now. The push owner decides when a read happens; the transport only
+   * coalesces it with its own reader.
+   */
+  refreshBackgroundActivity?: () => void;
   /**
    * Ask the currently connected CLI owner to create a new remote session and
    * return its branded `KiloSessionId`. Session-scoped: the current Kilo
@@ -207,6 +214,10 @@ type TransportFactory = (sink: TransportSink) => Transport;
  */
 type CloudAgentApi = {
   getBackgroundActivity?: (payload: {
+    sessionId: CloudAgentSessionId;
+    signal?: AbortSignal;
+  }) => Promise<unknown>;
+  getAgentBoard?: (payload: {
     sessionId: CloudAgentSessionId;
     signal?: AbortSignal;
   }) => Promise<unknown>;

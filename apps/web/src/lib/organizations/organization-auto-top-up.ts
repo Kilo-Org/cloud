@@ -1,13 +1,14 @@
 import 'server-only';
-import { client } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import type Stripe from 'stripe';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
 import { formatCents } from '@/lib/utils';
 import {
   DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS,
   DEFAULT_ORG_AUTO_TOP_UP_THRESHOLD_CENTS,
+  ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE,
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
-import { isFeatureFlagEnabled } from '@kilocode/web-shared/lib/posthog-feature-flags';
 import {
   createTopUpCheckoutSession,
   mergeServiceFeeCommercialMetadata,
@@ -16,15 +17,9 @@ import {
 } from '@kilocode/web-shared/lib/service-fees/checkout';
 import { createServiceFeeStores } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
 import { getEffectiveOrganizationServiceFeeExemption } from '@kilocode/web-shared/lib/service-fees/organization-exemptions';
+import { getOrganizationPaymentTrustMetadata } from './organization-billing';
 
-export async function isOrgAutoTopUpFeatureEnabled(organizationId: string): Promise<boolean> {
-  return (
-    process.env.NODE_ENV === 'development' ||
-    (await isFeatureFlagEnabled('org-auto-topup', organizationId))
-  );
-}
-
-function createOrgAutoTopUpFeeDeps(): ServiceFeeCheckoutDependencies {
+function createOrgAutoTopUpFeeDeps(client: Stripe): ServiceFeeCheckoutDependencies {
   const stores = createServiceFeeStores();
   return {
     store: stores.assessments,
@@ -55,7 +50,9 @@ export async function createOrgAutoTopUpSetupCheckoutSession(
   const paidCreditTerms = getPaidCreditTerms('stripe');
   const amountLabel = formatCents(amountCents);
   const thresholdLabel = formatCents(thresholdCents);
-  const feeDeps = createOrgAutoTopUpFeeDeps();
+  const client = await getStripeClient();
+  const trustMetadata = await getOrganizationPaymentTrustMetadata(organizationId);
+  const feeDeps = createOrgAutoTopUpFeeDeps(client);
   const prepared = await prepareTopUpCheckoutFee({
     flow: 'organization_auto_top_up_setup',
     principalMinor: amountCents,
@@ -109,22 +106,24 @@ export async function createOrgAutoTopUpSetupCheckoutSession(
       cancel_url: `${APP_URL}/organizations/${organizationId}/payment-details?auto_topup_setup=cancelled`,
       metadata: mergeServiceFeeCommercialMetadata(
         {
-          type: 'org-auto-topup-setup',
+          type: ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE,
           kiloUserId,
           organizationId,
           paid_credit_policy: paidCreditTerms,
+          ...trustMetadata,
         },
         prepared.commercialMetadata
       ),
       payment_intent_data: {
         metadata: mergeServiceFeeCommercialMetadata(
           {
-            type: 'org-auto-topup-setup',
+            type: ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE,
             kiloUserId,
             organizationId,
             amountCents: String(amountCents),
             paid_credit_policy: paidCreditTerms,
             thresholdCents: String(thresholdCents),
+            ...trustMetadata,
           },
           prepared.commercialMetadata
         ),

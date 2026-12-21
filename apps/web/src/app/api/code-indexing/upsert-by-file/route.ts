@@ -1,24 +1,29 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { captureException, setTags } from '@sentry/nextjs';
+import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-import { streamChunks, type ChunkMetadata } from '@/lib/managed-index-chunking';
+import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import {
+  organizationRestAccessContext,
+  StaffRequestRefusal,
+} from '@kilocode/web-shared/routers/organizations/utils';
+import { streamIndexedChunks, type ChunkMetadata } from '@/lib/managed-index-chunking';
 import { getIndexStorage } from '@/lib/code-indexing/storage';
 import type { ChunkWithMetadata } from '@/lib/code-indexing/types';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { code_indexing_manifest } from '@kilocode/db/schema';
-import { getCodeIndexOrganizationId } from '@/routers/code-indexing/code-indexing-router';
+import {
+  getCodeIndexOrganizationId,
+  isCodeIndexingEntitlementDenial,
+} from '@/routers/code-indexing/code-indexing-router';
 import { trackCodeIndexingUpsert } from '@/lib/code-indexing/posthog-tracking';
 import { createFlexibleAIAttributionTracker } from '@/lib/ai-attribution-service';
 import {
   codeIndexingGoneResponse,
   isCodeIndexingEnabled,
 } from '@/lib/code-indexing/availability.server';
-
-const MAX_CHUNK_LENGTH = 8192;
-const errorLogger = sentryLogger('code-indexing-upsert-by-file', 'error');
+import { codeIndexingUtsRoute } from '@/lib/code-indexing/uts';
 
 const BATCH_SIZE = 4;
 
@@ -65,9 +70,17 @@ export async function PUT(
     return codeIndexingGoneResponse();
   }
 
-  try {
-    const ctx = await createTRPCContext();
+  const uts = codeIndexingUtsRoute('upsert', request.nextUrl.searchParams.get('organizationId'));
+  const auth = await getUserFromAuth({ adminOnly: false, ...(uts && { uts }) });
+  if (auth.authFailedResponse) {
+    return auth.authFailedResponse;
+  }
+  const ctx = organizationRestAccessContext(auth, {
+    headers: request.headers,
+    method: request.method,
+  });
 
+  try {
     let formData: FormData | undefined;
     try {
       formData = await request.formData();
@@ -103,10 +116,19 @@ export async function PUT(
     }
 
     const { file, projectId, filePath, fileHash, gitBranch, isBaseBranch } = validationResult.data;
+    if (
+      auth.userBearerFamily === 'uts' &&
+      (validationResult.data.organizationId || '').toLowerCase() !==
+        (auth.organizationId || '').toLowerCase()
+    ) {
+      return NextResponse.json({ error: 'org_mismatch' }, { status: 403 });
+    }
 
-    const organizationId = await getCodeIndexOrganizationId(ctx, {
-      organizationId: validationResult.data.organizationId,
-    });
+    const organizationId = await getCodeIndexOrganizationId(
+      ctx,
+      { organizationId: validationResult.data.organizationId },
+      { actionClass: 'platform_write' }
+    );
 
     const storage = getIndexStorage();
 
@@ -134,18 +156,16 @@ export async function PUT(
         isBaseBranch,
       };
 
-      // Create tracker for AI attribution stats (fetches attributions before streaming)
+      // Create tracker for AI attribution stats. It starts fetching attributions immediately so
+      // that fetch overlaps with chunk streaming, and is awaited in getStats() after streaming.
       // On base branch: don't filter by branch so we match AI lines from any branch (merged code)
       // On feature branch: filter by this specific branch only
-      const aiAttributionTracker = await createFlexibleAIAttributionTracker({
+      const aiAttributionTracker = createFlexibleAIAttributionTracker({
         organization_id: organizationId,
         project_id: projectId,
         file_path: filePath,
         branch: isBaseBranch ? undefined : gitBranch,
       });
-
-      const fileStream = file.stream();
-      const textStream = fileStream.pipeThrough(new TextDecoderStream());
 
       let batch: ChunkWithMetadata[] = [];
 
@@ -156,16 +176,9 @@ export async function PUT(
       };
 
       try {
-        for await (const chunk of streamChunks(textStream, metadata)) {
-          // don't attempt to embed empty chunks - it causes an openAI API error
-          if (!chunk.codeChunk.length) {
-            continue;
-          }
-
+        for await (const { chunk, text } of streamIndexedChunks(file.stream(), metadata)) {
           // Process AI attribution stats for this chunk
           aiAttributionTracker.processChunk(chunk);
-
-          const text = chunk.codeChunk.substring(0, MAX_CHUNK_LENGTH);
 
           batch.push({
             text,
@@ -196,7 +209,7 @@ export async function PUT(
         // No explicit cleanup needed as the generator's finally block handles reader.releaseLock()
       }
 
-      const { totalLines, totalAiLines } = aiAttributionTracker.getStats();
+      const { totalLines, totalAiLines } = await aiAttributionTracker.getStats();
 
       // we upsert because there could be a race between multiple uploads of the same file
       await db
@@ -229,12 +242,10 @@ export async function PUT(
         });
 
       trackCodeIndexingUpsert({
-        distinctId: ctx.user.google_user_email,
         organizationId,
         userId: ctx.user.id,
         projectId,
-        filePath,
-        gitBranch,
+        hasGitBranch: Boolean(gitBranch),
         isBaseBranch,
         chunksProcessed,
         fileSizeBytes: file.size,
@@ -247,12 +258,10 @@ export async function PUT(
       });
     } catch (error) {
       trackCodeIndexingUpsert({
-        distinctId: ctx.user.google_user_email,
         organizationId,
         userId: ctx.user.id,
         projectId,
-        filePath,
-        gitBranch,
+        hasGitBranch: Boolean(gitBranch),
         isBaseBranch,
         chunksProcessed,
         fileSizeBytes: file.size,
@@ -262,28 +271,25 @@ export async function PUT(
       throw error;
     }
   } catch (error) {
-    // Outer catch for early failures (auth, form parsing, validation)
-    // These don't need PostHog tracking as they're pre-processing failures
-    console.log('error', error);
-    captureException(error, {
+    // A refused staff admission keeps the adapter's status and step-up detail;
+    // it happens before any index write.
+    if (error instanceof TRPCError && error.cause instanceof StaffRequestRefusal) {
+      return error.cause.response;
+    }
+    // The documented refusal for an account or organization the index is not
+    // enabled for, also before any index write. It is not an internal error.
+    if (isCodeIndexingEntitlementDenial(error)) {
+      return NextResponse.json({ error: error.message, message: error.message }, { status: 403 });
+    }
+    const message = 'An error occurred while processing the file';
+    console.error('[code-indexing-upsert-by-file]', message);
+    captureException(new Error(message), {
       extra: {
         url: request.url,
         method: request.method,
       },
     });
 
-    if (error instanceof Error) {
-      errorLogger(error.message);
-      return NextResponse.json(
-        { error: 'Internal Server Error', message: error.message },
-        { status: 500 }
-      );
-    }
-
-    errorLogger('Unknown error during file upload and indexing');
-    return NextResponse.json(
-      { error: 'Internal Server Error', message: 'An error occurred while processing the file' },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: 'Internal Server Error', message }, { status: 500 });
   }
 }

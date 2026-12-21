@@ -9,11 +9,28 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const kvStore = new Map<string, { scope: string; k: string; v: string; updatedAt: number }>();
 let nextUpdatedAt = 1;
 
+function isMockStorageEnvironmentError(value: unknown): boolean {
+  const signals = ['SQLITE_FULL', 'database or disk is full', 'SQLITE_READONLY'];
+  let current: unknown = value;
+  for (let depth = 0; current instanceof Error && depth < 4; depth += 1) {
+    const candidate = current;
+    if (signals.some(signal => candidate.message.includes(signal))) {
+      return true;
+    }
+    current = candidate.cause;
+  }
+  return false;
+}
+
 const kvMock = vi.hoisted(() => ({
+  isStorageEnvironmentError: vi.fn(isMockStorageEnvironmentError),
   getItem: vi.fn(async (_scope: string, _k: string): Promise<string | null> => null),
   setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
   removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
   listEntries: vi.fn(async (_scope: string): Promise<{ k: string; updatedAt: number }[]> => []),
+  listEntryValues: vi.fn(
+    async (_scope: string): Promise<{ k: string; v: string; updatedAt: number }[]> => []
+  ),
 }));
 
 vi.mock('@/lib/persist/encrypted-kv', () => kvMock);
@@ -30,8 +47,8 @@ import {
   DRAFT_MAX_BYTES,
   DRAFT_MAX_ENTRIES,
   draftScope,
+  flushAllDrafts,
   flushDraft,
-  isMergeDraft,
   isStringDraft,
   loadDraft,
   NEW_SESSION_DRAFT_KEY,
@@ -47,8 +64,10 @@ import {
   securityDismissDraftKey,
 } from './drafts';
 import { forgetShapeMismatchesForTests } from './draft-read-report';
+import { isMergeDraft } from './merge-draft';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { inFlightSaveCount } from '@/lib/hooks/save-chain';
+import { setBreadcrumbSink, type TelemetryBreadcrumb } from '@/lib/telemetry/error-sink';
 /* eslint-enable import/first */
 
 // Local structural guard for the pending-review draft shape (the real guard
@@ -91,8 +110,14 @@ function seedStoredValue(scope: string, k: string, v: string): void {
   nextUpdatedAt += 1;
 }
 
+let breadcrumbs: TelemetryBreadcrumb[] = [];
+
 beforeEach(() => {
   vi.clearAllMocks();
+  breadcrumbs = [];
+  setBreadcrumbSink(breadcrumb => {
+    breadcrumbs.push(breadcrumb);
+  });
   kvStore.clear();
   nextUpdatedAt = 1;
   resetDraftTimersForTests();
@@ -113,10 +138,17 @@ beforeEach(() => {
       .toSorted((a, b) => a.updatedAt - b.updatedAt)
       .map(entry => ({ k: entry.k, updatedAt: entry.updatedAt }))
   );
+  kvMock.listEntryValues.mockImplementation(async scope =>
+    [...kvStore.values()]
+      .filter(entry => entry.scope === scope)
+      .toSorted((a, b) => a.updatedAt - b.updatedAt)
+      .map(entry => ({ k: entry.k, v: entry.v, updatedAt: entry.updatedAt }))
+  );
 });
 
 afterEach(() => {
   vi.useRealTimers();
+  setBreadcrumbSink(null);
 });
 
 describe('draft scope and entity keys', () => {
@@ -152,11 +184,15 @@ describe('draft scope and entity keys', () => {
     );
   });
 
-  it('isMergeDraft accepts a title+message object and rejects other shapes', () => {
+  it('isMergeDraft accepts any subset of the authored fields and rejects other shapes', () => {
     expect(isMergeDraft({ title: 'T', message: 'M' })).toBe(true);
     expect(isMergeDraft({ title: '', message: '' })).toBe(true);
-    expect(isMergeDraft({ title: 'T' })).toBe(false);
-    expect(isMergeDraft({ message: 'M' })).toBe(false);
+    expect(isMergeDraft({})).toBe(true);
+    expect(isMergeDraft({ title: 'T' })).toBe(true);
+    expect(isMergeDraft({ message: 'M' })).toBe(true);
+    expect(isMergeDraft({ method: 'squash' })).toBe(true);
+    expect(isMergeDraft({ title: 'T', message: 'M', method: 'octopus' })).toBe(true);
+    expect(isMergeDraft({ title: 'T', message: 'M', method: 1 })).toBe(false);
     expect(isMergeDraft({ title: 1, message: 'M' })).toBe(false);
     expect(isMergeDraft({ title: 'T', message: 2 })).toBe(false);
     expect(isMergeDraft('not an object')).toBe(false);
@@ -173,10 +209,6 @@ describe('draft scope and entity keys', () => {
     expect(resolvePrefillOverDraft('', '')).toBeUndefined();
   });
 
-  // b911 spot check p7-nav.png: a draft that holds only whitespace survives
-  // sign-out, restores as the uncontrolled input's defaultValue, and hides the
-  // placeholder while showing nothing — the prompt reads as blank. A draft
-  // with no visible content must never seed the input.
   it('resolvePrefillOverDraft never seeds a whitespace-only stored draft', () => {
     expect(resolvePrefillOverDraft(null, ' ')).toBeUndefined();
     expect(resolvePrefillOverDraft(undefined, '   ')).toBeUndefined();
@@ -236,6 +268,34 @@ describe('merge, reply, and comment keys restore per account and destination', (
     saveDraft('u1', key, { title: 'T', message: 'M' });
     await flushDraft('u1', key);
     await expect(loadDraft('u1', key, isMergeDraft)).resolves.toEqual({ title: 'T', message: 'M' });
+  });
+
+  it('round-trips the chosen merge method with the draft', async () => {
+    const key = prMergeDraftKey('acme', 'kilo', 42);
+    saveDraft('u1', key, { title: 'T', message: 'M', method: 'squash' });
+    await flushDraft('u1', key);
+    await expect(loadDraft('u1', key, isMergeDraft)).resolves.toEqual({
+      title: 'T',
+      message: 'M',
+      method: 'squash',
+    });
+  });
+
+  it('keeps the user text of a record whose method this build cannot restore', async () => {
+    const key = prMergeDraftKey('acme', 'kilo', 42);
+    // Another build persisted a method this one does not know. The text is
+    // still the person's, so the record must load rather than be classified as
+    // a shape mismatch (which `drafts.ts` leaves stored for the other build).
+    seedStoredValue(
+      draftScope('u1'),
+      key,
+      JSON.stringify({ title: 'T', message: 'M', method: 'octopus' })
+    );
+    await expect(loadDraft('u1', key, isMergeDraft)).resolves.toEqual({
+      title: 'T',
+      message: 'M',
+      method: 'octopus',
+    });
   });
 
   it('does not restore a merge draft under a different account or PR', async () => {
@@ -364,6 +424,44 @@ describe('debounce', () => {
     expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', '"forced"');
     vi.advanceTimersByTime(DRAFT_DEBOUNCE_MS * 2);
     expect(kvMock.setItem).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('flushAllDrafts', () => {
+  it('writes every pending draft once and leaves no timer behind', async () => {
+    vi.useFakeTimers();
+    saveDraft('u1', 'A', 'va');
+    saveDraft('u1', 'B', { nested: true });
+
+    await expect(flushAllDrafts()).resolves.toBeUndefined();
+
+    expect(kvMock.setItem).toHaveBeenCalledTimes(2);
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'A', '"va"');
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'B', '{"nested":true}');
+
+    // The map was drained, so no debounced timer fires the same write again and
+    // a second flush has nothing left to force.
+    await vi.advanceTimersByTimeAsync(DRAFT_DEBOUNCE_MS * 2);
+    expect(kvMock.setItem).toHaveBeenCalledTimes(2);
+    await expect(flushAllDrafts()).resolves.toBeUndefined();
+    expect(kvMock.setItem).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not write back a key cleared before the flush', async () => {
+    vi.useFakeTimers();
+    saveDraft('u1', 'A', 'va');
+    saveDraft('u1', 'B', 'vb');
+
+    await clearDraft('u1', 'A');
+    await flushAllDrafts();
+
+    expect(kvMock.setItem).toHaveBeenCalledTimes(1);
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'B', '"vb"');
+    expect(kvMock.setItem).not.toHaveBeenCalledWith('draft:u1', 'A', expect.anything());
+
+    await vi.advanceTimersByTimeAsync(DRAFT_DEBOUNCE_MS * 2);
+    await expect(loadDraft('u1', 'A', isStringDraft)).resolves.toBeNull();
+    await expect(loadDraft('u1', 'B', isStringDraft)).resolves.toBe('vb');
   });
 });
 
@@ -628,6 +726,56 @@ describe('unloadable entry handling', () => {
   });
 });
 
+describe('storage-limit failures', () => {
+  it.each([
+    ['a SQLITE_FULL code', new Error('SQLITE_FULL: database or disk is full')],
+    ['an Error code 13 message', new Error('Error code 13: database or disk is full')],
+    [
+      'a full-disk cause',
+      new Error('statement failed', {
+        cause: new Error('Error code 13: database or disk is full'),
+      }),
+    ],
+  ])('records only a breadcrumb for %s on write', async (_label, failure) => {
+    kvMock.setItem.mockRejectedValueOnce(failure);
+    saveDraft('u1', 'k', 'v');
+    await expect(flushDraft('u1', 'k')).resolves.toBeUndefined();
+
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(breadcrumbs).toEqual([
+      {
+        category: 'drafts',
+        level: 'warning',
+        message: 'draft storage skipped for device storage limit',
+        data: { operation: 'write' },
+      },
+    ]);
+  });
+
+  it('records only a breadcrumb for a storage limit on read', async () => {
+    kvMock.getItem.mockRejectedValueOnce(new Error('SQLITE_FULL'));
+    await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBeNull();
+
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(breadcrumbs).toEqual([
+      expect.objectContaining({
+        category: 'drafts',
+        message: 'draft storage skipped for device storage limit',
+        data: { operation: 'read' },
+      }),
+    ]);
+  });
+
+  it('still reports a generic write failure to Sentry with no breadcrumb', async () => {
+    kvMock.setItem.mockRejectedValueOnce(new Error('kv down'));
+    saveDraft('u1', 'k', 'v');
+    await flushDraft('u1', 'k');
+
+    expect(breadcrumbs).toHaveLength(0);
+    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('write rejection boundary', () => {
   it('reports and swallows a failed debounced write so the timer never leaks an unhandled rejection', async () => {
     vi.useFakeTimers();
@@ -703,5 +851,90 @@ describe('eviction at the entry cap', () => {
     const entries = await kvMock.listEntries('draft:u1');
     expect(entries).toHaveLength(DRAFT_MAX_ENTRIES);
     expect(kvMock.removeItem).not.toHaveBeenCalled();
+  });
+
+  it('does not read stored values while the scope is at or below the cap', async () => {
+    for (let index = 0; index < DRAFT_MAX_ENTRIES; index += 1) {
+      seedStoredValue('draft:u1', `old-${index}`, `"${index}"`);
+    }
+    saveDraft('u1', 'old-0', 'updated');
+    await flushDraft('u1', 'old-0');
+    expect(kvMock.listEntryValues).not.toHaveBeenCalled();
+  });
+
+  it('drops a newer empty text draft instead of much older drafts that hold text', async () => {
+    for (let index = 0; index < DRAFT_MAX_ENTRIES - 1; index += 1) {
+      seedStoredValue('draft:u1', `text-${index}`, `"${index}"`);
+    }
+    // Seeded last, so it is the newest entry: the old rule would keep it and
+    // drop `text-0`.
+    seedStoredValue('draft:u1', 'empty-text', '""');
+    saveDraft('u1', 'overflow', 'v');
+    await flushDraft('u1', 'overflow');
+
+    await expect(loadDraft('u1', 'text-0', isStringDraft)).resolves.toBe('0');
+    expect(kvMock.removeItem).toHaveBeenCalledTimes(1);
+    expect(kvMock.removeItem).toHaveBeenCalledWith('draft:u1', 'empty-text');
+    expect(kvMock.removeItem).not.toHaveBeenCalledWith('draft:u1', 'text-0');
+  });
+
+  it('keeps another form text draft when a save overflows and an empty draft can go', async () => {
+    const reviewKey = prReviewDraftKey('acme', 'kilo', 7);
+    const reviewItem = {
+      id: 'c1',
+      path: 'src/a.ts',
+      side: 'RIGHT' as const,
+      line: 3,
+      body: 'this looks right',
+      commitSha: 'abc123',
+    };
+    // The review draft is the oldest entry, so the old rule dropped exactly the
+    // text a reader would come back for.
+    seedStoredValue('draft:u1', reviewKey, JSON.stringify([reviewItem]));
+    for (let index = 0; index < DRAFT_MAX_ENTRIES - 2; index += 1) {
+      seedStoredValue('draft:u1', `text-${index}`, `"${index}"`);
+    }
+    seedStoredValue('draft:u1', agentComposerDraftKey('idle'), '""');
+    saveDraft('u1', agentComposerDraftKey('other'), 'second composer');
+    await flushDraft('u1', agentComposerDraftKey('other'));
+
+    await expect(loadDraft('u1', reviewKey, isReviewDraft)).resolves.toEqual([reviewItem]);
+    expect(kvMock.removeItem).toHaveBeenCalledTimes(1);
+    expect(kvMock.removeItem).toHaveBeenCalledWith('draft:u1', agentComposerDraftKey('idle'));
+  });
+
+  it('falls back to the oldest text drafts when no empty draft is left', async () => {
+    seedStoredValue('draft:u1', 'empty-text', '""');
+    for (let index = 0; index < DRAFT_MAX_ENTRIES; index += 1) {
+      seedStoredValue('draft:u1', `text-${index}`, `"${index}"`);
+    }
+    saveDraft('u1', 'overflow', 'v');
+    await flushDraft('u1', 'overflow');
+
+    expect(kvMock.removeItem).toHaveBeenCalledWith('draft:u1', 'empty-text');
+    expect(kvMock.removeItem).toHaveBeenCalledWith('draft:u1', 'text-0');
+    expect(kvMock.removeItem).not.toHaveBeenCalledWith('draft:u1', 'text-1');
+    await expect(loadDraft('u1', 'text-1', isStringDraft)).resolves.toBe('1');
+    await expect(loadDraft('u1', 'empty-text', isStringDraft)).resolves.toBeNull();
+    const entries = await kvMock.listEntries('draft:u1');
+    expect(entries).toHaveLength(DRAFT_MAX_ENTRIES);
+  });
+
+  it('never treats a structured draft as empty', async () => {
+    const mergeKey = prMergeDraftKey('acme', 'kilo', 9);
+    // A JSON object whose strings are empty is still a merge draft: only a
+    // JSON string can be an empty text draft.
+    seedStoredValue('draft:u1', mergeKey, JSON.stringify({ title: '' }));
+    for (let index = 0; index < DRAFT_MAX_ENTRIES - 2; index += 1) {
+      seedStoredValue('draft:u1', `text-${index}`, `"${index}"`);
+    }
+    seedStoredValue('draft:u1', 'empty-text', '""');
+    saveDraft('u1', 'overflow', 'v');
+    await flushDraft('u1', 'overflow');
+
+    await expect(loadDraft('u1', mergeKey, isMergeDraft)).resolves.toEqual({ title: '' });
+    expect(kvMock.removeItem).toHaveBeenCalledTimes(1);
+    expect(kvMock.removeItem).toHaveBeenCalledWith('draft:u1', 'empty-text');
+    expect(kvMock.removeItem).not.toHaveBeenCalledWith('draft:u1', mergeKey);
   });
 });

@@ -1,0 +1,11 @@
+workload: audit-relay
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets:
+  - AUDIT_RELAY_AXIOM_TOKEN
+environmentGrants:
+  production:
+    secrets:
+      - O11Y_SLACK_WEBHOOK_PAGE

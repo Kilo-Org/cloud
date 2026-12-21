@@ -49,8 +49,11 @@ const paidBillingConfig: BillingConfig = {
   services: new Set(['cloud-agent-next']),
   userIds: new Set([userId]),
   orgIds: new Set([organizationId]),
-  cloudAgentUserIds: new Set([userId]),
-  cloudAgentOrgIds: new Set([organizationId]),
+  cloudAgentOrgIds: new Set(['*']),
+  cloudAgentExemptOrgIds: new Set(),
+  cloudAgentShadowUserIds: new Set(),
+  cloudAgentShadowOrgIds: new Set(),
+  cloudAgentConfigValid: true,
   warnRemainingMicrodollars: 10_000_000,
   enabled: true,
 };
@@ -1584,8 +1587,7 @@ describe('container usage PostgreSQL application', () => {
       CONTAINER_BILLING_SERVICES: 'cloud-agent-next,gastown',
       CONTAINER_BILLING_USER_IDS: userId,
       CONTAINER_BILLING_ORG_IDS: '',
-      CONTAINER_BILLING_CLOUD_AGENT_USER_IDS: '*',
-      CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '',
+      CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '*',
       CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
     });
     const startEpochMs = Date.now();

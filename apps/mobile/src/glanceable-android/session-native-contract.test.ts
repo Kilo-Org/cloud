@@ -4,6 +4,8 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { SILENT_ANDROID_NOTIFICATION_CHANNEL_IDS } from '@/lib/android-notification-channels';
+
 /**
  * The session notification path is Kotlin plus a JS bridge, and only an Android
  * build compiles the Kotlin half. Two defects shipped that a compiler or an
@@ -130,6 +132,38 @@ describe('SessionNotifications', () => {
     expect(NOTIFICATIONS).not.toContain('setGroupSummary(true)');
   });
 
+  it('names a session through the shared identity, never through a derived id', () => {
+    // The notification pair and every action record carry the whole session id,
+    // so one session can never take another's card or another's action.
+    const gate = kotlin('ApprovalGate.kt');
+    const identity = kotlin('SessionNotificationIdentity.kt');
+    const post = body(NOTIFICATIONS, 'fun post(');
+    const cancel = body(NOTIFICATIONS, 'fun cancel(');
+    expect(post).toContain('SessionNotificationIdentity.tag(card.sessionId)');
+    expect(post).toContain('SessionNotificationIdentity.NOTIFICATION_ID');
+    expect(cancel).toContain('SessionNotificationIdentity.tag(sessionId)');
+    expect(cancel).toContain('SessionNotificationIdentity.NOTIFICATION_ID');
+    expect(body(NOTIFICATIONS, 'private fun quietIntent(')).toContain(
+      'SessionNotificationIdentity.sessionData(sessionId)'
+    );
+    expect(body(NOTIFICATIONS, 'private fun dismissIntent(')).toContain(
+      'SessionNotificationIdentity.sessionData(sessionId)'
+    );
+    expect(body(gate, 'fun intent(')).toContain(
+      'SessionNotificationIdentity.sessionData(sessionId)'
+    );
+    // The Approve record carries the ask as well as the session, so a newer ask
+    // is a different record and cannot rewrite the one the card in the shade
+    // still shows.
+    expect(body(gate, 'fun intent(')).toContain(
+      'SessionNotificationIdentity.askData(sessionId, approvalKey)'
+    );
+    // Nothing outside the retirement helpers may derive an identity from a hash.
+    expect(identity).toContain('fun legacyNotificationId(');
+    expect(identity).toContain('fun legacyRequestCode(');
+    expect(NOTIFICATIONS).not.toContain('hashCode()');
+  });
+
   it('restores the persisted live card through the same native posting path', () => {
     const restore = body(NOTIFICATIONS, 'fun restore(');
     expect(restore).toContain('getString(KEY_PREFIX + sessionId, null) ?: return');
@@ -140,9 +174,36 @@ describe('SessionNotifications', () => {
     expect(MODULE).toContain('SessionNotifications.restore(context, sessionId)');
   });
 
+  it('retires an earlier card before this post builds its own records', () => {
+    // The retirement acts only on records the earlier build left, so it runs
+    // before the post that builds this session's own records.
+    const post = body(NOTIFICATIONS, 'fun post(');
+    const retirement = post.indexOf('cancelLegacy(context, card.sessionId, card)');
+    const build = post.indexOf('val builder = builder(');
+    expect(retirement).toBeGreaterThan(-1);
+    expect(build).toBeGreaterThan(-1);
+    expect(retirement).toBeLessThan(build);
+  });
+
+  it('retires a card under both Approve identities a build could have posted it', () => {
+    // A card posted before the Approve record carried its ask keeps that record
+    // under the session alone, so a teardown that cancelled only the ask-keyed
+    // one would leave a stale Approve action behind its card.
+    const actions = body(NOTIFICATIONS, 'private fun cancelActions(');
+    const askKeyed = actions.indexOf(
+      'ApprovalGate.cancel(context, APPROVE_REQUEST_CODE, sessionId, approvalKey)'
+    );
+    const sessionOnly = actions.indexOf(
+      'ApprovalGate.cancel(context, APPROVE_REQUEST_CODE, sessionId, null)'
+    );
+    expect(askKeyed, 'the ask-keyed record must be cancelled').toBeGreaterThan(-1);
+    expect(sessionOnly, 'the session-only record must be cancelled too').toBeGreaterThan(-1);
+    expect(sessionOnly).toBeGreaterThan(askKeyed);
+  });
+
   it('starts restoration even when registration loads after the app became active', () => {
     expect(REGISTER).toMatch(
-      /if \(AppState\.currentState === 'active'\) \{\s+void sessionFollow\(\)\.restoreFollowedSessionCardsFromStorage\(\)/
+      /if \(AppState\.currentState === 'active'\) \{\s+void sessionFollowStorage\(\)\.restoreFollowedSessionCardsFromStorage\(\)/
     );
   });
 
@@ -151,7 +212,178 @@ describe('SessionNotifications', () => {
     expect(build).toContain('.setSound(null)');
     expect(build).toContain('.setVibrate(null)');
     expect(build).toContain('.setOnlyAlertOnce(true)');
-    expect(NOTIFICATIONS).toContain('CHANNEL_ID = "followed-sessions-lock-screen"');
+  });
+
+  it('posts the followed card on the channel the JS side creates silent', () => {
+    // The channel id exists in two languages. Reading the Kotlin literal into the
+    // JS list is what fails when either side renames the channel.
+    const channelId = /private const val CHANNEL_ID = "([^"]+)"/.exec(NOTIFICATIONS)?.[1];
+    expect(channelId).toBeDefined();
+    expect(SILENT_ANDROID_NOTIFICATION_CHANNEL_IDS).toContain(channelId);
+  });
+});
+
+describe('a post that does not land leaves the card answering the request it shows', () => {
+  const post = body(NOTIFICATIONS, 'fun post(');
+  const abandon = body(NOTIFICATIONS, 'private fun abandonPost(');
+
+  it('reads the previous ask before it writes the stored card', () => {
+    // A post that does not land leaves the previous card in the shade, so the
+    // facts that describe it must be read before this call overwrites them.
+    const read = post.indexOf('val previousApprovalKey = approvalKeyOf(previousJson)');
+    const write = post.indexOf('putString(KEY_PREFIX + card.sessionId, stored.toString())');
+    expect(read, 'post must read the previous ask').toBeGreaterThan(-1);
+    expect(write, 'post must write the stored card').toBeGreaterThan(-1);
+    expect(read).toBeLessThan(write);
+  });
+
+  it('treats a post the system cannot show as one that did not land', () => {
+    // `notify` answers nothing, and it discards a post when the app or the card's
+    // channel is turned off. Both are read before the post: reading the posted
+    // set afterwards would race the system's own enqueue.
+    const notify = post.indexOf('manager(context).notify(');
+    const check = post.indexOf('if (!canShow(context, CHANNEL_ID)) {');
+    expect(notify, 'post must post the card').toBeGreaterThan(-1);
+    expect(check, 'post must check the card can be shown').toBeGreaterThan(-1);
+    expect(check).toBeLessThan(notify);
+    // Bounded to the branch: an unbounded slice would also match the catch's
+    // call, so deleting this branch's call would still pass.
+    expect(post.slice(check, notify)).toContain(
+      'abandonPost(context, card, previousJson, previousApprovalKey)'
+    );
+    const canShow = body(NOTIFICATIONS, 'private fun canShow(');
+    expect(canShow).toContain('manager.areNotificationsEnabled()');
+    expect(canShow).toContain('channel.importance != NotificationManager.IMPORTANCE_NONE');
+    expect(NOTIFICATIONS, 'nothing may read the posted set to decide this').not.toContain(
+      'activeNotifications'
+    );
+  });
+
+  it('puts the previous stored card back inside the catch a failed post falls into', () => {
+    const guard = post.indexOf('} catch (error: Throwable) {');
+    const rethrow = post.indexOf('throw error', guard);
+    expect(guard, 'post must guard its own post').toBeGreaterThan(-1);
+    expect(rethrow, 'the catch must rethrow').toBeGreaterThan(guard);
+    // The catch is the second caller: the drop branch above it handles a post
+    // the system discarded without throwing.
+    const catchBody = post.slice(guard, rethrow);
+    expect(catchBody, 'the catch must abandon the post').toContain(
+      'abandonPost(context, card, previousJson, previousApprovalKey)'
+    );
+    expect(abandon).toContain('restoreStored(context, card.sessionId, previousJson)');
+    const restoreStored = body(NOTIFICATIONS, 'private fun restoreStored(');
+    expect(restoreStored).toContain('editor.putString(KEY_PREFIX + sessionId, previousJson)');
+    expect(restoreStored, 'no predecessor leaves nothing stored').toContain(
+      'editor.remove(KEY_PREFIX + sessionId)'
+    );
+  });
+
+  it('drops a newer ask only when it differs from the one the card shows', () => {
+    // A re-post of the same ask must leave that ask's record alone: it is the one
+    // the card in the shade is serving.
+    expect(abandon).toMatch(
+      /if \(card\.approvalKey != null && card\.approvalKey != previousApprovalKey\) \{\s+ApprovalGate\.cancel\(context, APPROVE_REQUEST_CODE, card\.sessionId, card\.approvalKey\)/
+    );
+  });
+
+  it('retires the superseded ask only after the card is posted, and records it first', () => {
+    const notify = post.indexOf('manager(context).notify(');
+    const sweep = post.indexOf('sweepRetiring(');
+    const retire = post.indexOf('retire(context, card.sessionId, previousApprovalKey)');
+    expect(notify, 'post must post the card').toBeGreaterThan(-1);
+    expect(sweep, 'post must sweep an ask a crash left recorded').toBeGreaterThan(notify);
+    expect(retire, 'the superseded ask must be retired').toBeGreaterThan(sweep);
+    // The record names the ask before cancelling it, so a crash between the two
+    // steps leaves it for the next post or teardown.
+    const retireBody = body(NOTIFICATIONS, 'private fun retire(');
+    const record = retireBody.indexOf('keys -> keys + approvalKey');
+    const cancel = retireBody.indexOf('ApprovalGate.cancel(');
+    expect(record, 'retire must record the ask first').toBeGreaterThan(-1);
+    expect(cancel).toBeGreaterThan(record);
+    expect(retireBody.slice(cancel)).toContain('keys -> keys - approvalKey');
+  });
+
+  it('sweeps every recorded ask but the ones a card in the shade answers', () => {
+    // A repeat of one request carries the same key, so a recorded ask can be
+    // the ask a card still shows. Cancelling it would leave that card's Approve
+    // action answering nothing, so both asks are kept: the one this card shows
+    // and the one the previous card showed, which survives a failed post.
+    expect(post).toMatch(
+      /sweepRetiring\(\s+context,\s+card\.sessionId,\s+setOfNotNull\(card\.approvalKey, previousApprovalKey\)\s+\)/
+    );
+    const sweep = body(NOTIFICATIONS, 'private fun sweepRetiring(');
+    expect(sweep).toContain('retiring(context, sessionId) - keep');
+    expect(sweep).toContain('updateRetiring(context, sessionId) { keys -> keys - cancelled }');
+    // The teardown removes the cards themselves, so it keeps nothing.
+    expect(body(NOTIFICATIONS, 'fun cancel(')).toContain('sweepRetiring(context, sessionId)');
+  });
+
+  it('keeps the post alive when a stored entry cannot be read', () => {
+    const askOf = body(NOTIFICATIONS, 'private fun approvalKeyOf(');
+    const attempt = askOf.indexOf('try {');
+    const parse = askOf.indexOf('SessionNotificationCard().apply { fillFromJson(JSONObject(it)) }');
+    const guard = askOf.indexOf('catch (error: JSONException)');
+    expect(attempt, 'the stored entry must be parsed in a guard').toBeGreaterThan(-1);
+    expect(parse, 'the stored entry must be parsed').toBeGreaterThan(attempt);
+    expect(guard, 'an unreadable entry must be caught').toBeGreaterThan(parse);
+    expect(askOf.slice(guard), 'the catch must answer no ask').toMatch(
+      /catch \(error: JSONException\) \{[\s\S]*?\bnull\b/
+    );
+  });
+
+  it('retires an ask a crash left recorded from the teardown too', () => {
+    expect(body(NOTIFICATIONS, 'fun cancel(')).toContain('sweepRetiring(context, sessionId)');
+    expect(NOTIFICATIONS).toContain('private const val RETIRING_PREFIX = "retiring:"');
+  });
+
+  it('arms no quiet moment on the failure path', () => {
+    // The surviving card keeps whatever quiet moment it already had.
+    const rethrow = post.indexOf('throw error');
+    const schedule = post.indexOf('scheduleQuiet(context, card, nowMs)');
+    expect(rethrow, 'the catch must rethrow').toBeGreaterThan(-1);
+    expect(schedule, 'post must arm the quiet moment').toBeGreaterThan(rethrow);
+  });
+});
+
+describe('the shared card helpers', () => {
+  const GATE = kotlin('PromotionGate.kt');
+  const STYLE = kotlin('CardStyle.kt');
+  const BUILDERS = kotlin('CardBuilders.kt');
+
+  it('asks the promotion question in the gate alone, never in either card', () => {
+    // A capability tested twice can promote one card and fall back on the other.
+    expect(GATE).toContain('canPostPromotedNotifications()');
+    expect(MODULE).not.toContain('canPostPromotedNotifications');
+    expect(NOTIFICATIONS).not.toContain('canPostPromotedNotifications');
+  });
+
+  it('requests promotion through the documented extra, never the unsettable flag', () => {
+    // The platform clears FLAG_PROMOTED_ONGOING from every post, so setting it
+    // promotes nothing; one request form keeps both cards promotable.
+    expect(MODULE + NOTIFICATIONS).not.toContain('FLAG_PROMOTED_ONGOING');
+    expect(GATE).toContain('putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true)');
+  });
+
+  it('looks the drawable name up once, so a rename has one place to land', () => {
+    // A second copy of the drawable name silently posts a card with no icon.
+    expect(STYLE).toContain('getIdentifier(ICON, "drawable"');
+    expect(MODULE + NOTIFICATIONS).not.toContain('getIdentifier(');
+  });
+
+  it('spells the day-primary hex once and reports a refused card write', () => {
+    // A copied hex drifts from global.css, and a dropped commit loses the card.
+    expect((MODULE + NOTIFICATIONS + STYLE).match(/#4F5A10/g)).toHaveLength(1);
+    expect(body(NOTIFICATIONS, 'fun post(')).toContain('commitOrReport(');
+    expect(body(NOTIFICATIONS, 'fun cancel(')).toContain('commitOrReport(');
+  });
+
+  it('builds both cards through one builder fork and one action record', () => {
+    // A second copy of the fork can correct the legacy branch on one card only.
+    expect(BUILDERS).toContain('Notification.Builder(context, channelId)');
+    expect(BUILDERS).toContain('Notification.Action.Builder(');
+    expect(BUILDERS).toContain('Build.VERSION.SDK_INT >= 26');
+    expect(MODULE + NOTIFICATIONS).not.toContain('Notification.Builder(');
+    expect(MODULE + NOTIFICATIONS).not.toContain('Notification.Action.Builder(');
   });
 });
 
@@ -163,8 +395,13 @@ describe('the quiet moment of a Working card', () => {
       post.indexOf('.notify(')
     );
     const schedule = body(NOTIFICATIONS, 'private fun scheduleQuiet(');
+    expect(
+      schedule.indexOf('alarmManager.cancel(operation)'),
+      'scheduleQuiet must cancel before it arms'
+    ).toBeGreaterThan(-1);
+    expect(schedule.indexOf('alarmWhileIdle('), 'scheduleQuiet must arm').toBeGreaterThan(-1);
     expect(schedule.indexOf('alarmManager.cancel(operation)')).toBeLessThan(
-      schedule.indexOf('setAndAllowWhileIdle')
+      schedule.indexOf('alarmWhileIdle(')
     );
   });
 
@@ -207,9 +444,11 @@ describe('the quiet moment of a Working card', () => {
 
   it('draws the expanded-only line in the big-text style alone, never in the header', () => {
     const build = body(NOTIFICATIONS, 'private fun builder(');
-    const fallback = build.slice(
-      build.indexOf('} else {', build.indexOf('promotionCapable(context)'))
-    );
+    const anchor = build.indexOf('PromotionGate.request(context, builder, card.compactText)');
+    // indexOf answers -1 for a missing anchor, and slice(-1) would start at the
+    // end and pass on an empty fallback, so the anchor must be found first.
+    expect(anchor, 'the promotion gate call is missing').toBeGreaterThan(-1);
+    const fallback = build.slice(build.indexOf('} else {', anchor));
     expect(fallback).toContain('card.expandedText?.let');
     expect(fallback).toContain('Notification.BigTextStyle().bigText(');
     expect(build.match(/expandedText/g)).toHaveLength(1);
@@ -279,6 +518,7 @@ describe('ActiveAgentsActionReceiver', () => {
 
 describe('the Approve presence gate', () => {
   const GATE = kotlin('ApprovalGate.kt');
+  const BUILDERS = kotlin('CardBuilders.kt');
   const ACTIVITY = kotlin('ActiveAgentsApprovalActivity.kt');
   const MANIFEST = readFileSync(join(KOTLIN_DIR, '../../../../AndroidManifest.xml'), 'utf8');
 
@@ -294,12 +534,13 @@ describe('the Approve presence gate', () => {
   });
 
   it('marks the action with the platform authentication requirement where it exists', () => {
-    expect(GATE).toMatch(
-      /if \(Build\.VERSION\.SDK_INT >= 31\) \{\s+builder\.setAuthenticationRequired\(true\)/
+    expect(GATE).toContain(
+      'CardBuilders.action(context, icon, label, pendingIntent, authenticationRequired = true)'
     );
-    expect(MODULE).toContain(
-      'ApprovalGate.action(context, smallIconId(), it, approvePendingIntent())'
+    expect(BUILDERS).toMatch(
+      /if \(authenticationRequired && Build\.VERSION\.SDK_INT >= 31\) \{\s+setAuthenticationRequired\(true\)/
     );
+    expect(MODULE).toContain('ApprovalGate.action(context, icon, it, approvePendingIntent())');
     expect(NOTIFICATIONS).toContain(
       'ApprovalGate.action(context, icon, label, approveIntent(context, card))'
     );

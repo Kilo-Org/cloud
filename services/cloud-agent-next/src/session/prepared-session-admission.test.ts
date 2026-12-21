@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SessionMetadata } from '../persistence/session-metadata.js';
+import { createDOReplayBudget } from '../utils/do-replay-budget.js';
 
 const send = vi.fn();
 const getMessageResult = vi.fn();
@@ -32,19 +33,12 @@ vi.mock('../execution/attachment-prompt-parts.js', () => ({
   buildSignedPromptAttachments: vi.fn(async () => []),
 }));
 
-vi.mock('../utils/do-retry.js', () => ({
-  withDORetry: <TStub, TResult>(
-    getStub: () => TStub,
-    operation: (stub: TStub) => Promise<TResult>
-  ) => operation(getStub()),
-}));
-
 import {
   admitPreparedInitialMessage,
   replayPreparedInitialMessageIfAlreadyAdmitted,
 } from './prepared-session-admission.js';
 
-const ctx = { env: {} as never, userId: 'usr_1' };
+const ctx = { env: {} as never, userId: 'usr_1', replayBudget: createDOReplayBudget() };
 const input = { cloudAgentSessionId: 'workspace_12345678-1234-1234-1234-123456789abc' };
 
 describe('retained prepared admission on the control plane', () => {
@@ -65,6 +59,26 @@ describe('retained prepared admission on the control plane', () => {
         agent: expect.objectContaining({ mode: 'code', model: 'test/model' }),
       })
     );
+  });
+
+  it('replays the initial send once after a confirmed reset and returns the queued ack', async () => {
+    const reset = new Error('Durable Object reset because its code was updated.');
+    send.mockRejectedValueOnce(reset).mockResolvedValue({ type: 'ok' });
+
+    const ack = await admitPreparedInitialMessage(input, {
+      ...ctx,
+      replayBudget: createDOReplayBudget(),
+    });
+
+    expect(ack).toEqual({
+      cloudAgentSessionId: input.cloudAgentSessionId,
+      status: 'started',
+      streamUrl: `/stream?cloudAgentSessionId=${input.cloudAgentSessionId}`,
+      messageId: 'msg_prepared_1',
+      delivery: 'queued',
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]?.[0]).toBe(send.mock.calls[0]?.[0]);
   });
 
   it('replays an already-admitted initial turn from the message result', async () => {
@@ -109,5 +123,50 @@ describe('retained prepared admission on the control plane', () => {
     await expect(replayPreparedInitialMessageIfAlreadyAdmitted(input, ctx)).resolves.toBe(
       undefined
     );
+  });
+
+  it('reuses prefetched metadata without fetching for replay and admission', async () => {
+    getMessageResult.mockResolvedValue({ type: 'message-not-found' });
+    await expect(
+      replayPreparedInitialMessageIfAlreadyAdmitted(input, {
+        ...ctx,
+        prefetchedMetadata: storedMetadata,
+      })
+    ).resolves.toBeUndefined();
+
+    const ack = await admitPreparedInitialMessage(input, {
+      ...ctx,
+      prefetchedMetadata: storedMetadata,
+    });
+    expect(ack.messageId).toBe('msg_prepared_1');
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
+  });
+
+  it('treats null prefetched metadata as a missing session without fetching', async () => {
+    await expect(
+      replayPreparedInitialMessageIfAlreadyAdmitted(input, { ...ctx, prefetchedMetadata: null })
+    ).resolves.toBeUndefined();
+    await expect(
+      admitPreparedInitialMessage(input, { ...ctx, prefetchedMetadata: null })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Session not found' });
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
+  });
+
+  it('rejects prefetched metadata with a mismatched identity', async () => {
+    const mismatched = {
+      ...storedMetadata,
+      identity: { ...storedMetadata.identity, userId: 'usr_2' },
+    } as SessionMetadata;
+
+    await expect(
+      replayPreparedInitialMessageIfAlreadyAdmitted(input, {
+        ...ctx,
+        prefetchedMetadata: mismatched,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      admitPreparedInitialMessage(input, { ...ctx, prefetchedMetadata: mismatched })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
   });
 });

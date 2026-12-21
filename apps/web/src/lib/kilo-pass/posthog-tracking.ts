@@ -37,8 +37,6 @@ export function trackKiloPassPurchaseCompleted(params: TrackKiloPassPurchaseComp
     tier: params.tier,
     cadence: params.cadence,
     purchase_kind: params.purchaseKind,
-    user_id: params.userId,
-    stripe_invoice_id: params.stripeInvoiceId,
     amount_paid_usd: params.amountPaidUsd,
     currency: params.currency,
     livemode: params.livemode,
@@ -46,14 +44,13 @@ export function trackKiloPassPurchaseCompleted(params: TrackKiloPassPurchaseComp
 
   try {
     posthogClient.capture({
-      distinctId: params.distinctId,
+      distinctId: params.userId,
       event: 'kilo_pass_purchase_completed',
       properties,
     });
   } catch (error) {
     captureException(error, {
       tags: { source: 'posthog_kilo_pass_purchase_completed' },
-      extra: { properties },
     });
   }
 }

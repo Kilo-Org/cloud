@@ -9,22 +9,11 @@ import {
   loadAnalyticsOptOut,
   setAnalyticsOptOut,
 } from '@/src/shared/analytics';
-import type { StoredAuth } from '@/src/shared/auth';
+import type { SignedInAccount } from '@/src/shared/account-credential';
 import type { KiloOrganizationOption } from '@/src/shared/kilo-api-client';
 import { KiloLogo } from '@/src/shared/kilo-logo';
-import type { AnalyticsSettingsState } from './analytics-settings-logic';
-import {
-  FIREFOX_USAGE_DATA_BLOCKED_HINT,
-  applyAnalyticsSettingsLoaded,
-  beginAnalyticsSettingsFlip,
-  completeAnalyticsSettingsFlip,
-  createInitialAnalyticsSettingsState,
-  failAnalyticsSettingsFlip,
-  isAnalyticsSettingsInteractive,
-  resolveAnalyticsOptOutIdentity,
-  shouldShowFirefoxUsageDataHint,
-} from './analytics-settings-logic';
 import { ErrorNotice } from './error-notice';
+import { LocalAgentsSettings } from './local-agents-settings';
 import { MemorySettings } from './memory-settings';
 import { OrganizationCreditAccountSelect } from './organization-credit-account';
 import { RemoteMcpSettings } from './remote-mcp-settings';
@@ -33,10 +22,11 @@ import { useModalDialog } from './use-dismiss';
 import { WebMcpSettings } from './web-mcp-settings';
 import { WorkflowSettings } from './workflow-settings';
 
-const emptyOrganizationOptions: KiloOrganizationOption[] = [];
-
 const iconButtonClassName =
   'flex size-8 items-center justify-center rounded-md border border-border bg-surface-overlay text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring ring-offset-2 ring-offset-surface-background';
+
+const ANALYTICS_SAVE_ERROR_MESSAGE = "Couldn't save the setting. Try again.";
+const FIREFOX_USAGE_DATA_BLOCKED_HINT = 'Firefox is blocking usage data collection.';
 
 const IconButton = ({
   ariaLabel,
@@ -57,18 +47,20 @@ export const AnalyticsSettingsRow = ({
 }: {
   userEmail: string | undefined;
 }): JSX.Element => {
-  const [state, setState] = useState<AnalyticsSettingsState>(createInitialAnalyticsSettingsState);
+  const [checked, setChecked] = useState(true);
+  const [firefoxUsageDataGranted, setFirefoxUsageDataGranted] = useState(true);
+  const [status, setStatus] = useState<'idle' | 'loading' | 'saving'>('loading');
   const [loadError, setLoadError] = useState(false);
+  const [saveError, setSaveError] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const interactive = isAnalyticsSettingsInteractive(state);
-  const showFirefoxHint = shouldShowFirefoxUsageDataHint(state.firefoxUsageDataGranted);
+  const interactive = status === 'idle';
 
   useEffect(() => {
     let cancelled = false;
 
     void (async () => {
       try {
-        const [optedOut, firefoxUsageDataGranted] = await Promise.all([
+        const [optedOut, granted] = await Promise.all([
           loadAnalyticsOptOut(storage),
           getFirefoxUsageDataGranted(),
         ]);
@@ -78,12 +70,10 @@ export const AnalyticsSettingsRow = ({
         }
 
         setLoadError(false);
-        setState(
-          applyAnalyticsSettingsLoaded({
-            firefoxUsageDataGranted,
-            optedOut,
-          })
-        );
+        setSaveError(false);
+        setChecked(!optedOut);
+        setFirefoxUsageDataGranted(granted);
+        setStatus('idle');
       } catch {
         if (cancelled) {
           return;
@@ -99,23 +89,29 @@ export const AnalyticsSettingsRow = ({
   }, [loadAttempt]);
 
   const onToggle = (): void => {
-    const started = beginAnalyticsSettingsFlip(state);
-    if (started === null) {
+    if (status !== 'idle') {
       return;
     }
 
-    setState(started.state);
+    const nextChecked = !checked;
+    const optedOut = !nextChecked;
+    const identity =
+      !optedOut && userEmail !== undefined && userEmail.trim().length > 0
+        ? { email: userEmail }
+        : undefined;
+
+    setChecked(nextChecked);
+    setSaveError(false);
+    setStatus('saving');
 
     void (async () => {
       try {
-        await setAnalyticsOptOut(
-          storage,
-          started.optedOut,
-          resolveAnalyticsOptOutIdentity(started.optedOut, userEmail)
-        );
-        setState(current => completeAnalyticsSettingsFlip(current));
+        await setAnalyticsOptOut(storage, optedOut, identity);
+        setStatus('idle');
       } catch {
-        setState(current => failAnalyticsSettingsFlip(current, started.priorChecked));
+        setChecked(!nextChecked);
+        setSaveError(true);
+        setStatus('idle');
       }
     })();
   };
@@ -129,22 +125,22 @@ export const AnalyticsSettingsRow = ({
           <p className="type-label mt-0.5 leading-4 text-foreground-muted">
             Helps improve Kilo. No page content is collected.
           </p>
-          {showFirefoxHint ? (
+          {firefoxUsageDataGranted ? null : (
             <p className="type-label mt-1 leading-4 text-foreground-muted">
               {FIREFOX_USAGE_DATA_BLOCKED_HINT}
             </p>
-          ) : null}
-          {state.errorMessage === null ? null : (
-            <p className="type-label mt-1 leading-4 text-status-red-400">{state.errorMessage}</p>
           )}
+          {saveError ? (
+            <p className="type-label mt-1 leading-4 text-status-red-400">
+              {ANALYTICS_SAVE_ERROR_MESSAGE}
+            </p>
+          ) : null}
         </div>
         <button
-          aria-checked={state.checked}
+          aria-checked={checked}
           aria-label="Share usage analytics"
           className={`relative mt-0.5 h-5 w-9 shrink-0 rounded-full border transition outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring ring-offset-2 ring-offset-surface-background disabled:cursor-not-allowed disabled:bg-surface-selected ${
-            state.checked
-              ? 'border-brand-primary bg-brand-primary'
-              : 'border-border bg-surface-overlay'
+            checked ? 'border-brand-primary bg-brand-primary' : 'border-border bg-surface-overlay'
           }`}
           disabled={!interactive}
           onClick={onToggle}
@@ -154,7 +150,7 @@ export const AnalyticsSettingsRow = ({
           <span
             aria-hidden="true"
             className={`absolute top-0.5 size-3.5 rounded-full transition ${
-              state.checked ? 'left-4 bg-brand-primary-foreground' : 'left-0.5 bg-foreground-muted'
+              checked ? 'left-4 bg-brand-primary-foreground' : 'left-0.5 bg-foreground-muted'
             }`}
           />
         </button>
@@ -174,26 +170,21 @@ export const AnalyticsSettingsRow = ({
   );
 };
 
-const HeaderActions = ({
-  auth,
+const SettingsDialog = ({
   beforeSettings,
-  onOrganizationChange,
-  onSignOut,
-  organizationOptions,
-  selectedOrganizationId,
+  children,
+  isOpen,
+  setIsOpen,
 }: {
-  auth: StoredAuth;
   beforeSettings?: ReactNode;
-  onOrganizationChange: (organizationId: string) => void;
-  onSignOut: () => void;
-  organizationOptions: KiloOrganizationOption[];
-  selectedOrganizationId: string;
+  children: ReactNode;
+  isOpen: boolean;
+  setIsOpen: (update: (current: boolean) => boolean) => void;
 }): JSX.Element => {
-  const [isSettingsOpen, setIsSettingsOpen] = useAtom(settingsDialogOpenAtom);
   const closeSettings = (): void => {
-    setIsSettingsOpen(false);
+    setIsOpen(() => false);
   };
-  const settingsDialogRef = useModalDialog({ onClose: closeSettings, open: isSettingsOpen });
+  const settingsDialogRef = useModalDialog({ onClose: closeSettings, open: isOpen });
 
   return (
     <div className="relative flex shrink-0 items-center justify-end gap-2">
@@ -201,13 +192,13 @@ const HeaderActions = ({
       <IconButton
         ariaLabel="Settings"
         onClick={() => {
-          setIsSettingsOpen(current => !current);
+          setIsOpen(current => !current);
         }}
       >
         <Settings aria-hidden="true" className="size-4" />
       </IconButton>
 
-      {isSettingsOpen ? (
+      {isOpen ? (
         <div
           aria-label="Settings panel"
           aria-modal="true"
@@ -228,32 +219,7 @@ const HeaderActions = ({
             </button>
           </div>
           <div className="agent-conversation-scrollbar grid min-h-0 flex-1 content-start gap-4 overflow-y-auto px-4 py-4">
-            <div className="min-w-0 rounded-xl border border-border bg-surface-raised p-3">
-              <p className="type-label text-foreground-muted">Signed in</p>
-              <p className="type-body mt-1 truncate text-foreground">
-                {auth.userEmail ?? 'Kilo user'}
-              </p>
-            </div>
-            <MemorySettings />
-            <WorkflowSettings />
-            <OrganizationCreditAccountSelect
-              onChange={onOrganizationChange}
-              organizationOptions={organizationOptions}
-              selectedOrganizationId={selectedOrganizationId}
-            />
-            <WebMcpSettings />
-            <RemoteMcpSettings />
-            <AnalyticsSettingsRow userEmail={auth.userEmail} />
-            <button
-              className="type-label h-9 rounded-md border border-border bg-surface-overlay px-3 text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring ring-offset-2 ring-offset-surface-background"
-              onClick={() => {
-                setIsSettingsOpen(false);
-                onSignOut();
-              }}
-              type="button"
-            >
-              Sign out
-            </button>
+            {children}
           </div>
         </div>
       ) : null}
@@ -261,67 +227,85 @@ const HeaderActions = ({
   );
 };
 
-const Header = ({
+export const SignedInHeaderActions = ({
   auth,
-  headerBeforeSettings,
+  beforeSettings,
   onOrganizationChange,
   onSignOut,
-  organizationOptions = emptyOrganizationOptions,
-  selectedOrganizationId = '',
+  organizationOptions,
+  selectedOrganizationId,
 }: {
-  auth?: StoredAuth | undefined;
-  headerBeforeSettings?: ReactNode;
-  onOrganizationChange?: ((organizationId: string) => void) | undefined;
-  onSignOut?: (() => void) | undefined;
-  organizationOptions?: KiloOrganizationOption[] | undefined;
-  selectedOrganizationId?: string | undefined;
-}): JSX.Element => (
+  auth: SignedInAccount;
+  beforeSettings?: ReactNode;
+  onOrganizationChange: (organizationId: string) => void;
+  onSignOut: () => void;
+  organizationOptions: KiloOrganizationOption[];
+  selectedOrganizationId: string;
+}): JSX.Element => {
+  const [isSettingsOpen, setIsSettingsOpen] = useAtom(settingsDialogOpenAtom);
+
+  return (
+    <SettingsDialog
+      beforeSettings={beforeSettings}
+      isOpen={isSettingsOpen}
+      setIsOpen={setIsSettingsOpen}
+    >
+      <div className="min-w-0 rounded-xl border border-border bg-surface-raised p-3">
+        <p className="type-label text-foreground-muted">Signed in</p>
+        <p className="type-body mt-1 truncate text-foreground">{auth.email ?? 'Kilo user'}</p>
+      </div>
+      <MemorySettings />
+      <WorkflowSettings />
+      <OrganizationCreditAccountSelect
+        onChange={onOrganizationChange}
+        organizationOptions={organizationOptions}
+        selectedOrganizationId={selectedOrganizationId}
+      />
+      <WebMcpSettings />
+      <RemoteMcpSettings />
+      <LocalAgentsSettings />
+      <AnalyticsSettingsRow userEmail={auth.email} />
+      <button
+        className="type-label h-9 rounded-md border border-border bg-surface-overlay px-3 text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring ring-offset-2 ring-offset-surface-background"
+        onClick={() => {
+          setIsSettingsOpen(false);
+          onSignOut();
+        }}
+        type="button"
+      >
+        Sign out
+      </button>
+    </SettingsDialog>
+  );
+};
+
+/*
+ * Local agents need no Kilo account (SPEC D15), so their settings stay reachable
+ * before sign-in. The open state is local: the signed-in dialog's shared atom
+ * would otherwise open the full account settings right after sign-in.
+ */
+export const SignedOutHeaderActions = (): JSX.Element => {
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+
+  return (
+    <SettingsDialog isOpen={isSettingsOpen} setIsOpen={setIsSettingsOpen}>
+      <LocalAgentsSettings />
+    </SettingsDialog>
+  );
+};
+
+export const ShellHeader = ({ children }: { children?: ReactNode }): JSX.Element => (
   <div className="border-b border-border bg-surface-background px-4 py-3">
     <div className="flex min-w-0 items-center justify-between gap-3">
       <KiloLogo className="size-8 shrink-0 text-brand-primary" />
       <span className="sr-only">Kilo</span>
-      {auth === undefined ||
-      onOrganizationChange === undefined ||
-      onSignOut === undefined ? null : (
-        <HeaderActions
-          auth={auth}
-          beforeSettings={headerBeforeSettings}
-          onOrganizationChange={onOrganizationChange}
-          onSignOut={onSignOut}
-          organizationOptions={organizationOptions}
-          selectedOrganizationId={selectedOrganizationId}
-        />
-      )}
+      {children}
     </div>
   </div>
 );
 
-export const Shell = ({
-  auth,
-  children,
-  headerBeforeSettings,
-  onOrganizationChange,
-  onSignOut,
-  organizationOptions = emptyOrganizationOptions,
-  selectedOrganizationId = '',
-}: {
-  auth?: StoredAuth | undefined;
-  children: ReactNode;
-  headerBeforeSettings?: ReactNode;
-  onOrganizationChange?: ((organizationId: string) => void) | undefined;
-  onSignOut?: (() => void) | undefined;
-  organizationOptions?: KiloOrganizationOption[] | undefined;
-  selectedOrganizationId?: string | undefined;
-}): JSX.Element => (
+export const Shell = ({ children }: { children: ReactNode }): JSX.Element => (
   <main className="flex h-dvh min-h-0 flex-col overflow-hidden bg-surface-background text-foreground">
-    <Header
-      auth={auth}
-      headerBeforeSettings={headerBeforeSettings}
-      onOrganizationChange={onOrganizationChange}
-      onSignOut={onSignOut}
-      organizationOptions={organizationOptions}
-      selectedOrganizationId={selectedOrganizationId}
-    />
     {children}
   </main>
 );

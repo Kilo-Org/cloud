@@ -3,13 +3,29 @@ import type { User } from '@kilocode/db/schema';
 import type { MicrodollarUsageContext } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { LlmUsageQueueMessage } from '@kilocode/usage-contracts';
 
-jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {}, readDb: {} }));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  db: {
+    query: {
+      kilocode_users: {
+        findFirst: jest.fn(async () => ({
+          id: 'oauth/synthetic',
+          api_token_pepper: null,
+          blocked_at: null,
+          blocked_reason: null,
+          is_admin: false,
+          is_super_admin: false,
+        })),
+      },
+    },
+  },
+  readDb: {},
+}));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: jest.fn(),
 }));
-jest.mock('@kilocode/worker-utils/account-access', () => ({
-  ...jest.requireActual<object>('@kilocode/worker-utils/account-access'),
-  isOrganizationMember: jest.fn(),
+jest.mock('@kilocode/worker-utils/organization-membership', () => ({
+  ...jest.requireActual<object>('@kilocode/worker-utils/organization-membership'),
+  hasEffectiveOrganizationAccess: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/blacklist-domains-config', () => ({
   isEmailBlacklisted: async () => false,
@@ -27,15 +43,15 @@ jest.mock('@sentry/nextjs', () => ({
   captureMessage: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'synthetic-auth-secret',
+  NEXTAUTH_URL: 'http://localhost:3000',
   USAGE_INGEST_URL: 'https://synthetic.invalid/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-secret',
 }));
 
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import jwt from 'jsonwebtoken';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import {
   extractUsageContextInfo,
@@ -52,6 +68,7 @@ const user = {
   api_token_pepper: null,
   is_admin: false,
 } as User;
+const publishSecret = 'synthetic-secret';
 const send = jest
   .fn<Promise<void>, [LlmUsageQueueMessage, { contentType: 'json' }]>()
   .mockResolvedValue(undefined);
@@ -59,7 +76,11 @@ const send = jest
 const { handleFetch } = jest.requireActual<{
   handleFetch: (
     request: Request,
-    env: { USAGE_INGEST_PUBLISH_SECRET: string; USAGE_INGEST_QUEUE: { send: typeof send } }
+    env: {
+      STS_ENVIRONMENT: 'development';
+      USAGE_INGEST_PUBLISH_SECRET: string;
+      USAGE_INGEST_QUEUE: { send: typeof send };
+    }
   ) => Promise<Response>;
 }>('../../../../../services/usage-ingest/src/publish-usage');
 const provider = jest.fn();
@@ -78,15 +99,9 @@ const context: MicrodollarUsageContext = {
     http_x_vercel_ja4_digest: null,
     http_user_agent: null,
   },
-  promptInfo: {
-    user_prompt_prefix: 'synthetic',
-    system_prompt_prefix: '',
-    system_prompt_length: 0,
-  },
+  promptInfo: { system_prompt_kind: null },
   is_free: false,
-  custom_llm_pricing: null,
-  max_tokens: null,
-  has_middle_out_transform: null,
+  pricing: null,
   isStreaming: false,
   prior_microdollar_usage: 0,
   project_id: null,
@@ -105,16 +120,23 @@ const context: MicrodollarUsageContext = {
 };
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    NEXTAUTH_SECRET: 'synthetic-auth-secret',
+    USAGE_INGEST_PUBLISH_SECRET: publishSecret,
+  });
   jest.clearAllMocks();
   jest.mocked(findUserById).mockResolvedValue(user);
-  jest.mocked(isOrganizationMember).mockResolvedValue(true);
+  jest.mocked(db.query.kilocode_users.findFirst).mockResolvedValue(user);
+  jest.mocked(hasEffectiveOrganizationAccess).mockResolvedValue(true);
   send.mockClear();
   provider.mockClear();
   jest.spyOn(console, 'info').mockImplementation(() => {});
   jest.spyOn(console, 'warn').mockImplementation(() => {});
   jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) =>
     handleFetch(new Request(String(url), init), {
-      USAGE_INGEST_PUBLISH_SECRET: 'synthetic-secret',
+      STS_ENVIRONMENT: 'development',
+      USAGE_INGEST_PUBLISH_SECRET: publishSecret,
       USAGE_INGEST_QUEUE: { send },
     })
   );
@@ -132,7 +154,13 @@ async function authenticateThenPublish(
   extraHeaders: Record<string, string> = {}
 ) {
   const token = jwt.sign(
-    { ...extraClaims, kiloUserId: user.id, version: 3, organizationId: signedOrganization },
+    {
+      ...extraClaims,
+      kiloUserId: user.id,
+      version: 3,
+      apiTokenPepper: user.api_token_pepper,
+      organizationId: signedOrganization,
+    },
     validToken ? 'synthetic-auth-secret' : 'wrong-synthetic-secret',
     { algorithm: 'HS256', expiresIn: 60 }
   );
@@ -155,10 +183,8 @@ async function authenticateThenPublish(
       hasError: false,
       responseContent: '',
       inference_provider: 'synthetic',
-      upstream_id: null,
       finish_reason: 'stop',
       latency: null,
-      moderation_latency: null,
       generation_time: null,
       is_byok: false,
       streamed: false,
@@ -183,7 +209,7 @@ test.each(['', ' ', 'not-an-organization-id'])(
     expect(provider).not.toHaveBeenCalled();
     expect(globalThis.fetch).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
-    expect(isOrganizationMember).not.toHaveBeenCalled();
+    expect(hasEffectiveOrganizationAccess).not.toHaveBeenCalled();
   }
 );
 
@@ -203,16 +229,18 @@ test.each([undefined, organizationId])(
         kilo_user_id: user.id,
         cost: 123,
       },
-      metadata: { user_prompt_prefix: header ? null : 'synthetic' },
     });
     if (header)
-      expect(isOrganizationMember).toHaveBeenCalledWith(expect.anything(), header, user.id);
-    else expect(isOrganizationMember).not.toHaveBeenCalled();
+      expect(hasEffectiveOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
+        kiloUserId: user.id,
+        organizationId: header,
+      });
+    else expect(hasEffectiveOrganizationAccess).not.toHaveBeenCalled();
   }
 );
 
 test('a valid organization ID still requires membership', async () => {
-  jest.mocked(isOrganizationMember).mockResolvedValue(false);
+  jest.mocked(hasEffectiveOrganizationAccess).mockResolvedValue(false);
   const result = await authenticateThenPublish(organizationId);
   expect(result.auth.authFailedResponse?.status).toBe(403);
   expect(provider).not.toHaveBeenCalled();
@@ -223,7 +251,10 @@ test('a signed organization takes precedence over an empty mutable header', asyn
   const result = await authenticateThenPublish('', organizationId);
   expect(result.publication).toEqual({ kind: 'accepted' });
   expect(send.mock.calls[0][0]).toMatchObject({ core: { organization_id: organizationId } });
-  expect(isOrganizationMember).toHaveBeenCalledWith(expect.anything(), organizationId, user.id);
+  expect(hasEffectiveOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
+    kiloUserId: user.id,
+    organizationId,
+  });
 });
 
 test('an empty signed organization cannot downgrade to a valid header or personal context', async () => {
@@ -242,7 +273,9 @@ test('invalid credentials retain precedence over malformed organization context'
 });
 
 test('blocked accounts retain precedence over malformed organization context', async () => {
-  jest.mocked(findUserById).mockResolvedValue({ ...user, blocked_reason: 'synthetic-block' });
+  const blocked = { ...user, blocked_reason: 'synthetic-block' };
+  jest.mocked(findUserById).mockResolvedValue(blocked);
+  jest.mocked(db.query.kilocode_users.findFirst).mockResolvedValue(blocked);
   const result = await authenticateThenPublish('');
   expect(result.auth.authFailedResponse?.status).toBe(403);
   expect(provider).not.toHaveBeenCalled();
@@ -253,20 +286,29 @@ test('a signed organization is retained when the mutable header is absent', asyn
   const result = await authenticateThenPublish(undefined, organizationId);
   expect(result.publication).toEqual({ kind: 'accepted' });
   expect(send.mock.calls[0][0]).toMatchObject({ core: { organization_id: organizationId } });
-  expect(isOrganizationMember).toHaveBeenCalledWith(expect.anything(), organizationId, user.id);
+  expect(hasEffectiveOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
+    kiloUserId: user.id,
+    organizationId,
+  });
 });
 
 test('ingress still rejects a malformed organization identity without enqueueing', async () => {
-  await authenticateThenPublish(organizationId);
+  const { publication } = await authenticateThenPublish(organizationId);
+  expect(publication).toEqual({ kind: 'accepted' });
+  expect(send).toHaveBeenCalledTimes(1);
   const [payload] = send.mock.calls[0];
   send.mockClear();
   const response = await handleFetch(
     new Request('https://synthetic.invalid/usage', {
       method: 'POST',
-      headers: { Authorization: 'Bearer synthetic-secret', 'Content-Type': 'application/json' },
+      headers: { Authorization: `Bearer ${publishSecret}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...payload, core: { ...payload.core, organization_id: '' } }),
     }),
-    { USAGE_INGEST_PUBLISH_SECRET: 'synthetic-secret', USAGE_INGEST_QUEUE: { send } }
+    {
+      STS_ENVIRONMENT: 'development',
+      USAGE_INGEST_PUBLISH_SECRET: publishSecret,
+      USAGE_INGEST_QUEUE: { send },
+    }
   );
   expect(response.status).toBe(400);
   expect(send).not.toHaveBeenCalled();
@@ -300,7 +342,9 @@ test('unrelated nonempty malformed organization context retains baseline anonymo
 });
 
 test('a refused request is rejected during admission', async () => {
-  jest.mocked(findUserById).mockResolvedValue({ ...user, blocked_reason: 'synthetic-block' });
+  const blocked = { ...user, blocked_reason: 'synthetic-block' };
+  jest.mocked(findUserById).mockResolvedValue(blocked);
+  jest.mocked(db.query.kilocode_users.findFirst).mockResolvedValue(blocked);
   const result = await authenticateThenPublish('', undefined, true, true);
   expect(result.auth.authFailedResponse?.status).toBe(403);
   expect(result.auth.authorizationRefused).toBe(true);

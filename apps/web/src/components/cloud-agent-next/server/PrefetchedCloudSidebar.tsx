@@ -3,15 +3,14 @@ import type { ReactNode } from 'react';
 import * as Sentry from '@sentry/nextjs';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
-import pLimit from 'p-limit';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { rootRouter } from '@/routers/root-router';
 import {
   createdOnPlatformForFilter,
   sidebarListInput,
+  sidebarUserQueryKey,
   sidebarWorkspaceListInput,
   workspaceFoldersQueryKey,
-  sidebarWorktreeDetailsBatches,
 } from '../hooks/sidebar-queries';
 import { DEFAULT_SIDEBAR_PREFERENCES } from '../sidebar-preferences';
 import type { SidebarPreferences } from '../sidebar-preferences';
@@ -68,36 +67,27 @@ async function prefetchSidebar(
     gitUrl: projectFilter.length > 0 ? projectFilter : undefined,
   };
   const foldersOptions = trpc.workspaceFolders.list.queryOptions({ organizationId });
-  const [list, , workspaceList] = await Promise.all([
-    queryClient.query(
-      trpc.cliSessionsV2.list.queryOptions(sidebarListInput({ updatedSince, ...filters }))
-    ),
+  const listOptions = trpc.cliSessionsV2.list.queryOptions(
+    sidebarListInput({ updatedSince, ...filters })
+  );
+  const workspacesOptions = trpc.cliSessionsV2.listWorkspaces.infiniteQueryOptions(
+    sidebarWorkspaceListInput(filters),
+    { getNextPageParam: lastPage => lastPage.nextCursor ?? undefined }
+  );
+  await Promise.all([
+    queryClient.query({
+      ...listOptions,
+      queryKey: sidebarUserQueryKey(listOptions.queryKey, userId),
+    }),
     queryClient.query({
       ...foldersOptions,
       queryKey: workspaceFoldersQueryKey(foldersOptions.queryKey, userId),
     }),
     queryClient
-      .fetchInfiniteQuery(
-        trpc.cliSessionsV2.listWorkspaces.infiniteQueryOptions(sidebarWorkspaceListInput(filters), {
-          getNextPageParam: lastPage => lastPage.nextCursor ?? undefined,
-        })
-      )
-      .catch(() => undefined),
-    queryClient.query(trpc.cloudAgentSettings.getWorkspaceOrder.queryOptions()),
-  ]);
-  const limit = pLimit(4);
-  const sessions = list?.cliSessions ?? [];
-  await Promise.all(
-    sidebarWorktreeDetailsBatches(
-      sessions.map(session => session.cloud_agent_worktree_id),
-      workspaceList?.pages.flatMap(page => page.workspaces) ?? []
-    ).map(worktreeIds =>
-      limit(() => {
-        if (Date.now() >= deadlineAt) return;
-        return queryClient
-          .query(trpc.cliSessionsV2.worktreeDetails.queryOptions({ worktreeIds, organizationId }))
-          .catch(() => undefined);
+      .fetchInfiniteQuery({
+        ...workspacesOptions,
+        queryKey: sidebarUserQueryKey(workspacesOptions.queryKey, userId),
       })
-    )
-  );
+      .catch(() => undefined),
+  ]);
 }

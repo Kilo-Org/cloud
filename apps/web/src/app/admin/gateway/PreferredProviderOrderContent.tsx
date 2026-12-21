@@ -12,11 +12,11 @@ import { Input } from '@/components/ui/input';
 import {
   PreferredProviderOrderConfigSchema,
   type PreferredProviderOrderConfig,
+  type PreferredProviderOrderRule,
 } from '@kilocode/db/schema-types';
 import {
   EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG,
   findPreferredProviderOrderRuleIndex,
-  resolvePreferredProviderOrder,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
 import { ProviderOrderRoutingDiagram } from '@/app/admin/gateway/ProviderOrderRoutingDiagram';
 import { deepStrict } from '@/lib/zod/deep-strict';
@@ -42,13 +42,16 @@ function parseConfig(json: string): { config: PreferredProviderOrderConfig } | {
   return { config: result.data };
 }
 
-function PreviewResult({ providers }: { providers: string[] }) {
-  if (providers.length === 0) {
-    return <>No preferred provider order; the gateway leaves provider selection to upstream.</>;
+function PreviewResult({ rule }: { rule: PreferredProviderOrderRule | undefined }) {
+  if (!rule) {
+    return <>No rule matches this model. The gateway has no provider preference.</>;
   }
   return (
     <>
-      Preferred order: <code>{providers.join(' → ')}</code>
+      Preferred order: <code>{rule.providers.join(' → ')}</code>
+      {rule.note && (
+        <span className="block whitespace-pre-wrap wrap-anywhere">Note: {rule.note}</span>
+      )}
     </>
   );
 }
@@ -57,12 +60,16 @@ function RoutingCard({ json, source }: { json: string; source: 'stored' | 'none'
   const [model, setModel] = useState('');
   const trimmed = model.trim();
   const parsed = useMemo(() => parseConfig(json), [json]);
+  const matchedRuleIndex =
+    trimmed && 'config' in parsed
+      ? findPreferredProviderOrderRuleIndex(parsed.config, trimmed)
+      : null;
 
   return (
     <Card>
       <CardHeader>
         <div className="flex items-center justify-between gap-3">
-          <CardTitle>Current routing</CardTitle>
+          <CardTitle>Routing preview</CardTitle>
           <Badge variant={source === 'unsaved' ? 'beta' : 'secondary'}>
             {source === 'stored' && 'Stored configuration'}
             {source === 'none' && 'No configuration'}
@@ -70,14 +77,13 @@ function RoutingCard({ json, source }: { json: string; source: 'stored' | 'none'
           </Badge>
         </div>
         <CardDescription>
-          The first rule whose substrings match the requested model ID sets the provider order.
-          Enter a model ID to highlight the rule it matches.
+          Enter a model ID to see which providers the gateway will try first.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         <div className="flex flex-col gap-2">
           <label htmlFor="provider-order-preview" className="text-sm font-medium">
-            Preview a model ID
+            Model ID
           </label>
           <Input
             id="provider-order-preview"
@@ -86,21 +92,16 @@ function RoutingCard({ json, source }: { json: string; source: 'stored' | 'none'
             placeholder="anthropic/claude-sonnet-4.5"
             className="max-w-md font-mono"
           />
-          {trimmed && 'config' in parsed && (
+          {matchedRuleIndex !== null && 'config' in parsed && (
             <p className="text-muted-foreground text-sm" aria-live="polite">
-              <PreviewResult providers={resolvePreferredProviderOrder(parsed.config, trimmed)} />
+              <PreviewResult rule={parsed.config.rules[matchedRuleIndex]} />
             </p>
           )}
         </div>
         {'error' in parsed ? (
           <p className="text-muted-foreground text-sm">Fix the JSON to see the routing.</p>
         ) : (
-          <ProviderOrderRoutingDiagram
-            config={parsed.config}
-            matchedRuleIndex={
-              trimmed ? findPreferredProviderOrderRuleIndex(parsed.config, trimmed) : null
-            }
-          />
+          <ProviderOrderRoutingDiagram config={parsed.config} matchedRuleIndex={matchedRuleIndex} />
         )}
       </CardContent>
     </Card>
@@ -165,19 +166,18 @@ export function PreferredProviderOrderContent() {
     <div className="grid w-full gap-6 xl:grid-cols-2 xl:items-start">
       <Card>
         <CardHeader>
-          <CardTitle>Provider Order</CardTitle>
+          <CardTitle>Provider order</CardTitle>
           <CardDescription>
-            Sets <code>provider.order</code> on non-BYOK OpenRouter and Vercel requests that do not
-            send one. A rule matches when the model ID contains any <code>includes</code> substring
-            and no <code>excludes</code> substring; the first match wins. Its first provider also
-            sets the catalog price. Use OpenRouter provider slugs, optionally with an endpoint
-            variant such as <code>minimax/fp8</code>. Changes apply within about a minute.
+            Choose which providers the gateway tries first for each model. The first matching rule
+            sets the default order, and the catalog shows the price of the first available provider
+            in that order. Requests that use a customer’s own API key or specify a provider order
+            skip these rules. Changes take effect within about a minute.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           {!hasStoredConfig && (
             <p className="text-muted-foreground text-sm">
-              No configuration stored. The gateway sets no provider order.
+              No rules saved. The gateway has no provider preference.
             </p>
           )}
           <div className="border-input overflow-hidden rounded-md border">

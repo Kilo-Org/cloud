@@ -1,46 +1,27 @@
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
-import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
+import { readDedicatedOrNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 
 type StreamTicketCommon = {
   userId: string;
   kiloSessionId?: string;
   organizationId?: string;
-  ptyId?: string;
+  /** The verified UTS grant (`sid`) behind a mobile UTS bearer, when present. */
+  utsGrantId?: string;
+  utsGrantIssuedAt?: number;
+  utsGrantExpiresAt?: number;
+  utsGrantKid?: string;
 };
 
-export type StreamTicketPayload =
-  | (StreamTicketCommon & {
-      purpose?: 'stream' | 'terminal';
-      cloudAgentSessionId: string;
-    })
-  | (StreamTicketCommon & {
-      purpose: 'preview';
-      port: number;
-    } & PreviewTarget);
+export type StreamTicketPayload = StreamTicketCommon & {
+  purpose?: 'stream';
+  cloudAgentSessionId: string;
+};
 
-type WorktreePreviewTarget = Extract<PreviewTarget, { worktreeId: string }>;
-
-function isWorktreePreviewTarget(target: PreviewTarget): target is WorktreePreviewTarget {
-  return target.worktreeId !== undefined;
-}
-
-function audienceForPurpose(purpose: StreamTicketPayload['purpose']): string {
-  switch (purpose ?? 'stream') {
-    case 'stream':
-      return 'cloud-agent-stream';
-    case 'terminal':
-      return 'cloud-agent-terminal';
-    case 'preview':
-      return 'cloud-agent-preview';
-  }
-}
-
-export function signStreamTicket(
+export async function signStreamTicket(
   payload: StreamTicketPayload,
   expiresInSeconds = 60
-): { ticket: string; expiresAt: number } {
+): Promise<{ ticket: string; expiresAt: number }> {
   // `jsonwebtoken` derives `exp` from a payload `iat`; one clock reading keeps
   // the returned `expiresAt` equal to the token `exp` across a second boundary.
   const issuedAt = Math.floor(Date.now() / 1000);
@@ -53,44 +34,13 @@ export function signStreamTicket(
       iat: issuedAt,
       nonce: crypto.randomUUID(),
     },
-    NEXTAUTH_SECRET,
+    await readDedicatedOrNextAuthSecret('CLOUD_AGENT_STREAM_TICKET_SECRET'),
     {
-      algorithm: 'HS256',
+      algorithm: 'HS384',
       expiresIn: expiresInSeconds,
-      audience: audienceForPurpose(payload.purpose),
+      audience: 'cloud-agent-stream',
     }
   );
 
   return { ticket, expiresAt };
-}
-
-const PREVIEW_TICKET_TTL_SECONDS = 60;
-
-/**
- * Mints the short-lived entry ticket for the preview host. The preview TTL and
- * audience are owned here so both routers mint identically; the caller builds
- * the entry URL from the returned ticket. The Worker consumes its nonce at the
- * preview host entry, so each ticket opens one preview session.
- */
-export function signPreviewTicket(
-  params: {
-    userId: string;
-    port: number;
-    organizationId?: string;
-  } & PreviewTarget
-): { ticket: string; expiresAt: number } {
-  const target = isWorktreePreviewTarget(params)
-    ? { worktreeId: params.worktreeId }
-    : { cloudAgentSessionId: params.cloudAgentSessionId };
-
-  return signStreamTicket(
-    {
-      purpose: 'preview',
-      userId: params.userId,
-      ...target,
-      port: params.port,
-      ...(params.organizationId !== undefined ? { organizationId: params.organizationId } : {}),
-    },
-    PREVIEW_TICKET_TTL_SECONDS
-  );
 }

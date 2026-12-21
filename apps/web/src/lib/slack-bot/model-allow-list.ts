@@ -36,7 +36,6 @@ export async function getDefaultAllowedModel(
     policy ?? (await resolveOrganizationDefaultModelPolicy({ organizationId }));
   const isUnrestricted =
     resolvedPolicy.memberGrant.mode === 'unrestricted' &&
-    resolvedPolicy.organizationModelDenyList.length === 0 &&
     !resolvedPolicy.organizationProviderCeiling;
   if (isUnrestricted) {
     return globalDefault;

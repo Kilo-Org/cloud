@@ -1,9 +1,14 @@
-import { cloud_agent_user_settings } from '@kilocode/db/schema';
+import {
+  cloud_agent_user_settings,
+  type CloudAgentBuiltinAgentOverrides,
+} from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import type { ProfileDatabase } from './types';
 import {
   BuiltinAgentSettingsSchema,
+  mergeBuiltinAgentSettingsPreservingUnknown,
   normalizeBuiltinAgentSettings,
+  parsePersistedBuiltinAgentSettings,
   type BuiltinAgentSettings,
 } from './builtin-agents';
 
@@ -16,7 +21,7 @@ export async function getBuiltinAgentSettings(
     .from(cloud_agent_user_settings)
     .where(eq(cloud_agent_user_settings.kilo_user_id, userId))
     .limit(1);
-  return BuiltinAgentSettingsSchema.parse(row?.agents ?? {});
+  return parsePersistedBuiltinAgentSettings(row?.agents ?? {});
 }
 
 export async function setBuiltinAgentSettings(
@@ -24,7 +29,16 @@ export async function setBuiltinAgentSettings(
   userId: string,
   settings: BuiltinAgentSettings
 ): Promise<BuiltinAgentSettings> {
-  const agents = normalizeBuiltinAgentSettings(BuiltinAgentSettingsSchema.parse(settings));
+  const normalized = normalizeBuiltinAgentSettings(BuiltinAgentSettingsSchema.parse(settings));
+  const [row] = await db
+    .select({ agents: cloud_agent_user_settings.builtin_agents })
+    .from(cloud_agent_user_settings)
+    .where(eq(cloud_agent_user_settings.kilo_user_id, userId))
+    .limit(1);
+  const agents = mergeBuiltinAgentSettingsPreservingUnknown(
+    row?.agents,
+    normalized
+  ) as CloudAgentBuiltinAgentOverrides;
   await db
     .insert(cloud_agent_user_settings)
     .values({ kilo_user_id: userId, builtin_agents: agents })
@@ -32,5 +46,5 @@ export async function setBuiltinAgentSettings(
       target: cloud_agent_user_settings.kilo_user_id,
       set: { builtin_agents: agents },
     });
-  return agents;
+  return normalized;
 }

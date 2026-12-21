@@ -32,8 +32,9 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
 import {
-  sandboxAllocationSchema,
+  SELECTABLE_SANDBOX_ALLOCATIONS,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
@@ -44,7 +45,11 @@ import {
   DRIVER_USER_EMAIL_SUFFIX,
 } from './auth.js';
 import { DEFAULT_CONFIG, type ApiVersion, type DriverConfig } from './client.js';
-import { bootstrapDeployedProfile, fetchStreamTicket, type DeployedAuth } from './deployed-auth.js';
+import {
+  bootstrapDeployedProfile,
+  createControlTokenProvider,
+  fetchStreamTicket,
+} from './deployed-auth.js';
 import type { LifecycleResult } from './lifecycle.js';
 import {
   runSharedScenario,
@@ -155,7 +160,7 @@ function printUsage(): void {
   console.error('  per-turn deadline for cold-hot');
   console.error('');
   console.error(
-    '--allocation=<key>  explicit allocation (e.g. vercel-small, cloudflare-containers-standard-4)'
+    '--allocation=<key>  explicit allocation (e.g. aws-ec2-4g, cloudflare-containers-standard-4)'
   );
   console.error(
     '  run a scenario that observes the sandbox, e.g. `cold`, under E2E_PROFILE=local-http or deployed and the unified API'
@@ -201,7 +206,7 @@ export function parseArgs(argv: string[]): {
     }
     if (arg.startsWith('--allocation=')) {
       const value = arg.slice('--allocation='.length);
-      const parsed = sandboxAllocationSchema.safeParse(value);
+      const parsed = z.enum(SELECTABLE_SANDBOX_ALLOCATIONS).safeParse(value);
       if (!parsed.success) {
         console.error(`invalid --allocation value: ${value}`);
         return null;
@@ -380,6 +385,7 @@ async function runLocal(parsed: ParsedArgs): Promise<void> {
   loadRepoEnvFiles(SERVICE_PACKAGE_DIR);
   const devVars = loadDevVars(SERVICE_PACKAGE_DIR);
   const seededEmail = process.env.E2E_USER_EMAIL?.trim();
+  const kilocodeOrganizationId = z.uuid().optional().parse(process.env.E2E_ORG_ID);
   // Parallel matrix children start in the same millisecond, so the clock alone
   // collides on the unique email.
   const email =
@@ -398,6 +404,7 @@ async function runLocal(parsed: ParsedArgs): Promise<void> {
   const config: DriverConfig = {
     ...DEFAULT_CONFIG,
     user,
+    kilocodeOrganizationId,
     nextAuthSecret: devVars.NEXTAUTH_SECRET ?? '',
     internalApiSecret: devVars.INTERNAL_API_SECRET,
     workerUrl: process.env.WORKER_URL ?? DEFAULT_CONFIG.workerUrl,
@@ -424,26 +431,33 @@ async function runLocal(parsed: ParsedArgs): Promise<void> {
 
 type DeployedProfileEnv = ReturnType<typeof bootstrapDeployedProfile>;
 
+type HttpProfile = 'local-http' | 'deployed';
+
 /**
- * `E2E_PROFILE=local-http`: the local Worker and its public tunnels, driven with the
- * deployed-style auth composition (a real personal token plus backend stream
- * tickets) and the HTTP-only capability set. There is no Docker fallback, so it
- * dispatches only from `SHARED_SCENARIOS`.
+ * Shared driver for the HTTP-only profiles (`local-http` and `deployed`). Both
+ * use the deployed-style auth composition (a real personal token plus backend
+ * stream tickets) and dispatch only from `SHARED_SCENARIOS`; they differ only
+ * in their scenario-lookup error copy and scenario environment factory.
  */
-async function runLocalHttp(parsed: ParsedArgs): Promise<void> {
+async function runHttpProfile(parsed: ParsedArgs, profile: HttpProfile): Promise<void> {
   const { lifecycle, conversation, verbose, timeoutMs, allocation } = parsed;
   const definition = SHARED_SCENARIOS[lifecycle];
   if (!definition) {
-    console.error(
-      `${lifecycle} is not a shared scenario; the local-http profile supports: ` +
-        Object.keys(SHARED_SCENARIOS).join(', ')
-    );
+    if (profile === 'local-http') {
+      console.error(
+        `${lifecycle} is not a shared scenario; the local-http profile supports: ` +
+          Object.keys(SHARED_SCENARIOS).join(', ')
+      );
+    } else {
+      console.error(`Unknown lifecycle: ${lifecycle}`);
+      printUsage();
+    }
     process.exit(2);
   }
   const api = requireScenarioApi(definition, parsed.api);
   if (parsed.api === 'legacy' && definition.defaultApi !== 'legacy') {
     console.error(
-      'The local-http profile supports the unified API only; rerun without --api=legacy. ' +
+      `The ${profile} profile supports the unified API only; rerun without --api=legacy. ` +
         '(Scenarios that pin the legacy prepare flow select it themselves.)'
     );
     process.exit(2);
@@ -454,31 +468,50 @@ async function runLocalHttp(parsed: ParsedArgs): Promise<void> {
     process.exit(2);
   }
 
-  const env = bootstrapDeployedProfile();
-  const auth = env.auth;
   const config = {
-    ...buildDeployedConfig(env, auth, {
-      ...(process.env.E2E_GIT_URL ? { gitUrl: process.env.E2E_GIT_URL } : {}),
-      ...(process.env.E2E_MODEL ? { model: process.env.E2E_MODEL } : {}),
+    ...buildDeployedConfig(bootstrapDeployedProfile(), {
+      gitUrl: process.env.E2E_GIT_URL,
+      model: process.env.E2E_MODEL,
     }),
     ...(allocation === undefined ? {} : { sandboxAllocation: allocation }),
   };
+  await config.getBearerToken();
+
+  const shareSurface = {
+    surfaceUrl: config.workerUrl,
+    getBearerToken: config.getBearerToken,
+    internalApiSecret: config.internalApiSecret,
+    ...(allocation === undefined ? {} : { expectedAllocation: allocation }),
+  };
+  const env =
+    profile === 'local-http'
+      ? createLocalHttpScenarioEnvironment({
+          ...shareSurface,
+          credentialContainmentEnabled: credentialContainmentEnabled(
+            loadDevVars(SERVICE_PACKAGE_DIR)
+          ),
+        })
+      : createDeployedScenarioEnvironment(shareSurface);
 
   const result = await runSharedScenario(definition, {
     config,
     conversation,
     api,
-    env: createLocalHttpScenarioEnvironment({
-      surfaceUrl: config.workerUrl,
-      bearerToken: auth.token,
-      internalApiSecret: config.internalApiSecret,
-      credentialContainmentEnabled: credentialContainmentEnabled(loadDevVars(SERVICE_PACKAGE_DIR)),
-      ...(allocation === undefined ? {} : { expectedAllocation: allocation }),
-    }),
+    env,
     ...timeoutRequestArgs(definition, timeoutMs),
   });
   printResult(result, { verbose });
   process.exit(exitCodeFor(result));
+}
+
+/**
+ * `E2E_PROFILE=local-http`: the local Worker and its public tunnels, driven with the
+ * deployed-style auth composition (a real personal token plus backend stream
+ * tickets) and the HTTP-only capability set. There is no Docker fallback, so it
+ * dispatches only from `SHARED_SCENARIOS`.
+ */
+async function runLocalHttp(parsed: ParsedArgs): Promise<void> {
+  await runHttpProfile(parsed, 'local-http');
 }
 
 /**
@@ -490,79 +523,37 @@ async function runLocalHttp(parsed: ParsedArgs): Promise<void> {
  */
 export function buildDeployedConfig(
   env: DeployedProfileEnv,
-  auth: DeployedAuth,
-  overrides: { gitUrl?: string; model?: string } = {}
-): DriverConfig {
+  overrides: { gitUrl?: string | undefined; model?: string | undefined } = {}
+) {
+  const { backendUrl, auth } = env;
+  const controlTokens = createControlTokenProvider({ backendUrl, sourceToken: auth.token });
   return {
-    ...DEFAULT_CONFIG,
     user: {
       id: auth.identity.userId,
       ...(auth.identity.email === undefined ? {} : { email: auth.identity.email }),
     },
-    bearerToken: auth.token,
-    fetchStreamTicket: sessionId =>
-      fetchStreamTicket({ backendUrl: env.backendUrl, token: auth.token, sessionId }),
+    getBearerToken: controlTokens.getToken,
+    fetchStreamTicket: (sessionId: string) =>
+      fetchStreamTicket({ backendUrl, token: auth.token, sessionId }),
     skipBalanceCheck: true,
     workerUrl: env.workerUrl,
     internalApiSecret: env.e2eInternalApiSecret,
     fakeLlmUrl: env.fakeLlmUrl,
-    gitUrl: overrides.gitUrl ?? DEFAULT_CONFIG.gitUrl,
-    model: overrides.model ?? DEFAULT_CONFIG.model,
-  };
+    // An empty environment value means unset, exactly as the base callers
+    // filtered it out; only a non-empty override replaces the default.
+    gitUrl: overrides.gitUrl || DEFAULT_CONFIG.gitUrl,
+    model: overrides.model || DEFAULT_CONFIG.model,
+  } satisfies DriverConfig;
 }
 
 /**
  * Deployed profile. Never loads `.dev.vars`/root env files, never touches
- * Postgres, and never mints JWTs or stream tickets: it authenticates with a
- * real personal API token from the auth file and fetches tickets from the live
- * backend. It dispatches only from `SHARED_SCENARIOS`.
+ * Postgres, and never mints JWTs or stream tickets: it exchanges a real
+ * personal API token for short-lived control tokens and fetches tickets from
+ * the live backend. It dispatches only from `SHARED_SCENARIOS`.
  */
 async function runDeployed(parsed: ParsedArgs): Promise<void> {
-  const { lifecycle, conversation, verbose, timeoutMs, allocation } = parsed;
-  const definition = SHARED_SCENARIOS[lifecycle];
-  if (!definition) {
-    console.error(`Unknown lifecycle: ${lifecycle}`);
-    printUsage();
-    process.exit(2);
-  }
-  const api = requireScenarioApi(definition, parsed.api);
-  if (parsed.api === 'legacy' && definition.defaultApi !== 'legacy') {
-    console.error(
-      'The deployed profile supports the unified API only; rerun without --api=legacy. ' +
-        '(Scenarios that pin the legacy prepare flow select it themselves.)'
-    );
-    process.exit(2);
-  }
-  const apiError = explicitAllocationApiError({ allocation, api });
-  if (apiError) {
-    console.error(apiError);
-    process.exit(2);
-  }
-
-  const env = bootstrapDeployedProfile();
-  const auth = env.auth;
-  const config = {
-    ...buildDeployedConfig(env, auth, {
-      ...(process.env.E2E_GIT_URL ? { gitUrl: process.env.E2E_GIT_URL } : {}),
-      ...(process.env.E2E_MODEL ? { model: process.env.E2E_MODEL } : {}),
-    }),
-    ...(allocation === undefined ? {} : { sandboxAllocation: allocation }),
-  };
-
-  const result = await runSharedScenario(definition, {
-    config,
-    conversation,
-    api,
-    env: createDeployedScenarioEnvironment({
-      surfaceUrl: config.workerUrl,
-      bearerToken: auth.token,
-      internalApiSecret: config.internalApiSecret,
-      ...(allocation === undefined ? {} : { expectedAllocation: allocation }),
-    }),
-    ...timeoutRequestArgs(definition, timeoutMs),
-  });
-  printResult(result, { verbose });
-  process.exit(exitCodeFor(result));
+  await runHttpProfile(parsed, 'deployed');
 }
 
 async function main(): Promise<void> {

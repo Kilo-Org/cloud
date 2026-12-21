@@ -2,8 +2,8 @@ import Stripe from 'stripe';
 import { randomUUID } from 'crypto';
 
 // Mock stripe-client before importing handleUpdateSeatCount
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     subscriptions: {
       retrieve: jest.fn(),
       update: jest.fn(),
@@ -12,8 +12,9 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
       retrieve: jest.fn(),
       pay: jest.fn(),
     },
-  },
-}));
+  };
+  return { client, getStripeClient: async () => client };
+});
 
 jest.mock('@/lib/kilo-pass-org/stripe-adapter', () => ({
   handleOrganizationKiloPassInvoicePaid: jest.fn().mockResolvedValue(true),
@@ -29,9 +30,10 @@ jest.mock('@/lib/organizations/organization-seats', () => ({
 }));
 
 import { handleUpdateSeatCount, KNOWN_SEAT_PRICE_IDS } from './stripe';
-import { client } from '@kilocode/web-shared/lib/stripe-client';
 import { STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID } from '@kilocode/web-shared/lib/config.server';
 import { handleOrganizationKiloPassInvoicePaid } from '@/lib/kilo-pass-org/stripe-adapter';
+
+const { client } = jest.requireMock<{ client: Stripe }>('@kilocode/web-shared/lib/stripe-client');
 
 // Get references to the mocked functions after import
 const mockSubscriptionsRetrieve = client.subscriptions.retrieve as jest.Mock;

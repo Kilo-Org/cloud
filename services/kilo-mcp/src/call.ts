@@ -15,6 +15,7 @@ import {
 } from '../../../packages/worker-utils/src/environment-setup-authority';
 import { ORGANIZATION_ID_HEADER } from './auth';
 import { isGuardedRow, suggestSimilarPaths } from './search';
+import { JSON_RPC_ERROR_CODES } from './json-rpc-codes';
 import {
   cloudAgentAuthorityInputSchema,
   cloudAgentAuthorityProcedureKind,
@@ -33,9 +34,7 @@ import { isMcpDelegatedReadPath, MCP_ORG_PENDING_INTERACTIONS_PATH } from './uts
 import { traceHeaders, type TraceContext } from './trace';
 import { createToolSchemaCache } from './tool-schema-cache';
 
-/** JSON-RPC error codes (see https://www.jsonrpc.org/specification). */
-const INVALID_PARAMS = -32602;
-const INTERNAL_ERROR = -32000;
+const { INVALID_PARAMS, INTERNAL_ERROR, UNAUTHORIZED } = JSON_RPC_ERROR_CODES;
 
 const PreDispatchUnavailableSchema = z.object({
   error: z.object({
@@ -727,7 +726,7 @@ async function fetchCatalogCallAfterAuthority(options: {
         allowed = row.kind === 'query' && isMcpDelegatedReadPath(row.path) && input === undefined;
     }
     if (!allowed || isGuardedRow(row)) {
-      throw new JsonRpcFailure(-32001, 'This connection cannot call that procedure.');
+      throw new JsonRpcFailure(UNAUTHORIZED, 'This connection cannot call that procedure.');
     }
   }
   const path = row.path;

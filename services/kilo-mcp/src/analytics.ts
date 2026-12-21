@@ -17,6 +17,7 @@
  */
 import { tokenize } from './search';
 import { JsonRpcFailure } from './types';
+import { JSON_RPC_ERROR_CODES } from './json-rpc-codes';
 
 const POSTHOG_CAPTURE_URL = 'https://us.i.posthog.com/i/v0/e/';
 const POSTHOG_TIMEOUT_MS = 5_000;
@@ -340,9 +341,6 @@ export function queryShape(query: string): QueryShape {
   return { queryTokenCount, queryCharBucket };
 }
 
-const INVALID_PARAMS = -32602;
-const INTERNAL_ERROR = -32000;
-
 /**
  * Classify a tool failure into an allowlisted error class. Message content is
  * inspected, never emitted; the returned class is what reaches analytics (a
@@ -350,7 +348,10 @@ const INTERNAL_ERROR = -32000;
  */
 export function classifyToolError(error: unknown): string {
   if (error instanceof JsonRpcFailure) {
-    if (error.code === INVALID_PARAMS && error.message.startsWith('Unknown path')) {
+    if (
+      error.code === JSON_RPC_ERROR_CODES.INVALID_PARAMS &&
+      error.message.startsWith('Unknown path')
+    ) {
       return 'unknown_path';
     }
     if (error.message.includes('published schema')) {
@@ -359,18 +360,21 @@ export function classifyToolError(error: unknown): string {
     if (error.message.includes('Unknown tool')) {
       return 'unknown_tool';
     }
-    if (error.code === INTERNAL_ERROR && error.data?.['retryable'] === true) {
+    if (error.code === JSON_RPC_ERROR_CODES.INTERNAL_ERROR && error.data?.['retryable'] === true) {
       return 'upstream_unreachable';
     }
-    if (error.code === INTERNAL_ERROR && error.data?.['ambiguous'] === true) {
+    if (error.code === JSON_RPC_ERROR_CODES.INTERNAL_ERROR && error.data?.['ambiguous'] === true) {
       // A write whose outcome is unknown is not a plain internal error: the
       // agent was told to check the current state, not to retry.
       return 'upstream_unreachable_ambiguous';
     }
-    if (error.code === INTERNAL_ERROR && typeof error.data?.['trpcCode'] === 'string') {
+    if (
+      error.code === JSON_RPC_ERROR_CODES.INTERNAL_ERROR &&
+      typeof error.data?.['trpcCode'] === 'string'
+    ) {
       return 'upstream_error';
     }
-    if (error.code === INTERNAL_ERROR) {
+    if (error.code === JSON_RPC_ERROR_CODES.INTERNAL_ERROR) {
       return 'internal_error';
     }
     return 'invalid_params';

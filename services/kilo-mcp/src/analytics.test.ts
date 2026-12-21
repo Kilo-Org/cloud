@@ -20,6 +20,7 @@ import type {
   McpAnalyticsEvent,
   SearchPerformedInput,
 } from './analytics';
+import { JSON_RPC_ERROR_CODES } from './json-rpc-codes';
 import { JsonRpcFailure } from './types';
 
 const identity: AnalyticsIdentity = { kiloUserId: 'user-123', organizationId: 'org-123' };
@@ -369,9 +370,13 @@ describe('classifyToolError', () => {
   it('classifies an unknown catalog path', () => {
     expect(
       classifyToolError(
-        new JsonRpcFailure(-32602, 'Unknown path "nope.missing". The call tool only accepts ...', {
-          path: 'nope.missing',
-        })
+        new JsonRpcFailure(
+          JSON_RPC_ERROR_CODES.INVALID_PARAMS,
+          'Unknown path "nope.missing". The call tool only accepts ...',
+          {
+            path: 'nope.missing',
+          }
+        )
       )
     ).toBe('unknown_path');
   });
@@ -380,7 +385,7 @@ describe('classifyToolError', () => {
     expect(
       classifyToolError(
         new JsonRpcFailure(
-          -32602,
+          JSON_RPC_ERROR_CODES.INVALID_PARAMS,
           'Input does not match the published schema for "x": (root): input is required',
           { path: 'x', violations: ['(root): input is required'] }
         )
@@ -391,7 +396,10 @@ describe('classifyToolError', () => {
   it('classifies an unknown tool', () => {
     expect(
       classifyToolError(
-        new JsonRpcFailure(-32602, 'Unknown tool "nope". Available tools: search, call.')
+        new JsonRpcFailure(
+          JSON_RPC_ERROR_CODES.INVALID_PARAMS,
+          'Unknown tool "nope". Available tools: search, call.'
+        )
       )
     ).toBe('unknown_tool');
   });
@@ -399,10 +407,14 @@ describe('classifyToolError', () => {
   it('classifies a retryable upstream failure', () => {
     expect(
       classifyToolError(
-        new JsonRpcFailure(-32000, 'Could not reach the Kilo API for "x". Retry the call.', {
-          path: 'x',
-          retryable: true,
-        })
+        new JsonRpcFailure(
+          JSON_RPC_ERROR_CODES.INTERNAL_ERROR,
+          'Could not reach the Kilo API for "x". Retry the call.',
+          {
+            path: 'x',
+            retryable: true,
+          }
+        )
       )
     ).toBe('upstream_unreachable');
   });
@@ -411,7 +423,7 @@ describe('classifyToolError', () => {
     expect(
       classifyToolError(
         new JsonRpcFailure(
-          -32000,
+          JSON_RPC_ERROR_CODES.INTERNAL_ERROR,
           'Could not reach the Kilo API for "x". This mutation may or may not have been applied — check the current state before retrying.',
           { path: 'x', ambiguous: true }
         )
@@ -422,7 +434,7 @@ describe('classifyToolError', () => {
   it('classifies a tRPC upstream failure', () => {
     expect(
       classifyToolError(
-        new JsonRpcFailure(-32000, 'Upstream Kilo request failed', {
+        new JsonRpcFailure(JSON_RPC_ERROR_CODES.INTERNAL_ERROR, 'Upstream Kilo request failed', {
           path: 'x',
           trpcCode: 'NOT_FOUND',
         })
@@ -432,16 +444,25 @@ describe('classifyToolError', () => {
 
   it('classifies invalid params', () => {
     expect(
-      classifyToolError(new JsonRpcFailure(-32602, 'search requires a non-empty string "query".'))
+      classifyToolError(
+        new JsonRpcFailure(
+          JSON_RPC_ERROR_CODES.INVALID_PARAMS,
+          'search requires a non-empty string "query".'
+        )
+      )
     ).toBe('invalid_params');
   });
 
   it('classifies an internal error', () => {
     expect(
       classifyToolError(
-        new JsonRpcFailure(-32000, 'The Kilo API replied to "x" without a tRPC result body.', {
-          path: 'x',
-        })
+        new JsonRpcFailure(
+          JSON_RPC_ERROR_CODES.INTERNAL_ERROR,
+          'The Kilo API replied to "x" without a tRPC result body.',
+          {
+            path: 'x',
+          }
+        )
       )
     ).toBe('internal_error');
   });
@@ -712,7 +733,7 @@ describe('diagnostic helpers: hashSessionId and extractSchemaLocationsFromError'
   });
 
   it('extracts only allowlisted static schema pointers and caps at five unique entries', () => {
-    const error = new JsonRpcFailure(-32602, 'invalid', {
+    const error = new JsonRpcFailure(JSON_RPC_ERROR_CODES.INVALID_PARAMS, 'invalid', {
       schemaLocations: [
         '#/properties/query/type',
         '#/properties/query/type',

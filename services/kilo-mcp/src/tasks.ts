@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { fetchCatalogCall } from './call';
+import { JSON_RPC_ERROR_CODES } from './json-rpc-codes';
 import {
   JsonRpcFailure,
   ProtocolAuthorityFailure,
@@ -22,6 +23,8 @@ import { isCloudAgentAuthorityBound } from './auth';
  *   `assistant` outcome, and `failure` details keyed by `initialMessageId`
  * - `interruptSession`: `{ success, message, processesFound }`
  */
+
+const { INVALID_PARAMS, INTERNAL_ERROR } = JSON_RPC_ERROR_CODES;
 
 export const TASKS_EXTENSION_ID = 'io.modelcontextprotocol/tasks';
 export const RELATED_TASK_META_KEY = 'io.modelcontextprotocol/related-task';
@@ -341,7 +344,7 @@ async function fetchChildProcedure(
     ? options.catalog[path]
     : undefined;
   if (!row) {
-    throw new JsonRpcFailure(-32000, `Child session procedure "${path}" is unavailable.`);
+    throw new JsonRpcFailure(INTERNAL_ERROR, `Child session procedure "${path}" is unavailable.`);
   }
   return await fetchCatalogCall({
     row,
@@ -379,7 +382,7 @@ async function resolveTaskSnapshot(
       });
     } catch (error) {
       if (isNotFoundError(error)) {
-        throw new JsonRpcFailure(-32602, `Task not found: "${taskId}".`, {
+        throw new JsonRpcFailure(INVALID_PARAMS, `Task not found: "${taskId}".`, {
           trpcCode: 'NOT_FOUND',
           httpStatus: 404,
         });
@@ -388,7 +391,7 @@ async function resolveTaskSnapshot(
     }
     const parsedSession = GetSessionOutputSchema.safeParse(rawSession);
     if (!parsedSession.success) {
-      throw new JsonRpcFailure(-32000, 'Unexpected response shape from getSession.');
+      throw new JsonRpcFailure(INTERNAL_ERROR, 'Unexpected response shape from getSession.');
     }
     session = parsedSession.data;
     messageId = session.initialMessageId;
@@ -440,7 +443,7 @@ async function resolveTaskSnapshot(
         if (recoveredFromPage && session) {
           recoveredNotFound = true;
         } else {
-          throw new JsonRpcFailure(-32602, `Task not found: "${taskId}".`, {
+          throw new JsonRpcFailure(INVALID_PARAMS, `Task not found: "${taskId}".`, {
             trpcCode: 'NOT_FOUND',
             httpStatus: 404,
           });
@@ -452,7 +455,10 @@ async function resolveTaskSnapshot(
     if (!recoveredNotFound) {
       const parsedMsg = GetMessageResultOutputSchema.safeParse(rawMsg);
       if (!parsedMsg.success) {
-        throw new JsonRpcFailure(-32000, 'Unexpected response shape from getMessageResult.');
+        throw new JsonRpcFailure(
+          INTERNAL_ERROR,
+          'Unexpected response shape from getMessageResult.'
+        );
       }
       return {
         task: messageResultToTask(taskId, parsedMsg.data, session?.title),
@@ -463,7 +469,7 @@ async function resolveTaskSnapshot(
   }
 
   if (!session) {
-    throw new JsonRpcFailure(-32602, `Task not found: "${taskId}".`);
+    throw new JsonRpcFailure(INVALID_PARAMS, `Task not found: "${taskId}".`);
   }
   return {
     task: sessionFallbackToTask(session, historyOutcome),
@@ -482,7 +488,7 @@ export async function listMcpTasks(
   );
   const parsed = ListChildSessionsOutputSchema.safeParse(raw);
   if (!parsed.success) {
-    throw new JsonRpcFailure(-32000, 'Unexpected response shape from listChildSessions.');
+    throw new JsonRpcFailure(INTERNAL_ERROR, 'Unexpected response shape from listChildSessions.');
   }
   const hydrated = await Promise.all(
     parsed.data.sessions.map(async entry => {
@@ -513,7 +519,7 @@ export async function cancelMcpTask(options: TaskExecOptions, taskId: string): P
   const current = await getMcpTask(options, taskId);
   if (isTerminalTaskStatus(current.status)) {
     throw new JsonRpcFailure(
-      -32602,
+      INVALID_PARAMS,
       `Cannot cancel task "${taskId}" because it is already in terminal status "${current.status}".`
     );
   }
@@ -521,7 +527,7 @@ export async function cancelMcpTask(options: TaskExecOptions, taskId: string): P
   const parsed = InterruptSessionOutputSchema.safeParse(raw);
   if (!parsed.success || parsed.data.success !== true) {
     throw new JsonRpcFailure(
-      -32000,
+      INTERNAL_ERROR,
       (parsed.success ? parsed.data.message : undefined) ??
         `Could not interrupt child session "${taskId}".`
     );
@@ -538,7 +544,9 @@ export async function cancelMcpTask(options: TaskExecOptions, taskId: string): P
 function delayMs(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
-      reject(new JsonRpcFailure(-32000, 'Request cancelled while waiting for task result.'));
+      reject(
+        new JsonRpcFailure(INTERNAL_ERROR, 'Request cancelled while waiting for task result.')
+      );
       return;
     }
     const timer = setTimeout(() => {
@@ -547,7 +555,9 @@ function delayMs(ms: number, signal?: AbortSignal): Promise<void> {
     }, ms);
     const onAbort = () => {
       clearTimeout(timer);
-      reject(new JsonRpcFailure(-32000, 'Request cancelled while waiting for task result.'));
+      reject(
+        new JsonRpcFailure(INTERNAL_ERROR, 'Request cancelled while waiting for task result.')
+      );
     };
     signal?.addEventListener('abort', onAbort, { once: true });
   });
@@ -595,7 +605,7 @@ export async function getMcpTaskResult(
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
       throw new JsonRpcFailure(
-        -32000,
+        INTERNAL_ERROR,
         `Task "${taskId}" is still "${snapshot.task.status}" after waiting. Retry tasks/result or poll tasks/get.`,
         { taskId, status: snapshot.task.status, retryable: true }
       );

@@ -1,8 +1,6 @@
 import type { KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
 import { JsonRpcFailure } from '../types';
-
-/** JSON-RPC codes, as in index.ts and call.ts. */
-const INTERNAL_ERROR = -32000;
+import { JSON_RPC_ERROR_CODES } from '../json-rpc-codes';
 
 export type KiloApiDelegationRequest = {
   /** The verified kilo-mcp access token. Never logged; sent only to UTS. */
@@ -202,7 +200,7 @@ export function createKiloApiAuthorizer(): {
         }
         case 'failed':
           throw new JsonRpcFailure(
-            INTERNAL_ERROR,
+            JSON_RPC_ERROR_CODES.INTERNAL_ERROR,
             'Could not get access to the Kilo API for this call.'
           );
         case 'issued':

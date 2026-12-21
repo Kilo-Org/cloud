@@ -15,6 +15,7 @@ import type {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
 } from '@kilocode/uts-contracts';
 import type { CloudAgentAuthority } from '../../../packages/worker-utils/src/cloud-agent-authority';
+import { JSON_RPC_ERROR_CODES } from './json-rpc-codes';
 
 export type CatalogRow = {
   path: string;
@@ -281,7 +282,7 @@ export class JsonRpcFailure extends Error {
  */
 export class UnknownToolFailure extends JsonRpcFailure {
   constructor(message: string) {
-    super(-32602, message);
+    super(JSON_RPC_ERROR_CODES.INVALID_PARAMS, message);
     this.name = 'UnknownToolFailure';
   }
 }
@@ -293,7 +294,7 @@ export class UnknownToolFailure extends JsonRpcFailure {
  */
 export class ProtocolAuthorityFailure extends JsonRpcFailure {
   constructor(message: string) {
-    super(-32602, message);
+    super(JSON_RPC_ERROR_CODES.INVALID_PARAMS, message);
     this.name = 'ProtocolAuthorityFailure';
   }
 }

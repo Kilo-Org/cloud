@@ -90,6 +90,7 @@ import {
   validatePresentMcpHeaders,
   wrapResultForVersion,
 } from './protocol-2026';
+import { JSON_RPC_ERROR_CODES } from './json-rpc-codes';
 import { isUtsBearer } from './uts/bearer';
 import { isGuardedRow } from './search';
 import { fetchUserIsAdmin } from './oauth/kilo-pairing';
@@ -181,15 +182,14 @@ for (const [path, row] of Object.entries(catalog)) {
   }
 }
 
-/** JSON-RPC 2.0 error codes (https://www.jsonrpc.org/specification). */
-const PARSE_ERROR = -32700;
-const INVALID_REQUEST = -32600;
-const METHOD_NOT_FOUND = -32601;
-const INVALID_PARAMS = -32602;
-/** A local or upstream failure that is not the caller's fault (retryable when marked so). */
-const INTERNAL_ERROR = -32000;
-/** The library already authenticated the request; this is the post-auth "no Kilo token bound" case. */
-const UNAUTHORIZED = -32001;
+const {
+  PARSE_ERROR,
+  INVALID_REQUEST,
+  METHOD_NOT_FOUND,
+  INVALID_PARAMS,
+  INTERNAL_ERROR,
+  UNAUTHORIZED,
+} = JSON_RPC_ERROR_CODES;
 
 const LEGACY_PROTOCOL_VERSION = '2025-11-25';
 export const SUPPORTED_PROTOCOL_VERSIONS_ORDERED = [

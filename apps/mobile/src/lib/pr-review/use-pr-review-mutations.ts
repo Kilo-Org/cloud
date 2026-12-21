@@ -178,10 +178,8 @@ export function buildProviderSubmitInput(
   return { body, comments };
 }
 
-/** The events the `providerReview.submitReview` input accepts. */
-export type ProviderReviewEventOption = ProviderReviewEvent;
 type ProviderSubmitReviewVars = {
-  event: ProviderReviewEventOption;
+  event: ProviderReviewEvent;
   body?: string;
   comments?: ProviderSubmitReviewComment[];
 };

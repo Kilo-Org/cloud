@@ -733,4 +733,15 @@ describe('mobile UTS grant ownership', () => {
       expect.any(String)
     );
   });
+
+  it('persists and restores a 96-hex-char P-384 DPoP key grant', async () => {
+    const p384Key = 'a'.repeat(96);
+    await persistMobileGrant({ ...newSession(), key: p384Key }, new AbortController().signal);
+    deps.requestUtsTokens.mockResolvedValueOnce(issued(MOBILE_STARTUP_SCOPES, 'development'));
+
+    const restored = await restoreMobileGrant(currentAuthEpoch(), () => true);
+
+    expect(restored?.key).toBe(p384Key);
+    expect(deps.requestUtsTokens).toHaveBeenCalledWith(p384Key, expect.any(URLSearchParams));
+  });
 });

@@ -15,6 +15,7 @@ import {
   parseRoutingHour,
   settledRoutingEnd,
 } from '@/lib/auto-routing-usage-hourly-rollup';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import { isAutoRoutingUsageCohort } from '@/lib/usage-analytics/auto-routing-usage-cohort';
 import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
@@ -72,13 +73,7 @@ class VerificationDeadline extends Error {}
 
 function isTimedOut(error: unknown): boolean {
   if (error instanceof VerificationDeadline) return true;
-  // Drizzle wraps SQL errors with the statement and its parameters. Inspect only the code.
-  let current = error;
-  while (current instanceof Error) {
-    if ('code' in current && current.code === '57014') return true;
-    current = current.cause;
-  }
-  return false;
+  return getPostgresErrorCode(error) === '57014';
 }
 
 async function setStatementBudget(tx: Transaction, deadline: number) {

@@ -11,7 +11,7 @@ import {
   usage_session,
 } from '@kilocode/db/schema';
 import type { EnkryptDetectorId, EnkryptGuardrailDecision } from '@kilocode/db/schema-types';
-import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { readDb, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   OrganizationIdInputSchema,
@@ -111,7 +111,7 @@ function enkryptOutcome(
  * reads slow enough to hit the statement timeout, so each call carries its requested model and the
  * request sheet loads the rest.
  */
-function selectEnkryptCalls(tx: typeof readDb, where: SQL | undefined) {
+function selectEnkryptCalls(tx: DrizzleConnection, where: SQL | undefined) {
   return (
     tx
       .select({

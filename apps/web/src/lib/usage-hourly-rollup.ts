@@ -7,6 +7,7 @@ import { USAGE_HOURLY_START } from '@kilocode/web-shared/lib/usage-rollup';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import { resolveLookupIds } from '@kilocode/db/lookup-ids';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
 
 export { USAGE_HOURLY_START };
@@ -269,15 +270,6 @@ export type UsageHourlyHourBuild = {
 /** Leave the previous build intact if the budget expires or a newer build won. */
 export type UsageHourlyHourStop = { stopped: 'deadline' | 'superseded' };
 
-function postgresErrorCode(error: unknown): string | null {
-  let current = error;
-  for (let depth = 0; depth < 3 && typeof current === 'object' && current !== null; depth++) {
-    if ('code' in current && typeof current.code === 'string') return current.code;
-    current = 'cause' in current ? current.cause : undefined;
-  }
-  return null;
-}
-
 /** Orders by organization, personal usage first, then by user, usage without one last. */
 function compareByScope(a: UsageHourlyKey, b: UsageHourlyKey): number {
   return (
@@ -483,7 +475,7 @@ export async function rebuildUsageHourlyHour(
         slicesCompleted: slices,
         durationMs: Date.now() - startedAt,
         errorName: error instanceof Error ? error.name : typeof error,
-        postgresCode: postgresErrorCode(error),
+        postgresCode: getPostgresErrorCode(error),
       })
     );
     throw error;

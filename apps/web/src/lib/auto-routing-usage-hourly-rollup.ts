@@ -23,6 +23,7 @@ import {
   ORG_AUTO_MODEL,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import type { UsageCoverage } from '@/lib/usage-analytics/coverage';
 import { resolveLookupIds } from '@kilocode/db/lookup-ids';
@@ -417,13 +418,7 @@ async function writeAutoRoutingUsageHour(
 
 function isTimedOut(error: unknown): boolean {
   if (error instanceof RoutingHourDeadline) return true;
-  // Drizzle wraps SQL errors with the statement and its parameters. Inspect only the code.
-  let current = error;
-  while (current instanceof Error) {
-    if ('code' in current && current.code === '57014') return true;
-    current = current.cause;
-  }
-  return false;
+  return getPostgresErrorCode(error) === '57014';
 }
 
 // Routing has its own build and verification schedule. Keep its retry-window

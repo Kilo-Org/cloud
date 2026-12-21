@@ -2,7 +2,7 @@ import { sql, type SQL } from 'drizzle-orm';
 
 import { BENCHMARK_PROJECT_PREFIX } from '@kilocode/auto-routing-contracts';
 import { KILO_AUTO_MODEL_PREFIX } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
-import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
+import type { DrizzleConnection, DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import {
   MODEL_REWRITE_EXEMPT_MODELS,
   MODEL_REWRITE_EXEMPT_PREFIXES,
@@ -484,7 +484,7 @@ export function liveScopeOf(filters: UsageAnalyticsFilters, ctxUserId: string): 
 
 /** Maps text user and organization ids to their numeric ids in one query. Unknown ids are left out. */
 export async function resolveNumericIds(
-  db: DrizzleDatabase,
+  db: DrizzleConnection,
   { userIds, organizationIds }: { userIds: string[]; organizationIds: string[] }
 ): Promise<NumericIds> {
   const users = new Map<string, number>();

@@ -1,6 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm';
 
-import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
+import type { DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import type { UsageCoverage } from '@/lib/usage-analytics/coverage';
 import {
   loadDailyDays,
@@ -75,7 +75,7 @@ function rollupWindow(since: string | null, coverage: UsageCoverage | null): Hou
  * Run it in one snapshot, so the days it reads from `usage_daily` agree with the rows.
  */
 export async function readProfileUsage(
-  tx: DrizzleDatabase,
+  tx: DrizzleConnection,
   {
     userId,
     scope,

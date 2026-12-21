@@ -79,7 +79,7 @@ const EMBEDDED_URL_BASE = 'https://example.test';
 // unless it is part of the current URL. The body class consumes each character
 // once, so the scan stays linear.
 const EMBEDDED_URL_PATTERN =
-  /(?<![\w./-])(?:[a-z][a-z0-9+.-]*:\/\/|\/\/|\/)(?:[^\s"'<>`,]|,(?!(?:[a-z][a-z0-9+.-]{0,31}:\/\/|\/\/|\/)))+/gi;
+  /(?<![\w./+-])(?:[a-z][a-z0-9+.-]*:\/\/|\/\/|\/)(?:[^\s"'<>`,]|,(?!(?:[a-z][a-z0-9+.-]{0,31}:\/\/|\/\/|\/)))+/gi;
 const TRAILING_URL_PUNCTUATION = /[.,;:!?)\]}]+$/;
 
 function sanitizeEmbeddedUrlToken(raw: string): string {
@@ -98,7 +98,9 @@ function sanitizeEmbeddedUrlToken(raw: string): string {
     if (
       sanitizedPathname === url.pathname &&
       sanitizedSearch === rawSearch &&
-      sanitizedFragment === rawFragment
+      sanitizedFragment === rawFragment &&
+      url.username === '' &&
+      url.password === ''
     ) {
       return raw;
     }
@@ -141,7 +143,7 @@ export function sanitizeAnalyticsFragment(fragment: string): string {
   const sanitized = new URLSearchParams();
   new URLSearchParams(fragment).forEach((value, key) => {
     if (SENSITIVE_QUERY_PARAMS.has(key.toLowerCase())) return;
-    sanitized.append(key, value);
+    sanitized.append(redactCapabilityPaths(key), redactCapabilityPaths(value));
   });
   return sanitized.toString();
 }
@@ -168,12 +170,13 @@ function sanitizeSearchParams(searchParams: string, depth = 0): string {
   new URLSearchParams(searchParams).forEach((value, key) => {
     const name = key.toLowerCase();
     if (SENSITIVE_QUERY_PARAMS.has(name)) return;
+    const sanitizedKey = redactCapabilityPaths(key);
     if (NESTED_PATH_QUERY_PARAMS.has(name)) {
       if (depth >= MAX_NESTED_PATH_DEPTH) return;
-      sanitizedParams.append(key, sanitizeNestedPath(value, depth + 1));
+      sanitizedParams.append(sanitizedKey, sanitizeNestedPath(value, depth + 1));
       return;
     }
-    sanitizedParams.append(key, value);
+    sanitizedParams.append(sanitizedKey, redactCapabilityPaths(value));
   });
   return sanitizedParams.toString();
 }
@@ -224,7 +227,9 @@ export function sanitizeAnalyticsUrlValue(value: unknown): unknown {
     if (
       sanitizedPathname === url.pathname &&
       sanitizedSearch === url.searchParams.toString() &&
-      sanitizedFragment === rawFragment
+      sanitizedFragment === rawFragment &&
+      url.username === '' &&
+      url.password === ''
     ) {
       return value;
     }

@@ -321,6 +321,47 @@ describe('sanitizeAnalyticsUrl', () => {
   it('scans long non-url runs in linear time', () => {
     const text = `${'a'.repeat(50_000)}/`;
     expect(sanitizeAnalyticsUrlsInText(text)).toBe(text);
+    const plusRun = 'a+'.repeat(25_000);
+    expect(sanitizeAnalyticsUrlsInText(plusRun)).toBe(plusRun);
+  });
+
+  it('redacts capability paths in decoded query and fragment values', () => {
+    const queryUrl = sanitizeAnalyticsUrlValue(
+      'https://app.kilo.ai/x?token=secret&next=/s/share-token'
+    );
+    expect(queryUrl).not.toContain('secret');
+    expect(queryUrl).not.toContain('share-token');
+    expect(new URL(String(queryUrl)).searchParams.get('next')).toBe('/s/:share_token');
+
+    const fragmentUrl = sanitizeAnalyticsUrlsInText(
+      'https://app.kilo.ai/x#token=secret&next=/users/accept-invite/invite-token'
+    );
+    expect(fragmentUrl).not.toContain('secret');
+    expect(fragmentUrl).not.toContain('invite-token');
+    expect(new URLSearchParams(fragmentUrl.split('#')[1]).get('next')).toBe(
+      '/users/accept-invite/:token'
+    );
+
+    const embedded = sanitizeAnalyticsUrlsInText(
+      'next=https://app.kilo.ai/x?next=/api/device-auth/codes/FAKE-CODE'
+    );
+    expect(embedded).not.toContain('FAKE-CODE');
+    expect(decodeURIComponent(embedded)).toContain('/api/device-auth/codes/:code');
+  });
+
+  it('omits userinfo from URL values and embedded text', () => {
+    expect(sanitizeAnalyticsUrlValue('https://user:secret@app.kilo.ai/path')).toBe(
+      'https://app.kilo.ai/path'
+    );
+    expect(
+      sanitizeAnalyticsUrlValue('vscode://user:secret@kilocode.kilo-code/kilocode/s/share-secret')
+    ).toBe('vscode://kilocode.kilo-code/kilocode/s/:share_token');
+    expect(sanitizeAnalyticsUrlsInText('Open https://user:secret@app.kilo.ai/path now')).toBe(
+      'Open https://app.kilo.ai/path now'
+    );
+    expect(sanitizeAnalyticsUrlsInText('Open //user:secret@app.kilo.ai/path now')).toBe(
+      'Open //app.kilo.ai/path now'
+    );
   });
 
   it('drops the query of a sensitive path in a custom-scheme URL value', () => {

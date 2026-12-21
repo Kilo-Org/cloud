@@ -52,7 +52,9 @@ describe('withCloudflareAccess', () => {
   });
 
   it('rejects tokens when jwtVerify refuses a disallowed algorithm', async () => {
-    mockJwtVerify.mockRejectedValue(new Error('"alg" (Algorithm) Header Parameter value not allowed'));
+    mockJwtVerify.mockRejectedValue(
+      new Error('"alg" (Algorithm) Header Parameter value not allowed')
+    );
 
     const app = createApp();
     const res = await app.request('/ok', {

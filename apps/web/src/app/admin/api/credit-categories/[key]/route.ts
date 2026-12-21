@@ -16,6 +16,7 @@ import { toGuiCreditCategory } from '@kilocode/web-shared/lib/PromoCreditCategor
 import { getPromoCreditCategory } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
+import { escapeLikePattern } from '@/lib/sql-like';
 import * as z from 'zod';
 import {
   DEFAULT_PAGE_SIZE,
@@ -31,9 +32,6 @@ const creditCategoryUsersQuerySchema = z.object({
     .refine(limit => PAGE_SIZE_OPTIONS.some(option => option === limit))
     .default(DEFAULT_PAGE_SIZE),
 });
-
-// Postgres LIKE treats backslash as the default escape character.
-const escapeLikePattern = (value: string) => value.replace(/[%_\\]/g, '\\$&');
 
 // An absent or empty query parameter keeps the default value.
 const readOptionalParam = (searchParams: URLSearchParams, name: string) => {

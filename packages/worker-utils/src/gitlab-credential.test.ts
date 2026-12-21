@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+  GitLabCredentialBrokerRequestSchema,
+  GitLabCredentialBrokerResultSchema,
   GitLabOAuthCredentialRowSchema,
   GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
   GitLabPersonalAccessTokenCredentialRowSchema,
@@ -374,5 +376,56 @@ describe('GitLab credential contract', () => {
         authorized_by_user_id: 'user-1',
       }).success
     ).toBe(false);
+  });
+});
+
+describe('GitLab credential broker wire contract', () => {
+  const integrationId = '2d397344-f0e9-4f5d-a822-e005209d1c88';
+
+  it.each([
+    { credential: 'integration', integrationId },
+    { credential: 'project-exact', integrationId, projectId: '42' },
+  ])('accepts the strict $credential selector', selector => {
+    expect(GitLabCredentialBrokerRequestSchema.safeParse(selector).success).toBe(true);
+  });
+
+  it('rejects extra fields such as actor claims and non-decimal project ids', () => {
+    expect(
+      GitLabCredentialBrokerRequestSchema.safeParse({
+        credential: 'integration',
+        integrationId,
+        userId: 'attacker',
+      }).success
+    ).toBe(false);
+    expect(
+      GitLabCredentialBrokerRequestSchema.safeParse({
+        credential: 'project-exact',
+        integrationId,
+        projectId: '0',
+      }).success
+    ).toBe(false);
+  });
+
+  it('accepts strict available and status-only results and rejects extra fields', () => {
+    const result = {
+      status: 'available',
+      token: 'token',
+      instanceUrl: 'https://gitlab.example.com',
+      glabIsOAuth2: true,
+      credentialId: '6f2e3f8a-1f3a-4b9d-9a5f-2a7f5f0c9b11',
+      credentialVersion: 3,
+    };
+    expect(GitLabCredentialBrokerResultSchema.parse(result)).toEqual(result);
+    expect(GitLabCredentialBrokerResultSchema.safeParse({ ...result, integrationId }).success).toBe(
+      false
+    );
+    for (const status of [
+      'invalid_request',
+      'not_connected',
+      'reconnect_required',
+      'temporarily_unavailable',
+    ] as const) {
+      expect(GitLabCredentialBrokerResultSchema.parse({ status })).toEqual({ status });
+    }
   });
 });

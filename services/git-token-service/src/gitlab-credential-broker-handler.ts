@@ -1,5 +1,5 @@
-import { z } from 'zod';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { GitLabCredentialBrokerRequest } from '@kilocode/worker-utils/gitlab-credential';
 import { GitLabCredentialBroker } from './gitlab-credential-broker.js';
 import { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
 import {
@@ -9,23 +9,8 @@ import {
 import { DrizzleGitLabCredentialStore } from './gitlab-credential-store.js';
 import { GitLabOAuthCredentialRefresher } from './gitlab-oauth-credential-refresher.js';
 
-export const GitLabCredentialBrokerRequestSchema = z.discriminatedUnion('credential', [
-  z
-    .object({
-      credential: z.literal('integration'),
-      integrationId: z.uuid(),
-    })
-    .strict(),
-  z
-    .object({
-      credential: z.literal('project-exact'),
-      integrationId: z.uuid(),
-      projectId: z.string().regex(/^[1-9][0-9]*$/),
-    })
-    .strict(),
-]);
-
-export type GitLabCredentialBrokerRequest = z.infer<typeof GitLabCredentialBrokerRequestSchema>;
+export { GitLabCredentialBrokerRequestSchema } from '@kilocode/worker-utils/gitlab-credential';
+export type { GitLabCredentialBrokerRequest };
 
 export function createGitLabCredentialService(
   env: CloudflareEnv,

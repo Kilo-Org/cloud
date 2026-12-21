@@ -9,6 +9,7 @@ import {
   buildGitLabOAuthCredentialAad,
   buildGitLabPersonalAccessTokenAad,
   buildGitLabProjectAccessTokenAad,
+  type GitLabCredentialBrokerRequest,
   type GitLabCredentialOwner,
   type GitLabOAuthCredentialRow,
   type GitLabForgeGrantBinding,
@@ -18,9 +19,7 @@ import type { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
 
 export type GitLabCredentialActor = { userId: string; orgId?: string };
 
-export type GitLabCredentialSelector =
-  | { credential: 'integration'; integrationId: string }
-  | { credential: 'project-exact'; integrationId: string; projectId: string };
+export type GitLabCredentialSelector = GitLabCredentialBrokerRequest;
 
 export type GitLabCredentialParent = {
   integrationId: string;

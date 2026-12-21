@@ -4,6 +4,7 @@ import { oidcFederationProvider } from '@anthropic-ai/sdk/lib/credentials/oidc-f
 import { TokenCache } from '@anthropic-ai/sdk/lib/credentials/token-cache';
 import type { AccessTokenProvider } from '@anthropic-ai/sdk/lib/credentials/types';
 import { z } from 'zod';
+import { ANTHROPIC_VERSION } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/request-headers';
 import {
   CLAUDE_API_BASE_URL,
   CLAUDE_BILLING_CLIENT_ID,
@@ -152,7 +153,7 @@ export async function unlinkClaudeUserProfile(
         method: 'POST',
         headers: {
           Authorization: `Bearer ${await getClaudeOperatorToken()}`,
-          'anthropic-version': '2023-06-01',
+          'anthropic-version': ANTHROPIC_VERSION,
           'anthropic-beta': UNLINK_BETA,
           'content-type': 'application/json',
         },

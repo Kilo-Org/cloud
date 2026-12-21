@@ -5,7 +5,11 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { KILO_API_BENCHMARK_CATALOG_SCOPE } from '@kilocode/uts-contracts';
-import { mintingStsBinding, utsBotTokenAnswer } from './test-support/uts-bot-token';
+import {
+  UTS_TEST_MINT_URL,
+  mintingStsBinding,
+  utsBotTokenAnswer,
+} from './test-support/uts-bot-token';
 import type * as DbModule from './db';
 import type * as SchedulerModule from './scheduler';
 import { DECIDER_CASES } from './datasets/decider-cases';
@@ -252,7 +256,7 @@ describe('processDeadLetter — legacy migration', () => {
     const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : input);
       const headers = new Headers(init?.headers);
-      if (url.href === 'http://localhost:8800/internal/bot-tokens') {
+      if (url.href === UTS_TEST_MINT_URL) {
         if (typeof init?.body !== 'string') throw new Error('Expected a JSON token request.');
         expect(init?.method).toBe('POST');
         expect(JSON.parse(init.body)).toEqual({

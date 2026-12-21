@@ -5,6 +5,7 @@ import {
 import {
   UTS_BOT_TOKEN_MINT_SCOPE,
   UTS_BOT_TOKEN_PATH,
+  UTS_ENDPOINTS,
   type BotTokenRequest,
 } from '@kilocode/uts-contracts';
 import { vi, type Mock } from 'vitest';
@@ -13,7 +14,7 @@ import { stsBinding } from './sts-bundle';
 export type UtsMintFetch = Mock<typeof fetch>;
 
 /** The development issuer `utsIssuerForDestination` resolves for a loopback CLI URL. */
-export const UTS_TEST_ISSUER = 'http://localhost:8800';
+export const UTS_TEST_ISSUER = UTS_ENDPOINTS.development.issuer;
 export const UTS_TEST_MINT_URL = `${UTS_TEST_ISSUER}${UTS_BOT_TOKEN_PATH}`;
 
 /** Reads the JSON string body of a fetch call; every fixture passes one. */

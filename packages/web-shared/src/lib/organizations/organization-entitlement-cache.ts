@@ -51,6 +51,18 @@ function normalizeOrganizationId(organizationId: string): string {
   return organizationId.trim().toLowerCase();
 }
 
+/**
+ * Cache keys include the connection scope so replica reads can never seed the
+ * cache served to primary callers (and vice versa).
+ */
+function connectionScope(connection: DrizzleConnection): 'primary' | 'replica' {
+  return connection === db ? 'primary' : 'replica';
+}
+
+function cacheKey(scope: 'primary' | 'replica', organizationId: string): string {
+  return `${scope}:${normalizeOrganizationId(organizationId)}`;
+}
+
 function evictOldest(): void {
   while (cache.size > ORGANIZATION_ENTITLEMENT_CACHE_MAX_ENTRIES) {
     const oldestKey = cache.keys().next().value;
@@ -113,9 +125,10 @@ export async function loadOrganizationEntitlement(
 /**
  * Bounded LRU + TTL cache over {@link loadOrganizationEntitlement}, with
  * in-flight deduplication. The standard `db` and shared `readDb` connections
- * are cache-eligible; any custom connection bypasses the process-global cache
- * so transactional readers always see their own snapshot. A rejected query is
- * never cached.
+ * are cache-eligible and cached separately, so replica reads never seed or
+ * coalesce with primary entries; any custom connection bypasses the
+ * process-global cache so transactional readers always see their own snapshot.
+ * A rejected query is never cached.
  */
 export async function readCachedOrganizationEntitlement(
   organizationId: string,
@@ -126,7 +139,7 @@ export async function readCachedOrganizationEntitlement(
   }
 
   const connection = fromDb ?? db;
-  const key = normalizeOrganizationId(organizationId);
+  const key = cacheKey(connectionScope(connection), organizationId);
   const now = Date.now();
   const existing = cache.get(key);
   if (existing) {
@@ -180,8 +193,9 @@ export function invalidateOrganizationEntitlementCache(organizationId: string): 
   generation += 1;
   const normalizedId = normalizeOrganizationId(organizationId);
   for (const [key, entry] of cache) {
+    const keyOrganizationId = key.slice(key.indexOf(':') + 1);
     if (
-      key === normalizedId ||
+      keyOrganizationId === normalizedId ||
       (entry.billingOrganizationId !== null &&
         normalizeOrganizationId(entry.billingOrganizationId) === normalizedId)
     ) {

@@ -2,6 +2,21 @@ import { beforeEach, describe, expect, it } from '@jest/globals';
 import { eq } from 'drizzle-orm';
 import { organization_seats_purchases, organizations } from '@kilocode/db/schema';
 import { cleanupDbForTest, db, readDb } from '@kilocode/web-shared/lib/drizzle';
+
+jest.mock('@kilocode/web-shared/lib/drizzle', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/drizzle');
+  const readDb = new Proxy(
+    {},
+    {
+      get(target, prop, receiver) {
+        if (Reflect.has(target, prop)) return Reflect.get(target, prop, receiver);
+        const value = Reflect.get(actual.readDb, prop, actual.readDb);
+        return typeof value === 'function' ? value.bind(actual.readDb) : value;
+      },
+    }
+  );
+  return { ...actual, readDb };
+});
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -174,15 +189,24 @@ describe('isNonTrialEnterpriseOrganization', () => {
     }
   });
 
-  it('caches reads through the shared read replica connection', async () => {
+  it('caches reads through the shared read replica connection without seeding the primary cache', async () => {
     const organizationId = await createOrganization({ require_seats: false });
-    const selectSpy = jest.spyOn(readDb, 'select');
+    const originalReplicaSelect = readDb.select.bind(readDb);
+    const replicaSelectSpy = jest.spyOn(readDb, 'select').mockImplementation(originalReplicaSelect);
+    const primarySelectSpy = jest.spyOn(db, 'select');
     try {
       expect(await isNonTrialEnterpriseOrganization(organizationId, readDb)).toBe(true);
       expect(await isNonTrialEnterpriseOrganization(organizationId, readDb)).toBe(true);
-      expect(selectSpy).toHaveBeenCalledTimes(1);
+      expect(replicaSelectSpy).toHaveBeenCalledTimes(1);
+      expect(primarySelectSpy).not.toHaveBeenCalled();
+
+      expect(await isNonTrialEnterpriseOrganization(organizationId)).toBe(true);
+      expect(await isNonTrialEnterpriseOrganization(organizationId)).toBe(true);
+      expect(primarySelectSpy).toHaveBeenCalledTimes(1);
+      expect(replicaSelectSpy).toHaveBeenCalledTimes(1);
     } finally {
-      selectSpy.mockRestore();
+      primarySelectSpy.mockRestore();
+      replicaSelectSpy.mockRestore();
     }
   });
 });

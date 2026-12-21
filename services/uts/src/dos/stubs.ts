@@ -1,4 +1,5 @@
 import {
+  UtsEnvironmentSchema,
   UtsFeedIndexSchema,
   UtsSignerIndexSchema,
   type UtsEnvironment,
@@ -35,9 +36,10 @@ const KeySetShardSchema = z
   .min(0)
   .max(KEY_SET_SHARD_COUNT - 1);
 
-const SIGNER_NAME_PATTERN = /^(production|development):signer:(\d{2})$/;
-const KEY_SET_SHARD_NAME_PATTERN = /^(production|development):keyset:(\d)$/;
-const FEED_NAME_PATTERN = /^(production|development):feed:(\d)$/;
+const ENVIRONMENT_PATTERN = UtsEnvironmentSchema.options.join('|');
+const SIGNER_NAME_PATTERN = new RegExp(`^(${ENVIRONMENT_PATTERN}):signer:(\\d{2})$`);
+const KEY_SET_SHARD_NAME_PATTERN = new RegExp(`^(${ENVIRONMENT_PATTERN}):keyset:(\\d)$`);
+const FEED_NAME_PATTERN = new RegExp(`^(${ENVIRONMENT_PATTERN}):feed:(\\d)$`);
 
 /** Object names carry the environment, so a development object can never serve production. */
 export function signerObjectName(environment: UtsEnvironment, signer: number): string {

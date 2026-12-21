@@ -65,6 +65,7 @@ import {
   scheduleEnd,
   settleEnds,
 } from './ending-activities';
+import { liveActivitiesAllowedBySystem } from './system-switch';
 import { ActiveAgentsWidget } from './active-agents-widget';
 import {
   buildGlanceableLiveActivityContentState,
@@ -166,7 +167,24 @@ function subtractFollowed(
   };
 }
 
+/** True once ActivityKit or the system switch reported the surface unavailable. */
 let activityKitDeniedState = false;
+
+/**
+ * True while ActivityKit cannot take work: the per-app system switch is off,
+ * or a native call reported the surface unsupported. Observing the system
+ * switch off also records the once-denied latch, so foreground recovery can
+ * replay eligible work after the user turns Live Activities back on in
+ * Settings.
+ */
+function isActivityKitDenied(): boolean {
+  if (liveActivitiesAllowedBySystem()) {
+    return activityKitDeniedState;
+  }
+  activityKitDeniedState = true;
+  return true;
+}
+
 type LiveCard = {
   instance: Activity;
   revision: number;
@@ -302,6 +320,16 @@ let pendingStartInput: {
   ctx: GlanceableSinkContext;
 } | null = null;
 let pendingStartAt = 0;
+/** Monotonic token: any cancellation advances it so an awaited start cannot run. */
+let pendingStartGeneration = 0;
+
+/** Drop a deferred start so resolving its dismissal cannot raise a stale card. */
+function cancelPendingStart(): void {
+  pendingStartGeneration += 1;
+  pendingStart = null;
+  pendingStartInput = null;
+  pendingStartAt = 0;
+}
 
 /** Raise the card. Shared by the immediate start and the one deferred behind a dismissal. */
 function startCard(
@@ -422,6 +450,7 @@ function endNow(
   props: GlanceableLiveActivityProps | null = liveCard?.lastProps ?? null,
   reachEnded = dismissMs === null
 ): Promise<void> | null {
+  cancelPendingStart();
   const targets = new Map<string, Activity>();
   if (reachEnded) {
     try {
@@ -489,7 +518,7 @@ export function adoptNativeActivity(
   snapshot: GlanceableAgentsSnapshot,
   ctx: GlanceableSinkContext
 ): void {
-  if (!getLiveActivityEnabled() || activityKitDeniedState || !refreshActivity()) {
+  if (!getLiveActivityEnabled() || isActivityKitDenied() || !refreshActivity()) {
     return;
   }
   if (liveCard !== null) {
@@ -555,7 +584,7 @@ function snapshotOwnsSurface(snapshot: GlanceableAgentsSnapshot | null, now: num
  * flight.
  */
 export function sweepStrayActivities(): void {
-  if (activityKitDeniedState) {
+  if (isActivityKitDenied()) {
     return;
   }
   if (!getLiveActivityEnabled()) {
@@ -603,30 +632,25 @@ export function sweepStrayActivities(): void {
   refreshActivity();
 }
 
-/** True once ActivityKit reported the surface unavailable (see slice psh for the alert). */
+/** True while the system switch or a native report denies the Live Activity surface. */
 export function getActivityKitDenied(): boolean {
-  return activityKitDeniedState;
+  return isActivityKitDenied();
 }
 
 /**
- * Re-probe ActivityKit after the user may have re-enabled it in Settings.
- * Clears the denied latch when the surface is available again and returns true;
- * keeps the latch and returns false when it is still unavailable (or the probe
- * is a transient read failure). The caller then re-emits eligible work through
- * `startOrUpdate`, whose `start` re-checks availability authoritatively.
+ * Re-check the system Live Activities switch after the user may have
+ * re-enabled it in Settings. Clears the denied latch when the system allows
+ * Live Activities again and returns true; keeps the latch and returns false
+ * while it is still disallowed (or when the latch was never set). The system
+ * switch is the authority here: a successful native instance read does not
+ * prove starts are allowed.
  */
 export function clearActivityKitDeniedIfAvailable(): boolean {
-  if (!activityKitDeniedState) {
+  if (!activityKitDeniedState || !liveActivitiesAllowedBySystem()) {
     return false;
   }
-  try {
-    getActiveAgentsLiveActivity().getInstances();
-    activityKitDeniedState = false;
-    return true;
-  } catch {
-    // Still unavailable (or transient): keep the latch.
-    return false;
-  }
+  activityKitDeniedState = false;
+  return true;
 }
 
 /** Test-only: drop all sink state between cases. */
@@ -634,9 +658,9 @@ export function _resetIosSinkForTests(): void {
   activityKitDeniedState = false;
   liveCard = null;
   endingActivities.clear();
-  pendingStart = null;
-  pendingStartInput = null;
-  pendingStartAt = 0;
+  // Advance the generation instead of resetting it: an in-flight deferred
+  // start from a previous case must not match the next case's pending start.
+  cancelPendingStart();
   _resetActionNoticeForTests();
   lastSinkContext = null;
   activeTerminalWidgetFrame = null;
@@ -788,14 +812,19 @@ export const iosSink: GlanceableSink = {
     lastSinkContext = ctx;
     // The Live Activity counts only the sessions this device does not follow.
     const snapshot = withoutFollowedSessions(rawSnapshot);
-    // The in-app switch is checked first: it is the one the user set here, and
-    // honoring it costs no native call. ActivityKit's own switch still decides
+    // The in-app switch and the system Live Activities switch are checked
+    // first: they cost no native call. ActivityKit's own switch still decides
     // the rest, and `start` remains the authority on it.
-    if (
-      !getLiveActivityEnabled() ||
-      activityKitDeniedState ||
-      !isEligibleGlanceableWork(snapshot)
-    ) {
+    if (!getLiveActivityEnabled() || isActivityKitDenied()) {
+      cancelPendingStart();
+      return;
+    }
+    if (!isEligibleGlanceableWork(snapshot)) {
+      // A newer snapshot moved the work out of the eligible states, so a start
+      // still waiting on a dismissal must not raise the stale card.
+      if (pendingStart !== null && snapshot.revision >= pendingStartAt) {
+        cancelPendingStart();
+      }
       return;
     }
 
@@ -835,15 +864,25 @@ export const iosSink: GlanceableSink = {
         // Starting before then puts two cards up, so the replacement waits.
         pendingStartInput = { contentState, snapshot, ctx };
         pendingStartAt = snapshot.revision;
+        const generation = pendingStartGeneration;
         pendingStart = (async () => {
           await dismissal;
-          const input = pendingStartInput;
           try {
+            if (
+              generation !== pendingStartGeneration ||
+              !getLiveActivityEnabled() ||
+              isActivityKitDenied()
+            ) {
+              return;
+            }
+            const input = pendingStartInput;
             startCard(input.contentState, input.snapshot, input.ctx);
           } finally {
-            pendingStart = null;
-            pendingStartInput = null;
-            pendingStartAt = 0;
+            if (generation === pendingStartGeneration) {
+              pendingStart = null;
+              pendingStartInput = null;
+              pendingStartAt = 0;
+            }
           }
         })();
         return;

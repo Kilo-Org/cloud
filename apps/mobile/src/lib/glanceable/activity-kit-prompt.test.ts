@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => ({
   openSettings: vi.fn(),
   getItemAsync: vi.fn(),
   instancesError: null as Error | null,
+  systemAllowed: true,
   nativeActivity: null as Partial<GlanceableLiveActivityContentState> | null,
 }));
 
@@ -50,7 +51,11 @@ vi.mock('expo-secure-store', () => ({
 
 vi.mock('expo-widgets', () => ({
   after: (date: Date) => ({ after: date }),
-  areLiveActivitiesEnabled: () => true,
+  areLiveActivitiesEnabled: () => mocks.systemAllowed,
+}));
+
+vi.mock('@/glanceable-ios/system-switch', () => ({
+  liveActivitiesAllowedBySystem: () => mocks.systemAllowed,
 }));
 
 // This suite covers ActivityKit recovery, not the widget credential. The clear
@@ -169,6 +174,7 @@ beforeEach(() => {
   registerGlanceableSink(sink);
   registerGlanceableSink(iosSink);
   mocks.platform.OS = 'ios';
+  mocks.systemAllowed = true;
   mocks.getItemAsync.mockImplementation((key: string) =>
     key === ACTIVE_USER_ID_KEY ? 'u1' : null
   );
@@ -211,18 +217,32 @@ describe('replayGlanceableLiveActivity', () => {
 });
 
 describe('recoverGlanceableActivityKit', () => {
-  it('keeps recovery available after a failed capability probe', async () => {
+  it('recovers without probing native instances after a native denial', async () => {
     mocks.instancesError = new Error('ActivityKit unavailable');
 
     await recoverGlanceableActivityKit();
 
+    expect(getActivityKitDenied()).toBe(false);
+    expect(surface.activity).toEqual(eligibleSnapshot());
+  });
+
+  it('observes the system switch and recovers after Live Activities are re-enabled', async () => {
+    _resetIosSinkForTests();
+    mocks.systemAllowed = false;
+
+    iosSink.startOrUpdate(eligibleSnapshot(), { userId: 'u1', organizationId: null });
+    expect(mocks.nativeActivity).toBeNull();
+    expect(getActivityKitDenied()).toBe(true);
+
+    await recoverGlanceableActivityKit();
     expect(surface.activity).toBeNull();
     expect(getActivityKitDenied()).toBe(true);
 
-    mocks.instancesError = null;
+    mocks.systemAllowed = true;
     await recoverGlanceableActivityKit();
-
+    expect(getActivityKitDenied()).toBe(false);
     expect(surface.activity).toEqual(eligibleSnapshot());
+    expect(mocks.nativeActivity).toMatchObject({ running: 1 });
   });
 
   it.each([null, emptySnapshot()])(

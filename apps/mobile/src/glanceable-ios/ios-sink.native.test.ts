@@ -26,6 +26,7 @@ const native = vi.hoisted(() => {
   const ignoredUpdates: string[] = [];
   const snapshots: unknown[] = [];
   const failures = { info: false };
+  const system = { allowsLiveActivities: true };
   function add(props: string): NativeRecord {
     const record: NativeRecord = {
       id: `activity-${records.length}`,
@@ -75,7 +76,7 @@ const native = vi.hoisted(() => {
       },
     };
   }
-  return { records, ignoredUpdates, snapshots, failures, add, wrap };
+  return { records, ignoredUpdates, snapshots, failures, system, add, wrap };
 });
 
 // The sink and its ending helpers read the foreground state and watch for the
@@ -96,6 +97,7 @@ const appState = vi.hoisted(() => ({
 }));
 
 vi.mock('react-native', () => ({
+  Platform: { OS: 'ios' },
   AppState: {
     get currentState() {
       return appState.currentState;
@@ -109,8 +111,16 @@ vi.mock('react-native', () => ({
 
 vi.mock('expo-widgets', async () => {
   const { after } = await import('expo-widgets/src/Widgets');
-  return { after, widgetsDirectory: 'file:///app-group/ExpoWidgets/' };
+  return {
+    after,
+    areLiveActivitiesEnabled: () => native.system.allowsLiveActivities,
+    widgetsDirectory: 'file:///app-group/ExpoWidgets/',
+  };
 });
+
+vi.mock('./system-switch', () => ({
+  liveActivitiesAllowedBySystem: () => native.system.allowsLiveActivities,
+}));
 // The credential clear, and the terminal-frame re-write it gates, belongs to
 // the widget-credential suite. Here it stays pending: loading the refresh
 // module's trpc graph is not part of this adapter's contract, and no late write
@@ -200,6 +210,7 @@ beforeEach(() => {
   native.ignoredUpdates.length = 0;
   native.snapshots.length = 0;
   native.failures.info = false;
+  native.system.allowsLiveActivities = true;
 });
 afterEach(() => {
   vi.clearAllTimers();
@@ -366,6 +377,109 @@ describe('native adapter single card', () => {
     ]);
     expect(native.records).toHaveLength(3);
     expect(native.ignoredUpdates).toEqual([]);
+  });
+});
+
+describe('native adapter deferred replacement', () => {
+  async function flushMicrotasks(): Promise<void> {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+
+  async function deferReplacement(sink: Awaited<ReturnType<typeof loadSink>>) {
+    sink.startOrUpdate(snapshot([{ status: 'busy' }]), CTX);
+    const record = firstActivity();
+    // Park the card in its idle terminal window so the next start must dismiss
+    // it immediately; hold that dismissal so the replacement stays deferred.
+    sink.publish(snapshot([], 1));
+    await sink.waitForNativeTerminal?.();
+    expect(record).toMatchObject({
+      state: 'ended',
+      dismissAt: NOW + GLANCEABLE_TERMINAL_MS,
+    });
+
+    const submitted = Promise.withResolvers<undefined>();
+    const gate = Promise.withResolvers<undefined>();
+    record.endSubmitted = () => {
+      submitted.resolve(undefined);
+    };
+    record.endGate = gate.promise;
+
+    sink.startOrUpdate(snapshot([{ status: 'busy' }], 2), CTX);
+    await submitted.promise;
+    expect(native.records).toHaveLength(1);
+    return {
+      release: () => {
+        gate.resolve(undefined);
+      },
+    };
+  }
+
+  async function expectNoReplacement(sink: Awaited<ReturnType<typeof loadSink>>) {
+    await sink.waitForNativeTerminal?.();
+    await flushMicrotasks();
+    expect(firstActivity()).toMatchObject({ state: 'dismissed' });
+    expect(native.records).toHaveLength(1);
+    expect(native.records.filter(record => record.state === 'active')).toEqual([]);
+  }
+
+  it.each(['signed_out', 'privacy'] as const)(
+    'cancels a deferred start when the surface ends for %s',
+    async status => {
+      const sink = await loadSink();
+      const { release } = await deferReplacement(sink);
+      const cleanup = await import('@/lib/glanceable/cleanup');
+      if (status === 'signed_out') {
+        cleanup.writeSignedOutSnapshotAndEnd();
+      } else {
+        cleanup.writePrivacySnapshotAndEnd();
+      }
+      release();
+      await expectNoReplacement(sink);
+    }
+  );
+
+  it('cancels a deferred start when an immediate end runs for switch-off', async () => {
+    const sink = await loadSink();
+    const { release } = await deferReplacement(sink);
+    sink.endImmediate();
+    release();
+    await expectNoReplacement(sink);
+  });
+
+  it('cancels a deferred start when a newer ineligible snapshot arrives', async () => {
+    const sink = await loadSink();
+    const { release } = await deferReplacement(sink);
+    sink.startOrUpdate(snapshot([], 3), CTX);
+    release();
+    await expectNoReplacement(sink);
+  });
+
+  it('cancels a deferred start when a switch-off update arrives even if the switch returns', async () => {
+    const sink = await loadSink();
+    const { release } = await deferReplacement(sink);
+    const { setLiveActivityEnabledValue } = await import('@/lib/glanceable/live-activity-switch');
+    setLiveActivityEnabledValue(false);
+    sink.startOrUpdate(snapshot([{ status: 'busy' }], 3), CTX);
+    setLiveActivityEnabledValue(true);
+    release();
+    await expectNoReplacement(sink);
+  });
+
+  it('re-checks the system switch before raising a deferred start', async () => {
+    const sink = await loadSink();
+    const { release } = await deferReplacement(sink);
+    native.system.allowsLiveActivities = false;
+    release();
+    await expectNoReplacement(sink);
+    const { getActivityKitDenied } = await import('./ios-sink');
+    expect(getActivityKitDenied()).toBe(true);
   });
 });
 

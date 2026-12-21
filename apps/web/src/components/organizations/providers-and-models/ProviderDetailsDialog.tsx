@@ -33,7 +33,8 @@ import type {
   ProviderModelRow,
   ProviderRow,
 } from '@/components/organizations/providers-and-models/providersAndModels.types';
-import { getCountryDisplayName } from '@/components/models/util';
+import { Fragment } from 'react';
+import { ProviderCountry, sortedCountries } from './ProviderCountry';
 import { InferenceRegionFlags } from './InferenceRegionFlags';
 
 export function ProviderDetailsDialog({
@@ -132,7 +133,7 @@ export function ProviderDetailsDialog({
                 <div className="text-muted-foreground text-xs">
                   Headquarters:{' '}
                   <span className="text-foreground">
-                    {getCountryDisplayName(infoProvider.headquarters)}
+                    <ProviderCountry code={infoProvider.headquarters} />
                   </span>
                 </div>
               ) : null}
@@ -141,7 +142,12 @@ export function ProviderDetailsDialog({
                 <div className="text-muted-foreground text-xs">
                   Datacenters:{' '}
                   <span className="text-foreground">
-                    {infoProvider.datacenters.map(getCountryDisplayName).join(', ')}
+                    {sortedCountries(infoProvider.datacenters).map((code, index) => (
+                      <Fragment key={code}>
+                        {index > 0 && ', '}
+                        <ProviderCountry code={code} />
+                      </Fragment>
+                    ))}
                   </span>
                 </div>
               ) : null}

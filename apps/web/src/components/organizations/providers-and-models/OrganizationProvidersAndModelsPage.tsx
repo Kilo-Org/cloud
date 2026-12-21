@@ -17,7 +17,7 @@ import {
 import { OrganizationPageHeader } from '../OrganizationPageHeader';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
-import { getCountryDisplayName } from '@/components/models/util';
+import { providerLocations, sortedCountries } from './ProviderCountry';
 import { ModelSelectionStatusBar } from '@/components/models/ModelSelectionStatusBar';
 import { toast } from 'sonner';
 import { ModelsTab } from '@/components/organizations/providers-and-models/ModelsTab';
@@ -389,19 +389,10 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
     return rows;
   }, [openRouterProviders]);
 
-  const providerLocationOptions = useMemo((): string[] => {
-    const locations = new Set<string>();
-    for (const provider of providerRows) {
-      if (provider.headquarters) {
-        locations.add(getCountryDisplayName(provider.headquarters));
-      }
-      for (const dc of provider.datacenters ?? []) {
-        locations.add(getCountryDisplayName(dc));
-      }
-    }
-
-    return [...locations].sort((a, b) => a.localeCompare(b));
-  }, [providerRows]);
+  const providerLocationOptions = useMemo(
+    () => sortedCountries(providerRows.flatMap(providerLocations)),
+    [providerRows]
+  );
 
   const filteredProviderRows = useMemo((): ProviderRow[] => {
     const normalizedSearch = state.providerSearch.trim().toLowerCase();
@@ -425,12 +416,9 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
       }
 
       if (state.providerLocationsFilter.length > 0) {
-        const matchesLocation =
-          (row.headquarters &&
-            state.providerLocationsFilter.includes(getCountryDisplayName(row.headquarters))) ||
-          row.datacenters?.some(dc =>
-            state.providerLocationsFilter.includes(getCountryDisplayName(dc))
-          );
+        const matchesLocation = providerLocations(row).some(code =>
+          state.providerLocationsFilter.includes(code)
+        );
         if (!matchesLocation) {
           return false;
         }

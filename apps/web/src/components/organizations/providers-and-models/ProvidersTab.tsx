@@ -6,6 +6,7 @@ import { RadioButtonGroup } from '@/components/ui/RadioGroup';
 import { LockableContainer } from '@/components/organizations/LockableContainer';
 import { CollapsibleFilterSection } from '@/components/models/CollapsibleFilterSection';
 import { CollapsibleCheckboxFilter } from '@/components/models/CollapsibleCheckboxFilter';
+import { ProviderCountry } from './ProviderCountry';
 import { Info } from 'lucide-react';
 import {
   BYOK_ONLY_DESCRIPTION,
@@ -147,6 +148,7 @@ export function ProvidersTab({
                 <CollapsibleFilterSection title="Provider location" defaultExpanded={false}>
                   <CollapsibleCheckboxFilter
                     options={providerLocationOptions}
+                    renderOption={code => <ProviderCountry code={code} />}
                     selected={providerLocationsFilter}
                     onChange={onProviderLocationsFilterChange}
                     maxVisible={12}

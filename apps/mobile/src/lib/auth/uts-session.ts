@@ -30,7 +30,7 @@ function storageOptions() {
 const recordSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('grant'),
-    key: z.union([z.string().regex(/^[a-f0-9]{64}$/), nativeWidgetKeySchema]),
+    key: z.union([z.string().regex(/^(?:[a-f0-9]{64}|[a-f0-9]{96})$/), nativeWidgetKeySchema]),
     refreshToken: refreshGrantSchema,
     /* Written from the first verified exchange. A record from before this field restores its
        identity offline with an empty id and adopts the issuer's on the next verified refresh. */

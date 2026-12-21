@@ -1,4 +1,4 @@
-import { callerAddressOrNull } from '@/lib/auth/caller-address';
+import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
 import { deleteStepUpRowsForUser } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { SIGN_IN_METHOD_REFUSAL_CODES } from '@kilocode/app-shared/auth';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
@@ -256,7 +256,6 @@ import {
   signupDecide,
 } from '@kilocode/web-shared/lib/bouncer/client';
 import { signupOperationId } from '@kilocode/web-shared/lib/bouncer/signup';
-import { bareIpLiteral } from '@kilocode/web-shared/lib/bouncer/inference';
 import { getDomain } from 'tldts';
 import {
   deletionFenceVerdict,
@@ -322,21 +321,6 @@ if (process.env.NEXT_PUBLIC_POSTHOG_DEBUG) {
   posthogClient.debug();
 }
 
-function getSignupIp(requestHeaders?: Headers): string | null {
-  if (!requestHeaders) return null;
-  // Only platform-set headers may name the signup address: a client can set
-  // or prepend `x-forwarded-for` at will, so trusting its leftmost hop let
-  // any signup present a fresh Bouncer identity per request. On Vercel the
-  // platform headers are always present; outside production (local and test
-  // stacks with no platform in front) the forwarded hop is the only address
-  // there is, so it stays as the fallback. Production without a platform
-  // header fails closed to `signup_ip_unavailable`, as when no header exists.
-  const platformAddress = callerAddressOrNull(requestHeaders);
-  if (platformAddress) return platformAddress;
-  if (process.env.NODE_ENV === 'production') return null;
-  return requestHeaders.get('x-forwarded-for')?.split(',')[0]?.trim() || null;
-}
-
 async function checkNormalizedEmailUnique(
   email: string,
   normalizedEmail: string,
@@ -379,8 +363,8 @@ export type CreateOrUpdateUserOptions = {
   /**
    * Skips Bouncer signup admission. Only for machine-initiated provisioning
    * that has no end user behind it, where admission cannot work and does not
-   * apply: it needs a forwarded client IP (`getSignupIp` reads
-   * `x-forwarded-for`) and `signupRequestSchema` requires one, so a request
+   * apply: it needs a forwarded client IP (`getTrustedSignupClientIp` reads
+   * the platform forwarding header) and `signupRequestSchema` requires one, so a request
    * without an end user always fails closed with `SIGNUP-UNAVAILABLE`. Even
    * given an IP, Bouncer counts admissions per canonical IP, so one server
    * source would exhaust the quota for every tenant after a few accounts.
@@ -1566,7 +1550,7 @@ export async function createOrUpdateUser(
   )
     throw new Error('Abuser warning: turnstile guid reuse detected ' + turnstile_guid);
 
-  const signupIp = getSignupIp(requestHeaders);
+  const signupIp = requestHeaders ? (getTrustedSignupClientIp(requestHeaders) ?? null) : null;
   if (verifyNewAccountAdmission && !(await verifyNewAccountAdmission())) {
     console.info('[auth] Signup creation outcome', {
       operationId,
@@ -1575,7 +1559,7 @@ export async function createOrUpdateUser(
     });
     return failureResult('ADMISSION_REQUIRED');
   }
-  const bouncerIp = bareIpLiteral(signupIp ?? undefined);
+  const bouncerIp = signupIp ?? undefined;
 
   // Start the UTS email-exists check beside Bouncer's verdict; it is awaited only at its
   // existing check point below, so Bouncer's refusal keeps its exact precedence and Stripe

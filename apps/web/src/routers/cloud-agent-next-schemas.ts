@@ -224,7 +224,7 @@ const mcpLocalServerConfigSchema = z
     command: mcpCommandSchema,
     environment: mcpEnvOrHeadersRecordSchema(mcpSecretValueSchema).optional(),
     enabled: z.boolean().optional(),
-    timeout: z.number().min(1).max(MAX_MCP_TIMEOUT_MS).optional(),
+    timeout: z.number().int().min(1).max(MAX_MCP_TIMEOUT_MS).optional(),
   })
   .strict();
 
@@ -235,7 +235,7 @@ const mcpRemoteServerConfigSchema = z
     url: mcpRemoteUrlSchema,
     headers: mcpEnvOrHeadersRecordSchema(mcpSecretValueSchema).optional(),
     enabled: z.boolean().optional(),
-    timeout: z.number().min(1).max(MAX_MCP_TIMEOUT_MS).optional(),
+    timeout: z.number().int().min(1).max(MAX_MCP_TIMEOUT_MS).optional(),
   })
   .strict();
 

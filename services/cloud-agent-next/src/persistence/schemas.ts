@@ -191,7 +191,7 @@ function mcpServerConfigSchema<ValueSchema extends z.ZodType<MCPSecretValue>>(va
         command: mcpCommandSchema,
         environment: mcpEnvOrHeadersRecordSchema(value).optional(),
         enabled: z.boolean().optional(),
-        timeout: z.number().min(1).max(MAX_MCP_TIMEOUT_MS).optional(),
+        timeout: z.number().int().min(1).max(MAX_MCP_TIMEOUT_MS).optional(),
       })
       .strict(),
     z
@@ -200,7 +200,7 @@ function mcpServerConfigSchema<ValueSchema extends z.ZodType<MCPSecretValue>>(va
         url: mcpRemoteUrlSchema,
         headers: mcpEnvOrHeadersRecordSchema(value).optional(),
         enabled: z.boolean().optional(),
-        timeout: z.number().min(1).max(MAX_MCP_TIMEOUT_MS).optional(),
+        timeout: z.number().int().min(1).max(MAX_MCP_TIMEOUT_MS).optional(),
       })
       .strict(),
   ]);

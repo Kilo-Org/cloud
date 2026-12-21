@@ -394,6 +394,13 @@ describe('MCPServerConfigSchema', () => {
       expect(result.timeout).toBe(30000);
     });
 
+    it.each([
+      { type: 'local' as const, command: ['node'], timeout: 1.5 },
+      { type: 'remote' as const, url: 'https://example.com/mcp', timeout: 1.5 },
+    ])('should reject fractional timeout on $type config', config => {
+      expect(() => MCPServerConfigSchema.parse(config)).toThrow();
+    });
+
     it('should not add defaults for missing optional fields', () => {
       const config = {
         type: 'local' as const,

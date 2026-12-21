@@ -14198,7 +14198,7 @@
                         "type": "boolean"
                       },
                       "timeout": {
-                        "type": "number",
+                        "type": "integer",
                         "minimum": 1,
                         "maximum": 3600000
                       }
@@ -14268,7 +14268,7 @@
                         "type": "boolean"
                       },
                       "timeout": {
-                        "type": "number",
+                        "type": "integer",
                         "minimum": 1,
                         "maximum": 3600000
                       }
@@ -14894,7 +14894,7 @@
                         "type": "boolean"
                       },
                       "timeout": {
-                        "type": "number",
+                        "type": "integer",
                         "minimum": 1,
                         "maximum": 3600000
                       }
@@ -14964,7 +14964,7 @@
                         "type": "boolean"
                       },
                       "timeout": {
-                        "type": "number",
+                        "type": "integer",
                         "minimum": 1,
                         "maximum": 3600000
                       }
@@ -28391,7 +28391,7 @@
                             "type": "boolean"
                           },
                           "timeout": {
-                            "type": "number",
+                            "type": "integer",
                             "minimum": 1,
                             "maximum": 3600000
                           }
@@ -28461,7 +28461,7 @@
                             "type": "boolean"
                           },
                           "timeout": {
-                            "type": "number",
+                            "type": "integer",
                             "minimum": 1,
                             "maximum": 3600000
                           }
@@ -29093,7 +29093,7 @@
                             "type": "boolean"
                           },
                           "timeout": {
-                            "type": "number",
+                            "type": "integer",
                             "minimum": 1,
                             "maximum": 3600000
                           }
@@ -29163,7 +29163,7 @@
                             "type": "boolean"
                           },
                           "timeout": {
-                            "type": "number",
+                            "type": "integer",
                             "minimum": 1,
                             "maximum": 3600000
                           }

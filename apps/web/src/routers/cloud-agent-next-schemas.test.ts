@@ -1394,6 +1394,13 @@ describe('basePrepareSessionNextSchema config caps', () => {
     expect(accepts(withRemoteServer({ headers: entries(1, 257) }))).toBe(false);
   });
 
+  it('requires integer MCP timeouts', () => {
+    expect(accepts(withLocalServer({ timeout: 30000 }))).toBe(true);
+    expect(accepts(withLocalServer({ timeout: 1.5 }))).toBe(false);
+    expect(accepts(withRemoteServer({ timeout: 30000 }))).toBe(true);
+    expect(accepts(withRemoteServer({ timeout: 1.5 }))).toBe(false);
+  });
+
   it('caps local server commands at 50 arguments of 8192 characters', () => {
     expect(accepts(withLocalServer({ command: Array.from({ length: 50 }, () => 'arg') }))).toBe(
       true

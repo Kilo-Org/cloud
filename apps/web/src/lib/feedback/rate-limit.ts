@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { parseDbTimestamp } from '@/lib/feedback/timestamps';
 
 /**
  * Shared per-user feedback limit.
@@ -82,10 +83,10 @@ export async function enforceFeedbackRateLimit(
   const lastCreatedAt = await input.readMostRecentCreatedAt();
   if (!lastCreatedAt) return;
 
-  const submittedAt = new Date(lastCreatedAt).getTime();
-  if (Number.isNaN(submittedAt)) return;
+  const submittedAt = parseDbTimestamp(lastCreatedAt);
+  if (!submittedAt) return;
 
-  const elapsedMs = (input.now ?? Date.now()) - submittedAt;
+  const elapsedMs = (input.now ?? Date.now()) - submittedAt.getTime();
   if (elapsedMs < FEEDBACK_RATE_LIMIT_WINDOW_MS) {
     throw new FeedbackRateLimitError(FEEDBACK_RATE_LIMIT_WINDOW_MS - Math.max(elapsedMs, 0));
   }

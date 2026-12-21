@@ -3,7 +3,6 @@ import type { ProviderRow } from './providersAndModels.types';
 
 function countryCode(value: string) {
   const code = value.toUpperCase();
-  if (code === 'UK') return 'GB';
   return Object.hasOwn(COUNTRY_NAMES, code) ? code : value;
 }
 

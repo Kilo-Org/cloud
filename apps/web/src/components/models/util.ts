@@ -155,7 +155,6 @@ export const COUNTRY_NAMES: Record<string, string> = {
   US: 'United States',
   CA: 'Canada',
   GB: 'United Kingdom',
-  UK: 'United Kingdom',
   FR: 'France',
   DE: 'Germany',
   JP: 'Japan',

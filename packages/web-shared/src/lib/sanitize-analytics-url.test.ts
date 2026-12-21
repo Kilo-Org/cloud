@@ -176,6 +176,50 @@ describe('sanitizeAnalyticsUrl', () => {
     ).toBe('https://app.kilo.ai/users/sign_in?callbackPath=%2Fcloud');
   });
 
+  it('redacts audit log actor email and search query params', () => {
+    const actorEmail = 'canary.actor@example.invalid';
+    const fuzzySearch = 'canary-search-marker-4b2f';
+    const searchParams = new URLSearchParams({
+      action: 'session.create',
+      actorEmail,
+      fuzzySearch,
+      startTime: '2026-01-01T00:00:00.000Z',
+      endTime: '2026-01-02T00:00:00.000Z',
+    }).toString();
+
+    const sanitized = sanitizeAnalyticsUrl(
+      'https://app.kilo.ai',
+      '/organizations/acme/audit-logs',
+      searchParams
+    );
+    expect(sanitized).not.toContain(actorEmail);
+    expect(sanitized).not.toContain(fuzzySearch);
+    expect(sanitized).toBe(
+      'https://app.kilo.ai/organizations/acme/audit-logs?action=session.create&startTime=2026-01-01T00%3A00%3A00.000Z&endTime=2026-01-02T00%3A00%3A00.000Z'
+    );
+
+    const caseInsensitive = sanitizeAnalyticsUrl(
+      'https://app.kilo.ai',
+      '/organizations/acme/audit-logs',
+      new URLSearchParams({
+        ACTOREMAIL: actorEmail,
+        FuzzySearch: fuzzySearch,
+        action: 'x',
+      }).toString()
+    );
+    expect(caseInsensitive).not.toContain('canary');
+    expect(caseInsensitive).toBe('https://app.kilo.ai/organizations/acme/audit-logs?action=x');
+
+    const fullUrl = sanitizeAnalyticsUrlValue(
+      `https://app.kilo.ai/organizations/acme/audit-logs?${searchParams}`
+    );
+    expect(fullUrl).not.toContain(actorEmail);
+    expect(fullUrl).not.toContain(fuzzySearch);
+    expect(fullUrl).toBe(
+      'https://app.kilo.ai/organizations/acme/audit-logs?action=session.create&startTime=2026-01-01T00%3A00%3A00.000Z&endTime=2026-01-02T00%3A00%3A00.000Z'
+    );
+  });
+
   it('preserves non-sensitive query params', () => {
     expect(sanitizeAnalyticsUrl('https://app.kilo.ai', '/credits', 'tab=usage&page=2')).toBe(
       'https://app.kilo.ai/credits?tab=usage&page=2'

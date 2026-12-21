@@ -1,8 +1,10 @@
 export const SENSITIVE_QUERY_PARAMS = new Set([
+  'actoremail',
   'callbackurl',
   'code',
   'confirm_code',
   'email',
+  'fuzzysearch',
   'state',
   'token',
 ]);

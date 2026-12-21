@@ -3020,6 +3020,7 @@ export async function handleUpdateSeatCount(
   if (isIncreasingSeats && organizationPassItem && invoiceObj?.status === 'paid') {
     const reconciled = await handleOrganizationKiloPassInvoicePaid({
       invoice: invoiceObj,
+      subscription: updatedSubscription,
       paidSeatCount: paidSeatQuantity,
       serviceFee: {
         store: feeDeps.store,

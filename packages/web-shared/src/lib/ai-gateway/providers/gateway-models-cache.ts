@@ -13,6 +13,10 @@ import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import {
+  isOpenRouterChatOutput,
+  isOpenRouterSystemOneOutput,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/output-modalities';
+import {
   formatModelIds,
   getOpenRouterAliasTarget,
   isLatestAliasId,
@@ -121,17 +125,12 @@ export function getVercelLanguageModelIds(models: GatewayModelMap): string[] {
 }
 
 /**
- * The ids of models OpenRouter serves on its chat APIs, including those with no endpoints: models
- * that output text or images. Vercel rejects image models on its chat APIs, so this is
- * OpenRouter-only.
+ * OpenRouter chat candidates, including models with no endpoints. Vercel rejects
+ * image models on its chat APIs, so this is OpenRouter-only.
  */
 export function getOpenRouterChatModelIds(models: GatewayModelMap): string[] {
   return Object.values(models)
-    .filter(model =>
-      model.architecture?.output_modalities.some(
-        modality => modality === 'text' || modality === 'image'
-      )
-    )
+    .filter(model => model.architecture?.output_modalities.some(isOpenRouterChatOutput))
     .map(model => model.id);
 }
 
@@ -143,7 +142,8 @@ export function getSystemOneModelIds(models: GatewayModelMap): string[] {
   return Object.values(models)
     .filter(
       model =>
-        model.type === 'evaluation' || model.architecture?.output_modalities.includes('decisions')
+        model.type === 'evaluation' ||
+        model.architecture?.output_modalities.some(isOpenRouterSystemOneOutput)
     )
     .map(model => model.id);
 }

@@ -81,6 +81,7 @@ describe('fetchModelsForProvider', () => {
     });
     const supported = [
       { ...card('text'), input_modalities: ['video'] },
+      card('image'),
       card('video', 'text'),
       card('image', 'text'),
       card('audio', 'text'),
@@ -88,7 +89,7 @@ describe('fetchModelsForProvider', () => {
       card('transcription'),
       card('decisions'),
     ];
-    mockModels([...supported, card('video'), card('image'), card('speech'), card('rerank')]);
+    mockModels([...supported, card('video'), card('speech'), card('rerank')]);
 
     expect(await fetchModelsForProvider(provider)).toEqual(supported);
   });

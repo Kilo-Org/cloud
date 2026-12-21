@@ -227,12 +227,26 @@ describe('UTS MCP route authority', () => {
     await expect(
       fetchCatalogCall({ ...options, auth: { ...auth, organizationId: otherOrganizationId } })
     ).rejects.toThrow(
-      `scoped to organization "${otherOrganizationId}"; pass organizationId set to "${otherOrganizationId}"`
+      `scoped to organization "${otherOrganizationId}"; pass organizationId: "${otherOrganizationId}"`
     );
     await expect(
       fetchCatalogCall({ ...options, auth: { ...auth, organizationId }, input: {} })
     ).rejects.toThrow(
-      `scoped to organization "${organizationId}"; pass organizationId set to "${organizationId}"`
+      `scoped to organization "${organizationId}"; pass organizationId: "${organizationId}"`
+    );
+    await expect(
+      fetchCatalogCall({
+        row: {
+          ...row('usageAnalytics.resolveOrgUsers'),
+          inputSchema: { properties: { organizationIds: { type: 'array' } } },
+        },
+        auth: { ...auth, organizationId },
+        input: {},
+        webBaseUrl,
+        fetchImpl,
+      })
+    ).rejects.toThrow(
+      `scoped to organization "${organizationId}"; pass organizationIds: ["${organizationId}"]`
     );
     await expect(
       fetchCatalogCall({ ...options, auth: { ...auth, organizationId }, row: row('user.getMe') })

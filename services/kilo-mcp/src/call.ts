@@ -766,8 +766,12 @@ function utsAuthorityRefusal(
           return 'This connection cannot call that procedure. It is a personal-account endpoint, but this connection is scoped to an organization. Reconnect with your personal account to call it.';
         }
         if (tenant.kind === 'org_selector') {
-          const fields = tenant.selectors.join(' or ');
-          return `This connection cannot call that procedure. This connection is scoped to organization "${org}"; pass ${fields} set to "${org}".`;
+          const hints = tenant.selectors.map(selector =>
+            selector === 'organizationIds'
+              ? `${selector}: ["${org}"]`
+              : `${selector}: "${org}"`
+          );
+          return `This connection cannot call that procedure. This connection is scoped to organization "${org}"; pass ${hints.join(' or ')}.`;
         }
         return `This connection cannot call that procedure. The supplied organization selector does not match this connection's bound organization ("${org}").`;
       }

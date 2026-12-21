@@ -222,6 +222,10 @@ describe('redeemTicket authority fence and live-source lookup', () => {
     expect(source.text).toContain('left join (');
     expect(source.text).toContain('as live on true');
     expect(source.text).toContain('live.id =');
+    expect(source.text).toContain('refresh_grants');
+    expect(source.text).toMatch(/parent_grant_id"? is null/);
+    expect(source.text).toContain('accounts');
+    expect(source.text).toMatch(/accounts.*status.*=.*'active'/);
   });
 
   it('redeems a browser-session ticket through the combined browser lookup', async () => {

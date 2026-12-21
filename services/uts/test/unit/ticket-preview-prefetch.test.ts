@@ -406,10 +406,10 @@ describe('ticket and preview-session authority prefetch', () => {
     expect(sqlText).toContain('refresh_grants.client_id =');
     expect(sqlText).toContain('refresh_grants.status =');
     expect(sqlText).toContain('device_sessions.status =');
+    expect(sqlText).toContain('accounts.status =');
     expect(sqlText).toContain('refresh_grants.expires_at > now()');
     expect(sqlText).toContain('refresh_grants.idle_expires_at > now()');
     expect(sqlText).toContain('refresh_grants.parent_grant_id is null');
-    expect(sqlText).not.toContain('accounts.status');
   });
 
   it('rejects disallowed scoped ticket targets before queries or transactions', async () => {
@@ -439,6 +439,46 @@ describe('ticket and preview-session authority prefetch', () => {
     expect(txCalls()).toBe(0);
     expect(orgs).not.toHaveBeenCalled();
     expect(sso).not.toHaveBeenCalled();
+  });
+
+  it('derives the allowed scoped target from the contract mapping', async () => {
+    const allowed = {
+      clientId: 'kilo-mobile',
+      audience: 'cloud-agent-stream',
+      purpose: 'stream',
+      scope: 'kilo-api:cloud-agent.sessions.read',
+    };
+    const variants = [
+      allowed,
+      { ...allowed, clientId: 'other-client' },
+      { ...allowed, audience: 'cloud-agent-terminal' },
+      { ...allowed, purpose: 'preview' },
+      { ...allowed, scope: 'kilo-api:other' },
+    ];
+    for (const variant of variants) {
+      const queries: QueryRecord[] = [];
+      const orgs = vi.fn<OrgsDirectory>();
+      const sso = vi.fn<SsoAuthority>();
+      const { store } = fakeStore(fakeDb(queries, []));
+      const ticketStore = identityStoreTickets(store, { orgs, sso });
+      const result = await ticketStore.issueForScope({
+        environment: 'development',
+        tokenHash: bytes(1),
+        grantId: '33333333-3333-4333-8333-333333333333',
+        proof: { jkt: bytes(2) } as never,
+        ticketHash: bytes(3),
+        resource: null,
+        orgId: null,
+        ...variant,
+      } as never);
+      if (variant === allowed) {
+        expect(queries).toHaveLength(1);
+        expect(result).toEqual({ outcome: 'invalid_grant' });
+      } else {
+        expect(queries).toHaveLength(0);
+        expect(result).toEqual({ outcome: 'invalid_target' });
+      }
+    }
   });
 
   it('keeps a null ticket SSO connection and null organization off the Web ports', async () => {

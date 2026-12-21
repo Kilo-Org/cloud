@@ -1,6 +1,5 @@
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import 'server-only';
 import type { GATEWAY_PRODUCTION_SECRET_NAMES } from '@kilocode/web-shared/lib/ai-gateway/production-secret-names';
 
@@ -129,8 +128,12 @@ export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS = getEnvVariable(
   'GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS'
 );
 
-// Kilo organization id whose members may store a personal GitHub commit signing key.
-export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS = KILO_ORGANIZATION_ID;
+// Comma-separated Kilo organization ids whose members may store a personal GitHub commit signing
+// key. Empty enrolls no organization; entries that are not UUIDs are ignored. Shared with
+// `services/git-token-service` through the same environment variable.
+export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS = getEnvVariable(
+  'GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS'
+);
 
 // Comma-separated Kilo user ids that may mint a `/v1` Sandbox API personal access token. Empty
 // disables the three sandbox capabilities for everyone; `*` enables every user. The Cloud Agent

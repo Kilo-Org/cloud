@@ -780,9 +780,7 @@ describe('Google Play purchase token canonical identity', () => {
         where: eq(kilo_pass_audit_log.kilo_user_id, user.id),
       });
       expect(audit).toHaveLength(1);
-      expect((audit[0]?.payload_json as Record<string, unknown>).providerTransactionId).toBe(
-        digest
-      );
+      expect(audit[0]?.payload_json.providerTransactionId).toBe(digest);
       expect(JSON.stringify(audit)).not.toContain(purchaseToken);
 
       const outbox = await db

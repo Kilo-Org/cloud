@@ -1,8 +1,11 @@
 import {
+  AUDIT_BATCH_MAX_COMPRESSED_BYTES,
+  AUDIT_BATCH_MAX_DECOMPRESSED_BYTES,
   AUDIT_BATCH_MAX_EVENTS,
   AuditBatchTooLargeError,
   AuditEventSchema,
-  encodeAuditBatch,
+  AuditStreamSchema,
+  encodePrevalidatedAuditBatchJson,
   type AuditEvent,
 } from './audit';
 
@@ -52,7 +55,41 @@ const MAX_BATCHES_PER_RUN = 20;
  */
 export const AUDIT_ALWAYS_FITS_BYTES = 50_000;
 
-const utf8Encoder = new TextEncoder();
+/**
+ * Bytes of a single-event probe envelope other than the stream name and event JSON. The sequence
+ * bounds use `Number.MAX_SAFE_INTEGER`, the largest digits any probe can emit.
+ */
+const PROBE_ENVELOPE_FIXED_BYTES = 95;
+
+const PROBE_FROM_SEQ = Number.MAX_SAFE_INTEGER;
+
+/**
+ * The UTF-8 byte length of `text`, matching `TextEncoder.encode(text).byteLength` without
+ * allocating the encoded buffer. Unpaired surrogates count as the three-byte replacement
+ * character, as they do in `TextEncoder`.
+ */
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = index + 1 < text.length ? text.charCodeAt(index + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        index += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
 
 /**
  * Throws `AuditEventInvalidError` when the batch schema would refuse `event`, and
@@ -73,14 +110,18 @@ export async function assertRelayableSerialized(
   }
   const json = JSON.stringify(event);
   if (json.length * 3 < AUDIT_ALWAYS_FITS_BYTES) return json;
-  if (utf8Encoder.encode(json).byteLength < AUDIT_ALWAYS_FITS_BYTES) return json;
+  const eventUtf8Bytes = utf8ByteLength(json);
+  if (eventUtf8Bytes < AUDIT_ALWAYS_FITS_BYTES) return json;
+  const validStream = AuditStreamSchema.parse(stream);
+  const envelopeBytes = PROBE_ENVELOPE_FIXED_BYTES + validStream.length + eventUtf8Bytes;
+  if (envelopeBytes > AUDIT_BATCH_MAX_DECOMPRESSED_BYTES) throw new AuditEventTooLargeError();
+  if (envelopeBytes <= AUDIT_BATCH_MAX_COMPRESSED_BYTES - 1_000) return json;
   try {
-    await encodeAuditBatch({
-      schemaVersion: 1,
-      stream,
-      fromSeq: Number.MAX_SAFE_INTEGER,
-      toSeq: Number.MAX_SAFE_INTEGER,
-      events: [event],
+    await encodePrevalidatedAuditBatchJson({
+      stream: validStream,
+      fromSeq: PROBE_FROM_SEQ,
+      toSeq: PROBE_FROM_SEQ,
+      rawEventJsons: [json],
     });
   } catch (error) {
     if (error instanceof AuditBatchTooLargeError) throw new AuditEventTooLargeError();

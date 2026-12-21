@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  AuditBatchSchema,
   AuditBatchTooLargeError,
   AuditEventSchema,
   decodeAuditBatch,
@@ -9,8 +10,10 @@ import {
   type AuditEvent,
 } from './audit';
 import {
+  AuditEventInvalidError,
   AuditEventTooLargeError,
   assertRelayable,
+  assertRelayableSerialized,
   relayAudit,
   type AuditRelayStore,
   type AuditRow,
@@ -68,6 +71,125 @@ function oversizedEvent(): AuditEvent {
       Array.from({ length: 300 }, (_unused, index) => [`k${index}`, randomFiller(300)])
     )
   );
+}
+
+function rawEvent(attributes: Record<string, string>) {
+  return {
+    specversion: '1.0',
+    id: crypto.randomUUID(),
+    source: 'kilo:sts:production',
+    type: 'ai.kilo.sts.bundle.delivered',
+    time: new Date().toISOString(),
+    datacontenttype: 'application/json',
+    data: {
+      classUid: 6003,
+      activityId: 2,
+      outcome: 'success',
+      actor: { kind: 'workload', id: 'o11y' },
+      attributes,
+    },
+  } as const;
+}
+
+function jsonUtf8Bytes(value: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(value)).byteLength;
+}
+
+function eventWithUtf8Bytes(targetBytes: number, atom = '中'): AuditEvent {
+  const attributes: Record<string, string> = {};
+  const fullValue = atom.repeat(Math.floor(512 / atom.length));
+  const withFullAttributes = (count: number): Record<string, string> => {
+    const result: Record<string, string> = {};
+    for (let position = 0; position < count; position += 1) result[`k${position}`] = fullValue;
+    return result;
+  };
+  const fullBytes = (count: number) => jsonUtf8Bytes(rawEvent(withFullAttributes(count)));
+
+  let low = 0;
+  let high = 1;
+  while (fullBytes(high) <= targetBytes - 20) high *= 2;
+  while (low + 1 < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (fullBytes(middle) <= targetBytes - 20) low = middle;
+    else high = middle;
+  }
+
+  Object.assign(attributes, withFullAttributes(low));
+  let index = low;
+  let actual = fullBytes(low);
+
+  while (actual < targetBytes) {
+    const key = `p${index}`;
+    index += 1;
+    const emptyBytes = jsonUtf8Bytes(rawEvent({ ...attributes, [key]: '' }));
+    const overhead = emptyBytes - actual;
+    const needed = targetBytes - actual;
+    if (needed <= overhead) {
+      attributes[key] = '';
+      actual = emptyBytes;
+      break;
+    }
+    attributes[key] = 'a'.repeat(Math.min(512, needed - overhead));
+    actual = jsonUtf8Bytes(rawEvent(attributes));
+  }
+
+  return AuditEventSchema.parse(rawEvent(attributes));
+}
+
+async function measureWork<T>(
+  event: AuditEvent,
+  operation: () => Promise<T>
+): Promise<{
+  result: T;
+  textEncoderEncodeCalls: number;
+  compressionCalls: number;
+  eventStringifyCalls: number;
+  batchParseCalls: number;
+}> {
+  const encodeSpy = vi.spyOn(TextEncoder.prototype, 'encode');
+  const OriginalCompressionStream = globalThis.CompressionStream;
+  let compressionCalls = 0;
+  vi.stubGlobal(
+    'CompressionStream',
+    new Proxy(OriginalCompressionStream, {
+      construct(target, args) {
+        compressionCalls += 1;
+        return Reflect.construct(target, args);
+      },
+    })
+  );
+  const stringifySpy = vi.spyOn(JSON, 'stringify');
+  const batchParseSpy = vi.spyOn(AuditBatchSchema, 'parse');
+  try {
+    const result = await operation();
+    const eventStringifyCalls = stringifySpy.mock.calls.filter(call => {
+      const value = call[0];
+      if (value === event) return true;
+      if (typeof value !== 'object' || value === null || !('events' in value)) return false;
+      const events = (value as { events: unknown }).events;
+      return (
+        Array.isArray(events) &&
+        events.some(
+          item =>
+            item === event ||
+            (typeof item === 'object' &&
+              item !== null &&
+              'id' in item &&
+              (item as { id: unknown }).id === event.id)
+        )
+      );
+    }).length;
+    return {
+      result,
+      textEncoderEncodeCalls: encodeSpy.mock.calls.length,
+      compressionCalls,
+      eventStringifyCalls,
+      batchParseCalls: batchParseSpy.mock.calls.length,
+    };
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
 }
 
 const encodeEvents = ({
@@ -222,5 +344,102 @@ describe('audit relay', () => {
       })
     ).rejects.toThrow('queue unavailable');
     expect(watermark()).toBe(0);
+  });
+
+  it('accepts a guaranteed-fit multi-byte event without encoding or compressing', async () => {
+    const stream = 'sts:production:bundle:o11y';
+    const event = eventWithUtf8Bytes(55_000);
+    const expected = JSON.stringify(event);
+    const work = await measureWork(event, () =>
+      assertRelayableSerialized(stream, event, { prevalidated: true })
+    );
+
+    expect(work.result).toBe(expected);
+    expect(work.textEncoderEncodeCalls).toBe(0);
+    expect(work.compressionCalls).toBe(0);
+    expect(work.eventStringifyCalls).toBe(1);
+    expect(work.batchParseCalls).toBe(0);
+  });
+
+  it('sizes large events by UTF-8 bytes, including surrogate pairs', async () => {
+    const below = eventWithUtf8Bytes(49_900);
+    const above = eventWithUtf8Bytes(50_100);
+    const emoji = eventWithUtf8Bytes(50_100, '😀');
+
+    expect(JSON.stringify(above).length).toBeLessThan(50_000);
+    await expect(assertRelayableSerialized('INVALID STREAM', below)).resolves.toBe(
+      JSON.stringify(below)
+    );
+    await expect(assertRelayableSerialized('INVALID STREAM', above)).rejects.toThrow();
+    await expect(assertRelayableSerialized('INVALID STREAM', emoji)).rejects.toThrow();
+  });
+
+  it('probes the middle regime without revalidating or re-stringifying the event', async () => {
+    const stream = 'sts:production:bundle:o11y';
+    const event = eventWithUtf8Bytes(80_000);
+    const expected = JSON.stringify(event);
+    const work = await measureWork(event, () =>
+      assertRelayableSerialized(stream, event, { prevalidated: true })
+    );
+
+    expect(work.result).toBe(expected);
+    expect(work.textEncoderEncodeCalls).toBeLessThanOrEqual(1);
+    expect(work.compressionCalls).toBe(1);
+    expect(work.eventStringifyCalls).toBe(1);
+    expect(work.batchParseCalls).toBe(0);
+  });
+
+  it('rejects an incompressible probe envelope that cannot fit 60 KB compressed', async () => {
+    const stream = 'sts:production:bundle:o11y';
+    const event = oversizedEvent();
+    const work = await measureWork(event, async () => {
+      try {
+        await assertRelayableSerialized(stream, event, { prevalidated: true });
+        return null;
+      } catch (error) {
+        return error;
+      }
+    });
+
+    expect(work.result).toBeInstanceOf(AuditEventTooLargeError);
+    expect(work.textEncoderEncodeCalls).toBeLessThanOrEqual(1);
+    expect(work.compressionCalls).toBe(1);
+    expect(work.eventStringifyCalls).toBe(1);
+    expect(work.batchParseCalls).toBe(0);
+  });
+
+  it('rejects an event above the 1 MiB decompressed limit before encoding', async () => {
+    const stream = 'sts:production:bundle:o11y';
+    const event = eventWithUtf8Bytes(1_100_000);
+    const work = await measureWork(event, async () => {
+      try {
+        await assertRelayableSerialized(stream, event, { prevalidated: true });
+        return null;
+      } catch (error) {
+        return error;
+      }
+    });
+
+    expect(work.result).toBeInstanceOf(AuditEventTooLargeError);
+    expect(work.textEncoderEncodeCalls).toBe(0);
+    expect(work.compressionCalls).toBe(0);
+    expect(work.eventStringifyCalls).toBe(1);
+    expect(work.batchParseCalls).toBe(0);
+  });
+
+  it('still refuses invalid events unless they were prevalidated', async () => {
+    const stream = 'sts:production:bundle:o11y';
+    const base = auditEvent({ filler: 'ok' });
+    const invalid = {
+      ...base,
+      data: { ...base.data, attributes: { nested: { deep: true } } },
+    } as unknown as AuditEvent;
+
+    await expect(assertRelayableSerialized(stream, invalid)).rejects.toBeInstanceOf(
+      AuditEventInvalidError
+    );
+    await expect(assertRelayableSerialized(stream, invalid, { prevalidated: true })).resolves.toBe(
+      JSON.stringify(invalid)
+    );
   });
 });

@@ -2947,11 +2947,22 @@ export type CodeReviewThreadResolutionBinding = {
   candidates: CodeReviewThreadResolutionCandidate[];
 };
 
+export const MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER = 'provider';
+export const MANUAL_CODE_REVIEW_OUTPUT_MODE_KILO = 'kilo';
+export const MANUAL_CODE_REVIEW_OUTPUT_MODES = [
+  MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER,
+  MANUAL_CODE_REVIEW_OUTPUT_MODE_KILO,
+] as const;
+
+export const ManualCodeReviewOutputModeSchema = z.enum(MANUAL_CODE_REVIEW_OUTPUT_MODES);
+
+export type ManualCodeReviewOutputMode = (typeof MANUAL_CODE_REVIEW_OUTPUT_MODES)[number];
+
 export const ManualCodeReviewConfigSchema = z
   .object({
     agentConfig: CodeReviewAgentConfigSchema,
     instructions: z.string().max(4_000).nullable(),
-    outputMode: z.enum(['provider', 'kilo']),
+    outputMode: ManualCodeReviewOutputModeSchema,
   })
   .strict();
 

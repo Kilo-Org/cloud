@@ -1,10 +1,16 @@
 import {
   ManualCodeReviewConfigSchema,
+  ManualCodeReviewOutputModeSchema,
   type ManualCodeReviewConfig,
 } from '@kilocode/db/schema-types';
 import { describe, expect, it } from '@jest/globals';
 
-import { getManualCodeReviewConfig, getManualCodeReviewConfigForDetail } from './manual-config';
+import {
+  getManualCodeReviewConfig,
+  getManualCodeReviewConfigForDetail,
+  isLocalKiloCodeReview,
+  shouldPublishCodeReviewToProvider,
+} from './manual-config';
 
 function validConfig(): ManualCodeReviewConfig {
   return {
@@ -22,6 +28,12 @@ function validConfig(): ManualCodeReviewConfig {
 // example one without `agentConfig` or with keys the schema no longer accepts.
 function legacyConfig(): Record<string, unknown> {
   return { instructions: null, outputMode: 'provider', legacy_key: true };
+}
+
+function configWithOutputMode(
+  outputMode: ManualCodeReviewConfig['outputMode']
+): ManualCodeReviewConfig {
+  return { ...validConfig(), outputMode };
 }
 
 describe('getManualCodeReviewConfig', () => {
@@ -52,6 +64,34 @@ describe('getManualCodeReviewConfigForDetail', () => {
 
   it('returns null for a malformed stored shape instead of failing the load', () => {
     expect(getManualCodeReviewConfigForDetail({ manual_config: legacyConfig() })).toBeNull();
+  });
+});
+
+describe('manual output mode predicates', () => {
+  it.each([null, undefined])('treats absent manual config as provider publishing', manualConfig => {
+    const review = { manual_config: manualConfig };
+    expect(shouldPublishCodeReviewToProvider(review)).toBe(true);
+    expect(isLocalKiloCodeReview(review)).toBe(false);
+  });
+
+  it('publishes to the provider for explicit provider mode', () => {
+    const review = { manual_config: configWithOutputMode('provider') };
+    expect(shouldPublishCodeReviewToProvider(review)).toBe(true);
+    expect(isLocalKiloCodeReview(review)).toBe(false);
+  });
+
+  it('stays dashboard-only for explicit kilo mode', () => {
+    const review = { manual_config: configWithOutputMode('kilo') };
+    expect(shouldPublishCodeReviewToProvider(review)).toBe(false);
+    expect(isLocalKiloCodeReview(review)).toBe(true);
+  });
+});
+
+describe('ManualCodeReviewOutputModeSchema', () => {
+  it('accepts only provider and kilo', () => {
+    expect(ManualCodeReviewOutputModeSchema.safeParse('provider').success).toBe(true);
+    expect(ManualCodeReviewOutputModeSchema.safeParse('kilo').success).toBe(true);
+    expect(ManualCodeReviewOutputModeSchema.safeParse('local').success).toBe(false);
   });
 });
 

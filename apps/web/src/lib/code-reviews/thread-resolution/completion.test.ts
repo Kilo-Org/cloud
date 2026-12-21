@@ -25,6 +25,7 @@ jest.mock('@/lib/code-reviews/provider-integration', () => ({
 }));
 
 jest.mock('@/lib/code-reviews/manual-config', () => ({
+  ...(jest.requireActual('@/lib/code-reviews/manual-config') as Record<string, unknown>),
   getManualCodeReviewConfig: (...args: unknown[]) => mockGetManualConfig(...args),
 }));
 

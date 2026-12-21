@@ -4,9 +4,12 @@ import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import {
   CodeReviewCouncilConfigSchema,
+  MANUAL_CODE_REVIEW_OUTPUT_MODE_KILO,
+  MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER,
   MAX_RUNTIME_AGENT_MODEL_LENGTH,
   type CodeReviewType,
   type ManualCodeReviewConfig,
+  type ManualCodeReviewOutputMode,
 } from '@kilocode/db/schema-types';
 import { MANUAL_REVIEW_INSTRUCTIONS_MAX_LENGTH } from '@kilocode/app-shared/code-review';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
@@ -24,6 +27,7 @@ import {
 import { assertCouncilCreationAllowed } from './core/council-entitlement';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/config.server';
+import { isProviderPublishingOutputMode } from './manual-config';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { getAllIntegrationsForOwner } from '@/lib/integrations/db/platform-integrations';
 import { generateGitHubInstallationToken } from '@/lib/integrations/platforms/github/adapter';
@@ -78,7 +82,7 @@ export type ManualCodeReviewJobInput = z.infer<typeof ManualCodeReviewJobInputSc
 
 export type CreateManualCodeReviewJobResult = {
   reviewId: string;
-  outputMode: ManualCodeReviewConfig['outputMode'];
+  outputMode: ManualCodeReviewOutputMode;
 };
 
 type ParsedGitHubPullRequestUrl = {
@@ -236,7 +240,9 @@ export async function createManualCodeReviewJob(params: {
   // running specialists. Output mode is therefore identical for both: `kilo` in local dev
   // (public repos, no PR posting) and `provider` in prod (authenticated clone incl. private
   // repos, posts to the PR). No council-specific publish handling.
-  const outputMode: ManualCodeReviewConfig['outputMode'] = localMode ? 'kilo' : 'provider';
+  const outputMode: ManualCodeReviewOutputMode = localMode
+    ? MANUAL_CODE_REVIEW_OUTPUT_MODE_KILO
+    : MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER;
 
   // A manual start is uncertain the moment the client's control-plane deadline
   // fires: the server may have committed the review after the client gave up
@@ -288,7 +294,7 @@ export async function createManualCodeReviewJob(params: {
     : await resolveConnectedProviderSource(params.owner, platform, input.url);
 
   const publisherScope =
-    outputMode === 'provider' && source.integrationId
+    isProviderPublishingOutputMode(outputMode) && source.integrationId
       ? {
           platformIntegrationId: source.integrationId,
           repoFullName: source.repoFullName,
@@ -310,7 +316,7 @@ export async function createManualCodeReviewJob(params: {
         }
       : undefined;
 
-  if (outputMode === 'provider') {
+  if (isProviderPublishingOutputMode(outputMode)) {
     if (!publisherScope) {
       throw new TRPCError({
         code: 'PRECONDITION_FAILED',

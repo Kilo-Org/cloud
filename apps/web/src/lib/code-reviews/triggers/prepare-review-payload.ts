@@ -100,7 +100,12 @@ import {
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
 import { getGitLabMergeRequestCheckoutRef } from '@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-checkout-ref';
-import { getManualCodeReviewConfig } from '../manual-config';
+import {
+  getManualCodeReviewConfig,
+  isLocalKiloOutputMode,
+  isProviderPublishingOutputMode,
+  resolveManualCodeReviewOutputMode,
+} from '../manual-config';
 import { manualThreadResolutionRefusal } from '../thread-resolution/manual-eligibility';
 import { THREAD_RESOLUTION_EVENTS } from '../thread-resolution/events';
 import { mintCodeReviewWorkflowToken } from '../workflow-token';
@@ -262,12 +267,13 @@ export async function prepareReviewPayload(
     }
 
     const manualConfig = getManualCodeReviewConfig(review);
-    const outputMode = manualConfig?.outputMode ?? 'provider';
+    const outputMode = resolveManualCodeReviewOutputMode(manualConfig);
     const config = manualConfig?.agentConfig ?? (agentConfig.config as CodeReviewAgentConfig);
     // Compute comes from the persisted owner setting, never from a per-run
     // manual override, and never for a personal owner.
     const sandboxAllocation = savedReviewSandboxAllocation(owner, agentConfig.config);
-    const shouldUseReviewMd = outputMode === 'provider' && config.disable_review_md === false;
+    const shouldUseReviewMd =
+      isProviderPublishingOutputMode(outputMode) && config.disable_review_md === false;
     const guidelineConfig =
       manualConfig && shouldUseReviewMd && platform === 'github'
         ? (
@@ -468,7 +474,7 @@ export async function prepareReviewPayload(
     let repositorySize: string | null = null;
     let providerIntegration: PlatformIntegration | null = null;
 
-    if (outputMode === 'provider') {
+    if (isProviderPublishingOutputMode(outputMode)) {
       requireProviderIntegrationId(review.platform_integration_id, reviewId);
       const integration = await resolveReviewProviderIntegration(review, owner);
 
@@ -977,61 +983,60 @@ export async function prepareReviewPayload(
     // GitLab keeps the merge-request ref after the source branch is deleted, so a
     // review still checks out when the branch disappeared before dispatch.
     const gitlabCheckoutRef = getGitLabMergeRequestCheckoutRef(review.pr_number);
-    const sessionInput: SessionInput =
-      outputMode === 'kilo'
+    const sessionInput: SessionInput = isLocalKiloOutputMode(outputMode)
+      ? {
+          gitUrl:
+            platform === PLATFORM.GITLAB
+              ? `https://gitlab.com/${review.repo_full_name}.git`
+              : `https://github.com/${review.repo_full_name}.git`,
+          kilocodeOrganizationId: owner.type === 'org' ? owner.id : undefined,
+          prompt,
+          mode: DEFAULT_CODE_REVIEW_MODE as 'code',
+          model: standardModel,
+          variant,
+          upstreamBranch: review.head_ref,
+          ...(sandboxAllocation ? { sandboxAllocation } : {}),
+        }
+      : platform === 'gitlab'
         ? {
-            gitUrl:
-              platform === PLATFORM.GITLAB
-                ? `https://gitlab.com/${review.repo_full_name}.git`
-                : `https://github.com/${review.repo_full_name}.git`,
+            gitUrl: `${gitlabInstanceUrl || 'https://gitlab.com'}/${review.repo_full_name}.git`,
+            gitToken: gitlabToken,
+            platform: 'gitlab',
+            // Trusted launch metadata: the merge request this review publishes
+            // its summary to. Never inferred from the prompt.
+            gitlabMergeRequestIid: review.pr_number,
             kilocodeOrganizationId: owner.type === 'org' ? owner.id : undefined,
             prompt,
             mode: DEFAULT_CODE_REVIEW_MODE as 'code',
             model: standardModel,
             variant,
-            upstreamBranch: review.head_ref,
+            upstreamBranch: gitlabCheckoutRef,
+            ...(gateThreshold !== 'off' ? { gateThreshold } : {}),
             ...(sandboxAllocation ? { sandboxAllocation } : {}),
           }
-        : platform === 'gitlab'
-          ? {
-              gitUrl: `${gitlabInstanceUrl || 'https://gitlab.com'}/${review.repo_full_name}.git`,
-              gitToken: gitlabToken,
-              platform: 'gitlab',
-              // Trusted launch metadata: the merge request this review publishes
-              // its summary to. Never inferred from the prompt.
-              gitlabMergeRequestIid: review.pr_number,
-              kilocodeOrganizationId: owner.type === 'org' ? owner.id : undefined,
-              prompt,
-              mode: DEFAULT_CODE_REVIEW_MODE as 'code',
-              model: standardModel,
-              variant,
-              upstreamBranch: gitlabCheckoutRef,
-              ...(gateThreshold !== 'off' ? { gateThreshold } : {}),
-              ...(sandboxAllocation ? { sandboxAllocation } : {}),
-            }
-          : {
-              githubRepo: review.repo_full_name,
-              githubToken,
-              githubPullRequestNumber: review.pr_number,
-              ...(githubExpectedHeadSha.success
-                ? { githubExpectedHeadSha: githubExpectedHeadSha.data }
-                : {}),
-              ...(providerIntegration?.github_connection_role === 'agent_only'
-                ? {
-                    githubIntegrationId: providerIntegration.id,
-                    githubAccessPurpose: 'agent' as const,
-                  }
-                : {}),
-              platform: 'github',
-              kilocodeOrganizationId: owner.type === 'org' ? owner.id : undefined,
-              prompt,
-              mode: DEFAULT_CODE_REVIEW_MODE as 'code',
-              model: standardModel,
-              variant,
-              upstreamBranch: githubCheckoutRef,
-              ...(gateThreshold !== 'off' ? { gateThreshold } : {}),
-              ...(sandboxAllocation ? { sandboxAllocation } : {}),
-            };
+        : {
+            githubRepo: review.repo_full_name,
+            githubToken,
+            githubPullRequestNumber: review.pr_number,
+            ...(githubExpectedHeadSha.success
+              ? { githubExpectedHeadSha: githubExpectedHeadSha.data }
+              : {}),
+            ...(providerIntegration?.github_connection_role === 'agent_only'
+              ? {
+                  githubIntegrationId: providerIntegration.id,
+                  githubAccessPurpose: 'agent' as const,
+                }
+              : {}),
+            platform: 'github',
+            kilocodeOrganizationId: owner.type === 'org' ? owner.id : undefined,
+            prompt,
+            mode: DEFAULT_CODE_REVIEW_MODE as 'code',
+            model: standardModel,
+            variant,
+            upstreamBranch: githubCheckoutRef,
+            ...(gateThreshold !== 'off' ? { gateThreshold } : {}),
+            ...(sandboxAllocation ? { sandboxAllocation } : {}),
+          };
 
     // Council fork: a council run delegates to one sub-agent per specialist (each on its
     // own model) in a single session. We build `reviewAgents` (domain contract) and the

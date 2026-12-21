@@ -1,6 +1,9 @@
 import {
+  MANUAL_CODE_REVIEW_OUTPUT_MODE_KILO,
+  MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER,
   ManualCodeReviewConfigSchema,
   type ManualCodeReviewConfig,
+  type ManualCodeReviewOutputMode,
 } from '@kilocode/db/schema-types';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
@@ -44,11 +47,35 @@ export function getManualCodeReviewConfigForDetail(
   }
 }
 
+/** An absent manual config keeps the provider-publishing default. */
+export function resolveManualCodeReviewOutputMode(
+  manualConfig: ManualCodeReviewConfig | null
+): ManualCodeReviewOutputMode {
+  return manualConfig?.outputMode ?? MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER;
+}
+
+export function isProviderPublishingOutputMode(outputMode: ManualCodeReviewOutputMode): boolean {
+  return outputMode === MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER;
+}
+
+export function isLocalKiloOutputMode(outputMode: ManualCodeReviewOutputMode): boolean {
+  return outputMode === MANUAL_CODE_REVIEW_OUTPUT_MODE_KILO;
+}
+
+export function shouldPublishManualCodeReviewToProvider(
+  manualConfig: ManualCodeReviewConfig | null
+): boolean {
+  return isProviderPublishingOutputMode(resolveManualCodeReviewOutputMode(manualConfig));
+}
+
+export function isLocalKiloManualCodeReview(manualConfig: ManualCodeReviewConfig | null): boolean {
+  return isLocalKiloOutputMode(resolveManualCodeReviewOutputMode(manualConfig));
+}
+
 export function isLocalKiloCodeReview(review: ReviewWithManualConfig): boolean {
-  return getManualCodeReviewConfig(review)?.outputMode === 'kilo';
+  return isLocalKiloManualCodeReview(getManualCodeReviewConfig(review));
 }
 
 export function shouldPublishCodeReviewToProvider(review: ReviewWithManualConfig): boolean {
-  const manualConfig = getManualCodeReviewConfig(review);
-  return manualConfig === null || manualConfig.outputMode === 'provider';
+  return shouldPublishManualCodeReviewToProvider(getManualCodeReviewConfig(review));
 }

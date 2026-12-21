@@ -53,7 +53,10 @@ import type {
 } from '../core';
 import type { CloudAgentCodeReview, CloudAgentCodeReviewAttempt } from '@kilocode/db/schema';
 import type { CodeReviewCouncilResult, CodeReviewTerminalReason } from '@kilocode/db/schema-types';
-import { CodeReviewPublicationStatus } from '@kilocode/db/schema-types';
+import {
+  CodeReviewPublicationStatus,
+  MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER,
+} from '@kilocode/db/schema-types';
 import { isCodeReviewActionRequiredReason } from '../action-required-shared';
 import {
   gitLabReviewInstanceCondition,
@@ -196,7 +199,10 @@ function reviewScopeConditions(
 }
 
 export function providerPublishingCondition() {
-  return sql`(${cloud_agent_code_reviews.manual_config} IS NULL OR ${cloud_agent_code_reviews.manual_config}->>'outputMode' = 'provider')`;
+  // Emit the output mode as a literal so the existing partial-index predicates
+  // keep matching this query.
+  const providerMode = sql.raw(`'${MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER}'`);
+  return sql`(${cloud_agent_code_reviews.manual_config} IS NULL OR ${cloud_agent_code_reviews.manual_config}->>'outputMode' = ${providerMode})`;
 }
 
 function buildAttemptUpdateData(

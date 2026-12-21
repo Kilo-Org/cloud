@@ -31,6 +31,7 @@ import {
 import { tryDispatchPendingReviews } from '@/lib/code-reviews/dispatch/dispatch-pending-reviews';
 import {
   getManualCodeReviewConfig,
+  isLocalKiloManualCodeReview,
   shouldPublishCodeReviewToProvider,
 } from '@/lib/code-reviews/manual-config';
 import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
@@ -230,7 +231,7 @@ async function getRetryRefusal(
   if (review.terminal_reason === 'superseded') return 'superseded';
 
   const manualConfig = getManualCodeReviewConfig(review);
-  if (manualConfig?.outputMode === 'kilo' && !isLocalCodeReviewDevelopmentEnabled()) {
+  if (isLocalKiloManualCodeReview(manualConfig) && !isLocalCodeReviewDevelopmentEnabled()) {
     return 'local_development_only';
   }
   if (manualConfig) return null;

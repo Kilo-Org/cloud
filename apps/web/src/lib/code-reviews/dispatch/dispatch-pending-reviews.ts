@@ -75,7 +75,11 @@ import {
   staleRunningCodeReviewCutoffSql,
   type PendingCodeReviewCreatedAtWindow,
 } from './dispatch-constants';
-import { getManualCodeReviewConfig, shouldPublishCodeReviewToProvider } from '../manual-config';
+import {
+  getManualCodeReviewConfig,
+  isLocalKiloManualCodeReview,
+  shouldPublishCodeReviewToProvider,
+} from '../manual-config';
 import {
   CODE_REVIEW_BILLING_FAILURE_MESSAGE,
   CODE_REVIEW_RECONNECT_FAILURE_MESSAGE,
@@ -929,12 +933,14 @@ async function dispatchReservedReview(reservation: ReservedReview, owner: Owner)
     platform,
   });
   const analyticsPrompt =
-    owner.type === 'org' && manualConfig?.outputMode !== 'kilo' && platform !== PLATFORM.BITBUCKET
+    owner.type === 'org' &&
+    !isLocalKiloManualCodeReview(manualConfig) &&
+    platform !== PLATFORM.BITBUCKET
       ? appendCodeReviewAnalyticsPromptAppendix(payload.sessionInput.prompt)
       : null;
   const shouldEnrollAnalytics =
     owner.type === 'org' &&
-    manualConfig?.outputMode !== 'kilo' &&
+    !isLocalKiloManualCodeReview(manualConfig) &&
     platform !== PLATFORM.BITBUCKET &&
     getReviewAnalyticsEnabledFromConfig(agentConfig.config) &&
     analyticsPrompt !== null;
@@ -987,7 +993,7 @@ async function dispatchReservedReview(reservation: ReservedReview, owner: Owner)
     };
   }
 
-  if (platform === PLATFORM.GITLAB && manualConfig?.outputMode !== 'kilo') {
+  if (platform === PLATFORM.GITLAB && !isLocalKiloManualCodeReview(manualConfig)) {
     dispatchPayload = {
       ...dispatchPayload,
       sessionInput: {

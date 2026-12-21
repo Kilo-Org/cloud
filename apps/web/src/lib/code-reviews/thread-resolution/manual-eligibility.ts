@@ -1,5 +1,8 @@
 import type { CloudAgentCodeReview } from '@kilocode/db/schema';
-import { getManualCodeReviewConfig } from '@/lib/code-reviews/manual-config';
+import {
+  getManualCodeReviewConfig,
+  isLocalKiloManualCodeReview,
+} from '@/lib/code-reviews/manual-config';
 
 export type ManualThreadResolutionRefusal = 'manual_review' | 'manual_platform_unsupported';
 
@@ -16,7 +19,7 @@ export function manualThreadResolutionRefusal(
 ): ManualThreadResolutionRefusal | null {
   const manualConfig = getManualCodeReviewConfig(review);
   if (manualConfig === null) return null;
-  if (manualConfig.outputMode === 'kilo') return 'manual_review';
+  if (isLocalKiloManualCodeReview(manualConfig)) return 'manual_review';
   if (review.platform !== 'github') return 'manual_platform_unsupported';
   return null;
 }

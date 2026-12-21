@@ -23,7 +23,12 @@ import { PLATFORM } from '@/lib/integrations/core/constants';
 import { sanitizeUserInput } from './prompt-utils';
 import { formatRepositoryReviewInstructions } from './repository-review-instructions';
 import { getCurrentReviewSummaryForContext } from '../summary/history';
-import type { CodeReviewThreadResolutionCandidate } from '@kilocode/db/schema-types';
+import {
+  MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER,
+  type CodeReviewThreadResolutionCandidate,
+  type ManualCodeReviewOutputMode,
+} from '@kilocode/db/schema-types';
+import { isLocalKiloOutputMode } from '../manual-config';
 import {
   THREAD_RESOLUTION_MARKER_PREFIX,
   THREAD_RESOLUTION_MAX_CANDIDATES,
@@ -165,7 +170,7 @@ export type GenerateReviewPromptOptions = {
   /** One-off instructions for a manually created review job. */
   manualInstructions?: string | null;
   /** Persisted manual job output mode. Defaults to provider publishing. */
-  outputMode?: 'provider' | 'kilo';
+  outputMode?: ManualCodeReviewOutputMode;
   /**
    * Omit the standard sub-agent sharding policy (the Tiny/Small/Medium tier guidance that
    * tells the primary agent how many sub-agents to spawn and to review/verify findings
@@ -206,7 +211,7 @@ export async function generateReviewPrompt(
     previousHeadSha,
     repositoryReviewInstructions,
     manualInstructions,
-    outputMode = 'provider',
+    outputMode = MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER,
     omitSubAgentGuidance = false,
     threadResolutionCandidates = null,
   } = options;
@@ -219,7 +224,7 @@ export async function generateReviewPrompt(
   const pr = prNumber || `{${platformConfig.prTerm}_NUMBER}`;
   const reviewStyle = config.review_style;
 
-  if (outputMode === 'kilo') {
+  if (isLocalKiloOutputMode(outputMode)) {
     return {
       prompt: buildLocalReviewPrompt({
         config,

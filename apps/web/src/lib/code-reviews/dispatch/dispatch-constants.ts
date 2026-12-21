@@ -96,6 +96,11 @@ export type PendingCodeReviewCreatedAtWindow = {
   createdAtAfter?: SQL;
 };
 
+/** Canonical review liveness timestamp shared by staleness, dispatch, alerting, and telemetry. */
+export function codeReviewActivityTimestampSql(): SQL {
+  return sql`COALESCE(${cloud_agent_code_reviews.started_at}, ${cloud_agent_code_reviews.updated_at}, ${cloud_agent_code_reviews.created_at})`;
+}
+
 export function staleQueuedCodeReviewCutoffSql() {
   return sql`now() - interval '${sql.raw(String(STALE_QUEUED_CODE_REVIEW_MINUTES))} minutes'`;
 }
@@ -143,11 +148,7 @@ export function activeCodeReviewWorkCondition(
   return sql`(
     (
       ${inFlightCodeReviewStatusSql(RUNNING_CODE_REVIEW_STATUS)}
-      AND COALESCE(
-        ${cloud_agent_code_reviews.started_at},
-        ${cloud_agent_code_reviews.updated_at},
-        ${cloud_agent_code_reviews.created_at}
-      ) >= ${staleRunningCutoff}
+      AND ${codeReviewActivityTimestampSql()} >= ${staleRunningCutoff}
     )
     OR (
       ${inFlightCodeReviewStatusSql(QUEUED_CODE_REVIEW_STATUS)}

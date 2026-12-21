@@ -15,7 +15,7 @@ import {
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
 import { ZodError } from 'zod';
-import type { DecisionScope } from './decision-cache';
+import { decisionCacheObjectName, type DecisionScope } from './decision-cache-scope';
 import { stsBrokerProof, readAutoRoutingSecret, type StsBrokerEnv } from './secrets';
 
 export type ClassifierCallKind = 'sync' | 'background' | 'speculative' | 'preview';
@@ -149,6 +149,8 @@ export async function recordClassifierUsage(
   // One application attempt: the DO persists the event before delivery and its alarm owns
   // retries, so a retryable or overloaded RPC failure propagates instead of replaying this call.
   await env.AUTO_ROUTING_DECISION_CACHE.get(
-    env.AUTO_ROUTING_DECISION_CACHE.idFromName(`${identity.scope}:${identity.conversationKey}`)
+    env.AUTO_ROUTING_DECISION_CACHE.idFromName(
+      decisionCacheObjectName(identity.scope, identity.conversationKey)
+    )
   ).recordClassifierUsage(toUsageRecordWireBody(usage));
 }

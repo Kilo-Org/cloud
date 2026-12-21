@@ -1,9 +1,8 @@
 import {
   compileByokOnlyRules,
   hasNonVirtualProvider,
-  isExhaustedByByokOnlyRules,
+  isBlockedByByokOnlyRules,
 } from '@kilocode/web-shared/lib/ai-gateway/kilo-routes-exhausted';
-import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { getByokOnlyProvidersConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 
@@ -45,18 +44,13 @@ export async function withoutUnservableByokOnlyModels(
       visible.push(model);
       continue;
     }
-    const providers = providersFor(model);
-    if (!isExhaustedByByokOnlyRules(rules.all, model.id, providers)) {
-      visible.push(model);
-      continue;
-    }
-    // A custom LLM routes to its own upstream, which the rules do not cover.
-    if (await isCustomLlm(model.id)) {
-      visible.push(model);
-      continue;
-    }
-    if (isExhaustedByByokOnlyRules(rules.nonTrialEnterprise, model.id, providers)) continue;
-    if (await (nonTrialEnterprise ??= isNonTrialEnterprise())) visible.push(model);
+    const blocked = await isBlockedByByokOnlyRules(
+      rules,
+      model.id,
+      providersFor(model),
+      () => (nonTrialEnterprise ??= isNonTrialEnterprise())
+    );
+    if (!blocked) visible.push(model);
   }
   return visible;
 }

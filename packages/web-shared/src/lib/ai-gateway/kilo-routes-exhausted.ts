@@ -3,6 +3,7 @@ import { getByokOnlyProvidersConfig } from '@kilocode/web-shared/lib/ai-gateway/
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { VIRTUAL_PROVIDER } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import { matchesByokOnlyModel } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
 
 /** A BYOK-only rule compiled once per request for synchronous model/provider evaluation. */
 export type CompiledByokOnlyRule = {
@@ -44,13 +45,6 @@ export function hasNonVirtualProvider(
   return false;
 }
 
-function matchesModel(rule: CompiledByokOnlyRule, modelId: string): boolean {
-  return (
-    rule.includes.some(substring => modelId.includes(substring)) &&
-    !rule.excludes?.some(substring => modelId.includes(substring))
-  );
-}
-
 function isProviderCovered(
   rules: readonly CompiledByokOnlyRule[],
   modelId: string,
@@ -58,7 +52,8 @@ function isProviderCovered(
 ): boolean {
   const normalizedProviderId = normalizeInferenceProviderId(provider);
   for (const rule of rules) {
-    if (rule.providers.has(normalizedProviderId) && matchesModel(rule, modelId)) return true;
+    if (matchesByokOnlyModel(rule, modelId) && rule.providers.has(normalizedProviderId))
+      return true;
   }
   return false;
 }
@@ -80,6 +75,19 @@ export function isExhaustedByByokOnlyRules(
     if (!isProviderCovered(rules, modelId, provider)) return false;
   }
   return hasNonVirtual;
+}
+
+/** Whether the ordered exemptions keep the model served; the callback runs only when decisive. */
+export async function isBlockedByByokOnlyRules(
+  rules: CompiledByokOnlyRules,
+  modelId: string,
+  routes: Iterable<string> | undefined,
+  isNonTrialEnterprise: () => Promise<boolean>
+): Promise<boolean> {
+  if (!isExhaustedByByokOnlyRules(rules.all, modelId, routes)) return false;
+  if (await isCustomLlm(modelId)) return false;
+  if (isExhaustedByByokOnlyRules(rules.nonTrialEnterprise, modelId, routes)) return true;
+  return !(await isNonTrialEnterprise());
 }
 
 /**
@@ -109,13 +117,6 @@ export function kiloRoutesExhaustedFor(
       onConfigLoaded(byokOnlyProvidersConfig);
     }
     const rules = (compiled ??= compileByokOnlyRules(byokOnlyProvidersConfig));
-    if (!isExhaustedByByokOnlyRules(rules.all, modelId, routes)) return false;
-    // A custom LLM routes to its own upstream, which the rules do not cover.
-    if (await isCustomLlm(modelId)) return false;
-    // A non-trial enterprise is subject to the fewest rules.
-    if (isExhaustedByByokOnlyRules(rules.nonTrialEnterprise, modelId, routes)) {
-      return true;
-    }
-    return !(await isNonTrialEnterprise());
+    return isBlockedByByokOnlyRules(rules, modelId, routes, isNonTrialEnterprise);
   };
 }

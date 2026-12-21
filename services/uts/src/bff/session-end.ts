@@ -230,8 +230,7 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
           eq(thirdPartyGrantFamilies.revokeReason, 'user_revoke')
         )
       )
-      .orderBy(desc(thirdPartyGrantFamilies.revokedAt))
-      .limit(MAX_BACKCHANNEL_LOGOUT_TARGETS);
+      .orderBy(desc(thirdPartyGrantFamilies.revokedAt));
     const familyEntries =
       revokedFamilies.length === 0
         ? []
@@ -317,7 +316,7 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
   // outbound HTTP notification fanout is capped.
   const revoked = await revokeThirdPartyFamilies(
     tx,
-    inArray(thirdPartyGrantFamilies.id, allRevokeIds),
+    sql`${thirdPartyGrantFamilies.id} = ANY(${sql.param(allRevokeIds)}::uuid[])`,
     'user_revoke'
   );
   const revokedSet = new Set(revoked.map(row => row.id));

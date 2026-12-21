@@ -747,7 +747,10 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     expect(missingBodyResult.status).toBe(503);
     expect(missingBodyResult.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
 
-    const truncatedSampleTypeOnly = fieldBytes(1, concatBytes(fieldVarint(1, 1), fieldVarint(2, 2)));
+    const truncatedSampleTypeOnly = fieldBytes(
+      1,
+      concatBytes(fieldVarint(1, 1), fieldVarint(2, 2))
+    );
     const truncatedFetch = vi.fn<typeof fetch>(async (input, init) => {
       const body = JSON.parse(String(init?.body)) as { profile_type: 'cpu' | 'heap' };
       const worker = workerOf(input);

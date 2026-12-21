@@ -1,7 +1,5 @@
 import { parseQueuedUsage } from './queued-usage';
-
-/** `max_retries` of the consumer in every wrangler.jsonc environment. */
-const QUEUE_MAX_RETRIES = 20;
+import { QUEUE_MAX_RETRIES } from './retry-policy';
 
 function usageIdentity(body: unknown) {
   const parsed = parseQueuedUsage(body);

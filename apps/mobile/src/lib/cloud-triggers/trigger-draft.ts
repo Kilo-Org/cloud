@@ -3,11 +3,10 @@
  *
  * Every field, and every payload, is derived from the procedures themselves, so
  * the form cannot drift from the contract it posts. The rules restated here are
- * the ones the form can check before it sends: the agent slug pattern from
- * `apps/web/src/lib/webhook-trigger-validation.ts`, and the required fields the
- * router's `superRefine` names. Everything else (cron validity, timezone,
- * secret strength for a creator run) is the server's, and its message is shown
- * on the form.
+ * the ones the form can check before it sends, read from the shared webhook
+ * trigger rules, and the required fields the router's `superRefine` names.
+ * Everything else (cron validity, timezone) is the server's, and its message
+ * is shown on the form.
  *
  * No React and no React Native components: the module holds no view code. Its
  * one outside dependency is the shared i18n instance, which seeds a new draft's
@@ -20,11 +19,15 @@ import {
   type inferRouterOutputs,
   type MobileRouter,
 } from '@kilocode/trpc/mobile';
+import {
+  isValidWebhookTriggerMode,
+  meetsCreatorWebhookSecretStrength,
+  triggerNameProblem,
+  type TriggerNameProblem,
+} from '@kilocode/app-shared/utils';
 import { z } from 'zod';
 
 import { i18n } from '@/i18n';
-
-import { type TriggerNameProblem, triggerNameProblem } from './trigger-id';
 
 export type CloudTriggerCreateInput = inferRouterInputs<MobileRouter>['webhookTriggers']['create'];
 export type CloudTriggerUpdateInput = inferRouterInputs<MobileRouter>['webhookTriggers']['update'];
@@ -45,11 +48,6 @@ const DEFAULT_PROMPT_KEYS = {
   webhook: 'cloudAgent.triggers.defaultPromptWebhook',
   scheduled: 'cloudAgent.triggers.defaultPromptScheduled',
 } satisfies Record<TriggerActivation, string>;
-
-/** The secret length a creator-run webhook must carry (the server's minimum). */
-const MIN_CREATOR_SECRET_LENGTH = 16;
-
-const AGENT_SLUG = /^(?!custom$)[a-z][a-z0-9-]*$/;
 
 export type TriggerActivation = 'webhook' | 'scheduled';
 
@@ -226,7 +224,7 @@ export function triggerDraftProblems(
   }
   if (draft.agent.length === 0) {
     problems.agent = 'agentRequired';
-  } else if (draft.agent.length > 50 || !AGENT_SLUG.test(draft.agent)) {
+  } else if (!isValidWebhookTriggerMode(draft.agent)) {
     problems.agent = 'agentInvalid';
   }
   if (draft.model.trim().length === 0) {
@@ -248,7 +246,7 @@ export function triggerDraftProblems(
     } else if (
       draft.runAsCreator &&
       secret.length > 0 &&
-      secret.length < MIN_CREATOR_SECRET_LENGTH
+      !meetsCreatorWebhookSecretStrength(secret)
     ) {
       problems.authSecret = 'authSecretTooShort';
     }

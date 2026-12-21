@@ -80,6 +80,7 @@ describe('cross-app feature flags', () => {
     const incomplete: Record<FeatureFlagKey, true> = {
       [CODE_REVIEW_MD_CONVERSION_FLAG]: true,
       [ORGANIZATION_AUTO_MODEL_FLAG]: true,
+      [SSH_CLIENT_FLAG]: true,
     };
 
     expect(Object.keys(incomplete)).toHaveLength(FLAG_CONSTANTS.length - 1);

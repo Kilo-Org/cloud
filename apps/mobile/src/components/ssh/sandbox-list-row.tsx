@@ -25,7 +25,7 @@ export function SandboxListRow({ session, accessibilityLabel, onPress }: Sandbox
   const colors = useThemeColors();
   const title = namedSessionTitle(session.title, session.id) ?? t('ssh.sandboxes.unnamed');
   const subtitle = composeSessionProvenanceSubtitle({
-    branch: session.gitBranch,
+    branchLabel: session.gitBranch,
     prNumber: session.associatedPr?.number,
   });
 

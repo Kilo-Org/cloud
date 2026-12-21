@@ -1,5 +1,10 @@
 import 'server-only';
 
+import {
+  buildGitHubUserTokenAad,
+  GITHUB_USER_TOKEN_ENVELOPE_SCHEME,
+  type GitHubUserTokenAppType,
+} from '@kilocode/encryption';
 import { encryptKeyedEnvelope } from '@kilocode/web-shared/lib/encryption';
 import { resolveWebKmsEncrypter, type WebKmsEncrypter } from '@/lib/gcp/kms-envelope';
 import {
@@ -7,13 +12,13 @@ import {
   USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY,
 } from '@kilocode/web-shared/lib/config.server';
 
-// Single source of truth for the `standard` GitHub user-token envelope: scheme,
-// active public key, and AAD. Every caller that stores a `user_github_app_tokens`
-// credential (the production OAuth callback and the dev-only E2E seed) MUST use
-// this helper so the envelope stays decryptable by git-token-service and the two
-// paths cannot drift. Kept in a small dependency-light module so unit tests can
-// import it without pulling the full authorization stack.
-const GITHUB_USER_TOKEN_ENVELOPE_SCHEME = 'github-user-token-rsa-aes-256-gcm';
+// Single source of truth for the GitHub user-token envelope: scheme, active
+// public key, and AAD. Every caller that stores a `user_github_app_tokens`
+// credential (the production OAuth callback, provided-token connection, and the
+// dev-only E2E seed) MUST pass the same `github_app_type` it stores so the
+// envelope stays decryptable by git-token-service. Kept in a small
+// dependency-light module so unit tests can import it without pulling the full
+// authorization stack.
 
 export function requireTokenEnvelopePublicKey(): { keyId: string; publicKeyPem: Buffer } {
   if (!USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID || !USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY) {
@@ -25,14 +30,6 @@ export function requireTokenEnvelopePublicKey(): { keyId: string; publicKeyPem: 
   };
 }
 
-export function tokenEnvelopeAad(
-  kiloUserId: string,
-  githubUserId: string,
-  tokenType: 'access' | 'refresh' | 'signing_key'
-): string {
-  return `github-user-authorization:v1:${kiloUserId}:standard:${githubUserId}:${tokenType}`;
-}
-
 /**
  * Seals under `scm-oauth` in Vercel production (or with an injected encrypter) and
  * never loads the RSA public key there; a KMS failure rejects with no RSA fallback.
@@ -42,11 +39,17 @@ export async function encryptUserGithubTokenEnvelope(
   args: {
     kiloUserId: string;
     githubUserId: string;
+    githubAppType: GitHubUserTokenAppType;
     tokenType: 'access' | 'refresh' | 'signing_key';
   },
   kmsEncrypter?: WebKmsEncrypter
 ): Promise<string> {
-  const aad = tokenEnvelopeAad(args.kiloUserId, args.githubUserId, args.tokenType);
+  const aad = buildGitHubUserTokenAad({
+    kiloUserId: args.kiloUserId,
+    githubAppType: args.githubAppType,
+    githubUserId: args.githubUserId,
+    kind: args.tokenType,
+  });
   const kms = resolveWebKmsEncrypter('scm-oauth', kmsEncrypter);
   if (kms) return kms.encrypt(token, aad);
   return encryptKeyedEnvelope(

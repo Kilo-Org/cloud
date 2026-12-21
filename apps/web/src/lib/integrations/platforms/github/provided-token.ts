@@ -115,6 +115,7 @@ export async function connectProvidedGitHubToken(
         access_token_encrypted: await encryptUserGithubTokenEnvelope(input.token, {
           kiloUserId: userId,
           githubUserId: user.id.toString(),
+          githubAppType: 'standard',
           tokenType: 'access',
         }),
         access_token_expires_at: expiresAt,

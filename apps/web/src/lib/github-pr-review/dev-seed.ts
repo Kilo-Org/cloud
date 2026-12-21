@@ -42,12 +42,14 @@ export async function seedUserGithubToken(input: {
     access_token_encrypted: await encryptUserGithubTokenEnvelope(input.token, {
       kiloUserId: input.kiloUserId,
       githubUserId: input.githubUserId,
+      githubAppType: 'standard',
       tokenType: 'access',
     }),
     access_token_expires_at: FAR_FUTURE_ISO,
     refresh_token_encrypted: await encryptUserGithubTokenEnvelope(input.token, {
       kiloUserId: input.kiloUserId,
       githubUserId: input.githubUserId,
+      githubAppType: 'standard',
       tokenType: 'refresh',
     }),
     refresh_token_expires_at: FAR_FUTURE_ISO,

@@ -26,6 +26,17 @@ export type { EncryptedEnvelope, EnvelopePrivateKey } from './encryption';
 export { timingSafeEqual } from './timing-safe-equal';
 
 export {
+  GITHUB_USER_TOKEN_ENVELOPE_SCHEME,
+  buildGitHubUserTokenAad,
+} from './github-user-token-envelope';
+
+export type {
+  GitHubUserTokenKind,
+  GitHubUserTokenAppType,
+  GitHubUserTokenAadInput,
+} from './github-user-token-envelope';
+
+export {
   serializeKeyedEnvelope,
   parseKeyedEnvelope,
   encryptKeyedEnvelope,

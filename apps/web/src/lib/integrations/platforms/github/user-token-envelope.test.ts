@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { generateKeyPairSync } from 'node:crypto';
-import { decryptKeyedEnvelope } from '@kilocode/encryption';
+import { buildGitHubUserTokenAad, decryptKeyedEnvelope } from '@kilocode/encryption';
 import { createWebKmsEncrypter } from '@/lib/gcp/kms-envelope';
 import { fakeGcpKms, fakeScmOauthReader } from '@/lib/gcp/kms-test-fake';
-import { encryptUserGithubTokenEnvelope, tokenEnvelopeAad } from './user-token-envelope';
+import { encryptUserGithubTokenEnvelope } from './user-token-envelope';
 
 const testKeyPair = generateKeyPairSync('rsa', {
   modulusLength: 2048,
@@ -27,7 +27,12 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   },
 }));
 
-const args = { kiloUserId: 'kilo-user-1', githubUserId: '4242', tokenType: 'access' as const };
+const args = {
+  kiloUserId: 'kilo-user-1',
+  githubUserId: '4242',
+  githubAppType: 'standard' as const,
+  tokenType: 'access' as const,
+};
 const TOKEN = 'ghu_user_access_token';
 
 function configureRsaKey() {
@@ -60,10 +65,26 @@ describe('GitHub user token envelope writer', () => {
     expect(envelope).not.toContain(TOKEN);
     expect(JSON.parse(envelope)).toMatchObject({ scheme: 'gcp-kms-aes-256-gcm' });
     await expect(
-      reader.decrypt(envelope, tokenEnvelopeAad(args.kiloUserId, args.githubUserId, 'access'))
+      reader.decrypt(
+        envelope,
+        buildGitHubUserTokenAad({
+          kiloUserId: args.kiloUserId,
+          githubAppType: args.githubAppType,
+          githubUserId: args.githubUserId,
+          kind: 'access',
+        })
+      )
     ).resolves.toBe(TOKEN);
     await expect(
-      reader.decrypt(envelope, tokenEnvelopeAad(args.kiloUserId, args.githubUserId, 'refresh'))
+      reader.decrypt(
+        envelope,
+        buildGitHubUserTokenAad({
+          kiloUserId: args.kiloUserId,
+          githubAppType: args.githubAppType,
+          githubUserId: args.githubUserId,
+          kind: 'refresh',
+        })
+      )
     ).rejects.toThrow();
   });
 
@@ -97,7 +118,12 @@ describe('GitHub user token envelope writer', () => {
         envelope,
         'github-user-token-rsa-aes-256-gcm',
         { active: { keyId: TEST_KEY_ID, privateKeyPem: testKeyPair.privateKey } },
-        tokenEnvelopeAad(args.kiloUserId, args.githubUserId, 'access')
+        buildGitHubUserTokenAad({
+          kiloUserId: args.kiloUserId,
+          githubAppType: args.githubAppType,
+          githubUserId: args.githubUserId,
+          kind: 'access',
+        })
       )
     ).toBe(TOKEN);
   });

@@ -68,14 +68,17 @@ afterEach(() => vi.unstubAllGlobals());
 const credentialAad = (kind: string, userId = 'user-1') =>
   `github-user-authorization:v1:${userId}:standard:4242:${kind}`;
 
-function authorizationRow(encrypted: {
-  access?: string;
-  refresh?: string;
-  signing_key?: string;
-}): AuthorizationRow {
+function authorizationRow(
+  encrypted: {
+    access?: string;
+    refresh?: string;
+    signing_key?: string;
+  },
+  appType: AuthorizationRow['github_app_type'] = 'standard'
+): AuthorizationRow {
   return {
     kilo_user_id: 'user-1',
-    github_app_type: 'standard',
+    github_app_type: appType,
     github_user_id: '4242',
     access_token_encrypted: encrypted.access ?? 'unused',
     refresh_token_encrypted: encrypted.refresh ?? null,
@@ -262,6 +265,22 @@ describe('GitHub App credential KMS writer', () => {
     await expect(service.decrypt(authorizationRow({ access }), 'access')).resolves.toBe(
       'ghu_legacy_write'
     );
+  });
+
+  it('binds a lite row envelope to its stored app type', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const service = kmsLifecycle({ KMS_GCP: kms.binding, STS: sts });
+
+    const access = await service.encrypt('ghu_lite_access', authorizationRow({}, 'lite'), 'access');
+
+    await expect(service.decrypt(authorizationRow({ access }, 'lite'), 'access')).resolves.toBe(
+      'ghu_lite_access'
+    );
+    await expect(service.decrypt(authorizationRow({ access }), 'access')).rejects.toEqual(
+      reason('credential_unreadable')
+    );
+    expect(reads).toEqual([]);
   });
 });
 

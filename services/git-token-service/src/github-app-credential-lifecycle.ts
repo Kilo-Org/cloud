@@ -1,9 +1,12 @@
 import {
+  buildGitHubUserTokenAad,
   classifyEnvelope,
   decryptKeyedEnvelope,
   encryptKeyedEnvelope,
   EncryptionConfigurationError,
+  GITHUB_USER_TOKEN_ENVELOPE_SCHEME,
   type EnvelopePrivateKeySlot,
+  type GitHubUserTokenKind,
 } from '@kilocode/encryption';
 import { lockGitHubGrant } from '@kilocode/db/github-identity';
 import { getWorkerDb } from '@kilocode/db/client';
@@ -26,7 +29,6 @@ import {
   releaseRefreshLease,
 } from './lib/oauth-refresh-lease.js';
 
-const GITHUB_USER_TOKEN_SCHEME = 'github-user-token-rsa-aes-256-gcm';
 const EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 const RefreshResponseSchema = z.object({
   access_token: z.string().min(1),
@@ -55,7 +57,7 @@ export type GitHubUserAuthorizationEnv = CloudflareEnv &
     /** Comma-separated Kilo organization ids whose members may use personal commit signing. */
     GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS?: string;
   };
-type GitHubCredentialKind = 'access' | 'refresh' | 'signing_key';
+type GitHubCredentialKind = GitHubUserTokenKind;
 type RefreshedCredentialKind = 'access' | 'refresh';
 
 /**
@@ -231,7 +233,7 @@ export class GitHubAppCredentialLifecycle {
       if (encrypted === null) throw new CredentialSelectionError('credential_unreadable');
       return decryptKeyedEnvelope(
         encrypted,
-        GITHUB_USER_TOKEN_SCHEME,
+        GITHUB_USER_TOKEN_ENVELOPE_SCHEME,
         keys,
         this.getCredentialAad(authorization, kind)
       );
@@ -348,7 +350,7 @@ export class GitHubAppCredentialLifecycle {
       aads,
       async seal(kind, value) {
         try {
-          return encryptKeyedEnvelope(value, GITHUB_USER_TOKEN_SCHEME, key, aads[kind]);
+          return encryptKeyedEnvelope(value, GITHUB_USER_TOKEN_ENVELOPE_SCHEME, key, aads[kind]);
         } catch {
           throw new CredentialSelectionError('credential_configuration_error');
         }
@@ -405,7 +407,12 @@ export class GitHubAppCredentialLifecycle {
   }
 
   private getCredentialAad(authorization: AuthorizationRow, kind: GitHubCredentialKind): string {
-    return `github-user-authorization:v1:${authorization.kilo_user_id}:${authorization.github_app_type}:${authorization.github_user_id}:${kind}`;
+    return buildGitHubUserTokenAad({
+      kiloUserId: authorization.kilo_user_id,
+      githubAppType: authorization.github_app_type,
+      githubUserId: authorization.github_user_id,
+      kind,
+    });
   }
 
   protected decodePemKey(encodedKey: string): string {

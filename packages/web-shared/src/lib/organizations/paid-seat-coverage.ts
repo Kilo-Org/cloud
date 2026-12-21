@@ -6,6 +6,9 @@ import {
 import { getNetPretaxLineAmountMinor } from '@kilocode/web-shared/lib/service-fees/calculation';
 import { isServiceFeeInvoiceLine } from '@kilocode/web-shared/lib/service-fees/metadata';
 import { getVerifiedServiceFeeOnlyRefundIds } from '@kilocode/web-shared/lib/service-fees/refund-allocation';
+import { ORGANIZATION_KILO_PASS_METADATA_TYPE } from '@kilocode/web-shared/lib/kilo-pass-org/stripe-metadata';
+
+export { ORGANIZATION_KILO_PASS_METADATA_TYPE };
 
 export const SEAT_SUBSCRIPTION_METADATA_TYPES: ReadonlySet<string> = new Set([
   'seats',
@@ -18,7 +21,6 @@ export const SEAT_SUBSCRIPTION_METADATA_TYPES: ReadonlySet<string> = new Set([
  * subscription's metadata type to `kilo-pass-org` without replacing the seat
  * subscription. Its paid seat lines still prove seat coverage.
  */
-export const ORGANIZATION_KILO_PASS_METADATA_TYPE = 'kilo-pass-org';
 
 export type PaidSeatCoverageStatus = 'active' | 'revoked';
 

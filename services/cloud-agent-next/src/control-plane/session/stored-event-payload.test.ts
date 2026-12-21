@@ -120,6 +120,33 @@ describe('stored session event payload schemas', () => {
     expect(
       storedRemovalWriteSchema.safeParse({ messageID: 'msg_1', sessionID: kiloSessionId }).success
     ).toBe(true);
+    expect(
+      storedRemovalWriteSchema.safeParse({
+        messageID: 'msg_1',
+        sessionID: kiloSessionId,
+        partID: 'part_1',
+      }).success
+    ).toBe(true);
+    expect(
+      storedRemovalWriteSchema.safeParse({ messageID: '', sessionID: kiloSessionId }).success
+    ).toBe(false);
+    expect(storedRemovalWriteSchema.safeParse({ messageID: 'msg_1', sessionID: '' }).success).toBe(
+      false
+    );
     expect(storedRemovalWriteSchema.safeParse({ messageID: 'msg_1' }).success).toBe(false);
+    expect(
+      storedRemovalWriteSchema.safeParse({
+        messageID: 'msg_1',
+        sessionID: kiloSessionId,
+        partID: null,
+      }).success
+    ).toBe(false);
+    expect(
+      storedRemovalWriteSchema.safeParse({
+        messageID: 'msg_1',
+        sessionID: kiloSessionId,
+        partID: 42,
+      }).success
+    ).toBe(false);
   });
 });

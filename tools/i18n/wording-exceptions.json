@@ -10,11 +10,7 @@
     "terms of service",
     "token"
   ],
-  "am": [
-    "github connection expired",
-    "open",
-    "open pull request"
-  ],
+  "am": ["github connection expired", "open", "open pull request"],
   "ar": [
     "commit",
     "expired",
@@ -512,12 +508,7 @@
     "terms of service",
     "tokens"
   ],
-  "id": [
-    "open",
-    "open pull request",
-    "plan",
-    "remediation blocked"
-  ],
+  "id": ["open", "open pull request", "plan", "remediation blocked"],
   "ig": [
     "analysis failed",
     "cancelled",
@@ -781,13 +772,7 @@
     "review",
     "superseded"
   ],
-  "ms": [
-    "deleted",
-    "dismissed",
-    "open",
-    "open pull request",
-    "review"
-  ],
+  "ms": ["deleted", "dismissed", "open", "open pull request", "review"],
   "mt": [
     "(empty)",
     "analysis failed",
@@ -1147,14 +1132,7 @@
     "review",
     "superseded"
   ],
-  "ta": [
-    "disconnect",
-    "dismissed",
-    "open",
-    "open pull request",
-    "pr opened",
-    "superseded"
-  ],
+  "ta": ["disconnect", "dismissed", "open", "open pull request", "pr opened", "superseded"],
   "te": [
     "block",
     "cancelled",
@@ -1169,13 +1147,7 @@
     "sign out",
     "unknown"
   ],
-  "th": [
-    "completed",
-    "disconnect",
-    "no kiloclaw instances",
-    "plan",
-    "receipt"
-  ],
+  "th": ["completed", "disconnect", "no kiloclaw instances", "plan", "receipt"],
   "tr": [
     "block",
     "created",

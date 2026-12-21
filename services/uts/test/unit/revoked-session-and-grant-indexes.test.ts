@@ -217,6 +217,13 @@ describe('revoked browser sessions and kilo-web grants account indexes', () => {
     expect(text).not.toMatch(/subject_id\s*~\s*/);
     expect(text).not.toContain('::uuid');
     expect(text).not.toMatch(/"(?:browser_sessions|refresh_grants)"\."revoked_at"/);
+    expect(text).toMatch(
+      /floor\(extract\(epoch FROM (?:"uts"\.)?"revocations"\."revoked_before"\) \* 1000\)::float8/i
+    );
+    expect(text).toMatch(
+      /floor\(extract\(epoch FROM (?:"uts"\.)?"revocations"\."feed_expires_at"\) \* 1000\)::float8/i
+    );
+    expect(text).toMatch(/revocations\.feed_expires_at > now\(\)/i);
     expect(params).not.toContain(
       '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
     );

@@ -3760,7 +3760,10 @@ describe('loopback-only dynamic client registration (POST /register)', () => {
     }
 
     for (const badBody of [
-      { redirect_uris: ['http://127.0.0.1:3000/cb'], token_endpoint_auth_method: 'client_secret_basic' },
+      {
+        redirect_uris: ['http://127.0.0.1:3000/cb'],
+        token_endpoint_auth_method: 'client_secret_basic',
+      },
       { redirect_uris: ['http://127.0.0.1:3000/cb'], client_secret: 'secret' },
       { redirect_uris: ['http://127.0.0.1:3000/cb'], client_secret_expires_at: 0 },
       {
@@ -3792,14 +3795,19 @@ describe('loopback-only dynamic client registration (POST /register)', () => {
     expect(wrongMethod.headers.get('Allow')).toBe('POST');
 
     const wrongType = await handleClientRegistration(
-      registerRequest({ redirect_uris: ['http://127.0.0.1:3000/cb'] }, { contentType: 'text/plain' }),
+      registerRequest(
+        { redirect_uris: ['http://127.0.0.1:3000/cb'] },
+        { contentType: 'text/plain' }
+      ),
       deps
     );
     expect(wrongType.status).toBe(400);
     expect(await wrongType.json()).toMatchObject({ error: 'invalid_client_metadata' });
 
     const oversized = await handleClientRegistration(
-      registerRequest(JSON.stringify({ redirect_uris: ['http://127.0.0.1:3000/cb'], pad: 'x'.repeat(9000) })),
+      registerRequest(
+        JSON.stringify({ redirect_uris: ['http://127.0.0.1:3000/cb'], pad: 'x'.repeat(9000) })
+      ),
       deps
     );
     expect(oversized.status).toBe(400);
@@ -3882,7 +3890,9 @@ describe('loopback-only dynamic client registration (POST /register)', () => {
     expect(fetcher).not.toHaveBeenCalled();
 
     // External Kilo-domain CIMD URLs remain blocked.
-    expect(await resolveMissing('https://kilo.ai/docs/oauth/kilo/client.json', '198.51.100.10')).toEqual({
+    expect(
+      await resolveMissing('https://kilo.ai/docs/oauth/kilo/client.json', '198.51.100.10')
+    ).toEqual({
       kind: 'refused',
       reason: 'client id names a Kilo host',
     });
@@ -3928,7 +3938,11 @@ describe('loopback-only dynamic client registration (POST /register)', () => {
       acrValues: [],
       idTokenHint: null,
     };
-    const handed = await step(new Request(`${ORIGIN}/authorize?client_id=${encodeURIComponent(dcrId)}`), pending, session);
+    const handed = await step(
+      new Request(`${ORIGIN}/authorize?client_id=${encodeURIComponent(dcrId)}`),
+      pending,
+      session
+    );
     expect(handed.status).toBe('respond');
     if (handed.status === 'respond') {
       const html = await handed.response.text();
@@ -3953,8 +3967,14 @@ describe('loopback-only dynamic client registration (POST /register)', () => {
       ),
       {
         ...oauthDeps(),
-        clients: async id => (id === dcrId ? { kind: 'client', client: record } : { kind: 'refused', reason: 'unknown' }),
-        handoff: async () => ({ status: 'respond', response: new Response('consent-shown', { status: 200 }) }),
+        clients: async id =>
+          id === dcrId
+            ? { kind: 'client', client: record }
+            : { kind: 'refused', reason: 'unknown' },
+        handoff: async () => ({
+          status: 'respond',
+          response: new Response('consent-shown', { status: 200 }),
+        }),
       }
     );
     expect(authRes.status).toBe(200);

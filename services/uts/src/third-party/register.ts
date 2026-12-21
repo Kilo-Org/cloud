@@ -1,7 +1,4 @@
-import {
-  UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX,
-  UTS_GRANT_TYPES,
-} from '@kilocode/uts-contracts';
+import { UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX, UTS_GRANT_TYPES } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { failureResponse, oauthError } from '../oauth/errors';
 import { readBoundedJsonResult } from '../request-body';
@@ -143,11 +140,7 @@ export async function handleClientRegistration(
     requireJsonContentType: true,
   });
   if (body.status === 'wrong_type') {
-    return oauthError(
-      'invalid_client_metadata',
-      400,
-      'Content-Type must be application/json'
-    );
+    return oauthError('invalid_client_metadata', 400, 'Content-Type must be application/json');
   }
   if (body.status === 'too_large') {
     return oauthError('invalid_client_metadata', 400, 'registration metadata exceeds 8 KiB');

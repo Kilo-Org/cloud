@@ -64,7 +64,7 @@ describe('Exa usage-log index operator', () => {
     expect(statements[0]).toContain('partition_class.relispartition');
   });
 
-  test('inspects, creates, and verifies all concurrent indexes sequentially', async () => {
+  test('inspects, creates, and verifies both concurrent indexes sequentially', async () => {
     const statements: string[] = [];
     const catalogParams: unknown[][] = [];
     const dialect = new PgDialect();
@@ -131,17 +131,14 @@ describe('Exa usage-log index operator', () => {
       ['public', 'exa_usage_log_2026_06_charged_created_at_idx'],
       ['public', 'exa_usage_log_2026_06_charged_org_created_at_idx'],
       ['public', 'exa_usage_log_2026_06_charged_org_created_at_idx'],
-      ['public', 'exa_usage_log_2026_06_user_created_cost_idx'],
-      ['public', 'exa_usage_log_2026_06_user_created_cost_idx'],
     ]);
     expect(statements.filter(statement => statement.startsWith('CREATE INDEX'))).toEqual([
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS "exa_usage_log_2026_06_charged_created_at_idx" ON "public"."exa_usage_log_2026_06" ("created_at") WHERE "charged_to_balance" = true AND "cost_microdollars" > 0',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS "exa_usage_log_2026_06_charged_org_created_at_idx" ON "public"."exa_usage_log_2026_06" ("organization_id", "created_at") WHERE "organization_id" IS NOT NULL AND "charged_to_balance" = true AND "cost_microdollars" > 0',
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "exa_usage_log_2026_06_user_created_cost_idx" ON "public"."exa_usage_log_2026_06" ("kilo_user_id", "created_at") INCLUDE ("cost_microdollars")',
     ]);
     expect(
       statements.filter(statement => statement.includes('FROM pg_catalog.pg_index'))
-    ).toHaveLength(6);
+    ).toHaveLength(4);
     expect(statements[1]).toContain('index_namespace.nspname = $1');
     expect(statements[1]).toContain('index_catalog.indisvalid AS is_valid');
     expect(statements[1]).toContain('index_catalog.indisready AS is_ready');

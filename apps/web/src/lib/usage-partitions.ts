@@ -17,7 +17,7 @@ export type ExaUsageLogPartitionIndexDefinition = {
 const POSTGRES_IDENTIFIER_PATTERN = /^[a-z_][a-z0-9_]*$/;
 const EXA_USAGE_LOG_PARTITION_PATTERN = /^exa_usage_log_\d{4}_(?:0[1-9]|1[0-2])$/;
 const EXA_USAGE_LOG_PARTITION_INDEX_PATTERN =
-  /^exa_usage_log_\d{4}_(?:0[1-9]|1[0-2])_(?:charged_(?:org_)?created_at|user_created_cost)_idx$/;
+  /^exa_usage_log_\d{4}_(?:0[1-9]|1[0-2])_charged_(?:org_)?created_at_idx$/;
 const POSTGRES_IDENTIFIER_MAX_LENGTH = 63;
 
 function quoteIdentifier(identifier: string): string {
@@ -52,12 +52,7 @@ export function buildExaUsageLogPartitionIndexDefinitions(
 
   const tableName = `${quoteIdentifier(schemaName)}.${quoteIdentifier(partitionName)}`;
   const concurrentlyClause = concurrently ? ' CONCURRENTLY' : '';
-  const definitions: Array<{
-    name: string;
-    columns: string;
-    include?: string;
-    predicate?: string;
-  }> = [
+  const definitions = [
     {
       name: `${partitionName}_charged_created_at_idx`,
       columns: '"created_at"',
@@ -69,23 +64,12 @@ export function buildExaUsageLogPartitionIndexDefinitions(
       predicate:
         '"organization_id" IS NOT NULL AND "charged_to_balance" = true AND "cost_microdollars" > 0',
     },
-    {
-      // Covers the current-month ledger aggregation for a user without heap
-      // fetches, keeping the Exa request hot path index-only.
-      name: `${partitionName}_user_created_cost_idx`,
-      columns: '"kilo_user_id", "created_at"',
-      include: '"cost_microdollars"',
-    },
   ];
 
-  return definitions.map(definition => {
-    const includeClause = definition.include ? ` INCLUDE (${definition.include})` : '';
-    const predicateClause = definition.predicate ? ` WHERE ${definition.predicate}` : '';
-    return {
-      name: definition.name,
-      statement: `CREATE INDEX${concurrentlyClause} IF NOT EXISTS ${quoteIdentifier(definition.name)} ON ${tableName} (${definition.columns})${includeClause}${predicateClause}`,
-    };
-  });
+  return definitions.map(definition => ({
+    name: definition.name,
+    statement: `CREATE INDEX${concurrentlyClause} IF NOT EXISTS ${quoteIdentifier(definition.name)} ON ${tableName} (${definition.columns}) WHERE ${definition.predicate}`,
+  }));
 }
 
 /**

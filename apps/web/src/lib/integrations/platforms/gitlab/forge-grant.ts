@@ -18,6 +18,10 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { GITLAB_CREDENTIALS_READ_SCOPE } from '@kilocode/uts-contracts';
 import {
+  isGitLabMaintainerRoleRefusalMessage,
+  isGitLabProjectAccessTokenGroupPlanRefusalMessage,
+} from '@kilocode/app-shared/code-review';
+import {
   GITLAB_FORGE_GRANT_METADATA_KEY,
   readGitLabForgeGrantBinding,
   type GitLabForgeGrantBinding,
@@ -108,14 +112,13 @@ export function classifyGitLabProjectEnrollmentError(
 
   if (error instanceof TRPCError) {
     if (error.code === 'FORBIDDEN') {
-      const normalized = error.message.toLowerCase();
-      if (normalized.includes('group plan and settings allow project access tokens')) {
+      if (isGitLabProjectAccessTokenGroupPlanRefusalMessage(error.message)) {
         return {
           kind: 'project_permanent',
           reason: 'Project Access Tokens are not allowed by this project or group settings.',
         };
       }
-      if (normalized.includes('maintainer role or higher')) {
+      if (isGitLabMaintainerRoleRefusalMessage(error.message)) {
         return {
           kind: 'project_permanent',
           reason: 'Missing Maintainer role or higher on this GitLab project.',

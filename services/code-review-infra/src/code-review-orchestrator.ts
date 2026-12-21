@@ -12,7 +12,10 @@ import {
   type CloudAgentSessionHealthOutput,
   type CloudAgentTerminalReason,
 } from '@kilocode/worker-utils';
-import type { CancelReviewTerminalReason } from '@kilocode/app-shared/code-review';
+import {
+  isSelectedModelActionRequiredMessage,
+  type CancelReviewTerminalReason,
+} from '@kilocode/app-shared/code-review';
 import type {
   Env,
   CodeReview,
@@ -138,23 +141,6 @@ function canContinueCloudAgentNextSession(health: CloudAgentSessionHealthOutput)
     health.sandboxStatus === 'healthy' &&
     health.executionHealth === 'none' &&
     health.activeExecutionId === undefined
-  );
-}
-
-const SELECTED_MODEL_UNAVAILABLE_MESSAGE =
-  'selected model is not available for this cloud agent session';
-const REQUESTED_MODEL_NOT_ALLOWED_FOR_TEAM_MESSAGE =
-  'the requested model is not allowed for your team';
-
-function isSelectedModelActionRequiredMessage(message: string): boolean {
-  return (
-    message.includes(SELECTED_MODEL_UNAVAILABLE_MESSAGE) ||
-    message.includes(REQUESTED_MODEL_NOT_ALLOWED_FOR_TEAM_MESSAGE) ||
-    message.includes('provider_not_allowed') ||
-    message.includes('no eligible provider can serve the selected model.') ||
-    message.includes('no allowed providers are specified.') ||
-    message.includes('no allowed providers are available for the selected model.') ||
-    message.includes('no endpoints found matching your data policy')
   );
 }
 

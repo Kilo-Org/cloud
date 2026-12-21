@@ -7,7 +7,10 @@
 // generic line, and a raw server sentence never reaches a screen.
 
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
-import { REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY } from '@kilocode/app-shared/code-review';
+import {
+  REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY,
+  SELECTED_MODEL_UNAVAILABLE_MESSAGE,
+} from '@kilocode/app-shared/code-review';
 import {
   SLACK_DISCONNECT_NEEDS_SUPPORT_MESSAGE,
   SLACK_DISCONNECT_UNCONFIRMED_MESSAGE,
@@ -20,9 +23,6 @@ import { readTrpcErrorField } from '@/lib/trpc-error';
 
 /** The server's denial message for an organization the caller cannot use. */
 const ORGANIZATION_ACCESS_MESSAGE = 'You do not have access to this organization';
-
-/** The worker's unavailable-model rejection, mapped to the model picker copy. */
-const MODEL_UNAVAILABLE_MESSAGE = 'Selected model is not available for this cloud agent session';
 
 /**
  * The organization subscription gate (`requireActiveSubscriptionOrTrial` in
@@ -91,7 +91,7 @@ function copyKeyFor(
     case ORGANIZATION_ACCESS_MESSAGE: {
       return 'agentChat.newSession.checkOrganizationAccess';
     }
-    case MODEL_UNAVAILABLE_MESSAGE: {
+    case SELECTED_MODEL_UNAVAILABLE_MESSAGE: {
       return 'agentChat.session.modelUnavailable';
     }
     case ORGANIZATION_TRIAL_EXPIRED_MESSAGE: {

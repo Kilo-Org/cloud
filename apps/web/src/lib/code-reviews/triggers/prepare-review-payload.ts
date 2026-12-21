@@ -34,7 +34,10 @@ import {
   sandboxAllocationSchema,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import type { GateThreshold } from '@kilocode/app-shared/code-review';
+import {
+  buildGitLabReviewProjectAccessTokenMaintainerRoleMessage,
+  type GateThreshold,
+} from '@kilocode/app-shared/code-review';
 import { enabledSpecialists, isCouncilActive } from '@kilocode/worker-utils/code-review-council';
 import {
   CODE_REVIEW_SANDBOX_ALLOCATIONS,
@@ -646,9 +649,10 @@ export async function prepareReviewPayload(
           }
           if (pratError instanceof GitLabProjectAccessTokenPermissionError) {
             throw new Error(
-              `Cannot create Project Access Token for GitLab code review. ` +
-                `You need Maintainer role or higher on project ${review.repo_full_name}. ` +
-                `Error: ${pratError.message}`
+              buildGitLabReviewProjectAccessTokenMaintainerRoleMessage(
+                review.repo_full_name,
+                pratError.message
+              )
             );
           }
           throw new Error(

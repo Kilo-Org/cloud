@@ -767,9 +767,7 @@ function utsAuthorityRefusal(
         }
         if (tenant.kind === 'org_selector') {
           const hints = tenant.selectors.map(selector =>
-            selector === 'organizationIds'
-              ? `${selector}: ["${org}"]`
-              : `${selector}: "${org}"`
+            selector === 'organizationIds' ? `${selector}: ["${org}"]` : `${selector}: "${org}"`
           );
           return `This connection cannot call that procedure. This connection is scoped to organization "${org}"; pass ${hints.join(' or ')}.`;
         }

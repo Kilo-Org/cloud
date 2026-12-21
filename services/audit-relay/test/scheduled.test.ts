@@ -57,7 +57,7 @@ it('starts above a persisted floor when no scan state exists', async () => {
     await storage.storage.get<number>('legacy_floor'),
     await storage.storage.get<HoleScanState>('sequence_holes'),
   ]);
-  expect(floor).toBe(200);
+  expect(floor).toBeUndefined();
   expect(state).toMatchObject({ legacyFloor: 200, highSeq: 201, holes: [] });
 });
 
@@ -84,7 +84,7 @@ it('retains the higher floor from the stored scan state', async () => {
     await storage.storage.get<number>('legacy_floor'),
     await storage.storage.get<HoleScanState>('sequence_holes'),
   ]);
-  expect(floor).toBe(300);
+  expect(floor).toBeUndefined();
   expect(state).toMatchObject({ legacyFloor: 300, highSeq: 300, holes: [] });
 });
 
@@ -118,7 +118,7 @@ it('preserves the age of a post-cutover hole above a raised floor', async () => 
     await storage.storage.get<number>('legacy_floor'),
     await storage.storage.get<HoleScanState>('sequence_holes'),
   ]);
-  expect(floor).toBe(200);
+  expect(floor).toBeUndefined();
   expect(state?.legacyFloor).toBe(200);
   expect(state?.holes).toEqual([{ fromSeq: 201, toSeq: 201, firstSeenAtMs }]);
   expect(pageTexts(http.requests)).toEqual([
@@ -160,7 +160,7 @@ it('reconciles holes atomically when a pre-page legacy-floor listing advances', 
     await storage.storage.get<HoleScanState>('sequence_holes'),
     await storage.storage.get<boolean>('scan_complete'),
   ]);
-  expect(floor).toBe(4);
+  expect(floor).toBeUndefined();
   expect(state).toMatchObject({
     legacyFloor: 4,
     highSeq: 5,
@@ -309,7 +309,7 @@ it('keeps the initial listing checkpoint and resumes beyond it on the next check
     await storage.storage.get<number>('legacy_floor'),
     await storage.storage.get<HoleScanState>('sequence_holes'),
   ]);
-  expect(floor).toBe(300);
+  expect(floor).toBeUndefined();
   expect(state?.legacyFloor).toBe(300);
   const firstLegacyList = legacyListCalls.find(call => call.prefix === archiveStreamPrefix(stream));
   expect(firstLegacyList?.startAfter).toBe(archiveObjectKey(stream, 208));

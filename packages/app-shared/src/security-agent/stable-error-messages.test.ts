@@ -5,6 +5,7 @@ import {
   SECURITY_OPERATION_IN_PROGRESS_MESSAGE,
   SECURITY_REMEDIATION_REJECTED_MESSAGE,
   SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE,
+  SECURITY_SERVICE_UNAVAILABLE_MESSAGE,
 } from './stable-error-messages';
 
 // Drift guard: the mobile ledger maps these sentences onto localized copy by
@@ -29,5 +30,9 @@ describe('stable error sentences', () => {
 
   it('pins the exact wire sentence for the operation-in-progress marker', () => {
     expect(SECURITY_OPERATION_IN_PROGRESS_MESSAGE).toBe('operation_in_progress');
+  });
+
+  it('pins the exact wire sentence for the service-unavailable marker', () => {
+    expect(SECURITY_SERVICE_UNAVAILABLE_MESSAGE).toBe('Security service is unavailable');
   });
 });

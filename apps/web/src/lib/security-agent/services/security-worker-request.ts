@@ -1,7 +1,10 @@
 import 'server-only';
 import { TRPCError } from '@trpc/server';
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
-import { SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE } from '@kilocode/app-shared/security-agent';
+import {
+  SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE,
+  SECURITY_SERVICE_UNAVAILABLE_MESSAGE,
+} from '@kilocode/app-shared/security-agent';
 import {
   SECURITY_AUTO_ANALYSIS_WORKER_URL,
   SECURITY_SYNC_WORKER_URL,
@@ -70,9 +73,10 @@ export const SECURITY_AUTO_ANALYSIS_WORKER_SENDER = {
 /**
  * Stable marker for a Worker this process provably never reached. Mobile maps
  * the exact string onto catalog copy (`securityAgent.mutations.serviceUnavailable`),
- * so it must stay a constant rather than a template.
+ * so it must stay a constant rather than a template. Re-exported so existing
+ * imports keep resolving.
  */
-export const SECURITY_SERVICE_UNAVAILABLE_MESSAGE = 'Security service is unavailable';
+export { SECURITY_SERVICE_UNAVAILABLE_MESSAGE };
 
 /**
  * Node/undici codes raised while establishing a connection. Each one means no

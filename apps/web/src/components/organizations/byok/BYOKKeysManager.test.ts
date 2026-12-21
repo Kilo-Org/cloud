@@ -47,11 +47,11 @@ jest.mock('@/lib/trpc/utils', () => ({
             },
           }),
         },
-        listSupportedModels: {
-          queryOptions: () => ({ queryKey: ['byok', 'models'], queryFn: async () => ({}) }),
-        },
-        listCatalogModeSupportedModels: {
-          queryOptions: () => ({ queryKey: ['byok', 'catalog-models'], queryFn: async () => ({}) }),
+        listModelDetails: {
+          queryOptions: (input: object) => ({
+            queryKey: ['byok', 'models', input],
+            queryFn: async () => ({}),
+          }),
         },
         listPrivateProviderCatalogModelIds: {
           queryOptions: (input: object) => ({

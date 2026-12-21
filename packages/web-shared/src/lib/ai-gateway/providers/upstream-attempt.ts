@@ -57,6 +57,7 @@ import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gate
 import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import type { ProviderRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { isLikelySubscription } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
 import { isValidOpenRouterModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { isValidVercelModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
@@ -125,13 +126,6 @@ async function gatewayServesModel(provider: Provider, requestedModel: string) {
     default:
       return true;
   }
-}
-
-function isLikelySubscription(route: ProviderRoute): boolean {
-  return (
-    route.provider.type === OPENAI_CHATGPT_PROVIDER_ID ||
-    route.userByok?.some(key => key.providerId === 'opencode-go') === true
-  );
 }
 
 /** Sends one route's attempt and mutates the request with provider-specific transforms. */
@@ -248,7 +242,12 @@ export async function sendUpstreamAttempt({
   // A new inference provider may not be able to decrypt earlier turns. Only a
   // confirmed rejection before any output or usage permits a same-route retry.
   const encrypted = hasEncryptedReasoning(request);
-  const subscriptionFailover = !!hasFailoverRoute && isLikelySubscription(providerContext);
+  const subscriptionFailover =
+    !!hasFailoverRoute &&
+    (isLikelySubscription(provider.type) ||
+      providerContext.userByok?.some(key =>
+        isLikelySubscription(key.providerId, key.managedCodingPlan)
+      ) === true);
   let probe =
     encrypted || hasFailoverRoute || tracksNotices
       ? readAdmissionError(request, result.response, {

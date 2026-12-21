@@ -37,6 +37,25 @@ type ProfileSeed = {
   runId?: string | null;
 };
 
+function seedPolicyConfig(router: 'efficient' | 'frontier' = 'efficient') {
+  sqlite
+    .prepare(
+      `INSERT INTO benchmark_config
+        (id, router, min_accuracy, switch_cost_factor, max_concurrency, updated_at)
+       VALUES (?, ?, 0.7, 3, 4, '2026-11-01')`
+    )
+    .run(router === 'efficient' ? 1 : 2, router);
+  sqlite
+    .prepare("INSERT INTO config_classifier_models (router, model) VALUES (?, 'vendor/classifier')")
+    .run(router);
+  sqlite
+    .prepare(
+      `INSERT INTO config_decider_models (router, model, variant, reasoning_effort)
+       VALUES (?, 'vendor/measured', NULL, NULL)`
+    )
+    .run(router);
+}
+
 function insertProfile(seed: ProfileSeed) {
   sqlite
     .prepare(
@@ -386,6 +405,7 @@ describe('POST /admin/alias-promotion (admin API)', () => {
   });
 
   it('acquires, reports readiness, answers busy, and releases the exact token', async () => {
+    seedPolicyConfig('efficient');
     insertProfile({ model: 'vendor/measured' });
     const tokenA = crypto.randomUUID();
     const tokenB = crypto.randomUUID();
@@ -412,5 +432,28 @@ describe('POST /admin/alias-promotion (admin API)', () => {
     expect(
       await (await post({ action: 'acquire', token: tokenB, models: [] })).json()
     ).toMatchObject({ status: 'held' });
+  });
+
+  it('excludes routers without a saved policy config from the current identity set', async () => {
+    seedPolicyConfig('efficient');
+    insertProfile({ model: 'vendor/efficient' });
+    insertProfile({
+      router: 'frontier',
+      model: 'vendor/frontier',
+      engine: FRONTIER_ENGINE,
+      repetitions: 1,
+    });
+
+    const response = await post({
+      action: 'acquire',
+      token: crypto.randomUUID(),
+      models: ['vendor/efficient', 'vendor/frontier'],
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      status: 'held',
+      ready: [{ router: 'efficient', model: 'vendor/efficient' }],
+    });
   });
 });

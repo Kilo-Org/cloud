@@ -51,7 +51,6 @@ import {
   type BenchmarkConfigSaveWarning,
   type BenchmarkRegistryQueue,
   type BenchmarkIdentity,
-  POLICY_SETTINGS,
   resolveBenchmarkIdentity,
   resolvePolicySettings,
   resolveEffectivePolicy,
@@ -92,6 +91,7 @@ import {
   lookupCustomRouterStatusesBatch,
 } from './custom-routers';
 import {
+  currentProfileContextFromConfig,
   lookupProfileStatuses,
   listReadyPlatformMeasurements,
   ProfileConfigMissingError,
@@ -722,11 +722,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     if (!config) {
       return c.json({ error: 'benchmark config not set: save it in the admin panel first' }, 400);
     }
-    const current = {
-      router,
-      engineIdentity: computeEngineIdentity('decider', router),
-      repetitions: resolveEffectivePolicy(config).deciderRepetitions,
-    };
+    const current = currentProfileContextFromConfig(config);
     // Fences pending rows out of both counters; a missing marker fails closed in the readers.
     const cutoverAt = await readBenchmarkCutover(c.env.BENCH_DB);
     const [platform, user, platformEntries, failedEntries, requeueablePlatformFailed] =
@@ -773,11 +769,12 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
           skippedRouters.push(selected);
           continue;
         }
+        const current = currentProfileContextFromConfig(config);
         reports.push(
           await planPromptTransportRemeasure(c.env.BENCH_DB, {
-            router: selected,
-            engineIdentity: computeEngineIdentity('decider', selected),
-            repetitions: resolveEffectivePolicy(config).deciderRepetitions,
+            router: current.router ?? selected,
+            engineIdentity: current.engineIdentity,
+            repetitions: current.repetitions,
             revision: ACTIVE_MEASUREMENT_REVISION,
             action,
             prices,
@@ -805,12 +802,13 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     if (!config) {
       return c.json({ error: 'benchmark config not set: save it in the admin panel first' }, 400);
     }
+    const current = currentProfileContextFromConfig(config);
     const requeued = await requeueRetryableCurrentProfiles(
       c.env.BENCH_DB,
       {
-        router,
-        engineIdentity: computeEngineIdentity('decider', router),
-        repetitions: resolveEffectivePolicy(config).deciderRepetitions,
+        router: current.router ?? router,
+        engineIdentity: current.engineIdentity,
+        repetitions: current.repetitions,
       },
       body.scope,
       undefined,
@@ -1233,11 +1231,20 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
         await releaseAliasPromotionLease(c.env.BENCH_DB, request.token);
         return c.json(AliasPromotionReleaseResponseSchema.parse({ status: 'released' }));
       }
-      const currentIdentities: AliasPromotionProfileIdentity[] = AUTO_ROUTERS.map(router => ({
-        router,
-        engine_identity: computeEngineIdentity('decider', router),
-        repetitions: POLICY_SETTINGS.deciderRepetitions.fixedByRouter[router],
-      }));
+      const currentIdentities = (
+        await Promise.all(
+          AUTO_ROUTERS.map(async router => {
+            const config = await getBenchmarkConfigPolicy(c.env.BENCH_DB, router);
+            if (config === null) return null;
+            const current = currentProfileContextFromConfig(config);
+            return {
+              router: current.router ?? router,
+              engine_identity: current.engineIdentity,
+              repetitions: current.repetitions,
+            } satisfies AliasPromotionProfileIdentity;
+          })
+        )
+      ).filter((identity): identity is AliasPromotionProfileIdentity => identity !== null);
       const acquired = await acquireAliasPromotionLease(
         c.env.BENCH_DB,
         request.token,

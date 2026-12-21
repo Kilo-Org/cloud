@@ -137,10 +137,27 @@ describe('the review route contract', () => {
     expect(CODE_REVIEW_STS_AUDIENCE).toBe('code-review');
   });
 
+  it('takes each route path from the shared worker route contract', async () => {
+    const canonical = await import('@kilocode/app-shared/code-review');
+    expect(Object.fromEntries(ROUTE_NAMES.map(name => [name, REVIEW_ROUTES[name].path]))).toEqual(
+      canonical.CODE_REVIEW_WORKER_ROUTE_PATHS
+    );
+  });
+
   it('registers each review route in index.ts under its contract method and path', () => {
     const registered = app.routes
       .filter(route => route.method !== 'ALL')
       .map(route => `${route.method} ${route.path}`);
+    expect(
+      Object.fromEntries(
+        ROUTE_NAMES.map(name => [name, `${REVIEW_ROUTES[name].method} ${REVIEW_ROUTES[name].path}`])
+      )
+    ).toEqual({
+      dispatch: 'POST /review',
+      statusRead: 'GET /reviews/:reviewId/status',
+      cancel: 'POST /reviews/:reviewId/cancel',
+      retryFresh: 'POST /reviews/:reviewId/retry-fresh',
+    });
     for (const name of ROUTE_NAMES) {
       expect(registered).toContain(`${REVIEW_ROUTES[name].method} ${REVIEW_ROUTES[name].path}`);
     }

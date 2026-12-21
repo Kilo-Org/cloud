@@ -1,5 +1,21 @@
-// Shared Code Review Worker HTTP response contract (web client + worker).
+// Shared Code Review Worker HTTP contract (web client + worker).
 import * as z from 'zod';
+
+/** Worker HTTP route names and paths, with Hono parameters as registered by the Worker. */
+export const CODE_REVIEW_WORKER_ROUTE_NAMES = [
+  'dispatch',
+  'statusRead',
+  'cancel',
+  'retryFresh',
+] as const;
+export type CodeReviewWorkerRouteName = (typeof CODE_REVIEW_WORKER_ROUTE_NAMES)[number];
+
+export const CODE_REVIEW_WORKER_ROUTE_PATHS = {
+  dispatch: '/review',
+  statusRead: '/reviews/:reviewId/status',
+  cancel: '/reviews/:reviewId/cancel',
+  retryFresh: '/reviews/:reviewId/retry-fresh',
+} as const satisfies Record<CodeReviewWorkerRouteName, string>;
 
 /** Worker lifecycle statuses reported over HTTP (the wider UI/DB set is in status.ts). */
 export const CODE_REVIEW_WORKER_STATUSES = [

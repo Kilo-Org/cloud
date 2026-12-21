@@ -318,6 +318,18 @@ describe('code review worker client, sts', () => {
     }
   );
 
+  test('the four route URLs are built from the shared worker route contract', async () => {
+    const canonical = await import('@kilocode/app-shared/code-review');
+    expect(Object.fromEntries(ACTION_NAMES.map(name => [name, ACTIONS[name].url]))).toEqual(
+      Object.fromEntries(
+        ACTION_NAMES.map(name => [
+          name,
+          `${WORKER_URL}${canonical.CODE_REVIEW_WORKER_ROUTE_PATHS[name].replace(':reviewId', REVIEW_ID)}`,
+        ])
+      )
+    );
+  });
+
   test('the four scopes are the canonical @kilocode/sts-contracts exports', async () => {
     const { client } = await loadClient({});
     // Same module registry as the freshly loaded client, so identity means the same export.

@@ -2,6 +2,7 @@ import 'server-only';
 
 import type { CodeReviewPayload } from '../triggers/prepare-review-payload';
 import {
+  CODE_REVIEW_WORKER_ROUTE_PATHS,
   CodeReviewWorkerActionResponseSchema,
   CodeReviewWorkerDispatchResponseSchema,
   CodeReviewWorkerStatusResponseSchema,
@@ -187,8 +188,13 @@ class CodeReviewWorkerClient {
     }
   }
 
-  private buildReviewUrl(reviewId: string, suffix: string, attemptId?: string): string {
-    const url = new URL(`${this.baseUrl}/reviews/${reviewId}/${suffix}`);
+  private buildReviewUrl(
+    route: Exclude<CodeReviewWorkerAction, 'dispatch'>,
+    reviewId: string,
+    attemptId?: string
+  ): string {
+    const path = CODE_REVIEW_WORKER_ROUTE_PATHS[route].replace(':reviewId', reviewId);
+    const url = new URL(`${this.baseUrl}${path}`);
     if (attemptId) {
       url.searchParams.set('attemptId', attemptId);
     }
@@ -201,7 +207,7 @@ class CodeReviewWorkerClient {
    */
   async dispatchReview(payload: CodeReviewPayload): Promise<DispatchReviewResponse> {
     const data = await this.fetchWorker(
-      `${this.baseUrl}/review`,
+      `${this.baseUrl}${CODE_REVIEW_WORKER_ROUTE_PATHS.dispatch}`,
       'dispatch',
       {
         method: 'POST',
@@ -237,7 +243,7 @@ class CodeReviewWorkerClient {
     terminalReason?: CancelReviewTerminalReason
   ): Promise<CancelReviewResponse> {
     return await this.fetchWorker(
-      this.buildReviewUrl(reviewId, 'cancel', attemptId),
+      this.buildReviewUrl('cancel', reviewId, attemptId),
       'cancel',
       { method: 'POST', body: JSON.stringify({ reason, attemptId, terminalReason }) },
       async response => {
@@ -262,7 +268,7 @@ class CodeReviewWorkerClient {
     }
   ): Promise<RetryReviewFreshResponse> {
     return await this.fetchWorker(
-      `${this.baseUrl}/reviews/${reviewId}/retry-fresh`,
+      this.buildReviewUrl('retryFresh', reviewId),
       'retryFresh',
       { method: 'POST', body: JSON.stringify(input) },
       async response => {
@@ -280,7 +286,7 @@ class CodeReviewWorkerClient {
     attemptId?: string
   ): Promise<ReviewStatusResponse | null> {
     return await this.fetchWorker(
-      this.buildReviewUrl(reviewId, 'status', attemptId),
+      this.buildReviewUrl('statusRead', reviewId, attemptId),
       'statusRead',
       {},
       async response => {

@@ -47,7 +47,7 @@ import {
   type ServiceFeeOutcome,
 } from '@kilocode/web-shared/lib/service-fees/types';
 import {
-  isServiceFeeFailureCode,
+  failureCodeFromUnknown,
   toIsoTimestamp,
   trimToNull,
 } from '@kilocode/web-shared/lib/service-fees/values';
@@ -1376,13 +1376,6 @@ async function alertMissed(params: MissedServiceFeeAlertPayload): Promise<void> 
     failureCode: params.failureCode,
     attemptedAt: params.deps.now ?? new Date(),
   });
-}
-
-function failureCodeFromUnknown(error: unknown, fallback: string): string {
-  if (error instanceof Error && isServiceFeeFailureCode(error.message)) {
-    return error.message;
-  }
-  return fallback;
 }
 
 function parseMinor(value: string | null | undefined): number | null {

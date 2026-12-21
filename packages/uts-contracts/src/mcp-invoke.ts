@@ -1,17 +1,9 @@
 import { z } from 'zod';
+import { ADMIN_ONLY_TRPC_PROCEDURES } from './admin-procedures';
 
 // Staff-guarded paths without an admin prefix. The Web router checks the guard middleware
 // independently; its catalog parity test also checks that the issuer refuses these paths.
 const GUARDED_MCP_TARGETS: Record<string, true> = {
-  'organizations.reviewAgent.triggerBitbucketCodeReview': true,
-  'organizations.seatPurchases': true,
-  'organizations.sso.addSsoDomain': true,
-  'organizations.sso.createConfig': true,
-  'organizations.sso.deleteConfig': true,
-  'organizations.sso.generateAdminPortalLink': true,
-  'organizations.sso.removeSsoDomain': true,
-  'organizations.updatePlan': true,
-  'organizations.updateSeatsRequired': true,
   'stepUp.getStatus': true,
   // Credentials usable outside the delegated call, and account-wide credential changes.
   // Legacy/native callers keep their existing paths.
@@ -215,7 +207,11 @@ export function isGuardedMcpTarget(path: string): boolean {
   // Every data-export procedure: an export is a full account/organization
   // disclosure, so the whole family stays behind approval as it grows.
   if (path.startsWith('userExports.')) return true;
-  return GUARDED_MCP_PREFIX.test(path) || Object.hasOwn(GUARDED_MCP_TARGETS, path);
+  return (
+    GUARDED_MCP_PREFIX.test(path) ||
+    Object.hasOwn(GUARDED_MCP_TARGETS, path) ||
+    (ADMIN_ONLY_TRPC_PROCEDURES as readonly string[]).includes(path)
+  );
 }
 
 const TenantInputSchema = z.object({ organizationId: z.uuid() });

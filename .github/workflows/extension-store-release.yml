@@ -502,3 +502,47 @@ jobs:
             --title "chore(extension): bump version to $NEW" \
             --body-file "$RUNNER_TEMP/bump-pr-body.md")
           gh pr edit "$PR_URL" --add-assignee iscekic --add-reviewer iscekic
+
+  # Best-effort observability, never a release gate: this job only reads the
+  # Axiom token (ci-cloud-extension-release) and annotates; it installs nothing.
+  annotate-release:
+    continue-on-error: true
+    needs: [build-artifacts, release]
+    # Explicit success gate, not implicit success(): a skipped transitive
+    # ancestor must never silently skip the annotation.
+    if: ${{ !cancelled() && needs.release.result == 'success' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' }}
+    environment: release
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout the trusted actions
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/axiom-deploy-annotation
+            .github/actions/sts-bundle
+
+      - name: Read the Axiom annotation token from STS
+        id: sts_axiom
+        continue-on-error: true
+        uses: ./.github/actions/sts-bundle
+        with:
+          workload: ci-cloud-extension-release
+          secrets: AXIOM_ANNOTATION_TOKEN
+
+      - name: Annotate production release in Axiom
+        continue-on-error: true
+        uses: ./.github/actions/axiom-deploy-annotation
+        with:
+          token: ${{ steps.sts_axiom.outputs.AXIOM_ANNOTATION_TOKEN }}
+          datasets: vercel
+          service: kilo-extension
+          sha: ${{ github.sha }}
+          version: ${{ needs.build-artifacts.outputs.version }}
+          url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}

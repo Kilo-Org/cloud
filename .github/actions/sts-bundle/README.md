@@ -11,6 +11,8 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | `.github/workflows/cloud-agent-sentry-sourcemaps.yml` | `upload` | `ci-cloud-agent-sentry` | `SENTRY_AUTH_TOKEN` |
 | `.github/workflows/kilo-app-release.yml` | `preflight` | `ci-kilo-app-release-preflight` | `EXPO_TOKEN` |
 | `.github/workflows/kilo-app-release.yml` | `build-and-submit` | `ci-kilo-app-release` | `EXPO_TOKEN` |
+| `.github/workflows/kilo-app-release.yml` | `annotate-release` | `ci-kilo-app-release` | `AXIOM_ANNOTATION_TOKEN` (best-effort) |
+| `.github/workflows/extension-store-release.yml` | `annotate-release` | `ci-cloud-extension-release` | `AXIOM_ANNOTATION_TOKEN` (best-effort) |
 | `Kilo-Org/community-contributions-dashboard/.github/workflows/cron-sync.yml` | `sync` | `ci-community-dashboard-cron` | `COMMUNITY_CONTRIBUTIONS_APP_KEY`, `COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY`, `COMMUNITY_CONTRIBUTIONS_CRON_SECRET` |
 
 One caller is outside this repository, in Kilo-Org/community-contributions-dashboard:

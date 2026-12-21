@@ -1,0 +1,243 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, test } from 'node:test';
+
+import { load } from 'js-yaml';
+
+function workflow(name) {
+  return load(readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
+}
+
+const SHA = 'a'.repeat(40);
+
+// Every production release surface that must emit an Axiom deploy annotation.
+// Worker deploys stay out: their workflow_run STS policies cannot grant bundle
+// secrets, so an annotate job there could never read the token.
+const TARGETS = [
+  {
+    file: 'kilo-app-release',
+    job: 'annotate-release',
+    needs: 'build-and-submit',
+    workload: 'ci-kilo-app-release',
+    datasets: 'vercel',
+    service: 'kilo-app',
+  },
+  {
+    file: 'extension-store-release',
+    job: 'annotate-release',
+    needs: 'release',
+    workload: 'ci-cloud-extension-release',
+    datasets: 'vercel',
+    service: 'kilo-extension',
+  },
+];
+
+describe('Axiom deploy annotation wiring', () => {
+  for (const target of TARGETS) {
+    test(`${target.file} annotates its production release`, () => {
+      const doc = workflow(target.file);
+      const job = doc.jobs[target.job];
+      assert.ok(job, `${target.file} must define the ${target.job} job`);
+      const needs = Array.isArray(job.needs) ? job.needs : [job.needs];
+      assert.ok(needs.includes(target.needs), `${target.job} must need ${target.needs}`);
+      assert.match(String(job.if), /Kilo-Org\/cloud/);
+      assert.match(String(job.if), /refs\/heads\/main/);
+      // Explicit gate, never implicit success(): a skipped transitive
+      // ancestor (kilo-app always skips reuse or validate) would otherwise
+      // skip the annotation on every successful release.
+      assert.match(String(job.if), /!cancelled\(\)/, `${target.job} must gate on !cancelled()`);
+      assert.ok(
+        String(job.if).includes(`needs.${target.needs}.result == 'success'`),
+        `${target.job} must explicitly require ${target.needs} success`
+      );
+      assert.equal(job.permissions['id-token'], 'write');
+      assert.equal(job.permissions.contents, 'read');
+      assert.equal(
+        job['continue-on-error'],
+        true,
+        `${target.job} must never fail the release at job level`
+      );
+
+      const read = job.steps.find(step => step.uses === './.github/actions/sts-bundle');
+      assert.ok(read, `${target.job} must read the Axiom token from STS`);
+      assert.equal(read.with.workload, target.workload);
+      assert.equal(read.with.secrets, 'AXIOM_ANNOTATION_TOKEN');
+      assert.equal(
+        read['continue-on-error'],
+        true,
+        'a failed token read must only skip the annotation'
+      );
+
+      const annotate = job.steps.find(
+        step => step.uses === './.github/actions/axiom-deploy-annotation'
+      );
+      assert.ok(annotate, `${target.job} must post the Axiom annotation`);
+      assert.equal(annotate['continue-on-error'], true);
+      assert.equal(annotate.with.datasets, target.datasets);
+      assert.equal(annotate.with.service, target.service);
+      assert.match(String(annotate.with.sha), /github\.sha/);
+      assert.match(String(annotate.with.token), /AXIOM_ANNOTATION_TOKEN/);
+
+      // The STS policy of the workload must grant the key the job reads.
+      const policy = load(
+        readFileSync(
+          new URL(`../services/sts/policy/${target.workload}.yaml`, import.meta.url),
+          'utf8'
+        )
+      );
+      assert.ok(
+        policy.secrets.includes('AXIOM_ANNOTATION_TOKEN'),
+        `${target.workload} must grant AXIOM_ANNOTATION_TOKEN`
+      );
+    });
+  }
+
+  test('the Vercel promote annotation stays intact', () => {
+    const promote = workflow('promote-vercel-deployment');
+    const annotate = promote.jobs.promote.steps.find(
+      step => step.name === 'Annotate production deployment in Axiom'
+    );
+    assert.ok(annotate);
+    assert.match(annotate.run, /https:\/\/api\.axiom\.co\/v2\/annotations/);
+  });
+});
+
+function runAnnotate(env) {
+  const dir = mkdtempSync(join(tmpdir(), 'axiom-annotate-'));
+  try {
+    return runAnnotateIn(dir, env);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function runAnnotateIn(dir, env) {
+  const bin = join(dir, 'bin');
+  const capture = join(dir, 'capture');
+  spawnSync('mkdir', ['-p', bin, capture]);
+  writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n');
+  writeFileSync(
+    join(bin, 'curl'),
+    [
+      '#!/bin/sh',
+      'printf "%s\\n" "$@" > "$CURL_CAPTURE/args"',
+      'cat > "$CURL_CAPTURE/stdin"',
+      'count=$(cat "$CURL_CAPTURE/count" 2>/dev/null || echo 0)',
+      'count=$((count + 1)); printf "%s" "$count" > "$CURL_CAPTURE/count"',
+      'if [ -n "$CURL_FAIL" ]; then echo "curl: (22) 503" >&2; exit 22; fi',
+      'echo \'{"id":"annotation-1"}\'',
+      '',
+    ].join('\n')
+  );
+  chmodSync(join(bin, 'curl'), 0o755);
+  chmodSync(join(bin, 'sleep'), 0o755);
+  const script = new URL('../.github/actions/axiom-deploy-annotation/annotate.sh', import.meta.url)
+    .pathname;
+  const result = spawnSync('bash', [script], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      CURL_CAPTURE: capture,
+      ...env,
+    },
+  });
+  const read = name => {
+    try {
+      return readFileSync(join(capture, name), 'utf8');
+    } catch {
+      return '';
+    }
+  };
+  return { result, args: read('args'), stdin: read('stdin'), count: read('count') };
+}
+
+const BASE_ENV = {
+  INPUT_TOKEN: 'test-token',
+  INPUT_DATASETS: 'vercel,kilocode-app',
+  INPUT_SERVICE: 'kilo-app',
+  INPUT_SHA: SHA,
+  INPUT_VERSION: '1.2.3',
+  INPUT_URL: 'https://example.invalid/run',
+  CURL_FAIL: '',
+};
+
+describe('axiom-deploy-annotation script', () => {
+  test('posts one annotation with service, SHA, version and both datasets', () => {
+    const { result, args, stdin, count } = runAnnotate(BASE_ENV);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(count, '1');
+    assert.match(args, /https:\/\/api\.axiom\.co\/v2\/annotations/);
+    // The token travels in the curl stdin config, never in argv.
+    assert.doesNotMatch(args, /test-token/);
+    assert.match(stdin, /Authorization: Bearer test-token/);
+    const payloadLine = args.split('\n').find(line => line.startsWith('{'));
+    assert.ok(payloadLine, `payload missing from curl args: ${args}`);
+    const payload = JSON.parse(payloadLine);
+    assert.deepEqual(payload.datasets, ['vercel', 'kilocode-app']);
+    assert.equal(payload.type, 'kilo-app-production-deployment');
+    assert.match(payload.title, /kilo-app · aaaaaaaa/);
+    assert.match(payload.description, new RegExp(`service=kilo-app sha=${SHA} version=1\\.2\\.3`));
+    assert.equal(payload.url, 'https://example.invalid/run');
+    assert.match(payload.time, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+  });
+
+  test('a missing token skips without calling Axiom', () => {
+    const { result, count } = runAnnotate({ ...BASE_ENV, INPUT_TOKEN: '' });
+    assert.equal(result.status, 0);
+    assert.equal(count, '');
+    assert.match(result.stdout, /Skipping deployment annotation/);
+  });
+
+  test('Axiom failures retry three times then warn without failing', () => {
+    const { result, count } = runAnnotate({ ...BASE_ENV, CURL_FAIL: '1' });
+    assert.equal(result.status, 0, 'an annotation failure must never fail a deploy');
+    assert.equal(count, '3');
+    assert.match(result.stdout, /::warning::Failed to create Axiom annotation/);
+  });
+
+  test('an invalid dataset name skips without calling Axiom', () => {
+    const { result, count } = runAnnotate({ ...BASE_ENV, INPUT_DATASETS: 'bad dataset!' });
+    assert.equal(result.status, 0);
+    assert.equal(count, '');
+  });
+
+  test('a dataset name with an internal space is rejected, not collapsed', () => {
+    const { result, count } = runAnnotate({ ...BASE_ENV, INPUT_DATASETS: 'foo bar' });
+    assert.equal(result.status, 0);
+    assert.equal(count, '');
+    assert.match(result.stdout, /a dataset name is invalid/);
+  });
+
+  test('whitespace around commas is trimmed and the datasets post', () => {
+    const { result, args, count } = runAnnotate({
+      ...BASE_ENV,
+      INPUT_DATASETS: ' vercel , kilocode-app ',
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(count, '1');
+    const payload = JSON.parse(args.split('\n').find(line => line.startsWith('{')));
+    assert.deepEqual(payload.datasets, ['vercel', 'kilocode-app']);
+  });
+
+  test('a token that could rewrite the curl config skips without calling Axiom', () => {
+    for (const token of ['tok"en', 'tok\\en', 'tok en', 'tok\nen', 'tok\ren', 'tok\ten']) {
+      const { result, count } = runAnnotate({ ...BASE_ENV, INPUT_TOKEN: token });
+      assert.equal(result.status, 0, JSON.stringify(token));
+      assert.equal(count, '', JSON.stringify(token));
+      assert.match(result.stdout, /token or org id is invalid/, JSON.stringify(token));
+    }
+  });
+
+  test('an org id that could rewrite the curl config skips without calling Axiom', () => {
+    for (const orgId of ['org"id', 'org\nid', 'org id', 'org\\id']) {
+      const { result, count } = runAnnotate({ ...BASE_ENV, AXIOM_ORG_ID: orgId });
+      assert.equal(result.status, 0, JSON.stringify(orgId));
+      assert.equal(count, '', JSON.stringify(orgId));
+      assert.match(result.stdout, /token or org id is invalid/, JSON.stringify(orgId));
+    }
+  });
+});

@@ -1196,3 +1196,48 @@ jobs:
             --data-binary "@$WORK_DIR/universal.apk" \
             "$UPLOAD_URL"
           echo "Published universal APK ($APK_SHA256) to gs://kwf-artifacts-kilocode/e2e-mobile/kilo-prod-latest.apk"
+
+  # Best-effort observability, never a release gate: this job only reads the
+  # Axiom token (ci-kilo-app-release) and annotates; it installs nothing.
+  annotate-release:
+    continue-on-error: true
+    needs: [check-changes, build-and-submit]
+    # Explicit success gate like publish-kwf-e2e-apk: implicit success() would
+    # skip this job on every run, because a successful release always skips
+    # either `reuse` or `validate` upstream of build-and-submit.
+    if: ${{ !cancelled() && needs.build-and-submit.result == 'success' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' }}
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout the trusted actions
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/axiom-deploy-annotation
+            .github/actions/sts-bundle
+
+      - name: Read the Axiom annotation token from STS
+        id: sts_axiom
+        continue-on-error: true
+        uses: ./.github/actions/sts-bundle
+        with:
+          workload: ci-kilo-app-release
+          secrets: AXIOM_ANNOTATION_TOKEN
+
+      - name: Annotate production release in Axiom
+        continue-on-error: true
+        uses: ./.github/actions/axiom-deploy-annotation
+        with:
+          token: ${{ steps.sts_axiom.outputs.AXIOM_ANNOTATION_TOKEN }}
+          datasets: vercel
+          service: kilo-app
+          sha: ${{ github.sha }}
+          version: ${{ needs.check-changes.outputs.version }}
+          url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}

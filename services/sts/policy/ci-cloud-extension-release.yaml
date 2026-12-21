@@ -11,7 +11,10 @@ identity:
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/extension-store-release.yml@refs/heads/main]
   directWorkflow: true
   events: [workflow_dispatch]
-secrets: []
+# The Axiom token serves the best-effort annotate-release job. STS authorizes
+# bundle secrets per workload, not per job, so every job matching this workload
+# identity (release environment, this workflow file, workflow_dispatch) can read it.
+secrets: [AXIOM_ANNOTATION_TOKEN]
 dynamic:
   - grant: github-app-token
     installation: kilo-maintainer

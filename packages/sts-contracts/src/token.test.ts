@@ -156,7 +156,9 @@ describe('access token header', () => {
 describe('access token claims', () => {
   it.each([
     ['the service profile', serviceClaims(), true],
-    ['unknown claims', serviceClaims({ cnf: { jkt: 'x' }, extra: 1 }), true],
+    ['unknown claims', serviceClaims({ future_claim: { nested: 'x' }, extra: 1 }), true],
+    ['valid RFC 9449 cnf.jkt', serviceClaims({ cnf: { jkt: 'A'.repeat(43) } }), true],
+    ['malformed RFC 9449 cnf.jkt', serviceClaims({ cnf: { jkt: 'x' } }), false],
     [
       'a user token with org, sid, act, amr',
       serviceClaims({

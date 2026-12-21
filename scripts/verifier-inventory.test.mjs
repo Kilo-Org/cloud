@@ -669,8 +669,8 @@ const EXCEPTIONS = {
   },
   'services/uts/src/account/bearer.ts': {
     reason:
-      'UTS checks its own access tokens and imports only the shared PAT prefix to distinguish token formats. It is not a phase 4 verifier.',
-    signals: { primitive: 1, 'auth-library-import': 1, 'verify-library': 1 },
+      'UTS checks its own access tokens, imports the shared PAT prefix, and verifies RFC 9449 DPoP proofs via @kilocode/verify for cnf.jkt-bound account tokens. It is not a phase 4 verifier.',
+    signals: { primitive: 1, 'auth-library-import': 1, 'verify-library': 2 },
     pins: [
       "import { PAT_PREFIX } from '@kilocode/verify/pat-format';",
       'isAccessTokenTyp(header.typ)',

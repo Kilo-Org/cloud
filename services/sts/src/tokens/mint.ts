@@ -159,7 +159,10 @@ export async function serveMint(
             workload: caller.workload,
             identity: caller.identity,
             attestationExp: caller.attestationExp,
-            request: { tokens: allowed.map(({ audience, scope }) => ({ audience, scope })) },
+            request: {
+              tokens: allowed.map(({ audience, scope }) => ({ audience, scope })),
+              ...(parsed.data.dpopJkt !== undefined ? { dpopJkt: parsed.data.dpopJkt } : {}),
+            },
             policyIdentityDigest: identityDigest,
           },
           await mintDoCapability(env, 'TokenSignerDO', 'mint', tokenSignerObjectName(config, shard))

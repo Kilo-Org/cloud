@@ -642,7 +642,12 @@ export async function handleAccountRequest(
     scope,
     deps.config,
     deps.keys,
-    deps.nowSeconds()
+    deps.nowSeconds(),
+    {
+      proof: request.headers.get('DPoP'),
+      method: request.method,
+      url: `${deps.config.endpoints.issuer}${new URL(request.url).pathname}`,
+    }
   );
   switch (bearer.status) {
     case 'missing':

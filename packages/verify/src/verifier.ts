@@ -954,7 +954,8 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
 
   /**
    * RFC 9449 §7.1 sender-constrained access token check. Runs live on every request (including
-   * positive verification cache hits) because `htm`, `htu`, `iat`, and `jti` are per-request.
+   * positive verification cache hits) because `htm`, `htu`, `iat`, and `ath` are per-request
+   * (stateless resource servers bound replay to the ±60s `iat` window).
    */
   async function checkDpopBinding(
     claims: VerifiedAccessTokenClaims,

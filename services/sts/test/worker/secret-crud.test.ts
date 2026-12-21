@@ -3959,7 +3959,7 @@ describe('secret-crud serve flow', () => {
       auth_time: nowSeconds - 3600,
       amr: ['passkey'],
       decision_binding: {
-        action: 'approve',
+        action: 'secret_crud_approve',
         request_id: staleRequestId,
         nonce: challengeForStale.approvalNonce,
       },

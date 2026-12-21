@@ -1,6 +1,7 @@
 import {
   type FindingDeadlineState,
   type SecurityFindingAnalysisState,
+  type SecurityRemediationAdmissionRejectionReason,
 } from '@kilocode/app-shared/security-agent';
 
 import { i18n } from '@/i18n';
@@ -135,7 +136,7 @@ const REMEDIATION_UNAVAILABLE_KEYS = {
   include_existing_disabled: 'securityAgent.remediationUnavailable.includeExistingDisabled',
   below_threshold: 'securityAgent.remediationUnavailable.belowThreshold',
   before_enablement: 'securityAgent.remediationUnavailable.beforeEnablement',
-} as const satisfies Record<string, string>;
+} as const satisfies Record<SecurityRemediationAdmissionRejectionReason, string>;
 
 const REMEDIATION_UNAVAILABLE_GENERIC_KEY = 'securityAgent.remediation.unavailable';
 

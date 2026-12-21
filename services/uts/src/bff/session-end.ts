@@ -226,9 +226,11 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
       .where(
         and(
           eq(thirdPartyGrantFamilies.issuerBrowserSessionId, named.id),
-          eq(thirdPartyGrantFamilies.status, 'revoked')
+          eq(thirdPartyGrantFamilies.status, 'revoked'),
+          eq(thirdPartyGrantFamilies.revokeReason, 'user_revoke')
         )
       )
+      .orderBy(desc(thirdPartyGrantFamilies.revokedAt))
       .limit(MAX_BACKCHANNEL_LOGOUT_TARGETS);
     const familyEntries =
       revokedFamilies.length === 0

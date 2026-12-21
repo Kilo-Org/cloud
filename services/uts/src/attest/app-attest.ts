@@ -1,8 +1,20 @@
 import { AsnConvert, AsnParser } from '@peculiar/asn1-schema';
 import { BasicConstraints, Certificate, id_ce_basicConstraints } from '@peculiar/asn1-x509';
-import { Buffer } from 'node:buffer';
+import {
+  APPLE_APP_ATTEST_AAGUIDS,
+  APPLE_APP_ATTEST_BUNDLE_VERSION_KEY,
+  APPLE_APP_ATTEST_NONCE_OID,
+  APPLE_APP_ATTEST_VALIDATION_CATEGORY_KEY,
+  type AppAttestEnvironment,
+} from '@kilocode/uts-contracts';
 import { decode, decodeSequence, getEncoded } from 'cbor2';
 import { appAttestNonce, ecdsaSignatureToRaw, signedPart } from './der';
+
+export {
+  APPLE_APP_ATTEST_ROOT,
+  APPLE_APP_ATTEST_ROOT_SHA256,
+  type AppAttestEnvironment,
+} from '@kilocode/uts-contracts';
 
 /**
  * Apple App Attest (design 5.5): the attestation of a new key and the assertions it signs later.
@@ -12,34 +24,6 @@ import { appAttestNonce, ecdsaSignatureToRaw, signedPart } from './der';
  * App Attest environment, and the credential id. Nothing here calls Apple. Each refusal names the
  * rule that failed, never a value the client sent.
  */
-
-/**
- * Apple App Attestation Root CA, as Apple publishes it at
- * https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem. Its SHA-256 is
- * `APPLE_APP_ATTEST_ROOT_SHA256` (`test/unit/app-attest.test.ts` checks both).
- */
-export const APPLE_APP_ATTEST_ROOT: Uint8Array = Buffer.from(
-  'MIICITCCAaegAwIBAgIQC/O+DvHN0uD7jG5yH2IXmDAKBggqhkjOPQQDAzBSMSYwJAYDVQQDDB1BcHBsZSBBcHAgQXR0ZXN0' +
-    'YXRpb24gUm9vdCBDQTETMBEGA1UECgwKQXBwbGUgSW5jLjETMBEGA1UECAwKQ2FsaWZvcm5pYTAeFw0yMDAzMTgxODMyNTNa' +
-    'Fw00NTAzMTUwMDAwMDBaMFIxJjAkBgNVBAMMHUFwcGxlIEFwcCBBdHRlc3RhdGlvbiBSb290IENBMRMwEQYDVQQKDApBcHBs' +
-    'ZSBJbmMuMRMwEQYDVQQIDApDYWxpZm9ybmlhMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAERTHhmLW07ATaFQIEVwTtT4dyctdh' +
-    'NbJhFs/Ii2FdCgAHGbpphY3+d8qjuDngIN3WVhQUBHAoMeQ/cLiP1sOUtgjqK9auYen1mMEvRq9Sk3Jm5X8U62H+xTD3FE9T' +
-    'gS41o0IwQDAPBgNVHRMBAf8EBTADAQH/MB0GA1UdDgQWBBSskRBTM72+aEH/pwyp5frq5eWKoTAOBgNVHQ8BAf8EBAMCAQYw' +
-    'CgYIKoZIzj0EAwMDaAAwZQIwQgFGnByvsiVbpTKwSga0kP0e8EeDS4+sQmTvb7vn53O5+FRXgeLhpJ06ysC5PrOyAjEAp5U4' +
-    'xDgEgllF7En3VcE3iexZZtKeYnpqtijVoyFraWVIyd/dganmrduC1bmTBGwD',
-  'base64'
-);
-export const APPLE_APP_ATTEST_ROOT_SHA256 =
-  '1cb9823ba28ba6ad2d33a006941de2ae4f513ef1d4e831b9f7e0fa7b6242c932';
-
-/** The App Attest environment an attestation names in its AAGUID. */
-export type AppAttestEnvironment = 'production' | 'development';
-
-const AAGUIDS: Readonly<Record<AppAttestEnvironment, Uint8Array>> = {
-  // `appattest` followed by seven zero bytes.
-  production: new Uint8Array([...new TextEncoder().encode('appattest'), 0, 0, 0, 0, 0, 0, 0]),
-  development: new TextEncoder().encode('appattestdevelop'),
-};
 
 export type AppAttestSettings = {
   /** `<team id>.<bundle id>`, whose SHA-256 is the RP ID hash of the authenticator data. */
@@ -69,7 +53,6 @@ export type AssertionResult =
   | { status: 'verified'; signCount: number }
   | { status: 'refused'; reason: AppAttestRefusal };
 
-const NONCE_EXTENSION = '1.2.840.113635.100.8.2';
 const EC_PUBLIC_KEY = '1.2.840.10045.2.1';
 const ECDSA_HASHES: Readonly<Record<string, 'SHA-256' | 'SHA-384'>> = {
   '1.2.840.10045.4.3.2': 'SHA-256',
@@ -248,8 +231,8 @@ function isAppleExtensions(value: unknown): boolean {
   if (!(value instanceof Map)) return false;
   for (const [key, entry] of value) {
     if (typeof key !== 'string') return false;
-    if (key === 'apple_bundle_version_01' && typeof entry !== 'string') return false;
-    if (key === 'apple_validation_category_01') {
+    if (key === APPLE_APP_ATTEST_BUNDLE_VERSION_KEY && typeof entry !== 'string') return false;
+    if (key === APPLE_APP_ATTEST_VALIDATION_CATEGORY_KEY) {
       const fourBytes = entry instanceof Uint8Array && entry.length === 4;
       const uint32 = typeof entry === 'number' && Number.isInteger(entry) && entry >= 0;
       if (!fourBytes && !uint32) return false;
@@ -332,7 +315,7 @@ export async function verifyKeyAttestation(
   if (leaf.curve.name !== 'P-256') return refused('malformed');
 
   const nonce = await sha256(concat(authData, input.clientDataHash));
-  const nonceValue = extensionValue(leaf, NONCE_EXTENSION);
+  const nonceValue = extensionValue(leaf, APPLE_APP_ATTEST_NONCE_OID);
   const certified = nonceValue === null ? null : appAttestNonce(nonceValue);
   if (certified === null || !equalBytes(certified, nonce)) return refused('nonce_mismatch');
 
@@ -347,7 +330,11 @@ export async function verifyKeyAttestation(
   const view = new DataView(authData.buffer, authData.byteOffset, authData.byteLength);
   if (view.getUint32(33) !== 0) return refused('counter_not_zero');
   const aaguid = authData.subarray(AUTH_DATA_FIXED, AUTH_DATA_FIXED + 16);
-  if (!settings.environments.some(environment => equalBytes(AAGUIDS[environment], aaguid))) {
+  if (
+    !settings.environments.some(environment =>
+      equalBytes(APPLE_APP_ATTEST_AAGUIDS[environment], aaguid)
+    )
+  ) {
     return refused('environment_mismatch');
   }
   const idLength = view.getUint16(AUTH_DATA_FIXED + 16);

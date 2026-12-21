@@ -16,7 +16,9 @@ import {
 import {
   claimDueOutboxEvents,
   markOutboxDelivered,
+  markOutboxDeliveredBatch,
   markOutboxRetry,
+  markOutboxRetryBatch,
   markOutboxFailed,
   reclaimStaleSendingEvents,
   purgeExpired,
@@ -137,6 +139,132 @@ describe('analytics outbox (integration)', () => {
     expect(delivered?.delivered_at).not.toBeNull();
     expect(delivered?.claimed_at).toBeNull();
     expect(delivered?.next_attempt_at).toBeNull();
+  });
+
+  it('marks a batch delivered in one statement while preserving per-row claim fences', async () => {
+    const first = await insertOutboxRow();
+    const second = await insertOutboxRow();
+    const stale = await insertOutboxRow();
+    const claimed = await claimDueOutboxEvents(db, 10);
+    expect(claimed).toHaveLength(3);
+    const claimById = new Map(claimed.map(row => [row.id, row.claimed_at]));
+    const firstClaim = claimById.get(first.id);
+    const secondClaim = claimById.get(second.id);
+    const staleClaim = claimById.get(stale.id);
+    if (!firstClaim || !secondClaim || !staleClaim) {
+      throw new Error('Claimed fixture rows are missing claim tokens');
+    }
+
+    // Age one row past the stale window, reclaim it, and let a new claim take it.
+    await db
+      .update(analytics_event_outbox)
+      .set({ claimed_at: new Date(Date.now() - 10 * 60 * 1000).toISOString() })
+      .where(eq(analytics_event_outbox.id, stale.id));
+    await reclaimStaleSendingEvents(db);
+    const reclaimedAgain = (await claimDueOutboxEvents(db, 10)).find(row => row.id === stale.id);
+    expect(reclaimedAgain?.claimed_at).toBeTruthy();
+
+    // The batch carries the stale sender's old token for `stale` alongside valid
+    // tokens for the other rows: only the exact pairs are updated.
+    const delivered = await markOutboxDeliveredBatch(db, [
+      { eventId: first.id, claimedAt: firstClaim },
+      { eventId: second.id, claimedAt: secondClaim },
+      { eventId: stale.id, claimedAt: staleClaim },
+    ]);
+    expect(delivered.map(row => row.id).sort()).toEqual([first.id, second.id].sort());
+    for (const row of delivered) {
+      expect(row.status).toBe('delivered');
+      expect(row.delivered_at).not.toBeNull();
+      expect(row.claimed_at).toBeNull();
+      expect(row.next_attempt_at).toBeNull();
+    }
+
+    const [staleAfter] = await db
+      .select()
+      .from(analytics_event_outbox)
+      .where(eq(analytics_event_outbox.id, stale.id));
+    expect(staleAfter?.status).toBe('sending');
+    expect(staleAfter?.claimed_at).toBe(reclaimedAgain?.claimed_at);
+  });
+
+  it('marks a batch for retry and terminal failure with per-row attempt semantics', async () => {
+    const retryRow = await insertOutboxRow();
+    const terminalRow = await insertOutboxRow({ attempts: OUTBOX_MAX_ATTEMPTS - 1 });
+    const claimed = await claimDueOutboxEvents(db, 10);
+    expect(claimed).toHaveLength(2);
+    const claimById = new Map(claimed.map(row => [row.id, row.claimed_at]));
+    const retryClaim = claimById.get(retryRow.id);
+    const terminalClaim = claimById.get(terminalRow.id);
+    if (!retryClaim || !terminalClaim) {
+      throw new Error('Claimed fixture rows are missing claim tokens');
+    }
+
+    const results = await markOutboxRetryBatch(db, [
+      { eventId: retryRow.id, claimedAt: retryClaim, error: 'posthog 500' },
+      { eventId: terminalRow.id, claimedAt: terminalClaim, error: 'still down' },
+    ]);
+    expect(results).toHaveLength(2);
+    const resultById = new Map(results.map(result => [result.row.id, result]));
+
+    const retried = resultById.get(retryRow.id);
+    expect(retried?.outcome).toBe('retried');
+    if (retried?.outcome === 'retried') {
+      expect(retried.row.status).toBe('pending');
+      expect(retried.row.attempts).toBe(1);
+      expect(retried.row.last_error).toBe('posthog 500');
+      expect(retried.row.claimed_at).toBeNull();
+      expect(retried.row.next_attempt_at).not.toBeNull();
+      const delayMs = new Date(retried.row.next_attempt_at as string).getTime() - Date.now();
+      expect(delayMs).toBeGreaterThan(OUTBOX_INITIAL_RETRY_BACKOFF_MS - 5_000);
+      expect(delayMs).toBeLessThan(OUTBOX_INITIAL_RETRY_BACKOFF_MS + 5_000);
+    }
+
+    const failed = resultById.get(terminalRow.id);
+    expect(failed?.outcome).toBe('failed');
+    if (failed?.outcome === 'failed') {
+      expect(failed.row.status).toBe('failed');
+      expect(failed.row.attempts).toBe(OUTBOX_MAX_ATTEMPTS);
+      expect(failed.row.last_error).toBe('still down');
+      expect(failed.row.claimed_at).toBeNull();
+      expect(failed.row.next_attempt_at).toBeNull();
+    }
+  });
+
+  it('does not let a stale claim pair in a retry batch touch a re-claimed row', async () => {
+    const active = await insertOutboxRow();
+    const stale = await insertOutboxRow();
+    const claimed = await claimDueOutboxEvents(db, 10);
+    const claimById = new Map(claimed.map(row => [row.id, row.claimed_at]));
+    const activeClaim = claimById.get(active.id);
+    const oldStaleClaim = claimById.get(stale.id);
+    if (!activeClaim || !oldStaleClaim) {
+      throw new Error('Claimed fixture rows are missing claim tokens');
+    }
+
+    await db
+      .update(analytics_event_outbox)
+      .set({ claimed_at: new Date(Date.now() - 10 * 60 * 1000).toISOString() })
+      .where(eq(analytics_event_outbox.id, stale.id));
+    await reclaimStaleSendingEvents(db);
+    const newStaleClaim = (await claimDueOutboxEvents(db, 10)).find(row => row.id === stale.id);
+    expect(newStaleClaim?.claimed_at).toBeTruthy();
+
+    const results = await markOutboxRetryBatch(db, [
+      { eventId: active.id, claimedAt: activeClaim, error: 'posthog 500' },
+      { eventId: stale.id, claimedAt: oldStaleClaim, error: 'late sender' },
+    ]);
+    expect(results.map(result => result.row.id)).toEqual([active.id]);
+    expect(results[0]?.outcome).toBe('retried');
+
+    const [activeAfter, staleAfter] = await Promise.all([
+      db.select().from(analytics_event_outbox).where(eq(analytics_event_outbox.id, active.id)),
+      db.select().from(analytics_event_outbox).where(eq(analytics_event_outbox.id, stale.id)),
+    ]);
+    expect(activeAfter[0]?.status).toBe('pending');
+    expect(activeAfter[0]?.attempts).toBe(1);
+    expect(staleAfter[0]?.status).toBe('sending');
+    expect(staleAfter[0]?.claimed_at).toBe(newStaleClaim?.claimed_at);
+    expect(staleAfter[0]?.attempts).toBe(0);
   });
 
   it('requeues a failed send with backoff and records the error', async () => {

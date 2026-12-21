@@ -130,6 +130,95 @@ export async function markOutboxDelivered(
 }
 
 /**
+ * Marks every claimed event in a batch delivered in one statement. The
+ * predicate matches exact `(id, claimed_at)` pairs via `unnest`, so a stale
+ * sender cannot update a reclaimed row even when another row in the same
+ * batch carries the newer claim token; unmatched pairs are no-ops.
+ */
+export async function markOutboxDeliveredBatch(
+  database: LedgerDatabase,
+  inputs: readonly { eventId: string; claimedAt: string }[]
+): Promise<AnalyticsEventOutboxRow[]> {
+  if (inputs.length === 0) {
+    return [];
+  }
+
+  const ids = inputs.map(input => input.eventId);
+  const claimedAts = inputs.map(input => input.claimedAt);
+  return database
+    .update(analytics_event_outbox)
+    .set({
+      status: 'delivered',
+      delivered_at: sql`now()`,
+      next_attempt_at: null,
+      claimed_at: null,
+    })
+    .where(sql`${analytics_event_outbox.status} = 'sending'
+      AND (${analytics_event_outbox.id}, ${analytics_event_outbox.claimed_at}) IN (
+        SELECT claim.id, claim.claimed_at
+        FROM unnest(
+          ${sql.param(ids)}::uuid[],
+          ${sql.param(claimedAts)}::timestamptz[]
+        ) AS claim(id, claimed_at)
+      )`)
+    .returning();
+}
+
+/**
+ * Marks every claimed event in a batch for backoff retry or terminal failure
+ * in one atomic, claim-fenced update with the same per-row `attempts`,
+ * backoff, and `OUTBOX_MAX_ATTEMPTS` transitions as `markOutboxRetry`. Exact
+ * `(id, claimed_at)` pairs come from `unnest`; stale pairs affect zero rows
+ * and are absent from the result.
+ */
+export async function markOutboxRetryBatch(
+  database: LedgerDatabase,
+  inputs: readonly { eventId: string; claimedAt: string; error?: string | null }[]
+): Promise<OutboxRetryResult[]> {
+  if (inputs.length === 0) {
+    return [];
+  }
+
+  const ids = inputs.map(input => input.eventId);
+  const claimedAts = inputs.map(input => input.claimedAt);
+  const errors = inputs.map(input => input.error ?? null);
+  const rows = await database
+    .update(analytics_event_outbox)
+    .set({
+      attempts: sql`${analytics_event_outbox.attempts} + 1`,
+      status: sql`case when ${analytics_event_outbox.attempts} + 1 >= ${OUTBOX_MAX_ATTEMPTS} then 'failed' else 'pending' end`,
+      next_attempt_at: sql`case
+        when ${analytics_event_outbox.attempts} + 1 >= ${OUTBOX_MAX_ATTEMPTS} then null
+        else now() + (least(${OUTBOX_INITIAL_RETRY_BACKOFF_MS} * pow(2.0, ${analytics_event_outbox.attempts}::float8), ${OUTBOX_MAX_RETRY_BACKOFF_MS}) * interval '1 millisecond')
+      end`,
+      claimed_at: null,
+      last_error: sql`(
+        SELECT claim.error
+        FROM unnest(
+          ${sql.param(ids)}::uuid[],
+          ${sql.param(claimedAts)}::timestamptz[],
+          ${sql.param(errors)}::text[]
+        ) AS claim(id, claimed_at, error)
+        WHERE claim.id = ${analytics_event_outbox.id}
+          AND claim.claimed_at = ${analytics_event_outbox.claimed_at}
+      )`,
+    })
+    .where(sql`${analytics_event_outbox.status} = 'sending'
+      AND (${analytics_event_outbox.id}, ${analytics_event_outbox.claimed_at}) IN (
+        SELECT claim.id, claim.claimed_at
+        FROM unnest(
+          ${sql.param(ids)}::uuid[],
+          ${sql.param(claimedAts)}::timestamptz[]
+        ) AS claim(id, claimed_at)
+      )`)
+    .returning();
+
+  return rows.map((row): OutboxRetryResult =>
+    row.attempts >= OUTBOX_MAX_ATTEMPTS ? { outcome: 'failed', row } : { outcome: 'retried', row }
+  );
+}
+
+/**
  * Marks a claimed event for backoff retry or terminal failure in one atomic,
  * claim-fenced update. The `claimedAt` token in the WHERE clause covers the
  * whole transition: it matches only while the row is still the `sending`

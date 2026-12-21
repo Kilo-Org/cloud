@@ -3,6 +3,10 @@ import { BITBUCKET_CODE_REVIEW_SCOPES, SANDBOX_V1_SCOPES, utsScopeEntry } from '
 import {
   FactoryWorkflowBindingSchema,
   FactoryWorkflowManageRequestSchema,
+  UTS_FACTORY_WORKFLOW_PURPOSE,
+  UTS_FACTORY_WORKFLOW_WORKLOAD,
+  UTS_GIT_FORGE_PURPOSE,
+  UTS_GIT_FORGE_WORKLOAD,
   UTS_WORKFLOW_PURPOSES,
   WorkflowGrantRequestSchema,
   WorkflowTokenRequestSchema,
@@ -20,6 +24,15 @@ const GITHUB = 'git-token-service:github-user-authorizations.read';
 const GITLAB = 'git-token-service:gitlab.credentials.read';
 const WORKSPACE = 'git-token-service:bitbucket.workspace-access-token';
 const CODE_REVIEW = Object.values(BITBUCKET_CODE_REVIEW_SCOPES);
+
+describe('named workflow purpose constants', () => {
+  it('agree with the single purpose-to-workload mapping', () => {
+    expect(UTS_WORKFLOW_PURPOSES[UTS_FACTORY_WORKFLOW_PURPOSE]).toBe(UTS_FACTORY_WORKFLOW_WORKLOAD);
+    expect(UTS_WORKFLOW_PURPOSES[UTS_GIT_FORGE_PURPOSE]).toBe(UTS_GIT_FORGE_WORKLOAD);
+    expect(UTS_FACTORY_WORKFLOW_PURPOSE).toBe('factory-workflow');
+    expect(UTS_GIT_FORGE_PURPOSE).toBe('git-forge');
+  });
+});
 
 describe('Factory workflow consent', () => {
   const factory = {

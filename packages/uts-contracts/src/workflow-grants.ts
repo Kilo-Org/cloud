@@ -295,6 +295,10 @@ export function isCanonicalGitForgeGrantScopeSet(
   }
 }
 
+/** The purpose names of the automation contracts that have dedicated enforcement. */
+export const UTS_FACTORY_WORKFLOW_PURPOSE = 'factory-workflow' as const;
+export const UTS_GIT_FORGE_PURPOSE = 'git-forge' as const;
+
 /**
  * Every automation the web app can create a grant for, and the STS workload that requests its
  * tokens. The purpose names the consent the user gives; UTS derives the workload from it, so a
@@ -307,12 +311,16 @@ export const UTS_WORKFLOW_PURPOSES = {
   'webhook-trigger': 'webhook-agent-ingest',
   'slack-bot': 'web',
   'discord-bot': 'web',
-  'factory-workflow': 'factory',
-  'git-forge': 'web',
+  [UTS_FACTORY_WORKFLOW_PURPOSE]: 'factory',
+  [UTS_GIT_FORGE_PURPOSE]: 'web',
   'github-bot': 'web',
   'kiloclaw-instance': 'kiloclaw',
 } as const;
 export type UtsWorkflowPurpose = keyof typeof UTS_WORKFLOW_PURPOSES;
+
+/** The workload `UTS_WORKFLOW_PURPOSES` assigns to the Factory and git-forge purposes. */
+export const UTS_FACTORY_WORKFLOW_WORKLOAD = UTS_WORKFLOW_PURPOSES[UTS_FACTORY_WORKFLOW_PURPOSE];
+export const UTS_GIT_FORGE_WORKLOAD = UTS_WORKFLOW_PURPOSES[UTS_GIT_FORGE_PURPOSE];
 
 export const UtsWorkflowPurposeSchema = z.enum(
   Object.keys(UTS_WORKFLOW_PURPOSES) as [UtsWorkflowPurpose, ...UtsWorkflowPurpose[]]

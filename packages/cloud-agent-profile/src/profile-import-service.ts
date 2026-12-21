@@ -180,7 +180,9 @@ const MAX_FIELD_CHANGES_PER_ITEM = 200;
 function valuesEqual(a: unknown, b: unknown): boolean {
   const stack: Array<[unknown, unknown]> = [[a, b]];
   while (stack.length > 0) {
-    const [left, right] = stack.pop()!;
+    const pair = stack.pop();
+    if (pair === undefined) break;
+    const [left, right] = pair;
     if (left === right) continue;
     if (isPlainObject(left) && isPlainObject(right)) {
       const leftKeys = Object.keys(left);
@@ -221,6 +223,14 @@ function pushCollapsedChange(
     return;
   }
   collector.collapsedFields.add(field);
+  let kept = 0;
+  for (const change of collector.changes) {
+    const covered = field === '' || change.field === field || change.field.startsWith(`${field}.`);
+    if (covered) continue;
+    collector.changes[kept] = change;
+    kept += 1;
+  }
+  collector.changes.length = kept;
   collector.changes.push({ field, before: before ?? null, after: after ?? null });
 }
 

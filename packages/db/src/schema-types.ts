@@ -2150,8 +2150,13 @@ function scalarSerializedSize(value: unknown): number {
       return value ? 4 : 5;
     case 'undefined':
       return 0;
+    case 'bigint':
+      return value.toString().length;
     default:
-      return utf8Encoder.encode(String(value)).byteLength;
+      // Symbols, functions and objects are not JSON scalars that carry a size:
+      // JSON.stringify omits functions and symbols, and objects are walked
+      // through their entries by findJsonBoundsViolation instead.
+      return 0;
   }
 }
 
@@ -2176,7 +2181,8 @@ function findJsonBoundsViolation(value: unknown, bounds: JsonBounds): JsonBounds
   };
 
   while (stack.length > 0) {
-    const current = stack.pop()!;
+    const current = stack.pop();
+    if (current === undefined) break;
     if ('exit' in current) {
       active.delete(current.exit);
       continue;
@@ -2369,11 +2375,6 @@ const AgentColorSchema = z.union([
   z.enum(['primary', 'secondary', 'accent', 'success', 'warning', 'error', 'info']),
 ]);
 
-/**
- * Authoritative validator for a profile-scoped Agent's `config` jsonb column.
- * All fields optional — the CLI pulls defaults from the model and profile
- * layers. An empty `{}` is a valid agent.
- */
 const AgentOptionsSchema = z.record(z.string(), z.unknown()).superRefine((options, ctx) => {
   addJsonBoundsIssue(ctx, options, 'Agent config options', {
     maxDepth: MAX_AGENT_OPTIONS_NESTING_DEPTH,
@@ -2383,6 +2384,11 @@ const AgentOptionsSchema = z.record(z.string(), z.unknown()).superRefine((option
   });
 });
 
+/**
+ * Authoritative validator for a profile-scoped Agent's `config` jsonb column.
+ * All fields optional — the CLI pulls defaults from the model and profile
+ * layers. An empty `{}` is a valid agent.
+ */
 export const AgentConfigSchema = z
   .object({
     prompt: z.string().max(50_000).optional(),

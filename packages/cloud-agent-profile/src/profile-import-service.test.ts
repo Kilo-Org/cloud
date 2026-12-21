@@ -18,7 +18,8 @@ vi.mock('./profile-instructions-service', () => ({
   listInstructionsForProfile: mocks.listInstructionsForProfile,
 }));
 
-import { buildImportPreview, type ProfileOwner } from './profile-import-service';
+import { buildImportPreview } from './profile-import-service';
+import type { ProfileOwner } from './types';
 import type { ImportPreview, ParsedLocalConfig } from './import/types';
 
 const owner: ProfileOwner = { type: 'user', id: 'user-1' };
@@ -58,8 +59,8 @@ function storedSkill(name: string, files: Record<string, string>) {
   };
 }
 
-function nest(value: unknown, depth: number): unknown {
-  let current = value;
+function nest(value: Record<string, unknown>, depth: number): Record<string, unknown> {
+  let current: Record<string, unknown> = value;
   for (let index = 0; index < depth; index += 1) {
     current = { n: current };
   }
@@ -140,7 +141,9 @@ describe('buildImportPreview field changes', () => {
 
   test('collapses overlong field paths at the parent path', async () => {
     const longKey = 'p'.repeat(2000);
-    mocks.listSkillsForProfile.mockResolvedValue([storedSkill('skill', { [longKey]: 'old' })]);
+    mocks.listSkillsForProfile.mockResolvedValue([
+      storedSkill('skill', { short: 'old', [longKey]: 'old' }),
+    ]);
 
     const preview = await buildImportPreview(
       db,
@@ -149,9 +152,9 @@ describe('buildImportPreview field changes', () => {
         skills: [
           {
             name: 'skill',
-            description: null,
+            description: undefined,
             rawMarkdown: '# Skill',
-            files: { [longKey]: 'new' },
+            files: { short: 'new', [longKey]: 'new' },
           },
         ],
       }),

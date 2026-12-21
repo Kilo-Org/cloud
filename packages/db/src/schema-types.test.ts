@@ -1690,6 +1690,28 @@ describe('AgentConfigSchema option bounds', () => {
       AgentConfigSchema.safeParse({ options: { first: shared, second: shared } }).success
     ).toBe(true);
   });
+
+  it('rejects cyclic option values', () => {
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    const result = AgentConfigSchema.safeParse({ options: { cyclic } });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues).toContainEqual(
+      expect.objectContaining({ message: 'Agent config options must not contain cycles' })
+    );
+  });
+
+  it('rejects cyclic option values nested under a sibling key', () => {
+    const outer: Record<string, unknown> = {};
+    const inner: Record<string, unknown> = {};
+    inner.back = outer;
+    outer.inner = inner;
+    const result = AgentConfigSchema.safeParse({ options: { shared: outer, again: outer } });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues).toContainEqual(
+      expect.objectContaining({ message: 'Agent config options must not contain cycles' })
+    );
+  });
 });
 
 describe('PermissionConfigSchema bounds', () => {

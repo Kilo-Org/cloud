@@ -375,6 +375,22 @@ function decodeProfile(
       return strings[index] ?? '';
     };
 
+    if (bytes.length === 0 || strings.length === 0 || strings[0] !== '') {
+      return { kind: 'malformed' };
+    }
+    if (
+      sampleTypes.length === 0 ||
+      sampleTypes.some(
+        st =>
+          st.type <= 0 ||
+          st.unit <= 0 ||
+          stringAt(st.type).length === 0 ||
+          stringAt(st.unit).length === 0
+      )
+    ) {
+      return { kind: 'malformed' };
+    }
+
     const valueIndex = pickValueIndex(sampleTypes, strings, kind);
     type FrameAccumulator = {
       cumulativeValue: number;

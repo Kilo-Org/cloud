@@ -722,5 +722,54 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     const emptyResult = await emptyProxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
     expect(emptyResult.status).toBe(503);
     expect(emptyResult.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
+
+    const missingBodyFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const body = JSON.parse(String(init?.body)) as { profile_type: 'cpu' | 'heap' };
+      const worker = workerOf(input);
+      if (worker === 'cloud-agent-next') {
+        const raw = pprofProfile(
+          body.profile_type,
+          SYNTHETIC_SYMBOL,
+          'services/cloud-agent-next/src/index.ts'
+        );
+        return new Response(new Uint8Array(raw), {
+          status: 200,
+          headers: { 'content-type': 'application/protobuf' },
+        });
+      }
+      return new Response(new Uint8Array(0), {
+        status: 200,
+        headers: { 'content-type': 'application/protobuf' },
+      });
+    });
+    const missingBodyProxy = await setup(missingBodyFetch, stsVerifier());
+    const missingBodyResult = await missingBodyProxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
+    expect(missingBodyResult.status).toBe(503);
+    expect(missingBodyResult.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
+
+    const truncatedSampleTypeOnly = fieldBytes(1, concatBytes(fieldVarint(1, 1), fieldVarint(2, 2)));
+    const truncatedFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const body = JSON.parse(String(init?.body)) as { profile_type: 'cpu' | 'heap' };
+      const worker = workerOf(input);
+      if (worker === 'cloud-agent-next') {
+        const raw = pprofProfile(
+          body.profile_type,
+          SYNTHETIC_SYMBOL,
+          'services/cloud-agent-next/src/index.ts'
+        );
+        return new Response(new Uint8Array(raw), {
+          status: 200,
+          headers: { 'content-type': 'application/protobuf' },
+        });
+      }
+      return new Response(new Uint8Array(truncatedSampleTypeOnly), {
+        status: 200,
+        headers: { 'content-type': 'application/protobuf' },
+      });
+    });
+    const truncatedProxy = await setup(truncatedFetch, stsVerifier());
+    const truncatedResult = await truncatedProxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
+    expect(truncatedResult.status).toBe(503);
+    expect(truncatedResult.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
   });
 });

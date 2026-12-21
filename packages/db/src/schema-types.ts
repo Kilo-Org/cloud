@@ -1,5 +1,6 @@
 import { SecureProxyUpstreamUrlSchema } from '@kilocode/ai-gateway-secure-proxy-contracts';
 import {
+  CODE_REVIEW_ACTION_REQUIRED_REASONS,
   COUNCIL_AGGREGATION_STRATEGIES,
   COUNCIL_MAX_REQUIRED_LABELS,
   COUNCIL_REQUIRED_LABEL_MAX_LENGTH,
@@ -5010,12 +5011,7 @@ export const CODE_REVIEW_TERMINAL_REASONS = [
   // The Kilo account cannot use the session's organization, so the runtime
   // cannot load the organization's model catalog.
   'organization_unavailable',
-  'github_installation_required',
-  'github_ip_allow_list',
-  'gitlab_project_access_required',
-  'byok_invalid_key',
-  'selected_model_unavailable',
-  'repeated_repository_clone_timeout',
+  ...CODE_REVIEW_ACTION_REQUIRED_REASONS,
   'user_cancelled',
   // The pull request was closed unmerged before the review started. The same
   // commit can be reopened and reviewed later, so this is not supersession.

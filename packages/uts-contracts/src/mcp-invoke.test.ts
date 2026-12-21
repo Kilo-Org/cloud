@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  isMcpDelegatedReadPath,
   isGuardedMcpTarget,
   mcpInvokeRequiredOrganizationMatches,
   mcpInvokeTenantForTarget,
   mcpInvokeTenantMatches,
+  MCP_DELEGATED_READ_PATHS,
+  ORG_PENDING_INTERACTIONS_PROCEDURE,
 } from './mcp-invoke';
 
 const org = 'abcdefab-0000-4000-8000-000000000001';
@@ -63,6 +66,23 @@ describe('MCP invoke tenant binding', () => {
       expect(mcpInvokeTenantMatches(org, { reviewId: 'review-id' }, tenant)).toBe(false);
     }
   );
+
+  it('keeps the delegated model reads and pending-interactions path canonical', () => {
+    expect(Object.keys(MCP_DELEGATED_READ_PATHS)).toEqual([
+      'models.preferred',
+      'models.providerNames',
+    ]);
+    for (const path of ['models.preferred', 'models.providerNames']) {
+      expect(isMcpDelegatedReadPath(path)).toBe(true);
+      const resource = mcpInvokeTenantForTarget(path, []);
+      expect(resource).toEqual({ kind: 'resource' });
+      expect(mcpInvokeTenantMatches(org, undefined, resource)).toBe(true);
+    }
+    expect(isMcpDelegatedReadPath('models.list')).toBe(false);
+    expect(ORG_PENDING_INTERACTIONS_PROCEDURE).toBe(
+      'organizations.cloudAgentNext.getPendingInteractions'
+    );
+  });
 
   it.each([
     'publicReports.getLeaderboardModelProviderUsage',

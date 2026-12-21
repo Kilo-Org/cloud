@@ -6,6 +6,7 @@ import {
   KILO_API_MCP_READ_SCOPE,
   KILO_API_UTS_SCOPES,
   KILO_CLI_CLIENT_ID,
+  ORG_PENDING_INTERACTIONS_PROCEDURE,
   isGuardedMcpTarget,
   isMcpPostQuery,
   mcpInvokeTenantForTarget,
@@ -76,8 +77,7 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Partial<Record<string, Kilo
  * policy (`org-pending-interactions-policy.ts`). This table never admits it, so with the switch
  * off the request stays on the path it took before the procedure declared a scope.
  */
-export const ORG_PENDING_INTERACTIONS_PROCEDURE =
-  'organizations.cloudAgentNext.getPendingInteractions';
+export { ORG_PENDING_INTERACTIONS_PROCEDURE };
 
 /**
  * The target-bound MCP call policy of one exact non-batched call whose presented token names the

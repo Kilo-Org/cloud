@@ -45,3 +45,17 @@ jobs:
           output-file: cloud-sbom.cyclonedx.json
           upload-artifact: true
           artifact-name: cloud-sbom-${{ github.sha }}
+
+      # Writes the bare basename so downstream verifiers run
+      # `sha512sum --check --strict cloud-sbom.cyclonedx.json.sha512` from the
+      # directory holding both downloaded artifacts.
+      - name: Compute CNSA 2.0 SHA-512 digest for source SBOM
+        run: sha512sum cloud-sbom.cyclonedx.json > cloud-sbom.cyclonedx.json.sha512
+
+      - name: Upload source SBOM SHA-512 digest
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cloud-sbom-${{ github.sha }}-sha512
+          path: cloud-sbom.cyclonedx.json.sha512
+          retention-days: 90
+          if-no-files-found: error

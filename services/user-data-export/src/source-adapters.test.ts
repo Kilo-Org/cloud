@@ -181,6 +181,7 @@ describe('warehouse scoping guard', () => {
     'audienceUserQuery',
     'userAuthProviderUserQuery',
     'orbCustomerUserQuery',
+    'impactAdvocateParticipantUserQuery',
   ];
   it('pairs every warehouse source with both subject variants', () => {
     const names = Object.keys(warehouseQueries).filter(
@@ -371,6 +372,7 @@ describe('warehouse availability probe', () => {
       'external_usage_daily',
       'platform_integrations',
       'microdollar_usage_journal',
+      'impact_advocate_participants',
       'orb_customer',
       'int_microdollar_usage_enriched',
       'audiences',
@@ -438,6 +440,7 @@ describe('source adapters', () => {
       'external_usage_daily',
       'platform_integrations',
       'microdollar_usage_journal',
+      'impact_advocate_participants',
       'orb_customer',
       'int_microdollar_usage_enriched',
       'audiences',
@@ -2025,6 +2028,104 @@ describe('source adapters', () => {
     const page = await requireAdapter(adapters, 'audiences').readPage?.(READ_PAGE_INPUT);
 
     expect(page?.records).toEqual([{ source: 'audiences', field: 'email', value: null }]);
+  });
+
+  const IMPACT_ADVOCATE_PARTICIPANT_ROW = {
+    id: 'participant-canary-1',
+    program_key: 'kiloclaw',
+    advocate_id: 'advocate-canary-1',
+    advocate_account_id: 'account-canary-1',
+    opaque_referral_identifier: 'referral-canary-opaque',
+    contact_email: 'canary-participant@example.test',
+    locale: 'en-US',
+    country_code: 'US',
+    registration_state: 'registered',
+    last_error_code: 'canary_error',
+    last_error_message: 'canary error message',
+    created_at: '2026-03-04T09:15:00.000Z',
+  };
+
+  it('emits every stored participant field keyed by the participant id', async () => {
+    const { adapters } = harness([IMPACT_ADVOCATE_PARTICIPANT_ROW]);
+
+    const page = await requireAdapter(adapters, 'impact_advocate_participants').readPage?.({
+      ...READ_PAGE_INPUT,
+      limit: 1,
+    });
+
+    expect(page?.records).toEqual([
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'program_key',
+        value: 'kiloclaw',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'advocate_id',
+        value: 'advocate-canary-1',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'advocate_account_id',
+        value: 'account-canary-1',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'opaque_referral_identifier',
+        value: 'referral-canary-opaque',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'contact_email',
+        value: 'canary-participant@example.test',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'locale',
+        value: 'en-US',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'country_code',
+        value: 'US',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'registration_state',
+        value: 'registered',
+      },
+    ]);
+    expect(page?.nextCursor).toEqual({ key: ['participant-canary-1'] });
+  });
+
+  it('scopes the participant read to the user and pages by id', async () => {
+    const { adapters, warehouseCalls } = harness([IMPACT_ADVOCATE_PARTICIPANT_ROW]);
+
+    await requireAdapter(adapters, 'impact_advocate_participants').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['participant-canary-0'] },
+    });
+
+    expect(warehouseCalls[0].text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0].text).toContain('AND ($2::text IS NULL OR id > $2::text)');
+    expect(warehouseCalls[0].text).not.toContain('organization_id');
+    expect(warehouseCalls[0].values).toEqual(['owner-user', 'participant-canary-0', 100]);
+  });
+
+  it('refuses an organization read of participant data rather than returning nothing', async () => {
+    const { adapters } = harness([IMPACT_ADVOCATE_PARTICIPANT_ROW]);
+
+    await expect(
+      requireAdapter(adapters, 'impact_advocate_participants').readPage?.(ORG_READ_PAGE_INPUT)
+    ).rejects.toThrow('no organization scope');
   });
 
   const ORB_ROW = {

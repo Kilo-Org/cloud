@@ -1,6 +1,8 @@
 /* eslint-disable max-lines -- the classifier/spawner suite pins the SDK create-session contract in one file. */
 import { describe, expect, it, vi } from 'vitest';
 
+import { SESSION_OWNER_NOT_FOUND_ERROR } from '@kilocode/session-ingest-contracts';
+
 import { type KiloSessionId, type UserWebConnection } from '@kilocode/cloud-agent-sdk';
 // kilocode_change - K1/C2: runtime imports via the narrow subpath alias —
 // see the matching comment in remote-instance-spawn-classifier.ts and
@@ -22,7 +24,6 @@ import {
   type CreateSessionSpawner,
   mergeSpawnOrganizationId,
   resolveSpawnOrganizationId,
-  SESSION_OWNER_NOT_FOUND_LITERAL,
 } from './remote-instance-spawn-classifier';
 
 const VALID_SESSION_ID = 'ses_12345678901234567890123456' as KiloSessionId;
@@ -54,12 +55,16 @@ describe('classifyCreateSessionResult', () => {
     });
   });
 
+  it('shares the session-owner-not-found wire literal with the producer', () => {
+    expect(SESSION_OWNER_NOT_FOUND_ERROR).toBe('Session owner not found');
+  });
+
   it('returns retryable when the DO emits the exact "Session owner not found" literal', () => {
-    const cause = new CommandDeliveredError(SESSION_OWNER_NOT_FOUND_LITERAL);
+    const cause = new CommandDeliveredError(SESSION_OWNER_NOT_FOUND_ERROR);
     const result = classifyCreateSessionResult({ status: 'rejected', reason: cause });
     expect(result).toEqual({
       status: 'retryable',
-      reason: SESSION_OWNER_NOT_FOUND_LITERAL,
+      reason: SESSION_OWNER_NOT_FOUND_ERROR,
       cause,
     });
   });

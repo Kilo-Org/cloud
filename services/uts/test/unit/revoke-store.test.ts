@@ -430,9 +430,14 @@ function revokeEverythingTx() {
 
   const select = () => {
     let from = '';
+    let joined = false;
     const builder = {
       from(table: unknown) {
         from = String(getTableName(table as never));
+        return builder;
+      },
+      innerJoin() {
+        joined = true;
         return builder;
       },
       where() {
@@ -455,7 +460,8 @@ function revokeEverythingTx() {
         onRejected?: (reason: unknown) => unknown
       ) {
         queries.push({ kind: 'select', table: from, text: '', params: [] });
-        const rows: Row[] = from === 'third_party_grant_families' ? [{ id: 'family-1' }] : [];
+        const rows: Row[] =
+          from === 'third_party_grant_families' && !joined ? [{ id: 'family-1' }] : [];
         return Promise.resolve(rows).then(onFulfilled, onRejected);
       },
     };

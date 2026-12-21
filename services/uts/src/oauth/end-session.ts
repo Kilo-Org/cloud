@@ -16,10 +16,7 @@ import type { ThirdPartyClients } from '../third-party/clients';
 import { matchesRegisteredThirdPartyRedirect } from '../third-party/metadata';
 import { base64url, sha256 } from '../token/credentials';
 import type { LogoutTokenSignerAccess } from '../token/mint';
-import {
-  type BackchannelLogoutTarget,
-  dispatchBackchannelLogouts,
-} from './backchannel-logout-dispatch';
+import type { BackchannelLogoutTarget } from './backchannel-logout-dispatch';
 import {
   type BackchannelLogoutOutboxAccess,
   sweepBackchannelLogouts,
@@ -302,32 +299,32 @@ export async function handleEndSession(request: Request, deps: EndSessionDeps): 
     if (classifyFailure(error, 'end_session') === 'retryable') return confirmation(binding, true);
     return refusal('Signing out could not complete because of a server error.', 500);
   }
-  // Trigger an immediate best-effort sweep of the durable outbox right after commit so reachable
-  // RPs receive Logout Tokens immediately (marking outbox rows `sent` to avoid duplicate cron
-  // sends), while transient failures or Worker eviction are retried by the minute cron.
-  if (deps.signLogoutToken !== undefined && logoutTargets.length > 0) {
-    const work =
-      deps.backchannelOutbox !== undefined
-        ? sweepBackchannelLogouts({
-            outbox: deps.backchannelOutbox,
-            config: deps.config,
-            signLogoutToken: deps.signLogoutToken,
-            ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
-            maxRounds: 1,
-            prune: false,
-          }).catch(error => {
-            console.error(
-              JSON.stringify({
-                event: 'uts.op_backchannel_logout.kick_failed',
-                error: error instanceof Error ? error.name : 'unknown',
-              })
-            );
-          })
-        : dispatchBackchannelLogouts(logoutTargets, {
-            config: deps.config,
-            signLogoutToken: deps.signLogoutToken,
-            ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
-          });
+  // Trigger an immediate best-effort sweep scoped to the sessions just revoked in this transaction
+  // so reachable RPs receive Logout Tokens right away (marking outbox rows `sent` to avoid
+  // duplicate cron sends), while transient failures or Worker eviction are retried by the cron.
+  if (
+    deps.signLogoutToken !== undefined &&
+    deps.backchannelOutbox !== undefined &&
+    logoutTargets.length > 0
+  ) {
+    const sids = [...new Set(logoutTargets.map(target => target.sid))];
+    const work = sweepBackchannelLogouts({
+      outbox: deps.backchannelOutbox,
+      config: deps.config,
+      signLogoutToken: deps.signLogoutToken,
+      ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
+      sids,
+      batchSize: sids.length,
+      maxRounds: 1,
+      prune: false,
+    }).catch(error => {
+      console.error(
+        JSON.stringify({
+          event: 'uts.op_backchannel_logout.kick_failed',
+          error: error instanceof Error ? error.name : 'unknown',
+        })
+      );
+    });
     if (deps.waitUntil !== undefined) deps.waitUntil(work);
     else await work;
   }

@@ -20,11 +20,19 @@ import {
 export const BACKCHANNEL_LOGOUT_MAX_ATTEMPTS = 6;
 export const BACKCHANNEL_LOGOUT_CLAIM_LEASE_SECONDS = 120;
 export const BACKCHANNEL_LOGOUT_SWEEP_BATCH = 20;
+export const BACKCHANNEL_LOGOUT_PER_CLIENT_SWEEP_LIMIT = 4;
 export const BACKCHANNEL_LOGOUT_SWEEP_ROUNDS = 3;
 export const BACKCHANNEL_LOGOUT_SWEEP_DEADLINE_MS = 25_000;
 export const BACKCHANNEL_LOGOUT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export const BACKCHANNEL_LOGOUT_RETENTION_BATCH = 500;
 const OUTBOX_CONCURRENCY = 4;
+
+export type ClaimBackchannelLogoutsOptions = {
+  /** Scope the claim to these specific `sid` values (used by the immediate `/logout` kick). */
+  sids?: readonly string[];
+  /** Max rows claimed per `client_id` in one global sweep (prevents cross-tenant starvation). */
+  perClientLimit?: number;
+};
 
 export type ClaimedBackchannelLogout = {
   id: string;
@@ -35,6 +43,10 @@ export type ClaimedBackchannelLogout = {
   backchannelLogoutUri: string;
   attempts: number;
   createdAt: Date;
+  /** False when the client was blocked or deleted after enqueue. */
+  clientActive?: boolean;
+  /** Current validated `backchannel_logout_uri` from the client's cached document, if active. */
+  currentLogoutUri?: string | null;
 };
 
 export type SettleBackchannelLogoutResult =
@@ -42,7 +54,11 @@ export type SettleBackchannelLogoutResult =
   | { status: 'stale_claim' };
 
 export type BackchannelLogoutOutboxStore = {
-  claim(limit: number, now: Date): Promise<ClaimedBackchannelLogout[]>;
+  claim(
+    limit: number,
+    now: Date,
+    options?: ClaimBackchannelLogoutsOptions
+  ): Promise<ClaimedBackchannelLogout[]>;
   settle(
     claimed: ClaimedBackchannelLogout,
     outcome: BackchannelLogoutOutcome,
@@ -56,10 +72,11 @@ export type BackchannelLogoutOutboxAccess = <Result>(
 ) => Promise<Result>;
 
 /**
- * Exponential backoff delay for retryable delivery failures: 60s, 120s, 240s, 480s, 960s, 1920s.
+ * Exponential backoff delay after retryable delivery failures (completed attempts 1..5 before
+ * the 6th and final attempt): 60s, 120s, 240s, 480s, 960s (1m to 16m).
  */
 export function backchannelLogoutBackoffSeconds(completedAttempts: number): number {
-  const exponent = Math.max(0, Math.min(5, completedAttempts - 1));
+  const exponent = Math.max(0, Math.min(4, completedAttempts - 1));
   return 60 * 2 ** exponent;
 }
 
@@ -145,56 +162,135 @@ export async function enqueueBackchannelLogoutsForFamilies(
   return inserted.length;
 }
 
+type ClaimedRowSql = {
+  id: string;
+  client_id: string;
+  subject_id: string;
+  sid: string;
+  logout_uri: string;
+  attempts: number;
+  created_at: string;
+  client_status: string | null;
+  client_document: unknown;
+};
+
 /**
  * Claims up to `limit` due pending outbox rows using `FOR UPDATE SKIP LOCKED`, reclaiming any
  * stale claim whose lease expired more than `BACKCHANNEL_LOGOUT_CLAIM_LEASE_SECONDS` ago.
+ *
+ * - When `options.sids` is provided (immediate `/logout` kick), claims only rows for those `sid`s.
+ * - Otherwise (global cron sweep), caps claimed rows per `client_id` (`perClientLimit`) so a
+ *   slow or hanging RP cannot starve other tenants.
+ * - Joins `uts.third_party_clients` to re-check current client status and `backchannel_logout_uri`.
  */
 export async function claimDueBackchannelLogouts(
   tx: UtsDb,
   limit: number,
-  now: Date
+  now: Date,
+  options?: ClaimBackchannelLogoutsOptions
 ): Promise<ClaimedBackchannelLogout[]> {
+  const sids = options?.sids;
+  if (sids !== undefined && sids.length === 0) return [];
   const claimId = crypto.randomUUID();
   const nowIso = now.toISOString();
   const leaseCutoffIso = new Date(
     now.getTime() - BACKCHANNEL_LOGOUT_CLAIM_LEASE_SECONDS * 1000
   ).toISOString();
-  const { rows } = await tx.execute<{
-    id: string;
-    client_id: string;
-    subject_id: string;
-    sid: string;
-    logout_uri: string;
-    attempts: number;
-    created_at: string;
-  }>(sql`
-    WITH due AS (
-      SELECT id
-      FROM ${backchannelLogoutOutbox}
-      WHERE status = 'pending'
-        AND next_attempt_at <= ${nowIso}::timestamptz
-        AND (claimed_at IS NULL OR claimed_at < ${leaseCutoffIso}::timestamptz)
-      ORDER BY next_attempt_at ASC, created_at ASC
-      LIMIT ${limit}
-      FOR UPDATE SKIP LOCKED
-    )
-    UPDATE ${backchannelLogoutOutbox} AS o
-    SET claimed_at = ${nowIso}::timestamptz,
-        claim_id = ${claimId}::uuid
-    FROM due
-    WHERE o.id = due.id
-    RETURNING o.id, o.client_id, o.subject_id, o.sid, o.logout_uri, o.attempts, o.created_at::text AS created_at
-  `);
-  return rows.map(row => ({
-    id: row.id,
-    claimId,
-    clientId: row.client_id,
-    subject: row.subject_id,
-    sid: row.sid,
-    backchannelLogoutUri: row.logout_uri,
-    attempts: row.attempts,
-    createdAt: new Date(row.created_at),
-  }));
+  const perClientLimit = Math.max(
+    1,
+    options?.perClientLimit ?? BACKCHANNEL_LOGOUT_PER_CLIENT_SWEEP_LIMIT
+  );
+  const { rows } =
+    sids !== undefined
+      ? await tx.execute<ClaimedRowSql>(sql`
+          WITH due AS (
+            SELECT id, client_id
+            FROM ${backchannelLogoutOutbox}
+            WHERE status = 'pending'
+              AND sid = ANY(${sql.param(sids)}::uuid[])
+              AND next_attempt_at <= ${nowIso}::timestamptz
+              AND (claimed_at IS NULL OR claimed_at < ${leaseCutoffIso}::timestamptz)
+            ORDER BY next_attempt_at ASC, created_at ASC
+            LIMIT ${limit}
+            FOR UPDATE SKIP LOCKED
+          )
+          UPDATE ${backchannelLogoutOutbox} AS o
+          SET claimed_at = ${nowIso}::timestamptz,
+              claim_id = ${claimId}::uuid
+          FROM due
+          LEFT JOIN ${thirdPartyClients} AS c ON c.client_id = due.client_id
+          WHERE o.id = due.id
+          RETURNING
+            o.id,
+            o.client_id,
+            o.subject_id,
+            o.sid,
+            o.logout_uri,
+            o.attempts,
+            o.created_at::text AS created_at,
+            c.status AS client_status,
+            c.document AS client_document
+        `)
+      : await tx.execute<ClaimedRowSql>(sql`
+          WITH ranked AS (
+            SELECT
+              id,
+              client_id,
+              next_attempt_at,
+              created_at,
+              row_number() OVER (
+                PARTITION BY client_id
+                ORDER BY next_attempt_at ASC, created_at ASC
+              ) AS client_rank
+            FROM ${backchannelLogoutOutbox}
+            WHERE status = 'pending'
+              AND next_attempt_at <= ${nowIso}::timestamptz
+              AND (claimed_at IS NULL OR claimed_at < ${leaseCutoffIso}::timestamptz)
+          ),
+          due AS (
+            SELECT o.id, o.client_id
+            FROM ${backchannelLogoutOutbox} AS o
+            INNER JOIN ranked ON ranked.id = o.id
+            WHERE ranked.client_rank <= ${perClientLimit}
+            ORDER BY ranked.next_attempt_at ASC, ranked.created_at ASC
+            LIMIT ${limit}
+            FOR UPDATE OF o SKIP LOCKED
+          )
+          UPDATE ${backchannelLogoutOutbox} AS o
+          SET claimed_at = ${nowIso}::timestamptz,
+              claim_id = ${claimId}::uuid
+          FROM due
+          LEFT JOIN ${thirdPartyClients} AS c ON c.client_id = due.client_id
+          WHERE o.id = due.id
+          RETURNING
+            o.id,
+            o.client_id,
+            o.subject_id,
+            o.sid,
+            o.logout_uri,
+            o.attempts,
+            o.created_at::text AS created_at,
+            c.status AS client_status,
+            c.document AS client_document
+        `);
+  return rows.map(row => {
+    const clientActive = row.client_status === 'active';
+    const currentLogoutUri = clientActive
+      ? backchannelLogoutUriOfDocument(row.client_document)
+      : null;
+    return {
+      id: row.id,
+      claimId,
+      clientId: row.client_id,
+      subject: row.subject_id,
+      sid: row.sid,
+      backchannelLogoutUri: row.logout_uri,
+      attempts: row.attempts,
+      createdAt: new Date(row.created_at),
+      clientActive,
+      currentLogoutUri,
+    };
+  });
 }
 
 /**
@@ -294,7 +390,8 @@ export function identityStoreBackchannelLogoutOutbox(
   store: IdentityStore
 ): BackchannelLogoutOutboxStore {
   return {
-    claim: (limit, now) => store.transaction(tx => claimDueBackchannelLogouts(tx, limit, now)),
+    claim: (limit, now, options) =>
+      store.transaction(tx => claimDueBackchannelLogouts(tx, limit, now, options)),
     settle: (claimed, outcome, now) =>
       store.transaction(tx => settleBackchannelLogout(tx, claimed, outcome, now)),
     prune: batch => store.transaction(tx => pruneBackchannelLogoutOutbox(tx, batch)),
@@ -321,6 +418,8 @@ export type SweepBackchannelLogoutsDeps = {
   batchSize?: number;
   deadlineMs?: number;
   prune?: boolean;
+  sids?: readonly string[];
+  perClientLimit?: number;
 };
 
 export type SweepBackchannelLogoutsSummary = {
@@ -331,9 +430,20 @@ export type SweepBackchannelLogoutsSummary = {
   pruned: number;
 };
 
+function staleClientRefusal(row: ClaimedBackchannelLogout): BackchannelLogoutOutcome | null {
+  if (row.clientActive === false) {
+    return { clientId: row.clientId, status: 'refused', reason: 'client_inactive' };
+  }
+  if (row.currentLogoutUri !== undefined && row.currentLogoutUri !== row.backchannelLogoutUri) {
+    return { clientId: row.clientId, status: 'refused', reason: 'logout_uri_changed' };
+  }
+  return null;
+}
+
 /**
  * Claims due outbox rows, delivers Logout Tokens outside any DB transaction (bounded concurrency),
- * settles each attempt, and optionally prunes aged completed rows.
+ * settles each concurrency slice immediately with per-row error isolation, enforces `deadlineMs`
+ * before each slice, and optionally prunes aged completed rows.
  */
 export async function sweepBackchannelLogouts(
   deps: SweepBackchannelLogoutsDeps
@@ -342,6 +452,13 @@ export async function sweepBackchannelLogouts(
   const maxRounds = deps.maxRounds ?? BACKCHANNEL_LOGOUT_SWEEP_ROUNDS;
   const batchSize = deps.batchSize ?? BACKCHANNEL_LOGOUT_SWEEP_BATCH;
   const deadlineMs = deps.deadlineMs ?? BACKCHANNEL_LOGOUT_SWEEP_DEADLINE_MS;
+  const claimOptions: ClaimBackchannelLogoutsOptions | undefined =
+    deps.sids !== undefined || deps.perClientLimit !== undefined
+      ? {
+          ...(deps.sids !== undefined ? { sids: deps.sids } : {}),
+          ...(deps.perClientLimit !== undefined ? { perClientLimit: deps.perClientLimit } : {}),
+        }
+      : undefined;
   const startedAt = nowFn().getTime();
   const summary: SweepBackchannelLogoutsSummary = {
     claimed: 0,
@@ -351,57 +468,73 @@ export async function sweepBackchannelLogouts(
     pruned: 0,
   };
 
+  let deadlineReached = false;
   for (let round = 0; round < maxRounds; round += 1) {
-    if (round > 0 && nowFn().getTime() - startedAt >= deadlineMs) break;
-    const claimed = await deps.outbox(store => store.claim(batchSize, nowFn()));
+    if (deadlineReached || (round > 0 && nowFn().getTime() - startedAt >= deadlineMs)) break;
+    const claimed = await deps.outbox(store => store.claim(batchSize, nowFn(), claimOptions));
     if (claimed.length === 0) break;
     summary.claimed += claimed.length;
 
-    // Deliver with bounded concurrency outside any database connection.
-    const results: Array<{ row: ClaimedBackchannelLogout; outcome: BackchannelLogoutOutcome }> = [];
+    // Deliver in bounded-concurrency slices outside any DB transaction and settle each slice
+    // immediately so already-delivered RPs are persisted even if the Worker stops mid-round.
     for (let i = 0; i < claimed.length; i += OUTBOX_CONCURRENCY) {
+      if (i > 0 && nowFn().getTime() - startedAt >= deadlineMs) {
+        deadlineReached = true;
+        break;
+      }
       const slice = claimed.slice(i, i + OUTBOX_CONCURRENCY);
       const settled = await Promise.all(
-        slice.map(async row => ({
-          row,
-          outcome: await sendBackchannelLogout(
-            {
-              clientId: row.clientId,
-              subject: row.subject,
-              sid: row.sid,
-              backchannelLogoutUri: row.backchannelLogoutUri,
-            },
-            {
-              config: deps.config,
-              signLogoutToken: deps.signLogoutToken,
-              ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
-              nowSeconds: () => Math.floor(nowFn().getTime() / 1000),
-            }
-          ),
-        }))
+        slice.map(async row => {
+          const refused = staleClientRefusal(row);
+          if (refused !== null) return { row, outcome: refused };
+          return {
+            row,
+            outcome: await sendBackchannelLogout(
+              {
+                clientId: row.clientId,
+                subject: row.subject,
+                sid: row.sid,
+                backchannelLogoutUri: row.backchannelLogoutUri,
+              },
+              {
+                config: deps.config,
+                signLogoutToken: deps.signLogoutToken,
+                ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
+                nowSeconds: () => Math.floor(nowFn().getTime() / 1000),
+              }
+            ),
+          };
+        })
       );
-      results.push(...settled);
-    }
 
-    await deps.outbox(async store => {
-      for (const { row, outcome } of results) {
-        const result = await store.settle(row, outcome, nowFn());
-        if (result.status === 'sent') summary.sent += 1;
-        else if (result.status === 'pending') summary.retried += 1;
-        else if (result.status === 'failed') summary.failed += 1;
-        console.log(
-          JSON.stringify({
-            event: 'uts.op_backchannel_logout.outbox',
-            outcome: outcome.status,
-            settled: result.status,
-            attempt: row.attempts + 1,
-            ...(outcome.status === 'sent'
-              ? { httpStatus: outcome.httpStatus }
-              : { reason: outcome.reason }),
-          })
-        );
+      for (const { row, outcome } of settled) {
+        try {
+          const result = await deps.outbox(store => store.settle(row, outcome, nowFn()));
+          if (result.status === 'sent') summary.sent += 1;
+          else if (result.status === 'pending') summary.retried += 1;
+          else if (result.status === 'failed') summary.failed += 1;
+          console.log(
+            JSON.stringify({
+              event: 'uts.op_backchannel_logout.outbox',
+              outcome: outcome.status,
+              settled: result.status,
+              attempt: row.attempts + 1,
+              ...(outcome.status === 'sent'
+                ? { httpStatus: outcome.httpStatus }
+                : { reason: outcome.reason }),
+            })
+          );
+        } catch (error) {
+          console.error(
+            JSON.stringify({
+              event: 'uts.op_backchannel_logout.settle_failed',
+              attempt: row.attempts + 1,
+              error: error instanceof Error ? error.name : 'unknown',
+            })
+          );
+        }
       }
-    });
+    }
 
     if (claimed.length < batchSize) break;
   }

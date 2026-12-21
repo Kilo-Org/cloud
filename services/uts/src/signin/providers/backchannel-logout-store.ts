@@ -1,7 +1,11 @@
 import { UTS_FIRST_PARTY_CLIENTS, type UtsEnvironment } from '@kilocode/uts-contracts';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../../audit/write';
-import { endBrowserSessionsOf, endDeviceGrantsOf } from '../../bff/session-end';
+import {
+  endBrowserSessionsOf,
+  endDeviceGrantsOf,
+  revokeBackchannelOidcFamiliesForSessions,
+} from '../../bff/session-end';
 import { type UtsDb, type WaitUntil, withIdentityStore } from '../../db/client';
 import {
   accounts,
@@ -182,6 +186,15 @@ export async function applyBackchannelLogout(
       }
 
       if (revokedBrowsers.length > 0) {
+        const browsersByAccount = new Map<string, string[]>();
+        for (const row of revokedBrowsers) {
+          const list = browsersByAccount.get(row.accountId) ?? [];
+          list.push(row.id);
+          browsersByAccount.set(row.accountId, list);
+        }
+        for (const [accountId, sessionIds] of browsersByAccount) {
+          await revokeBackchannelOidcFamiliesForSessions(tx, accountId, sessionIds);
+        }
         const browserIds = revokedBrowsers.map(row => row.id);
         await tx
           .update(deviceCodes)

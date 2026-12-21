@@ -1403,7 +1403,9 @@ export const backchannelLogoutOutbox = uts.table(
     subjectId: text('subject_id').notNull(),
     sid: uuid().notNull(),
     logoutUri: text('logout_uri').notNull(),
-    status: text().notNull().default('pending'),
+    status: text()
+      .notNull()
+      .default(sql`'pending'::text`),
     attempts: integer().notNull().default(0),
     nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true, mode: 'string' })
       .notNull()
@@ -1424,6 +1426,9 @@ export const backchannelLogoutOutbox = uts.table(
     index('backchannel_logout_outbox_completed_idx')
       .using('btree', table.createdAt)
       .where(sql`(status = ANY (ARRAY['sent'::text, 'failed'::text]))`),
+    index('backchannel_logout_outbox_pending_created_idx')
+      .using('btree', table.createdAt)
+      .where(sql`(status = 'pending'::text)`),
     check(
       'backchannel_logout_outbox_status_check',
       sql`(status = ANY (ARRAY['pending'::text, 'sent'::text, 'failed'::text]))`

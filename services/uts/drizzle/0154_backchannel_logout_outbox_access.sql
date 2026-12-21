@@ -22,6 +22,8 @@ BEGIN
 END;
 $$;
 --> statement-breakpoint
+REVOKE ALL ON FUNCTION uts.guard_backchannel_logout_outbox_delete() FROM PUBLIC;
+--> statement-breakpoint
 CREATE TRIGGER backchannel_logout_outbox_keep_window BEFORE DELETE ON uts.backchannel_logout_outbox
 FOR EACH ROW WHEN (current_user <> 'uts_owner')
 EXECUTE FUNCTION uts.guard_backchannel_logout_outbox_delete();

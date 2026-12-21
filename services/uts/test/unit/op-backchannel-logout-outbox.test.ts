@@ -84,7 +84,127 @@ describe('OIDC OP Back-Channel Logout durable outbox sweeper', () => {
     expect(backchannelLogoutBackoffSeconds(1)).toBe(60);
     expect(backchannelLogoutBackoffSeconds(2)).toBe(120);
     expect(backchannelLogoutBackoffSeconds(3)).toBe(240);
-    expect(backchannelLogoutBackoffSeconds(6)).toBe(1920);
+    expect(backchannelLogoutBackoffSeconds(4)).toBe(480);
+    expect(backchannelLogoutBackoffSeconds(5)).toBe(960);
+  });
+
+  it('refuses inactive or URI-changed clients without sending, isolates settle errors, and enforces in-round deadlines', async () => {
+    const nowMs = 1_800_000_000_000;
+    let currentMs = nowMs;
+    const settledReasons: Array<{ id: string; status: string; reason?: string }> = [];
+    const claimedOptionsSeen: unknown[] = [];
+    const fetchUrls: string[] = [];
+
+    const rows: ClaimedBackchannelLogout[] = [
+      {
+        id: 'row-inactive',
+        claimId: 'claim-1',
+        clientId: CLIENT_ID,
+        subject: 'u1',
+        sid: crypto.randomUUID(),
+        backchannelLogoutUri: LOGOUT_URI,
+        attempts: 0,
+        createdAt: new Date(nowMs),
+        clientActive: false,
+        currentLogoutUri: null,
+      },
+      {
+        id: 'row-changed',
+        claimId: 'claim-1',
+        clientId: CLIENT_ID,
+        subject: 'u2',
+        sid: crypto.randomUUID(),
+        backchannelLogoutUri: LOGOUT_URI,
+        attempts: 0,
+        createdAt: new Date(nowMs),
+        clientActive: true,
+        currentLogoutUri: 'https://rp.example.com/new-logout',
+      },
+      {
+        id: 'row-settle-throws',
+        claimId: 'claim-1',
+        clientId: CLIENT_ID,
+        subject: 'u3',
+        sid: crypto.randomUUID(),
+        backchannelLogoutUri: LOGOUT_URI,
+        attempts: 0,
+        createdAt: new Date(nowMs),
+        clientActive: true,
+        currentLogoutUri: LOGOUT_URI,
+      },
+      {
+        id: 'row-ok',
+        claimId: 'claim-1',
+        clientId: CLIENT_ID,
+        subject: 'u4',
+        sid: crypto.randomUUID(),
+        backchannelLogoutUri: LOGOUT_URI,
+        attempts: 0,
+        createdAt: new Date(nowMs),
+        clientActive: true,
+        currentLogoutUri: LOGOUT_URI,
+      },
+      {
+        id: 'row-after-deadline',
+        claimId: 'claim-1',
+        clientId: CLIENT_ID,
+        subject: 'u5',
+        sid: crypto.randomUUID(),
+        backchannelLogoutUri: LOGOUT_URI,
+        attempts: 0,
+        createdAt: new Date(nowMs),
+        clientActive: true,
+        currentLogoutUri: LOGOUT_URI,
+      },
+    ];
+
+    let claimedOnce = false;
+    const outbox: BackchannelLogoutOutboxAccess = async work =>
+      work({
+        claim: async (_limit, _now, options) => {
+          claimedOptionsSeen.push(options);
+          if (claimedOnce) return [];
+          claimedOnce = true;
+          return rows;
+        },
+        settle: async (claimed, outcome) => {
+          if (claimed.id === 'row-settle-throws') throw new Error('transient settle boom');
+          settledReasons.push({
+            id: claimed.id,
+            status: outcome.status,
+            ...(outcome.status === 'sent' ? {} : { reason: outcome.reason }),
+          });
+          // Advance clock past the sweep deadline after slice 1 settles so slice 2 does not start.
+          if (claimed.id === 'row-ok') currentMs += 30_000;
+          return { status: outcome.status === 'sent' ? 'sent' : 'failed' };
+        },
+        prune: async () => 0,
+      });
+
+    const summary = await sweepBackchannelLogouts({
+      outbox,
+      config,
+      signLogoutToken: async () => ({ status: 'signed', token: 'eyJ.e30.sig' }),
+      fetchImpl: (async (input: string | URL | Request) => {
+        fetchUrls.push(
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        );
+        return new Response(null, { status: 200 });
+      }) as typeof fetch,
+      now: () => new Date(currentMs),
+      sids: [rows[0].sid],
+      deadlineMs: 25_000,
+    });
+
+    expect(claimedOptionsSeen).toEqual([{ sids: [rows[0].sid] }]);
+    // Only row-settle-throws and row-ok invoked HTTP fetch; inactive, changed, and post-deadline did not.
+    expect(fetchUrls).toHaveLength(2);
+    expect(settledReasons).toEqual([
+      { id: 'row-inactive', status: 'refused', reason: 'client_inactive' },
+      { id: 'row-changed', status: 'refused', reason: 'logout_uri_changed' },
+      { id: 'row-ok', status: 'sent' },
+    ]);
+    expect(summary).toEqual({ claimed: 5, sent: 1, retried: 0, failed: 2, pruned: 0 });
   });
 
   it('retries transient 503 failures with backoff, succeeds on retry, and permanently fails 400/SSRF rows', async () => {

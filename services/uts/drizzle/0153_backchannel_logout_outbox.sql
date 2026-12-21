@@ -37,3 +37,7 @@ CREATE INDEX backchannel_logout_outbox_due_idx
 CREATE INDEX backchannel_logout_outbox_completed_idx
   ON uts.backchannel_logout_outbox USING btree (created_at)
   WHERE (status IN ('sent', 'failed'));
+--> statement-breakpoint
+CREATE INDEX backchannel_logout_outbox_pending_created_idx
+  ON uts.backchannel_logout_outbox USING btree (created_at)
+  WHERE (status = 'pending');

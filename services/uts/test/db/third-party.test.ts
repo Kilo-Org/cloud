@@ -3203,7 +3203,7 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
       expiresAt: new Date(Date.now() + 60_000),
     });
 
-    // 1. BFF endWebSession revokes & enqueues only bffSession1's OIDC family.
+    // 1. BFF endWebSession revokes & enqueues only bffSession1's OIDC family; replay preserves family feed entries.
     const endedOne = await appStore.transaction(tx =>
       endWebSession(tx, {
         environment,
@@ -3212,8 +3212,30 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
       })
     );
     expect(endedOne.outcome).toBe('ended');
+    if (endedOne.outcome === 'ended') {
+      expect(
+        endedOne.feedEntries.some(
+          entry => entry.kind === 'third_party_family' && entry.id === fEndOne.familyId
+        )
+      ).toBe(true);
+    }
+    const endedOneReplay = await appStore.transaction(tx =>
+      endWebSession(tx, {
+        environment,
+        handleHash: bffSession1.handleHash,
+        assertion: assertion(),
+      })
+    );
+    expect(endedOneReplay.outcome).toBe('already_ended');
+    if (endedOneReplay.outcome === 'already_ended') {
+      expect(
+        endedOneReplay.feedEntries.some(
+          entry => entry.kind === 'third_party_family' && entry.id === fEndOne.familyId
+        )
+      ).toBe(true);
+    }
 
-    // 2. BFF endAllWebSessions revokes & enqueues remaining sessions' OIDC families (bffSession3).
+    // 2. BFF endAllWebSessions revokes & enqueues remaining sessions' OIDC families (bffSession3); replay preserves family feed entries.
     const endedAll = await appStore.transaction(tx =>
       endAllWebSessions(tx, {
         environment,
@@ -3222,6 +3244,22 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
       })
     );
     expect(endedAll.outcome).toBe('ended');
+    const endedAllReplay = await appStore.transaction(tx =>
+      endAllWebSessions(tx, {
+        environment,
+        handleHash: bffSession2.handleHash,
+        assertion: assertion(),
+      })
+    );
+    expect(endedAllReplay.outcome).toBe('ended');
+    if (endedAllReplay.outcome === 'ended') {
+      expect(endedAllReplay.replayed).toBe(true);
+      expect(
+        endedAllReplay.feedEntries.some(
+          entry => entry.kind === 'third_party_family' && entry.id === fEndAll.familyId
+        )
+      ).toBe(true);
+    }
 
     // 3. /apps consent withdrawal revokes & enqueues fWithdraw.
     const withdrawTokenHash = await browserSession(accountId);
@@ -3243,11 +3281,20 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
     expect(queued.map(r => r.sid).sort()).toEqual([...allFamilyIds].sort());
     expect(queued.every(r => r.status === 'pending')).toBe(true);
 
-    // 5. Claim, settle retryable 503 -> pending with backoff, stale claim refused, then settle sent.
+    // 5. Scoped sids claim returns only the requested sid; global claim enforces per-client fairness
+    //    and reports current clientActive + currentLogoutUri.
     const outbox = identityStoreBackchannelLogoutOutbox(appStore);
     const t0 = new Date(Date.now() + 1_000);
-    const claimed = await outbox.claim(10, t0);
-    const mine = claimed.filter(row => allFamilyIds.includes(row.sid));
+    const scopedClaim = await outbox.claim(10, t0, { sids: [fEndOne.familyId] });
+    expect(scopedClaim.map(r => r.sid)).toEqual([fEndOne.familyId]);
+    expect(scopedClaim[0].clientActive).toBe(true);
+    expect(scopedClaim[0].currentLogoutUri).toBe(scopedClaim[0].backchannelLogoutUri);
+
+    // Release scopedClaim by letting the 120s lease elapse, then claim remaining rows with perClientLimit: 1.
+    const fairClaim = await outbox.claim(10, t0, { perClientLimit: 1 });
+    const rest = fairClaim.filter(row => allFamilyIds.includes(row.sid));
+    expect(rest).toHaveLength(3);
+    const mine = [...scopedClaim, ...rest];
     expect(mine).toHaveLength(4);
 
     // Live pending row cannot be deleted by uts_app (23514 trigger guard).
@@ -3285,6 +3332,21 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
         t1
       )
     ).toEqual({ status: 'sent' });
+
+    // Per-client fairness: 2 pending rows for the same clientId cannot crowd out another client under perClientLimit=1.
+    const fairSid1 = randomUUID();
+    const fairSid2 = randomUUID();
+    const fairSid3 = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.backchannel_logout_outbox (client_id, subject_id, sid, logout_uri, next_attempt_at)
+       VALUES
+         ($1, $3, $4, 'https://rp.example.com/bcl', now() - interval '10 minutes'),
+         ($1, $3, $5, 'https://rp.example.com/bcl', now() - interval '9 minutes'),
+         ($2, $3, $6, 'https://rp.example.com/bcl', now() - interval '1 minute')`,
+      [fEndOne.clientId, fEndAll.clientId, accountId, fairSid1, fairSid2, fairSid3]
+    );
+    const fairnessClaim = await outbox.claim(2, t1, { perClientLimit: 1 });
+    expect(fairnessClaim.map(r => r.sid).sort()).toEqual([fairSid1, fairSid3].sort());
 
     // Aged completed row (>7 days) is pruned cleanly by uts_app.
     await owner.query(

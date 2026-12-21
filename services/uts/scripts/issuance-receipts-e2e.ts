@@ -6,9 +6,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
+import {
+  CREDENTIAL_ISSUANCE_TYPE,
+  credentialIssuanceSource,
+  utsCredentialIssuanceReceiptSchema,
+} from '@kilocode/sts-contracts';
 import { TokenResponseSchema, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { z } from 'zod';
+import { DEV_ISSUANCE_OUTBOX_PATH } from '../src/dev-issuance-path';
+import { developmentScopes } from '../src/scopes/development-fixtures';
 import { isLoopbackHost } from './connection';
 import { dpopKey } from './dpop';
 import { localDatabaseUrl } from './e2e-store';
@@ -93,23 +100,12 @@ async function refuse(response: Response, status: number, error: string) {
   assert.equal(z.object({ error: z.string() }).parse(await response.json()).error, error);
 }
 
-const readOutbox = () => request('/__dev/credential-issuance');
+const readOutbox = () => request(DEV_ISSUANCE_OUTBOX_PATH);
 let seen = 0;
 const ids = new Set<string>();
-const receipt = z.strictObject({
-  specversion: z.literal('1.0'),
-  id: z.uuid(),
-  source: z.literal('kilo:credential-issuance:development'),
-  type: z.literal('ai.kilo.user_credential.issued'),
-  time: z.iso.datetime(),
-  datacontenttype: z.literal('application/json'),
-  data: z.strictObject({
-    classUid: z.literal(6003),
-    activityId: z.number(),
-    outcome: z.literal('success'),
-    actor: z.strictObject({ kind: z.literal('system'), id: z.literal('uts') }),
-    attributes: z.record(z.string(), z.string()),
-  }),
+const receipt = utsCredentialIssuanceReceiptSchema({
+  isKnownScope: scope => developmentScopes(scope) !== null,
+  environment: 'development',
 });
 
 type ExpectedReceipt = [
@@ -136,9 +132,11 @@ async function expectReceipts(
     `${label}: prior receipts persisted`
   );
   const newEvents = all.slice(seen);
-  const actual = newEvents.map(({ id, data }) => {
+  const actual = newEvents.map(({ id, source, type, data }) => {
     assert.ok(!ids.has(id), `${label}: receipt UUID is unique`);
     ids.add(id);
+    assert.equal(source, credentialIssuanceSource('development'), `${label}: source`);
+    assert.equal(type, CREDENTIAL_ISSUANCE_TYPE, `${label}: type`);
     const { version, kind, change, scope } = data.attributes;
     z.uuid().parse(version);
     assert.deepEqual(

@@ -3,6 +3,12 @@ import type { AuditEvent } from './audit';
 import {
   CREDENTIAL_ISSUANCE_TYPE,
   WebCredentialIssuanceLabelsSchema,
+  credentialIssuanceActivityId,
+  credentialIssuanceReceiptSchema,
+  credentialIssuanceSource,
+  utsCredentialIssuanceLabelsSchema,
+  utsCredentialIssuanceReceipt,
+  utsCredentialIssuanceReceiptSchema,
   webCredentialIssuanceReceipt,
 } from './credential-issuance';
 
@@ -27,6 +33,32 @@ const receipt = (value: unknown): AuditEvent =>
     labels: value,
     time: '2026-12-01T00:00:00.000Z',
     id: '00000000-0000-4000-8000-000000000000',
+  });
+
+const isKnownScope = (scope: string) => scope === 'kilo-gateway:inference';
+
+function utsLabels(overrides: Record<string, unknown>) {
+  return utsCredentialIssuanceLabelsSchema(isKnownScope).parse({
+    producer: 'uts',
+    route: 'oauth_token',
+    version: '11111111-0022-4033-8044-555555555555',
+    family: 'uts',
+    kind: 'access',
+    flow: 'authorization_code',
+    change: 'created',
+    retry: 'initial',
+    scope: 'kilo-gateway:inference',
+    ...overrides,
+  });
+}
+
+const utsReceipt = (value: unknown): AuditEvent =>
+  utsCredentialIssuanceReceipt({
+    environment: 'development',
+    labels: value,
+    time: '2026-12-01T00:00:00.000Z',
+    id: '11111111-1111-4111-8111-111111111111',
+    isKnownScope,
   });
 
 describe('Web credential issuance labels', () => {
@@ -134,5 +166,112 @@ describe('Web credential issuance labels', () => {
     expect(() =>
       labels({ route: 'native_exchange', flow: 'native_exchange', family: 'uts' })
     ).toThrow();
+  });
+});
+
+describe('UTS credential issuance receipts', () => {
+  it('maps creation and validity extension to the canonical activity ids for both producers', () => {
+    expect(credentialIssuanceActivityId('created')).toBe(1);
+    expect(credentialIssuanceActivityId('validity_extended')).toBe(3);
+    expect(credentialIssuanceSource('development')).toBe('kilo:credential-issuance:development');
+
+    const webCreated = receipt(labels({}));
+    const webExtended = receipt(
+      labels({ route: 'native_refresh', flow: 'refresh_token', change: 'validity_extended' })
+    );
+    const utsCreated = utsReceipt(utsLabels({}));
+    const utsExtended = utsReceipt(
+      utsLabels({
+        flow: 'refresh_token',
+        change: 'validity_extended',
+        retry: undefined,
+      })
+    );
+    const utsRefresh = utsReceipt(
+      utsLabels({
+        flow: 'refresh_token',
+        kind: 'refresh',
+        change: 'created',
+        retry: undefined,
+        scope: undefined,
+      })
+    );
+
+    expect(webCreated.data.activityId).toBe(1);
+    expect(webExtended.data.activityId).toBe(3);
+    expect(utsCreated.data.activityId).toBe(1);
+    expect(utsExtended.data.activityId).toBe(3);
+    expect(utsRefresh.data.activityId).toBe(1);
+    expect(utsCreated).toMatchObject({
+      source: 'kilo:credential-issuance:development',
+      type: CREDENTIAL_ISSUANCE_TYPE,
+      data: {
+        classUid: 6003,
+        outcome: 'success',
+        actor: { kind: 'system', id: 'uts' },
+      },
+    });
+  });
+
+  it('keeps route, flow, scope and retry invariants in the shared UTS schema', () => {
+    const schema = utsCredentialIssuanceLabelsSchema(isKnownScope);
+    const base = {
+      producer: 'uts',
+      route: 'oauth_token',
+      version: '11111111-0022-4033-8044-555555555555',
+      family: 'uts',
+      kind: 'access',
+      flow: 'authorization_code',
+      change: 'created',
+      retry: 'initial',
+      scope: 'kilo-gateway:inference',
+    };
+    expect(schema.safeParse(base).success).toBe(true);
+    expect(
+      schema.safeParse({
+        ...base,
+        flow: 'device_code',
+        route: 'device_token',
+        retry: undefined,
+      }).success
+    ).toBe(true);
+    expect(schema.safeParse({ ...base, route: 'device_token' }).success).toBe(false);
+    expect(schema.safeParse({ ...base, scope: 'uts:invented' }).success).toBe(false);
+    expect(schema.safeParse({ ...base, scope: undefined }).success).toBe(false);
+    expect(schema.safeParse({ ...base, retry: undefined }).success).toBe(false);
+    expect(schema.safeParse({ ...base, kind: 'refresh' }).success).toBe(false);
+    expect(
+      schema.safeParse({
+        ...base,
+        flow: 'refresh_token',
+        change: 'created',
+        scope: 'kilo-gateway:inference',
+      }).success
+    ).toBe(false);
+    expect(
+      schema.safeParse({ ...base, kind: 'refresh', scope: undefined, extra: 'label' }).success
+    ).toBe(false);
+  });
+
+  it('validates both producers through the shared receipt schema', () => {
+    const schema = credentialIssuanceReceiptSchema({ isKnownScope });
+    const web = receipt(labels({}));
+    const uts = utsReceipt(utsLabels({}));
+    const utsSchema = utsCredentialIssuanceReceiptSchema({ isKnownScope });
+    expect(schema.safeParse(web).success).toBe(true);
+    expect(schema.safeParse(uts).success).toBe(true);
+    expect(utsSchema.safeParse(uts).success).toBe(true);
+    expect(
+      schema.safeParse({
+        ...uts,
+        data: { ...uts.data, actor: { kind: 'system', id: 'web' } },
+      }).success
+    ).toBe(false);
+    expect(
+      schema.safeParse({
+        ...uts,
+        data: { ...uts.data, activityId: 3 },
+      }).success
+    ).toBe(false);
   });
 });

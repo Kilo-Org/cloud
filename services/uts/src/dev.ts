@@ -3,8 +3,8 @@ import { encodeBase64Url, UtsFeedIndexSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { withIdentityStore } from './db/client';
 import { devMetadataFetcher, devStsCallers } from './dev-clients';
+import { DEV_ISSUANCE_OUTBOX_PATH } from './dev-issuance-path';
 import {
-  DEV_ISSUANCE_OUTBOX_PATH,
   type IssuanceFixtureEnv,
   issuanceFixtureOutbox,
   recordFixtureMint,

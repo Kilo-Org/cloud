@@ -23,6 +23,7 @@ import {
   lockStoreCreditPurchase,
   reverseStoreCreditPurchase,
   STORE_FULL_MILLIUNITS,
+  type StoreCreditReversalResult,
 } from '@/lib/credits/store-refund';
 
 type DbOrTx = DrizzleTransaction | typeof db;
@@ -341,32 +342,41 @@ export async function processGooglePlayKiloPassNotification(params: {
     );
     let refundedUserId: string | null = null;
     await db.transaction(async tx => {
-      // Serialize with a completion of the same purchase, in either order. The
-      // completion keys the grant by the order id, or by a digest of the
-      // purchase token when Play reported none, so both ids are locked here;
-      // the reversal itself still tries the order id first and falls back to
-      // the digest. The raw token is never a lock key or a ledger key.
+      // Serialize with a completion of the same purchase, in either order. A
+      // completion with a token keys the grant by the token's digest while a
+      // legacy row may be keyed by the order id, so both ids are locked here.
+      // The raw token is never a lock key or a ledger key.
       const tokenKey = googlePlayCreditProviderTransactionId({ purchaseToken });
       await lockStoreCreditPurchase(tx, {
         paymentProvider: KiloPassPaymentProvider.GooglePlay,
         providerTransactionIds: [orderId, tokenKey],
       });
 
-      // The grant is keyed by the order id when Play reported one and by the
-      // token digest otherwise, while a voided notification always carries an
-      // order id. Try the order id first and fall back to the digest so a
-      // grant keyed by the token is still clawed back exactly.
-      let reversal = await reverseStoreCreditPurchase(tx, {
-        paymentProvider: KiloPassPaymentProvider.GooglePlay,
-        providerTransactionId: orderId,
-        refundedMilliunits: STORE_FULL_MILLIUNITS,
-      });
-      if (reversal.creditTransactionId === null) {
-        reversal = await reverseStoreCreditPurchase(tx, {
+      // A grant can be keyed by the order id or by the token digest, and
+      // duplicate rows could exist if one was granted before the identities
+      // were unified. Reverse under both ids: a grant recorded under aliases is
+      // idempotent on the second call, while both duplicate rows are clawed
+      // back instead of stopping after the first id.
+      let reversal: StoreCreditReversalResult = {
+        reversed: false,
+        creditTransactionId: null,
+        amountMicrodollars: 0,
+      };
+      for (const providerTransactionId of [...new Set([orderId, tokenKey])]) {
+        const result = await reverseStoreCreditPurchase(tx, {
           paymentProvider: KiloPassPaymentProvider.GooglePlay,
-          providerTransactionId: tokenKey,
+          providerTransactionId,
           refundedMilliunits: STORE_FULL_MILLIUNITS,
         });
+        if (reversal.creditTransactionId === null && result.creditTransactionId !== null) {
+          reversal = result;
+        } else if (result.reversed) {
+          reversal = {
+            reversed: true,
+            creditTransactionId: reversal.creditTransactionId ?? result.creditTransactionId,
+            amountMicrodollars: reversal.amountMicrodollars + result.amountMicrodollars,
+          };
+        }
       }
       if (reversal.creditTransactionId) {
         const [clawback] = await tx

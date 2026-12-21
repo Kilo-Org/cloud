@@ -80,3 +80,15 @@ export function storeCreditPaymentId(
 ): string {
   return `store-credit:${provider}:${providerTransactionId}`;
 }
+
+/**
+ * The provider transaction id encoded in a store credit payment id, or null
+ * when the value is not a store credit payment id for the provider.
+ */
+export function storeCreditProviderTransactionIdFromPaymentId(
+  provider: KiloPassPaymentProvider,
+  paymentId: string
+): string | null {
+  const prefix = `store-credit:${provider}:`;
+  return paymentId.startsWith(prefix) ? paymentId.slice(prefix.length) : null;
+}

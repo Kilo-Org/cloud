@@ -28,6 +28,7 @@ const MAX_DISPATCH_RUNTIME_MS = 180_000;
 const purchaseSchema = z.object({
   paymentProvider: z.enum([KiloPassPaymentProvider.AppStore, KiloPassPaymentProvider.GooglePlay]),
   providerTransactionId: z.string().min(1),
+  providerOrderId: z.string().min(1).optional(),
 });
 const webPayment = alias(credit_transactions, 'web_payment');
 const clawback = alias(credit_transactions, 'store_clawback');
@@ -137,11 +138,17 @@ function eligiblePurchases(now: Date, condition: SQL) {
 async function claimEligibleRecipient(candidate: { userId: string; payload: unknown }) {
   const purchase = purchaseSchema.parse(candidate.payload);
   const refundPrefix = sql`'store-credit-refund:' || ${purchase.paymentProvider} || ':' || ${purchase.providerTransactionId}`;
+  const providerTransactionIds = [
+    ...new Set([
+      purchase.providerTransactionId,
+      ...(purchase.providerOrderId ? [purchase.providerOrderId] : []),
+    ]),
+  ];
   const eligible = and(
     recipientEligibilitySql(refundPrefix),
     sql`NOT (${hasEffectiveStoreCreditRefundEventSql({
       paymentProvider: purchase.paymentProvider,
-      providerTransactionIds: [purchase.providerTransactionId],
+      providerTransactionIds,
     })})`
   );
 

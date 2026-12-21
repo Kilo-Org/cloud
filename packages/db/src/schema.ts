@@ -2572,6 +2572,37 @@ export const kilo_pass_store_events = pgTable(
 export type KiloPassStoreEvent = typeof kilo_pass_store_events.$inferSelect;
 export type NewKiloPassStoreEvent = typeof kilo_pass_store_events.$inferInsert;
 
+export const store_credit_purchase_aliases = pgTable(
+  'store_credit_purchase_aliases',
+  {
+    id: uuid()
+      .default(sql`pg_catalog.gen_random_uuid()`)
+      .primaryKey()
+      .notNull(),
+    payment_provider: text().notNull().$type<KiloPassPaymentProvider>(),
+    provider_transaction_id: text().notNull(),
+    credit_transaction_id: uuid()
+      .notNull()
+      .references(() => credit_transactions.id, { onDelete: 'cascade', onUpdate: 'cascade' }),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [
+    uniqueIndex('UQ_store_credit_purchase_aliases_provider_transaction').on(
+      table.payment_provider,
+      table.provider_transaction_id
+    ),
+    index('IDX_store_credit_purchase_aliases_credit_transaction').on(table.credit_transaction_id),
+    enumCheck(
+      'store_credit_purchase_aliases_payment_provider_check',
+      table.payment_provider,
+      KiloPassPaymentProvider
+    ),
+  ]
+);
+
+export type StoreCreditPurchaseAlias = typeof store_credit_purchase_aliases.$inferSelect;
+export type NewStoreCreditPurchaseAlias = typeof store_credit_purchase_aliases.$inferInsert;
+
 export const kilo_pass_store_purchases = pgTable(
   'kilo_pass_store_purchases',
   {

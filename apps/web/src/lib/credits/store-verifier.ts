@@ -33,11 +33,13 @@ export type ValidatedStoreCreditPurchase = {
    * The raw Google Play purchase token this verification was handed, or null
    * for an App Store purchase.
    *
-   * It exists only so a processed refund event can be matched in either arrival
-   * order: the store-event table keys a Play purchase by the order id the
-   * notification carries and by the raw token, while the credit ledger and the
-   * advisory lock only ever see `providerTransactionId` (the order id, or a
-   * digest of this token when Play reported none). It is never a lock key, a
+   * It exists so the credit ledger can key a purchase by the token's digest
+   * even when Play reports no order id, and so a processed refund event can be
+   * matched in either arrival order: the store-event table keys a Play purchase
+   * by the order id the notification carries and by the raw token, while the
+   * credit ledger and the advisory lock only ever see digests and order ids
+   * (never this token). A legacy grant may still be keyed by the order id; the
+   * completion records the digest alias for it. It is never a lock key, a
    * ledger value, or part of a reported error. Optional so a hand-built
    * purchase can omit it; the verifier always sets it.
    */
@@ -84,13 +86,12 @@ export function googlePlayCreditProviderTransactionId(params: {
  * The ids a refund notification may name a purchase by, for matching
  * `kilo_pass_store_events` rows only.
  *
- * The completion locks the purchase and keys the grant by
- * `providerTransactionId`, which is the order id when Play reported one and the
- * token digest otherwise. A voided notification always carries an order id, so
- * the raw token `googlePlayPurchaseToken` holds is what finds a digest-keyed
- * grant — and only that lookup may see it, because the store event table stores
- * the token by design while the value never reaches a lock, the ledger, or
- * telemetry.
+ * The completion locks the purchase and keys a new grant by the token digest,
+ * while a legacy grant may still be keyed by the order id. A voided notification
+ * always carries an order id, so the raw token `googlePlayPurchaseToken` holds
+ * is what finds a digest-keyed grant — and only that lookup may see it, because
+ * the store event table stores the token by design while the value never
+ * reaches a lock, the ledger, or telemetry.
  */
 export function storeCreditRefundLookupProviderTransactionIds(
   purchase: ValidatedStoreCreditPurchase

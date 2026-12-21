@@ -8,6 +8,7 @@ import {
   kilo_pass_audit_log,
   kilo_pass_store_events,
   kilocode_users,
+  store_credit_purchase_aliases,
 } from '@kilocode/db/schema';
 import type * as Credits from '@kilocode/web-shared/lib/credits';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -781,6 +782,7 @@ describe('Google Play purchase token canonical identity', () => {
       });
       expect(audit).toHaveLength(1);
       expect(audit[0]?.payload_json.providerTransactionId).toBe(digest);
+      expect(audit[0]?.payload_json.providerOrderId).toBe(orderId);
       expect(JSON.stringify(audit)).not.toContain(purchaseToken);
 
       const outbox = await db
@@ -904,6 +906,187 @@ describe('Google Play purchase token canonical identity', () => {
       .where(eq(bouncer_credit_event_outbox.user_id, user.id));
     expect(outbox).toHaveLength(1);
     expect(outbox[0]?.event_id).toBe(legacyPaymentId);
+  });
+
+  it('reuses a legacy order-id-keyed grant when later retries only name the token digest', async () => {
+    const user = await insertTestUser();
+    const otherUser = await insertTestUser();
+    const orderId = `GPA.${crypto.randomUUID()}`;
+    const purchaseToken = `purchase-token-${crypto.randomUUID()}`;
+    const digest = googlePlayCreditProviderTransactionId({ purchaseToken });
+    const legacyPaymentId = storeCreditPaymentId(KiloPassPaymentProvider.GooglePlay, orderId);
+    const digestPaymentId = storeCreditPaymentId(KiloPassPaymentProvider.GooglePlay, digest);
+    const legacyTransactionId = crypto.randomUUID();
+    await db.insert(credit_transactions).values({
+      id: legacyTransactionId,
+      kilo_user_id: user.id,
+      amount_microdollars: toMicrodollars(10),
+      is_free: false,
+      description: 'Credit purchase via Google Play',
+      stripe_payment_id: legacyPaymentId,
+    });
+    await db
+      .update(kilocode_users)
+      .set({ total_microdollars_acquired: toMicrodollars(10) })
+      .where(eq(kilocode_users.id, user.id));
+
+    // A retry that still reports the order id resolves the legacy row and
+    // records the canonical token-digest alias for it.
+    const orderIdReplay = await completeStoreCreditPurchase({
+      user,
+      purchase: tokenPlayPurchase({ orderId, purchaseToken, environment: 'Production' }),
+    });
+    expect(orderIdReplay).toEqual({
+      alreadyProcessed: true,
+      amountUsd: 10,
+      amountMicrodollars: toMicrodollars(10),
+      creditTransactionId: legacyTransactionId,
+    });
+
+    // A later retry that can only name the token digest resolves the same row
+    // through that alias instead of granting a second credit row.
+    const digestReplay = await completeStoreCreditPurchase({
+      user,
+      purchase: tokenPlayPurchase({ purchaseToken, environment: 'Production' }),
+    });
+    expect(digestReplay).toEqual({
+      alreadyProcessed: true,
+      amountUsd: 10,
+      amountMicrodollars: toMicrodollars(10),
+      creditTransactionId: legacyTransactionId,
+    });
+
+    // Another account naming only the digest is still rejected by the legacy
+    // row's ownership check instead of receiving a fresh grant.
+    await expect(
+      completeStoreCreditPurchase({
+        user: otherUser,
+        purchase: tokenPlayPurchase({ purchaseToken, environment: 'Production' }),
+      })
+    ).rejects.toThrow('Store transaction already belongs to another user');
+
+    expect(await creditRowsForPayment(legacyPaymentId)).toHaveLength(1);
+    expect(await creditRowsForPayment(digestPaymentId)).toEqual([]);
+    expect(await balanceOf(user.id)).toBe(toMicrodollars(10));
+    expect(await balanceOf(otherUser.id)).toBe(0);
+    const aliases = await db
+      .select()
+      .from(store_credit_purchase_aliases)
+      .where(eq(store_credit_purchase_aliases.credit_transaction_id, legacyTransactionId));
+    expect(aliases.map(alias => alias.provider_transaction_id)).toEqual([digest]);
+    expect(JSON.stringify(aliases)).not.toContain(purchaseToken);
+    const outbox = await db
+      .select()
+      .from(bouncer_credit_event_outbox)
+      .where(eq(bouncer_credit_event_outbox.user_id, user.id));
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0]?.event_id).toBe(legacyPaymentId);
+  });
+
+  it('resolves a legacy order-id-keyed grant from the store event when only the token digest is reported', async () => {
+    const user = await insertTestUser();
+    const otherUser = await insertTestUser();
+    const orderId = `GPA.${crypto.randomUUID()}`;
+    const purchaseToken = `purchase-token-${crypto.randomUUID()}`;
+    const digest = googlePlayCreditProviderTransactionId({ purchaseToken });
+    const legacyPaymentId = storeCreditPaymentId(KiloPassPaymentProvider.GooglePlay, orderId);
+    const digestPaymentId = storeCreditPaymentId(KiloPassPaymentProvider.GooglePlay, digest);
+    const legacyTransactionId = crypto.randomUUID();
+    await db.insert(credit_transactions).values({
+      id: legacyTransactionId,
+      kilo_user_id: user.id,
+      amount_microdollars: toMicrodollars(10),
+      is_free: false,
+      description: 'Credit purchase via Google Play',
+      stripe_payment_id: legacyPaymentId,
+    });
+    await db
+      .update(kilocode_users)
+      .set({ total_microdollars_acquired: toMicrodollars(10) })
+      .where(eq(kilocode_users.id, user.id));
+    await insertRefundEvent({
+      paymentProvider: KiloPassPaymentProvider.GooglePlay,
+      notificationType: 'voided_purchase',
+      providerTransactionId: orderId,
+      providerSubscriptionId: purchaseToken,
+      processed: false,
+    });
+
+    const replayed = await completeStoreCreditPurchase({
+      user,
+      purchase: tokenPlayPurchase({ purchaseToken, environment: 'Production' }),
+    });
+    expect(replayed).toEqual({
+      alreadyProcessed: true,
+      amountUsd: 10,
+      amountMicrodollars: toMicrodollars(10),
+      creditTransactionId: legacyTransactionId,
+    });
+
+    await expect(
+      completeStoreCreditPurchase({
+        user: otherUser,
+        purchase: tokenPlayPurchase({ purchaseToken, environment: 'Production' }),
+      })
+    ).rejects.toThrow('Store transaction already belongs to another user');
+
+    expect(await creditRowsForPayment(legacyPaymentId)).toHaveLength(1);
+    expect(await creditRowsForPayment(digestPaymentId)).toEqual([]);
+    expect(await balanceOf(user.id)).toBe(toMicrodollars(10));
+    expect(await balanceOf(otherUser.id)).toBe(0);
+    const aliases = await db
+      .select()
+      .from(store_credit_purchase_aliases)
+      .where(eq(store_credit_purchase_aliases.credit_transaction_id, legacyTransactionId));
+    expect(aliases.map(alias => alias.provider_transaction_id)).toEqual([digest]);
+    expect(JSON.stringify(aliases)).not.toContain(purchaseToken);
+    const outbox = await db
+      .select()
+      .from(bouncer_credit_event_outbox)
+      .where(eq(bouncer_credit_event_outbox.user_id, user.id));
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0]?.event_id).toBe(legacyPaymentId);
+  });
+
+  it('resolves a token-digest-keyed grant through the order id it was reported under', async () => {
+    const user = await insertTestUser();
+    const orderId = `GPA.${crypto.randomUUID()}`;
+    const purchaseToken = `purchase-token-${crypto.randomUUID()}`;
+    const digest = googlePlayCreditProviderTransactionId({ purchaseToken });
+    const granted = await completeStoreCreditPurchase({
+      user,
+      purchase: tokenPlayPurchase({ orderId, purchaseToken, environment: 'Production' }),
+    });
+
+    const replayed = await completeStoreCreditPurchase({
+      user,
+      purchase: playPurchase(orderId, { environment: 'Production' }),
+    });
+
+    expect(replayed).toEqual({
+      alreadyProcessed: true,
+      amountUsd: 10,
+      amountMicrodollars: toMicrodollars(10),
+      creditTransactionId: granted.creditTransactionId,
+    });
+    expect(
+      await creditRowsForPayment(storeCreditPaymentId(KiloPassPaymentProvider.GooglePlay, digest))
+    ).toHaveLength(1);
+    const aliases = await db
+      .select()
+      .from(store_credit_purchase_aliases)
+      .where(
+        eq(store_credit_purchase_aliases.credit_transaction_id, granted.creditTransactionId ?? '')
+      );
+    expect(aliases.map(alias => alias.provider_transaction_id)).toEqual([orderId]);
+    const outbox = await db
+      .select()
+      .from(bouncer_credit_event_outbox)
+      .where(eq(bouncer_credit_event_outbox.user_id, user.id));
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0]?.event_id).toBe(
+      storeCreditPaymentId(KiloPassPaymentProvider.GooglePlay, digest)
+    );
   });
 
   it('reverses and replays a token-digest-keyed grant when only the order id is reported later', async () => {

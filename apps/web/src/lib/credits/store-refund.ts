@@ -2,7 +2,12 @@ import { NotificationTypeV2 } from '@apple/app-store-server-library';
 import { and, desc, eq, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 
-import { credit_transactions, kilocode_users, kilo_pass_store_events } from '@kilocode/db/schema';
+import {
+  credit_transactions,
+  kilocode_users,
+  kilo_pass_store_events,
+  store_credit_purchase_aliases,
+} from '@kilocode/db/schema';
 import type { db, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { KiloPassPaymentProvider } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import {
@@ -10,7 +15,10 @@ import {
   restoreCreditRefund,
 } from '@kilocode/web-shared/lib/creditAdjustments';
 
-import { storeCreditPaymentId } from './store-products';
+import {
+  storeCreditPaymentId,
+  storeCreditProviderTransactionIdFromPaymentId,
+} from './store-products';
 
 export type StoreCreditReversalResult = {
   reversed: boolean;
@@ -96,6 +104,18 @@ function storeEventTypeListSql(types: readonly string[]) {
   )})`;
 }
 
+/**
+ * A Google Play token digest is the credit ledger identity of a purchase whose
+ * order id Play did not report. Play notifications never carry the digest, only
+ * the order id and the raw purchase token, so a digest key also matches the
+ * token stored in `provider_subscription_id` by its hash.
+ */
+const GOOGLE_PLAY_TOKEN_DIGEST_PATTERN = /^token-sha256:[0-9a-f]{64}$/;
+
+function googlePlayTokenDigestMatchesSql(key: string) {
+  return sql`${kilo_pass_store_events.provider_subscription_id} IS NOT NULL AND 'token-sha256:' || encode(sha256(convert_to(${kilo_pass_store_events.provider_subscription_id}, 'UTF8')), 'hex') = ${key}`;
+}
+
 function storeRefundEventLookup(params: {
   paymentProvider: KiloPassPaymentProvider;
   providerTransactionIds: string[];
@@ -112,7 +132,12 @@ function storeRefundEventLookup(params: {
     // Only Play keys a purchase by a token; an App Store `provider_subscription_id`
     // is the original transaction id of a subscription, never a credit pack.
     ...(params.paymentProvider === KiloPassPaymentProvider.GooglePlay
-      ? [eq(kilo_pass_store_events.provider_subscription_id, key)]
+      ? [
+          eq(kilo_pass_store_events.provider_subscription_id, key),
+          ...(GOOGLE_PLAY_TOKEN_DIGEST_PATTERN.test(key)
+            ? [googlePlayTokenDigestMatchesSql(key)]
+            : []),
+        ]
       : []),
   ]);
   const match = and(
@@ -362,18 +387,26 @@ async function findStoreCreditRefundCycles(
   return { clawbacks, restorations };
 }
 
+/**
+ * The credit transaction a store purchase was granted to: the direct payment
+ * id match first, then a recorded identity alias (the token digest recorded for
+ * a legacy order-id-keyed grant, or the order id recorded for a digest-keyed
+ * one).
+ */
 async function findStoreCreditGrant(
   dbOrTx: DrizzleTransaction | typeof db,
   params: { paymentProvider: KiloPassPaymentProvider; providerTransactionId: string }
 ) {
-  const grantedRows = await dbOrTx
-    .select({
-      creditTransactionId: credit_transactions.id,
-      kiloUserId: credit_transactions.kilo_user_id,
-      amountMicrodollars: credit_transactions.amount_microdollars,
-      microdollarsUsed: kilocode_users.microdollars_used,
-      totalMicrodollarsAcquired: kilocode_users.total_microdollars_acquired,
-    })
+  const fields = {
+    creditTransactionId: credit_transactions.id,
+    kiloUserId: credit_transactions.kilo_user_id,
+    stripePaymentId: credit_transactions.stripe_payment_id,
+    amountMicrodollars: credit_transactions.amount_microdollars,
+    microdollarsUsed: kilocode_users.microdollars_used,
+    totalMicrodollarsAcquired: kilocode_users.total_microdollars_acquired,
+  };
+  const directRows = await dbOrTx
+    .select(fields)
     .from(credit_transactions)
     .innerJoin(kilocode_users, eq(credit_transactions.kilo_user_id, kilocode_users.id))
     .where(
@@ -383,7 +416,41 @@ async function findStoreCreditGrant(
       )
     )
     .limit(1);
-  return grantedRows[0] ?? null;
+  if (directRows[0]) return directRows[0];
+
+  const aliasRows = await dbOrTx
+    .select(fields)
+    .from(store_credit_purchase_aliases)
+    .innerJoin(
+      credit_transactions,
+      eq(credit_transactions.id, store_credit_purchase_aliases.credit_transaction_id)
+    )
+    .innerJoin(kilocode_users, eq(credit_transactions.kilo_user_id, kilocode_users.id))
+    .where(
+      and(
+        eq(store_credit_purchase_aliases.payment_provider, params.paymentProvider),
+        eq(store_credit_purchase_aliases.provider_transaction_id, params.providerTransactionId)
+      )
+    )
+    .limit(1);
+  return aliasRows[0] ?? null;
+}
+
+/**
+ * The ledger identity a refund or restoration belongs to, taken from the grant
+ * row itself. A purchase called by an alternate id (for example the order id
+ * of a token-digest-keyed grant) still records its cycles under the grant's
+ * own identity, so the ledger clawback and the completion audit row agree.
+ */
+function storeCreditRefundIdentity(params: {
+  paymentProvider: KiloPassPaymentProvider;
+  providerTransactionId: string;
+  stripePaymentId: string | null;
+}): string {
+  const fromPaymentId = params.stripePaymentId
+    ? storeCreditProviderTransactionIdFromPaymentId(params.paymentProvider, params.stripePaymentId)
+    : null;
+  return fromPaymentId ?? params.providerTransactionId;
 }
 
 /**
@@ -451,8 +518,16 @@ export async function reverseStoreCreditPurchase(
     return { reversed: false, creditTransactionId: null, amountMicrodollars: 0 };
   }
 
-  const { clawbacks, restorations } = await findStoreCreditRefundCycles(tx, {
+  const refundParams = {
     ...params,
+    providerTransactionId: storeCreditRefundIdentity({
+      paymentProvider: params.paymentProvider,
+      providerTransactionId: params.providerTransactionId,
+      stripePaymentId: granted.stripePaymentId,
+    }),
+  };
+  const { clawbacks, restorations } = await findStoreCreditRefundCycles(tx, {
+    ...refundParams,
     kiloUserId: granted.kiloUserId,
   });
   const clawbackInForce = clawbacks[restorations.length];
@@ -470,7 +545,7 @@ export async function reverseStoreCreditPurchase(
     owner: { type: 'user', id: granted.kiloUserId },
     sourceTransactionId: granted.creditTransactionId,
     amountMicrodollars: reversalMicrodollars,
-    creditCategory: storeCreditRefundCategory({ ...params, cycle: clawbacks.length + 1 }),
+    creditCategory: storeCreditRefundCategory({ ...refundParams, cycle: clawbacks.length + 1 }),
     description: creditPackReversalDescription(params.paymentProvider),
   });
   return {
@@ -499,8 +574,16 @@ export async function restoreStoreCreditPurchase(
     return { restored: false, creditTransactionId: null, amountMicrodollars: 0 };
   }
 
-  const { clawbacks, restorations } = await findStoreCreditRefundCycles(tx, {
+  const restoreParams = {
     ...params,
+    providerTransactionId: storeCreditRefundIdentity({
+      paymentProvider: params.paymentProvider,
+      providerTransactionId: params.providerTransactionId,
+      stripePaymentId: granted.stripePaymentId,
+    }),
+  };
+  const { clawbacks, restorations } = await findStoreCreditRefundCycles(tx, {
+    ...restoreParams,
     kiloUserId: granted.kiloUserId,
   });
   const clawback = clawbacks[restorations.length] ?? null;
@@ -520,7 +603,7 @@ export async function restoreStoreCreditPurchase(
     sourceTransactionId: granted.creditTransactionId,
     refundTransactionId: clawback.creditTransactionId,
     creditCategory: storeCreditRefundReversalCategory({
-      ...params,
+      ...restoreParams,
       cycle: restorations.length + 1,
     }),
     description: creditPackRestorationDescription(params.paymentProvider),

@@ -1,6 +1,11 @@
-import { credit_transactions, kilo_pass_audit_log } from '@kilocode/db/schema';
+import {
+  credit_transactions,
+  kilo_pass_audit_log,
+  kilo_pass_store_events,
+  store_credit_purchase_aliases,
+} from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, exists, inArray, or, sql } from 'drizzle-orm';
 
 import { enqueueCreditEvent } from '@kilocode/web-shared/lib/bouncer/credit-events';
 import { processTopUp } from '@kilocode/web-shared/lib/credits';
@@ -18,7 +23,11 @@ import {
   STORE_PURCHASE_REFUNDED_MESSAGE,
 } from './store-refund';
 import { StoreCreditPurchaseOwnedByAnotherAccountError } from './store-purchase-errors';
-import { storeCreditPaymentId } from './store-products';
+import { recordStoreCreditPurchaseAliases } from './store-purchase-aliases';
+import {
+  storeCreditPaymentId,
+  storeCreditProviderTransactionIdFromPaymentId,
+} from './store-products';
 import {
   googlePlayCreditProviderTransactionId,
   storeCreditRefundLookupProviderTransactionIds,
@@ -33,6 +42,38 @@ function creditDescriptionForProvider(provider: KiloPassPaymentProvider): string
   return provider === KiloPassPaymentProvider.AppStore
     ? 'Credit purchase via App Store'
     : 'Credit purchase via Google Play';
+}
+
+/**
+ * The Google Play order ids a notification already associated with this raw
+ * purchase token. A legacy grant keyed by the order id has no digest alias yet,
+ * so a retry that can only name the digest resolves the order id here before it
+ * locks or grants anything. The token is only an equality predicate on the
+ * indexed store-event column and is never returned.
+ */
+async function findGooglePlayOrderIdsForPurchaseToken(
+  tx: DrizzleTransaction,
+  purchaseToken: string
+): Promise<string[]> {
+  const rows = await tx
+    .selectDistinct({ providerTransactionId: kilo_pass_store_events.provider_transaction_id })
+    .from(kilo_pass_store_events)
+    .where(
+      and(
+        eq(kilo_pass_store_events.payment_provider, KiloPassPaymentProvider.GooglePlay),
+        eq(kilo_pass_store_events.provider_subscription_id, purchaseToken)
+      )
+    );
+  return [
+    ...new Set(
+      rows
+        .map(row => row.providerTransactionId?.trim() ?? '')
+        .filter(
+          providerTransactionId =>
+            providerTransactionId.length > 0 && providerTransactionId !== purchaseToken
+        )
+    ),
+  ];
 }
 
 /**
@@ -72,31 +113,29 @@ export async function completeStoreCreditPurchase(params: {
   // different lock and grant a second time, so a purchase carrying a token is
   // always keyed by the token's non-reversible digest. The raw token never
   // becomes a lock key, ledger value, audit field, or reported error.
-  const googlePlayPurchaseToken = purchase.googlePlayPurchaseToken;
-  const canonicalProviderTransactionId =
+  const googlePlayPurchaseToken =
     purchase.paymentProvider === KiloPassPaymentProvider.GooglePlay &&
-    typeof googlePlayPurchaseToken === 'string' &&
-    googlePlayPurchaseToken.length > 0
-      ? googlePlayCreditProviderTransactionId({ purchaseToken: googlePlayPurchaseToken })
-      : purchase.providerTransactionId;
-  const providerTransactionIdCandidates = [
-    ...new Set([canonicalProviderTransactionId, purchase.providerTransactionId]),
-  ];
+    typeof purchase.googlePlayPurchaseToken === 'string' &&
+    purchase.googlePlayPurchaseToken.length > 0
+      ? purchase.googlePlayPurchaseToken
+      : null;
+  const canonicalProviderTransactionId = googlePlayPurchaseToken
+    ? googlePlayCreditProviderTransactionId({ purchaseToken: googlePlayPurchaseToken })
+    : purchase.providerTransactionId;
+  const providerOrderId =
+    purchase.paymentProvider === KiloPassPaymentProvider.GooglePlay &&
+    purchase.providerTransactionId !== canonicalProviderTransactionId &&
+    purchase.providerTransactionId !== googlePlayPurchaseToken
+      ? purchase.providerTransactionId
+      : null;
 
   const paymentId = storeCreditPaymentId(purchase.paymentProvider, canonicalProviderTransactionId);
-  const candidatePaymentIds = providerTransactionIdCandidates.map(id =>
-    storeCreditPaymentId(purchase.paymentProvider, id)
-  );
   const amountUsd = purchase.amountUsd * purchase.quantity;
   const amountCents = roundUsdToCents(amountUsd);
   const amountMicrodollars = purchase.amountMicrodollars;
   const isAppStore = purchase.paymentProvider === KiloPassPaymentProvider.AppStore;
 
   const attemptedCreditTransactionId = crypto.randomUUID();
-  const storeTransaction = {
-    paymentProvider: purchase.paymentProvider,
-    providerTransactionIds: providerTransactionIdCandidates,
-  };
   // The refund event table stores the raw Play purchase token by design, so the
   // refund lookup also matches the raw token (and the canonical digest). It may
   // reach this SELECT only: the token never becomes a lock key or a ledger value.
@@ -153,6 +192,35 @@ export async function completeStoreCreditPurchase(params: {
   };
 
   const complete = async (tx: DrizzleTransaction) => {
+    // A retry that carries only the token digest has no order id of its own.
+    // If a store event already recorded the order id for this token, its legacy
+    // order-id-keyed grant must be resolved and locked together with the digest.
+    const mappedOrderIds =
+      googlePlayPurchaseToken && providerOrderId === null
+        ? await findGooglePlayOrderIdsForPurchaseToken(tx, googlePlayPurchaseToken)
+        : [];
+    const providerTransactionIdCandidates = [
+      ...new Set([
+        canonicalProviderTransactionId,
+        purchase.providerTransactionId,
+        ...mappedOrderIds,
+      ]),
+    ].filter(
+      providerTransactionId =>
+        providerTransactionId.length > 0 && providerTransactionId !== googlePlayPurchaseToken
+    );
+    const candidatePaymentIds = providerTransactionIdCandidates.map(id =>
+      storeCreditPaymentId(purchase.paymentProvider, id)
+    );
+    const storeTransaction = {
+      paymentProvider: purchase.paymentProvider,
+      providerTransactionIds: providerTransactionIdCandidates,
+    };
+    const mappedOrderId = mappedOrderIds.length === 1 ? mappedOrderIds[0] : null;
+    const resolvedProviderOrderId =
+      providerOrderId ??
+      (mappedOrderId && mappedOrderId !== canonicalProviderTransactionId ? mappedOrderId : null);
+
     await lockStoreCreditPurchase(tx, storeTransaction);
 
     // Apple and Google purchases for the same user share this lock. The first
@@ -171,8 +239,74 @@ export async function completeStoreCreditPurchase(params: {
           stripePaymentId: credit_transactions.stripe_payment_id,
         })
         .from(credit_transactions)
-        .where(inArray(credit_transactions.stripe_payment_id, candidatePaymentIds));
+        .where(
+          or(
+            inArray(credit_transactions.stripe_payment_id, candidatePaymentIds),
+            exists(
+              tx
+                .select({ id: store_credit_purchase_aliases.id })
+                .from(store_credit_purchase_aliases)
+                .where(
+                  and(
+                    eq(store_credit_purchase_aliases.payment_provider, purchase.paymentProvider),
+                    inArray(
+                      store_credit_purchase_aliases.provider_transaction_id,
+                      providerTransactionIdCandidates
+                    ),
+                    eq(store_credit_purchase_aliases.credit_transaction_id, credit_transactions.id)
+                  )
+                )
+            )
+          )
+        );
       return rows.find(row => row.stripePaymentId === paymentId) ?? rows[0] ?? null;
+    };
+
+    /**
+     * Persists every other id this purchase is known by against the credit row
+     * that owns it. A legacy order-id-keyed row thus gains the token digest
+     * alias, so a later retry that only has the digest finds it instead of
+     * granting the purchase again.
+     */
+    const recordAliasesForGrant = async (grant: ExistingGrant) => {
+      if (purchase.paymentProvider !== KiloPassPaymentProvider.GooglePlay) return;
+      const grantIdentity = grant.stripePaymentId
+        ? storeCreditProviderTransactionIdFromPaymentId(
+            purchase.paymentProvider,
+            grant.stripePaymentId
+          )
+        : null;
+      await recordStoreCreditPurchaseAliases(tx, {
+        paymentProvider: purchase.paymentProvider,
+        providerTransactionIds: providerTransactionIdCandidates.filter(
+          providerTransactionId => providerTransactionId !== grantIdentity
+        ),
+        creditTransactionId: grant.id,
+      });
+    };
+
+    /**
+     * A grant first completed without the Play order id gains it when a later
+     * retry reports it, so the audit trail and the web-tip refund lookup keep
+     * the order id alongside the canonical digest.
+     */
+    const recordAuditOrderId = async (grant: ExistingGrant) => {
+      if (!resolvedProviderOrderId) return;
+      const payload = JSON.stringify({ providerOrderId: resolvedProviderOrderId });
+      await tx
+        .update(kilo_pass_audit_log)
+        .set({
+          payload_json: sql`${kilo_pass_audit_log.payload_json} || ${payload}::jsonb`,
+        })
+        .where(
+          and(
+            eq(kilo_pass_audit_log.related_credit_transaction_id, grant.id),
+            eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.StorePurchaseCompleted),
+            eq(kilo_pass_audit_log.result, KiloPassAuditLogResult.Success),
+            sql`${kilo_pass_audit_log.payload_json}->>'providerTransactionId' <> ${resolvedProviderOrderId}::text`,
+            sql`NOT (${kilo_pass_audit_log.payload_json} @> ${payload}::jsonb)`
+          )
+        );
     };
 
     const existingGrant = await findGrant();
@@ -182,6 +316,8 @@ export async function completeStoreCreditPurchase(params: {
     }
     if (existingGrant) {
       const replay = asAlreadyProcessed(existingGrant);
+      await recordAliasesForGrant(existingGrant);
+      await recordAuditOrderId(existingGrant);
       await enqueueBouncerPurchase(tx, existingGrant.stripePaymentId ?? paymentId);
       return replay;
     }
@@ -235,12 +371,18 @@ export async function completeStoreCreditPurchase(params: {
           paymentProvider: purchase.paymentProvider,
           productId: purchase.productId,
           providerTransactionId: canonicalProviderTransactionId,
+          ...(resolvedProviderOrderId ? { providerOrderId: resolvedProviderOrderId } : {}),
           environment: purchase.environment,
           amountUsd,
           ...(purchase.environment === 'Production' && priorProductionGrant.length === 0
             ? { firstCreditPackPurchase: true }
             : {}),
         },
+      });
+      await recordAliasesForGrant({
+        id: attemptedCreditTransactionId,
+        kiloUserId: user.id,
+        stripePaymentId: paymentId,
       });
       await enqueueBouncerPurchase(tx, paymentId);
       return {
@@ -258,6 +400,10 @@ export async function completeStoreCreditPurchase(params: {
     // lost, so re-attempt the idempotent enqueue here rather than skip it.
     const fallbackGrant = await findGrant();
     const replay = asAlreadyProcessed(fallbackGrant);
+    if (fallbackGrant) {
+      await recordAliasesForGrant(fallbackGrant);
+      await recordAuditOrderId(fallbackGrant);
+    }
     await enqueueBouncerPurchase(tx, fallbackGrant?.stripePaymentId ?? paymentId);
     return replay;
   };

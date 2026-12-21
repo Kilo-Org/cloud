@@ -17,6 +17,8 @@ import {
   STORE_FULL_MILLIUNITS,
 } from './store-refund';
 import { storeCreditPaymentId } from './store-products';
+import { recordStoreCreditPurchaseAliases } from './store-purchase-aliases';
+import { googlePlayCreditProviderTransactionId } from './store-verifier';
 
 async function grantStoreCreditPack(params: {
   userId: string;
@@ -154,6 +156,66 @@ describe('reverseStoreCreditPurchase', () => {
       amount_microdollars: -toMicrodollars(10),
       credit_category: `store-credit-refund:${KiloPassPaymentProvider.GooglePlay}:${providerTransactionId}`,
     });
+  });
+
+  it('resolves an aliased grant and records its clawback under the grant identity', async () => {
+    const user = await insertTestUser();
+    const orderId = `GPA.${crypto.randomUUID()}`;
+    const purchaseToken = `purchase-token-${crypto.randomUUID()}`;
+    const digest = googlePlayCreditProviderTransactionId({ purchaseToken });
+    await grantStoreCreditPack({
+      userId: user.id,
+      paymentProvider: KiloPassPaymentProvider.GooglePlay,
+      providerTransactionId: digest,
+      amountMicrodollars: toMicrodollars(10),
+    });
+    const [grant] = await db
+      .select({ id: credit_transactions.id })
+      .from(credit_transactions)
+      .where(
+        eq(
+          credit_transactions.stripe_payment_id,
+          storeCreditPaymentId(KiloPassPaymentProvider.GooglePlay, digest)
+        )
+      );
+    await recordStoreCreditPurchaseAliases(db, {
+      paymentProvider: KiloPassPaymentProvider.GooglePlay,
+      providerTransactionIds: [orderId],
+      creditTransactionId: grant.id,
+    });
+
+    const result = await db.transaction(tx =>
+      reverseStoreCreditPurchase(tx, {
+        paymentProvider: KiloPassPaymentProvider.GooglePlay,
+        providerTransactionId: orderId,
+        refundedMilliunits: STORE_FULL_MILLIUNITS,
+      })
+    );
+
+    expect(result.reversed).toBe(true);
+    expect(result.amountMicrodollars).toBe(toMicrodollars(10));
+    expect(await userBalance(user.id)).toBe(0);
+    const reversal = await db.query.credit_transactions.findFirst({
+      where: eq(credit_transactions.id, result.creditTransactionId ?? ''),
+    });
+    expect(reversal).toMatchObject({
+      amount_microdollars: -toMicrodollars(10),
+      credit_category: `store-credit-refund:${KiloPassPaymentProvider.GooglePlay}:${digest}`,
+    });
+
+    const replay = await db.transaction(tx =>
+      reverseStoreCreditPurchase(tx, {
+        paymentProvider: KiloPassPaymentProvider.GooglePlay,
+        providerTransactionId: digest,
+        refundedMilliunits: STORE_FULL_MILLIUNITS,
+      })
+    );
+    expect(replay).toMatchObject({
+      reversed: false,
+      creditTransactionId: result.creditTransactionId,
+      amountMicrodollars: 0,
+    });
+    expect(await userBalance(user.id)).toBe(0);
   });
 
   it('reverses only the refunded share of a prorated refund', async () => {
@@ -569,6 +631,27 @@ describe('findEffectiveStoreCreditRefundEvent', () => {
         providerTransactionIds: [providerTransactionId],
       })
     ).resolves.toEqual({ eventId, notificationType: NotificationTypeV2.REFUND });
+  });
+
+  it('matches a Google Play refund by the token digest when the event carries only the order id and token', async () => {
+    const orderId = `GPA.${crypto.randomUUID()}`;
+    const purchaseToken = `purchase-token-${crypto.randomUUID()}`;
+    const digest = googlePlayCreditProviderTransactionId({ purchaseToken });
+    const eventId = await insertStoreEvent({
+      paymentProvider: KiloPassPaymentProvider.GooglePlay,
+      notificationType: 'voided_purchase',
+      providerTransactionId: orderId,
+      providerSubscriptionId: purchaseToken,
+      signedDate: 1_777_700_000_000,
+      processedAt: new Date().toISOString(),
+    });
+
+    await expect(
+      findEffectiveStoreCreditRefundEvent(db, {
+        paymentProvider: KiloPassPaymentProvider.GooglePlay,
+        providerTransactionIds: [digest],
+      })
+    ).resolves.toEqual({ eventId, notificationType: 'voided_purchase' });
   });
 
   it('reports no refund once a reversal the store signed later is processed', async () => {

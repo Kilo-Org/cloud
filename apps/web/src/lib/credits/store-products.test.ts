@@ -10,6 +10,7 @@ import {
   getStoreCreditProductByAppleProductId,
   getStoreCreditProductByGoogleProductId,
   storeCreditPaymentId,
+  storeCreditProviderTransactionIdFromPaymentId,
 } from './store-products';
 
 jest.mock('@kilocode/web-shared/lib/paidCreditPolicy.server', () => ({
@@ -105,5 +106,23 @@ describe('storeCreditPaymentId', () => {
     expect(storeCreditPaymentId(KiloPassPaymentProvider.GooglePlay, 'GPA.1234')).toBe(
       'store-credit:google_play:GPA.1234'
     );
+  });
+
+  it('extracts the provider transaction id from a matching payment id', () => {
+    expect(
+      storeCreditProviderTransactionIdFromPaymentId(
+        KiloPassPaymentProvider.GooglePlay,
+        'store-credit:google_play:GPA.1234'
+      )
+    ).toBe('GPA.1234');
+    expect(
+      storeCreditProviderTransactionIdFromPaymentId(
+        KiloPassPaymentProvider.GooglePlay,
+        'store-credit:app_store:tx-1'
+      )
+    ).toBeNull();
+    expect(
+      storeCreditProviderTransactionIdFromPaymentId(KiloPassPaymentProvider.AppStore, 'ch_123')
+    ).toBeNull();
   });
 });

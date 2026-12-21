@@ -32,6 +32,7 @@ import {
   reverseStoreCreditPurchase,
   STORE_FULL_MILLIUNITS,
 } from './store-refund';
+import { storeCreditPaymentId } from './store-products';
 import { googlePlayCreditProviderTransactionId } from './store-verifier';
 import type { ValidatedStoreCreditPurchase } from './store-verifier';
 
@@ -449,6 +450,78 @@ describe('first store credit email delivery', () => {
     await dispatchStoreCreditWebTipEmails({ now: NOW, sendEmail });
     expect(sendEmail).not.toHaveBeenCalled();
     expect(await markersFor(user.id)).toEqual([]);
+  });
+
+  it('suppresses a Google order-id purchase refunded before any clawback was written', async () => {
+    const orderId = `GPA.${crypto.randomUUID()}`;
+    const purchaseToken = `test-token-${crypto.randomUUID()}`;
+    const { user, purchase } = await grant({
+      purchaseFields: {
+        paymentProvider: KiloPassPaymentProvider.GooglePlay,
+        productId: 'credits_usd10',
+        providerTransactionId: orderId,
+        googlePlayPurchaseToken: purchaseToken,
+      },
+    });
+    await refundEvent(purchase, {
+      notificationType: 'voided_purchase',
+      providerTransactionId: orderId,
+      providerSubscriptionId: purchaseToken,
+    });
+    const sendEmail = recordingSender();
+    await dispatchStoreCreditWebTipEmails({ now: NOW, sendEmail });
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(await markersFor(user.id)).toHaveLength(1);
+  });
+
+  it('suppresses a refunded Google digest purchase whose clawback debit is zero', async () => {
+    const purchaseToken = `test-token-${crypto.randomUUID()}`;
+    const digest = googlePlayCreditProviderTransactionId({ purchaseToken });
+    const { user, purchase } = await grant({
+      purchaseFields: {
+        paymentProvider: KiloPassPaymentProvider.GooglePlay,
+        productId: 'credits_usd10',
+        providerTransactionId: digest,
+        googlePlayPurchaseToken: purchaseToken,
+      },
+    });
+    await db
+      .update(credit_transactions)
+      .set({
+        expiry_date: '2020-01-01T00:00:00.000Z',
+        expiration_baseline_microdollars_used: 0,
+        paid_credit_policy: 'one_year',
+        credit_source: 'google_play',
+      })
+      .where(
+        eq(
+          credit_transactions.stripe_payment_id,
+          storeCreditPaymentId(KiloPassPaymentProvider.GooglePlay, digest)
+        )
+      );
+    const reversal = await db.transaction(tx =>
+      reverseStoreCreditPurchase(tx, {
+        paymentProvider: KiloPassPaymentProvider.GooglePlay,
+        providerTransactionId: digest,
+        refundedMilliunits: STORE_FULL_MILLIUNITS,
+      })
+    );
+    expect(reversal).toMatchObject({ reversed: true, amountMicrodollars: 0 });
+    const [clawback] = await db
+      .select()
+      .from(credit_transactions)
+      .where(eq(credit_transactions.id, reversal.creditTransactionId ?? ''));
+    expect(clawback?.amount_microdollars).toBe(0);
+
+    await refundEvent(purchase, {
+      notificationType: 'voided_purchase',
+      providerTransactionId: `GPA.${crypto.randomUUID()}`,
+      providerSubscriptionId: purchaseToken,
+    });
+    const sendEmail = recordingSender();
+    await dispatchStoreCreditWebTipEmails({ now: NOW, sendEmail });
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(await markersFor(user.id)).toHaveLength(1);
   });
 
   it.each(['blocked', 'refunded', 'web_purchase'])(

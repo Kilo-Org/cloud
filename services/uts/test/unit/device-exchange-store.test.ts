@@ -3,7 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import type { DeviceExchangeInput } from '../../src/signin/store';
 import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
-import { exchangeDeviceCode } from '../../src/signin/device/exchange-store';
+import {
+  effectiveDeviceSessionSso,
+  exchangeDeviceCode,
+} from '../../src/signin/device/exchange-store';
 import { fakeDatabase, type Query, type QueryResponder } from '../fake-database-support';
 
 const CODE_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
@@ -798,6 +801,71 @@ describe('device code exchange store', () => {
     expect(queries.some(isGrantUpdate)).toBe(false);
   });
 
+  it('does not let a live organization authority mask an unavailable session connection authority', () => {
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    const authority: OrgAuthorityAnswer = {
+      kind: 'member',
+      organization: { id: orgId, name: 'Org', role: 'member', ssoEnforcement: 'off' },
+      sso: {
+        kind: 'ok',
+        appOrganizationId: orgId,
+        orgName: 'Org',
+        workosOrganizationId: 'workos_org_1',
+        workosConnectionIds: ['conn_live'],
+        workosConnectionId: 'conn_live',
+        verifiedDomains: [],
+        enforcement: 'optional',
+      },
+    };
+    expect(effectiveDeviceSessionSso({ kind: 'unavailable' }, authority)).toEqual({
+      kind: 'unavailable',
+    });
+  });
+
+  it('retries an org-bound exchange when the session connection authority is unavailable alongside a live organization authority', async () => {
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    const authority: OrgAuthorityAnswer = {
+      kind: 'member',
+      organization: { id: orgId, name: 'Org', role: 'member', ssoEnforcement: 'off' },
+      sso: {
+        kind: 'ok',
+        appOrganizationId: orgId,
+        orgName: 'Org',
+        workosOrganizationId: 'workos_org_1',
+        workosConnectionIds: ['conn_live'],
+        workosConnectionId: 'conn_live',
+        verifiedDomains: [],
+        enforcement: 'optional',
+      },
+    };
+    const { db, queries } = database(query => {
+      if (isDevicePoll(query))
+        return pollRows({ status: 'approved', accountId: 'acct-1', jkt: Buffer.from(JKT) });
+      if (isAdvisoryShared(query)) return [];
+      if (isDeviceLockedSelect(query))
+        return lockedRows({
+          status: 'approved',
+          accountId: 'acct-1',
+          jkt: Buffer.from(JKT),
+          scopes: ['kilo-api:permission-policy.read'],
+          orgId,
+          selectedSsoConnection: 'conn_live',
+          selectedSsoOrganization: 'workos_org_1',
+        });
+      if (isProofInsert(query)) return [['proof-1']];
+      if (isSubjectUnrevokedSelect(query)) return [['acct-1']];
+      if (isAccountStatusSelect(query)) return [['active']];
+      return undefined;
+    });
+    await expect(
+      exchangeDeviceCode(db, { ...input, firstParty }, authority, undefined, {
+        kind: 'unavailable',
+      })
+    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+    expect(queries.some(isDeviceUpdate)).toBe(false);
+    expect(queries.some(isGrantUpdate)).toBe(false);
+  });
+
   it('uses the organization’s live authority when the session connection authority is absent', async () => {
     const orgId = '11111111-1111-4111-8111-111111111111';
     const sso = {
@@ -864,6 +932,94 @@ describe('device code exchange store', () => {
             null,
             'conn_disabled',
             'workos_org_1',
+            'org_sso_1',
+            'activation_1',
+          ],
+        ];
+      if (isSubjectUnrevokedSelect(query)) return [['acct-1']];
+      return undefined;
+    });
+    await expect(
+      exchangeDeviceCode(db, input, authority, undefined, { kind: 'absent' })
+    ).resolves.toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+    expect(queries.some(isDeviceUpdate)).toBe(false);
+    expect(
+      queries.some(query =>
+        query.text.toLowerCase().includes('insert into "uts"."third_party_refresh_tokens"')
+      )
+    ).toBe(false);
+  });
+
+  it('retries an org-bound third-party exchange when the organization authority is unavailable and the session authority is absent', async () => {
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    const { db, queries } = database(query => {
+      if (isDevicePoll(query)) return pollRows({ status: 'approved', accountId: 'acct-1' });
+      if (isAdvisoryShared(query)) return [];
+      if (isDeviceLockedSelect(query))
+        return lockedRows({ status: 'approved', accountId: 'acct-1' });
+      if (isIssuanceLimit(query)) return [{ allowed: true }];
+      if (isThirdPartyFamilyLock(query))
+        return [
+          [
+            'acct-1',
+            orgId,
+            ['kilo-mcp:catalog.read'],
+            '2026-01-01T00:00:00.000Z',
+            ['device_grant'],
+            null,
+            'conn_live',
+            'workos_org_1',
+            'org_sso_1',
+            'activation_1',
+          ],
+        ];
+      if (isSubjectUnrevokedSelect(query)) return [['acct-1']];
+      return undefined;
+    });
+    await expect(
+      exchangeDeviceCode(db, input, { kind: 'unavailable' }, undefined, { kind: 'absent' })
+    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+    expect(queries.some(isDeviceUpdate)).toBe(false);
+    expect(
+      queries.some(query =>
+        query.text.toLowerCase().includes('insert into "uts"."third_party_refresh_tokens"')
+      )
+    ).toBe(false);
+  });
+
+  it('rejects a cross-organization optional-SSO third-party family whose originating connection is disabled before exchange', async () => {
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    const authority: OrgAuthorityAnswer = {
+      kind: 'member',
+      organization: { id: orgId, name: 'Org', role: 'member', ssoEnforcement: 'optional' },
+      sso: {
+        kind: 'ok',
+        appOrganizationId: orgId,
+        orgName: 'Org',
+        workosOrganizationId: 'workos_target',
+        workosConnectionIds: ['conn_target'],
+        workosConnectionId: 'conn_target',
+        verifiedDomains: [],
+        enforcement: 'optional',
+      },
+    };
+    const { db, queries } = database(query => {
+      if (isDevicePoll(query)) return pollRows({ status: 'approved', accountId: 'acct-1' });
+      if (isAdvisoryShared(query)) return [];
+      if (isDeviceLockedSelect(query))
+        return lockedRows({ status: 'approved', accountId: 'acct-1' });
+      if (isIssuanceLimit(query)) return [{ allowed: true }];
+      if (isThirdPartyFamilyLock(query))
+        return [
+          [
+            'acct-1',
+            orgId,
+            ['kilo-mcp:catalog.read'],
+            '2026-01-01T00:00:00.000Z',
+            ['device_grant'],
+            null,
+            'conn_origin',
+            'workos_origin',
             'org_sso_1',
             'activation_1',
           ],

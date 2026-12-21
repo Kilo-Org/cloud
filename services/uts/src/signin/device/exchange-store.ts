@@ -758,6 +758,9 @@ async function exchangeThirdPartyDeviceCode(
     }
   }
   if (orgId !== null) {
+    // Resolve the organization's requirement first so an unavailable authority surfaces as a
+    // retryable failure instead of a terminal invalid_grant through the connection check.
+    const requirement = selectedOrgSsoRequirement(authority);
     // The authorization-code contract stores the activation on the code; a device family carries
     // the browser session that approved it instead, so re-check that same session's SSO proof
     // against the organization's current connection (the join is activation-bound).
@@ -769,7 +772,6 @@ async function exchangeThirdPartyDeviceCode(
     ) {
       return { outcome: 'invalid_grant', feedEntries: [] };
     }
-    const requirement = selectedOrgSsoRequirement(authority);
     if (
       requirement === 'not_member' ||
       (requirement === 'required' &&

@@ -150,7 +150,8 @@ verification finish, including on prep or upload failures. Verify a single selec
 source attachment before resuming. Old queues stay inactive and intact.
 
 To return to global, **retain the helper and deployment workflow** and restore
-only the four source/DLQ references for that environment:
+only the four source/DLQ references for that environment using the canonical
+identities in `packages/worker-utils/src/usage-queue-topology.json`:
 
 - Production: `usage-ingest-processing` / `usage-ingest-processing-dlq` at top-level.
 
@@ -166,9 +167,12 @@ A full PR revert or older source without production-capable reconciliation does
 mode/capacity and any later processing/drain ownership; receipt mode is not an
 accounting rollback once processing has been enabled separately.
 
-Update log queue-field filters and GraphQL/queue backlog/DLQ IDs for the selected
-pair, including o11y's `DEAD_LETTER_QUEUE_NAME` (see the
-[dead-letter alert](README.md#dead-letter-alert)); distinguish global/EU during
-transition and restore global targets on rollback.
+Queue identities, the production selection and the hedge shape live once in
+`packages/worker-utils/src/usage-queue-topology.json`. o11y alert targets and queue
+preparation derive from it, and the committed `wrangler.jsonc` and tests must match
+the canonical production selection (see the [dead-letter alert](README.md#dead-letter-alert)).
+For a routing rollback, restore the selected pair references in `wrangler.jsonc` and
+update the canonical production selection (or the selected pair) so alerts and
+preparation follow the deployed queue; distinguish global/EU during transition.
 EU jurisdiction restricts queue data location, not Worker placement or measured
 latency. See [Cloudflare's jurisdiction contract](https://developers.cloudflare.com/queues/configuration/data-location/).

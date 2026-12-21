@@ -22,7 +22,12 @@ import { isMainThread, parentPort, Worker } from 'node:worker_threads';
 import { load } from 'js-yaml';
 
 import externalWorkloads from '../services/sts/test/repo/external-workloads.json' with { type: 'json' };
+import usageQueueTopology from '../packages/worker-utils/src/usage-queue-topology.json' with { type: 'json' };
 import { jsoncToJson } from './jsonc.mjs';
+
+const usageQueueProcessingPairs = usageQueueTopology.queues.processing;
+const usageQueueEuSource = usageQueueProcessingPairs.eu.source;
+const usageQueueGlobalSource = usageQueueProcessingPairs.global.source;
 
 function workflow(name) {
   return load(readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
@@ -589,7 +594,7 @@ test('selected source prepares queues and rejects retired relay sources before d
                           ? 'test-eu'
                           : scenario === 'renamed-failure'
                             ? 'usage-ingest-renamed'
-                            : 'usage-ingest-processing',
+                            : usageQueueGlobalSource,
                       },
                     ],
                   },
@@ -721,10 +726,10 @@ test('production EU preparation, rollback and historical source use the selected
                 {
                   binding: 'USAGE_INGEST_QUEUE',
                   queue: eu
-                    ? 'usage-ingest-processing-eu'
+                    ? usageQueueEuSource
                     : scenario === 'renamed-invalid'
                       ? 'usage-ingest-renamed'
-                      : 'usage-ingest-processing',
+                      : usageQueueGlobalSource,
                 },
               ],
             },

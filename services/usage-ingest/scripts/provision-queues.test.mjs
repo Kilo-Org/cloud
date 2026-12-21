@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import test, { describe } from 'node:test';
+import topology from '../../../packages/worker-utils/src/usage-queue-topology.json' with { type: 'json' };
 import { experimental_readRawConfig } from 'wrangler';
 import { prepareQueues } from './provision-queues.mjs';
 
@@ -27,9 +28,21 @@ const defaultSettings = {
 };
 const configPath = new URL('../wrangler.jsonc', import.meta.url).pathname;
 
+const processingPairs = topology.queues.processing;
+const globalPair = processingPairs.global;
+const euPair = processingPairs.eu;
+const taggedPair = topology.queues.tagged[topology.production.tagged];
+const worker = topology.workerName;
+const globalSource = globalPair.source;
+const globalDlq = globalPair.deadLetter;
+const source = euPair.source;
+const dlq = euPair.deadLetter;
+const enkryptSource = taggedPair.source;
+const enkryptDlq = taggedPair.deadLetter;
+
 // Queue names outside the tagged pair, which shared-pair scenarios start with already prepared.
 function sharedNames(f) {
-  return [...f.queues.keys()].filter(name => !name.startsWith('usage-ingest-enkrypt'));
+  return [...f.queues.keys()].filter(name => name !== enkryptSource && name !== enkryptDlq);
 }
 
 // The shape before the dedicated Enkrypt pair, which earlier revisions deploy.
@@ -37,7 +50,7 @@ function withoutEnkrypt(queues) {
   return {
     ...queues,
     producers: queues.producers.filter(p => !p.binding.startsWith('USAGE_INGEST_ENKRYPT_')),
-    consumers: queues.consumers.filter(c => !c.queue.startsWith('usage-ingest-enkrypt')),
+    consumers: queues.consumers.filter(c => c.queue !== enkryptSource),
   };
 }
 
@@ -66,14 +79,6 @@ async function createFixture(
   environment,
   { hedged = false, enkrypt = true, seedTagged = true } = {}
 ) {
-  const suffix = '';
-  const globalSource = `usage-ingest-processing${suffix}`;
-  const globalDlq = `usage-ingest-processing-dlq${suffix}`;
-  const source = `${globalSource}-eu`;
-  const dlq = `${globalDlq}-eu`;
-  const enkryptSource = `usage-ingest-enkrypt${suffix}-eu`;
-  const enkryptDlq = `usage-ingest-enkrypt-dlq${suffix}-eu`;
-  const worker = `usage-ingest${suffix}`;
   const owned = { type: 'worker', script: worker, consumer_id: 'c'.repeat(32) };
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'eu-queues-')));
   mkdirSync(join(directory, 'scripts'));
@@ -317,12 +322,6 @@ async function createFixture(
 
 for (const environment of ['production'])
   describe(environment, { concurrency: true }, () => {
-    const suffix = '';
-    const globalSource = `usage-ingest-processing${suffix}`;
-    const globalDlq = `usage-ingest-processing-dlq${suffix}`;
-    const source = `${globalSource}-eu`;
-    const dlq = `${globalDlq}-eu`;
-    const worker = `usage-ingest${suffix}`;
     const owned = { type: 'worker', script: worker, consumer_id: 'c'.repeat(32) };
     const fixture = (t, existing) => createFixture(t, existing, environment);
 
@@ -1055,8 +1054,6 @@ for (const environment of ['production'])
     });
 
     describe('dedicated tagged queue (Enkrypt and Exa fallback)', { concurrency: true }, () => {
-      const enkryptSource = `usage-ingest-enkrypt${suffix}-eu`;
-      const enkryptDlq = `usage-ingest-enkrypt-dlq${suffix}-eu`;
       const committed = (t, existing) =>
         createFixture(t, existing, environment, { hedged: true, seedTagged: false });
       const writes = f => f.calls.filter(c => c.method !== 'GET');
@@ -1466,8 +1463,8 @@ for (const environment of ['production'])
         [
           'Enkrypt queue without the EU suffix',
           s => {
-            enkryptProducer(s).queue = `usage-ingest-enkrypt${suffix}`;
-            enkryptConsumerOf(s).queue = `usage-ingest-enkrypt${suffix}`;
+            enkryptProducer(s).queue = 'usage-ingest-enkrypt';
+            enkryptConsumerOf(s).queue = 'usage-ingest-enkrypt';
           },
         ],
         [

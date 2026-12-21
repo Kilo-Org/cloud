@@ -707,13 +707,15 @@ queue's `usage-ingest-processing-dlq`, and the dedicated tagged queue's
 retry; its backlog is the authoritative signal.
 
 o11y finds each queue by exact name on each run (`DEAD_LETTER_QUEUE_NAMES` in
-`services/o11y/src/alerting/dead-letter-queue.ts`), then calls the Queues metrics
-API, using its existing `O11Y_CF_CONTAINERS_API_TOKEN` with Queues Read. Each DLQ
-has its own alert state and cooldown, and a failed lookup of one does not skip the
-other. Tests in this service and usage-ingest fail if any watched name drifts
-from `dead_letter_queue` in `services/*/wrangler.jsonc`, or if an unconsumed
-production DLQ is added without being watched. On an EU/global routing rollback, change the
-shared DLQ in both places; the tagged pair stays in EU, so
+`services/o11y/src/alerting/dead-letter-queue.ts`), deriving the usage-ingest names
+from the canonical topology in `packages/worker-utils/src/usage-queue-topology.json`,
+then calls the Queues metrics API, using its existing `O11Y_CF_CONTAINERS_API_TOKEN`
+with Queues Read. Each DLQ has its own alert state and cooldown, and a failed lookup
+of one does not skip the other. Tests in this service and usage-ingest fail if any
+watched name drifts from the canonical topology or from `dead_letter_queue` in
+`services/*/wrangler.jsonc`, or if an unconsumed production DLQ is added without
+being watched. On an EU/global routing rollback, update the canonical production
+selection and `wrangler.jsonc`; the tagged pair stays in EU, so
 `ENKRYPT_DEAD_LETTER_QUEUE_NAME` stays unchanged.
 
 It alerts when the backlog rises above the lowest backlog seen since the last

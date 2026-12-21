@@ -1,4 +1,13 @@
 import { fileURLToPath } from 'node:url';
+import {
+  USAGE_INGEST_HEDGE_QUEUE_DLQ_NAME,
+  USAGE_INGEST_HEDGE_QUEUE_NAME,
+  USAGE_INGEST_MAIN_QUEUE_DLQ_NAME,
+  USAGE_INGEST_MAIN_QUEUE_NAME,
+  USAGE_INGEST_TAGGED_QUEUE_DLQ_NAME,
+  USAGE_INGEST_TAGGED_QUEUE_NAME,
+  USAGE_INGEST_WORKER_NAME,
+} from '@kilocode/worker-utils';
 import { describe, expect, it } from 'vitest';
 import { unstable_readConfig } from 'wrangler';
 
@@ -30,5 +39,25 @@ describe('usage-ingest wrangler.jsonc ingress', () => {
     expect(() => unstable_readConfig({ config, env: 'staging' })).toThrow(
       'No environment found in configuration with name "staging".'
     );
+  });
+
+  it('declares the canonical production queue topology and hedge shape', () => {
+    const production = unstable_readConfig({ config });
+
+    expect(production.name).toBe(USAGE_INGEST_WORKER_NAME);
+    expect(production.queues?.producers).toEqual([
+      { binding: 'USAGE_INGEST_QUEUE', queue: USAGE_INGEST_MAIN_QUEUE_NAME },
+      { binding: 'USAGE_INGEST_DLQ', queue: USAGE_INGEST_MAIN_QUEUE_DLQ_NAME },
+      { binding: 'USAGE_INGEST_HEDGE_QUEUE', queue: USAGE_INGEST_HEDGE_QUEUE_NAME },
+      { binding: 'USAGE_INGEST_ENKRYPT_QUEUE', queue: USAGE_INGEST_TAGGED_QUEUE_NAME },
+      { binding: 'USAGE_INGEST_ENKRYPT_DLQ', queue: USAGE_INGEST_TAGGED_QUEUE_DLQ_NAME },
+    ]);
+    expect(
+      production.queues?.consumers?.map(consumer => [consumer.queue, consumer.dead_letter_queue])
+    ).toEqual([
+      [USAGE_INGEST_MAIN_QUEUE_NAME, USAGE_INGEST_MAIN_QUEUE_DLQ_NAME],
+      [USAGE_INGEST_HEDGE_QUEUE_NAME, USAGE_INGEST_HEDGE_QUEUE_DLQ_NAME],
+      [USAGE_INGEST_TAGGED_QUEUE_NAME, USAGE_INGEST_TAGGED_QUEUE_DLQ_NAME],
+    ]);
   });
 });

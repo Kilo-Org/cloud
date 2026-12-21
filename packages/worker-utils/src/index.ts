@@ -320,6 +320,23 @@ export type {
 
 export { SCRAM_VERIFIER_PATTERN, randomPostgresPassword, scramVerifier } from './postgres-scram.js';
 
+export {
+  USAGE_QUEUE_TOPOLOGY,
+  USAGE_INGEST_WORKER_NAME,
+  USAGE_INGEST_PROCESSING_QUEUE_PAIRS,
+  USAGE_INGEST_TAGGED_QUEUE_PAIRS,
+  USAGE_INGEST_PRODUCTION_PROCESSING_PAIR,
+  USAGE_INGEST_PRODUCTION_HEDGE_PAIR,
+  USAGE_INGEST_PRODUCTION_TAGGED_PAIR,
+  USAGE_INGEST_MAIN_QUEUE_NAME,
+  USAGE_INGEST_MAIN_QUEUE_DLQ_NAME,
+  USAGE_INGEST_HEDGE_QUEUE_NAME,
+  USAGE_INGEST_HEDGE_QUEUE_DLQ_NAME,
+  USAGE_INGEST_TAGGED_QUEUE_NAME,
+  USAGE_INGEST_TAGGED_QUEUE_DLQ_NAME,
+} from './usage-queue-topology.js';
+export type { UsageQueuePair, UsageQueueTopology } from './usage-queue-topology.js';
+
 export { serveFavicon } from './serve-favicon.js';
 
 export * from './audit-outbox.js';

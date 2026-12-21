@@ -1,6 +1,19 @@
+import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { experimental_readRawConfig } from 'wrangler';
+
+const topology = JSON.parse(
+  readFileSync(
+    new URL('./usage-queue-topology.json', import.meta.resolve('@kilocode/worker-utils')),
+    'utf8'
+  )
+);
+const processingPairs = topology.queues.processing;
+const euPair = processingPairs.eu;
+const globalPair = processingPairs.global;
+const taggedPair = topology.queues.tagged[topology.production.tagged];
+const canonicalWorker = topology.workerName;
 
 export const supportedEnvironments = ['production'];
 
@@ -25,15 +38,16 @@ export async function prepareQueues(
     config: configPath,
   });
   const selected = config;
-  const suffix = '';
-  const globalSource = `usage-ingest-processing${suffix}`;
-  const globalDlq = `usage-ingest-processing-dlq${suffix}`;
-  const euSource = `${globalSource}-eu`;
-  const euDlq = `${globalDlq}-eu`;
+  // The canonical topology owns every queue identity and the production selection/hedge shape.
+  // Preparation still accepts compatible historical and rollback configurations built from them.
+  const globalSource = globalPair.source;
+  const globalDlq = globalPair.deadLetter;
+  const euSource = euPair.source;
+  const euDlq = euPair.deadLetter;
   // The dedicated tagged pair carries Enkrypt usage and Exa fallback usage; its names and
   // bindings predate Exa joining it.
-  const enkryptSource = `usage-ingest-enkrypt${suffix}-eu`;
-  const enkryptDlq = `usage-ingest-enkrypt-dlq${suffix}-eu`;
+  const enkryptSource = taggedPair.source;
+  const enkryptDlq = taggedPair.deadLetter;
   const worker = selected?.name;
   const producers = selected?.queues?.producers;
   const consumers = selected?.queues?.consumers;
@@ -79,7 +93,7 @@ export async function prepareQueues(
     !sameMembers(consumers, expectedConsumers, c =>
       JSON.stringify([c?.queue, c?.dead_letter_queue])
     ) ||
-    worker !== `usage-ingest${suffix}` ||
+    worker !== canonicalWorker ||
     !/^[a-f0-9]{32}$/.test(config.account_id)
   )
     throw configError();
@@ -262,7 +276,7 @@ export async function prepareQueues(
   };
   // Validate each selected slot before changing the old attachment.
   for (const group of queueGroups) await verifyConsumer(group.existing[1]);
-  const obsolete = hedged ? undefined : await find(eu ? globalSource : `${globalSource}-eu`);
+  const obsolete = hedged ? undefined : await find(eu ? globalSource : euSource);
   const consumer = await verifyConsumer(obsolete);
   // The API does not document whether PATCH keeps omitted settings, so resend them all.
   const retainDlqMessages = async (queue, name) => {

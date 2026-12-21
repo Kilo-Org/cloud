@@ -1,7 +1,16 @@
-import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import {
+  USAGE_INGEST_MAIN_QUEUE_DLQ_NAME,
+  USAGE_INGEST_MAIN_QUEUE_NAME,
+  USAGE_INGEST_TAGGED_QUEUE_DLQ_NAME,
+  USAGE_INGEST_TAGGED_QUEUE_NAME,
+} from '@kilocode/worker-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { unstable_readConfig } from 'wrangler';
+import {
+  DEAD_LETTER_QUEUE_NAME,
+  ENKRYPT_DEAD_LETTER_QUEUE_NAME,
+} from '../../o11y/src/alerting/dead-letter-queue';
 import worker from './index';
 import type { Env } from './publish-usage';
 import { usage } from './usage.test-fixture';
@@ -210,34 +219,26 @@ describe('dead-letter alert wiring', () => {
   });
 
   it('is watched by the o11y dead-letter alert under the production DLQ name', () => {
-    const alertConfig = readFileSync(
-      fileURLToPath(new URL('../../o11y/src/alerting/dead-letter-queue.ts', import.meta.url).href),
-      'utf8'
-    );
-    const watched = /\bDEAD_LETTER_QUEUE_NAME = '([^']+)'/.exec(alertConfig)?.[1];
     const source = (production.queues.producers ?? []).find(
       ({ binding }: { binding: string }) => binding === 'USAGE_INGEST_QUEUE'
     )?.queue;
     const consumer = (production.queues.consumers ?? []).find(
       ({ queue }: { queue: string }) => queue === source
     );
-    expect(source).toBe('usage-ingest-processing-eu');
-    expect(watched).toBe(consumer?.dead_letter_queue);
+    expect(source).toBe(USAGE_INGEST_MAIN_QUEUE_NAME);
+    expect(DEAD_LETTER_QUEUE_NAME).toBe(USAGE_INGEST_MAIN_QUEUE_DLQ_NAME);
+    expect(DEAD_LETTER_QUEUE_NAME).toBe(consumer?.dead_letter_queue);
   });
 
   it('is watched by the o11y dead-letter alert under the production Enkrypt DLQ name', () => {
-    const alertConfig = readFileSync(
-      fileURLToPath(new URL('../../o11y/src/alerting/dead-letter-queue.ts', import.meta.url).href),
-      'utf8'
-    );
-    const watched = /ENKRYPT_DEAD_LETTER_QUEUE_NAME = '([^']+)'/.exec(alertConfig)?.[1];
     const source = (production.queues.producers ?? []).find(
       ({ binding }: { binding: string }) => binding === 'USAGE_INGEST_ENKRYPT_QUEUE'
     )?.queue;
     const consumer = (production.queues.consumers ?? []).find(
       ({ queue }: { queue: string }) => queue === source
     );
-    expect(source).toBe('usage-ingest-enkrypt-eu');
-    expect(watched).toBe(consumer?.dead_letter_queue);
+    expect(source).toBe(USAGE_INGEST_TAGGED_QUEUE_NAME);
+    expect(ENKRYPT_DEAD_LETTER_QUEUE_NAME).toBe(USAGE_INGEST_TAGGED_QUEUE_DLQ_NAME);
+    expect(ENKRYPT_DEAD_LETTER_QUEUE_NAME).toBe(consumer?.dead_letter_queue);
   });
 });

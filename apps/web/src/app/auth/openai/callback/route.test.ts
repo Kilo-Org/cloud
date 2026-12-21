@@ -18,7 +18,29 @@ jest.mock('@kilocode/web-shared/lib/tokens', () => ({
   readNextAuthSecret: jest.fn(async () => 'openai-proof-test-secret'),
 }));
 
+const mockWithLegacyBrowserAttempt = jest.fn<
+  Promise<Response>,
+  Parameters<typeof WithLegacyBrowserAttempt>
+>(async (_request, _path, handle) =>
+  handle(
+    {
+      id: '00000000-0000-4000-8000-000000000002',
+      provider: 'openai',
+      returnPath: '/byok',
+      mode: 'link',
+    },
+    true
+  )
+);
+
+jest.mock('@/lib/auth/legacy-browser-attempt', () => ({
+  ...jest.requireActual('@/lib/auth/legacy-browser-attempt'),
+  withLegacyBrowserAttempt: (...args: Parameters<typeof WithLegacyBrowserAttempt>) =>
+    mockWithLegacyBrowserAttempt(...args),
+}));
+
 import { NextRequest } from 'next/server';
+import type { withLegacyBrowserAttempt as WithLegacyBrowserAttempt } from '@/lib/auth/legacy-browser-attempt';
 import {
   AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE,
   claimAfterSignInAttributionProofUser,
@@ -71,6 +93,29 @@ describe('GET /auth/openai/callback', () => {
     // `context.params.nextauth`; without them the delegated call takes its
     // legacy API-handler path, which cannot read a NextRequest at all.
     await expect(forwardedContext()?.params).resolves.toEqual({ nextauth: ['callback', 'openai'] });
+  });
+
+  test('forwards only the shared allowlisted callback parameters', async () => {
+    mockGetUserFromSession.mockResolvedValue(null);
+    delete process.env.VERCEL;
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    const request = new NextRequest(
+      `${CALLBACK_URL}?code=the-code&state=the-state&iss=issuer&error=denied&error_description=why&extra=drop-me`
+    );
+
+    await GET(request, {});
+
+    const forwarded = forwardedRequest()?.nextUrl.searchParams;
+    expect([...(forwarded?.keys() ?? [])]).toEqual([
+      'code',
+      'state',
+      'iss',
+      'error',
+      'error_description',
+    ]);
+    expect(forwarded?.get('extra')).toBeNull();
   });
 
   test('redirects a callback error to BYOK when a session exists', async () => {

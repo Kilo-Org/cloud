@@ -14,6 +14,7 @@ import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser
 import { withAfterSignInAttributionProof } from '@/lib/auth/after-sign-in-attribution-proof-response';
 import { handleStandaloneOpenAiConnectCallback } from '@/lib/auth/openai/connect-callback';
 import { isMatchingStandaloneOpenAiConnectCallback } from '@/lib/auth/openai/connect-oauth';
+import { UTS_OPENAI_WEB_CONNECT_CALLBACK_PARAMS } from '@kilocode/uts-contracts';
 import { NextRequest, NextResponse } from 'next/server';
 
 /**
@@ -65,14 +66,17 @@ const NEXT_AUTH_SIGNIN_PATH = '/api/auth/signin';
  */
 const DEFAULT_CALLBACK_FAILURE_CODE = 'OAuthCallback';
 
+const ALLOWED_CALLBACK_PARAMS: ReadonlySet<string> = new Set(
+  UTS_OPENAI_WEB_CONNECT_CALLBACK_PARAMS
+);
+
 async function scopedCallback(request: NextRequest): Promise<Response> {
   if (request.nextUrl.pathname !== OPENAI_REDIRECT_PATH)
     return browserSessionResponse({ status: 503 });
   const url = request.nextUrl.clone();
   url.pathname = NEXT_AUTH_CALLBACK_PATH;
   for (const key of new Set(url.searchParams.keys())) {
-    if (!['code', 'state', 'iss', 'error', 'error_description'].includes(key))
-      url.searchParams.delete(key);
+    if (!ALLOWED_CALLBACK_PARAMS.has(key)) url.searchParams.delete(key);
   }
   const rewritten = new NextRequest(url, request);
   return withAfterSignInAttributionProof(request, () =>

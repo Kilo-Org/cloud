@@ -909,6 +909,74 @@ describe('isolate denial buffer', () => {
     });
   });
 
+  it('keeps flood-refusal adds O(1) without scanning pending', async () => {
+    const subject = buffer();
+    const namedDenial: Denial = {
+      ...replayed('named-0-0'),
+      actor: 'named-actor-0',
+    };
+    for (let actor = 0; actor < 10; actor += 1) {
+      for (let index = 0; index < 5; index += 1) {
+        await subject.add({
+          ...replayed(`named-${actor}-${index}`),
+          actor: `named-actor-${actor}`,
+        });
+      }
+    }
+    const bucketDenial = (actor: string): Denial => ({
+      channel: 'http',
+      reason: 'unknown_workload',
+      actor,
+      claims: {},
+    });
+    for (let index = 0; index < MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE; index += 1) {
+      await subject.add(bucketDenial(`bucket-actor-${index}`));
+    }
+    // The 21st actor creates the bucket's actor-less row, which is now already sent.
+    await subject.add(bucketDenial('bucket-first-collapsed'));
+
+    const mapPrototype = Map.prototype as any;
+    const originalIterator = mapPrototype[Symbol.iterator];
+    const originalValues = mapPrototype.values;
+    const originalEntries = mapPrototype.entries;
+    let steps = 0;
+    const counting = (iterator: Iterator<unknown>) => ({
+      next() {
+        steps += 1;
+        return iterator.next();
+      },
+      [Symbol.iterator]() {
+        return this;
+      },
+    });
+    try {
+      mapPrototype[Symbol.iterator] = function (this: Map<unknown, unknown>) {
+        return counting(originalIterator.call(this));
+      };
+      mapPrototype.values = function (this: Map<unknown, unknown>) {
+        return counting(originalValues.call(this));
+      };
+      mapPrototype.entries = function (this: Map<unknown, unknown>) {
+        return counting(originalEntries.call(this));
+      };
+
+      // A repeated named denial must not scan pending to count this actor's named rows.
+      steps = 0;
+      expect(subject.add(namedDenial)).toBeNull();
+      expect(steps).toBe(0);
+
+      // A distinct actor flooding an already-collapsed bucket routes directly to the
+      // actor-less row without scanning pending for the bucket's per-actor rows.
+      steps = 0;
+      expect(subject.add(bucketDenial('bucket-late-actor'))).toBeNull();
+      expect(steps).toBe(0);
+    } finally {
+      mapPrototype[Symbol.iterator] = originalIterator;
+      mapPrototype.values = originalValues;
+      mapPrototype.entries = originalEntries;
+    }
+  });
+
   it('saturates accumulated denial counts at 1,000,000 instead of poisoning the buffer', async () => {
     const subject = buffer();
     subject.fail(true);

@@ -11,9 +11,13 @@ import type { NetworkContext } from './store';
  */
 
 const CfSchema = z.looseObject({
-  asn: z.number().int().positive().optional(),
-  country: z.string().optional(),
-  city: z.string().optional(),
+  asn: z.number().int().positive().optional().catch(undefined),
+  country: z
+    .string()
+    .regex(/^[A-Z]{2}$/)
+    .optional()
+    .catch(undefined),
+  city: z.string().min(1).max(128).optional().catch(undefined),
 });
 
 /** At most the 512 characters a session row keeps. */
@@ -21,8 +25,6 @@ const MAX_USER_AGENT_LENGTH = 512;
 
 export function requestNetwork(request: Request): NetworkContext {
   const cf = CfSchema.safeParse(request.cf).data;
-  const country = cf?.country;
-  const city = cf?.city;
   const userAgent = request.headers.get('User-Agent');
   return {
     userAgent:
@@ -33,8 +35,8 @@ export function requestNetwork(request: Request): NetworkContext {
       ClientAddressSchema.safeParse(request.headers.get('CF-Connecting-IP')).data
     ),
     asn: cf?.asn ?? null,
-    country: country !== undefined && /^[A-Z]{2}$/.test(country) ? country : null,
-    city: city !== undefined && city.length > 0 && city.length <= 128 ? city : null,
+    country: cf?.country ?? null,
+    city: cf?.city ?? null,
   };
 }
 

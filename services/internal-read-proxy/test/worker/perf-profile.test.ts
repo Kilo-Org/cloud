@@ -331,7 +331,9 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       true
     );
     expect(
-      parsed.profiles.every(profile => profile.frames[0]?.file === 'apps/example/src/[email]/route.ts')
+      parsed.profiles.every(
+        profile => profile.frames[0]?.file === 'apps/example/src/[email]/route.ts'
+      )
     ).toBe(true);
     expect(result.text).not.toContain(SENTRY_TOKEN);
     expect(result.text).not.toContain(SYNTHETIC_TOKEN_FRAGMENT);
@@ -461,9 +463,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     expect(result.status).toBe(503);
     expect(bodies.length).toBeGreaterThan(0);
     expect(
-      bodies.every(
-        body => body.namespace_id === 'Namespace123' && body.actor_id === actorId
-      )
+      bodies.every(body => body.namespace_id === 'Namespace123' && body.actor_id === actorId)
     ).toBe(true);
   });
 

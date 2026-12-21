@@ -154,9 +154,9 @@ describe('perf-profile internal read proxy contracts', () => {
         traces: [{ traceId: 'trace-1', spans: [SPAN] }],
       }).success
     ).toBe(true);
-    expect(
-      InternalReadProxyPprofResultSchema.safeParse({ status: 'not_configured' }).success
-    ).toBe(true);
+    expect(InternalReadProxyPprofResultSchema.safeParse({ status: 'not_configured' }).success).toBe(
+      true
+    );
     expect(
       InternalReadProxyTraceWaterfallResultSchema.safeParse({
         status: 'unavailable',
@@ -276,7 +276,8 @@ describe('perf-profile internal read proxy contracts', () => {
           operation,
           requestSha256: 'a'.repeat(64),
           requestLength: 80,
-          requestPreview: 'cloudflare.pprof repo=Kilo-Org/cloud surface=perf-profile-cloud window=7d',
+          requestPreview:
+            'cloudflare.pprof repo=Kilo-Org/cloud surface=perf-profile-cloud window=7d',
           target: 'cloudflare-pprof',
         },
       },

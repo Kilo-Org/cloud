@@ -228,7 +228,12 @@ function pickValueIndex(
   const preferences =
     kind === 'cpu'
       ? [/^cpu(?:\/|$)/, /^samples(?:\/|$)/, /^time(?:\/|$)/]
-      : [/^alloc_space(?:\/|$)/, /^inuse_space(?:\/|$)/, /^alloc_objects(?:\/|$)/, /^bytes(?:\/|$)/];
+      : [
+          /^alloc_space(?:\/|$)/,
+          /^inuse_space(?:\/|$)/,
+          /^alloc_objects(?:\/|$)/,
+          /^bytes(?:\/|$)/,
+        ];
   for (const preference of preferences) {
     const index = names.findIndex(name => preference.test(name));
     if (index !== -1) return index;
@@ -385,7 +390,8 @@ function decodeProfile(
       const rawWeight = sample.values[valueIndex] ?? 0n;
       if (rawWeight <= 0n) continue;
       const weight = Number(rawWeight);
-      if (!Number.isFinite(weight) || weight < 0) throw new PprofDecodeError('invalid sample value');
+      if (!Number.isFinite(weight) || weight < 0)
+        throw new PprofDecodeError('invalid sample value');
       totalValue += weight;
       if (!Number.isFinite(totalValue)) throw new PprofDecodeError('total value overflow');
 
@@ -409,8 +415,7 @@ function decodeProfile(
               const symbol = truncate(redact(rawSymbol), MAX_SYMBOL_CHARS) || 'unknown';
               const rawFile = fn.filename === 0 ? '' : stringAt(fn.filename);
               const file = rawFile.length === 0 ? undefined : normalizeFile(rawFile, redact);
-              functionProjection =
-                file === undefined ? { symbol } : { file, symbol };
+              functionProjection = file === undefined ? { symbol } : { file, symbol };
               functionProjections.set(functionKey, functionProjection);
             }
             const lineNumber = Number(line.line);
@@ -419,9 +424,7 @@ function decodeProfile(
                 ? lineNumber
                 : undefined;
             projected = {
-              ...(functionProjection.file === undefined
-                ? {}
-                : { file: functionProjection.file }),
+              ...(functionProjection.file === undefined ? {} : { file: functionProjection.file }),
               ...(lineValue === undefined ? {} : { line: lineValue }),
               symbol: functionProjection.symbol,
             };
@@ -477,11 +480,7 @@ function decodeProfile(
     let capturedAt: string | undefined;
     if (timeNanos > 0n) {
       const ms = Number(timeNanos / 1_000_000n);
-      if (
-        Number.isSafeInteger(ms) &&
-        ms >= MIN_CAPTURED_AT_MS &&
-        ms <= MAX_CAPTURED_AT_MS
-      ) {
+      if (Number.isSafeInteger(ms) && ms >= MIN_CAPTURED_AT_MS && ms <= MAX_CAPTURED_AT_MS) {
         capturedAt = new Date(ms).toISOString();
       }
     }

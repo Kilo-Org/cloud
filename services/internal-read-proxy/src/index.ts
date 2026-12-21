@@ -171,10 +171,7 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
     },
   ]),
   ...(
-    [
-      INTERNAL_READ_PROXY_PATHS.cloudflarePprof,
-      INTERNAL_READ_PROXY_PATHS.tracesWaterfall,
-    ] as const
+    [INTERNAL_READ_PROXY_PATHS.cloudflarePprof, INTERNAL_READ_PROXY_PATHS.tracesWaterfall] as const
   ).map((path): readonly [string, WorkloadDataRoute] => [
     path,
     {

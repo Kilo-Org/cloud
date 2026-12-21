@@ -161,11 +161,7 @@ async function capturePprofProfile(args: {
           const error = mapUpstreamStatus(response.status, response.headers.get('Retry-After'));
           return { error, ok: false, skippable: isSkippableWorkerError(error) };
         }
-        const read = await readBoundedResponse(
-          response,
-          MAX_PPROF_UPSTREAM_BYTES,
-          args.deadlineMs
-        );
+        const read = await readBoundedResponse(response, MAX_PPROF_UPSTREAM_BYTES, args.deadlineMs);
         if (!read.ok) {
           const error: InternalReadProxyServiceError =
             signal.aborted || read.kind === 'timeout'
@@ -303,14 +299,8 @@ export async function connectCloudflarePprof(
   };
 }
 
-function sentrySpansUrl(args: {
-  end: Date;
-  projectId: string;
-  start: Date;
-}): URL {
-  const url = new URL(
-    `${SENTRY_API_BASE}/organizations/${encodeURIComponent(SENTRY_ORG)}/events/`
-  );
+function sentrySpansUrl(args: { end: Date; projectId: string; start: Date }): URL {
+  const url = new URL(`${SENTRY_API_BASE}/organizations/${encodeURIComponent(SENTRY_ORG)}/events/`);
   url.searchParams.set('dataset', 'spans');
   url.searchParams.set('project', args.projectId);
   url.searchParams.set('start', args.start.toISOString());

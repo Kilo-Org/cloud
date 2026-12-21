@@ -85,7 +85,8 @@ export const InternalReadProxyCloudflarePprofRequestSchema = z
     });
   });
 export const InternalReadProxyPprofRequestSchema = InternalReadProxyCloudflarePprofRequestSchema;
-export const InternalReadProxyTraceWaterfallRequestSchema = InternalReadProxyPerfProfileRequestSchema;
+export const InternalReadProxyTraceWaterfallRequestSchema =
+  InternalReadProxyPerfProfileRequestSchema;
 export type InternalReadProxyCloudflarePprofRequest = z.infer<
   typeof InternalReadProxyCloudflarePprofRequestSchema
 >;
@@ -121,7 +122,10 @@ export type InternalReadProxyPprofProfile = z.infer<typeof InternalReadProxyPpro
 
 export const InternalReadProxyPprofFlamegraphSchema = z
   .strictObject({
-    profiles: z.array(InternalReadProxyPprofProfileSchema).max(PERF_PROFILE_MAX_PROFILES).readonly(),
+    profiles: z
+      .array(InternalReadProxyPprofProfileSchema)
+      .max(PERF_PROFILE_MAX_PROFILES)
+      .readonly(),
   })
   .readonly();
 export type InternalReadProxyPprofFlamegraph = z.infer<
@@ -158,9 +162,7 @@ export const InternalReadProxyTraceWaterfallSchema = z
       .readonly(),
   })
   .readonly();
-export type InternalReadProxyTraceWaterfall = z.infer<
-  typeof InternalReadProxyTraceWaterfallSchema
->;
+export type InternalReadProxyTraceWaterfall = z.infer<typeof InternalReadProxyTraceWaterfallSchema>;
 
 const OkBase = {
   status: z.literal('ok'),
@@ -170,10 +172,7 @@ const OkBase = {
 
 export const InternalReadProxyPprofOkResultSchema = z.strictObject({
   ...OkBase,
-  profiles: z
-    .array(InternalReadProxyPprofProfileSchema)
-    .max(PERF_PROFILE_MAX_PROFILES)
-    .readonly(),
+  profiles: z.array(InternalReadProxyPprofProfileSchema).max(PERF_PROFILE_MAX_PROFILES).readonly(),
 });
 export type InternalReadProxyPprofOkResult = z.infer<typeof InternalReadProxyPprofOkResultSchema>;
 

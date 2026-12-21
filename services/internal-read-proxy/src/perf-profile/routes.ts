@@ -53,8 +53,7 @@ export function perfProfileRoutes(
         invalidBodyMessage: 'invalid Cloudflare pprof body',
         buildAuditMetadata: body =>
           perfProfileAuditMetadata('cloudflare.pprof', 'cloudflare-pprof', body),
-        connect: (env, deps, body, waitUntil) =>
-          connectCloudflarePprof(env, deps, waitUntil, body),
+        connect: (env, deps, body, waitUntil) => connectCloudflarePprof(env, deps, waitUntil, body),
       }),
     ],
     [

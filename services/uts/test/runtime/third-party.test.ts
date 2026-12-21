@@ -7,6 +7,7 @@ import {
   KILO_MCP_CATALOG_CONSENT_TEXT,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   TokenResponseSchema,
   UTS_GRANT_TYPES,
   UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
@@ -122,6 +123,25 @@ function fakeStore(implementation: Partial<ThirdPartyStore> = {}) {
     // the pre-existing stale tests assume, and let the no-passkey test override it.
     hasPasskey: recorded('hasPasskey', calls, implementation.hasPasskey ?? (async () => true)),
     readConsentView: async input => {
+      const reusableConsentId =
+        input.reusableConsent === undefined
+          ? undefined
+          : await store.findConsent({
+              accountId: input.accountId,
+              clientId: input.clientId,
+              orgId: input.reusableConsent.orgId,
+              scopes: input.scopes,
+              ...(input.resources !== undefined && { resources: input.resources }),
+            });
+      if (reusableConsentId) {
+        return {
+          organizations: [],
+          hasFreshGateStepUp: false,
+          hasPasskey: undefined,
+          exactConsentedOrganizations: undefined,
+          reusableConsentId,
+        };
+      }
       const organizations = input.organizations
         ? await store.consentOrganizations(input.accountId, input.clientId)
         : [];
@@ -147,7 +167,13 @@ function fakeStore(implementation: Partial<ThirdPartyStore> = {}) {
             input.resources
           )
         : undefined;
-      return { organizations, hasFreshGateStepUp, hasPasskey, exactConsentedOrganizations };
+      return {
+        organizations,
+        hasFreshGateStepUp,
+        hasPasskey,
+        exactConsentedOrganizations,
+        ...(reusableConsentId !== undefined && { reusableConsentId: null }),
+      };
     },
     grantConsent: recorded('grantConsent', calls, implementation.grantConsent),
     listConsents: recorded('listConsents', calls, implementation.listConsents),
@@ -159,7 +185,7 @@ function fakeStore(implementation: Partial<ThirdPartyStore> = {}) {
     ),
   };
   const access: ThirdPartyAccess = work => work(store);
-  return { access, calls };
+  return { access, calls, store };
 }
 
 const activeClient = (fresh: boolean): Extract<CachedClient, { status: 'active' }> => ({
@@ -1811,6 +1837,87 @@ describe('the consent screen', () => {
     expect(shownHtml).toContain('Registered at <code>client.example.com</code>');
   });
 
+  it('requests the reusable consent in the single consent view read on GET', async () => {
+    const fake = fakeStore({
+      findConsent: async () => null,
+      consentOrganizations: async () => [
+        { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name: 'Acme', lastConsented: false },
+      ],
+    });
+    const reads: Parameters<ThirdPartyStore['readConsentView']>[0][] = [];
+    const access: ThirdPartyAccess = work =>
+      work({
+        ...fake.store,
+        readConsentView: async input => {
+          reads.push(input);
+          return await fake.store.readConsentView(input);
+        },
+      });
+    const result = await step(access)(new Request(authorizeUrl), pending, session);
+    expect(result.status).toBe('interaction');
+    expect(reads).toHaveLength(1);
+    expect(reads[0]?.reusableConsent).toEqual({ orgId: null });
+    expect(fake.calls.map(call => call.method)).toEqual(['findConsent', 'consentOrganizations']);
+  });
+
+  it('approves a reusable consent from the single consent view read without loading organizations', async () => {
+    const fake = fakeStore({ findConsent: async () => CONSENT_ID });
+    const reads: Parameters<ThirdPartyStore['readConsentView']>[0][] = [];
+    const access: ThirdPartyAccess = work =>
+      work({
+        ...fake.store,
+        readConsentView: async input => {
+          reads.push(input);
+          return await fake.store.readConsentView(input);
+        },
+      });
+    const result = await step(access)(new Request(authorizeUrl), pending, session);
+    expect(result).toMatchObject({
+      status: 'approved',
+      approval: { consentId: CONSENT_ID },
+    });
+    expect(reads).toHaveLength(1);
+    expect(reads[0]?.reusableConsent).toEqual({ orgId: null });
+    expect(fake.calls.map(call => call.method)).toEqual(['findConsent']);
+  });
+
+  it('keeps findConsent for the selected-organization scope instead of using the view reusable lookup', async () => {
+    const orgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const selected: PendingAuthorization = {
+      ...pending,
+      scopes: [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE],
+      orgHint: orgId,
+    };
+    const fake = fakeStore({ findConsent: async () => CONSENT_ID });
+    const access: ThirdPartyAccess = work =>
+      work({
+        ...fake.store,
+        readConsentView: async () => {
+          throw new Error('selected-organization consent must use findConsent');
+        },
+      });
+    const result = await step(access)(new Request(authorizeUrl), selected, session);
+    expect(result).toMatchObject({
+      status: 'approved',
+      approval: { consentId: CONSENT_ID, orgId },
+    });
+    expect(fake.calls).toEqual([
+      {
+        method: 'findConsent',
+        input: {
+          accountId: session.accountId,
+          clientId: CLIENT_ID,
+          orgId,
+          scopes: [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE],
+          selectedOrganizationBrowser: {
+            sessionId: session.sessionId,
+            authTime: session.authTime,
+          },
+        },
+      },
+    ]);
+  });
+
   it('shows a loopback client with a consent the confirm page on GET too, and approves only its same-origin POST', async () => {
     const store = fakeStore({ findConsent: async () => CONSENT_ID });
     const loopback: PendingAuthorization = {
@@ -2892,6 +2999,37 @@ describe('the apps page', () => {
     const html = await after.text();
     expect(html).toContain('Access withdrawn');
     expect(html).not.toContain(REGISTERED_ID);
+  });
+
+  it('overlaps publishing withdrawn families with loading the refreshed app list', async () => {
+    const entries = [entry()];
+    const publishGate = Promise.withResolvers<'published'>();
+    const listingGate = Promise.withResolvers<ReturnType<typeof accountConsents>>();
+    const publishStarted = Promise.withResolvers<void>();
+    const listingStarted = Promise.withResolvers<void>();
+    const store = fakeStore({
+      withdrawConsent: async () => ({
+        outcome: 'withdrawn',
+        remainingForClient: 0,
+        endedFamilies: 1,
+        feedEntries: entries,
+      }),
+      listConsents: async () => {
+        listingStarted.resolve();
+        return await listingGate.promise;
+      },
+    });
+    const publish = async () => {
+      publishStarted.resolve();
+      return await publishGate.promise;
+    };
+    const pending = handleAppsPage(withdrawPost(CONSENT_ID), { ...deps(store.access), publish });
+    await Promise.all([publishStarted.promise, listingStarted.promise]);
+    publishGate.resolve('published');
+    listingGate.resolve(accountConsents([]));
+    const page = await pending;
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain('Access withdrawn');
   });
 
   it('withdraws a consent, publishes its families feed entries, then lists the rest', async () => {

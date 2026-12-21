@@ -23,6 +23,19 @@ The usage wire contract lives in `@kilocode/usage-contracts`. Import it directly
   `next` and `@sentry/nextjs` instances as `apps/web`. Two instances of `next`
   break request-scoped APIs such as `headers()`.
 
+## AI gateway request compatibility
+
+Accept unknown request fields by default for forward compatibility: SDKs and
+providers can add options before the gateway knows about them. Validate the
+fields the gateway relies on. On proxy paths, preserve other fields, including
+nested ones, when forwarding. For example, `src/lib/ai-gateway/provider-privacy.ts`
+validates selected `provider` options but forwards the original object with
+policy overrides so parsing does not silently strip new options.
+
+Keep stricter checks local to the contract that needs them, such as isolated
+inference or bounded spending. An upstream provider may still reject a field
+the gateway accepts.
+
 ## AI gateway database and Redis access
 
 AI gateway handlers (`src/lib/ai-gateway/**` and everything they call) also run

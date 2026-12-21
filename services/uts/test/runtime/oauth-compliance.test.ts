@@ -296,7 +296,12 @@ describe('OAuth 2.1 standards compliance', () => {
         code: randomCredential(),
         code_verifier: VERIFIER,
       }),
-      oauthDeps(grants.access)
+      oauthDeps(grants.access, {
+        sign: async (_grantId, claims) => ({
+          status: 'signed',
+          tokens: claims.map(() => 'signed-access-token'),
+        }),
+      })
     );
     expect(tokenResp.status).toBe(200);
     expect((grants.calls[1].input as ExchangeCodeInput).redirectUri).toBeNull();

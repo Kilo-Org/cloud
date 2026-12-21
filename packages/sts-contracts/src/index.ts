@@ -22,5 +22,6 @@ export * from './internal-read-proxy-r2';
 export * from './internal-read-proxy-sentry';
 export * from './internal-read-proxy-billing';
 export * from './internal-read-proxy-posthog';
+export * from './internal-read-proxy-perf-profile';
 export * from './internal-read-proxy-pylon';
 export * from './uts-verification';

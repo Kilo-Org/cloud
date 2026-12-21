@@ -12,12 +12,14 @@ import {
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
   STS_INTERNAL_READ_PROXY_BILLING_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+  STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ,
   STS_INTERNAL_READ_PROXY_POSTHOG_READ,
   STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   UTS_STAFF_AUTHORIZATION_HEADER,
   isInternalReadProxyServiceEnabled,
+  isInternalReadProxyWorkloadOnlyService,
   type InternalReadProxyKnownService,
   type InternalReadProxyManageResult,
   type InternalReadProxyTokenSummary,
@@ -77,7 +79,7 @@ const LEDGER_UNAVAILABLE: InternalReadProxyManageResult = {
 };
 
 type WorkloadDataRoute = Readonly<{
-  service: 'axiom' | 'billing' | 'db' | 'posthog' | 'pylon' | 'sentry';
+  service: 'axiom' | 'billing' | 'db' | 'perf-profile' | 'posthog' | 'pylon' | 'sentry';
   scope: string;
   workloads: readonly string[];
 }>;
@@ -165,6 +167,16 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
     {
       service: 'pylon',
       scope: STS_INTERNAL_READ_PROXY_PYLON_READ.scope,
+      workloads: KWF_SCANNER_ONLY,
+    },
+  ]),
+  ...(
+    [INTERNAL_READ_PROXY_PATHS.cloudflarePprof, INTERNAL_READ_PROXY_PATHS.tracesWaterfall] as const
+  ).map((path): readonly [string, WorkloadDataRoute] => [
+    path,
+    {
+      service: 'perf-profile',
+      scope: STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ.scope,
       workloads: KWF_SCANNER_ONLY,
     },
   ]),
@@ -601,7 +613,11 @@ export async function handleRequest(
 
   // --- Data-plane routes (`Bearer kilo_irp_<service>_...`, or STS workload JWT on admitted routes) ---
   const route = findRoute(url.pathname);
-  if (route !== undefined && isInternalReadProxyServiceEnabled(route.service)) {
+  if (
+    route !== undefined &&
+    (isInternalReadProxyServiceEnabled(route.service) ||
+      isInternalReadProxyWorkloadOnlyService(route.service))
+  ) {
     const { service, operation } = route;
     const rawToken = extractBearer(request, 'authorization');
     // STS workload branch: a non-`kilo_irp_` bearer reaches workload verification ONLY on routes
@@ -820,6 +836,9 @@ export async function handleRequest(
           }
         },
       });
+    }
+    if (isInternalReadProxyWorkloadOnlyService(service)) {
+      return jsonResponse({ status: 'unauthorized' }, 401);
     }
     if (
       rawToken === null ||

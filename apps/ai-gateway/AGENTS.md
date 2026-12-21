@@ -30,6 +30,10 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
   `apps/web` `maxDuration` and `withRestTiming` usage, with route patterns that
   match this app's paths. Import them as `@kilocode/web-shared/…`; see
   `packages/web-shared/AGENTS.md`.
+- AI gateway requests generally accept unknown fields by design. This keeps
+  newer SDKs and provider APIs working without a gateway update. Follow the
+  [request compatibility guidance](../../packages/web-shared/AGENTS.md#ai-gateway-request-compatibility)
+  when changing validation or forwarding.
 - Callers authenticate by bearer token only. `next.config.mjs` inlines
   `KILO_BROWSER_SESSIONS=disabled` at build time, so the shared auth code never
   reads the NextAuth session cookie here: a request without a bearer is

@@ -43,8 +43,8 @@ function hasCallbackTokenSecret(secret: string | null | undefined): secret is st
   return typeof secret === 'string' && secret.trim().length > 0;
 }
 
-// Keep production writers on v1 until all rollback targets accept both versions.
-export const deriveCallbackToken = mint.bind(null, 'v1');
+// Step 2 writer flip: emit v2. (HMAC-SHA-384); verifiers still accept legacy v1 during drain.
+export const deriveCallbackToken = mint.bind(null, 'v2');
 export const deriveCallbackTokenV2 = mint.bind(null, 'v2');
 
 async function mint(version: Version, params: CallbackTokenParams): Promise<string> {

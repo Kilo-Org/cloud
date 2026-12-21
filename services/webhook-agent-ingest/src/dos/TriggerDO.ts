@@ -58,6 +58,8 @@ import { computeNextCronTime } from '../util/cron';
 export type { ProcessStatus, RequestUpdates } from '../db/types';
 
 const terminalRequestStatuses = ['success', 'failed'] as const;
+// Printable visible ASCII (0x21-0x7e), 1-256 chars; rejects blank, whitespace, and control chars.
+const IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7e]{1,256}$/;
 
 export const TriggerConfig = z.object({
   triggerId: z.string(),
@@ -197,6 +199,7 @@ type UpdateConfigInput = {
 
 export class TriggerDO extends DurableObject<Env> {
   private db;
+  private readonly pendingEnqueues = new Map<string, Promise<boolean>>();
 
   /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
   static {
@@ -787,16 +790,21 @@ export class TriggerDO extends DurableObject<Env> {
       return { success: false, error: 'Payload too large' };
     }
 
-    const rawIdempotencyKey =
-      request.headers['idempotency-key'] ?? request.headers['Idempotency-Key'];
-    const trimmedIdempotencyKey = rawIdempotencyKey?.trim();
-    if (trimmedIdempotencyKey !== undefined && trimmedIdempotencyKey.length > 256) {
-      return { success: false, error: 'Invalid Idempotency-Key header' };
+    // Never read Idempotency-Key when the trigger configured that same header for webhook auth,
+    // which would otherwise persist the raw shared secret and collapse unrelated deliveries.
+    const authUsesIdempotencyHeader =
+      storedWebhookAuth !== null && storedWebhookAuth.header.toLowerCase() === 'idempotency-key';
+    const rawIdempotencyKey = authUsesIdempotencyHeader
+      ? undefined
+      : (request.headers['idempotency-key'] ?? request.headers['Idempotency-Key']);
+    let idempotencyKey: string | null = null;
+    if (rawIdempotencyKey !== undefined) {
+      const trimmedIdempotencyKey = rawIdempotencyKey.trim();
+      if (!IDEMPOTENCY_KEY_PATTERN.test(trimmedIdempotencyKey)) {
+        return { success: false, error: 'Invalid Idempotency-Key header' };
+      }
+      idempotencyKey = trimmedIdempotencyKey;
     }
-    const idempotencyKey =
-      trimmedIdempotencyKey !== undefined && trimmedIdempotencyKey.length > 0
-        ? trimmedIdempotencyKey
-        : null;
 
     if (config.bodySchema) {
       const validation = validateWebhookBody(config.bodySchema, request.body);
@@ -827,6 +835,16 @@ export class TriggerDO extends DurableObject<Env> {
         .limit(1)
         .get();
       if (existing !== undefined) {
+        const pendingEnqueue = this.pendingEnqueues.get(existing.id);
+        if (pendingEnqueue !== undefined) {
+          const enqueued = await pendingEnqueue;
+          if (this.wasDeletedSince(generation)) {
+            return { success: false, error: 'Trigger not configured or inactive' };
+          }
+          if (!enqueued) {
+            return { success: false, error: 'Failed to queue request for processing' };
+          }
+        }
         logger.info('Webhook request deduplicated', {
           requestId: existing.id,
           existingStatus: existing.processStatus,
@@ -896,11 +914,15 @@ export class TriggerDO extends DurableObject<Env> {
       requestId,
     };
 
+    const enqueueDeferred = Promise.withResolvers<boolean>();
+    this.pendingEnqueues.set(requestId, enqueueDeferred.promise);
     try {
       await enqueueWebhookDelivery(this.env.WEBHOOK_DELIVERY_QUEUE, message);
+      enqueueDeferred.resolve(true);
     } catch (enqueueError) {
       // A delete during the send wiped the row this branch would mark failed.
       if (this.wasDeletedSince(generation)) {
+        enqueueDeferred.resolve(false);
         return { success: false, error: 'Trigger not configured or inactive' };
       }
       logger.error('Failed to enqueue webhook delivery, marking request as failed', {
@@ -918,7 +940,10 @@ export class TriggerDO extends DurableObject<Env> {
         .where(eq(requestsTable.id, requestId))
         .run();
 
+      enqueueDeferred.resolve(false);
       return { success: false, error: 'Failed to queue request for processing' };
+    } finally {
+      this.pendingEnqueues.delete(requestId);
     }
 
     // The trigger can go away while the delivery is queued; it must not be reported as captured.

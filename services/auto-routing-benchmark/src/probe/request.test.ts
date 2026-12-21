@@ -6,7 +6,10 @@ import type { ProbeTranscript } from '../datasets/probe-transcripts';
 import { comparableBody } from './body-compare';
 import { probeEndpoint, probeFamily, probePromptId } from './family';
 import {
+  PROBE_MODEL_PLACEHOLDER,
   PROBE_TEMPLATES,
+  PROBE_TODAY_PLACEHOLDER,
+  PROBE_TOOLS_PLACEHOLDER,
   ProbeEffortSchema,
   ProbeTemplatesSchema,
   mergeProbeTemplates,
@@ -87,14 +90,14 @@ describe('probe request builder', () => {
       const transcript = transcriptOf(capture);
       const built = probeRequestBody({
         template,
-        model: '{{MODEL_ID}}',
+        model: PROBE_MODEL_PLACEHOLDER,
         description: capture.description ?? null,
         effort: capture.effort,
         transcript,
         cutAfterStep: transcript.session.steps.length,
-        today: '{{TODAY}}',
+        today: PROBE_TODAY_PLACEHOLDER,
       });
-      expect(comparableBody({ ...built, tools: '{{TOOLS}}' })).toEqual(
+      expect(comparableBody({ ...built, tools: PROBE_TOOLS_PLACEHOLDER })).toEqual(
         comparableBody(capture.body)
       );
     }

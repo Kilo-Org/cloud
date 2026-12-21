@@ -102,6 +102,7 @@ export function probeTemplate(
 
 export const PROBE_MODEL_PLACEHOLDER = '{{MODEL_ID}}';
 export const PROBE_TODAY_PLACEHOLDER = '{{TODAY}}';
+export const PROBE_TOOLS_PLACEHOLDER = '{{TOOLS}}';
 export const PROBE_EFFORT_PLACEHOLDER = '{{EFFORT}}';
 
 function fillPrompt(text: string, model: string, today: string): string {

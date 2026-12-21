@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { assertAwsEc2Instance, createAwsEc2Client } from './aws-ec2-client';
-import { AWS_EC2_TAGS, awsEc2ByocConfigurationSchema } from './aws-ec2';
+import { AwsRequestError } from './aws-client';
+import { assertAwsEc2Instance, assertAwsEc2Ownership, createAwsEc2Client } from './aws-ec2-client';
+import {
+  AWS_EC2_TAGS,
+  awsEc2ByocConfigurationSchema,
+  type AwsEc2ByocConfiguration,
+} from './aws-ec2';
 
 const config = awsEc2ByocConfigurationSchema.parse({
   region: 'us-east-1',
@@ -22,6 +27,29 @@ const snapshotId = 'snap-0123456789abcdef0';
 const imageId = 'ami-0fedcba9876543210';
 const generation = '1f9c29e6-4414-45b7-ae8f-2955a3557567';
 const captureId = '76801a51-bcf3-43e7-95c6-2a96132bdad0';
+
+const malformedRoleArns = [
+  'arn:aws:iam::123456789012:user/customer',
+  'arn:aws:iam::123456789012:role/',
+  'arn:aws:iam::12345678901:role/customer',
+  '',
+];
+
+function configWithRoleArn(roleArn: string): AwsEc2ByocConfiguration {
+  // Bypass schema parsing to simulate a stored configuration with a malformed ARN.
+  return { ...config, roleArn } as AwsEc2ByocConfiguration;
+}
+
+async function expectAwsRequestError(action: () => Promise<unknown>, status: number, code: string) {
+  try {
+    await action();
+  } catch (error) {
+    expect(error).toBeInstanceOf(AwsRequestError);
+    expect(error).toMatchObject({ status, code });
+    return;
+  }
+  throw new Error(`Expected AwsRequestError(${status}, ${code})`);
+}
 
 function tags(values: Record<string, string>) {
   return `<tagSet>${Object.entries(values)
@@ -141,6 +169,60 @@ describe('EC2 sandbox query client', () => {
     const found = await client.describeInstance(instanceId);
     if (found === null) throw new Error('Expected the test instance');
     expect(() => assertAwsEc2Instance(found, config, captureId)).toThrow('Ec2OwnershipMismatch');
+  });
+
+  it('fails closed for malformed role ARNs and other-account instances', async () => {
+    const { client } = fixture(
+      () => `<reservationSet><item>${reservation(vm)}</item></reservationSet>`
+    );
+    const found = await client.describeInstance(instanceId);
+    if (found === null) throw new Error('Expected the test instance');
+    for (const roleArn of malformedRoleArns) {
+      await expectAwsRequestError(
+        async () => assertAwsEc2Ownership(found, configWithRoleArn(roleArn), generation),
+        422,
+        'Ec2OwnershipMismatch'
+      );
+    }
+    const mismatchedReservation = reservation(vm).replace(
+      '<ownerId>123456789012</ownerId>',
+      '<ownerId>999999999999</ownerId>'
+    );
+    const otherAccount = fixture(
+      () => `<reservationSet><item>${mismatchedReservation}</item></reservationSet>`
+    );
+    const mismatched = await otherAccount.client.describeInstance(instanceId);
+    if (mismatched === null) throw new Error('Expected the mismatched instance');
+    expect(mismatched.accountId).toBe('999999999999');
+    await expectAwsRequestError(
+      async () => assertAwsEc2Ownership(mismatched, config, generation),
+      422,
+      'Ec2OwnershipMismatch'
+    );
+  });
+
+  it('fails closed when findImage sees a malformed role ARN or another account image', async () => {
+    const response = () => `<imagesSet><item>${observedImage}</item></imagesSet>`;
+    const { client } = fixture(response);
+    for (const roleArn of malformedRoleArns) {
+      await expectAwsRequestError(
+        () => client.findImage(configWithRoleArn(roleArn), { captureId }),
+        0,
+        'InvalidEc2Response'
+      );
+    }
+    const otherAccountImage = observedImage.replace(
+      '<imageOwnerId>123456789012</imageOwnerId>',
+      '<imageOwnerId>999999999999</imageOwnerId>'
+    );
+    const { client: otherAccountClient } = fixture(
+      () => `<imagesSet><item>${otherAccountImage}</item></imagesSet>`
+    );
+    await expectAwsRequestError(
+      () => otherAccountClient.findImage(config, { captureId }),
+      0,
+      'InvalidEc2Response'
+    );
   });
 
   it('keeps the ownership proof AWS returns after terminating an instance', async () => {

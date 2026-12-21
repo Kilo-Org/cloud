@@ -15,6 +15,7 @@ export * from './rpc-result';
 export * from './db-migration-lease';
 export * from './secret-crud';
 export * from './internal-read-proxy';
+export * from './model-eval-sync';
 export * from './internal-read-proxy-secret-patterns';
 export * from './internal-read-proxy-analytics-engine';
 export * from './internal-read-proxy-axiom';

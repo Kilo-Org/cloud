@@ -1,6 +1,11 @@
 import 'server-only';
-import * as z from 'zod';
-import { STS_MODEL_EVAL_INGEST_INTERNAL_CALL } from '@kilocode/sts-contracts';
+import {
+  ModelEvalSyncErrorSchema,
+  ModelEvalSyncResultSchema,
+  type ModelEvalSyncRequest,
+  type ModelEvalSyncResult,
+  STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
+} from '@kilocode/sts-contracts';
 import { MODEL_EVAL_INGEST_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   resolveServiceSenderAuth,
@@ -13,20 +18,7 @@ import {
   withinBudget,
 } from '@/lib/bounded-service-fetch';
 
-const ModelEvalSyncResultSchema = z.object({
-  success: z.literal(true),
-  inserted: z.number().int().nonnegative(),
-  alreadyHad: z.number().int().nonnegative(),
-  cacheRecomputes: z.number().int().nonnegative(),
-  fetched: z.number().int().nonnegative(),
-});
-const ModelEvalSyncErrorSchema = z.object({ error: z.string().optional() });
-
-export type ModelEvalSyncResult = z.infer<typeof ModelEvalSyncResultSchema>;
-
-type ModelEvalSyncRequest = {
-  promotionName?: string;
-};
+export type { ModelEvalSyncRequest, ModelEvalSyncResult };
 
 /** The Worker's production origin (`services/model-eval-ingest/wrangler.jsonc`). */
 const MODEL_EVAL_INGEST_PRODUCTION_ORIGIN = 'https://model-eval-ingest.engineering-e11.workers.dev';

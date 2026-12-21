@@ -145,6 +145,24 @@ describe('sync route in production', () => {
     }
   });
 
+  it('refuses to emit a sync result that violates the shared response contract', async () => {
+    const { vars } = unstable_readConfig({ config });
+    const { worker, syncPromotionsFromBench } = await freshWorker();
+    vi.mocked(syncPromotionsFromBench).mockResolvedValueOnce({
+      ...SYNC_RESULT,
+      inserted: -1,
+    });
+    const { ctx } = executionContext();
+    const { request, fetchJwks } = signedSyncFixture();
+    try {
+      await expect(
+        worker.fetch(request('web'), { ...renderEnv(), ...vars }, ctx)
+      ).rejects.toThrow();
+    } finally {
+      fetchJwks.mockRestore();
+    }
+  });
+
   it.each([
     {
       reason: 'a Web bearer with an invalid signature',

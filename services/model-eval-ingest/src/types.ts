@@ -1,3 +1,4 @@
+import type { ModelEvalSyncResult } from '@kilocode/sts-contracts';
 import * as z from 'zod';
 
 export const PromotionRecordSchema = z.object({
@@ -83,9 +84,4 @@ export type PromotionTuple = {
   modelStatsId: string;
 };
 
-export type SyncResult = {
-  inserted: number;
-  alreadyHad: number;
-  cacheRecomputes: number;
-  fetched: number;
-};
+export type SyncResult = Omit<ModelEvalSyncResult, 'success'>;

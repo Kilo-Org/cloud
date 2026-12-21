@@ -1,3 +1,4 @@
+import { ModelEvalSyncRepullRequestSchema } from '@kilocode/sts-contracts';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { inputFieldTarget } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -68,7 +69,7 @@ export const adminModelEvalIngestRouter = createTRPCRouter({
         target: inputFieldTarget('other', 'promotionName'),
       },
     })
-    .input(z.object({ promotionName: z.string().min(1) }))
+    .input(ModelEvalSyncRepullRequestSchema)
     .mutation(async ({ input }) => {
       const result = await syncModelEvalPromotions({ promotionName: input.promotionName });
       revalidateModelStatsRoutes();

@@ -13,7 +13,14 @@ import { PREPARATION_OUTPUT_MAX_LENGTH } from './limits';
 import { PREPARATION_MAX_DETAIL_LENGTH, preparationStepSchema } from './preparation-step';
 import { mutationCursorSchema } from './cloud-conversation-schemas';
 import { sortRemoteModelCatalogProviders } from './remote-model-order';
+import {
+  SLASH_COMMAND_CATALOG_MAX_COMMANDS,
+  SLASH_COMMAND_CATALOG_MAX_HINTS,
+  SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES,
+  SLASH_COMMAND_CATALOG_MAX_STRING_LENGTH,
+} from '@kilocode/app-shared/cloud-agent';
 import type { KiloSessionId, SlashCommandCatalogStatus } from './types';
+export type { SlashCommandInfo } from './types';
 
 export * from './cloud-conversation-schemas';
 export { PREPARATION_MAX_DETAIL_LENGTH, preparationStepSchema } from './preparation-step';
@@ -378,10 +385,11 @@ export const remoteModelCatalogV1Schema = remoteModelCatalogWireV1Schema.transfo
 });
 export type RemoteModelCatalogV1 = z.output<typeof remoteModelCatalogV1Schema>;
 
-export const REMOTE_COMMAND_MAX_COMMANDS = 256;
-export const REMOTE_COMMAND_MAX_STRING_LENGTH = 2_000;
-export const REMOTE_COMMAND_MAX_HINTS = 32;
-export const REMOTE_COMMAND_CATALOG_MAX_SERIALIZED_BYTES = 512 * 1024;
+export const REMOTE_COMMAND_MAX_COMMANDS = SLASH_COMMAND_CATALOG_MAX_COMMANDS;
+export const REMOTE_COMMAND_MAX_STRING_LENGTH = SLASH_COMMAND_CATALOG_MAX_STRING_LENGTH;
+export const REMOTE_COMMAND_MAX_HINTS = SLASH_COMMAND_CATALOG_MAX_HINTS;
+export const REMOTE_COMMAND_CATALOG_MAX_SERIALIZED_BYTES =
+  SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES;
 
 export const PREPARATION_MAX_MESSAGE_LENGTH = 16_384;
 export const PREPARATION_MAX_SETUP_LOG_ENTRIES = 100;
@@ -1182,28 +1190,58 @@ export type ConnectedData = z.infer<typeof connectedDataSchema>;
  * Slash command catalog item — the trimmed `Command.Info` we get over the wire.
  * The wrapper strips `template` server-side because kilo handles substitution.
  */
-export const slashCommandInfoSchema = z.object({
+const slashCommandInfoShape = {
   name: z.string(),
   description: z.string().optional(),
   agent: z.string().optional(),
   model: z.string().optional(),
   source: z.enum(['command', 'mcp', 'skill']).optional(),
-  hints: z.array(z.string()).max(REMOTE_COMMAND_MAX_HINTS).default([]),
+  hints: z.array(z.string()).default([]),
   subtask: z.boolean().optional(),
+};
+
+const slashCommandInfoBaseSchema = z.object(slashCommandInfoShape);
+
+export const slashCommandInfoSchema = z.object({
+  ...slashCommandInfoShape,
+  hints: z.array(z.string()).max(REMOTE_COMMAND_MAX_HINTS).default([]),
 });
-export type SlashCommandInfo = z.infer<typeof slashCommandInfoSchema>;
 
 export const slashCommandCatalogStatusSchema: z.ZodType<SlashCommandCatalogStatus> = z.object({
   dropped: z.number().int().nonnegative(),
   overLimit: z.boolean(),
 });
 
-export const commandsAvailableDataSchema = z.object({
-  commands: z.array(slashCommandInfoSchema).max(REMOTE_COMMAND_MAX_COMMANDS),
+const commandsAvailableDataBaseSchema = z.object({
+  commands: z.array(slashCommandInfoBaseSchema),
   // The notice is a nicety and the catalog is essential, so a malformed status
   // is dropped instead of failing the whole event and losing the catalog.
   catalogStatus: slashCommandCatalogStatusSchema.optional().catch(undefined),
 });
+
+export const commandsAvailableDataSchema = commandsAvailableDataBaseSchema.superRefine(
+  (data, context) => {
+    // The wrapper keeps every skill row even when the skill rows alone exceed a
+    // bound, marking that catalog `overLimit`; per-catalog caps do not apply.
+    if (data.catalogStatus?.overLimit === true) return;
+    if (data.commands.length > REMOTE_COMMAND_MAX_COMMANDS) {
+      context.addIssue({
+        code: 'custom',
+        message: `Catalog cannot exceed ${REMOTE_COMMAND_MAX_COMMANDS} commands`,
+        path: ['commands'],
+      });
+    }
+    for (const [index, command] of data.commands.entries()) {
+      if (command.hints.length > REMOTE_COMMAND_MAX_HINTS) {
+        context.addIssue({
+          code: 'custom',
+          message: `Command cannot exceed ${REMOTE_COMMAND_MAX_HINTS} hints`,
+          path: ['commands', index, 'hints'],
+        });
+      }
+    }
+  }
+);
 export type CommandsAvailableData = z.infer<typeof commandsAvailableDataSchema>;
 
 export const cloudMessageQueuedDataSchema = z.object({

@@ -82,7 +82,7 @@ async function executeLink(
   if (!user) return json({ outcome: 'refused', reason: 'account_not_found' });
   if (isBlockedAccount(user)) return json({ outcome: 'refused', reason: 'account_blocked' });
 
-  const policyRefusal = await authorizeSignInMethodChange({
+  const { refusal: policyRefusal, ssoAuthority } = await authorizeSignInMethodChange({
     user,
     change: 'link',
     provider: webProvider,
@@ -152,6 +152,7 @@ async function executeLink(
           location: null,
           device: null,
         },
+        ssoAuthority,
       }
     );
   } catch (error) {

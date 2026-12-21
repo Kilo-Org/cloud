@@ -7,23 +7,13 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-child-callback';
 import { sha256Hex } from '@kilocode/worker-utils';
 import { isCanonicalMessageId } from '../session/message-id.js';
+import * as conflicts from '../session/session-conflict.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
 import { createWorkspaceCallbackSession } from '../router/handlers/session-worktree.js';
 import type { Env } from '../types.js';
 import { classifyCallbackError, type DeliveryResult } from './delivery.js';
 import { callbackResultInfo, resolveCallbackChildLineage } from './parent-session.js';
 import type { CallbackQueueJob, ExecutionCallbackPayload } from './types.js';
-
-/** Deterministic creation conflicts cannot recover through redelivery. */
-const PERMANENT_CONFLICT_MESSAGES = new Set([
-  'Callback workspace session mismatch',
-  'operation_key_reuse_mismatch',
-  'session_create_intent_conflict',
-]);
-
-function isPermanentWorkspaceCallbackError(error: unknown): boolean {
-  return error instanceof TRPCError && PERMANENT_CONFLICT_MESSAGES.has(error.message);
-}
 
 function uuidFromHex(hex: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(
@@ -123,7 +113,7 @@ export async function deliverParentWorkspaceCallback(
       runtimeAuthorization,
     });
     if (created.cloudAgentSessionId !== siblingSessionId) {
-      throw new TRPCError({ code: 'CONFLICT', message: 'Callback workspace session mismatch' });
+      throw conflicts.sessionConflict(conflicts.CALLBACK_WORKSPACE_SESSION_MISMATCH_MESSAGE);
     }
     return { type: 'success' };
   } catch (error) {
@@ -132,7 +122,7 @@ export async function deliverParentWorkspaceCallback(
       job.payload,
       attempts,
       'Parent workspace callback unavailable',
-      isPermanentWorkspaceCallbackError(error)
+      conflicts.isPermanentWorkspaceSessionConflict(error)
     );
   }
 }

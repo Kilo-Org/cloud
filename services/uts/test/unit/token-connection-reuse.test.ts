@@ -190,7 +190,6 @@ type AttestationHandlers = {
     clientIp?: string | null
   ) => ClaimPlayResult | Promise<ClaimPlayResult>;
   settle?: (input: SettleInput) => SettleOutcome;
-  reservePlayDecode?: (accountId: string, clientIp?: string | null) => boolean | Promise<boolean>;
   exempt?: (input: { environment: UtsEnvironment; codeHash: Uint8Array }) => void | Promise<void>;
 };
 
@@ -217,13 +216,6 @@ function attestationAccessFor(
           await probe(identityStore, 'settle');
           if (handlers.settle === undefined) throw new Error('unexpected settle');
           return handlers.settle(input);
-        },
-        reservePlayDecode: async (accountId, clientIp) => {
-          await probe(identityStore, 'reserve');
-          if (handlers.reservePlayDecode === undefined) {
-            throw new Error('unexpected reservePlayDecode');
-          }
-          return await handlers.reservePlayDecode(accountId, clientIp);
         },
         exempt: async input => {
           await probe(identityStore, 'exempt');

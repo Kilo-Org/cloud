@@ -1421,7 +1421,9 @@ describe('the NextAuth callback for an account link', () => {
 
     expect(mockLinkAccountToExistingUser).toHaveBeenCalledWith(
       owner.id,
-      expect.objectContaining({ provider: 'fake-login' })
+      expect.objectContaining({ provider: 'fake-login' }),
+      undefined,
+      { ssoAuthority: { status: 'not_required', domain: 'example.com' } }
     );
     expect(setsSessionCookie(response)).toBe(false);
     expect(new URL(response.headers.get('location') ?? '', 'http://localhost:3000').pathname).toBe(

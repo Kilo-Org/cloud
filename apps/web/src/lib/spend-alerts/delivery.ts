@@ -2,6 +2,7 @@ import 'server-only';
 
 import { inArray, sql } from 'drizzle-orm';
 import { organizations } from '@kilocode/db/schema';
+import type { SpendAlertRuleKind } from '@kilocode/app-shared/organizations';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { sendSpendAlertEmail } from '@kilocode/web-shared/lib/email';
 import { dispatchSpendAlertPush } from '@kilocode/web-shared/lib/notifications-worker-client';
@@ -10,7 +11,6 @@ import {
   canonicalOrganizationId,
   parseSpendAlertScopeKey,
   type SpendAlertRecipients,
-  type SpendAlertRuleKind,
   type SpendAlertScope,
 } from './settings';
 import type { SpendAlertChannel } from './sweep';

@@ -225,9 +225,10 @@ export async function storeGitLabOAuthIntegration(
       const oauthMetadata = gitLabOAuthMetadataFields(input);
       await mutateGitLabMetadataInTransaction(tx, integrationId, {
         set: {
-          webhook_secret: changedInstance
-            ? generateWebhookSecret()
-            : (currentWebhookSecret ?? generateWebhookSecret()),
+          webhook_secret:
+            changedInstance || changedAccount
+              ? generateWebhookSecret()
+              : (currentWebhookSecret ?? generateWebhookSecret()),
           auth_type: 'oauth',
           ...oauthMetadata.set,
           ...(retirement.set ?? {}),
@@ -239,7 +240,8 @@ export async function storeGitLabOAuthIntegration(
           'client_secret',
           ...retirement.delete,
           ...oauthMetadata.delete,
-          ...(changedInstance ? ['configured_webhooks', 'project_tokens'] : []),
+          ...(changedInstance || changedAccount ? ['configured_webhooks'] : []),
+          ...(changedInstance ? ['project_tokens'] : []),
         ],
       });
 

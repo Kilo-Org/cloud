@@ -87,6 +87,10 @@ const sessionRegistrationSource = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '../../src/session/session-registration.ts'
 );
+const sessionConflictSource = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../src/session/session-conflict.ts'
+);
 const contractSource = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '../../../../packages/session-ingest-contracts/src/rpc-contract.ts'
@@ -226,6 +230,7 @@ async function loadFixture(
     readFile(path.join(handlerDir, 'hosted-workspace-pull-request.ts'), 'utf8'),
     readFile(path.join(handlerDir, 'hosted-workspace-pull-request-refresh.ts'), 'utf8'),
     readFile(sessionRegistrationSource, 'utf8'),
+    readFile(sessionConflictSource, 'utf8'),
     readFile(contractSource, 'utf8'),
   ]);
   return { fixture: fixtureSchema.parse(JSON.parse(raw)), source: sources.join('\n') };
@@ -350,7 +355,7 @@ describe('hosted workspace contract fixture', () => {
     );
   });
 
-  it('keeps every documented error code in handler or contract source', async () => {
+  it('keeps every documented error code in handler, session conflict or contract source', async () => {
     const { fixture, source } = await loadFixture(4);
     for (const code of fixture.errorCodes) {
       expect(source.includes(code), `${code} must remain a literal contract code`).toBe(true);

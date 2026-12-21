@@ -97,7 +97,7 @@ jest.mock('@kilocode/web-shared/lib/blacklist-domains-config', () => ({
   isEmailBlacklisted: async () => false,
 }));
 jest.mock('@/lib/auth/sign-in-method-change', () => ({
-  isSignInMethodLinkAllowed: async () => true,
+  authorizeSignInMethodChange: async () => ({ refusal: null, ssoAuthority: null }),
 }));
 jest.mock('@/lib/auth/auth-audit', () => ({
   ...jest.requireActual('@/lib/auth/auth-audit'),
@@ -452,15 +452,14 @@ test.each([undefined, org])(
         provider: 'openai',
         provider_account_id: `${OPENAI_ISSUER}#verified-subject`,
       }),
-      ...(organizationId
-        ? [
-            expect.objectContaining({
-              beforeTx: expect.any(Function),
-              assertAuthorized: expect.any(Function),
-              afterLinkInTx: expect.any(Function),
-            }),
-          ]
-        : [])
+      organizationId
+        ? expect.objectContaining({
+            beforeTx: expect.any(Function),
+            assertAuthorized: expect.any(Function),
+            afterLinkInTx: expect.any(Function),
+          })
+        : undefined,
+      { ssoAuthority: null }
     );
     expect(connections.saveOpenAiChatGptConnection).toHaveBeenCalledWith(
       organizationId

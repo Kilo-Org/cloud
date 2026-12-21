@@ -1,4 +1,7 @@
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
+import { canonicalizeApnsDeviceToken, isValidApnsDeviceToken } from './apns-device-token';
+
+export { canonicalizeApnsDeviceToken, isValidApnsDeviceToken } from './apns-device-token';
 
 /**
  * Token-based APNs client for Live Activity start, update, and end pushes.
@@ -185,6 +188,9 @@ export function buildLiveActivityApnsRequest(
     | { event: 'end'; dismissalDateSeconds: number }
   )
 ): { url: string; headers: Record<string, string>; body: string } {
+  if (!isValidApnsDeviceToken(params.token)) {
+    throw new Error('Invalid APNs device token');
+  }
   return {
     url: `${APNS_BASE_URL}/3/device/${params.token}`,
     headers: {
@@ -269,7 +275,13 @@ export async function sendLiveActivityApns(params: {
   const fetchFn = params.fetchFn ?? fetch;
 
   const results = await Promise.allSettled(
-    params.tokens.map(async ({ token, event }) => {
+    params.tokens.map(async ({ token: storedToken, event }) => {
+      const token = canonicalizeApnsDeviceToken(storedToken);
+      if (!isValidApnsDeviceToken(token)) {
+        console.warn('Live Activity APNs send skipped: malformed device token');
+        await params.onEnded?.(token);
+        throw new Error('Invalid APNs device token');
+      }
       if (params.isCurrent && !(await params.isCurrent())) return false;
       if (event === 'end' && params.beforeEnd && !(await params.beforeEnd(token))) return false;
       const eventParams =

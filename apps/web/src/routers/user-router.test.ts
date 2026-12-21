@@ -2310,6 +2310,11 @@ describe('user router - register push token', () => {
   });
 });
 
+const apnsToken = (label: string) =>
+  Array.from(label, char => char.charCodeAt(0).toString(16).padStart(2, '0'))
+    .join('')
+    .padEnd(32, '0');
+
 describe('user router - register activity token', () => {
   let tokenUser: User;
   let otherUser: User;
@@ -2345,7 +2350,7 @@ describe('user router - register activity token', () => {
 
   it('upserts the single row when the same token re-registers with a different kind, platform, and organizationId', async () => {
     const caller = await createCallerForUser(tokenUser.id);
-    const token = 'activity-token-upsert';
+    const token = apnsToken('activity-token-upsert');
 
     await expect(
       caller.user.registerActivityToken({
@@ -2376,10 +2381,291 @@ describe('user router - register activity token', () => {
     expect(rows[0]?.organization_id).toBe('org-1');
   });
 
+  it.each(['ios_push_to_start', 'ios_activity', 'ios_session_activity'])(
+    'rejects a non-hex APNs token for %s',
+    async kind => {
+      const caller = await createCallerForUser(tokenUser.id);
+      await expect(
+        caller.user.registerActivityToken({
+          token: `../device/${apnsToken('other-token')}`,
+          kind: kind as 'ios_push_to_start' | 'ios_activity' | 'ios_session_activity',
+          platform: 'ios',
+          organizationId: null,
+          ...(kind === 'ios_session_activity' ? { sessionId: 'ses_invalid_apns' } : {}),
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      const rows = await db
+        .select()
+        .from(user_activity_tokens)
+        .where(eq(user_activity_tokens.user_id, tokenUser.id));
+      expect(rows).toHaveLength(0);
+    }
+  );
+
+  it.each([
+    { label: 'short', token: 'a'.repeat(31) },
+    { label: 'long', token: 'b'.repeat(513) },
+  ])('rejects a $label APNs token outside the allowed length', async ({ token }) => {
+    const caller = await createCallerForUser(tokenUser.id);
+    await expect(
+      caller.user.registerActivityToken({
+        token,
+        kind: 'ios_activity',
+        platform: 'ios',
+        organizationId: null,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    const rows = await db
+      .select()
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    expect(rows).toHaveLength(0);
+  });
+
+  it('accepts APNs tokens at both allowed length boundaries', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    const shortest = 'c'.repeat(32);
+    const longest = 'd'.repeat(512);
+
+    for (const token of [shortest, longest]) {
+      await caller.user.registerActivityToken({
+        token,
+        kind: 'ios_push_to_start',
+        platform: 'ios',
+        organizationId: null,
+      });
+    }
+
+    const stored = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    expect(stored.map(row => row.token).sort()).toEqual([shortest, longest].sort());
+  });
+
+  it('canonicalizes uppercase APNs tokens for registration, lookup, and unregistration', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    const token = apnsToken('canonical-token');
+
+    await caller.user.registerActivityToken({
+      token: token.toUpperCase(),
+      kind: 'ios_activity',
+      platform: 'ios',
+      organizationId: null,
+    });
+
+    const stored = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    expect(stored).toEqual([{ token }]);
+
+    const lookup = await caller.user.lookupDeliveryRegistrations({
+      activityTokens: [token.toUpperCase()],
+    });
+    expect(lookup.activity.map(row => row.token)).toEqual([token]);
+
+    await caller.user.unregisterActivityToken({ token: token.toUpperCase() });
+    const remaining = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    expect(remaining).toEqual([]);
+  });
+
+  it('matches legacy uppercase rows during lookup, registration, and unregistration', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    const token = apnsToken('legacy-uppercase-token');
+    await db.insert(user_activity_tokens).values({
+      user_id: tokenUser.id,
+      token: token.toUpperCase(),
+      kind: 'ios_activity',
+      platform: 'ios',
+      organization_id: null,
+    });
+
+    const lookup = await caller.user.lookupDeliveryRegistrations({ activityTokens: [token] });
+    expect(lookup.activity.map(row => row.token)).toEqual([token.toUpperCase()]);
+
+    await caller.user.registerActivityToken({
+      token,
+      kind: 'ios_activity',
+      platform: 'ios',
+      organizationId: null,
+    });
+    const stored = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    expect(stored).toEqual([{ token }]);
+
+    await db
+      .update(user_activity_tokens)
+      .set({ token: token.toUpperCase() })
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    await caller.user.unregisterActivityToken({ token });
+    const remaining = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    expect(remaining).toEqual([]);
+  });
+
+  it('folds a legacy spelling on registration without losing a grant-bound row', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    const token = apnsToken('grant-owned-legacy-token');
+    await db.insert(user_activity_tokens).values([
+      {
+        user_id: tokenUser.id,
+        token: token.toUpperCase(),
+        kind: 'ios_push_to_start',
+        platform: 'ios',
+        organization_id: null,
+        grant_id: 'grant-legacy-owner',
+        grant_revision: 5,
+        operation_sequence: 4,
+        updated_at: '2026-11-28T00:00:01.000Z',
+      },
+      {
+        user_id: tokenUser.id,
+        token,
+        kind: 'ios_push_to_start',
+        platform: 'ios',
+        organization_id: null,
+        operation_sequence: 99,
+        updated_at: '2026-11-28T00:00:02.000Z',
+      },
+    ]);
+
+    await caller.user.registerActivityToken({
+      token,
+      kind: 'ios_push_to_start',
+      platform: 'ios',
+      organizationId: null,
+    });
+
+    const rows = await db
+      .select()
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      token,
+      grant_id: 'grant-legacy-owner',
+      grant_revision: 5,
+      operation_sequence: 4,
+    });
+  });
+
+  it('canonicalizes non-iOS hexadecimal tokens consistently', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    const token = apnsToken('android-hex-token');
+
+    await caller.user.registerActivityToken({
+      token: token.toUpperCase(),
+      kind: 'android_ongoing',
+      platform: 'android',
+      organizationId: null,
+    });
+
+    const stored = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    expect(stored).toEqual([{ token }]);
+
+    const lookup = await caller.user.lookupDeliveryRegistrations({
+      activityTokens: [token.toUpperCase()],
+    });
+    expect(lookup.activity.map(row => row.token)).toEqual([token]);
+
+    await caller.user.unregisterActivityToken({ token: token.toUpperCase() });
+    const remaining = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    expect(remaining).toEqual([]);
+  });
+
+  it('leaves non-hex activity tokens unchanged across registration, lookup, and unregistration', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    const token = `Legacy-Android-${crypto.randomUUID()}`;
+
+    await caller.user.registerActivityToken({
+      token,
+      kind: 'android_ongoing',
+      platform: 'android',
+      organizationId: null,
+    });
+
+    const stored = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    expect(stored).toEqual([{ token }]);
+
+    const lookup = await caller.user.lookupDeliveryRegistrations({
+      activityTokens: [token],
+    });
+    expect(lookup.activity.map(row => row.token)).toEqual([token]);
+
+    await caller.user.unregisterActivityToken({ token });
+    const remaining = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    expect(remaining).toEqual([]);
+  });
+
+  it('matches non-hex activity tokens only by their exact spelling', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    const token = `Legacy-Android-${crypto.randomUUID()}`;
+    const differentlyCased = token.toLowerCase();
+
+    await caller.user.registerActivityToken({
+      token,
+      kind: 'android_ongoing',
+      platform: 'android',
+      organizationId: null,
+    });
+
+    const lookup = await caller.user.lookupDeliveryRegistrations({
+      activityTokens: [differentlyCased],
+    });
+    expect(lookup.activity).toEqual([]);
+
+    await caller.user.unregisterActivityToken({ token: differentlyCased });
+    const remaining = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, tokenUser.id));
+    expect(remaining).toEqual([{ token }]);
+  });
+
+  it('looks up hex and non-hex activity tokens together', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    const hexToken = apnsToken('mixed-lookup-hex');
+    const otherToken = `Legacy-Android-${crypto.randomUUID()}`;
+
+    for (const token of [hexToken, otherToken]) {
+      await caller.user.registerActivityToken({
+        token,
+        kind: 'android_ongoing',
+        platform: 'android',
+        organizationId: null,
+      });
+    }
+
+    const lookup = await caller.user.lookupDeliveryRegistrations({
+      activityTokens: [hexToken.toUpperCase(), otherToken],
+    });
+    expect(lookup.activity.map(row => row.token).sort()).toEqual([hexToken, otherToken].sort());
+  });
+
   it('replaces the previous live ios_activity row for the same scope', async () => {
     const caller = await createCallerForUser(tokenUser.id);
-    const tokenA = 'activity-token-replace-a';
-    const tokenB = 'activity-token-replace-b';
+    const tokenA = apnsToken('activity-token-replace-a');
+    const tokenB = apnsToken('activity-token-replace-b');
 
     await caller.user.registerActivityToken({
       token: tokenA,
@@ -2457,7 +2743,7 @@ describe('user router - register activity token', () => {
     // `UQ_user_activity_tokens_live_ios_activity` and the whole transaction
     // rolls back. Registration must converge instead of rejecting.
     await caller.user.registerActivityToken({
-      token: 'activity-token-race-seed',
+      token: apnsToken('activity-token-race-seed'),
       kind: 'ios_activity',
       platform: 'ios',
       organizationId: null,
@@ -2465,7 +2751,7 @@ describe('user router - register activity token', () => {
 
     const racers = ['a', 'b', 'c', 'd', 'e'].map(suffix =>
       caller.user.registerActivityToken({
-        token: `activity-token-race-${suffix}`,
+        token: apnsToken(`activity-token-race-${suffix}`),
         kind: 'ios_activity',
         platform: 'ios',
         organizationId: null,
@@ -2493,14 +2779,14 @@ describe('user router - register activity token', () => {
         )
       );
     expect(live).toHaveLength(1);
-    expect(live[0]?.token.startsWith('activity-token-race-')).toBe(true);
+    expect(live[0]?.token.startsWith(apnsToken('activity-token-race-'))).toBe(true);
   });
 
   it('asks the notifications worker to end the replaced card at registration', async () => {
     const caller = await createCallerForUser(tokenUser.id);
 
     await caller.user.registerActivityToken({
-      token: 'activity-token-refresh-a',
+      token: apnsToken('activity-token-refresh-a'),
       kind: 'ios_activity',
       platform: 'ios',
       organizationId: null,
@@ -2510,7 +2796,7 @@ describe('user router - register activity token', () => {
     expect(mockRefreshGlanceableScope).not.toHaveBeenCalled();
 
     await caller.user.registerActivityToken({
-      token: 'activity-token-refresh-b',
+      token: apnsToken('activity-token-refresh-b'),
       kind: 'ios_activity',
       platform: 'ios',
       organizationId: null,
@@ -2529,13 +2815,13 @@ describe('user router - register activity token', () => {
     const caller = await createCallerForUser(tokenUser.id);
 
     await caller.user.registerActivityToken({
-      token: 'activity-token-refresh-scope-org-1',
+      token: apnsToken('activity-token-refresh-scope-org-1'),
       kind: 'ios_activity',
       platform: 'ios',
       organizationId: 'org-refresh-1',
     });
     await caller.user.registerActivityToken({
-      token: 'activity-token-refresh-scope-org-2',
+      token: apnsToken('activity-token-refresh-scope-org-2'),
       kind: 'ios_activity',
       platform: 'ios',
       organizationId: 'org-refresh-1',
@@ -2550,7 +2836,7 @@ describe('user router - register activity token', () => {
 
   it('does not refresh when the same token re-registers its own card', async () => {
     const caller = await createCallerForUser(tokenUser.id);
-    const token = 'activity-token-refresh-same';
+    const token = apnsToken('activity-token-refresh-same');
 
     await caller.user.registerActivityToken({
       token,
@@ -2576,14 +2862,14 @@ describe('user router - register activity token', () => {
     mockRefreshGlanceableScope.mockRejectedValueOnce(new Error('notifications worker down'));
 
     await caller.user.registerActivityToken({
-      token: 'activity-token-refresh-fail-a',
+      token: apnsToken('activity-token-refresh-fail-a'),
       kind: 'ios_activity',
       platform: 'ios',
       organizationId: null,
     });
     await expect(
       caller.user.registerActivityToken({
-        token: 'activity-token-refresh-fail-b',
+        token: apnsToken('activity-token-refresh-fail-b'),
         kind: 'ios_activity',
         platform: 'ios',
         organizationId: null,
@@ -2601,27 +2887,27 @@ describe('user router - register activity token', () => {
           isNull(user_activity_tokens.superseded_at)
         )
       );
-    expect(live.map(row => row.token)).toEqual(['activity-token-refresh-fail-b']);
+    expect(live.map(row => row.token)).toEqual([apnsToken('activity-token-refresh-fail-b')]);
   });
 
   it('keeps other scopes live when a scoped ios_activity token replaces its scope', async () => {
     const caller = await createCallerForUser(tokenUser.id);
 
     await caller.user.registerActivityToken({
-      token: 'activity-token-scope-org-a',
+      token: apnsToken('activity-token-scope-org-a'),
       kind: 'ios_activity',
       platform: 'ios',
       organizationId: 'org-scope-1',
     });
     await caller.user.registerActivityToken({
-      token: 'activity-token-scope-org-b',
+      token: apnsToken('activity-token-scope-org-b'),
       kind: 'ios_activity',
       platform: 'ios',
       organizationId: 'org-scope-1',
     });
     // The personal scope is a different scope, so its live row survives.
     await caller.user.registerActivityToken({
-      token: 'activity-token-scope-personal',
+      token: apnsToken('activity-token-scope-personal'),
       kind: 'ios_activity',
       platform: 'ios',
       organizationId: null,
@@ -2638,15 +2924,15 @@ describe('user router - register activity token', () => {
         )
       );
     expect(live.map(row => row.token).sort()).toEqual(
-      ['activity-token-scope-org-b', 'activity-token-scope-personal'].sort()
+      [apnsToken('activity-token-scope-org-b'), apnsToken('activity-token-scope-personal')].sort()
     );
   });
 
   it('unregisterActivityToken deletes only the authenticated user matching token', async () => {
     const caller = await createCallerForUser(tokenUser.id);
     const otherCaller = await createCallerForUser(otherUser.id);
-    const ownToken = 'activity-token-own';
-    const otherToken = 'activity-token-other';
+    const ownToken = apnsToken('activity-token-own');
+    const otherToken = apnsToken('activity-token-other');
 
     await caller.user.registerActivityToken({
       token: ownToken,
@@ -2689,7 +2975,7 @@ describe('user router - register activity token', () => {
 
   it('keeps the recovered activity registration when the reconnect delete arrives late', async () => {
     const caller = await createCallerForUser(tokenUser.id);
-    const token = 'reconnect-activity';
+    const token = apnsToken('reconnect-activity');
     const activity = {
       token,
       platform: 'ios',
@@ -2773,7 +3059,7 @@ describe('user router - register activity token', () => {
       const caller = await createCallerForUser(tokenUser.id);
       await expect(
         caller.user.registerActivityToken({
-          token: 'session-card-missing-id',
+          token: apnsToken('session-card-missing-id'),
           kind: 'ios_session_activity',
           platform: 'ios',
           organizationId: null,
@@ -2781,7 +3067,7 @@ describe('user router - register activity token', () => {
       ).rejects.toThrow();
       await expect(
         caller.user.registerActivityToken({
-          token: 'session-card-extra-id',
+          token: apnsToken('session-card-extra-id'),
           kind: 'ios_activity',
           platform: 'ios',
           organizationId: null,
@@ -2799,7 +3085,7 @@ describe('user router - register activity token', () => {
       const caller = await createCallerForUser(tokenUser.id);
       await expect(
         caller.user.registerActivityToken({
-          token: 'session-card-foreign',
+          token: apnsToken('session-card-foreign'),
           kind: 'ios_session_activity',
           platform: 'ios',
           organizationId: null,
@@ -2809,7 +3095,7 @@ describe('user router - register activity token', () => {
       // An organization session is not in the personal scope.
       await expect(
         caller.user.registerActivityToken({
-          token: 'session-card-wrong-scope',
+          token: apnsToken('session-card-wrong-scope'),
           kind: 'ios_session_activity',
           platform: 'ios',
           organizationId: null,
@@ -2827,7 +3113,7 @@ describe('user router - register activity token', () => {
     it('keeps many live session cards beside the aggregate card and refreshes the scope', async () => {
       const caller = await createCallerForUser(tokenUser.id);
       await caller.user.registerActivityToken({
-        token: 'session-card-aggregate',
+        token: apnsToken('session-card-aggregate'),
         kind: 'ios_activity',
         platform: 'ios',
         organizationId: null,
@@ -2835,14 +3121,14 @@ describe('user router - register activity token', () => {
       mockRefreshGlanceableScope.mockClear();
 
       await caller.user.registerActivityToken({
-        token: 'session-card-a',
+        token: apnsToken('session-card-a'),
         kind: 'ios_session_activity',
         platform: 'ios',
         organizationId: null,
         sessionId: ownSessionId,
       });
       await caller.user.registerActivityToken({
-        token: 'session-card-b',
+        token: apnsToken('session-card-b'),
         kind: 'ios_session_activity',
         platform: 'ios',
         organizationId: null,
@@ -2863,9 +3149,17 @@ describe('user router - register activity token', () => {
           )
         );
       expect(rows.sort((a, b) => a.token.localeCompare(b.token))).toEqual([
-        { token: 'session-card-a', kind: 'ios_session_activity', sessionId: ownSessionId },
-        { token: 'session-card-aggregate', kind: 'ios_activity', sessionId: null },
-        { token: 'session-card-b', kind: 'ios_session_activity', sessionId: secondSessionId },
+        {
+          token: apnsToken('session-card-a'),
+          kind: 'ios_session_activity',
+          sessionId: ownSessionId,
+        },
+        { token: apnsToken('session-card-aggregate'), kind: 'ios_activity', sessionId: null },
+        {
+          token: apnsToken('session-card-b'),
+          kind: 'ios_session_activity',
+          sessionId: secondSessionId,
+        },
       ]);
       expect(mockRefreshGlanceableScope).toHaveBeenCalledTimes(2);
       expect(mockRefreshGlanceableScope).toHaveBeenCalledWith({
@@ -2877,7 +3171,7 @@ describe('user router - register activity token', () => {
     it('refreshes the scope when a session card is unregistered', async () => {
       const caller = await createCallerForUser(tokenUser.id);
       await caller.user.registerActivityToken({
-        token: 'session-card-unfollow',
+        token: apnsToken('session-card-unfollow'),
         kind: 'ios_session_activity',
         platform: 'ios',
         organizationId: null,
@@ -2885,7 +3179,7 @@ describe('user router - register activity token', () => {
       });
       mockRefreshGlanceableScope.mockClear();
 
-      await caller.user.unregisterActivityToken({ token: 'session-card-unfollow' });
+      await caller.user.unregisterActivityToken({ token: apnsToken('session-card-unfollow') });
 
       expect(mockRefreshGlanceableScope).toHaveBeenCalledWith({
         userId: tokenUser.id,

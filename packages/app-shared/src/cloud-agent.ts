@@ -86,5 +86,43 @@ export const CLOUD_AGENT_FAILURE_RESPONSIBILITIES = [
 
 export type CloudAgentFailureResponsibility = (typeof CLOUD_AGENT_FAILURE_RESPONSIBILITIES)[number];
 
+/**
+ * Canonical bounds for the slash-command catalog shared by the remote CLI
+ * parser and the cloud-agent wrapper that bounds its own catalog.
+ */
+export const SLASH_COMMAND_CATALOG_MAX_COMMANDS = 256;
+export const SLASH_COMMAND_CATALOG_MAX_HINTS = 32;
+export const SLASH_COMMAND_CATALOG_MAX_STRING_LENGTH = 2_000;
+export const SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES = 512 * 1024;
+
+/**
+ * Slash command catalog item from kilo. Mirrors the wire shape sent over
+ * `commands.available` events — `template` is intentionally omitted because
+ * kilo handles `$1`/`$2`/`$ARGUMENTS` substitution server-side.
+ */
+export type SlashCommandInfo = {
+  name: string;
+  description?: string | undefined;
+  agent?: string | undefined;
+  model?: string | undefined;
+  source?: 'command' | 'mcp' | 'skill' | undefined;
+  hints: string[];
+  subtask?: boolean | undefined;
+};
+
+/**
+ * Bound status the wrapper reports beside a `commands.available` catalog.
+ *
+ * Present only when the wrapper bounded the catalog to the shared command and
+ * serialized-byte limits: `dropped` counts the non-skill rows it removed, and
+ * `overLimit` means the rows it kept still exceed a bound because the skill
+ * rows alone are over it (a skill row is never truncated). A consumer shows a
+ * notice for it, so a catalog that is missing rows is never silent.
+ */
+export type SlashCommandCatalogStatus = {
+  dropped: number;
+  overLimit: boolean;
+};
+
 export * from './pr-observations';
 export * from './session-associated-pr';

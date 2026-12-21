@@ -7,7 +7,7 @@ import {
   peekAccountLinkingSession,
 } from '@/lib/account-linking-session';
 import { authAuditCode, authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
-import { isSignInMethodLinkAllowed } from '@/lib/auth/sign-in-method-change';
+import { authorizeSignInMethodChange } from '@/lib/auth/sign-in-method-change';
 import {
   observeUtsAuthMethod,
   recordAcceptedUtsAccountImport,
@@ -196,7 +196,12 @@ async function handleStandaloneOpenAiConnectCallbackInner(
     await auditConnectFailure(request, 'LINKING-FAILED', session.existingUserId);
     return redirectWithClearedCookie(request, returnPath, secure, 'LINKING-FAILED');
   }
-  if (!(await isSignInMethodLinkAllowed(linkTarget, 'openai'))) {
+  const { refusal: policyRefusal, ssoAuthority } = await authorizeSignInMethodChange({
+    user: linkTarget,
+    change: 'link',
+    provider: 'openai',
+  });
+  if (policyRefusal) {
     await auditConnectFailure(
       request,
       'SIGN-IN-METHOD-SSO-REQUIRED',
@@ -383,8 +388,12 @@ async function handleStandaloneOpenAiConnectCallbackInner(
   let result;
   try {
     result = linkTxHooks
-      ? await linkAccountToExistingUser(session.existingUserId, accountInfo, linkTxHooks)
-      : await linkAccountToExistingUser(session.existingUserId, accountInfo);
+      ? await linkAccountToExistingUser(session.existingUserId, accountInfo, linkTxHooks, {
+          ssoAuthority,
+        })
+      : await linkAccountToExistingUser(session.existingUserId, accountInfo, undefined, {
+          ssoAuthority,
+        });
   } catch (error) {
     if (orgOwner) {
       if (!(error instanceof OpenAiChatGptAuthorizationError)) {

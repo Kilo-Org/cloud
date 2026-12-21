@@ -13,6 +13,7 @@ import {
   lockSelectedOrgAuthority,
   orgAuthorityRole,
   originalConnectionLive,
+  preparedHoldAccountMaskSql,
 } from '../subjects/selected-sso';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { writeSessionAudit } from './session-audit';
@@ -135,12 +136,7 @@ function standingOf(
   return held === true ? 'held' : 'blocked';
 }
 
-const accountHeldSql = sql<boolean>`(${accounts.status} = 'blocked' AND EXISTS (
-  SELECT 1 FROM uts.authority_holds AS h
-  WHERE h.subject = ${accounts.id}
-    AND h.state = 'prepared'
-    AND h.saved_status = 'active'
-))`;
+const accountHeldSql = preparedHoldAccountMaskSql(accounts.status, accounts.id);
 
 type UpdatedSessionRow = {
   id: string;

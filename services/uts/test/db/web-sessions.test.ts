@@ -494,6 +494,7 @@ it('keeps invalid_session for a blocked account, even under a hold that began bl
     [randomUUID(), accountId]
   );
   expect((await sessions.read(handleInput(handle))).outcome).toBe('invalid_session');
+  expect(await sessions.listDevices(handleInput(handle))).toEqual({ outcome: 'invalid_session' });
 });
 
 async function firstPartyGrant(accountId: string, clientClass: 'desktop' | 'mobile') {

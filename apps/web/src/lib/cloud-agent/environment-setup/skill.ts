@@ -11,7 +11,7 @@ const ENVIRONMENT_KEY_PATTERN_SOURCE = ENVIRONMENT_KEY_PATTERN.source
   .replace(/^\^/, '')
   .replace(/\$$/, '');
 
-export const ENVIRONMENT_SETUP_SKILL: RuntimeSkillInput = {
+export const ENVIRONMENT_SETUP_SKILL = {
   name: 'environment-setup',
   rawMarkdown: `---
 name: environment-setup
@@ -61,4 +61,4 @@ If the user gives no guidance, inspect the repositories and choose a useful deve
 ## When to stop
 - Call fail_environment_setup with a specific reason when requirements need privileged kernel features, unreachable private networks, or missing repository access.
 `,
-};
+} satisfies RuntimeSkillInput;

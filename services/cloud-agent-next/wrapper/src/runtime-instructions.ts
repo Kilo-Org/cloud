@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { z } from 'zod';
+import * as cloudAgentRules from '../../src/shared/cloud-agent-rules.js';
 import type { RuntimeInstructionInput } from '../../src/shared/runtime-profile.js';
 import {
   closePinnedDescriptor,
@@ -12,10 +13,13 @@ import {
 } from './control-plane/sandbox-files.js';
 import { logToFile } from './utils.js';
 
+const [KILOCODE_DIR, RULES_DIR] = cloudAgentRules.CLOUD_AGENT_RULES_DIRECTORY_SEGMENTS;
+const RESERVED_NAME = cloudAgentRules.CLOUD_AGENT_RULES_INSTRUCTION_NAME;
+
 const profileRuleFileSchema = z
   .string()
   .regex(/^[a-z0-9][a-z0-9-]*\.md$/)
-  .refine(filename => filename !== 'cloud-agent.md');
+  .refine(filename => filename !== cloudAgentRules.CLOUD_AGENT_RULES_FILENAME);
 
 async function readProfileRuleFiles(kilocodeFd: number, kilocodePath: string): Promise<string[]> {
   try {
@@ -51,17 +55,17 @@ export async function writeRuntimeInstructions(
   let kilocodeFd: number | null = null;
   let rulesFd: number | null = null;
   try {
-    const kilocodePath = path.join(homePin.path, '.kilocode');
-    kilocodeFd = ensureTrustedChildDirectory(homePin.fd, '.kilocode', {
+    const kilocodePath = path.join(homePin.path, KILOCODE_DIR);
+    kilocodeFd = ensureTrustedChildDirectory(homePin.fd, KILOCODE_DIR, {
       lexicalParent: homePin.path,
     });
-    const rulesDir = path.join(kilocodePath, 'rules');
-    rulesFd = ensureTrustedChildDirectory(kilocodeFd, 'rules', { lexicalParent: kilocodePath });
+    const rulesDir = path.join(kilocodePath, RULES_DIR);
+    rulesFd = ensureTrustedChildDirectory(kilocodeFd, RULES_DIR, { lexicalParent: kilocodePath });
     const previous = await readProfileRuleFiles(kilocodeFd, kilocodePath);
     const retained = new Set<string>();
     for (const instruction of instructions ?? []) {
       // Backstop for callers bypassing profile validation; never replace built-in rules.
-      if (instruction.name === 'cloud-agent' || !/^[a-z0-9][a-z0-9-]*$/.test(instruction.name)) {
+      if (instruction.name === RESERVED_NAME || !/^[a-z0-9][a-z0-9-]*$/.test(instruction.name)) {
         logToFile(`bootstrap rejected unsafe instruction name=${JSON.stringify(instruction.name)}`);
         continue;
       }

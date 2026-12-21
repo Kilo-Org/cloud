@@ -1851,6 +1851,8 @@ export type LinkAccountOptions = {
   utsImportProof?: UserAuthProvider['uts_import_proof'];
   auditRequest?: { route: string; ip: string | null };
   noticeRequest?: Awaited<ReturnType<typeof currentSecurityNoticeRequest>>;
+  /** The SSO authority resolved while authorizing this link, reused for the audit row. */
+  ssoAuthority?: SsoDomainAuthority | null;
 };
 
 export async function linkAccountToExistingUser(
@@ -1989,6 +1991,7 @@ export async function linkAccountToExistingUser(
       change: 'link',
       provider: authProviderData.provider,
       request: options?.auditRequest ?? (await currentSignInMethodChangeAuditRequest()),
+      ...(options?.ssoAuthority !== undefined ? { ssoAuthority: options.ssoAuthority } : {}),
     });
 
     // Only the call that wrote the link row reports it, and never the test login.

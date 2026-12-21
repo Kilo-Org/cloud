@@ -319,7 +319,7 @@ const JwksDocumentSchema = z.object({ keys: z.array(z.unknown()) });
 /** Whose key set: STS publishes token keys only; UTS publishes token keys and feed keys. */
 export type KeySetKind = 'sts' | 'uts';
 
-/** Exact public material is required for reuse even when a kid is unchanged. */
+/** Exact public material (`x` for OKP, `pub` for AKP) is required for reuse even when a kid is unchanged. */
 export type ImportedKey = { material: string; key: CryptoKey };
 
 /**

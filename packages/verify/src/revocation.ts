@@ -2,6 +2,7 @@ import {
   ACCESS_TOKEN_ALGORITHMS,
   FEED_HEAD_TYPE,
   FEED_INLINE_LIST_MAX_BYTES,
+  FEED_MAX_FUTURE_MS,
   FEED_SHARD_COUNT,
   UTS_FEED_KID_PREFIX,
 } from '@kilocode/sts-contracts';
@@ -25,6 +26,7 @@ import { withTimeoutSignal } from './timeout';
 export {
   FEED_HEAD_TYPE,
   FEED_INLINE_LIST_MAX_BYTES,
+  FEED_MAX_FUTURE_MS,
   FEED_SHARD_COUNT,
 } from '@kilocode/sts-contracts';
 
@@ -39,7 +41,7 @@ export const FEED_MAX_FETCHED_HEAD_AGE_MS = 30_000;
  * sandbox fallback): design invariant I1 is that a revoked credential stops working within the
  * 60-second wall clock, less the 5-second head skew.
  */
-export const FEED_MAX_HEAD_AGE_MS = 55_000;
+export const FEED_MAX_HEAD_AGE_MS = 60_000 - FEED_MAX_FUTURE_MS;
 /**
  * A feed refresh (the head, then the list when its hash changed) that has not answered by then
  * counts as a failure. It must outlast the feed Worker's own fail-over: a head hedges to the other
@@ -55,9 +57,6 @@ export const FEED_FETCH_TIMEOUT_MS = 2_500;
 export const FEED_RETRY_MS = 5_000;
 /** While the held copy still serves short tokens, each further failure doubles the wait, up to this. */
 export const FEED_MAX_RETRY_MS = 30_000;
-/** A head issued further than this in the future counts as a failed fetch: the design 5.6 clock skew. */
-export const FEED_MAX_FUTURE_MS = 5_000;
-
 /**
  * Minimum time kept inside the attempt heartbeat for the whole-list fallback on a sharded
  * refresh, so a slow head plus timed-out shard waves (and any unverified/mismatched inline list)

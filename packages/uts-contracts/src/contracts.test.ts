@@ -126,6 +126,7 @@ import {
   FEED_HEAD_TYPE,
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_LISTS_MAX_TOTAL_BYTES,
+  FEED_MAX_FUTURE_MS,
   FEED_READS_LIST_MAX_LENGTH,
   FEED_SHARD_COUNT,
   FeedHeadPayloadSchema,
@@ -650,6 +651,7 @@ describe('revocation feed shapes', () => {
 
   it('fix the head type, paths and entrypoint names', () => {
     expect(FEED_HEAD_TYPE).toBe('kilo-feed-head+jwt');
+    expect(FEED_MAX_FUTURE_MS).toBe(5_000);
     expect(UTS_FEED_HEAD_PATH).toBe('/revocation/head');
     expect(UTS_FEED_LIST_PATH_PREFIX).toBe('/revocation/list/');
     expect(UTS_FEED_LISTS_PATH).toBe('/revocation/lists');

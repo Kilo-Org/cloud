@@ -1,5 +1,6 @@
 import {
   FEED_LISTS_MAX_TOTAL_BYTES,
+  FEED_MAX_FUTURE_MS,
   FeedListHashSchema,
   FeedReadsHeadSchema,
   FeedReadsListSchema,
@@ -58,9 +59,6 @@ export const FEED_HEAD_CACHE_SECONDS = 5;
  * margin.
  */
 export const FEED_HEAD_MAX_SERVED_AGE_MS = 20 * 1000;
-
-/** A head more than this far ahead of this Worker's clock counts as a failed read (design 5.6). */
-const FEED_HEAD_MAX_FUTURE_MS = 5 * 1000;
 
 /** A list never changes under its hash, so a data center keeps it 10 minutes. */
 export const FEED_LIST_CACHE_SECONDS = 10 * 60;
@@ -157,7 +155,7 @@ function readOrder(state: FeedFailures, now: number): number[] {
 /** Whether a head signed at `issuedAt` (seconds) may be served at `now`. */
 function servable(issuedAt: number, now: number): boolean {
   const signedAt = issuedAt * 1000;
-  return now - signedAt <= FEED_HEAD_MAX_SERVED_AGE_MS && signedAt - now <= FEED_HEAD_MAX_FUTURE_MS;
+  return now - signedAt <= FEED_HEAD_MAX_SERVED_AGE_MS && signedAt - now <= FEED_MAX_FUTURE_MS;
 }
 
 const encoder = new TextEncoder();

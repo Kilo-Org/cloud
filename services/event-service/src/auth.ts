@@ -30,6 +30,54 @@ export { eventServiceUserGate };
 
 export class DeviceSessionCheckError extends Error {}
 
+export type AccountLookupTimeoutReason = 'account_query_timeout' | 'account_connect_timeout';
+
+export class AccountLookupTimeoutError extends Error {
+  readonly reason: AccountLookupTimeoutReason;
+
+  constructor(reason: AccountLookupTimeoutReason) {
+    super('Account lookup timed out');
+    this.name = 'AccountLookupTimeoutError';
+    this.reason = reason;
+  }
+}
+
+const ACCOUNT_TIMEOUT_REASON_BY_MESSAGE = new Map<string, AccountLookupTimeoutReason>([
+  ['Query read timeout', 'account_query_timeout'],
+  ['Connection terminated due to connection timeout', 'account_connect_timeout'],
+  ['timeout exceeded when trying to connect', 'account_connect_timeout'],
+  ['timeout expired', 'account_connect_timeout'],
+]);
+
+function accountLookupTimeoutReason(error: unknown): AccountLookupTimeoutReason | null {
+  const seen = new Set<object>();
+  let current: unknown = error;
+  for (let depth = 0; depth < 8; depth += 1) {
+    if (typeof current !== 'object' || current === null || seen.has(current)) return null;
+    seen.add(current);
+    if ('code' in current && current.code === 'ETIMEDOUT') return 'account_connect_timeout';
+    const message =
+      'message' in current && typeof current.message === 'string' ? current.message : '';
+    const reason = ACCOUNT_TIMEOUT_REASON_BY_MESSAGE.get(message);
+    if (reason !== undefined) return reason;
+    current = 'cause' in current ? current.cause : undefined;
+  }
+  return null;
+}
+
+async function findKiloUserPepperWithTimeoutClassification(
+  connectionString: string,
+  userId: string
+): Promise<KiloUserPepperResult | null | undefined> {
+  try {
+    return await findKiloUserPepper(connectionString, userId);
+  } catch (error) {
+    const reason = accountLookupTimeoutReason(error);
+    if (reason !== null) throw new AccountLookupTimeoutError(reason);
+    throw error;
+  }
+}
+
 export type AuthResult = { userId: string; deviceSessionId?: string; utsSession?: UtsSession };
 export type AuthEnv = Pick<Env, 'WORKER_ENV'> &
   EventServiceSecretsEnv & {
@@ -116,6 +164,7 @@ export async function authenticateToken(
           },
         }
       : {
+          getUserPepper: findKiloUserPepperWithTimeoutClassification,
           getUserAuthWithDeviceSession: async (connectionString, userId, deviceSessionId) => {
             try {
               return await findKiloUserPepperWithDeviceSession(

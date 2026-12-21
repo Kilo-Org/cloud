@@ -1,17 +1,13 @@
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@/lib/cloud-agent/constants';
 import {
   appendCodeReviewAnalyticsPromptAppendix,
-  CODE_REVIEW_ANALYTICS_CHANGE_TYPE_LABELS,
-  CODE_REVIEW_ANALYTICS_IMPACT_POINTS,
   CODE_REVIEW_ANALYTICS_MARKER_PREFIX,
   CODE_REVIEW_ANALYTICS_MARKER_SUFFIX,
-  CODE_REVIEW_ANALYTICS_MAX_FINDINGS,
   CODE_REVIEW_ANALYTICS_MAX_MANIFEST_UTF8_BYTES,
   CODE_REVIEW_ANALYTICS_PROMPT_APPENDIX,
   CODE_REVIEW_ANALYTICS_SCHEMA_VERSION,
   CODE_REVIEW_ANALYTICS_TAXONOMY_VERSION,
   CodeReviewAnalyticsManifestSchema,
-  getCodeReviewAnalyticsImpactPoints,
   parseCodeReviewAnalyticsManifest,
   type CodeReviewAnalyticsManifest,
 } from './contracts';
@@ -152,7 +148,7 @@ describe('CodeReviewAnalyticsManifestSchema', () => {
       CodeReviewAnalyticsManifestSchema.safeParse(
         manifest(
           undefined,
-          Array.from({ length: CODE_REVIEW_ANALYTICS_MAX_FINDINGS }, () => finding)
+          Array.from({ length: 100 }, () => finding)
         )
       ).success
     ).toBe(true);
@@ -160,7 +156,7 @@ describe('CodeReviewAnalyticsManifestSchema', () => {
       CodeReviewAnalyticsManifestSchema.safeParse(
         manifest(
           undefined,
-          Array.from({ length: CODE_REVIEW_ANALYTICS_MAX_FINDINGS + 1 }, () => finding)
+          Array.from({ length: 101 }, () => finding)
         )
       ).success
     ).toBe(false);
@@ -263,12 +259,8 @@ describe('analytics prompt contract', () => {
     expect(appendCodeReviewAnalyticsPromptAppendix('x'.repeat(maximumBaseLength + 1))).toBeNull();
   });
 
-  it('exports stable labels, versions, and impact points', () => {
+  it('exports stable versions', () => {
     expect(CODE_REVIEW_ANALYTICS_SCHEMA_VERSION).toBe(1);
     expect(CODE_REVIEW_ANALYTICS_TAXONOMY_VERSION).toBe(1);
-    expect(CODE_REVIEW_ANALYTICS_CHANGE_TYPE_LABELS.bug_fix).toBe('Bug fix');
-    expect(CODE_REVIEW_ANALYTICS_IMPACT_POINTS).toEqual({ low: 1, medium: 2, high: 3 });
-    expect(getCodeReviewAnalyticsImpactPoints('high', 'high')).toBe(3);
-    expect(getCodeReviewAnalyticsImpactPoints('high', 'low')).toBe(0);
   });
 });

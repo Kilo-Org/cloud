@@ -12,17 +12,9 @@ export const REVIEW_FIX_SESSION_RATE_WINDOW_SECONDS = 60 * 60;
 
 export const DEFAULT_LIST_LIMIT = 50;
 
-export const MAX_LIST_LIMIT = 100;
-
-export const DEFAULT_LIST_OFFSET = 0;
-
 /**
  * Characters of each existing inline comment body kept in review state and rendered in the
  * duplicate-detection table of the review prompt. The provider adapters and the prompt share this
  * ceiling so the reviewer sees as much of a prior finding as the lookup keeps.
  */
 export const MAX_INLINE_COMMENT_BODY_CHARS = 500;
-
-export const CODE_REVIEW_TRIGGER_ACTIONS = ['opened', 'synchronize', 'reopened'] as const;
-
-export const GITHUB_PR_EVENT_TYPE = 'pull_request';

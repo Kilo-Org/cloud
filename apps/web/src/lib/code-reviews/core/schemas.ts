@@ -18,40 +18,6 @@ export const CodeReviewStatusSchema = z.enum(CODE_REVIEW_STATUSES);
  */
 export const CodeReviewTerminalReasonSchema = z.enum(CODE_REVIEW_TERMINAL_REASONS);
 
-const GitHubUserSchema = z.object({
-  login: z.string(),
-});
-
-export const GitHubRepositorySchema = z.object({
-  full_name: z.string(),
-  private: z.boolean(),
-});
-
-const GitHubRefSchema = z.object({
-  ref: z.string(),
-  sha: z.string(),
-});
-
-const GitHubPullRequestBaseSchema = GitHubRefSchema.extend({
-  repo: GitHubRepositorySchema,
-});
-
-export const GitHubPullRequestSchema = z.object({
-  number: z.number().int().positive(),
-  html_url: z.string().url(),
-  title: z.string(),
-  user: GitHubUserSchema,
-  base: GitHubPullRequestBaseSchema,
-  head: GitHubRefSchema,
-});
-
-export const CodeReviewWebhookPayloadSchema = z.object({
-  action: z.enum(['opened', 'synchronize', 'reopened']),
-  pull_request: GitHubPullRequestSchema,
-  repository: GitHubRepositorySchema,
-  sender: GitHubUserSchema,
-});
-
 export const CodeReviewPlatformSchema = z.enum(CODE_REVIEW_PLATFORMS);
 export type CodeReviewPlatform = z.infer<typeof CodeReviewPlatformSchema>;
 

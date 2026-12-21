@@ -559,7 +559,7 @@ describe('service-token key set route', () => {
     };
     const result = await serveMint(env, config, {
       caller: {
-        channel: 'worker',
+        channel: 'worker-binding',
         workload: 'probe',
         identity: 'worker-binding',
         attestationExp: null,

@@ -1,10 +1,7 @@
 import * as z from 'zod';
-import {
-  ClassifierOutputSchema,
-  type ClassifierOutput,
-  type NormalizedClassifierInput,
-} from '../index';
-import classifierTaxonomy from './taxonomy.json';
+import type { NormalizedClassifierInput } from '../input';
+import { classifierTaxonomy } from './taxonomy-data';
+import { ClassifierOutputSchema, type ClassifierOutput } from './output';
 
 // OpenRouter serves System One models (TypeSafe Jev, Cloudflare Clef) at
 // /systemone and reports usage.cost like chat completions, so the classifier
@@ -61,9 +58,9 @@ const UNTRUSTED =
 
 type RichEntry = {
   description: string;
-  useWhen?: string[];
-  avoidWhen?: string[];
-  examples?: string[];
+  useWhen?: readonly string[];
+  avoidWhen?: readonly string[];
+  examples?: readonly string[];
 };
 
 function richCriterion(entry: RichEntry) {
@@ -101,7 +98,7 @@ function findRule(prefix: string): string | undefined {
 const requiresToolsValues = axes.requiresTools.values;
 const toolsTrue = requiresToolsValues.find(value => value.id === 'true');
 const toolsFalse = requiresToolsValues.find(value => value.id === 'false');
-if (!toolsTrue || !toolsFalse) throw new Error('taxonomy.json requiresTools needs true and false');
+if (!toolsTrue || !toolsFalse) throw new Error('taxonomy data requiresTools needs true and false');
 
 // Axis rules belong to the axis questions. The "preserving behavior → refactoring"
 // rule is left out of the route-key question: with it, Jev pulled two more of the
@@ -221,7 +218,7 @@ type ClassifierAnswers = z.infer<typeof SystemOneClassifierResponseSchema>['answ
 function decodeRouteKey(probabilities: Record<string, number>): [string, string] {
   const massByTaskType = new Map<string, number>();
   for (const [routeKey, p] of Object.entries(probabilities)) {
-    const [taskType] = routeKey.split('/');
+    const [taskType = ''] = routeKey.split('/');
     massByTaskType.set(taskType, (massByTaskType.get(taskType) ?? 0) + p);
   }
   let taskType = '';
@@ -232,7 +229,7 @@ function decodeRouteKey(probabilities: Record<string, number>): [string, string]
   let subtaskType = '';
   let bestP = -1;
   for (const [routeKey, p] of Object.entries(probabilities)) {
-    const [candidateType, candidateSubtype] = routeKey.split('/');
+    const [candidateType = '', candidateSubtype = ''] = routeKey.split('/');
     if (candidateType === taskType && p > bestP) [subtaskType, bestP] = [candidateSubtype, p];
   }
   return [taskType, subtaskType];

@@ -1,4 +1,12 @@
 import { z } from 'zod';
+import type {
+  ClassifierContextComplexity,
+  ClassifierExecutionMode,
+  ClassifierReasoningComplexity,
+  ClassifierRiskLevel,
+  ClassifierSubtaskType,
+  ClassifierTaskType,
+} from '@kilocode/auto-routing-contracts/classifier';
 
 // Persisted codes: append values; never renumber or reuse a retired code.
 export const TASK_TYPE_CODES = {
@@ -8,7 +16,7 @@ export const TASK_TYPE_CODES = {
   planning_design: 4,
   investigation: 5,
   agentic_execution: 6,
-} as const;
+} as const satisfies Record<ClassifierTaskType, number>;
 
 export const SUBTASK_TYPE_CODES = {
   feature_development: 1,
@@ -29,7 +37,7 @@ export const SUBTASK_TYPE_CODES = {
   tool_usage: 16,
   terminal_operations: 17,
   multi_step_execution: 18,
-} as const;
+} as const satisfies Record<ClassifierSubtaskType, number>;
 
 export type TaskTypeLabel = keyof typeof TASK_TYPE_CODES;
 export type SubtaskTypeLabel = keyof typeof SUBTASK_TYPE_CODES;
@@ -44,18 +52,30 @@ function codeLabels<Label extends string>(codes: Readonly<Record<Label, number>>
 export const TASK_TYPE_LABELS: readonly TaskTypeLabel[] = codeLabels(TASK_TYPE_CODES);
 export const SUBTASK_TYPE_LABELS: readonly SubtaskTypeLabel[] = codeLabels(SUBTASK_TYPE_CODES);
 
-export const CONTEXT_COMPLEXITY_CODES = { small: 1, medium: 2, large: 3 } as const;
+export const CONTEXT_COMPLEXITY_CODES = {
+  small: 1,
+  medium: 2,
+  large: 3,
+} as const satisfies Record<ClassifierContextComplexity, number>;
 
-export const REASONING_COMPLEXITY_CODES = { low: 1, medium: 2, high: 3 } as const;
+export const REASONING_COMPLEXITY_CODES = {
+  low: 1,
+  medium: 2,
+  high: 3,
+} as const satisfies Record<ClassifierReasoningComplexity, number>;
 
-export const RISK_LEVEL_CODES = { low: 1, medium: 2, high: 3 } as const;
+export const RISK_LEVEL_CODES = {
+  low: 1,
+  medium: 2,
+  high: 3,
+} as const satisfies Record<ClassifierRiskLevel, number>;
 
 export const EXECUTION_MODE_CODES = {
   answer_only: 1,
   code_change: 2,
   command_execution: 3,
   multi_step_project: 4,
-} as const;
+} as const satisfies Record<ClassifierExecutionMode, number>;
 
 export const ROUTING_OUTCOME_CODES = { auto: 1, fallback: 2, unavailable: 3 } as const;
 

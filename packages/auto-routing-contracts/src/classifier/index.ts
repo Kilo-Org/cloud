@@ -1,5 +1,13 @@
-export { default as classifierTaxonomy } from './taxonomy.json';
-export type { ClassifierOutput } from '../index';
+export { classifierTaxonomy } from './taxonomy-data';
+export type { ClassifierOutput } from './output';
+export type {
+  ClassifierContextComplexity,
+  ClassifierExecutionMode,
+  ClassifierReasoningComplexity,
+  ClassifierRiskLevel,
+  ClassifierSubtaskType,
+  ClassifierTaskType,
+} from '../taxonomy';
 export {
   buildClassifierRequest,
   buildClassifierState,

@@ -1,4 +1,9 @@
 import { describe, expect, test } from 'vitest';
+import {
+  CLASSIFIER_AXIS_VALUES,
+  CLASSIFIER_SUBTASK_TYPES,
+  CLASSIFIER_TASK_TYPES,
+} from '@kilocode/auto-routing-contracts';
 import * as routing from './routing-metadata';
 
 describe('stable routing codes', () => {
@@ -67,6 +72,18 @@ describe('stable routing codes', () => {
     expect(routing.SUBTASK_TYPE_LABELS.map(label => routing.SUBTASK_TYPE_CODES[label])).toEqual(
       Array.from({ length: 18 }, (_, index) => index + 1)
     );
+  });
+  test('task, subtask, and axis code maps align with the canonical classifier taxonomy', () => {
+    expect(routing.TASK_TYPE_LABELS).toEqual(CLASSIFIER_TASK_TYPES);
+    expect(routing.SUBTASK_TYPE_LABELS).toEqual(CLASSIFIER_SUBTASK_TYPES);
+    expect(Object.keys(routing.CONTEXT_COMPLEXITY_CODES)).toEqual(
+      CLASSIFIER_AXIS_VALUES.contextComplexity
+    );
+    expect(Object.keys(routing.REASONING_COMPLEXITY_CODES)).toEqual(
+      CLASSIFIER_AXIS_VALUES.reasoningComplexity
+    );
+    expect(Object.keys(routing.RISK_LEVEL_CODES)).toEqual(CLASSIFIER_AXIS_VALUES.riskLevel);
+    expect(Object.keys(routing.EXECUTION_MODE_CODES)).toEqual(CLASSIFIER_AXIS_VALUES.executionMode);
   });
 });
 

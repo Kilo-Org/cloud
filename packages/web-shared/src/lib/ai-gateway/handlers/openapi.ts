@@ -1,3 +1,9 @@
+import {
+  CLASSIFIER_AXIS_VALUES,
+  CLASSIFIER_SUBTASK_TYPES,
+  CLASSIFIER_TASK_TYPES,
+} from '@kilocode/auto-routing-contracts';
+
 const OPENAPI_VERSION = '3.1.0';
 const JSON_SCHEMA_DIALECT = 'https://json-schema.org/draft/2020-12/schema';
 const OPENAPI_CACHE_CONTROL = 'public, max-age=3600';
@@ -879,37 +885,11 @@ function generateGatewayOpenApiDocument() {
             predictedVariant: { type: ['string', 'null'], minLength: 1 },
             taskType: {
               type: 'string',
-              enum: [
-                'implementation',
-                'debugging',
-                'refactoring',
-                'planning_design',
-                'investigation',
-                'agentic_execution',
-              ],
+              enum: CLASSIFIER_TASK_TYPES,
             },
             subtaskType: {
               type: 'string',
-              enum: [
-                'feature_development',
-                'code_generation',
-                'test_creation',
-                'bug_fixing',
-                'test_repair',
-                'root_cause_analysis',
-                'code_cleanup',
-                'architecture_improvement',
-                'migration',
-                'architecture_design',
-                'technical_planning',
-                'system_design',
-                'repo_exploration',
-                'codebase_understanding',
-                'external_research',
-                'tool_usage',
-                'terminal_operations',
-                'multi_step_execution',
-              ],
+              enum: CLASSIFIER_SUBTASK_TYPES,
             },
             classifierAttributes: {
               type: 'object',
@@ -921,12 +901,18 @@ function generateGatewayOpenApiDocument() {
                 'requiresTools',
               ],
               properties: {
-                contextComplexity: { type: 'string', enum: ['small', 'medium', 'large'] },
-                reasoningComplexity: { type: 'string', enum: ['low', 'medium', 'high'] },
-                riskLevel: { type: 'string', enum: ['low', 'medium', 'high'] },
+                contextComplexity: {
+                  type: 'string',
+                  enum: CLASSIFIER_AXIS_VALUES.contextComplexity,
+                },
+                reasoningComplexity: {
+                  type: 'string',
+                  enum: CLASSIFIER_AXIS_VALUES.reasoningComplexity,
+                },
+                riskLevel: { type: 'string', enum: CLASSIFIER_AXIS_VALUES.riskLevel },
                 executionMode: {
                   type: 'string',
-                  enum: ['answer_only', 'code_change', 'command_execution', 'multi_step_project'],
+                  enum: CLASSIFIER_AXIS_VALUES.executionMode,
                 },
                 requiresTools: { type: 'boolean' },
               },

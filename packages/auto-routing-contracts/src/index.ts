@@ -2,12 +2,7 @@ import * as z from 'zod';
 import { NormalizedClassifierInputSchema } from './input';
 import { OwnerIdentityShape } from './owner';
 import { OptionalAutoRoutingRecordSchema } from './routing-record';
-import {
-  ReasoningEffortSchema,
-  refineVariantExclusivity,
-  ReasoningComplexitySchema,
-  VariantSchema,
-} from './reasoning';
+import { ReasoningEffortSchema, refineVariantExclusivity, VariantSchema } from './reasoning';
 import { BenchmarkPairSchema } from './routing-table';
 import { AutoRoutingPreviewComparisonContextReadSchema } from './preview-comparisons';
 import {
@@ -20,12 +15,10 @@ import {
   refineEntryModelMatch,
 } from './custom-router';
 import { AutoRouterSchema, AutoRoutingModeSchema } from './router';
-import {
-  ClassifierSubtaskTypeSchema,
-  ClassifierTaskTypeSchema,
-  SUBTYPES_BY_TASK_TYPE,
-  type ClassifierSubtaskType,
-} from './taxonomy';
+import { ClassifierSubtaskTypeSchema, ClassifierTaskTypeSchema } from './taxonomy';
+import { ClassifierOutputSchema } from './classifier/output';
+
+export { ClassifierOutputSchema, type ClassifierOutput } from './classifier/output';
 
 export {
   NormalizedClassifierInputSchema,
@@ -139,36 +132,6 @@ export const MirrorPayloadSchema = z.object({
   clientEntries: z.array(CustomRouterClientEntryIdSchema).optional(),
 });
 export type MirrorPayload = z.infer<typeof MirrorPayloadSchema>;
-
-export const ClassifierOutputSchema = z
-  .strictObject({
-    taskType: ClassifierTaskTypeSchema,
-    subtaskType: ClassifierSubtaskTypeSchema,
-    contextComplexity: z.enum(['small', 'medium', 'large']),
-    reasoningComplexity: ReasoningComplexitySchema,
-    riskLevel: z.enum(['low', 'medium', 'high']),
-    executionMode: z.enum([
-      'answer_only',
-      'code_change',
-      'command_execution',
-      'multi_step_project',
-    ]),
-    requiresTools: z.boolean(),
-    confidence: z.number().min(0).max(1),
-  })
-  .superRefine((output, ctx) => {
-    const allowedSubtypes = SUBTYPES_BY_TASK_TYPE[
-      output.taskType
-    ] as readonly ClassifierSubtaskType[];
-    if (!allowedSubtypes.includes(output.subtaskType)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['subtaskType'],
-        message: `Subtype ${output.subtaskType} does not belong to task type ${output.taskType}`,
-      });
-    }
-  });
-export type ClassifierOutput = z.infer<typeof ClassifierOutputSchema>;
 
 export const AutoRoutingPreviewRequestSchema = MirrorPayloadSchema.pick({
   input: true,

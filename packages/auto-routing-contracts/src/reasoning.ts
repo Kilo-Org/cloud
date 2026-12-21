@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { CLASSIFIER_AXIS_VALUES } from './taxonomy';
 
 // The routing effort bands. The catalog variant vocabulary adds its own controls on top of
 // these; it takes the bands from here rather than restating them.
@@ -13,8 +14,8 @@ export const ReasoningEffortSchema = z.enum(REASONING_EFFORT_BANDS);
 export const VariantSchema = z.string().trim().min(1).nullable();
 
 // Reasoning-complexity bands the classifier emits and the routing table keys its effort map by.
-// One declaration: a band exists exactly once for both vocabularies.
-export const ReasoningComplexitySchema = z.enum(['low', 'medium', 'high']);
+// Derived from the canonical classifier taxonomy axis vocabulary so the bands exist once.
+export const ReasoningComplexitySchema = z.enum(CLASSIFIER_AXIS_VALUES.reasoningComplexity);
 export type ReasoningComplexity = z.infer<typeof ReasoningComplexitySchema>;
 
 // The two fields that carry a model's reasoning identity. Their schema types

@@ -37,9 +37,10 @@ import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
+  securityFindingAuditOwnerKeyPart,
+  toSecurityFindingAuditOwner,
   type SecurityFindingAuditActor,
   type SecurityFindingAuditHumanActor,
-  type SecurityFindingAuditOwner,
 } from '@kilocode/worker-utils/security-finding-audit';
 import { parseDependabotDismissalTarget } from '@kilocode/worker-utils/dependabot-dismissal-target';
 
@@ -103,18 +104,6 @@ function toOwner(securityOwner: SecurityReviewOwner, userId: string): Owner {
   return identity.type === 'organization'
     ? { type: 'org', id: identity.id, userId }
     : { type: 'user', id: identity.id, userId: identity.id };
-}
-
-function toAuditOwner(owner: SecurityReviewOwner): SecurityFindingAuditOwner {
-  const identity = ownerIdentity(owner);
-  return identity.type === 'organization'
-    ? { type: 'organization', organizationId: identity.id }
-    : { type: 'user', userId: identity.id };
-}
-
-function ownerAuditKeyPart(owner: SecurityReviewOwner): string {
-  const identity = ownerIdentity(owner);
-  return `${identity.type}:${identity.id}`;
 }
 
 function ownerFindingCondition(owner: SecurityReviewOwner) {
@@ -193,13 +182,13 @@ async function dismissFindingWithAuditEvent(
     }
 
     await insertSecurityFindingAuditEvent(tx, {
-      owner: toAuditOwner(params.owner),
+      owner: toSecurityFindingAuditOwner(params.owner),
       finding: updatedFinding,
       actor: params.actor,
       action: SecurityAuditLogAction.FindingAutoDismissed,
       occurredAt,
       eventKey: deriveSecurityFindingAuditEventKey([
-        ownerAuditKeyPart(params.owner),
+        securityFindingAuditOwnerKeyPart(params.owner),
         findingId,
         SecurityAuditLogAction.FindingAutoDismissed,
         params.dismissSource,

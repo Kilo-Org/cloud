@@ -271,6 +271,7 @@ export type {
 export {
   REPORTABLE_SECURITY_FINDING_AUDIT_ACTIONS,
   SECURITY_FINDING_AUDIT_EVENT_KEY_PREFIX,
+  SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE,
   SECURITY_FINDING_AUDIT_SCHEMA_VERSION,
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
   SecurityFindingAuditActorSchema,
@@ -284,6 +285,8 @@ export {
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
   insertSecurityFindingAuditEvents,
+  securityFindingAuditOwnerKeyPart,
+  toSecurityFindingAuditOwner,
 } from './security-finding-audit.js';
 export type {
   NewSecurityFindingAuditLogValues,
@@ -294,6 +297,7 @@ export type {
   SecurityFindingAuditHumanActor,
   SecurityFindingAuditLogEntry,
   SecurityFindingAuditOwner,
+  SecurityFindingAuditOwnerSource,
   SecurityFindingAuditSnapshot,
   SecurityFindingAuditSnapshotExtras,
   SecurityFindingAuditSnapshotSource,

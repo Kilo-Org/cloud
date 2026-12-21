@@ -50,6 +50,39 @@ export const SecurityFindingAuditOwnerSchema = z.discriminatedUnion('type', [
 
 export type SecurityFindingAuditOwner = z.infer<typeof SecurityFindingAuditOwnerSchema>;
 
+export const SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE =
+  'Security finding audit owner requires either an organization or user';
+
+/**
+ * Any shape that identifies the owning organization or user: a scope owner,
+ * a finding row, or an already-derived audit owner. Organization wins whenever
+ * both columns are present, matching the database ownership invariant.
+ */
+export type SecurityFindingAuditOwnerSource = {
+  organizationId?: string | null;
+  userId?: string | null;
+  owned_by_organization_id?: string | null;
+  owned_by_user_id?: string | null;
+};
+
+export function toSecurityFindingAuditOwner(
+  source: SecurityFindingAuditOwnerSource
+): SecurityFindingAuditOwner {
+  const organizationId = source.organizationId ?? source.owned_by_organization_id ?? null;
+  if (organizationId) return { type: 'organization', organizationId };
+  const userId = source.userId ?? source.owned_by_user_id ?? null;
+  if (userId) return { type: 'user', userId };
+  throw new Error(SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE);
+}
+
+/** Canonical `organization:<id>` / `user:<id>` prefix for audit event keys. */
+export function securityFindingAuditOwnerKeyPart(source: SecurityFindingAuditOwnerSource): string {
+  const owner = toSecurityFindingAuditOwner(source);
+  return owner.type === 'organization'
+    ? `organization:${owner.organizationId}`
+    : `user:${owner.userId}`;
+}
+
 const SecurityFindingAuditCustomerActorSchema = z
   .object({
     type: z.literal(SecurityAuditLogActorType.CustomerUser),

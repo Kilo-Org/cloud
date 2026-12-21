@@ -897,6 +897,60 @@ describe('org bot keys', () => {
     expect(feed.rows).toEqual([{ kind: 'grant', seconds: 1200 }]);
   });
 
+  it('rejects an 11th active OIDC trust policy and rolls back its consumed gate pass', async () => {
+    const { orgId, admin } = await organization();
+    const botUserId = `bot-sa-${randomUUID()}`;
+    authorityFixture.member(botUserId, orgId, 'member');
+    for (let index = 0; index < 10; index += 1) {
+      const created = await account.createOidcPolicy({
+        ...oidcPolicyInput(admin, orgId, botUserId),
+        name: `ci-${index}`,
+      });
+      expect(created.outcome).toBe('created');
+    }
+
+    const snapshot = async () => {
+      const [policies, passes, audits, notices] = await Promise.all([
+        owner.query<{ count: string }>(
+          'SELECT count(*)::text AS count FROM uts.oidc_trust_policies WHERE org_id = $1',
+          [orgId]
+        ),
+        owner.query<{ count: string }>(
+          "SELECT count(*)::text AS count FROM uts.gate_passes WHERE account_id = $1 AND action = 'oidc_policy_create'",
+          [admin.accountId]
+        ),
+        owner.query<{ count: string }>(
+          'SELECT count(*)::text AS count FROM uts.audit_events WHERE account_id = $1',
+          [admin.accountId]
+        ),
+        owner.query<{ count: string }>(
+          'SELECT count(*)::text AS count FROM uts.notices WHERE account_id = $1',
+          [admin.accountId]
+        ),
+      ]);
+      return {
+        policies: policies.rows[0]?.count,
+        passes: passes.rows[0]?.count,
+        audits: audits.rows[0]?.count,
+        notices: notices.rows[0]?.count,
+      };
+    };
+
+    const before = await snapshot();
+    expect(before.policies).toBe('10');
+
+    const refused = await account.createOidcPolicy({
+      ...oidcPolicyInput(admin, orgId, botUserId),
+      name: 'ci-10',
+    });
+
+    expect(refused).toEqual({
+      outcome: 'invalid_request',
+      message: 'Maximum of 10 active OIDC trust policies per service account reached',
+    });
+    expect(await snapshot()).toEqual(before);
+  });
+
   it('enforces the fresh gate and lifecycle evidence at the database layer', async () => {
     const { orgId, admin } = await organization();
     const botUserId = `bot-sa-${randomUUID()}`;

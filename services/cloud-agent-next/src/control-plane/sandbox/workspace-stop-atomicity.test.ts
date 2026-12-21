@@ -485,17 +485,18 @@ describe('workspace stop atomicity', () => {
     const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(NOW);
     try {
       const state = disconnectedExpiredState();
-      let f!: Awaited<ReturnType<typeof fixture>>;
+      const ref = { f: undefined as Awaited<ReturnType<typeof fixture>> | undefined };
       const verifyCurrentDisk = vi.fn(async () => {
-        f.writeDisk(1);
+        ref.f!.writeDisk(1);
         return true;
       });
       const stopVerified = vi.fn(async () => 'terminal' as const);
-      f = await fixture({
+      const f = await fixture({
         state,
         durable: true,
         retainedWorkspace: { verifyCurrentDisk, stopVerified },
       });
+      ref.f = f;
       f.writeDisk();
 
       await expect(
@@ -522,15 +523,16 @@ describe('workspace stop atomicity', () => {
     const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(NOW);
     try {
       const state = disconnectedExpiredState();
-      let f!: Awaited<ReturnType<typeof fixture>>;
+      const ref = { f: undefined as Awaited<ReturnType<typeof fixture>> | undefined };
       const verifyCurrentDisk = vi.fn(async () => true);
       const stopVerified = vi.fn(async () => 'terminal' as const);
-      f = await fixture({
+      const f = await fixture({
         state,
         durable: true,
         retainedWorkspace: { verifyCurrentDisk, stopVerified },
-        onStopEpochWriteFaultRolledBack: () => f.writeDisk(1),
+        onStopEpochWriteFaultRolledBack: () => ref.f!.writeDisk(1),
       });
+      ref.f = f;
       f.writeDisk();
       f.armStopEpochFault();
 

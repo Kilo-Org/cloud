@@ -1,4 +1,7 @@
-import { UtsOAuthProviderSchema } from '@kilocode/uts-contracts';
+import {
+  UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS,
+  UtsOAuthProviderSchema,
+} from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import { base64url, sha256 } from '../../token/credentials';
@@ -8,7 +11,7 @@ import { ssoReturnPath } from '../device/continuation';
 
 const PURPOSE = 'kilo-uts-mailbox-recovery-v1';
 const PREFIX = '__Host-uts_recovery_';
-const LIFETIME_SECONDS = 600;
+const LIFETIME_SECONDS = UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS;
 const Hash = z.base64url().length(43);
 const Claims = z.strictObject({
   accountId: z.string().min(1).max(256),

@@ -1,4 +1,4 @@
-import { UTS_EMAIL_LINK_PATH } from '@kilocode/uts-contracts';
+import { UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS, UTS_EMAIL_LINK_PATH } from '@kilocode/uts-contracts';
 import { type EmailBlock, emailHtml } from '../../notices/email-layout';
 import type { EmailMessage, EmailTransport } from '../../notices/transports';
 import {
@@ -150,11 +150,12 @@ export function signInEmail(message: SignInEmail): Omit<EmailMessage, 'to'> {
   const until = `${message.expiresAt.toISOString().slice(11, 16)} UTC`;
   const lead = 'Open this link to sign in to Kilo:';
   const codeLead = 'Or enter this code on the sign-in page:';
+  const minutes = UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS / 60;
   const expiry = message.recovery
     ? `${message.code === null ? 'The link works' : 'The link and the code work'} only in the browser where you started, until ${message.expiresAt.toISOString().slice(11, 19)} UTC.`
     : message.code === null
-      ? `The link works for 10 minutes, until ${until}.`
-      : `The link and the code work for 10 minutes, until ${until}.`;
+      ? `The link works for ${minutes} minutes, until ${until}.`
+      : `The link and the code work for ${minutes} minutes, until ${until}.`;
   const text = [lead, '', message.link, ''];
   const body: EmailBlock[] = [
     { kind: 'paragraph', text: lead },

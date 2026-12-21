@@ -899,8 +899,7 @@ async function completeRedeemedEmail(
       const response = existingMethodsPage({
         tone: 'status',
         status: 200,
-        notice:
-          'Your email address is confirmed. To finish signing in, continue with a sign-in method your Kilo account already uses, in this browser within 10 minutes.',
+        notice: `Your email address is confirmed. To finish signing in, continue with a sign-in method your Kilo account already uses, in this browser within ${EMAIL_CHALLENGE_MINUTES} minutes.`,
         providers: offered,
         returnTo,
         back:

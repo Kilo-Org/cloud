@@ -4,6 +4,7 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   errorExceptInTest: jest.fn(),
 }));
 jest.mock('./eligibility', () => {
+  // eslint-disable-next-line @typescript-eslint/consistent-type-imports
   const actual = jest.requireActual<typeof import('./eligibility')>('./eligibility');
   return {
     ...actual,

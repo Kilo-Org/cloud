@@ -1,11 +1,16 @@
 /**
  * The five read-only invariants (Phase 1.2).
  *
- * Each definition pairs a read-only SQL/data spec (the query a future reader
- * runs against the replica; every spec is a single SELECT) with a pure
- * row-to-signal evaluator. Row payloads are validated with Zod at this
- * boundary, so a schema drift upstream fails closed as a `schema_error`
- * result instead of being read as "no violations".
+ * Each definition pairs a read-only query spec with a pure row-to-signal
+ * evaluator. Postgres specs run against the replica and name only real
+ * Drizzle tables from `packages/db/src/schema.ts`; every selected column is
+ * aliased (`AS "requestId"`, timestamps via
+ * `FLOOR(EXTRACT(EPOCH FROM col) * 1000)::bigint`) so raw rows match the
+ * strict camelCase Zod row schemas 1-for-1. The stuck-job invariant's source
+ * lives in Axiom job lifecycle events, so its spec is an APL template marked
+ * `source: 'axiom'` instead of a fictional SQL table. Row payloads are
+ * validated with Zod at this boundary, so a schema drift upstream fails
+ * closed as a `schema_error` result instead of being read as "no violations".
  */
 import { z } from 'zod';
 
@@ -36,8 +41,8 @@ export type ByokBillingRow = z.infer<typeof ByokBillingRowSchema>;
 export const DisconnectRowSchema = z
   .object({
     requestId: z.string().min(1),
-    disconnectedMidstream: z.boolean(),
-    cancelledAtMs: z.number().int().nonnegative().nullable(),
+    streamed: z.boolean().nullable(),
+    cancelled: z.boolean().nullable(),
     finishReason: z.string().nullable(),
   })
   .strict();
@@ -55,9 +60,9 @@ export type LiveSessionRow = z.infer<typeof LiveSessionRowSchema>;
 export const OutboxRowSchema = z
   .object({
     outboxId: z.string().min(1),
-    status: z.enum(['pending', 'delivered', 'dead']),
+    status: z.enum(['pending', 'dead']),
     attempts: z.number().int().nonnegative(),
-    maxAttempts: z.number().int().positive(),
+    deadReason: z.string().nullable(),
   })
   .strict();
 export type OutboxRow = z.infer<typeof OutboxRowSchema>;
@@ -85,14 +90,17 @@ export type InvariantEvaluation =
   | { kind: 'violation'; invariantId: InvariantId; finding: SignalFinding }
   | { kind: 'schema_error'; invariantId: InvariantId; issues: string[] };
 
+export type InvariantSource = 'postgres' | 'axiom';
+
 type InvariantDefinition<Row> = {
   id: InvariantId;
   surface: Surface;
   mechanism: string;
   failure: string;
   description: string;
-  /** Read-only spec for the replica reader. A single SELECT, no writes. */
-  sql: string;
+  source: InvariantSource;
+  /** Read-only spec. Postgres: a single SELECT. Axiom: an APL template. */
+  query: string;
   rowSchema: z.ZodType<Row>;
   isViolating: (row: Row, nowMs: number) => boolean;
 };
@@ -114,12 +122,22 @@ export const INVARIANTS: {
     mechanism: 'invariant:byok_errored_billed_managed',
     failure: 'errored_byok_request_billed_against_managed_credit',
     description: 'An errored request served with a BYOK credential must never bill managed credit.',
-    sql: [
-      'SELECT request_id, credential_source, outcome, billed_source, billed_amount_microusd',
-      'FROM gateway_requests',
-      "WHERE credential_source = 'byok' AND outcome = 'errored'",
-      "  AND billed_source = 'managed' AND billed_amount_microusd > 0",
-      'ORDER BY created_at DESC LIMIT 500',
+    source: 'postgres',
+    // `microdollar_usage.cost` is the amount charged against managed credit;
+    // `microdollar_usage_metadata` (joined on the shared request id) carries
+    // the BYOK and cancellation flags. `has_error` after a cancellation is a
+    // client abort, not an errored charge, so outcome checks it first.
+    query: [
+      'SELECT u.id::text AS "requestId",',
+      "  CASE WHEN m.is_user_byok THEN 'byok' ELSE 'managed' END AS \"credentialSource\",",
+      "  CASE WHEN m.cancelled THEN 'cancelled' WHEN u.has_error THEN 'errored' ELSE 'completed' END AS \"outcome\",",
+      "  CASE WHEN u.cost > 0 THEN 'managed' ELSE 'none' END AS \"billedSource\",",
+      '  u.cost AS "billedAmountMicrousd"',
+      'FROM "microdollar_usage" u',
+      'JOIN "microdollar_usage_metadata" m ON m.id = u.id',
+      'WHERE m.is_user_byok IS TRUE AND u.has_error IS TRUE',
+      '  AND (m.cancelled IS NOT TRUE) AND u.cost > 0',
+      'ORDER BY u.created_at DESC LIMIT 500',
     ].join('\n'),
     rowSchema: ByokBillingRowSchema,
     isViolating: row =>
@@ -134,15 +152,23 @@ export const INVARIANTS: {
     mechanism: 'invariant:midstream_disconnect_cancelled_null',
     failure: 'midstream_disconnect_without_cancellation_record',
     description:
-      'A request that disconnected mid-stream must record when it was cancelled, so billing and retry logic can tell a client abort from a lost stream.',
-    sql: [
-      'SELECT request_id, disconnected_midstream, cancelled_at, finish_reason',
-      'FROM gateway_requests',
-      'WHERE disconnected_midstream = true AND cancelled_at IS NULL',
-      'ORDER BY created_at DESC LIMIT 500',
+      'A streamed request that ends with no finish reason and an unknown (NULL) cancellation flag lost its terminal record mid-stream, so billing and retry logic cannot tell a client abort from a lost stream.',
+    source: 'postgres',
+    // `microdollar_usage_metadata` carries `streamed` / `cancelled` and the
+    // `finish_reason` dictionary join; there is no cancelled-at timestamp.
+    query: [
+      'SELECT m.id::text AS "requestId",',
+      '  m.streamed AS "streamed",',
+      '  m.cancelled AS "cancelled",',
+      '  fr.finish_reason AS "finishReason"',
+      'FROM "microdollar_usage_metadata" m',
+      'LEFT JOIN "finish_reason" fr ON fr.finish_reason_id = m.finish_reason_id',
+      'WHERE m.streamed IS TRUE AND m.cancelled IS NULL AND fr.finish_reason IS NULL',
+      'ORDER BY m.created_at DESC LIMIT 500',
     ].join('\n'),
     rowSchema: DisconnectRowSchema,
-    isViolating: row => row.disconnectedMidstream && row.cancelledAtMs === null,
+    isViolating: row =>
+      row.streamed === true && row.cancelled === null && row.finishReason === null,
   }),
   live_session_null_last_activity: defineInvariant({
     id: 'live_session_null_last_activity',
@@ -151,11 +177,21 @@ export const INVARIANTS: {
     failure: 'live_session_missing_last_activity_timestamp',
     description:
       'A live session must carry a last-activity timestamp; without one, liveness and reaping decisions have no input.',
-    sql: [
-      'SELECT session_id, status, last_activity_at',
-      'FROM sessions',
-      "WHERE status = 'live' AND last_activity_at IS NULL",
-      'ORDER BY created_at DESC LIMIT 500',
+    source: 'postgres',
+    // Live means the live-roster claim on `cli_sessions_v2` is current: a
+    // claim incarnation whose fence still matches and whose lease is unexpired.
+    query: [
+      'SELECT s.session_id AS "sessionId",',
+      '  CASE WHEN s.live_roster_claim_incarnation IS NOT NULL',
+      '    AND s.live_roster_claim_fence = s.live_roster_fence',
+      "    AND s.live_roster_lease_expires_at > now() THEN 'live' ELSE 'ended' END AS \"status\",",
+      '  FLOOR(EXTRACT(EPOCH FROM s.last_activity_at) * 1000)::bigint AS "lastActivityAtMs"',
+      'FROM "cli_sessions_v2" s',
+      'WHERE s.last_activity_at IS NULL',
+      '  AND s.live_roster_claim_incarnation IS NOT NULL',
+      '  AND s.live_roster_claim_fence = s.live_roster_fence',
+      '  AND s.live_roster_lease_expires_at > now()',
+      'ORDER BY s.created_at DESC LIMIT 500',
     ].join('\n'),
     rowSchema: LiveSessionRowSchema,
     isViolating: row => row.status === 'live' && row.lastActivityAtMs === null,
@@ -166,15 +202,26 @@ export const INVARIANTS: {
     mechanism: 'invariant:uts_outbox_dead_rows',
     failure: 'uts_outbox_rows_exhausted_retries_without_delivery',
     description:
-      'UTS outbox rows that exhausted their delivery attempts sit dead instead of delivered; any such row means an identity event never reached its consumer.',
-    sql: [
-      'SELECT outbox_id, status, attempts, max_attempts',
-      'FROM uts_outbox',
-      "WHERE status = 'dead' AND attempts >= max_attempts",
-      'ORDER BY created_at ASC LIMIT 500',
+      'UTS outbox rows marked dead sit undelivered; a readiness-blocking dead row means an identity event never reached its consumer.',
+    source: 'postgres',
+    // `web_uts_authority.uts_web_authority_outbox`: dead is `dead_reason`
+    // non-null (there is no status/max-attempts column; delivered rows are
+    // deleted). The WHERE mirrors the readiness-blocking partial index:
+    // retired organization/membership streams and credential-recovery rows
+    // are expected dead rows, not delivery failures.
+    query: [
+      'SELECT o.operation_id::text AS "outboxId",',
+      "  CASE WHEN o.dead_reason IS NOT NULL THEN 'dead' ELSE 'pending' END AS \"status\",",
+      '  o.attempts AS "attempts",',
+      '  o.dead_reason AS "deadReason"',
+      'FROM "web_uts_authority"."uts_web_authority_outbox" o',
+      'WHERE o.dead_reason IS NOT NULL',
+      "  AND o.dead_reason <> 'credential_recovery_required'",
+      "  AND NOT (o.stream = 'organization' OR o.kind IN ('membership', 'sso-organization'))",
+      'ORDER BY o.due_at ASC LIMIT 500',
     ].join('\n'),
     rowSchema: OutboxRowSchema,
-    isViolating: row => row.status === 'dead' && row.attempts >= row.maxAttempts,
+    isViolating: row => row.status === 'dead' && row.deadReason !== null,
   }),
   stuck_job_zero_completions: defineInvariant({
     id: 'stuck_job_zero_completions',
@@ -183,11 +230,21 @@ export const INVARIANTS: {
     failure: 'scheduled_job_running_past_two_intervals_without_completions',
     description:
       'A scheduled job that has been running for more than two of its own intervals with zero completions in the window is stuck, not slow.',
-    sql: [
-      'SELECT job_name, running_since, completions_in_window, expected_interval_minutes',
-      'FROM job_health',
-      'WHERE running_since IS NOT NULL AND completions_in_window = 0',
-      'ORDER BY running_since ASC LIMIT 500',
+    source: 'axiom',
+    // No Postgres job-health table exists; job lifecycle events are logged to
+    // Axiom, so the spec aggregates them there instead of inventing a table.
+    query: [
+      "['{dataset}']",
+      '| where _time between (datetime({start}) .. datetime({end}))',
+      "  and event in ('job_started', 'job_completed') and isnotempty(jobName)",
+      '| summarize',
+      "    runningSinceMs=tolong(datetime_diff('millisecond', minif(_time, event == 'job_started'), datetime(1970-01-01))),",
+      "    completionsInWindow=countif(event == 'job_completed'),",
+      '    expectedIntervalMinutes=any(expectedIntervalMinutes)',
+      '  by jobName=jobName',
+      '| where completionsInWindow == 0 and isnotnull(runningSinceMs)',
+      '| sort by runningSinceMs asc',
+      '| take 500',
     ].join('\n'),
     rowSchema: JobRowSchema,
     isViolating: (row, nowMs) =>

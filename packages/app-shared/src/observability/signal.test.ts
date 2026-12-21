@@ -169,4 +169,19 @@ describe('critical flow manifest', () => {
     expect(flowForRoute('/github/link')?.id).toBe('bot_link');
     expect(flowForRoute('/definitely/not/a/flow')).toBeUndefined();
   });
+
+  it('resolves the longest prefix so specific auth flows are not shadowed by sign_in', () => {
+    // sign_in owns the broad `/api/auth/` prefix and is listed first.
+    expect(flowForRoute('/api/auth/device')?.id).toBe('device_auth');
+    expect(flowForRoute('/api/auth/device/poll')?.id).toBe('device_auth');
+    expect(flowForRoute('/api/auth/native')?.id).toBe('mobile_login');
+    expect(flowForRoute('/api/auth/session')?.id).toBe('sign_in');
+  });
+
+  it('requires a segment boundary after a prefix', () => {
+    expect(flowForRoute('/checkoutXYZ')).toBeUndefined();
+    expect(flowForRoute('/checkout')?.id).toBe('checkout_topup');
+    expect(flowForRoute('/checkout/confirm')?.id).toBe('checkout_topup');
+    expect(flowForRoute('/signinXYZ')).toBeUndefined();
+  });
 });

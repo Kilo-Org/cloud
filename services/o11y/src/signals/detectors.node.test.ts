@@ -6,7 +6,9 @@ import {
   detectZeroSuccess,
   DETECTOR_APL_TEMPLATES,
   evaluateReleaseDelta,
+  MAX_MECHANISM_CHARS,
   refusalKey,
+  trpcProcedureFromRoute,
 } from './detectors';
 import {
   classifyNoise,
@@ -14,8 +16,11 @@ import {
   filterSignalRows,
   normalizeRoute,
   servedKey,
+  SignalEventRowSchema,
   type SignalEventRow,
 } from './noise-filters';
+import { createClosedEpisode } from './episode-machine';
+import { buildWebhookPayload } from './shadow-runner';
 
 const T0 = 1_700_000_000_000;
 
@@ -305,5 +310,131 @@ describe('DETECTOR_APL_TEMPLATES', () => {
       'repetition_loop',
       'zero_success',
     ]);
+  });
+
+  it('converts _time to epoch milliseconds (not the inverted conversion)', () => {
+    for (const template of Object.values(DETECTOR_APL_TEMPLATES)) {
+      expect(template.apl).toContain(
+        "timestampMs=tolong(datetime_diff('millisecond', _time, datetime(1970-01-01)))"
+      );
+      expect(template.apl).not.toContain('unixtime_milliseconds_todatetime');
+    }
+  });
+});
+
+describe('SignalEventRowSchema Axiom nulls', () => {
+  it('parses null optional fields Axiom projects for missing values, normalized to undefined', () => {
+    const parsed = SignalEventRowSchema.parse({
+      route: '/github/link',
+      method: 'POST',
+      status: 500,
+      actorId: 'actor-1',
+      timestampMs: T0,
+      event: null,
+      reason: null,
+      code: null,
+      deploymentId: null,
+      wafAction: null,
+      synthetic: null,
+    });
+    expect(parsed.event).toBeUndefined();
+    expect(parsed.reason).toBeUndefined();
+    expect(parsed.code).toBeUndefined();
+    expect(parsed.deploymentId).toBeUndefined();
+    expect(parsed.wafAction).toBeUndefined();
+    expect(parsed.synthetic).toBeUndefined();
+    // A parsed Axiom row must flow through the noise filter without noise.
+    expect(filterSignalRows([parsed])).toHaveLength(1);
+  });
+
+  it('keeps present optional fields intact', () => {
+    const parsed = SignalEventRowSchema.parse({
+      route: '/x',
+      method: 'GET',
+      status: 403,
+      timestampMs: T0,
+      event: 'sign_in_settled',
+      synthetic: false,
+    });
+    expect(parsed.event).toBe('sign_in_settled');
+    expect(parsed.synthetic).toBe(false);
+  });
+});
+
+describe('tRPC and refusal-event flow resolution', () => {
+  it('extracts the procedure from a tRPC route', () => {
+    expect(trpcProcedureFromRoute('/api/trpc/auth.signIn')).toBe('auth.signIn');
+    expect(trpcProcedureFromRoute('/github/link')).toBeUndefined();
+  });
+
+  it('pages a zero-success /api/trpc/auth.signIn as Tier-1 sign_in', () => {
+    const route = '/api/trpc/auth.signIn';
+    const rows = rowsForActors(['a', 'b', 'c'], { route, status: 500 });
+    const findings = detectZeroSuccess(rows, {
+      workedPrior7d: new Set([servedKey('POST', route)]),
+      windowMinutes: 15,
+      surface: 'web',
+    });
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.flowId).toBe('sign_in');
+    expect(findings[0]?.severity).toBe('page');
+  });
+
+  it('pages a new refusal keyed by a Tier-1 refusal event even on an off-manifest route', () => {
+    const rows = rowsForActors(['a', 'b', 'c'], {
+      route: '/some/internal/path',
+      status: 402,
+      event: 'checkout_settled',
+      reason: 'card_network_new_code',
+    });
+    const findings = detectNewRefusalReason(rows, {
+      priorRefusalKeys: new Set(),
+      windowMinutes: 60,
+    });
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.flowId).toBe('checkout_topup');
+    expect(findings[0]?.severity).toBe('page');
+  });
+});
+
+describe('mechanism bound', () => {
+  it('keeps an oversized route mechanism <= 200 chars and builds a valid webhook payload', () => {
+    const route = `/${'a'.repeat(600)}`;
+    const rows = rowsForActors(['a', 'b', 'c'], { route, status: 500 });
+    const findings = detectZeroSuccess(rows, {
+      workedPrior7d: new Set([servedKey('POST', route)]),
+      windowMinutes: 15,
+      surface: 'api',
+    });
+    expect(findings).toHaveLength(1);
+    const finding = findings[0];
+    if (finding === undefined) throw new Error('expected a finding');
+    expect(finding.mechanism.length).toBeLessThanOrEqual(MAX_MECHANISM_CHARS);
+    const payload = buildWebhookPayload({
+      finding,
+      episode: createClosedEpisode(),
+      observedAtMs: T0,
+      dispatchMode: 'shadow',
+    });
+    expect(payload.mechanism.length).toBeLessThanOrEqual(200);
+    expect(payload.fingerprint).toBe(finding.fingerprint);
+  });
+
+  it('keeps an oversized refusal reason mechanism <= 200 chars without colliding distinct reasons', () => {
+    const longReason = (tail: string) => `${'r'.repeat(300)}${tail}`;
+    const findingsFor = (tail: string) =>
+      detectNewRefusalReason(
+        rowsForActors(['a', 'b', 'c'], {
+          status: 403,
+          event: 'sign_in_settled',
+          reason: longReason(tail),
+        }),
+        { priorRefusalKeys: new Set(), windowMinutes: 60 }
+      );
+    const first = findingsFor('X')[0];
+    const second = findingsFor('Y')[0];
+    expect(first?.mechanism.length).toBeLessThanOrEqual(MAX_MECHANISM_CHARS);
+    expect(first?.mechanism).not.toBe(second?.mechanism);
+    expect(first?.fingerprint).not.toBe(second?.fingerprint);
   });
 });

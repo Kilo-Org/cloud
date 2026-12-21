@@ -139,11 +139,28 @@ export const FLOW_BY_ID: ReadonlyMap<FlowId, CriticalFlow> = new Map(
   CRITICAL_FLOWS.map(criticalFlow => [criticalFlow.id, criticalFlow])
 );
 
-/** First manifest flow whose route prefix covers `route`, else undefined. Route must be normalized. */
+/**
+ * Manifest flow whose route prefix covers `route`, else undefined. Route must
+ * be normalized. The longest matching prefix wins, so a specific flow
+ * (`/api/auth/device`) is never shadowed by a broader one (`/api/auth/`), and
+ * a prefix matches only exactly or at a `/` segment boundary, so
+ * `/checkoutXYZ` does not match `/checkout`.
+ */
 export function flowForRoute(route: string): CriticalFlow | undefined {
-  return CRITICAL_FLOWS.find(criticalFlow =>
-    criticalFlow.routes.some(prefix => route === prefix || route.startsWith(prefix))
-  );
+  let best: CriticalFlow | undefined;
+  let bestPrefixLength = -1;
+  for (const criticalFlow of CRITICAL_FLOWS) {
+    for (const prefix of criticalFlow.routes) {
+      const matches =
+        route === prefix ||
+        (route.startsWith(prefix) && (prefix.endsWith('/') || route[prefix.length] === '/'));
+      if (matches && prefix.length > bestPrefixLength) {
+        best = criticalFlow;
+        bestPrefixLength = prefix.length;
+      }
+    }
+  }
+  return best;
 }
 
 export function flowForProcedure(procedure: string): CriticalFlow | undefined {

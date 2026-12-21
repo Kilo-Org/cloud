@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath, URL } from 'node:url';
+
 import { describe, expect, it } from 'vitest';
 
 import { MAX_MUTE_MS } from '@kilocode/app-shared/observability';
@@ -170,7 +173,7 @@ describe('invariants', () => {
     expect(
       evaluateInvariant(
         'midstream_disconnect_cancelled_null',
-        [{ requestId: 'r1', disconnectedMidstream: true, cancelledAtMs: null, finishReason: null }],
+        [{ requestId: 'r1', streamed: true, cancelled: null, finishReason: null }],
         { nowMs }
       ).kind
     ).toBe('violation');
@@ -178,12 +181,9 @@ describe('invariants', () => {
       evaluateInvariant(
         'midstream_disconnect_cancelled_null',
         [
-          {
-            requestId: 'r1',
-            disconnectedMidstream: true,
-            cancelledAtMs: T0,
-            finishReason: 'client_abort',
-          },
+          { requestId: 'r1', streamed: true, cancelled: true, finishReason: 'client_abort' },
+          { requestId: 'r2', streamed: true, cancelled: false, finishReason: 'stop' },
+          { requestId: 'r3', streamed: false, cancelled: null, finishReason: null },
         ],
         { nowMs }
       ).kind
@@ -210,21 +210,18 @@ describe('invariants', () => {
     ).toBe('compliant');
   });
 
-  it('uts_outbox_dead_rows fires only for exhausted dead rows', () => {
+  it('uts_outbox_dead_rows fires only for rows marked dead with a reason', () => {
     expect(
       evaluateInvariant(
         'uts_outbox_dead_rows',
-        [{ outboxId: 'o1', status: 'dead', attempts: 5, maxAttempts: 5 }],
+        [{ outboxId: 'o1', status: 'dead', attempts: 5, deadReason: 'delivery_exhausted' }],
         { nowMs }
       ).kind
     ).toBe('violation');
     expect(
       evaluateInvariant(
         'uts_outbox_dead_rows',
-        [
-          { outboxId: 'o1', status: 'pending', attempts: 1, maxAttempts: 5 },
-          { outboxId: 'o2', status: 'delivered', attempts: 1, maxAttempts: 5 },
-        ],
+        [{ outboxId: 'o1', status: 'pending', attempts: 1, deadReason: null }],
         { nowMs }
       ).kind
     ).toBe('compliant');
@@ -273,15 +270,87 @@ describe('invariants', () => {
     ).toBe('compliant');
   });
 
-  it('fails closed as schema_error on malformed rows and keeps SQL read-only', () => {
+  it('fails closed as schema_error on malformed rows and keeps queries read-only', () => {
     const result = evaluateInvariant('live_session_null_last_activity', [{ bogus: true }], {
       nowMs,
     });
     expect(result.kind).toBe('schema_error');
     for (const definition of Object.values(INVARIANTS)) {
-      expect(definition.sql.trim().toUpperCase().startsWith('SELECT')).toBe(true);
-      expect(/(INSERT|UPDATE|DELETE|DROP)\s/i.test(definition.sql)).toBe(false);
+      if (definition.source === 'postgres') {
+        expect(definition.query.trim().toUpperCase().startsWith('SELECT')).toBe(true);
+      } else {
+        expect(definition.query).toContain("['{dataset}']");
+      }
+      expect(/(INSERT|UPDATE|DELETE|DROP)\s/i.test(definition.query)).toBe(false);
     }
+  });
+
+  it('names only real packages/db tables and aliases every row field 1-for-1', () => {
+    // services/o11y/src/signals -> repo root is four levels up.
+    const schemaPath = fileURLToPath(
+      new URL('../../../../packages/db/src/schema.ts', import.meta.url)
+    );
+    const schema = readFileSync(schemaPath, 'utf8');
+    const expected: Record<string, { fields: string[]; tables: string[] }> = {
+      byok_errored_billed_managed: {
+        fields: [
+          'requestId',
+          'credentialSource',
+          'outcome',
+          'billedSource',
+          'billedAmountMicrousd',
+        ],
+        tables: ['microdollar_usage', 'microdollar_usage_metadata'],
+      },
+      midstream_disconnect_cancelled_null: {
+        fields: ['requestId', 'streamed', 'cancelled', 'finishReason'],
+        tables: ['microdollar_usage_metadata', 'finish_reason'],
+      },
+      live_session_null_last_activity: {
+        fields: ['sessionId', 'status', 'lastActivityAtMs'],
+        tables: ['cli_sessions_v2'],
+      },
+      uts_outbox_dead_rows: {
+        fields: ['outboxId', 'status', 'attempts', 'deadReason'],
+        tables: ['web_uts_authority', 'uts_web_authority_outbox'],
+      },
+    };
+    for (const definition of Object.values(INVARIANTS)) {
+      const spec = expected[definition.id];
+      if (definition.source === 'axiom') {
+        expect(spec, definition.id).toBeUndefined();
+        expect(definition.query).toContain("datetime_diff('millisecond'");
+        for (const field of [
+          'jobName',
+          'runningSinceMs',
+          'completionsInWindow',
+          'expectedIntervalMinutes',
+        ]) {
+          expect(definition.query, `${definition.id}:${field}`).toContain(field);
+        }
+        continue;
+      }
+      if (spec === undefined) throw new Error(`missing expected spec for ${definition.id}`);
+      for (const field of spec.fields) {
+        expect(definition.query, `${definition.id}:${field}`).toContain(`AS "${field}"`);
+      }
+      for (const table of spec.tables) {
+        expect(definition.query, `${definition.id}:${table}`).toContain(`"${table}"`);
+        // The table (or pgSchema) must be one Drizzle actually declares.
+        expect(schema, table).toContain(`'${table}'`);
+      }
+    }
+    // No fictional tables survive anywhere in the specs.
+    const allQueries = Object.values(INVARIANTS)
+      .map(definition => definition.query)
+      .join('\n');
+    for (const fictional of ['gateway_requests', 'FROM sessions', 'uts_outbox', 'job_health']) {
+      expect(allQueries).not.toContain(fictional);
+    }
+    // Timestamp aliases use the epoch-millis extraction, not raw timestamps.
+    expect(INVARIANTS.live_session_null_last_activity.query).toContain(
+      'FLOOR(EXTRACT(EPOCH FROM s.last_activity_at) * 1000)::bigint AS "lastActivityAtMs"'
+    );
   });
 });
 

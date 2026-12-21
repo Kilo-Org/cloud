@@ -10,7 +10,10 @@
 import {
   computeSignalFingerprint,
   DETECTOR_SIGNAL_CLASS,
+  flowForProcedure,
+  flowForRefusalEvent,
   flowForRoute,
+  type CriticalFlow,
   type DetectorId,
   type FlowId,
   type SignalClass,
@@ -37,6 +40,10 @@ export const REPETITION_MAX_SUCCESS_RATIO = 0.05;
 export const RELEASE_DELTA_WINDOW_MINUTES = 60;
 export const RELEASE_DELTA_MIN_RATIO_MULTIPLE = 2;
 export const RELEASE_DELTA_MIN_PERCENTAGE_POINTS = 0.05;
+/** Wire cap from `SignalEpisodeWebhookPayloadSchema` (`mechanism` max 200). */
+export const MAX_MECHANISM_CHARS = 200;
+/** Wire cap from `SignalEvidenceSchema` (`route` / `sampleRoutes` max 512). */
+export const MAX_EVIDENCE_ROUTE_CHARS = 512;
 
 export type SignalFinding = {
   detectorId: DetectorId;
@@ -55,29 +62,89 @@ type DetectorContext = {
   windowMinutes: number;
 };
 
+/** Individual tRPC procedure named by a `/api/trpc/<procedure>` route, else undefined. */
+export function trpcProcedureFromRoute(route: string): string | undefined {
+  const marker = '/trpc/';
+  const markerIndex = route.indexOf(marker);
+  if (markerIndex === -1) return undefined;
+  const procedure = route.slice(markerIndex + marker.length).split('/')[0];
+  return procedure === undefined || procedure === '' ? undefined : procedure;
+}
+
+/**
+ * Resolve a finding's flow in specificity order: the tRPC procedure a
+ * `/api/trpc/<procedure>` route names, then the refusal event, then the
+ * route prefix. Procedure/event resolution is what lets Tier-1 flows whose
+ * traffic arrives as tRPC (sign-in, checkout, session create, native login)
+ * page instead of filing as off-manifest tickets.
+ */
+function resolveFlow(args: { route?: string; event?: string }): CriticalFlow | undefined {
+  const procedure = args.route === undefined ? undefined : trpcProcedureFromRoute(args.route);
+  if (procedure !== undefined) {
+    const byProcedure = flowForProcedure(procedure);
+    if (byProcedure !== undefined) return byProcedure;
+  }
+  if (args.event !== undefined && args.event !== '') {
+    const byEvent = flowForRefusalEvent(args.event);
+    if (byEvent !== undefined) return byEvent;
+  }
+  return args.route === undefined ? undefined : flowForRoute(args.route);
+}
+
+/**
+ * Bound a mechanism to the wire schema's 200-char cap. Oversized route/reason
+ * components are truncated with a deterministic fingerprint suffix so two
+ * distinct oversized mechanisms sharing a prefix keep distinct identities
+ * instead of colliding — and a finding can never be rejected by
+ * `buildWebhookPayload` after its episode state has already transitioned.
+ */
+export function boundMechanism(surface: Surface, mechanism: string, failure: string): string {
+  if (mechanism.length <= MAX_MECHANISM_CHARS) return mechanism;
+  const suffix = computeSignalFingerprint({ surface, mechanism, failure }).slice(-8);
+  return `${mechanism.slice(0, MAX_MECHANISM_CHARS - suffix.length - 1)}:${suffix}`;
+}
+
+function boundEvidence(evidence: SignalEvidence): SignalEvidence {
+  return {
+    ...evidence,
+    ...(evidence.route === undefined
+      ? {}
+      : { route: evidence.route.slice(0, MAX_EVIDENCE_ROUTE_CHARS) }),
+    ...(evidence.sampleRoutes === undefined
+      ? {}
+      : {
+          sampleRoutes: evidence.sampleRoutes.map(route =>
+            route.slice(0, MAX_EVIDENCE_ROUTE_CHARS)
+          ),
+        }),
+  };
+}
+
 function finding(args: {
   detectorId: DetectorId;
   surface: Surface;
   mechanism: string;
   failure: string;
   route?: string;
+  event?: string;
   evidence: SignalEvidence;
 }): SignalFinding {
-  const flow = args.route === undefined ? undefined : flowForRoute(args.route);
+  const flow = resolveFlow(args);
+  const mechanism = boundMechanism(args.surface, args.mechanism, args.failure);
   return {
     detectorId: args.detectorId,
     signalClass: DETECTOR_SIGNAL_CLASS[args.detectorId],
     fingerprint: computeSignalFingerprint({
       surface: args.surface,
-      mechanism: args.mechanism,
+      mechanism,
       failure: args.failure,
     }),
     surface: args.surface,
     severity: flow?.tier === 1 ? 'page' : 'ticket',
-    mechanism: args.mechanism,
+    mechanism,
     failure: args.failure,
     ...(flow === undefined ? {} : { flowId: flow.id }),
-    evidence: args.evidence,
+    evidence: boundEvidence(args.evidence),
   };
 }
 
@@ -230,6 +297,7 @@ export function detectNewRefusalReason(
     if (context.priorRefusalKeys.has(key)) continue;
     if (!hasDistinctActorsInWindow(group, NEW_REFUSAL_WINDOW_MS, MIN_DISTINCT_ACTORS)) continue;
     const route = group[0]?.route;
+    const event = group[0]?.event;
     findings.push(
       finding({
         detectorId: 'new_refusal_reason',
@@ -237,6 +305,7 @@ export function detectNewRefusalReason(
         mechanism: `new_refusal:${key}`,
         failure: 'refusal_reason_absent_prior_14d',
         ...(route === undefined ? {} : { route }),
+        ...(event === undefined ? {} : { event }),
         evidence: {
           distinctActors: distinctActors(group),
           okCount: 0,
@@ -444,7 +513,7 @@ export const DETECTOR_APL_TEMPLATES: Record<
       "['{dataset}']",
       '| where _time between (datetime({start}) .. datetime({end}))',
       '| project route=route, method=method, status=status, actorId=actorId,',
-      '    timestampMs=unixtime_milliseconds_todatetime(_time), deploymentId=deploymentId,',
+      "    timestampMs=tolong(datetime_diff('millisecond', _time, datetime(1970-01-01))), deploymentId=deploymentId,",
       '    wafAction=wafAction, synthetic=synthetic',
     ].join('\n'),
   },
@@ -454,7 +523,7 @@ export const DETECTOR_APL_TEMPLATES: Record<
       "['{dataset}']",
       '| where _time between (datetime({start}) .. datetime({end})) and status >= 400',
       '| project route=route, method=method, status=status, actorId=actorId,',
-      '    timestampMs=unixtime_milliseconds_todatetime(_time), event=event, reason=reason, code=code',
+      "    timestampMs=tolong(datetime_diff('millisecond', _time, datetime(1970-01-01))), event=event, reason=reason, code=code",
     ].join('\n'),
   },
   repetition_loop: {
@@ -463,7 +532,7 @@ export const DETECTOR_APL_TEMPLATES: Record<
       "['{dataset}']",
       '| where _time between (datetime({start}) .. datetime({end})) and isnotempty(actorId)',
       '| project route=route, method=method, status=status, actorId=actorId,',
-      '    timestampMs=unixtime_milliseconds_todatetime(_time)',
+      "    timestampMs=tolong(datetime_diff('millisecond', _time, datetime(1970-01-01)))",
       '| sort by actorId asc, timestampMs asc',
     ].join('\n'),
   },
@@ -473,7 +542,7 @@ export const DETECTOR_APL_TEMPLATES: Record<
       "['{dataset}']",
       '| where _time between (datetime({start}) .. datetime({end}))',
       '| project route=route, method=method, status=status, actorId=actorId,',
-      '    timestampMs=unixtime_milliseconds_todatetime(_time), deploymentId=deploymentId',
+      "    timestampMs=tolong(datetime_diff('millisecond', _time, datetime(1970-01-01))), deploymentId=deploymentId",
     ].join('\n'),
   },
 };

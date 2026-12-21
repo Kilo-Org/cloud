@@ -10,6 +10,18 @@ import { z } from 'zod';
 
 import { SurfaceSchema } from '@kilocode/app-shared/observability';
 
+// Axiom projects a missing field as `null`, not as an absent key, so every
+// optional column the APL templates project accepts `null` and normalizes it
+// to `undefined` before detectors see the row.
+const nullishString = z
+  .string()
+  .nullish()
+  .transform(value => value ?? undefined);
+const nullishBoolean = z
+  .boolean()
+  .nullish()
+  .transform(value => value ?? undefined);
+
 export const SignalEventRowSchema = z
   .object({
     route: z.string().min(1),
@@ -18,12 +30,12 @@ export const SignalEventRowSchema = z
     actorId: z.string().nullable().optional(),
     timestampMs: z.number().int().nonnegative(),
     surface: SurfaceSchema.optional(),
-    event: z.string().optional(),
-    reason: z.string().optional(),
-    code: z.string().optional(),
-    deploymentId: z.string().optional(),
-    wafAction: z.string().optional(),
-    synthetic: z.boolean().optional(),
+    event: nullishString.optional(),
+    reason: nullishString.optional(),
+    code: nullishString.optional(),
+    deploymentId: nullishString.optional(),
+    wafAction: nullishString.optional(),
+    synthetic: nullishBoolean.optional(),
     botFlagged: z.boolean().optional(),
     bouncerFlagged: z.boolean().optional(),
     headers: z.record(z.string(), z.string()).optional(),

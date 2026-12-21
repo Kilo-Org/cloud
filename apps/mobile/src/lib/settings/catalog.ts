@@ -1,3 +1,4 @@
+import { NOTIFICATION_PREFERENCE_DEFAULTS } from '@kilocode/notifications';
 import { Effect } from 'effect';
 import { z } from 'zod';
 
@@ -194,7 +195,9 @@ export const ENTRIES: readonly AppSettingEntry[] = [
       readEffect: () =>
         Effect.map(
           readNotificationPreferences(),
-          preferences => preferences.notificationPreviews ?? 'generic'
+          preferences =>
+            preferences.notificationPreviews ??
+            NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews
         ),
       write: value => {
         const parsed = previewSchema.safeParse(value);

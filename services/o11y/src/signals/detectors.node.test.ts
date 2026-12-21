@@ -98,6 +98,16 @@ describe('route normalization', () => {
     expect(normalizeRoute('/api/cron/dispatch-bouncer-credit-event-outbox')).toBe(
       '/api/cron/dispatch-bouncer-credit-event-outbox'
     );
+    // A dotless segment after `trpc` gets no camelCase allowance: token
+    // shapes redact through the normal rule, plain lowercase words survive.
+    expect(normalizeRoute('/api/trpc/aB3dE9xQ')).toBe('/api/trpc/[param]');
+    expect(normalizeRoute('/api/trpc/aBcDeFgHiJkLmNoPqRsT')).toBe('/api/trpc/[param]');
+    expect(normalizeRoute('/api/trpc/health')).toBe('/api/trpc/health');
+    // Digits split across separators still add up outside tRPC.
+    expect(normalizeRoute('/accounts/acct-123-456-789/view')).toBe('/accounts/[param]/view');
+    expect(normalizeRoute('/auth/oauth2/callback')).toBe('/auth/oauth2/callback');
+    expect(normalizeRoute('/api/openai-v1/models')).toBe('/api/openai-v1/models');
+    expect(normalizeRoute('/storage/s3/buckets')).toBe('/storage/s3/buckets');
     expect(normalizeRoute('/users/accept-invite')).toBe('/users/accept-invite');
     expect(normalizeRoute('/.well-known/vercel/flags')).toBe('/.well-known/vercel/flags');
   });
@@ -543,8 +553,12 @@ describe('boundedRefusalSlug', () => {
     expect(boundedRefusalSlug('acct_123456789012345')).toBe('other');
     expect(boundedRefusalSlug('user:381641234567')).toBe('other');
     expect(boundedRefusalSlug('tok_ab12cd34ef')).toBe('other');
+    // Identifier digits split across separators still add up whole-slug.
+    expect(boundedRefusalSlug('acct_1234_5678_9012')).toBe('other');
+    expect(boundedRefusalSlug('user_ab12_cd34_ef56')).toBe('other');
     expect(boundedRefusalSlug('token_revoked_v3')).toBe('token_revoked_v3');
     expect(boundedRefusalSlug('insufficient_funds')).toBe('insufficient_funds');
+    expect(boundedRefusalSlug('rate_limited_429')).toBe('rate_limited_429');
     expect(boundedRefusalSlug('x'.repeat(65))).toBe('other');
     expect(boundedRefusalSlug('has spaces')).toBe('other');
     expect(boundedRefusalSlug(undefined)).toBe('');

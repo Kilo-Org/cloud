@@ -105,7 +105,9 @@ export function isEmailLike(value: string): boolean {
 function isAllowedTrpcProcedureSegment(decoded: string): boolean {
   if (decoded.length > 64) return false;
   if (decoded.replace(/[^0-9]/g, '').length >= 6) return false;
-  return decoded.split('.').every(part => {
+  const parts = decoded.split('.');
+  if (parts.length < 2) return false;
+  return parts.every(part => {
     if (!TRPC_PROCEDURE_PART_PATTERN.test(part)) return false;
     const digitRuns = [...part.matchAll(/\d+/g)];
     const internalRuns = digitRuns.filter(run => (run.index ?? 0) + run[0].length < part.length);
@@ -142,7 +144,15 @@ function isAllowedRouteSegment(segment: string, isTrpcProcedure: boolean): boole
   if (decoded === '.well-known') return true;
   if (VERSION_SEGMENT_PATTERN.test(decoded)) return true;
   if (/\d{6,}/.test(decoded)) return false;
-  if (isTrpcProcedure) return isAllowedTrpcProcedureSegment(decoded);
+  // The camelCase procedure rule needs the dotted `router.procedure` shape;
+  // a single dotless segment after `trpc` falls through to the normal
+  // allowlist below, mixed-run guard included.
+  if (isTrpcProcedure && decoded.includes('.')) return isAllowedTrpcProcedureSegment(decoded);
+  // Even split across separators, an identifier's digits add up:
+  // `acct-123-456-789` redacts while oauth2/openai-v1/s3 stay.
+  const totalDigits = decoded.replace(/[^0-9]/g, '').length;
+  const digitGroups = decoded.match(/\d+/g)?.length ?? 0;
+  if (totalDigits >= 4 || digitGroups >= 3) return false;
   if (isLongWordSegment(decoded)) return true;
   const hasMixedRun = decoded
     .split(/[^A-Za-z0-9]+/)

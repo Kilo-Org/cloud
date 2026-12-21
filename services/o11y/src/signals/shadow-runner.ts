@@ -15,6 +15,7 @@ import {
   type EpisodeState,
   type SignalEpisodeWebhookPayload,
 } from '@kilocode/app-shared/observability';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 
 import { createClosedEpisode, transitionSignalEpisode } from './episode-machine';
 import type { SignalFinding } from './detectors';
@@ -27,6 +28,8 @@ export const SIGNALS_ENV = {
 
 export const MAX_FINDINGS_PER_RUN = 100;
 export const WEBHOOK_TIMEOUT_MS = 5000;
+/** Overall webhook dispatch budget for one run; later findings defer to the next run. */
+export const WEBHOOK_RUN_BUDGET_MS = 25_000;
 
 export const SignalRunnerConfigSchema = z
   .object({
@@ -63,6 +66,8 @@ export type ShadowRunnerDeps = {
   log: (line: string) => void;
   fetchImpl?: typeof fetch;
   nowMs: number;
+  /** Monotonic clock for the dispatch run budget. Defaults to `Date.now`. */
+  monotonicNowMs?: () => number;
   /** Prior episode states by fingerprint; absent means closed. Read-only input. */
   episodeStates?: ReadonlyMap<string, EpisodeState>;
 };
@@ -73,6 +78,8 @@ export type ShadowRunSummary = {
   dispatched: number;
   schemaErrors: number;
   dispatchErrors: number;
+  /** Notify findings not dispatched because the run budget ran out; retried next run. */
+  deferred: number;
   /** Next episode states by fingerprint, for the caller to persist. */
   episodeStates: Map<string, EpisodeState>;
 };
@@ -124,12 +131,15 @@ export async function runShadowRunner(
     dispatched: 0,
     schemaErrors: 0,
     dispatchErrors: 0,
+    deferred: 0,
     episodeStates: new Map(deps.episodeStates ?? []),
   };
   if (!config.enabled) return summary;
 
   const bounded = findings.slice(0, config.maxFindingsPerRun);
   summary.evaluated = bounded.length;
+  const monotonicNowMs = deps.monotonicNowMs ?? Date.now;
+  const runStartedMs = monotonicNowMs();
 
   for (const finding of bounded) {
     const prior = summary.episodeStates.get(finding.fingerprint) ?? createClosedEpisode();
@@ -155,9 +165,8 @@ export async function runShadowRunner(
       });
       continue;
     }
-    summary.episodeStates.set(finding.fingerprint, transition.state);
-
     if (config.dispatchMode === 'shadow') {
+      summary.episodeStates.set(finding.fingerprint, transition.state);
       summary.emitted += 1;
       logJson(deps, {
         event: 'o11y.signal.shadow',
@@ -169,6 +178,9 @@ export async function runShadowRunner(
     }
 
     if (!transition.notify) {
+      // Non-notify progress (resolving, chronic, ...) persists as before;
+      // only a notify transition is gated on a successful dispatch.
+      summary.episodeStates.set(finding.fingerprint, transition.state);
       logJson(deps, {
         event: 'o11y.signal.webhook.skipped',
         fingerprint: finding.fingerprint,
@@ -179,6 +191,9 @@ export async function runShadowRunner(
       continue;
     }
 
+    // A notify transition is committed only after a successful 2xx dispatch
+    // below. Every failure path out of this block leaves the prior state in
+    // place, so the next run's transition notifies (and POSTs) again.
     if (config.webhookUrl === undefined || deps.fetchImpl === undefined) {
       summary.dispatchErrors += 1;
       logJson(deps, {
@@ -188,25 +203,47 @@ export async function runShadowRunner(
       });
       continue;
     }
-    try {
-      const response = await deps.fetchImpl(config.webhookUrl, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
+    const remainingBudgetMs = WEBHOOK_RUN_BUDGET_MS - (monotonicNowMs() - runStartedMs);
+    if (remainingBudgetMs <= 0) {
+      summary.deferred += 1;
+      logJson(deps, {
+        event: 'o11y.signal.webhook.skipped',
+        fingerprint: finding.fingerprint,
+        detectorId: finding.detectorId,
+        reason: 'budget_exhausted',
+        transition: transition.transition,
       });
-      if (response.ok) summary.dispatched += 1;
-      else {
+      continue;
+    }
+    try {
+      const response = await fetchWithTimeout(
+        deps.fetchImpl,
+        config.webhookUrl,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+        Math.min(WEBHOOK_TIMEOUT_MS, remainingBudgetMs)
+      );
+      const { ok, status } = response;
+      // The status is all we need; cancel the body so its read cannot stall
+      // the run (and so fetchWithTimeout clears its timer at once).
+      await response.body?.cancel().catch(() => undefined);
+      if (ok) {
+        summary.dispatched += 1;
+        summary.episodeStates.set(finding.fingerprint, transition.state);
+      } else {
         summary.dispatchErrors += 1;
         logJson(deps, {
           event: 'o11y.signal.dispatch_error',
           fingerprint: finding.fingerprint,
           reason: 'webhook_http_error',
-          status: response.status,
+          status,
         });
       }
     } catch {
-      // Includes the AbortSignal.timeout firing: recorded, never rethrown.
+      // Includes the fetch timeout firing: recorded, never rethrown.
       summary.dispatchErrors += 1;
       logJson(deps, {
         event: 'o11y.signal.dispatch_error',

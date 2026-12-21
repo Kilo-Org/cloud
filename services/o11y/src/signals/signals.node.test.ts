@@ -4,6 +4,7 @@ import { fileURLToPath, URL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import {
+  computeSignalFingerprint,
   EpisodeStateSchema,
   MAX_MUTE_MS,
   type EpisodeState,
@@ -598,6 +599,86 @@ describe('shadow runner', () => {
     expect(second.dispatchErrors).toBe(0);
     expect(fetches).toBe(1);
     expect(second.episodeStates.get(finding.fingerprint)?.state).toBe('open');
+  });
+
+  it('retries a failed POST next run and does not repeat a successful one', async () => {
+    const finding = sampleFinding();
+    const config = parseSignalConfig({
+      O11Y_SIGNALS_ENABLED: 'true',
+      SIGNALS_DISPATCH_MODE: 'webhook',
+      SIGNALS_WEBHOOK_URL: 'https://example.invalid/intake/o11y',
+    });
+    let attempts = 0;
+    const fetchImpl = (async () => {
+      attempts += 1;
+      return attempts === 1 ? new Response('no', { status: 500 }) : new Response('ok');
+    }) as typeof fetch;
+    const failed = await runShadowRunner([finding], config, {
+      log: () => {},
+      fetchImpl,
+      nowMs: T0,
+    });
+    expect(failed.dispatched).toBe(0);
+    expect(failed.dispatchErrors).toBe(1);
+    // The failed dispatch did not consume the one-time notify.
+    expect(failed.episodeStates.get(finding.fingerprint)).toBeUndefined();
+    const lines: string[] = [];
+    const retried = await runShadowRunner([finding], config, {
+      log: line => lines.push(line),
+      fetchImpl,
+      nowMs: T0 + 1000,
+      episodeStates: failed.episodeStates,
+    });
+    expect(attempts).toBe(2);
+    expect(retried.dispatched).toBe(1);
+    expect(retried.episodeStates.get(finding.fingerprint)?.state).toBe('open');
+    // And the successful POST is not repeated on the next run.
+    const third = await runShadowRunner([finding], config, {
+      log: () => {},
+      fetchImpl,
+      nowMs: T0 + 2000,
+      episodeStates: retried.episodeStates,
+    });
+    expect(third.dispatched).toBe(0);
+    expect(attempts).toBe(2);
+  });
+
+  it('defers notify findings past the run budget without failing or committing them', async () => {
+    const first = sampleFinding();
+    const secondMechanism = 'zero_success:POST /other';
+    const second = {
+      ...first,
+      mechanism: secondMechanism,
+      fingerprint: computeSignalFingerprint({
+        surface: first.surface,
+        mechanism: secondMechanism,
+        failure: first.failure,
+      }),
+    };
+    let clockMs = 0;
+    let fetches = 0;
+    const config = parseSignalConfig({
+      O11Y_SIGNALS_ENABLED: 'true',
+      SIGNALS_DISPATCH_MODE: 'webhook',
+      SIGNALS_WEBHOOK_URL: 'https://example.invalid/intake/o11y',
+    });
+    const summary = await runShadowRunner([first, second], config, {
+      log: () => {},
+      fetchImpl: (async () => {
+        fetches += 1;
+        clockMs += 30_000;
+        return new Response('ok');
+      }) as typeof fetch,
+      nowMs: T0,
+      monotonicNowMs: () => clockMs,
+    });
+    expect(fetches).toBe(1);
+    expect(summary.dispatched).toBe(1);
+    expect(summary.deferred).toBe(1);
+    expect(summary.dispatchErrors).toBe(0);
+    expect(summary.episodeStates.get(first.fingerprint)?.state).toBe('open');
+    // Deferred, not failed: its notify transition is still uncommitted.
+    expect(summary.episodeStates.get(second.fingerprint)).toBeUndefined();
   });
 
   it('records a webhook timeout as a dispatch error and never throws', async () => {

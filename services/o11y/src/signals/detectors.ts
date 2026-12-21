@@ -302,6 +302,12 @@ export function boundedRefusalSlug(value: string | undefined): string {
     return digitCount >= 6 || (part.length >= 8 && digitCount > 0 && /[a-z]/.test(part));
   });
   if (hasIdentifierRun) return 'other';
+  // The whole slug is checked too, so an identifier split across separators
+  // (`acct_1234_5678_9012`, `user_ab12_cd34_ef56`) cannot slip through.
+  // `rate_limited_429` (3 digits, one group) stays a readable slug.
+  const totalDigits = slug.replace(/[^0-9]/g, '').length;
+  const digitGroups = slug.match(/\d+/g)?.length ?? 0;
+  if (totalDigits >= 4 || digitGroups >= 3) return 'other';
   return REFUSAL_SLUG_PATTERN.test(slug) ? slug : 'other';
 }
 

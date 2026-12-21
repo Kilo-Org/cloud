@@ -12,6 +12,7 @@ import { OPENROUTER_APP_TITLE, OPENROUTER_HTTP_REFERER } from '../openrouter';
 import { OfflineSweepSchema, type OfflineSweep } from './schema';
 import { createScreenCheckpoint } from './screen-runtime';
 import {
+  SWEEP_ERRORS,
   caseSplitForId,
   containerTtftMs,
   requestDirectSweepCompletion,
@@ -269,7 +270,7 @@ export async function runOfflineSweep(
       }
       if (agentic) {
         if (!budgetAvailable()) {
-          error = 'Sweep budget exhausted before request';
+          error = SWEEP_ERRORS.budgetExhaustedBeforeRequest;
         } else {
           try {
             if (!containerUrl || !controlToken) {
@@ -301,20 +302,20 @@ export async function runOfflineSweep(
                   : `Container CLI exited ${result.exitCode}`;
               } else {
                 output = parsed.text;
-                error = modelCostUsd === null ? 'usage_missing' : null;
+                error = modelCostUsd === null ? SWEEP_ERRORS.usageMissing : null;
                 if (output.length === 0) {
                   score = 0;
-                  error = 'Container response is missing answer content';
+                  error = SWEEP_ERRORS.containerMissingAnswer;
                   output = null;
                 }
               }
             }
           } catch {
-            error = 'Container transport or body read failed';
+            error = SWEEP_ERRORS.containerTransportFailed;
           }
         }
       }
-      if (error === 'Sweep budget exhausted before request') {
+      if (error === SWEEP_ERRORS.budgetExhaustedBeforeRequest) {
         sweep.truncated = true;
         return;
       }
@@ -331,7 +332,7 @@ export async function runOfflineSweep(
         });
         score = grade.score;
         graderCostUsd = grade.costUsd;
-        error = grade.score === null ? 'grader_failed' : (grade.graderError ?? error);
+        error = grade.score === null ? SWEEP_ERRORS.graderFailed : (grade.graderError ?? error);
       }
       pair.results.push({
         caseId: benchCase.id,

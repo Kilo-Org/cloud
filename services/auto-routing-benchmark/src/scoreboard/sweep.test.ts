@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { DECIDER_CASES, FRONTIER_CASES } from '../datasets/decider-cases';
 import { OfflineSweepSchema, type OfflineSweep } from './schema';
 import {
+  SWEEP_ERRORS,
   containerTtftMs,
+  isGradedSweepResult,
   readSweepCompletion,
   requestDirectSweepCompletion,
   selectSweepCases,
@@ -23,6 +25,35 @@ const result: SweepResult = {
   ttftMs: 25,
 };
 const pair = { model: 'fixture/model', variant: null };
+
+describe('SWEEP_ERRORS', () => {
+  it('keeps serialized sweep error strings stable and grades only usage-affected answers', () => {
+    expect(SWEEP_ERRORS).toEqual({
+      budgetExhaustedBeforeRequest: 'Sweep budget exhausted before request',
+      usageMissing: 'usage_missing',
+      openRouterMissingAnswer: 'OpenRouter response is missing answer content',
+      openRouterTransportFailed: 'OpenRouter transport or body read failed',
+      containerMissingAnswer: 'Container response is missing answer content',
+      containerTransportFailed: 'Container transport or body read failed',
+      graderFailed: 'grader_failed',
+    });
+    for (const error of [
+      SWEEP_ERRORS.usageMissing,
+      SWEEP_ERRORS.openRouterMissingAnswer,
+      SWEEP_ERRORS.containerMissingAnswer,
+    ]) {
+      expect(isGradedSweepResult({ ...result, error })).toBe(true);
+    }
+    for (const error of [
+      SWEEP_ERRORS.budgetExhaustedBeforeRequest,
+      SWEEP_ERRORS.openRouterTransportFailed,
+      SWEEP_ERRORS.containerTransportFailed,
+      SWEEP_ERRORS.graderFailed,
+    ]) {
+      expect(isGradedSweepResult({ ...result, error })).toBe(false);
+    }
+  });
+});
 
 describe('summarizeSweep', () => {
   it.each([

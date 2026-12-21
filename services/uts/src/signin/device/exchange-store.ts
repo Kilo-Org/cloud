@@ -528,14 +528,14 @@ export async function exchangeDeviceCode(
     )
   )
     return { outcome: 'invalid_grant', feedEntries: [] };
-  const approvedAudiences =
-    stored.resources === null ? null : audiencesOfResources(stored.resources, environment);
-  if (
-    approvedAudiences !== null &&
-    input.resources !== null &&
-    input.resources.some(aud => !approvedAudiences.includes(aud))
-  ) {
-    return { outcome: 'invalid_target', feedEntries: [] };
+  if (stored.resources !== null) {
+    const approvedAudiences = audiencesOfResources(stored.resources, environment);
+    if (
+      approvedAudiences === null ||
+      (input.resources !== null && input.resources.some(aud => !approvedAudiences.includes(aud)))
+    ) {
+      return { outcome: 'invalid_target', feedEntries: [] };
+    }
   }
   const chosen = selectTokenScopes(stored.scopes, input);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
@@ -820,14 +820,14 @@ async function exchangeThirdPartyDeviceCode(
     return { outcome: 'invalid_grant', feedEntries: [] };
   const { active, role } = await grantAuthority(tx, accountId, authority);
   if (!active) return { outcome: 'invalid_grant', feedEntries: [] };
-  const approvedAudiences =
-    family.resources === null ? null : audiencesOfResources(family.resources, environment);
-  if (
-    approvedAudiences !== null &&
-    input.resources !== null &&
-    input.resources.some(aud => !approvedAudiences.includes(aud))
-  ) {
-    return { outcome: 'invalid_target', feedEntries: [] };
+  if (family.resources !== null) {
+    const approvedAudiences = audiencesOfResources(family.resources, environment);
+    if (
+      approvedAudiences === null ||
+      (input.resources !== null && input.resources.some(aud => !approvedAudiences.includes(aud)))
+    ) {
+      return { outcome: 'invalid_target', feedEntries: [] };
+    }
   }
   const chosen = selectTokenScopes(family.scopes, input, role);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };

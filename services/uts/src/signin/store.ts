@@ -448,6 +448,8 @@ export type DeviceExchangeResult =
       tokenIds: string[];
       scopes: string[];
       refreshExpiresAt: Date | null;
+      /** Validated RFC 9396 `authorization_details` bound to the grant, when present. */
+      authorizationDetails?: UtsAuthorizationDetails;
     }
   | {
       outcome:

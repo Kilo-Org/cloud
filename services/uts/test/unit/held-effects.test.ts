@@ -2,7 +2,7 @@ import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
-import { beginAuthorityEffect } from '../../src/subjects/held-effects';
+import { beginAuthorityEffect, settleAuthorityEffect } from '../../src/subjects/held-effects';
 
 type Hold = { subject: string; state: 'prepared' | 'committed' | 'aborted' };
 
@@ -110,15 +110,95 @@ const baseInput = {
   operationId: '0190f6c2-0000-7000-8000-000000000001',
   subject: 'user-1',
   workload: 'web',
-  kind: 'remove-credential',
+  kind: 'credential-removal',
   body: {},
-};
+} satisfies Parameters<typeof beginAuthorityEffect>[1];
 
 const signOutInput = {
   ...baseInput,
   kind: 'end-browser-sessions',
   body: { source_version: 0, reason: 'sign_out' },
+} satisfies Parameters<typeof beginAuthorityEffect>[1];
+
+function fakeSettleDb() {
+  const updates: Record<string, unknown>[] = [];
+  const db = {
+    async execute() {
+      return { rows: [] };
+    },
+    update() {
+      return {
+        set(values: Record<string, unknown>) {
+          return {
+            async where() {
+              updates.push(values);
+            },
+          };
+        },
+      };
+    },
+  };
+  return { db: db as unknown as UtsDb, updates };
+}
+
+const settleHold = { intentId: '0190f6c2-0000-7000-8000-000000000099', position: 1 };
+const settleBase = {
+  subject: 'user-1',
+  operationId: '0190f6c2-0000-7000-8000-000000000001',
+  hold: settleHold,
 };
+
+describe('settleAuthorityEffect settlement gate', () => {
+  it('keeps a held membership-removed no_subject effect unsettled', async () => {
+    const { db, updates } = fakeSettleDb();
+    await settleAuthorityEffect(db, {
+      ...settleBase,
+      effectKind: 'membership-removed',
+      result: { outcome: 'no_subject', feedEntries: [] },
+    });
+    // Only maskHeldAccount's account update ran; no settled_result or applied_count write.
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).toMatchObject({ status: 'blocked' });
+  });
+
+  it('settles no_subject for every other hold effect kind', async () => {
+    for (const effectKind of [
+      'revoke',
+      'email',
+      'credential-removal',
+      'credential-reset',
+      'workos-relink',
+    ] as const) {
+      const { db, updates } = fakeSettleDb();
+      await settleAuthorityEffect(db, {
+        ...settleBase,
+        effectKind,
+        result: { outcome: 'no_subject', feedEntries: [] },
+      });
+      expect(updates.some(values => 'settledResult' in values)).toBe(true);
+      expect(updates.some(values => 'appliedCount' in values)).toBe(true);
+    }
+  });
+
+  it('settles refused effects only for recovery-required and account-deleted errors', async () => {
+    for (const error of ['credential_recovery_required', 'account_deleted'] as const) {
+      const { db, updates } = fakeSettleDb();
+      await settleAuthorityEffect(db, {
+        ...settleBase,
+        effectKind: 'credential-removal',
+        result: { outcome: 'refused', error, feedEntries: [] },
+      });
+      expect(updates.some(values => 'settledResult' in values)).toBe(true);
+    }
+    const { db, updates } = fakeSettleDb();
+    await settleAuthorityEffect(db, {
+      ...settleBase,
+      effectKind: 'credential-removal',
+      result: { outcome: 'refused', error: 'reason_not_allowed', feedEntries: [] },
+    });
+    expect(updates).toHaveLength(1);
+  });
+});
 
 describe('beginAuthorityEffect unplanned hold fence', () => {
   it('fences both prepared and committed holds for web operations', async () => {

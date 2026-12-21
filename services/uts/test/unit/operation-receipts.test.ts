@@ -64,7 +64,7 @@ const input = {
   effect: { kind: 'unheld' } as const,
   effectKind: 'credential-removal',
   ref: REF,
-};
+} satisfies Parameters<typeof replayCredentialOperation>[5];
 
 describe('replayCredentialOperation', () => {
   beforeEach(() => {

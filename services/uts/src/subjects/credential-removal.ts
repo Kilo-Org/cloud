@@ -1,4 +1,7 @@
-import { providerSubjectKeys } from '@kilocode/uts-contracts';
+import {
+  UTS_AUTHORITY_KIND_CREDENTIAL_REMOVAL,
+  providerSubjectKeys,
+} from '@kilocode/uts-contracts';
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
@@ -31,7 +34,7 @@ import { revokeEverything } from './revoke-store';
 import type { CredentialRemovalInput, SyncRow } from './store';
 
 const operation = 'credential_removal_sync';
-const effectKind = 'credential-removal';
+const effectKind = UTS_AUTHORITY_KIND_CREDENTIAL_REMOVAL;
 
 /**
  * `required` is the live policy of the account's mailbox domain the caller resolved before its

@@ -1,3 +1,7 @@
+import {
+  UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED,
+  type AuthorityHoldEffectKind,
+} from '@kilocode/uts-contracts';
 import { eq, sql } from 'drizzle-orm';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { accounts, subjectOperations } from '../db/schema';
@@ -9,7 +13,7 @@ import type { SyncRow } from './store';
 
 export type SubjectOperation = (typeof subjectOperations.$inferSelect)['operation'];
 type CredentialReplay = Exclude<SyncRow, { outcome: 'retry_later' }>;
-const recoveryError = 'credential_recovery_required';
+const recoveryError = UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED;
 
 /**
  * Drops stale blocked_account candidates from a replayed feed when the account is currently
@@ -41,7 +45,7 @@ export async function replayCredentialOperation(
   sourceVersion: number,
   input: {
     effect: Awaited<ReturnType<typeof beginAuthorityEffect>>;
-    effectKind: string;
+    effectKind: AuthorityHoldEffectKind;
     ref: Buffer;
     digest?: Buffer;
     status?: string;

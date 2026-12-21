@@ -66,12 +66,12 @@ const keys: Outputs['byok']['list'] = [
 
 const supportedModels: Outputs['byok']['listModelDetails'] = {
   anthropic: [
-    { id: 'anthropic/claude-sonnet-5.5', name: 'Claude Sonnet 5.5', costTracking: 'reported' },
-    { id: 'anthropic/claude-haiku-5.5', name: 'Claude Haiku 5.5', costTracking: 'reported' },
+    { id: 'anthropic/claude-sonnet-5.5', name: 'Claude Sonnet 5.5', costTracking: true },
+    { id: 'anthropic/claude-haiku-5.5', name: 'Claude Haiku 5.5', costTracking: true },
   ],
   openai: [
-    { id: 'openai/gpt-6.1-terra', name: 'GPT-6.1 Terra', costTracking: 'reported' },
-    { id: 'openai/gpt-6-luna', name: 'GPT-6 Luna', costTracking: 'reported' },
+    { id: 'openai/gpt-6.1-terra', name: 'GPT-6.1 Terra', costTracking: true },
+    { id: 'openai/gpt-6-luna', name: 'GPT-6 Luna', costTracking: true },
   ],
 };
 
@@ -140,25 +140,17 @@ function SeededQueries({
       trpc.byok.listModelDetails.queryKey({ catalogMode: true }),
       supportedModels
     );
-    queryClient.setQueryData(trpc.byok.listConnectionModels.queryKey({ connection: 'claude' }), [
-      ...supportedModels.anthropic.map(model => ({
-        ...model,
-        costTracking: 'unavailable' as const,
-      })),
-      {
-        id: 'anthropic/claude-opus-5-fast',
-        name: 'Claude Opus 5 Fast',
-        costTracking: 'unavailable',
-        warning: 'Fast mode support is unverified',
-      },
-    ]);
+    queryClient.setQueryData(
+      trpc.byok.listConnectionModels.queryKey({ connection: 'claude' }),
+      supportedModels.anthropic.map(model => ({ ...model, costTracking: false }))
+    );
     queryClient.setQueryData(trpc.byok.listConnectionModels.queryKey({ connection: 'chatgpt' }), [
-      ...supportedModels.openai.map(model => ({ ...model, costTracking: 'unavailable' as const })),
+      ...supportedModels.openai.map(model => ({ ...model, costTracking: false, available: true })),
       {
         id: 'openai/gpt-5.6-luna-pro',
         name: 'GPT-5.6 Luna Pro',
-        costTracking: 'unavailable',
-        warning: 'Not supported by ChatGPT',
+        costTracking: false,
+        available: false,
       },
     ]);
     queryClient.setQueryData(

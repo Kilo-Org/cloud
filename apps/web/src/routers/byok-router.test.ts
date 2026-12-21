@@ -1872,8 +1872,8 @@ describe('BYOK Router', () => {
 
       const details = await caller.byok.listModelDetails({ catalogMode: true });
       expect(details['zai-coding']).toEqual([
-        { id: 'z-ai/glm-4.7', name: 'GLM-4.7', costTracking: 'if-reported' },
-        { id: 'z-ai/glm-5.2', name: 'GLM-5.2', costTracking: 'estimated' },
+        { id: 'z-ai/glm-4.7', name: 'GLM-4.7', costTracking: false },
+        { id: 'z-ai/glm-5.2', name: 'GLM-5.2', costTracking: true },
       ]);
     });
 
@@ -2450,17 +2450,17 @@ describe('BYOK Router', () => {
         );
         const details = await caller.byok.listModelDetails({ catalogMode: false });
         expect(details.anthropic).toEqual([
-          { id: 'anthropic/claude-fixture', name: 'Claude Fixture', costTracking: 'reported' },
+          { id: 'anthropic/claude-fixture', name: 'Claude Fixture', costTracking: true },
         ]);
         expect(details['byteplus-coding']).toContainEqual({
           id: 'byteplus-coding/dola-seed-2.0-lite',
           name: 'Dola-Seed-2.0-Lite',
-          costTracking: 'if-reported',
+          costTracking: false,
         });
         expect(details.mistral).toContainEqual({
           id: 'mistralai/codestral-2508',
           name: 'Codestral, FIM',
-          costTracking: 'estimated',
+          costTracking: true,
         });
       } finally {
         await db.delete(ai_gateway_metadata_cache).where(

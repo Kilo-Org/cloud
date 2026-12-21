@@ -155,8 +155,9 @@ export type ImportedByokPrivateModel = z.infer<typeof ImportedByokPrivateModelSc
 export const ByokModelSchema = z.object({
   id: z.string(),
   name: z.string(),
-  costTracking: z.enum(['reported', 'estimated', 'if-reported', 'unavailable']),
-  warning: z.string().optional(),
+  costTracking: z.boolean(),
+  /** Only ChatGPT has a served-model lookup. Null means the lookup was unavailable. */
+  available: z.boolean().nullable().optional(),
 });
 export type ByokModel = z.infer<typeof ByokModelSchema>;
 

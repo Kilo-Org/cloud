@@ -7846,7 +7846,7 @@
   "byok.listConnectionModels": {
     "path": "byok.listConnectionModels",
     "kind": "query",
-    "summary": "List catalog models for a ChatGPT subscription or Claude linked billing, with cost tracking and model availability warnings. This does not check individual account access.",
+    "summary": "List models and cost tracking support for ChatGPT or Claude linked billing. Includes ChatGPT model availability, independent of individual account access.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -7868,7 +7868,7 @@
       "listconnectionmodels",
       "connection"
     ],
-    "searchBlob": "byok.listConnectionModels List catalog models for a ChatGPT subscription or Claude linked billing, with cost tracking and model availability warnings. This does not check individual account access. byok listconnectionmodels connection connection"
+    "searchBlob": "byok.listConnectionModels List models and cost tracking support for ChatGPT or Claude linked billing. Includes ChatGPT model availability, independent of individual account access. byok listconnectionmodels connection connection"
   },
   "byok.listModelDetails": {
     "path": "byok.listModelDetails",

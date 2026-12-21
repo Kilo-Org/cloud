@@ -2,7 +2,7 @@
 
 import React, { useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Table2, TriangleAlert } from 'lucide-react';
+import { Check, Minus, Table2, X } from 'lucide-react';
 import {
   Dialog,
   DialogContent,
@@ -23,15 +23,23 @@ import {
 import { useTRPC } from '@/lib/trpc/utils';
 import type { ByokModel } from '@/lib/byok/types';
 
-const trackingLabels = {
-  reported: 'Provider-reported',
-  estimated: 'Estimate available',
-  'if-reported': 'Only if reported',
-  unavailable: 'Unavailable',
-} satisfies Record<ByokModel['costTracking'], string>;
+const disclaimer = 'Cost tracking is best effort and may differ from your bill.';
 
-const disclaimer =
-  'Cost tracking is best effort. Kilo uses provider-reported costs or estimates based on token usage when rates are available. Your bill may differ.';
+function ModelIndicator({ value, label }: { value: boolean | null; label: string }) {
+  const Icon = value === null ? Minus : value ? Check : X;
+  const color =
+    value === null
+      ? 'text-muted-foreground'
+      : value
+        ? 'text-status-success-icon'
+        : 'text-status-destructive-icon';
+  return (
+    <span title={label}>
+      <Icon className={`mx-auto size-4 ${color}`} aria-hidden />
+      <span className="sr-only">{label}</span>
+    </span>
+  );
+}
 
 export function ByokModelsTable({
   models,
@@ -43,10 +51,10 @@ export function ByokModelsTable({
   const [search, setSearch] = useState('');
   const query = search.trim().toLowerCase();
   const rows = models.filter(({ name, id }) => `${name} ${id}`.toLowerCase().includes(query));
-  const warnings = models.some(model => model.warning);
+  const showAvailability = models.some(model => model.available !== undefined);
 
   return (
-    <div className="min-w-0 space-y-3">
+    <div className="min-w-0 space-y-2">
       {compact && <p className="text-muted-foreground text-xs">{disclaimer}</p>}
       {models.length > 8 && (
         <Input
@@ -60,50 +68,57 @@ export function ByokModelsTable({
       <div className={`overflow-auto rounded-md border ${compact ? 'max-h-48' : 'max-h-[55dvh]'}`}>
         <Table
           aria-label="Models and cost tracking"
-          className="table-fixed max-sm:block max-sm:[&_tr]:grid max-sm:[&_tr]:grid-cols-[minmax(0,1fr)_7rem] max-sm:[&_tr]:items-center"
+          className="table-fixed [&_td]:px-2 [&_td]:py-1.5 [&_th]:h-8 [&_th]:px-2 [&_tr]:h-8"
         >
-          <TableHeader className="bg-card sticky top-0 max-sm:block">
-            <TableRow className="h-9 max-sm:[&_th]:flex max-sm:[&_th]:items-center">
-              <TableHead scope="col" className="h-9">
-                Model
-              </TableHead>
-              <TableHead scope="col" className="h-9 whitespace-normal sm:w-40">
-                Cost tracking
-              </TableHead>
-              {warnings && (
-                <TableHead scope="col" className="h-9 w-[33%] max-sm:sr-only">
-                  Warning
+          <TableHeader className="bg-card sticky top-0">
+            <TableRow>
+              <TableHead scope="col">Model</TableHead>
+              {showAvailability && (
+                <TableHead scope="col" className="w-18 text-center sm:w-24">
+                  Available
                 </TableHead>
               )}
+              <TableHead scope="col" className="w-18 text-center whitespace-normal sm:w-28">
+                Cost tracking
+              </TableHead>
             </TableRow>
           </TableHeader>
-          <TableBody className="max-sm:block">
-            {rows.map(({ id, name, costTracking, warning }) => (
-              <TableRow key={`${id}:${name}`} className="h-auto text-xs sm:text-sm">
-                <TableCell className="py-2 wrap-anywhere">
-                  {name !== id && <div>{name}</div>}
-                  <code className="text-muted-foreground text-xs">{id}</code>
+          <TableBody>
+            {rows.map(({ id, name, costTracking, available }) => (
+              <TableRow key={`${id}:${name}`}>
+                <TableCell>
+                  <div className="flex flex-wrap items-baseline gap-x-2 text-xs wrap-anywhere sm:text-sm">
+                    {name !== id && <span>{name}</span>}
+                    <code className="text-muted-foreground text-xs">{id}</code>
+                  </div>
                 </TableCell>
-                <TableCell className="py-2 wrap-anywhere">{trackingLabels[costTracking]}</TableCell>
-                {warnings && (
-                  <TableCell className="py-2 wrap-anywhere max-sm:col-span-2 max-sm:pt-0 max-sm:empty:hidden">
-                    {warning ? (
-                      <span className="flex items-start gap-1.5 text-xs">
-                        <TriangleAlert aria-hidden className="size-4 shrink-0 text-amber-500" />
-                        {warning}
-                      </span>
-                    ) : (
-                      <span className="text-muted-foreground hidden sm:inline">—</span>
-                    )}
+                {showAvailability && (
+                  <TableCell>
+                    <ModelIndicator
+                      value={available ?? null}
+                      label={
+                        available == null
+                          ? 'Availability unknown'
+                          : available
+                            ? 'Available'
+                            : 'Not available'
+                      }
+                    />
                   </TableCell>
                 )}
+                <TableCell>
+                  <ModelIndicator
+                    value={costTracking || null}
+                    label={costTracking ? 'Cost tracking supported' : 'Cost tracking unavailable'}
+                  />
+                </TableCell>
               </TableRow>
             ))}
             {!rows.length && (
               <TableRow>
                 <TableCell
-                  colSpan={warnings ? 3 : 2}
-                  className="text-muted-foreground col-span-2 text-center"
+                  colSpan={showAvailability ? 3 : 2}
+                  className="text-muted-foreground text-center"
                 >
                   {models.length ? 'No matching models' : 'No models available'}
                 </TableCell>
@@ -133,10 +148,10 @@ function ModelsDialog({
         <Table2 aria-hidden className="size-4" />
         {label}
       </DialogTrigger>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-3xl overflow-y-auto p-4 sm:p-6">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-2xl gap-3 overflow-y-auto p-4">
         <DialogHeader className="text-left">
           <DialogTitle className="pr-8 wrap-anywhere">{title}</DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="text-xs">
             {note && `${note} `}
             {disclaimer}
           </DialogDescription>
@@ -191,8 +206,8 @@ export function ConnectionModelsDialog({ connection }: { connection: Connection 
       label="View models"
       note={
         chatGpt
-          ? 'Only Responses API requests can use ChatGPT. Access depends on your plan.'
-          : 'Only Messages API requests can use linked billing. Access depends on your Claude API organization.'
+          ? 'Responses API only. Access depends on your plan.'
+          : 'Messages API only. Access depends on your Claude organization.'
       }
     >
       <ConnectionModels connection={connection} />

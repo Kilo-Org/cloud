@@ -115,7 +115,7 @@ function privateModels(key: BYOKApiKeyResponse): ByokModel[] {
     return {
       id,
       name: model.name ?? id,
-      costTracking: model.pricing ? 'estimated' : 'if-reported',
+      costTracking: !!model.pricing,
     };
   });
 }

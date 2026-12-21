@@ -15,25 +15,26 @@ const catalog = [
   'openai/gpt-oss-20b',
   'anthropic/claude-opus-5',
   'anthropic/claude-opus-5-fast',
+  'anthropic/non-chat-model',
   'other/model',
 ].map(id => ({ id, name: id }));
 
-describe('connection model warnings', () => {
+describe('connection model availability', () => {
   it('uses ChatGPT model support rather than guessing from the Pro suffix', async () => {
     const rows = await connectionModels('chatgpt', catalog);
-    expect(rows.map(row => [row.id, row.warning])).toEqual([
-      ['openai/gpt-oss-20b', 'Not supported by ChatGPT'],
-      ['openai/gpt-served-pro', undefined],
-      ['openai/gpt-unknown', 'Could not verify ChatGPT support'],
-      ['openai/gpt-unserved-pro', 'Not supported by ChatGPT'],
+    expect(rows.map(row => [row.id, row.available])).toEqual([
+      ['openai/gpt-oss-20b', false],
+      ['openai/gpt-served-pro', true],
+      ['openai/gpt-unknown', null],
+      ['openai/gpt-unserved-pro', false],
     ]);
   });
 
-  it('flags Claude Fast as unverified without claiming it is rejected', async () => {
+  it('lists only Claude candidates without claiming linked organization access', async () => {
     const rows = await connectionModels('claude', catalog);
-    expect(rows.map(row => [row.id, row.costTracking, row.warning])).toEqual([
-      ['anthropic/claude-opus-5', 'unavailable', undefined],
-      ['anthropic/claude-opus-5-fast', 'unavailable', 'Fast mode support is unverified'],
+    expect(rows.map(row => [row.id, row.costTracking, row.available])).toEqual([
+      ['anthropic/claude-opus-5', false, undefined],
+      ['anthropic/claude-opus-5-fast', false, undefined],
     ]);
   });
 });

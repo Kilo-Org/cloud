@@ -520,8 +520,7 @@ type ModelsByProvider = Record<string, ByokModel[]>;
 
 function directModel(providerId: string, id: string, name: string, hasPricing: boolean): ByokModel {
   // Go allowance usage suppresses estimates even when the model has list prices.
-  const estimate = hasPricing && providerId !== 'opencode-go';
-  return { id, name, costTracking: estimate ? 'estimated' : 'if-reported' };
+  return { id, name, costTracking: hasPricing && providerId !== 'opencode-go' };
 }
 
 function compareModels(a: ByokModel, b: ByokModel) {
@@ -575,13 +574,14 @@ async function fetchSupportedModels(): Promise<ModelsByProvider> {
   }
 
   const result: ModelsByProvider = {
-    codestral: [{ id: CODESTRAL_FIM_MODEL_ID, name: 'Codestral', costTracking: 'estimated' }],
-    mistral: [{ id: CODESTRAL_FIM_MODEL_ID, name: 'Codestral, FIM', costTracking: 'estimated' }],
+    codestral: [{ id: CODESTRAL_FIM_MODEL_ID, name: 'Codestral', costTracking: true }],
+    mistral: [{ id: CODESTRAL_FIM_MODEL_ID, name: 'Codestral, FIM', costTracking: true }],
   };
 
+  // OpenRouter and Vercel report costs, including for provider keys routed through Vercel.
   const addSupportedModel = (providerId: string, { id, name }: { id: string; name: string }) => {
     if (!result[providerId]) result[providerId] = [];
-    result[providerId].push({ id, name, costTracking: 'reported' });
+    result[providerId].push({ id, name, costTracking: true });
   };
 
   const addGatewayModel = async (model: { id: string; name: string }) => {

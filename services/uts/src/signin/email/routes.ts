@@ -62,7 +62,7 @@ import {
   plainReturnPath,
 } from '../device/continuation';
 import { mailAddress, maskedAddress } from './address';
-import { emailHashes, emailHashOf, newCode } from './codes';
+import { EMAIL_CODE_DIGITS, emailHashes, emailHashOf, newCode } from './codes';
 import { sendSignInEmail } from './delivery';
 import { issueMailboxProof, openMailboxRecovery, readMailboxRecovery } from './recovery';
 import type { RedeemedEmail, ResolvedEmailSignIn } from '../providers/store';
@@ -117,7 +117,7 @@ import { startSso } from '../sso/routes';
  * cannot sign a visitor into an account it chose.
  */
 
-const CODE_FORMAT = /^\d{6}$/;
+const CODE_FORMAT = new RegExp(`^\\d{${EMAIL_CODE_DIGITS}}$`);
 
 const EMAIL_COOKIE_PREFIX = '__Host-uts_email_';
 
@@ -178,7 +178,7 @@ export function codeEntryPage(
 <input type="hidden" name="email" value="${escapeHtml(email)}">
 ${returnTo === null ? '' : `<input type="hidden" name="return_to" value="${escapeHtml(returnTo)}">\n`}<div class="field">
 <label for="email-code">Code</label>
-<input id="email-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[\\s\\-]*(?:[0-9][\\s\\-]*){6}" maxlength="12" required${message === null ? '' : ' aria-invalid="true" aria-describedby="email-code-error"'}>
+<input id="email-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[\\s\\-]*(?:[0-9][\\s\\-]*){${EMAIL_CODE_DIGITS}}" maxlength="${EMAIL_CODE_DIGITS * 2}" required${message === null ? '' : ' aria-invalid="true" aria-describedby="email-code-error"'}>
 </div>
 <button type="submit">Sign in</button>
 </form>`

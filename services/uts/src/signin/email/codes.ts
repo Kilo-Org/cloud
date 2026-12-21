@@ -6,14 +6,13 @@ import { sendLimitAddress } from './address';
  * page's form and the mobile app's native endpoint, which send the same message.
  */
 
-const CODE_DIGITS = 6;
-
-/** A uniform six-digit code: rejection sampling over 32-bit values. */
+export const EMAIL_CODE_DIGITS = 6;
 export function newCode(): string {
-  const limit = Math.floor(0x1_0000_0000 / 1_000_000) * 1_000_000;
+  const range = 10 ** EMAIL_CODE_DIGITS;
+  const limit = Math.floor(2 ** 32 / range) * range; // rejection sampling over 32-bit values
   for (;;) {
     const [value] = crypto.getRandomValues(new Uint32Array(1));
-    if (value < limit) return String(value % 1_000_000).padStart(CODE_DIGITS, '0');
+    if (value < limit) return String(value % range).padStart(EMAIL_CODE_DIGITS, '0');
   }
 }
 

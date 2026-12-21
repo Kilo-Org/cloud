@@ -116,6 +116,36 @@ export function reasonAllowed(operation: SubjectOperation, reason: string): bool
   return reasons.includes(reason);
 }
 
+/** The reasons `end-browser-sessions` accepts, derived from the contract's canonical list. */
+export type EndBrowserSessionsReason =
+  (typeof UTS_SUBJECT_OPERATIONS)['end-browser-sessions']['reasons'][number];
+
+/**
+ * The Web workload's actor-shape policy for each `end-browser-sessions` reason. The mapped type
+ * requires an entry for every contract reason, so a new reason cannot compile until it is given
+ * a policy here. `actor` narrows the shape only: the trust boundary is the Web workload itself,
+ * not a proof from the end user.
+ */
+const WEB_END_BROWSER_SESSIONS_ACTOR_POLICY: Record<
+  EndBrowserSessionsReason,
+  (subject: string, actor: string) => boolean
+> = {
+  sign_out: (subject, actor) => actor === `user:${subject}`,
+  staff_signout: (_subject, actor) => actor.startsWith('admin:') && actor.length > 'admin:'.length,
+  workos_relink: () => true,
+  scim_mailbox_move: (_subject, actor) => actor === 'system:scim-mailbox-move',
+  apple_consent_revoked: () => true,
+};
+
+/** Whether the Web workload may use `reason` with this subject and actor shape. */
+export function webEndBrowserSessionsActorAllowed(
+  reason: EndBrowserSessionsReason,
+  subject: string,
+  actor: string
+): boolean {
+  return WEB_END_BROWSER_SESSIONS_ACTOR_POLICY[reason](subject, actor);
+}
+
 /**
  * The body of every subject operation over HTTPS. `reason` is checked against the operation after
  * this parse, so an unknown reason is `409 reason_not_allowed`, not `400`.

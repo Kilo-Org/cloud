@@ -233,6 +233,7 @@ describe('policy files', () => {
       'kwf-scanner',
       'kwf-fixer',
       'kwf-webhook',
+      'kwf-incident-tick',
       'ci-kwf-infra-drift',
     ]) {
       expect(secretsOf(workload), workload).toBeDefined();
@@ -287,7 +288,13 @@ describe('policy files', () => {
         `kwf-e2e-runner must not hold ${forbidden}`
       ).not.toContain(forbidden);
     }
-    expect(secretsOf('kwf-webhook')).toEqual(['KWF_GITHUB_WEBHOOK_SECRET']);
+    expect(secretsOf('kwf-webhook')).toEqual([
+      'KWF_GITHUB_WEBHOOK_SECRET',
+      'KWF_AXIOM_INTAKE_TOKEN',
+      'KWF_O11Y_INTAKE_TOKEN',
+      'KWF_SENTRY_INTAKE_SECRET',
+    ]);
+    expect(secretsOf('kwf-incident-tick')).toEqual(slackOnly);
     expect(secretsOf('kwf-publisher')).toEqual([
       'KWF_GPG_SIGNING_KEY',
       'KWF_SLACK_ALERT_WEBHOOK_URL',
@@ -312,7 +319,7 @@ describe('policy files', () => {
         );
       }
     }
-    for (const workload of ['kwf-fixer-launcher']) {
+    for (const workload of ['kwf-fixer-launcher', 'kwf-incident-tick']) {
       for (const forbidden of [
         'KWF_GITHUB_PAT',
         'KWF_GPG_SIGNING_KEY',
@@ -355,6 +362,26 @@ describe('policy files', () => {
           installation: 'kwf-readonly',
           repositories: [repository],
           permissions: ciRepos[repository] ? { actions: 'read', ...permissions } : permissions,
+          maxPerHour,
+        }))
+      );
+    }
+  });
+
+  it('grants kwf-webhook and kwf-incident-tick contents-only read tokens on cloud and bouncer', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    for (const [workload, maxPerHour] of [
+      ['kwf-webhook', 60],
+      ['kwf-incident-tick', 120],
+    ] as const) {
+      const policy = policies.get('production', workload);
+      if (policy === null) throw new Error(`${workload}: missing production policy`);
+      expect(githubAppTokenGrants(policy), workload).toEqual(
+        ['Kilo-Org/cloud', 'Kilo-Org/bouncer'].map(repository => ({
+          grant: 'github-app-token',
+          installation: 'kwf-readonly',
+          repositories: [repository],
+          permissions: { contents: 'read' },
           maxPerHour,
         }))
       );

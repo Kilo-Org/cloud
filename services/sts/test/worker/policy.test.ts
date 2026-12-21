@@ -2667,6 +2667,14 @@ describe('the shipped KWF security workload policies', () => {
   };
   const fixerGrants = kwfReadonlyGrants(fixerPermissions, 240);
   const launcherGrants = kwfReadonlyGrants(fixerPermissions, 120);
+  const contentsReadGrants = (maxPerHour: number) =>
+    ['Kilo-Org/cloud', 'Kilo-Org/bouncer'].map(repository => ({
+      grant: 'github-app-token',
+      installation: 'kwf-readonly',
+      repositories: [repository],
+      permissions: { contents: 'read' },
+      maxPerHour,
+    }));
   const publisherGrants = ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(
     repository => ({
       grant: 'github-app-token',
@@ -2764,13 +2772,37 @@ describe('the shipped KWF security workload policies', () => {
         serviceAccountEmail: 'kwf-webhook@kilocode.iam.gserviceaccount.com',
         subject: '106228513654147855689',
       },
-      secrets: ['KWF_GITHUB_WEBHOOK_SECRET'],
+      secrets: [
+        'KWF_GITHUB_WEBHOOK_SECRET',
+        'KWF_AXIOM_INTAKE_TOKEN',
+        'KWF_O11Y_INTAKE_TOKEN',
+        'KWF_SENTRY_INTAKE_SECRET',
+      ],
       audiences: [],
       scopes: [],
-      dynamic: [],
+      dynamic: contentsReadGrants(60),
       environmentGrants: {},
     });
     expect(policyIndex.get('development', 'kwf-webhook')).toBeNull();
+  });
+
+  it('limits kwf-incident-tick to its own production identity and grants', () => {
+    expect(policyIndex.get('production', 'kwf-incident-tick')).toEqual({
+      workload: 'kwf-incident-tick',
+      environments: ['production'],
+      sharedFolder: '/workloads/kwf',
+      identity: {
+        kind: 'gcp-oidc',
+        serviceAccountEmail: 'kwf-incident-tick@kilocode.iam.gserviceaccount.com',
+        subject: '104246656482200768197',
+      },
+      secrets: ['KWF_SLACK_ALERT_WEBHOOK_URL'],
+      audiences: [],
+      scopes: [],
+      dynamic: contentsReadGrants(120),
+      environmentGrants: {},
+    });
+    expect(policyIndex.get('development', 'kwf-incident-tick')).toBeNull();
   });
 
   it('limits ci-kwf-infra-drift to its own production identity and grants', () => {

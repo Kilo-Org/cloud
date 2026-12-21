@@ -1439,7 +1439,8 @@ Rules the loader enforces:
   `organization_user_blocking`, `keys` or `gpg_keys` fails the load: it can mint or grant a
   credential that outlives the token.
 - `maxPerHour` is at most 12 for a GitHub job, 60 for a read-only Vercel or GCP grant, and 240
-  for the pinned production `gcp-oidc` KWF workloads (`kwf-fixer` and `kwf-fixer-launcher` on
+  for the pinned production `gcp-oidc` KWF workloads (`kwf-fixer`, `kwf-fixer-launcher` and
+  `kwf-incident-tick` on
   `kwf-readonly`, and `kwf-publisher` on `kwf-publisher`, each enforced by both loader and Durable
   Object on its exact service account and subject); `maxPerRun` is at most 64. Without `maxPerRun`, the workload's mints in the last hour count. Under `maxPerRun`, each other run attempt counts once against `maxPerHour`
   and the caller's own run attempt may make `maxPerRun` mints (`run_limit` beyond), as for

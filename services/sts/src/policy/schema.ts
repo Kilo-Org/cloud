@@ -673,8 +673,9 @@ export const GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING = 12;
 /** The most mints a read-only Vercel or non-fleet GCP grant may allow per hour. */
 export const GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING = 60;
 /**
- * The most mints the pinned read-only KWF fixer fleet (`kwf-fixer` / `kwf-fixer-launcher` on
- * `kwf-readonly`) may allow per hour at 64-worker / 120-launches-per-hour scale.
+ * The most mints the pinned read-only KWF fleet (`kwf-fixer` / `kwf-fixer-launcher` /
+ * `kwf-incident-tick` on `kwf-readonly`) may allow per hour at 64-worker / 120-launches-per-hour
+ * scale.
  */
 export const KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING = 240;
 export const KWF_READONLY_FLEET_WORKLOADS: readonly Readonly<{
@@ -691,6 +692,11 @@ export const KWF_READONLY_FLEET_WORKLOADS: readonly Readonly<{
     workload: 'kwf-fixer-launcher',
     serviceAccountEmail: 'kwf-fixer-launcher@kilocode.iam.gserviceaccount.com',
     subject: '100757197578204354553',
+  },
+  {
+    workload: 'kwf-incident-tick',
+    serviceAccountEmail: 'kwf-incident-tick@kilocode.iam.gserviceaccount.com',
+    subject: '104246656482200768197',
   },
 ];
 

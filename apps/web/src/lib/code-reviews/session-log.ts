@@ -17,6 +17,23 @@ export type SessionLogConversionOptions = {
   includeFullAssistantText?: boolean;
 };
 
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function toIsoTimestamp(value: unknown): string {
+  if (typeof value !== 'number' && typeof value !== 'string') return '';
+  if (typeof value === 'number' && !Number.isFinite(value)) return '';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '' : date.toISOString();
+}
+
+function textOf(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
 // V2 (cloud-agent-next / session-ingest) conversion
 
 /**
@@ -32,17 +49,23 @@ export function v2SnapshotToLogEntries(
 ): SessionLogEntry[] {
   const entries: SessionLogEntry[] = [];
 
-  for (const msg of snapshot.messages) {
-    const info = msg.info as Record<string, unknown>;
-    const role = info.role as string | undefined;
-    const time = info.time as { created?: number } | undefined;
-    const baseTs = time?.created ? new Date(time.created).toISOString() : '';
+  const messages = Array.isArray(snapshot.messages) ? snapshot.messages : [];
+
+  for (const msg of messages) {
+    const message = asRecord(msg);
+    if (!message) continue;
+    const info = asRecord(message.info) ?? {};
+    const role = typeof info.role === 'string' ? info.role : undefined;
+    const time = asRecord(info.time);
+    const baseTs = time?.created ? toIsoTimestamp(time.created) : '';
+    const parts = Array.isArray(message.parts) ? message.parts : [];
 
     if (role === 'user') {
       if (options.includeFullAssistantText) continue;
-      const textContent = (msg.parts ?? [])
-        .filter(p => (p as Record<string, unknown>).type === 'text')
-        .map(p => ((p as Record<string, unknown>).text as string) ?? '')
+      const textContent = parts
+        .map(asRecord)
+        .filter((p): p is Record<string, unknown> => p?.type === 'text')
+        .map(p => textOf(p.text))
         .join('')
         .trim();
       if (textContent) {
@@ -53,17 +76,19 @@ export function v2SnapshotToLogEntries(
 
     if (role !== 'assistant') continue;
 
-    const error = info.error as Record<string, unknown> | undefined;
+    const error = asRecord(info.error);
 
-    for (const part of msg.parts ?? []) {
-      const p = part as Record<string, unknown>;
-      const partType = p.type as string | undefined;
+    for (const part of parts) {
+      const p = asRecord(part);
+      if (!p) continue;
+      const partType = typeof p.type === 'string' ? p.type : undefined;
 
       if (partType === 'tool') {
-        const toolName = (p.tool as string | undefined) ?? (p.name as string | undefined);
-        const state = p.state as Record<string, unknown> | undefined;
-        const status = state?.status as string | undefined;
-        const input = state?.input as Record<string, unknown> | undefined;
+        const toolName =
+          typeof p.tool === 'string' ? p.tool : typeof p.name === 'string' ? p.name : undefined;
+        const state = asRecord(p.state);
+        const status = typeof state?.status === 'string' ? state.status : undefined;
+        const input = asRecord(state?.input);
 
         let detail: string | undefined;
         if (input) {
@@ -95,7 +120,7 @@ export function v2SnapshotToLogEntries(
       }
 
       if (partType === 'text') {
-        const text = (p.text as string | undefined)?.trim();
+        const text = typeof p.text === 'string' ? p.text.trim() : undefined;
         if (!text) continue;
         if (options.includeFullAssistantText) {
           entries.push({
@@ -114,13 +139,17 @@ export function v2SnapshotToLogEntries(
     }
 
     if (error) {
-      const data = error.data as Record<string, unknown> | undefined;
+      const data = asRecord(error.data);
       const errorMsg = typeof data?.message === 'string' ? data.message : 'An error occurred';
       entries.push({ timestamp: baseTs, eventType: 'error', message: `Error: ${errorMsg}` });
     }
   }
 
-  const omitted = snapshot.incompleteMessageCount ?? 0;
+  const omitted =
+    typeof snapshot.incompleteMessageCount === 'number' &&
+    Number.isFinite(snapshot.incompleteMessageCount)
+      ? snapshot.incompleteMessageCount
+      : 0;
   if (omitted > 0) {
     entries.push({
       timestamp: '',
@@ -140,11 +169,12 @@ export function v1CloudMessagesToLogEntries(
   const entries: SessionLogEntry[] = [];
 
   for (const msg of cloudMessages) {
-    const ts = new Date(msg.ts).toISOString();
+    if (!msg || typeof msg !== 'object') continue;
+    const ts = toIsoTimestamp(msg.ts);
 
     if (msg.type === 'user') {
       if (options.includeFullAssistantText) continue;
-      const text = (msg.text || msg.content || '').trim();
+      const text = (textOf(msg.text) || textOf(msg.content)).trim();
       if (text) {
         entries.push({ timestamp: ts, eventType: 'info', message: text });
       }
@@ -178,8 +208,9 @@ function cloudMessageToLogEntry(
   options: SessionLogConversionOptions
 ): SessionLogEntry | null {
   if (msg.say === 'tool' || msg.ask === 'tool' || msg.ask === 'command') {
-    const meta = msg.metadata;
-    const toolName = (meta?.tool as string) ?? (msg.ask === 'command' ? 'command' : 'tool');
+    const meta = asRecord(msg.metadata);
+    const toolName =
+      typeof meta?.tool === 'string' ? meta.tool : msg.ask === 'command' ? 'command' : 'tool';
     let detail: string | undefined;
     if (meta) {
       const filePath = meta.path ?? meta.filePath;
@@ -196,7 +227,7 @@ function cloudMessageToLogEntry(
 
   // Completion result (the review output)
   if (msg.say === 'completion_result') {
-    const text = (msg.text || msg.content || '').trim();
+    const text = (textOf(msg.text) || textOf(msg.content)).trim();
     if (!text) return null;
     if (options.includeFullAssistantText) {
       return { timestamp: ts, eventType: 'text', message: 'Assistant response', content: text };
@@ -205,7 +236,7 @@ function cloudMessageToLogEntry(
   }
 
   if (msg.say === 'text') {
-    const text = (msg.text || msg.content || '').trim();
+    const text = (textOf(msg.text) || textOf(msg.content)).trim();
     if (!text) return null;
     if (options.includeFullAssistantText) {
       return { timestamp: ts, eventType: 'text', message: 'Assistant response', content: text };
@@ -214,7 +245,7 @@ function cloudMessageToLogEntry(
   }
 
   if (msg.say === 'error') {
-    const text = (msg.text || msg.content || '').trim();
+    const text = (textOf(msg.text) || textOf(msg.content)).trim();
     return {
       timestamp: ts,
       eventType: 'error',

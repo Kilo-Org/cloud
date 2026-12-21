@@ -3414,6 +3414,294 @@ describe('round-3 review fixes', () => {
   });
 });
 
+describe('round-4 review fixes', () => {
+  async function serviceAccountFixture(orgId: string) {
+    const approver = await insertAccount(owner);
+    const serviceAccount = `bot-sa-${randomUUID()}`;
+    const clientId = `https://client.example.com/${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.third_party_clients (client_id, client_name, redirect_uris, document,
+         fetched_at, cache_expires_at)
+       VALUES ($1, 'Test client', '{https://client.example.com/cb}', '{}', now(),
+         now() + interval '1 day')`,
+      [clientId]
+    );
+    const consent = await owner.query<{ id: string }>(
+      `INSERT INTO uts.third_party_consents (account_id, client_id, org_id, scopes, gate_pass_id,
+         service_account_id)
+       VALUES ($1, $2, $3, '{uts:probe.read}', $4, $5) RETURNING id`,
+      [
+        approver,
+        clientId,
+        orgId,
+        await insertGatePass(owner, approver, 'third_party_approve'),
+        serviceAccount,
+      ]
+    );
+    const family = await owner.query<{ id: string }>(
+      `INSERT INTO uts.third_party_grant_families (account_id, client_id, consent_id, scopes, org_id,
+         auth_time, amr, expires_at, service_account_id)
+       VALUES ($1, $2, $3, '{uts:probe.read}', $4, now(), '{oauth}', now() + interval '30 days', $5)
+       RETURNING id`,
+      [approver, clientId, consent.rows[0]!.id, orgId, serviceAccount]
+    );
+    const codeHash = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.authorization_codes (code_hash, client_id, client_kind, account_id,
+         redirect_uri, scopes, org_id, code_challenge, auth_time, amr, expires_at, consent_id,
+         service_account_id)
+       VALUES ($1, $2, 'third_party', $3, 'https://client.example.com/cb', '{uts:probe.read}', $4,
+         $5, now(), '{oauth}', now() + interval '60 seconds', $6, $7)`,
+      [
+        codeHash,
+        clientId,
+        approver,
+        orgId,
+        randomBytes(32).toString('base64url'),
+        consent.rows[0]!.id,
+        serviceAccount,
+      ]
+    );
+    const policy = await owner.query<{ id: string }>(
+      `INSERT INTO uts.oidc_trust_policies (org_id, bot_user_id, name, issuer, subject_pattern,
+         created_by)
+       VALUES ($1, $2, 'ci', 'https://idp.example.com', 'repo:acme/app', $3) RETURNING id`,
+      [orgId, serviceAccount, approver]
+    );
+    const botKey = await owner.query<{ id: string }>(
+      `INSERT INTO uts.org_bot_keys (org_id, created_by, name, token_hash, last_four, audience,
+         scope, gate_pass_id, expires_at, bot_user_id)
+       VALUES ($1, $2, 'sa', $3, 'wxyz', 'uts', 'uts:probe.read', $4,
+         now() + interval '30 days', $5)
+       RETURNING id`,
+      [
+        orgId,
+        approver,
+        randomBytes(32),
+        await insertGatePass(owner, approver, 'bot_key_create'),
+        serviceAccount,
+      ]
+    );
+    return {
+      serviceAccount,
+      consentId: String(consent.rows[0]!.id),
+      familyId: String(family.rows[0]!.id),
+      codeHash,
+      policyId: String(policy.rows[0]!.id),
+      botKeyId: String(botKey.rows[0]!.id),
+    };
+  }
+
+  it('removes a managed service account organization credentials without a uts.accounts row', async () => {
+    const orgId = randomUUID();
+    const fixture = await serviceAccountFixture(orgId);
+
+    const result = await subjects.syncMembershipRemoval({
+      environment,
+      workload,
+      request: {
+        operation_id: randomUUID(),
+        subject: fixture.serviceAccount,
+        actor: 'user:owner-1',
+        source_version: 1,
+        org_id: orgId,
+        change: 'removed',
+        notify: [],
+      },
+    });
+
+    expect(result.outcome).toBe('applied');
+    if (result.outcome !== 'applied') return;
+    expect(result.feedEntries.map(entry => `${entry.kind}:${entry.id}`).sort()).toEqual(
+      expect.arrayContaining([
+        `third_party_family:${fixture.familyId}`,
+        `grant:${fixture.policyId}`,
+        `bot_key:${fixture.botKeyId}`,
+      ])
+    );
+    const rows = await owner.query<{
+      consent: string;
+      family: string;
+      policy: string;
+      policy_revoked_by: string | null;
+      bot_key: string;
+      bot_key_revoked_by: string | null;
+    }>(
+      `SELECT
+         (SELECT status::text FROM uts.third_party_consents WHERE id = $1) AS consent,
+         (SELECT status::text FROM uts.third_party_grant_families WHERE id = $2) AS family,
+         (SELECT status FROM uts.oidc_trust_policies WHERE id = $3) AS policy,
+         (SELECT revoked_by FROM uts.oidc_trust_policies WHERE id = $3) AS policy_revoked_by,
+         (SELECT status::text FROM uts.org_bot_keys WHERE id = $4) AS bot_key,
+         (SELECT revoked_by FROM uts.org_bot_keys WHERE id = $4) AS bot_key_revoked_by`,
+      [fixture.consentId, fixture.familyId, fixture.policyId, fixture.botKeyId]
+    );
+    expect(rows.rows).toEqual([
+      {
+        consent: 'revoked',
+        family: 'revoked',
+        policy: 'revoked',
+        policy_revoked_by: fixture.serviceAccount,
+        bot_key: 'revoked',
+        bot_key_revoked_by: null,
+      },
+    ]);
+    expect(
+      (
+        await owner.query('SELECT 1 FROM uts.authorization_codes WHERE code_hash = $1', [
+          fixture.codeHash,
+        ])
+      ).rowCount
+    ).toBe(0);
+    expect(
+      (await owner.query('SELECT 1 FROM uts.accounts WHERE id = $1', [fixture.serviceAccount]))
+        .rowCount
+    ).toBe(0);
+    const audit = await owner.query<{ event_type: string }>(
+      `SELECT event_type FROM uts.audit_events WHERE account_id = $1 ORDER BY id`,
+      [fixture.serviceAccount]
+    );
+    expect(audit.rows.map(row => row.event_type)).toEqual(
+      expect.arrayContaining([
+        'ai.kilo.uts.oidc_policy.revoked',
+        'ai.kilo.uts.bot_key.revoked',
+        'ai.kilo.uts.org_member.removed',
+      ])
+    );
+  });
+
+  it('revokes a managed service account through applySubjectOperation without a uts.accounts row', async () => {
+    const orgId = randomUUID();
+    const fixture = await serviceAccountFixture(orgId);
+
+    const result = await operation('revoke', fixture.serviceAccount, 'access_block', 1);
+
+    expect(result.outcome).toBe('applied');
+    if (result.outcome !== 'applied') return;
+    expect(result.feedEntries.map(entry => `${entry.kind}:${entry.id}`)).toEqual(
+      expect.arrayContaining([
+        `subject:${fixture.serviceAccount}`,
+        `blocked_account:${fixture.serviceAccount}`,
+        `grant:${fixture.policyId}`,
+        `bot_key:${fixture.botKeyId}`,
+        `third_party_family:${fixture.familyId}`,
+      ])
+    );
+    const rows = await owner.query<{
+      consent: string;
+      family: string;
+      policy: string;
+      policy_revoked_by: string | null;
+      bot_key: string;
+      bot_key_revoked_by: string | null;
+    }>(
+      `SELECT
+         (SELECT status::text FROM uts.third_party_consents WHERE id = $1) AS consent,
+         (SELECT status::text FROM uts.third_party_grant_families WHERE id = $2) AS family,
+         (SELECT status FROM uts.oidc_trust_policies WHERE id = $3) AS policy,
+         (SELECT revoked_by FROM uts.oidc_trust_policies WHERE id = $3) AS policy_revoked_by,
+         (SELECT status::text FROM uts.org_bot_keys WHERE id = $4) AS bot_key,
+         (SELECT revoked_by FROM uts.org_bot_keys WHERE id = $4) AS bot_key_revoked_by`,
+      [fixture.consentId, fixture.familyId, fixture.policyId, fixture.botKeyId]
+    );
+    expect(rows.rows).toEqual([
+      {
+        consent: 'revoked',
+        family: 'revoked',
+        policy: 'revoked',
+        policy_revoked_by: fixture.serviceAccount,
+        bot_key: 'revoked',
+        bot_key_revoked_by: null,
+      },
+    ]);
+    expect(
+      (
+        await owner.query('SELECT 1 FROM uts.authorization_codes WHERE code_hash = $1', [
+          fixture.codeHash,
+        ])
+      ).rowCount
+    ).toBe(0);
+    expect(
+      (await owner.query('SELECT 1 FROM uts.accounts WHERE id = $1', [fixture.serviceAccount]))
+        .rowCount
+    ).toBe(0);
+    const audit = await owner.query<{ event_type: string }>(
+      `SELECT event_type FROM uts.audit_events WHERE account_id = $1 ORDER BY id`,
+      [fixture.serviceAccount]
+    );
+    expect(audit.rows.map(row => row.event_type)).toEqual(
+      expect.arrayContaining([
+        'ai.kilo.uts.oidc_policy.revoked',
+        'ai.kilo.uts.bot_key.revoked',
+        'ai.kilo.uts.subject.revoked',
+      ])
+    );
+  });
+
+  it('revokes only bound bot keys for applySubjectOperation revoke-api-credentials on a service account', async () => {
+    const orgId = randomUUID();
+    const fixture = await serviceAccountFixture(orgId);
+
+    const result = await operation(
+      'revoke-api-credentials',
+      fixture.serviceAccount,
+      'staff_api_reset',
+      2
+    );
+
+    expect(result.outcome).toBe('applied');
+    if (result.outcome !== 'applied') return;
+    expect(result.feedEntries.map(entry => `${entry.kind}:${entry.id}`)).toEqual([
+      `bot_key:${fixture.botKeyId}`,
+    ]);
+    const rows = await owner.query<{
+      bot_key: string;
+      bot_key_revoked_by: string | null;
+      policy: string;
+      family: string;
+      consent: string;
+    }>(
+      `SELECT
+         (SELECT status::text FROM uts.org_bot_keys WHERE id = $1) AS bot_key,
+         (SELECT revoked_by FROM uts.org_bot_keys WHERE id = $1) AS bot_key_revoked_by,
+         (SELECT status FROM uts.oidc_trust_policies WHERE id = $2) AS policy,
+         (SELECT status::text FROM uts.third_party_grant_families WHERE id = $3) AS family,
+         (SELECT status::text FROM uts.third_party_consents WHERE id = $4) AS consent`,
+      [fixture.botKeyId, fixture.policyId, fixture.familyId, fixture.consentId]
+    );
+    expect(rows.rows).toEqual([
+      {
+        bot_key: 'revoked',
+        bot_key_revoked_by: null,
+        policy: 'active',
+        family: 'active',
+        consent: 'active',
+      },
+    ]);
+    expect(
+      (
+        await owner.query('SELECT 1 FROM uts.authorization_codes WHERE code_hash = $1', [
+          fixture.codeHash,
+        ])
+      ).rowCount
+    ).toBe(1);
+    expect(
+      (
+        await owner.query('SELECT 1 FROM uts.subject_tombstones WHERE subject = $1', [
+          fixture.serviceAccount,
+        ])
+      ).rowCount
+    ).toBe(0);
+    const audit = await owner.query<{ event_type: string }>(
+      `SELECT event_type FROM uts.audit_events WHERE account_id = $1 ORDER BY id`,
+      [fixture.serviceAccount]
+    );
+    expect(audit.rows.map(row => row.event_type)).toEqual(
+      expect.arrayContaining(['ai.kilo.uts.bot_key.revoked', 'ai.kilo.uts.api_credentials.revoked'])
+    );
+  });
+});
+
 type PlanNode = {
   'Node Type': string;
   'Relation Name'?: string;

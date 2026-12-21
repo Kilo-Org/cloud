@@ -514,6 +514,30 @@ export async function revokeOidcTrustPolicy(
   return true;
 }
 
+/**
+ * Revokes every active OIDC trust policy bound to a managed service account, optionally limited
+ * to one organization. Feed rows and audit events stay with the caller so its transaction can
+ * defer the global feed lock, but the in-isolate touch cache is evicted here.
+ */
+export async function revokeOidcTrustPoliciesForBot(
+  tx: UtsDb,
+  input: { botUserId: string; revokedBy: string; orgId?: string }
+): Promise<{ id: string; orgId: string }[]> {
+  const rows = await tx
+    .update(oidcTrustPolicies)
+    .set({ status: 'revoked', revokedAt: sql`now()`, revokedBy: input.revokedBy })
+    .where(
+      and(
+        eq(oidcTrustPolicies.botUserId, input.botUserId),
+        eq(oidcTrustPolicies.status, 'active'),
+        input.orgId === undefined ? undefined : eq(oidcTrustPolicies.orgId, input.orgId)
+      )
+    )
+    .returning({ id: oidcTrustPolicies.id, orgId: oidcTrustPolicies.orgId });
+  for (const row of rows) oidcPolicyTouchCache.delete(row.id);
+  return rows;
+}
+
 function isOidcPolicyTouchDue(
   policyId: string,
   lastUsedAt: string | null | undefined,

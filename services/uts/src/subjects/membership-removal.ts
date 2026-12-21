@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
-import { utsScopeEntry } from '@kilocode/uts-contracts';
-import { and, eq, gt, inArray, isNotNull, isNull, notExists, sql, type SQL } from 'drizzle-orm';
+import { isServiceAccountUserId, utsScopeEntry } from '@kilocode/uts-contracts';
+import { and, eq, gt, inArray, isNotNull, isNull, notExists, or, sql, type SQL } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent, writeAuditEvents } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
+  authorizationCodes,
   botRuntimeDelegations,
   ciTrustPolicies,
   deviceSessions,
@@ -24,13 +25,14 @@ import {
 } from '../db/schema';
 import { recordThirdPartyFamilyRevocations } from '../grants/end';
 import { grantFeedCutoff } from '../grants/limits';
+import { revokeOidcTrustPoliciesForBot } from '../oidc-exchange/store';
 import { grantFeedExpiry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { lockAccount } from './authority-locks';
 import { rejectAuthorityEffect, restoreHeldAccount } from './held-effects';
 import { recordOperation } from './operation-receipts';
 import { beginCredentialOperation, settleSyncResult } from './sync-operation';
-import { botKeyStopsAt, flagBotKeys, revokePatsDeferred } from './revoke-store';
+import { botKeyStopsAt, flagBotKeys, revokeBoundBotKeys, revokePatsDeferred } from './revoke-store';
 import type { MembershipRemovalInput, SyncRow } from './store';
 
 const operation = 'membership_sync';
@@ -80,8 +82,9 @@ export async function syncMembershipRemoval(
     },
   });
   if (replay !== null) return replay;
+  const serviceAccount = isServiceAccountUserId(subject);
   const [account] = await lockAccount(tx, subject, 'update');
-  if (!account) {
+  if (!account && !serviceAccount) {
     await recordOperation(tx, operationId, operation, subject, version, [], {
       ref,
       recoveryRequired: false,
@@ -108,6 +111,11 @@ export async function syncMembershipRemoval(
     endedSidebarGrants: 0,
     revokedBotRuntimeDelegations: 0,
   };
+  const serviceAccountCounts = {
+    revokedOidcPolicies: 0,
+    revokedBotKeys: 0,
+    revokedAuthorizationCodes: 0,
+  };
   const systemAuditInput = (type: string, attributes: Record<string, unknown>) => ({
     environment,
     accountId: subject,
@@ -127,6 +135,7 @@ export async function syncMembershipRemoval(
   const thirdPartyFeedIds: string[] = [];
   const workflowFeedIds: string[] = [];
   const runtimeLeaseIds: string[] = [];
+  const botKeyFeedIds: string[] = [];
 
   if (change === 'removed') {
     patIds.push(...(await revokePatsDeferred(tx, subject, reason, environment, { orgId })));
@@ -233,7 +242,15 @@ export async function syncMembershipRemoval(
     const directFamilies = await tx
       .select({ id: f.id })
       .from(f)
-      .where(and(eq(f.accountId, subject), eq(f.orgId, orgId), eq(f.status, 'active')))
+      .where(
+        and(
+          serviceAccount
+            ? or(eq(f.accountId, subject), eq(f.serviceAccountId, subject))
+            : eq(f.accountId, subject),
+          eq(f.orgId, orgId),
+          eq(f.status, 'active')
+        )
+      )
       .orderBy(f.id)
       .for('update');
     const endedFamilies =
@@ -266,16 +283,17 @@ export async function syncMembershipRemoval(
     // instead of silently reusing the pre-removal consent. Their grant families end
     // first, or the deferred consent trigger aborts the whole removal at commit.
     const consents = thirdPartyConsents;
+    const consentMatches = and(
+      serviceAccount
+        ? or(eq(consents.accountId, subject), eq(consents.serviceAccountId, subject))
+        : eq(consents.accountId, subject),
+      eq(consents.orgId, orgId),
+      eq(consents.status, 'active')
+    );
     const doomedConsents = await tx
       .select({ id: consents.id })
       .from(consents)
-      .where(
-        and(
-          eq(consents.accountId, subject),
-          eq(consents.orgId, orgId),
-          eq(consents.status, 'active')
-        )
-      );
+      .where(consentMatches);
     if (doomedConsents.length !== 0) {
       const consentFamilies = await tx
         .select({ id: f.id })
@@ -308,13 +326,7 @@ export async function syncMembershipRemoval(
     const revokedConsents = await tx
       .update(consents)
       .set({ status: 'revoked', revokedAt: sql`now()` })
-      .where(
-        and(
-          eq(consents.accountId, subject),
-          eq(consents.orgId, orgId),
-          eq(consents.status, 'active')
-        )
-      )
+      .where(consentMatches)
       .returning({ id: consents.id });
     counts.revokedConsents = revokedConsents.length;
 
@@ -331,6 +343,50 @@ export async function syncMembershipRemoval(
       )
       .returning({ id: policies.id });
     counts.revokedCiTrustPolicies = revokedPolicies.length;
+
+    if (serviceAccount) {
+      const oidcPolicies = await revokeOidcTrustPoliciesForBot(tx, {
+        botUserId: subject,
+        revokedBy: subject,
+        orgId,
+      });
+      if (oidcPolicies.length !== 0) {
+        await writeAuditEvents(
+          tx,
+          oidcPolicies.map(({ id }) => ({
+            environment,
+            accountId: subject,
+            type: 'ai.kilo.uts.oidc_policy.revoked',
+            classUid: 6003,
+            activityId: 4,
+            outcome: 'success',
+            actor: { kind: 'system' as const, id: 'uts' },
+            attributes: { policyId: id, org: orgId, reason },
+          }))
+        );
+        grantFeedIds.push(...oidcPolicies.map(row => row.id));
+        serviceAccountCounts.revokedOidcPolicies = oidcPolicies.length;
+      }
+
+      // Issued delegated authorization codes bound to the service account cannot be exchanged
+      // after its organization membership is removed.
+      const codes = authorizationCodes;
+      const removedCodes = await tx
+        .delete(codes)
+        .where(
+          and(
+            or(eq(codes.accountId, subject), eq(codes.serviceAccountId, subject)),
+            eq(codes.orgId, orgId),
+            eq(codes.status, 'issued')
+          )
+        )
+        .returning({ codeHash: codes.codeHash });
+      serviceAccountCounts.revokedAuthorizationCodes = removedCodes.length;
+
+      const revokedBotKeys = await revokeBoundBotKeys(tx, subject, environment, reason, orgId);
+      botKeyFeedIds.push(...revokedBotKeys);
+      serviceAccountCounts.revokedBotKeys = revokedBotKeys.length;
+    }
 
     // Workflow grants: end every active org-bound grant and the webhook bot's grants in one
     // update per set, then chunk the audit events by 100 ids to stay within the envelope limit.
@@ -512,6 +568,11 @@ export async function syncMembershipRemoval(
       SELECT 'runtime_lease'::uts.revocation_kind, id, ${grantFeedExpiry}
       FROM unnest(${sql.param(runtimeLeaseIds)}::text[]) AS ids(id)
     `);
+  if (botKeyFeedIds.length !== 0)
+    revocationsBranches.push(sql`
+      SELECT 'bot_key'::uts.revocation_kind, id, now() + interval '15 minutes'
+      FROM unnest(${sql.param(botKeyFeedIds)}::text[]) AS ids(id)
+    `);
   if (revocationsBranches.length !== 0)
     await tx.execute(sql`
       INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
@@ -582,6 +643,7 @@ export async function syncMembershipRemoval(
       sourceVersion: version,
       org: orgId,
       ...counts,
+      ...(serviceAccount ? serviceAccountCounts : {}),
       notified,
     },
   });
@@ -590,7 +652,9 @@ export async function syncMembershipRemoval(
     ref,
     recoveryRequired: false,
   });
-  const changed = Object.values(counts).some(count => count !== 0);
+  const changed =
+    Object.values(counts).some(count => count !== 0) ||
+    (serviceAccount && Object.values(serviceAccountCounts).some(count => count !== 0));
   return settleSyncResult(
     tx,
     { subject, operationId, effectKind, effect },

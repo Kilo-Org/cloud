@@ -530,8 +530,7 @@ describe('OIDC jti single-use replay guard', () => {
         }
         consumeOidcJti(state.storage, 'z-expired', t0 + 1_000, t0);
         consumeOidcJti(state.storage, 'jti-trigger', t0 + 500_000, t0 + 61_000);
-        const lexicallyLateExpiredPruned =
-          state.storage.kv.get('oidc-jti:z-expired') === undefined;
+        const lexicallyLateExpiredPruned = state.storage.kv.get('oidc-jti:z-expired') === undefined;
 
         // DO-side expiry boundary + 60s margin past exp + 60s.
         const expSec = Math.floor(t0 / 1000) + 300;

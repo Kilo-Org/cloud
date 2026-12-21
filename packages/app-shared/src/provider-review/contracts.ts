@@ -238,6 +238,39 @@ export type ProviderPrChecksResult = {
   checks: ProviderPrCheck[];
 };
 
+/** The four rollup buckets every provider's checks are classified into. */
+export type ProviderPrCheckRollupStatus = 'success' | 'failure' | 'pending' | 'skipped';
+
+/**
+ * Classify one check/status into exactly one rollup bucket. This is the sole
+ * classifier shared by the web check mapper, the mobile checks section, and
+ * the provider read-model normalizer, so rollup totals and rendered groups
+ * can never drift apart.
+ *
+ * Anything that has not reached a terminal conclusion (non-completed status,
+ * or completed with a null/unknown conclusion) counts as pending so no check
+ * is dropped from the sum.
+ */
+export function providerPrCheckRollupStatus(
+  status: string,
+  conclusion: string | null
+): ProviderPrCheckRollupStatus {
+  if (status !== 'completed') {
+    return 'pending';
+  }
+  const value = conclusion ?? '';
+  if (/^success$/i.test(value)) {
+    return 'success';
+  }
+  if (/failure|error|cancelled|timed_out|action_required|stale/i.test(value)) {
+    return 'failure';
+  }
+  if (/skipped|neutral/i.test(value)) {
+    return 'skipped';
+  }
+  return 'pending';
+}
+
 /**
  * Why a merge is blocked right now. `code` is the stable machine id the
  * presentation picks an icon and a layout from; `message` is the

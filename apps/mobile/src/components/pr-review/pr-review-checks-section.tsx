@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- the section owns every CHECKS state in one file: the card shell, the tone/rollup helpers and the rows share one surface, and splitting the visible-loading fix away from the states it must match scatters it across callers. */
+import { providerPrCheckRollupStatus } from '@kilocode/app-shared/provider-review';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import {
   AlertTriangle,
@@ -100,35 +101,6 @@ function classifyCheckTone(status: string, conclusion: string | null): CheckTone
   }
 }
 
-/**
- * Which collapsed row counts a run. The tone above picks the detail row's
- * icon; this picks the bucket, and the two answer different questions — a
- * cancelled run keeps its muted circle while it counts as a failure.
- *
- * It mirrors the server's `rollupState` (apps/web/src/lib/github-pr-review/
- * mappers.ts), which is the count the rows replaced: `cancelled`/`stale` are
- * failures there, and a completed run with a null or unmapped conclusion is
- * pending, never skipped. The provider read layer agrees (`canceled` blocks a
- * GitLab merge as a failed pipeline), so the rows cannot contradict the
- * rollup on either arm.
- */
-function classifyCheckStatus(status: string, conclusion: string | null): PrReviewChecksStatus {
-  if (status !== 'completed') {
-    return 'pending';
-  }
-  const value = conclusion ?? '';
-  if (/^success$/i.test(value)) {
-    return 'success';
-  }
-  if (/failure|error|cancelled|timed_out|action_required|stale/i.test(value)) {
-    return 'failure';
-  }
-  if (/skipped|neutral/i.test(value)) {
-    return 'skipped';
-  }
-  return 'pending';
-}
-
 const TONE_COLOR = {
   success: 'good',
   failure: 'destructive',
@@ -218,7 +190,7 @@ type CheckRunGroup = {
 function groupRunsByStatus(runList: readonly CheckRun[]): CheckRunGroup[] {
   const byStatus = new Map<PrReviewChecksStatus, CheckRun[]>();
   for (const run of runList) {
-    const status = classifyCheckStatus(run.status, run.conclusion);
+    const status = providerPrCheckRollupStatus(run.status, run.conclusion);
     const bucket = byStatus.get(status);
     if (bucket) {
       bucket.push(run);

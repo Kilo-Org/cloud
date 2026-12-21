@@ -17,6 +17,7 @@
 // queries move to the right provider.
 
 import {
+  providerPrCheckRollupStatus,
   type ProviderPrChecksResult,
   type ProviderPrSummary,
   type ProviderPrThread,
@@ -101,23 +102,6 @@ function normalizeConclusion(conclusion: string | null): string | null {
   return conclusion === 'canceled' ? 'cancelled' : conclusion;
 }
 
-// Which rollup counter a completed run lands in. `rollupState` in
-// apps/web/src/lib/github-pr-review/mappers.ts is the reference, because the
-// sections that render checks bucket by it: `cancelled` (a provider
-// `canceled`) is a failure there, exactly as the provider read layer blocks a
-// GitLab merge on a canceled pipeline. A verdict no bucket names — GitLab's
-// finished `manual` pipeline, or any provider-specific one — counts as
-// pending. Every run that reaches `total` is therefore also in a bucket, so
-// the rollup can never print fewer checks than the rows the section renders
-// below it.
-const ROLLUP_BUCKETS = new Map<string, 'success' | 'failure' | 'skipped'>([
-  ['success', 'success'],
-  ['failure', 'failure'],
-  ['error', 'failure'],
-  ['cancelled', 'failure'],
-  ['skipped', 'skipped'],
-]);
-
 // A provider's terminal run states. `conclusion` is only set for the verdicts
 // the read layer maps, so GitLab's finished `skipped` and `manual` pipelines
 // arrive with `conclusion: null` and would otherwise read as still running.
@@ -152,14 +136,9 @@ export function normalizeProviderChecks(result: ProviderPrChecksResult): PrCheck
   });
   const rollup = { total: checkRuns.length, success: 0, failure: 0, pending: 0, skipped: 0 };
   for (const run of checkRuns) {
-    if (run.status !== 'completed') {
-      rollup.pending += 1;
-    } else {
-      // An unmapped verdict counts as pending, never as nothing: the fallback
-      // is what keeps `total` equal to the sum of the buckets.
-      const bucket = run.conclusion === null ? undefined : ROLLUP_BUCKETS.get(run.conclusion);
-      rollup[bucket ?? 'pending'] += 1;
-    }
+    // The shared classifier keeps each bucket in step with the web rollup and
+    // the checks section rows; an unmapped verdict is pending, never dropped.
+    rollup[providerPrCheckRollupStatus(run.status, run.conclusion)] += 1;
   }
   return { checkRuns, rollup };
 }

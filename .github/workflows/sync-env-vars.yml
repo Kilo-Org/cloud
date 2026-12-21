@@ -48,21 +48,42 @@ permissions:
   contents: read
 
 jobs:
-  # Check whether `config/env/` contains manifest files yet so the workflow stays green
-  # before the initial inventory cutover PR lands.
-  detect-manifest:
+  # Runs on every PR, push, schedule, and manual dispatch with ZERO OIDC permissions.
+  # Manifest presence is detected inside the reusable workflow so PRs stay green before the
+  # initial inventory cutover while avoiding a standalone serial checkout job.
+  validate:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/validate-env-vars.yml
+    with:
+      manifest_path: config/env
+      visibility: public
+      source_sha: ${{ github.sha }}
+      check_tracked_files: true
+      docs_path: ENVIRONMENT.md
+      allow_missing_manifest: true
+
+  # Build the engine artifact once for all main reconciliation targets, concurrently with validate.
+  prepare-engine:
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      github.event_name != 'pull_request'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
       has_manifest: ${{ steps.check.outputs.has_manifest }}
+      artifact_name: ${{ steps.pack.outputs.artifact_name }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
       - name: Checkout repository
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Detect config/env manifest files
@@ -74,29 +95,59 @@ jobs:
             echo "has_manifest=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # Runs on every PR, push, schedule, and manual dispatch with ZERO OIDC permissions.
-  validate:
-    needs: detect-manifest
-    if: needs.detect-manifest.outputs.has_manifest == 'true'
-    permissions:
-      contents: read
-    uses: ./.github/workflows/validate-env-vars.yml
-    with:
-      manifest_path: config/env
-      visibility: public
-      source_sha: ${{ github.sha }}
-      check_tracked_files: true
-      docs_path: ENVIRONMENT.md
+      - name: Setup pnpm
+        if: steps.check.outputs.has_manifest == 'true'
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          package_json_file: package.json
+
+      - name: Setup Node.js
+        if: steps.check.outputs.has_manifest == 'true'
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: .nvmrc
+          cache: 'pnpm'
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install env-config engine
+        if: steps.check.outputs.has_manifest == 'true'
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter @kilocode/env-config --filter kilocode-monorepo
+
+      - name: Pack verified engine artifact
+        if: steps.check.outputs.has_manifest == 'true'
+        id: pack
+        run: |
+          set -euo pipefail
+          nonce=$(openssl rand -hex 6)
+          artifact_name="env-config-engine-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${nonce}"
+          tar -czf "$RUNNER_TEMP/env-config-engine.tgz" -C . \
+            packages/env-config \
+            node_modules \
+            package.json \
+            scripts/sync-eas-secrets.mjs
+          echo "artifact_name=$artifact_name" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/env-config-engine.tgz" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload engine artifact
+        if: steps.check.outputs.has_manifest == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.pack.outputs.artifact_name }}
+          path: ${{ runner.temp }}/env-config-engine.tgz
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
 
   # Reconcile GitHub Actions repository variables on main push (apply) or schedule (plan --fail-on-diff).
   # Every non-secret repository variable is managed from config/env/github.yaml with no exemptions.
   sync-github:
-    needs: [detect-manifest, validate]
+    needs: [validate, prepare-engine]
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
       github.event_name != 'pull_request' &&
-      needs.detect-manifest.outputs.has_manifest == 'true'
+      needs.validate.outputs.has_manifest == 'true' &&
+      needs.prepare-engine.outputs.has_manifest == 'true'
     permissions:
       contents: read
       id-token: write
@@ -108,16 +159,19 @@ jobs:
       visibility: public
       kind: github-repo
       fail_on_diff: ${{ github.event_name == 'schedule' }}
+      engine_artifact_name: ${{ needs.prepare-engine.outputs.artifact_name }}
+      engine_artifact_sha256: ${{ needs.prepare-engine.outputs.sha256 }}
       target_environment: production-env-sync
 
   # Reconcile EAS plaintext environment variables on main push (apply) or schedule (plan --fail-on-diff).
   sync-eas:
-    needs: [detect-manifest, validate]
+    needs: [validate, prepare-engine]
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
       github.event_name != 'pull_request' &&
-      needs.detect-manifest.outputs.has_manifest == 'true'
+      needs.validate.outputs.has_manifest == 'true' &&
+      needs.prepare-engine.outputs.has_manifest == 'true'
     permissions:
       contents: read
       id-token: write
@@ -129,6 +183,8 @@ jobs:
       visibility: public
       kind: eas
       fail_on_diff: ${{ github.event_name == 'schedule' }}
+      engine_artifact_name: ${{ needs.prepare-engine.outputs.artifact_name }}
+      engine_artifact_sha256: ${{ needs.prepare-engine.outputs.sha256 }}
       allow_eas_prune: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_eas_prune || false }}
       target_environment: production-eas-env-sync
       sts_workload: ci-eas-env-sync
@@ -139,12 +195,13 @@ jobs:
   # Vercel production writes happen ONLY inside deploy-production.yml (sync-vercel-env) under
   # the production deploy lock so env changes never race staging builds.
   drift-vercel:
-    needs: [detect-manifest, validate]
+    needs: [validate, prepare-engine]
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
-      needs.detect-manifest.outputs.has_manifest == 'true' &&
+      needs.validate.outputs.has_manifest == 'true' &&
+      needs.prepare-engine.outputs.has_manifest == 'true' &&
       vars.ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID != ''
     permissions:
       contents: read
@@ -157,6 +214,8 @@ jobs:
       visibility: public
       kind: vercel
       fail_on_diff: true
+      engine_artifact_name: ${{ needs.prepare-engine.outputs.artifact_name }}
+      engine_artifact_sha256: ${{ needs.prepare-engine.outputs.sha256 }}
       target_environment: production-vercel-env-drift
       vercel_oidc_policy_id: ${{ vars.ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID }}
       vercel_team_id: ${{ vars.VERCEL_ORG_ID }}

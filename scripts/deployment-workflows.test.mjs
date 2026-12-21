@@ -1798,6 +1798,75 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
   // Verify reusable-workflow caller/callee input contracts match declarations.
   const validateWf = workflow('validate-env-vars');
   const reconcileWf = workflow('reconcile-env-vars');
+
+  // Manifest detection is folded into the jobs that already check out the repository, and one
+  // shared prepare-engine build runs concurrently with validate on main instead of serially before
+  // or redundantly inside each reconciliation target.
+  assert.equal(syncWf.jobs['detect-manifest'], undefined);
+  assert.equal(syncWf.jobs.validate.needs, undefined);
+  assert.equal(syncWf.jobs.validate.with.allow_missing_manifest, true);
+  assert.equal(
+    validateWf.jobs.validate.outputs.has_manifest,
+    '${{ steps.manifest.outputs.has_manifest }}'
+  );
+  assert.equal(
+    validateWf.on.workflow_call.outputs.has_manifest.value,
+    '${{ jobs.validate.outputs.has_manifest }}'
+  );
+  assert.equal(validateWf.jobs.validate.permissions['id-token'], undefined);
+  assert.deepEqual(Object.keys(validateWf.jobs.validate.permissions), ['contents']);
+  const sharedPrepare = syncWf.jobs['prepare-engine'];
+  assert.ok(sharedPrepare, 'sync-env-vars must hoist a shared prepare-engine job');
+  assert.equal(sharedPrepare.permissions['id-token'], undefined);
+  assert.deepEqual(Object.keys(sharedPrepare.permissions), ['contents']);
+  assert.match(sharedPrepare.if, /github\.event_name != 'pull_request'/);
+  assert.equal(sharedPrepare.outputs.has_manifest, '${{ steps.check.outputs.has_manifest }}');
+  assert.match(sharedPrepare.outputs.artifact_name, /steps\.pack\.outputs\.artifact_name/);
+  assert.match(sharedPrepare.outputs.sha256, /steps\.pack\.outputs\.sha256/);
+  assert.match(
+    sharedPrepare.steps.find(s => s.id === 'pack').run,
+    /scripts\/sync-eas-secrets\.mjs/
+  );
+  for (const jobName of ['sync-github', 'sync-eas', 'drift-vercel']) {
+    const job = syncWf.jobs[jobName];
+    assert.ok(job.needs.includes('validate'), `${jobName} must wait for validate`);
+    assert.ok(job.needs.includes('prepare-engine'), `${jobName} must wait for prepare-engine`);
+    assert.match(String(job.if), /needs\.prepare-engine\.outputs\.has_manifest == 'true'/);
+    assert.equal(
+      job.with.engine_artifact_name,
+      '${{ needs.prepare-engine.outputs.artifact_name }}'
+    );
+    assert.equal(job.with.engine_artifact_sha256, '${{ needs.prepare-engine.outputs.sha256 }}');
+  }
+  assert.equal(reconcileWf.on.workflow_call.inputs.engine_artifact_name.default, '');
+  assert.equal(reconcileWf.on.workflow_call.inputs.engine_artifact_sha256.default, '');
+  assert.match(reconcileWf.jobs['prepare-engine'].if, /inputs\.engine_artifact_name == ''/);
+  assert.match(
+    reconcileWf.jobs.reconcile.if,
+    /needs\.prepare-engine\.result == 'success' \|\| inputs\.engine_artifact_name != ''/
+  );
+  const downloadStep = reconcileWf.jobs.reconcile.steps.find(s =>
+    s.uses?.startsWith('actions/download-artifact@')
+  );
+  assert.equal(
+    downloadStep.with.name,
+    '${{ inputs.engine_artifact_name || needs.prepare-engine.outputs.artifact_name }}'
+  );
+  const verifyStep = reconcileWf.jobs.reconcile.steps.find(s =>
+    s.name.startsWith('Verify engine artifact SHA-256')
+  );
+  assert.equal(
+    verifyStep.env.EXPECTED_SHA256,
+    '${{ inputs.engine_artifact_sha256 || needs.prepare-engine.outputs.sha256 }}'
+  );
+  assert.ok(verifyStep.run.includes('^[0-9a-f]{64}$'));
+  const reconcileValidation = reconcileWf.jobs.reconcile.steps.find(
+    s => s.name === 'Validate reconciliation inputs'
+  );
+  assert.ok(reconcileValidation, 'reconcile must validate inputs before minting OIDC tokens');
+  assert.ok(reconcileValidation.run.includes('ENGINE_ARTIFACT_SHA256'));
+  assert.ok(reconcileValidation.run.includes('^[0-9a-f]{64}$'));
+
   const declaredValidateInputs = new Set(Object.keys(validateWf.on.workflow_call.inputs));
   for (const key of Object.keys(syncWf.jobs.validate.with)) {
     assert.ok(

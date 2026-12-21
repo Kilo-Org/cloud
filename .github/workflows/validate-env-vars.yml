@@ -44,6 +44,15 @@ on:
         required: false
         default: ''
         type: string
+      allow_missing_manifest:
+        description: 'Exit successfully without validating when manifest_path contains no YAML manifests'
+        required: false
+        default: false
+        type: boolean
+    outputs:
+      has_manifest:
+        description: 'Whether the target repository contains manifest files at manifest_path'
+        value: ${{ jobs.validate.outputs.has_manifest }}
 
 permissions:
   contents: read
@@ -54,6 +63,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+    outputs:
+      has_manifest: ${{ steps.manifest.outputs.has_manifest }}
 
     steps:
       - name: Checkout trusted env-config engine
@@ -77,12 +88,27 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Detect env manifest files
+        id: manifest
+        env:
+          MANIFEST_PATH: ${{ inputs.manifest_path }}
+        run: |
+          set -euo pipefail
+          manifest_root="target-repo/${MANIFEST_PATH%/}"
+          if [[ -f "$manifest_root" ]] || { [[ -d "$manifest_root" ]] && [[ -n "$(find "$manifest_root" -type f \( -name '*.yaml' -o -name '*.yml' \) -print -quit)" ]]; }; then
+            echo "has_manifest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_manifest=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Setup pnpm
+        if: ${{ !inputs.allow_missing_manifest || steps.manifest.outputs.has_manifest == 'true' }}
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
         with:
           package_json_file: engine/package.json
 
       - name: Setup Node.js
+        if: ${{ !inputs.allow_missing_manifest || steps.manifest.outputs.has_manifest == 'true' }}
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: engine/.nvmrc
@@ -90,10 +116,12 @@ jobs:
           cache-dependency-path: engine/pnpm-lock.yaml
 
       - name: Install env-config engine dependencies
+        if: ${{ !inputs.allow_missing_manifest || steps.manifest.outputs.has_manifest == 'true' }}
         working-directory: engine
         run: pnpm install --frozen-lockfile --ignore-scripts --filter @kilocode/env-config --filter kilocode-monorepo
 
       - name: Validate manifest, secret-leak guardrails, and tracked files
+        if: ${{ !inputs.allow_missing_manifest || steps.manifest.outputs.has_manifest == 'true' }}
         env:
           MANIFEST_PATH: ${{ inputs.manifest_path }}
           DOCS_PATH: ${{ inputs.docs_path }}

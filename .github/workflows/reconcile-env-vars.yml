@@ -8,7 +8,8 @@ name: Reconcile Non-Secret Env Vars
 # 1. `prepare-engine` (permissions: {}) requires an immutable 40-hex `engine_ref` commit SHA,
 #    installs `@kilocode/env-config` with `--frozen-lockfile --ignore-scripts`, packs a
 #    self-contained tarball, and uploads it under a per-invocation unique artifact name with its
-#    SHA-256 digest. Zero OIDC tokens exist during package installation.
+#    SHA-256 digest. Zero OIDC tokens exist during package installation. Callers may skip this
+#    job and pass a pre-built artifact via optional `engine_artifact_name`/`engine_artifact_sha256`.
 # 2. `reconcile` (permissions: contents: read, id-token: write) independently verifies that
 #    `engine_ref` is an ancestor of `Kilo-Org/cloud`'s protected `main` branch before minting any
 #    OIDC token, verifies the artifact SHA-256 before unpacking, rejects stale automatic `push`
@@ -94,6 +95,16 @@ on:
         required: false
         default: https://sts.kilo-sts.dev
         type: string
+      engine_artifact_name:
+        description: 'Optional pre-built engine artifact name from a caller job (skips prepare-engine)'
+        required: false
+        default: ''
+        type: string
+      engine_artifact_sha256:
+        description: 'Required 64-hex SHA-256 digest of the pre-built engine tarball when engine_artifact_name is set'
+        required: false
+        default: ''
+        type: string
 
 permissions: {}
 
@@ -112,7 +123,8 @@ jobs:
     if: >-
       github.repository_owner == 'Kilo-Org' &&
       (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') &&
-      github.ref == 'refs/heads/main'
+      github.ref == 'refs/heads/main' &&
+      inputs.engine_artifact_name == ''
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     permissions:
@@ -121,60 +133,6 @@ jobs:
       artifact_name: ${{ steps.pack.outputs.artifact_name }}
       sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
-      - name: Validate reconciliation inputs
-        env:
-          MODE: ${{ inputs.mode }}
-          ENGINE_REF: ${{ inputs.engine_ref }}
-          VISIBILITY: ${{ inputs.visibility }}
-          KIND: ${{ inputs.kind }}
-          FAIL_ON_DIFF: ${{ inputs.fail_on_diff }}
-          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
-          STS_WORKLOAD: ${{ inputs.sts_workload }}
-          VERCEL_OIDC_POLICY_ID: ${{ inputs.vercel_oidc_policy_id }}
-          VERCEL_TEAM_ID: ${{ inputs.vercel_team_id }}
-        run: |
-          set -euo pipefail
-          if [[ "$MODE" != "plan" && "$MODE" != "apply" ]]; then
-            echo "::error::Invalid mode '$MODE' (expected plan or apply)" >&2
-            exit 1
-          fi
-          if [[ ! "$ENGINE_REF" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::engine_ref must be an immutable 40-character commit SHA (got '$ENGINE_REF')" >&2
-            exit 1
-          fi
-          if [[ "$VISIBILITY" != "public" ]]; then
-            echo "::error::visibility must be 'public' (got '$VISIBILITY')" >&2
-            exit 1
-          fi
-          if [[ "$MODE" == "apply" && "$FAIL_ON_DIFF" == "true" ]]; then
-            echo "::error::fail_on_diff is only valid in plan mode" >&2
-            exit 1
-          fi
-          if [[ -z "$TARGET_ENVIRONMENT" ]]; then
-            echo "::error::target_environment is required for remote reconciliation" >&2
-            exit 1
-          fi
-          case "$KIND" in
-            github-repo)
-              ;;
-            eas)
-              if [[ -z "$STS_WORKLOAD" ]]; then
-                echo "::error::sts_workload is required for kind='eas'" >&2
-                exit 1
-              fi
-              ;;
-            vercel)
-              if [[ -z "$VERCEL_OIDC_POLICY_ID" || -z "$VERCEL_TEAM_ID" ]]; then
-                echo "::error::vercel_oidc_policy_id and vercel_team_id are required for kind='vercel'" >&2
-                exit 1
-              fi
-              ;;
-            *)
-              echo "::error::Invalid kind '$KIND' (expected github-repo, vercel, or eas)" >&2
-              exit 1
-              ;;
-          esac
-
       - name: Checkout engine at pinned SHA
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
@@ -229,6 +187,8 @@ jobs:
   reconcile:
     needs: prepare-engine
     if: >-
+      !cancelled() &&
+      (needs.prepare-engine.result == 'success' || inputs.engine_artifact_name != '') &&
       github.repository_owner == 'Kilo-Org' &&
       (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') &&
       github.ref == 'refs/heads/main'
@@ -241,6 +201,72 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - name: Validate reconciliation inputs
+        env:
+          MODE: ${{ inputs.mode }}
+          ENGINE_REF: ${{ inputs.engine_ref }}
+          VISIBILITY: ${{ inputs.visibility }}
+          KIND: ${{ inputs.kind }}
+          FAIL_ON_DIFF: ${{ inputs.fail_on_diff }}
+          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
+          STS_WORKLOAD: ${{ inputs.sts_workload }}
+          VERCEL_OIDC_POLICY_ID: ${{ inputs.vercel_oidc_policy_id }}
+          VERCEL_TEAM_ID: ${{ inputs.vercel_team_id }}
+          ENGINE_ARTIFACT_NAME: ${{ inputs.engine_artifact_name }}
+          ENGINE_ARTIFACT_SHA256: ${{ inputs.engine_artifact_sha256 }}
+        run: |
+          set -euo pipefail
+          if [[ "$MODE" != "plan" && "$MODE" != "apply" ]]; then
+            echo "::error::Invalid mode '$MODE' (expected plan or apply)" >&2
+            exit 1
+          fi
+          if [[ ! "$ENGINE_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::engine_ref must be an immutable 40-character commit SHA (got '$ENGINE_REF')" >&2
+            exit 1
+          fi
+          if [[ "$VISIBILITY" != "public" ]]; then
+            echo "::error::visibility must be 'public' (got '$VISIBILITY')" >&2
+            exit 1
+          fi
+          if [[ "$MODE" == "apply" && "$FAIL_ON_DIFF" == "true" ]]; then
+            echo "::error::fail_on_diff is only valid in plan mode" >&2
+            exit 1
+          fi
+          if [[ -z "$TARGET_ENVIRONMENT" ]]; then
+            echo "::error::target_environment is required for remote reconciliation" >&2
+            exit 1
+          fi
+          if [[ -n "$ENGINE_ARTIFACT_NAME" || -n "$ENGINE_ARTIFACT_SHA256" ]]; then
+            if [[ -z "$ENGINE_ARTIFACT_NAME" ]]; then
+              echo "::error::engine_artifact_name is required when engine_artifact_sha256 is set" >&2
+              exit 1
+            fi
+            if [[ ! "$ENGINE_ARTIFACT_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::engine_artifact_sha256 must be a 64-hex SHA-256 digest when engine_artifact_name is set" >&2
+              exit 1
+            fi
+          fi
+          case "$KIND" in
+            github-repo)
+              ;;
+            eas)
+              if [[ -z "$STS_WORKLOAD" ]]; then
+                echo "::error::sts_workload is required for kind='eas'" >&2
+                exit 1
+              fi
+              ;;
+            vercel)
+              if [[ -z "$VERCEL_OIDC_POLICY_ID" || -z "$VERCEL_TEAM_ID" ]]; then
+                echo "::error::vercel_oidc_policy_id and vercel_team_id are required for kind='vercel'" >&2
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::Invalid kind '$KIND' (expected github-repo, vercel, or eas)" >&2
+              exit 1
+              ;;
+          esac
+
       - name: Verify engine_ref provenance on Kilo-Org/cloud main
         env:
           GH_TOKEN: ${{ github.token }}
@@ -324,14 +350,18 @@ jobs:
       - name: Download verified engine artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.0
         with:
-          name: ${{ needs.prepare-engine.outputs.artifact_name }}
+          name: ${{ inputs.engine_artifact_name || needs.prepare-engine.outputs.artifact_name }}
           path: ${{ runner.temp }}/engine-pkg
 
       - name: Verify engine artifact SHA-256 and unpack
         env:
-          EXPECTED_SHA256: ${{ needs.prepare-engine.outputs.sha256 }}
+          EXPECTED_SHA256: ${{ inputs.engine_artifact_sha256 || needs.prepare-engine.outputs.sha256 }}
         run: |
           set -euo pipefail
+          if [[ ! "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Expected engine artifact SHA-256 must be a 64-hex digest (got '$EXPECTED_SHA256')" >&2
+            exit 1
+          fi
           actual=$(sha256sum "$RUNNER_TEMP/engine-pkg/env-config-engine.tgz" | cut -d' ' -f1)
           if [[ "$actual" != "$EXPECTED_SHA256" ]]; then
             echo "::error::Engine artifact SHA-256 mismatch (expected $EXPECTED_SHA256, got $actual)" >&2

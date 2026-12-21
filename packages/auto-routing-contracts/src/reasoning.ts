@@ -1,9 +1,14 @@
 import * as z from 'zod';
+import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 
-// The routing effort bands. The catalog variant vocabulary adds its own controls on top of
-// these; it takes the bands from here rather than restating them.
-export const REASONING_EFFORT_BANDS = ['minimal', 'low', 'medium', 'high'] as const;
-export type ReasoningEffort = (typeof REASONING_EFFORT_BANDS)[number];
+export { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
+
+// The routing bands are the canonical vocabulary minus the three catalog-only controls.
+type RoutingEffort = Exclude<(typeof REASONING_EFFORTS)[number], 'none' | 'xhigh' | 'max'>;
+export const REASONING_EFFORT_BANDS = REASONING_EFFORTS.filter(
+  (effort): effort is RoutingEffort => effort !== 'none' && effort !== 'xhigh' && effort !== 'max'
+) as [RoutingEffort, ...RoutingEffort[]];
+export type ReasoningEffort = RoutingEffort;
 
 export const ReasoningEffortSchema = z.enum(REASONING_EFFORT_BANDS);
 

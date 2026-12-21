@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as z from 'zod';
+import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import {
   AutoRoutingClassifierAnalyticsResponseSchema,
   AutoRoutingClassifierModelResponseSchema,
@@ -13,6 +14,7 @@ import {
   RoutingConstraintsSchema,
   UpdateClassifierModelRequestSchema,
   UpdateAutoRoutingModeRequestSchema,
+  REASONING_EFFORTS as CONTRACTS_REASONING_EFFORTS,
   detectRequiredInputModalities,
   estimateRoutingTokens,
 } from './index';
@@ -38,6 +40,7 @@ import {
   SyncBenchmarkSubscriptionsRequestSchema,
   resolveBenchmarkIdentity,
 } from './benchmark';
+import { BenchmarkCatalogVariantsSchema } from './reasoning-variants';
 import { POLICY_SETTING_VALUE_DEFAULTS } from './policy-settings';
 import {
   CustomRouterAliasTargetsSchema,
@@ -1182,6 +1185,24 @@ describe('AutoRoutingDecisionSchema routing record compatibility', () => {
         ...response,
         decision: { ...decision, routing, switchReason: 'future_reason' },
       }).success
+    ).toBe(false);
+  });
+});
+
+describe('BenchmarkCatalogVariantsSchema reasoning effort vocabulary', () => {
+  it('re-exports the shared canonical vocabulary by identity', () => {
+    expect(CONTRACTS_REASONING_EFFORTS).toBe(REASONING_EFFORTS);
+  });
+
+  it('accepts every canonical reasoning effort and rejects unknown ones', () => {
+    for (const effort of REASONING_EFFORTS) {
+      expect(
+        BenchmarkCatalogVariantsSchema.safeParse({ high: { reasoning: { effort } } }).success
+      ).toBe(true);
+    }
+    expect(
+      BenchmarkCatalogVariantsSchema.safeParse({ high: { reasoning: { effort: 'unknown' } } })
+        .success
     ).toBe(false);
   });
 });

@@ -1,16 +1,15 @@
 import * as z from 'zod';
-import { REASONING_EFFORT_BANDS } from './reasoning';
+import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 
 // These are the reasoning controls supported by the Kilo catalog's OpenCode variants: the
-// routing effort bands plus three controls the router itself never emits — `none` (reasoning
-// off) and the `xhigh` and `max` budget tiers.
+// canonical reasoning effort vocabulary exported by @kilocode/app-shared.
 export const BenchmarkCatalogVariantsSchema = z.record(
   z.string().trim().min(1),
   z.object({
     reasoning: z
       .object({
         enabled: z.boolean().optional(),
-        effort: z.enum(['none', ...REASONING_EFFORT_BANDS, 'xhigh', 'max']).optional(),
+        effort: z.enum(REASONING_EFFORTS).optional(),
       })
       .optional(),
   })

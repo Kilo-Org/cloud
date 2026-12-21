@@ -2,11 +2,13 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import * as z from 'zod';
 import { describe, expect, it } from 'vitest';
+import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import type { ProbeTranscript } from '../datasets/probe-transcripts';
 import { comparableBody } from './body-compare';
 import { probeEndpoint, probeFamily, probePromptId } from './family';
 import {
   PROBE_TEMPLATES,
+  REASONING_EFFORTS as PROBE_REASONING_EFFORTS,
   ProbeEffortSchema,
   ProbeTemplatesSchema,
   mergeProbeTemplates,
@@ -256,5 +258,19 @@ describe('mergeProbeTemplates', () => {
     );
     expect(merged.unsupportedFamilies).toEqual({});
     expect(merged.families['kimi/chat']?.representative.model).toBe('moonshotai/kimi-k4');
+  });
+});
+
+describe('ProbeEffortSchema reasoning effort vocabulary', () => {
+  it('re-exports the shared canonical vocabulary by identity', () => {
+    expect(PROBE_REASONING_EFFORTS).toBe(REASONING_EFFORTS);
+    expect(ProbeEffortSchema.options).toEqual([...REASONING_EFFORTS]);
+  });
+
+  it('accepts every canonical reasoning effort and rejects unknown ones', () => {
+    for (const effort of REASONING_EFFORTS) {
+      expect(ProbeEffortSchema.safeParse(effort).success).toBe(true);
+    }
+    expect(ProbeEffortSchema.safeParse('unknown').success).toBe(false);
   });
 });

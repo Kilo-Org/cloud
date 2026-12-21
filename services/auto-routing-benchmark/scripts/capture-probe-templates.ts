@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import * as z from 'zod';
+import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import { promptText } from '../src/decider-prompt';
 import type { ProbeTranscript } from '../src/datasets/probe-transcripts';
 import { startCaptureContainers } from '../src/probe/capture-containers';
@@ -40,7 +41,17 @@ const PLACEHOLDER = {
   tools: '{{TOOLS}}',
 } as const;
 
-const EFFORT_ORDER = ['high', 'medium', 'low', 'max', 'xhigh', 'minimal', 'none'] as const;
+// Capture representative priority keyed by the canonical union so a new effort must get a rank.
+const EFFORT_RANK: Record<(typeof REASONING_EFFORTS)[number], number> = {
+  high: 0,
+  medium: 1,
+  low: 2,
+  max: 3,
+  xhigh: 4,
+  minimal: 5,
+  none: 6,
+};
+const EFFORT_ORDER = REASONING_EFFORTS.toSorted((a, b) => EFFORT_RANK[a] - EFFORT_RANK[b]);
 
 const ArgsSchema = z.object({
   pool: z.string().min(1),

@@ -1,5 +1,15 @@
 import type { Event } from '@workos-inc/node';
 
+type EventDataFor<N extends string> = Extract<Event, { event: N }>['data'];
+
+type DirectoryIdFieldFor<N extends string> = [EventDataFor<N>] extends [never]
+  ? never
+  : 'directoryId' extends keyof EventDataFor<N>
+    ? 'directoryId'
+    : 'id' extends keyof EventDataFor<N>
+      ? 'id'
+      : never;
+
 /**
  * Single source of truth for the Directory Sync event taxonomy: which events
  * the Events API allowlist requests, which field carries the directory id, and
@@ -12,17 +22,49 @@ import type { Event } from '@workos-inc/node';
  * them would only return events this worker has to park.
  */
 export const DSYNC_EVENT_TAXONOMY = {
-  'dsync.activated': { kind: 'activateDirectory', directoryIdField: 'id' },
-  'dsync.deleted': { kind: 'deleteDirectory', directoryIdField: 'id' },
-  'dsync.user.created': { kind: 'upsertUser', directoryIdField: 'directoryId' },
-  'dsync.user.updated': { kind: 'upsertUser', directoryIdField: 'directoryId' },
-  'dsync.user.deleted': { kind: 'revokeUser', directoryIdField: 'directoryId' },
-  'dsync.group.created': { kind: 'upsertGroup', directoryIdField: 'directoryId' },
-  'dsync.group.updated': { kind: 'upsertGroup', directoryIdField: 'directoryId' },
-  'dsync.group.deleted': { kind: 'deleteGroup', directoryIdField: 'directoryId' },
-  'dsync.group.user_added': { kind: 'addMembership', directoryIdField: 'directoryId' },
-  'dsync.group.user_removed': { kind: 'removeMembership', directoryIdField: 'directoryId' },
-} as const satisfies Record<string, { kind: string; directoryIdField: 'id' | 'directoryId' }>;
+  'dsync.activated': {
+    kind: 'activateDirectory',
+    directoryIdField: 'id' as const satisfies DirectoryIdFieldFor<'dsync.activated'>,
+  },
+  'dsync.deleted': {
+    kind: 'deleteDirectory',
+    directoryIdField: 'id' as const satisfies DirectoryIdFieldFor<'dsync.deleted'>,
+  },
+  'dsync.user.created': {
+    kind: 'upsertUser',
+    directoryIdField: 'directoryId' as const satisfies DirectoryIdFieldFor<'dsync.user.created'>,
+  },
+  'dsync.user.updated': {
+    kind: 'upsertUser',
+    directoryIdField: 'directoryId' as const satisfies DirectoryIdFieldFor<'dsync.user.updated'>,
+  },
+  'dsync.user.deleted': {
+    kind: 'revokeUser',
+    directoryIdField: 'directoryId' as const satisfies DirectoryIdFieldFor<'dsync.user.deleted'>,
+  },
+  'dsync.group.created': {
+    kind: 'upsertGroup',
+    directoryIdField: 'directoryId' as const satisfies DirectoryIdFieldFor<'dsync.group.created'>,
+  },
+  'dsync.group.updated': {
+    kind: 'upsertGroup',
+    directoryIdField: 'directoryId' as const satisfies DirectoryIdFieldFor<'dsync.group.updated'>,
+  },
+  'dsync.group.deleted': {
+    kind: 'deleteGroup',
+    directoryIdField: 'directoryId' as const satisfies DirectoryIdFieldFor<'dsync.group.deleted'>,
+  },
+  'dsync.group.user_added': {
+    kind: 'addMembership',
+    directoryIdField:
+      'directoryId' as const satisfies DirectoryIdFieldFor<'dsync.group.user_added'>,
+  },
+  'dsync.group.user_removed': {
+    kind: 'removeMembership',
+    directoryIdField:
+      'directoryId' as const satisfies DirectoryIdFieldFor<'dsync.group.user_removed'>,
+  },
+} as const;
 
 export type DsyncEventName = keyof typeof DSYNC_EVENT_TAXONOMY;
 export type DsyncDispatchKind = (typeof DSYNC_EVENT_TAXONOMY)[DsyncEventName]['kind'];
@@ -62,5 +104,6 @@ export function isDsyncActivation(eventName: string): boolean {
 export function directoryIdOf(event: Event): string | null {
   if (!isDsyncEventName(event.event)) return null;
   const { directoryIdField } = DSYNC_EVENT_TAXONOMY[event.event];
-  return (event.data as Record<DirectoryIdField, string>)[directoryIdField];
+  const value = (event.data as Partial<Record<DirectoryIdField, unknown>>)[directoryIdField];
+  return typeof value === 'string' ? value : null;
 }

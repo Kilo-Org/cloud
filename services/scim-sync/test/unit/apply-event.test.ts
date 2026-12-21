@@ -3,7 +3,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AppCallContext } from '../../src/dispatch/app-client';
 import { applyEvent, directoryIdOf } from '../../src/dispatch/apply-event';
-import { DSYNC_EVENT_TAXONOMY, DSYNC_EVENTS, isDsyncActivation } from '../../src/dsync-events';
+import {
+  DSYNC_EVENT_TAXONOMY,
+  DSYNC_EVENTS,
+  type DsyncEventName,
+  isDsyncActivation,
+} from '../../src/dsync-events';
 
 const ctx: AppCallContext = {
   origin: 'https://app.test',
@@ -288,18 +293,33 @@ describe('directory sync event taxonomy', () => {
       'dsync.group.user_removed',
     ]);
 
+    const expectedDirectoryIdField: Record<DsyncEventName, 'id' | 'directoryId'> = {
+      'dsync.activated': 'id',
+      'dsync.deleted': 'id',
+      'dsync.user.created': 'directoryId',
+      'dsync.user.updated': 'directoryId',
+      'dsync.user.deleted': 'directoryId',
+      'dsync.group.created': 'directoryId',
+      'dsync.group.updated': 'directoryId',
+      'dsync.group.deleted': 'directoryId',
+      'dsync.group.user_added': 'directoryId',
+      'dsync.group.user_removed': 'directoryId',
+    };
+
     for (const name of DSYNC_EVENTS) {
-      const entry = DSYNC_EVENT_TAXONOMY[name];
+      const expectedField = expectedDirectoryIdField[name];
+      const expectedId =
+        expectedField === 'id' ? 'directory_from_id' : 'directory_from_directoryId';
       const event = {
         id: `evt_${name}`,
         event: name,
         createdAt: '2026-01-01T00:00:00.000Z',
-        data: { id: 'directory_from_id', directoryId: 'directory_from_directoryId' },
+        data: { [expectedField]: expectedId },
       } as unknown as Event;
 
-      expect(directoryIdOf(event)).toBe(
-        entry.directoryIdField === 'id' ? 'directory_from_id' : 'directory_from_directoryId'
-      );
+      expect(DSYNC_EVENT_TAXONOMY[name].directoryIdField).toBe(expectedField);
+      expect(directoryIdOf(event)).toBe(expectedId);
+      expect(directoryIdOf({ ...event, data: {} } as unknown as Event)).toBeNull();
       expect(isDsyncActivation(name)).toBe(name === 'dsync.activated');
     }
 

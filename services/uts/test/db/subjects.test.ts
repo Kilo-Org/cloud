@@ -2448,6 +2448,120 @@ describe('membership removal authority', () => {
   });
 });
 
+describe('service-account credential revocation', () => {
+  const serviceAccountId = () => `bot-sa-${randomUUID()}`;
+
+  /** An issued third-party authorization code delegated by `approver` to the service account. */
+  async function delegatedCode(approver: string, serviceAccount: string, orgId: string) {
+    const clientId = `https://client.example.com/${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.third_party_clients
+         (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at)
+       VALUES ($1, 'Example', '{https://client.example.com/callback}', '{}', now(),
+         now() + interval '1 hour')`,
+      [clientId]
+    );
+    const consent = await owner.query<{ id: string }>(
+      `INSERT INTO uts.third_party_consents
+         (account_id, client_id, scopes, gate_pass_id, org_id, service_account_id)
+       VALUES ($1, $2, '{mcp:tools.read}', $3, $4, $5)
+       RETURNING id`,
+      [
+        approver,
+        clientId,
+        await insertGatePass(owner, approver, 'third_party_approve'),
+        orgId,
+        serviceAccount,
+      ]
+    );
+    const codeHash = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.authorization_codes
+         (code_hash, client_id, client_kind, account_id, redirect_uri, scopes, org_id,
+           code_challenge, auth_time, amr, expires_at, consent_id, service_account_id)
+       VALUES ($1, $2, 'third_party', $3, 'https://client.example.com/callback',
+         '{mcp:tools.read}', $4, $5, now(), '{oauth}', now() + interval '60 seconds', $6, $7)`,
+      [
+        codeHash,
+        clientId,
+        approver,
+        orgId,
+        randomBytes(32).toString('base64url'),
+        consent.rows[0].id,
+        serviceAccount,
+      ]
+    );
+    return codeHash;
+  }
+
+  async function remainingCodes(serviceAccount: string) {
+    const result = await owner.query<{ code_hash: Buffer }>(
+      'SELECT code_hash FROM uts.authorization_codes WHERE service_account_id = $1',
+      [serviceAccount]
+    );
+    return result.rows.map(row => row.code_hash.toString('hex'));
+  }
+
+  it('deletes an issued delegated code when an organization membership is removed', async () => {
+    const approver = await insertAccount(owner);
+    const serviceAccount = serviceAccountId();
+    const orgX = randomUUID();
+    const orgY = randomUUID();
+    const removed = await delegatedCode(approver, serviceAccount, orgX);
+    const kept = await delegatedCode(approver, serviceAccount, orgY);
+
+    expect(
+      await subjects.syncMembershipRemoval({
+        environment,
+        workload,
+        request: {
+          operation_id: randomUUID(),
+          subject: serviceAccount,
+          actor: 'user:owner-1',
+          source_version: 7,
+          org_id: orgX,
+          change: 'removed',
+          notify: [],
+        },
+      })
+    ).toMatchObject({ outcome: 'applied' });
+    expect(removed.toString('hex')).not.toBe(kept.toString('hex'));
+    expect(await remainingCodes(serviceAccount)).toEqual([kept.toString('hex')]);
+    const audit = await owner.query<{ event: { data: { attributes: unknown } } }>(
+      `SELECT event FROM uts.audit_events
+       WHERE account_id = $1 AND event_type = 'ai.kilo.uts.org_member.removed'`,
+      [serviceAccount]
+    );
+    expect(audit.rows[0]?.event.data.attributes).toMatchObject({ revokedAuthorizationCodes: 1 });
+  });
+
+  it('deletes an issued delegated code when the service account is revoked', async () => {
+    const approver = await insertAccount(owner);
+    const serviceAccount = serviceAccountId();
+    const orgId = randomUUID();
+    const removed = await delegatedCode(approver, serviceAccount, orgId);
+
+    expect(await operation('revoke', serviceAccount, 'access_block', 1)).toMatchObject({
+      outcome: 'applied',
+    });
+    expect(removed.length).toBe(32);
+    expect(await remainingCodes(serviceAccount)).toEqual([]);
+  });
+
+  it('keeps an issued delegated code unless a same-transaction revocation or membership removal permits its deletion', async () => {
+    const approver = await insertAccount(owner);
+    const serviceAccount = serviceAccountId();
+    const code = await delegatedCode(approver, serviceAccount, randomUUID());
+
+    expect(
+      await sqlStateOf(() =>
+        app.query('DELETE FROM uts.authorization_codes WHERE code_hash = $1', [code])
+      )
+    ).toBe('23514');
+    expect(await remainingCodes(serviceAccount)).toEqual([code.toString('hex')]);
+  });
+});
+
 describe('round-1 review fixes', () => {
   const email = (subject: string, address: string, version: number) =>
     subjects.syncPrimaryEmail({

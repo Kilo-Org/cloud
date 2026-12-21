@@ -8,7 +8,7 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator';
 const migrationTags = ['0187_modern_colonel_america', '0545_admin_factory_access'];
 
 describe('admin permissions migration', () => {
-  it('backfills only eligible Superadmins and leaves Factory off for every account', async () => {
+  it('backfills only eligible Superadmins and validates default-off Factory access alongside writes', async () => {
     const baseUrl = new URL(process.env.POSTGRES_URL ?? '');
     if (!['localhost', '127.0.0.1'].includes(baseUrl.hostname)) {
       throw new Error('Migration test requires the local Docker PostgreSQL instance');
@@ -68,8 +68,38 @@ describe('admin permissions migration', () => {
           ('ordinary-user', 'ordinary@kilocode.ai', 'Ordinary User', '', 'cus_ordinary', 'kilocode.ai', false, NULL)`
       );
 
-      for (const tag of migrationTags) {
-        await testPool.query(await readFile(path.join(migrationsSource, `${tag}.sql`), 'utf8'));
+      const [adminSql, factorySql] = await Promise.all(
+        migrationTags.map(tag => readFile(path.join(migrationsSource, `${tag}.sql`), 'utf8'))
+      );
+      await testPool.query(adminSql);
+
+      // Interrupt the deploy after the check starts protecting writes but before the table scan.
+      const steps = factorySql.split('--> statement-breakpoint');
+      const validation = steps.findIndex(step => step.includes('VALIDATE CONSTRAINT'));
+      expect(validation).toBeGreaterThan(0);
+      await testPool.query(`BEGIN;\n${steps.slice(0, validation).join('\n')}\nROLLBACK;`);
+      const checkState = `SELECT convalidated FROM pg_constraint
+        WHERE conrelid = 'public.kilocode_users'::regclass
+          AND conname = 'kilocode_users_can_access_factory_requires_admin_check'`;
+      expect((await testPool.query(checkState)).rows).toEqual([{ convalidated: false }]);
+      await expect(
+        testPool.query(
+          "UPDATE kilocode_users SET can_access_factory = true WHERE id = 'ordinary-user'"
+        )
+      ).rejects.toMatchObject({ code: '23514' });
+
+      // A retry must skip committed DDL and validate without waiting for the writer to finish.
+      const writer = await testPool.connect();
+      try {
+        await writer.query('BEGIN');
+        await writer.query(
+          "UPDATE kilocode_users SET can_access_factory = true WHERE id = 'external-admin'"
+        );
+        await testPool.query(`BEGIN;\n${factorySql}\nCOMMIT;`);
+        expect((await writer.query(checkState)).rows).toEqual([{ convalidated: true }]);
+      } finally {
+        await writer.query('ROLLBACK');
+        writer.release();
       }
 
       const unexpectedAccess = await testPool.query(

@@ -88,10 +88,7 @@ export async function readFactoryJournalPage(
       .select({ id: factoryJournal.id, timestamp: factoryJournal.timestamp })
       .from(factoryJournal)
       .where(
-        and(
-          eq(factoryJournal.id, parsedCursor.data),
-          eq(factoryJournal.ownerId, input.ownerId)
-        )
+        and(eq(factoryJournal.id, parsedCursor.data), eq(factoryJournal.ownerId, input.ownerId))
       )
       .limit(1);
     if (!row) throw new FactoryJournalCursorError();
@@ -107,10 +104,7 @@ export async function readFactoryJournalPage(
         anchor
           ? or(
               lt(factoryJournal.timestamp, anchor.timestamp),
-              and(
-                eq(factoryJournal.timestamp, anchor.timestamp),
-                lt(factoryJournal.id, anchor.id)
-              )
+              and(eq(factoryJournal.timestamp, anchor.timestamp), lt(factoryJournal.id, anchor.id))
             )
           : undefined
       )

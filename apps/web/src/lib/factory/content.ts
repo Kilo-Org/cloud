@@ -83,10 +83,7 @@ export async function readFactoryContent(
   return version ? store.get(version.key) : null;
 }
 
-export async function cleanAbandonedFactoryContent(
-  db: FactoryDatabase,
-  store: FactoryBlobStore
-) {
+export async function cleanAbandonedFactoryContent(db: FactoryDatabase, store: FactoryBlobStore) {
   const cutoff = new Date(Date.now() - 60 * 60 * 1_000);
   const candidates = await db
     .select({ id: contentVersions.id })

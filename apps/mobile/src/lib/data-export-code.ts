@@ -4,8 +4,7 @@
  * Kept apart from the download itself, which pulls in the platform file system:
  * these are pure, so a screen test can exercise them without an Expo runtime.
  */
-/** The shape the server accepts for a download code: exactly eight digits. */
-export const DOWNLOAD_CODE_PATTERN = /^\d{8}$/;
+export { DOWNLOAD_CODE_LENGTH, DOWNLOAD_CODE_PATTERN } from '@kilocode/app-shared/utils';
 
 /**
  * What to show when a download call fails. A rejected input arrives as the

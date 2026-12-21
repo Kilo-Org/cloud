@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, useTransition } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { AlertCircle, RefreshCw, Search, X } from 'lucide-react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { USER_EXPORT_STATUSES } from '@kilocode/app-shared/utils';
 
 import { useTRPC } from '@/lib/trpc/utils';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -44,12 +45,10 @@ const healthOptions: Array<{ value: DataExportHealthFilter; label: string }> = [
 
 const statusOptions: Array<{ value: DataExportStatusFilter | 'any'; label: string }> = [
   { value: 'any', label: 'Any status' },
-  { value: 'queued', label: 'Queued' },
-  { value: 'processing', label: 'Processing' },
-  { value: 'finalizing', label: 'Finalizing' },
-  { value: 'ready', label: 'Ready' },
-  { value: 'failed', label: 'Failed' },
-  { value: 'expired', label: 'Expired' },
+  ...USER_EXPORT_STATUSES.map(status => ({
+    value: status,
+    label: status.charAt(0).toUpperCase() + status.slice(1),
+  })),
 ];
 
 const emailStatusOptions: Array<{ value: DataExportEmailStatusFilter | 'any'; label: string }> = [

@@ -68,6 +68,11 @@ import type {
   WorktreeSessionManifestEntry,
 } from '@kilocode/session-ingest-contracts';
 import type { CloudAgentFailureResponsibility } from '@kilocode/app-shared/cloud-agent';
+import {
+  ACTIVE_USER_EXPORT_STATUSES,
+  USER_EXPORT_STATUSES,
+  type UserExportStatus,
+} from './user-data-export-file';
 
 export type { CloudAgentFailureResponsibility };
 import {
@@ -959,6 +964,11 @@ export const uts_web_authority_intents = web_uts_authority_schema.table(
   ]
 );
 
+const USER_EXPORT_STATUSES_SQL = USER_EXPORT_STATUSES.map(status => `'${status}'`).join(', ');
+const ACTIVE_USER_EXPORT_STATUSES_SQL = ACTIVE_USER_EXPORT_STATUSES.map(
+  status => `'${status}'`
+).join(', ');
+
 /**
  * Durable control-plane state for an asynchronous user data export. Export
  * content is stored externally; this table intentionally stores only its
@@ -982,10 +992,7 @@ export const user_data_exports = pgTable(
     // rows owned by organization_id, and never a member's personal rows.
     subject_type: text().$type<'user' | 'organization'>().notNull().default('user'),
     organization_id: uuid().references(() => organizations.id, { onDelete: 'restrict' }),
-    status: text()
-      .$type<'queued' | 'processing' | 'finalizing' | 'ready' | 'failed' | 'expired'>()
-      .notNull()
-      .default('queued'),
+    status: text().$type<UserExportStatus>().notNull().default('queued'),
     schema_version: integer().notNull().default(1),
     snapshot_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
     current_source: text(),
@@ -1026,14 +1033,14 @@ export const user_data_exports = pgTable(
     uniqueIndex('UQ_user_data_exports_single_active')
       .on(table.kilo_user_id)
       .where(
-        sql`${table.status} IN ('queued', 'processing', 'finalizing') AND ${table.subject_type} = 'user'`
+        sql`${table.status} IN (${sql.raw(ACTIVE_USER_EXPORT_STATUSES_SQL)}) AND ${table.subject_type} = 'user'`
       ),
     // One active export per organization, keyed on the org rather than the requester:
     // two admins of the same org must not each generate a copy of the same data.
     uniqueIndex('UQ_user_data_exports_single_active_org')
       .on(table.organization_id)
       .where(
-        sql`${table.status} IN ('queued', 'processing', 'finalizing') AND ${table.subject_type} = 'organization'`
+        sql`${table.status} IN (${sql.raw(ACTIVE_USER_EXPORT_STATUSES_SQL)}) AND ${table.subject_type} = 'organization'`
       ),
     index('IDX_user_data_exports_user_created').on(table.kilo_user_id, table.created_at, table.id),
     // The organization branch of the history list, mirroring the personal index above.
@@ -1056,7 +1063,7 @@ export const user_data_exports = pgTable(
       .where(sql`${table.email_status} = 'sending'`),
     check(
       'user_data_exports_status_check',
-      sql`${table.status} IN ('queued', 'processing', 'finalizing', 'ready', 'failed', 'expired')`
+      sql`${table.status} IN (${sql.raw(USER_EXPORT_STATUSES_SQL)})`
     ),
     check(
       'user_data_exports_subject_type_check',

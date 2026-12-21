@@ -124,6 +124,15 @@ export function formatCents(amount: number, currency: string = 'USD') {
 }
 
 export {
+  ACTIVE_USER_EXPORT_STATUSES,
+  DOWNLOAD_CODE_LENGTH,
+  DOWNLOAD_CODE_PATTERN,
+  isActiveUserExportStatus,
+  USER_EXPORT_STATUSES,
+  type UserExportStatus,
+} from './data-export-contract';
+
+export {
   normalizeRemoteMcpUrl,
   RemoteMcpUrlError,
   sameRemoteMcpEndpoint,

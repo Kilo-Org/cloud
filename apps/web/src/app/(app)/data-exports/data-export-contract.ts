@@ -3,15 +3,24 @@
  * router. The explicit status union keeps UI behavior easy to review.
  */
 
-/**
- * Digits in an emailed download code.
- *
- * The per-code attempt budget resets whenever a new code is issued, so it caps
- * the guess *rate*, not the total. The search space is therefore what bounds a
- * held session's odds over time, which is why this is wider than the 6 digits a
- * sign-in code uses: those are spent in one sitting, this one is not.
- */
-export const DOWNLOAD_CODE_LENGTH = 8;
+import {
+  ACTIVE_USER_EXPORT_STATUSES,
+  DOWNLOAD_CODE_LENGTH,
+  DOWNLOAD_CODE_PATTERN,
+  isActiveUserExportStatus,
+  USER_EXPORT_STATUSES,
+  type UserExportStatus,
+} from '@kilocode/app-shared/utils';
+
+export {
+  ACTIVE_USER_EXPORT_STATUSES,
+  DOWNLOAD_CODE_LENGTH,
+  DOWNLOAD_CODE_PATTERN,
+  isActiveUserExportStatus,
+  USER_EXPORT_STATUSES,
+  type UserExportStatus,
+};
+
 const DOWNLOAD_CODE_REUSE_MARGIN_MS = 30_000;
 
 export type DownloadCodeChallenge = {
@@ -29,17 +38,6 @@ export function canReuseDownloadCodeChallenge(
     challenge?.exportId === exportId && challenge.expiresAt > now + DOWNLOAD_CODE_REUSE_MARGIN_MS
   );
 }
-
-export const USER_EXPORT_STATUSES = [
-  'queued',
-  'processing',
-  'finalizing',
-  'ready',
-  'failed',
-  'expired',
-] as const;
-
-export type UserExportStatus = (typeof USER_EXPORT_STATUSES)[number];
 
 /** Whose data an export holds, which is not necessarily who requested it. */
 export type UserExportSubjectType = 'user' | 'organization';
@@ -115,10 +113,6 @@ export const USER_EXPORTS_POLL_INTERVAL_MS = 5000;
  * processing and ready; the UI presents it as "Processing".
  */
 export type UserExportDisplayStatus = 'queued' | 'processing' | 'ready' | 'failed' | 'expired';
-
-export function isActiveUserExportStatus(status: UserExportStatus): boolean {
-  return status === 'queued' || status === 'processing' || status === 'finalizing';
-}
 
 export function hasActiveExports(records: readonly UserExport[] | null | undefined): boolean {
   return Boolean(records?.some(record => isActiveUserExportStatus(record.status)));

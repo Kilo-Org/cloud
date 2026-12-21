@@ -1,5 +1,9 @@
 import { databaseTypeParsers, getWorkerDb, pg } from '@kilocode/db/client';
 import { organizationExportAccess } from '@kilocode/db/organization-export-access';
+import {
+  ACTIVE_USER_EXPORT_STATUSES,
+  type UserExportStatus,
+} from '@kilocode/db/user-data-export-file';
 import { sql } from 'drizzle-orm';
 import { logExportEvent, safeError, setSpanFields, withSpan } from './observability';
 import type { ReplicaQuery } from './source-adapters';
@@ -23,6 +27,15 @@ function liveOutboxClaim(claim: OutboxClaim) {
     AND outbox.sent_at IS NULL AND outbox.available_at > clock_timestamp()`;
 }
 
+const ACTIVE_USER_EXPORT_STATUSES_SQL = ACTIVE_USER_EXPORT_STATUSES.map(
+  status => `'${status}'`
+).join(', ');
+const LEASED_USER_EXPORT_STATUSES_SQL = ACTIVE_USER_EXPORT_STATUSES.filter(
+  status => status !== 'queued'
+)
+  .map(status => `'${status}'`)
+  .join(', ');
+
 export type ExportJob = {
   id: string;
   /** The requester, for both subject types. Not necessarily whose data this contains. */
@@ -30,7 +43,7 @@ export type ExportJob = {
   subject_type: 'user' | 'organization';
   /** Set exactly when subject_type is 'organization'; a CHECK constraint enforces it. */
   organization_id: string | null;
-  status: 'queued' | 'processing' | 'finalizing' | 'ready' | 'failed' | 'expired';
+  status: UserExportStatus;
   snapshot_at: string;
   requested_at: string;
   current_source: string | null;
@@ -93,7 +106,7 @@ export function createStateDb(binding: HyperdriveBinding) {
             lease_token = ${leaseToken}, lease_expires_at = now() + interval '16 minutes',
             attempt_count = attempt_count + 1, started_at = COALESCE(started_at, now()), updated_at = now()
         WHERE id = ${exportId} AND dispatch_generation = ${generation}
-          AND status IN ('queued', 'processing', 'finalizing')
+          AND status IN (${sql.raw(ACTIVE_USER_EXPORT_STATUSES_SQL)})
           AND (lease_expires_at IS NULL OR lease_expires_at < now())
         RETURNING id, kilo_user_id, subject_type, organization_id, status, snapshot_at, requested_at,
           current_source, source_cursor, multipart_upload_id,
@@ -222,7 +235,7 @@ export function createStateDb(binding: HyperdriveBinding) {
           last_error_redacted = ${redactedMessage},
           lease_token = NULL, lease_expires_at = NULL, updated_at = now()
         WHERE id = ${exportId} AND dispatch_generation = ${generation}
-          AND status IN ('queued', 'processing', 'finalizing')
+          AND status IN (${sql.raw(ACTIVE_USER_EXPORT_STATUSES_SQL)})
       `);
     },
     async markLeasedExportFailed(input: {
@@ -237,7 +250,7 @@ export function createStateDb(binding: HyperdriveBinding) {
           last_error_redacted = ${input.redactedMessage}, lease_token = NULL,
           lease_expires_at = NULL, updated_at = now()
         WHERE id = ${input.exportId} AND dispatch_generation = ${input.generation}
-          AND status IN ('processing', 'finalizing') AND lease_token = ${input.leaseToken}
+          AND status IN (${sql.raw(LEASED_USER_EXPORT_STATUSES_SQL)}) AND lease_token = ${input.leaseToken}
       `);
     },
     async pendingOutbox(): Promise<ExportQueueRow[]> {
@@ -247,7 +260,7 @@ export function createStateDb(binding: HyperdriveBinding) {
         INNER JOIN user_data_exports exports
           ON exports.id = outbox.export_id
           AND exports.dispatch_generation = outbox.generation
-          AND exports.status IN ('queued', 'processing', 'finalizing')
+          AND exports.status IN (${sql.raw(ACTIVE_USER_EXPORT_STATUSES_SQL)})
         WHERE outbox.sent_at IS NULL AND outbox.available_at <= now()
         ORDER BY outbox.created_at, outbox.id
         LIMIT 100
@@ -263,7 +276,7 @@ export function createStateDb(binding: HyperdriveBinding) {
           INNER JOIN user_data_exports exports
             ON exports.id = outbox.export_id
             AND exports.dispatch_generation = outbox.generation
-            AND exports.status IN ('queued', 'processing', 'finalizing')
+            AND exports.status IN (${sql.raw(ACTIVE_USER_EXPORT_STATUSES_SQL)})
           WHERE outbox.sent_at IS NULL AND outbox.available_at <= now()
           ORDER BY outbox.created_at, outbox.id
           LIMIT 100
@@ -275,7 +288,7 @@ export function createStateDb(binding: HyperdriveBinding) {
         WHERE outbox.id = due.id
           AND user_data_exports.id = outbox.export_id
           AND user_data_exports.dispatch_generation = outbox.generation
-          AND user_data_exports.status IN ('queued', 'processing', 'finalizing')
+          AND user_data_exports.status IN (${sql.raw(ACTIVE_USER_EXPORT_STATUSES_SQL)})
         RETURNING outbox.id, outbox.export_id, outbox.generation, outbox.updated_at::text AS version
       `);
       return rows.rows;
@@ -299,7 +312,7 @@ export function createStateDb(binding: HyperdriveBinding) {
         FROM user_data_exports
         WHERE user_data_exports.id = outbox.export_id
           AND user_data_exports.dispatch_generation = outbox.generation
-          AND user_data_exports.status IN ('queued', 'processing', 'finalizing')
+          AND user_data_exports.status IN (${sql.raw(ACTIVE_USER_EXPORT_STATUSES_SQL)})
           AND outbox.export_id = ${input.exportId}
           AND outbox.generation = ${input.generation}
           AND outbox.operation = ${input.operation}
@@ -374,7 +387,7 @@ export function createStateDb(binding: HyperdriveBinding) {
         UPDATE user_data_exports
         SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, updated_at = now()
         WHERE id = ${exportId} AND dispatch_generation = ${generation}
-          AND status IN ('processing', 'finalizing') AND lease_token = ${leaseToken}
+          AND status IN (${sql.raw(LEASED_USER_EXPORT_STATUSES_SQL)}) AND lease_token = ${leaseToken}
       `);
     },
     async reconcile(): Promise<void> {
@@ -383,14 +396,14 @@ export function createStateDb(binding: HyperdriveBinding) {
         SET status = 'failed', failure_code = 'processing_attempts_exhausted',
           last_error_redacted = 'The export could not be completed after multiple attempts.',
           lease_token = NULL, lease_expires_at = NULL, updated_at = now()
-        WHERE status IN ('processing', 'finalizing') AND attempt_count >= 5
+        WHERE status IN (${sql.raw(LEASED_USER_EXPORT_STATUSES_SQL)}) AND attempt_count >= 5
           AND lease_expires_at < now()
       `);
       await db.execute(sql`
         WITH stale AS (
           UPDATE user_data_exports
           SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, updated_at = now()
-          WHERE status IN ('processing', 'finalizing') AND attempt_count < 5
+          WHERE status IN (${sql.raw(LEASED_USER_EXPORT_STATUSES_SQL)}) AND attempt_count < 5
             AND lease_expires_at < now()
           RETURNING id, dispatch_generation
         )

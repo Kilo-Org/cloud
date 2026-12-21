@@ -5,7 +5,10 @@ import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import { sql } from 'drizzle-orm';
 import * as z from 'zod';
-import { DOWNLOAD_CODE_LENGTH } from '@/app/(app)/data-exports/data-export-contract';
+import {
+  DOWNLOAD_CODE_PATTERN,
+  type UserExportStatus,
+} from '@/app/(app)/data-exports/data-export-contract';
 import { isDataExportDownloadCodeRateLimited } from '@/lib/auth/data-export-download-code-rate-limit';
 import {
   consumeDataExportDownloadCode,
@@ -52,7 +55,7 @@ const ExportIdSchema = z.object({ exportId: z.string().uuid() });
 const OrganizationExportSchema = z.object({ organizationId: z.string().uuid() });
 const DownloadInputSchema = z.object({
   exportId: z.string().uuid(),
-  code: z.string().regex(new RegExp(`^\\d{${DOWNLOAD_CODE_LENGTH}}$`)),
+  code: z.string().regex(DOWNLOAD_CODE_PATTERN),
   challengeId: z.string().uuid(),
 });
 const ListInputSchema = z.object({ cursor: z.string().uuid().optional() }).optional();
@@ -86,7 +89,7 @@ type UserExportRow = {
   subject_type: 'user' | 'organization';
   organization_id: string | null;
   organization_name: string | null;
-  status: 'queued' | 'processing' | 'finalizing' | 'ready' | 'failed' | 'expired';
+  status: UserExportStatus;
   requested_at: string;
   started_at: string | null;
   completed_at: string | null;

@@ -1,11 +1,15 @@
 import {
+  ACTIVE_USER_EXPORT_STATUSES,
   canReuseDownloadCodeChallenge,
+  DOWNLOAD_CODE_LENGTH,
+  DOWNLOAD_CODE_PATTERN,
   findActiveExport,
   findReadyExport,
   getDisplayStatus,
   getRefetchInterval,
   hasActiveExports,
   isActiveUserExportStatus,
+  USER_EXPORT_STATUSES,
   USER_EXPORTS_POLL_INTERVAL_MS,
   type UserExport,
 } from './data-export-contract';
@@ -86,6 +90,29 @@ describe('getDisplayStatus', () => {
 
   it('keeps a ready export without an expiry timestamp as ready', () => {
     expect(getDisplayStatus(makeUserExport({ status: 'ready' }), now)).toBe('ready');
+  });
+});
+
+describe('shared data export contract', () => {
+  it('derives active statuses from the canonical status list', () => {
+    expect(USER_EXPORT_STATUSES).toEqual([
+      'queued',
+      'processing',
+      'finalizing',
+      'ready',
+      'failed',
+      'expired',
+    ]);
+    expect(ACTIVE_USER_EXPORT_STATUSES).toEqual(['queued', 'processing', 'finalizing']);
+    expect(ACTIVE_USER_EXPORT_STATUSES.every(isActiveUserExportStatus)).toBe(true);
+  });
+
+  it('shares one eight-digit download code rule', () => {
+    expect(DOWNLOAD_CODE_LENGTH).toBe(8);
+    expect(DOWNLOAD_CODE_PATTERN.test('12345678')).toBe(true);
+    expect(DOWNLOAD_CODE_PATTERN.test('1234567')).toBe(false);
+    expect(DOWNLOAD_CODE_PATTERN.test('123456789')).toBe(false);
+    expect(DOWNLOAD_CODE_PATTERN.test('1234abcd')).toBe(false);
   });
 });
 

@@ -257,6 +257,134 @@ describe('model-filtered alert queries', () => {
   });
 });
 
+describe('dropped-row diagnostics', () => {
+  function captureWarnings(): Array<Record<string, unknown>> {
+    const warnings: Array<Record<string, unknown>> = [];
+    vi.spyOn(console, 'warn').mockImplementation((message: unknown) => {
+      warnings.push(JSON.parse(String(message)) as Record<string, unknown>);
+    });
+    return warnings;
+  }
+
+  const validErrorRateRow = {
+    provider: 'openai',
+    model: 'gpt-4o',
+    client_name: 'cli',
+    weighted_errors: 1,
+    weighted_total: 10,
+  };
+
+  it('does not warn when all rows pass validation', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fetchSpy = mockAeResponse([validErrorRateRow]);
+
+    const rows = await queryErrorRates(5, 1, makeAeEnv());
+
+    expect(rows).toEqual([
+      {
+        provider: 'openai',
+        model: 'gpt-4o',
+        client_name: 'cli',
+        weighted_errors: 1,
+        weighted_total: 10,
+      },
+    ]);
+    expect(warnSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+
+  it('emits one structured warning when some rows fail validation', async () => {
+    const warnings = captureWarnings();
+    const fetchSpy = mockAeResponse([
+      validErrorRateRow,
+      { provider: 'openai', model: 'gpt-4o', client_name: 'cli', weighted_errors: 'bad' },
+    ]);
+
+    const rows = await queryErrorRates(5, 1, makeAeEnv());
+
+    expect(rows).toHaveLength(1);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({
+      event: 'o11y_ae_query_rows_dropped',
+      query: 'error_rates',
+      totalRows: 2,
+      validRows: 1,
+      droppedRows: 1,
+    });
+    expect(JSON.stringify(warnings[0])).not.toContain('bad');
+    fetchSpy.mockRestore();
+  });
+
+  it('emits a warning when all rows are dropped across query entry points', async () => {
+    const warnings = captureWarnings();
+    const fetchSpy = mockAeResponse([{ p50_ttfb: 'bad', p95_ttfb: 2, p99_ttfb: 3 }]);
+
+    await queryTtfbBaseline('openai/gpt-4o', makeAeEnv());
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({
+      event: 'o11y_ae_query_rows_dropped',
+      query: 'ttfb_baseline',
+      totalRows: 1,
+      validRows: 0,
+      droppedRows: 1,
+    });
+    fetchSpy.mockRestore();
+  });
+
+  it('reports each query name for baseline and TTFB entries', async () => {
+    const warnings = captureWarnings();
+    const fetchSpy = mockAeResponse([
+      {
+        weighted_total_1d: 'bad',
+        weighted_errors_1d: 1,
+        weighted_total_3d: 2,
+        weighted_errors_3d: 3,
+        weighted_total_7d: 4,
+        weighted_errors_7d: 5,
+      },
+    ]);
+
+    await queryErrorRateBaseline('openai/gpt-4o', makeAeEnv());
+    await queryTtfbExceedRatesByThresholds(5, 1, [[1000, ['openai/gpt-4o']]], makeAeEnv());
+
+    expect(warnings.map(warning => warning.query)).toEqual([
+      'error_rate_baseline',
+      'ttfb_exceed_rates',
+    ]);
+    fetchSpy.mockRestore();
+  });
+
+  it('bounds and deduplicates issue attribution under many invalid rows', async () => {
+    const warnings = captureWarnings();
+    const invalidRows = Array.from({ length: 50 }, () => ({
+      provider: 'openai',
+      model: 'gpt-4o',
+      client_name: 'cli',
+      weighted_errors: 'bad',
+      weighted_total: 'bad',
+    }));
+    const fetchSpy = mockAeResponse(invalidRows);
+
+    const rows = await queryErrorRates(5, 1, makeAeEnv());
+
+    expect(rows).toEqual([]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({
+      event: 'o11y_ae_query_rows_dropped',
+      query: 'error_rates',
+      totalRows: 50,
+      validRows: 0,
+      droppedRows: 50,
+    });
+    const issues = warnings[0]?.issues as Array<{ path: string; code: string }>;
+    expect(issues.length).toBeGreaterThan(0);
+    expect(issues.length).toBeLessThanOrEqual(10);
+    expect(new Set(issues.map(issue => `${issue.path}:${issue.code}`)).size).toBe(issues.length);
+    fetchSpy.mockRestore();
+  });
+});
+
 describe('baseline route validation', () => {
   function makeApp(): HonoType<{ Bindings: Env }> {
     const app = new Hono<{ Bindings: Env }>();

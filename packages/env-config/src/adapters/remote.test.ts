@@ -1377,3 +1377,174 @@ vars:
     expect(pagesChange?.plan?.hasChanges).toBe(false);
   });
 });
+
+describe('reconcileRemoteTargets bounded parallel remote reads', () => {
+  function writeGithubManifest(dir: string, names: string[]): string {
+    const targetLines = names
+      .map(name => `  github:${name}:\n    kind: github-repo\n    repository: Kilo-Org/${name}`)
+      .join('\n');
+    const manifestPath = path.join(dir, 'env.yaml');
+    fs.writeFileSync(
+      manifestPath,
+      `
+targets:
+${targetLines}
+vars:
+  SHARED:
+    description: Shared var.
+    production: value
+    targets: [${names.map(name => `github:${name}`).join(', ')}]
+`,
+      'utf8'
+    );
+    return manifestPath;
+  }
+
+  it('reads targets concurrently within the concurrency bound and preserves manifest order when reads finish out of order', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-parallel-'));
+    tempDirs.push(dir);
+    const names = ['one', 'two', 'three', 'four'];
+    const manifest = loadManifest(writeGithubManifest(dir, names));
+    const delays = new Map([
+      ['one', 40],
+      ['two', 30],
+      ['three', 20],
+      ['four', 10],
+    ]);
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let requested: string[] = [];
+    const fakeFetch = async (url: string): Promise<Response> => {
+      const repo = /\/repos\/Kilo-Org\/([^/]+)\/actions\/variables/.exec(url)?.[1];
+      if (!repo) throw new Error(`unexpected url ${url}`);
+      requested.push(repo);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await new Promise(resolve => setTimeout(resolve, delays.get(repo) ?? 0));
+        return Response.json({ total_count: 0, variables: [] });
+      } finally {
+        inFlight -= 1;
+      }
+    };
+    const options = {
+      manifest,
+      repoRoot: dir,
+      apply: false,
+      auth: {
+        githubToken: 'ghs_tok',
+        retry: { fetch: fakeFetch, sleep: async () => undefined },
+      },
+    };
+
+    const plans = await reconcileRemoteTargets(options);
+    expect(plans.map(plan => plan.targetId)).toEqual(names.map(name => `github:${name}`));
+    expect(maxInFlight).toBe(4);
+    expect([...requested].sort()).toEqual([...names].sort());
+
+    inFlight = 0;
+    maxInFlight = 0;
+    requested = [];
+    const boundedPlans = await reconcileRemoteTargets({ ...options, readConcurrency: 2 });
+    expect(boundedPlans.map(plan => plan.targetId)).toEqual(names.map(name => `github:${name}`));
+    expect(maxInFlight).toBe(2);
+    expect(requested).toHaveLength(4);
+  });
+
+  it('stops claiming targets after a read failure, throws the earliest manifest-index error, and performs zero mutations', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-fail-closed-'));
+    tempDirs.push(dir);
+    const names = ['one', 'two', 'three', 'four'];
+    const manifest = loadManifest(writeGithubManifest(dir, names));
+    const requested: string[] = [];
+    const mutations: string[] = [];
+
+    const fakeFetch = async (url: string, init?: RequestInit): Promise<Response> => {
+      const method = init?.method ?? 'GET';
+      if (method !== 'GET') mutations.push(`${method} ${url}`);
+      const repo = /\/repos\/Kilo-Org\/([^/]+)\/actions\/variables/.exec(url)?.[1] ?? '';
+      requested.push(repo);
+      if (repo === 'one') {
+        await new Promise(resolve => setTimeout(resolve, 30));
+        return new Response('nope', { status: 400 });
+      }
+      if (repo === 'two') {
+        await new Promise(resolve => setTimeout(resolve, 10));
+        return new Response('nope', { status: 400 });
+      }
+      return Response.json({ total_count: 0, variables: [] });
+    };
+
+    await expect(
+      reconcileRemoteTargets({
+        manifest,
+        repoRoot: dir,
+        apply: true,
+        readConcurrency: 2,
+        auth: {
+          githubToken: 'ghs_tok',
+          retry: { fetch: fakeFetch, sleep: async () => undefined },
+        },
+      })
+    ).rejects.toThrow(/GitHub list variables failed \(400\) for Kilo-Org\/one/);
+    expect(mutations).toHaveLength(0);
+    expect([...requested].sort()).toEqual(['one', 'two']);
+    expect(requested).not.toContain('three');
+    expect(requested).not.toContain('four');
+  });
+
+  it('validates required tokens for all selected targets before any remote read and returns [] for empty selections', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-token-preflight-'));
+    tempDirs.push(dir);
+    const manifestPath = path.join(dir, 'env.yaml');
+    fs.writeFileSync(
+      manifestPath,
+      `
+targets:
+  github:one:
+    kind: github-repo
+    repository: Kilo-Org/one
+  vercel:app:
+    kind: vercel
+    projectName: kilocode-app
+    projectId: prj_123
+vars:
+  SHARED:
+    description: Shared var.
+    production: value
+    targets: [github:one, vercel:app]
+`,
+      'utf8'
+    );
+    const manifest = loadManifest(manifestPath);
+    const calls: string[] = [];
+    const retry = {
+      fetch: async (url: string) => {
+        calls.push(url);
+        return Response.json({ total_count: 0, variables: [] });
+      },
+      sleep: async () => undefined,
+    };
+
+    await expect(
+      reconcileRemoteTargets({
+        manifest,
+        repoRoot: dir,
+        apply: false,
+        auth: { githubToken: 'ghs_tok', retry },
+      })
+    ).rejects.toThrow(/VERCEL_TOKEN is required to reconcile target 'vercel:app'/);
+    expect(calls).toHaveLength(0);
+
+    const empty = await reconcileRemoteTargets({
+      manifest,
+      repoRoot: dir,
+      apply: false,
+      auth: { retry },
+      targetFilter: new Set(['no:such-target']),
+    });
+    expect(empty).toEqual([]);
+    expect(calls).toHaveLength(0);
+  });
+});

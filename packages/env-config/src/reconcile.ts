@@ -338,12 +338,82 @@ type PreparedRemoteTarget =
       deps: { expoToken: string; apiUrl?: string; allowDelete?: boolean; retry?: HttpRetryOptions };
     };
 
+type RemoteReadTask =
+  | {
+      kind: 'github';
+      target: ResolvedTarget;
+      desired: Map<string, string>;
+      scope:
+        | { kind: 'github-repo'; repository: string }
+        | { kind: 'github-env'; repository: string; environment: string };
+      deps: { token: string; apiBase?: string; retry?: HttpRetryOptions };
+    }
+  | {
+      kind: 'vercel';
+      target: ResolvedTarget;
+      desired: Map<string, string>;
+      scope: { projectId: string; projectName: string; teamId?: string };
+      deps: { token: string; apiBase?: string; retry?: HttpRetryOptions };
+    }
+  | {
+      kind: 'eas';
+      target: ResolvedTarget;
+      desired: Map<string, string>;
+      scope: EasTargetScope;
+      deps: { expoToken: string; apiUrl?: string; allowDelete?: boolean; retry?: HttpRetryOptions };
+    };
+
+async function readRemoteTask(task: RemoteReadTask): Promise<PreparedRemoteTarget> {
+  if (task.kind === 'github') {
+    const current = await readGithubVariables(task.scope, task.deps);
+    const plan = computeReconcilePlan({
+      targetId: task.target.id,
+      desired: task.desired,
+      current,
+    });
+    return { kind: 'github', target: task.target, scope: task.scope, plan, deps: task.deps };
+  }
+
+  if (task.kind === 'vercel') {
+    const { current, records, skippedProtected } = await readVercelProductionPlainVars(
+      task.scope,
+      task.deps
+    );
+    const plan = computeReconcilePlan({
+      targetId: task.target.id,
+      desired: task.desired,
+      current,
+      skippedSecrets: skippedProtected,
+    });
+    return {
+      kind: 'vercel',
+      target: task.target,
+      scope: task.scope,
+      plan,
+      records,
+      deps: task.deps,
+    };
+  }
+
+  const state = await readEasPlainVars(task.scope, task.deps);
+  const plan = computeReconcilePlan({
+    targetId: task.target.id,
+    desired: task.desired,
+    current: state.current,
+    skippedSecrets: state.skippedProtected,
+  });
+  return { kind: 'eas', scope: task.scope, plan, state, deps: task.deps };
+}
+
+const DEFAULT_READ_CONCURRENCY = 4;
+
 /**
  * Plans (and optionally applies) reconciliation for remote hosted targets (`github-repo`,
  * `github-env`, `vercel`, `eas`).
  *
- * Two-phase execution: reads live state, computes ALL plans, validates ALL credentials, and checks
- * ALL protected-key conflicts across EVERY selected target BEFORE executing ANY remote mutation.
+ * Two-phase execution: reads live state (with bounded read concurrency), computes ALL plans,
+ * validates ALL credentials, and checks ALL protected-key conflicts across EVERY selected target
+ * BEFORE executing ANY remote mutation.
  */
 export async function reconcileRemoteTargets(options: {
   manifest: LoadedManifest;
@@ -352,10 +422,11 @@ export async function reconcileRemoteTargets(options: {
   auth: RemoteAuthConfig;
   targetFilter?: ReadonlySet<string>;
   kindFilter?: ReadonlySet<'github-repo' | 'github-env' | 'vercel' | 'eas'>;
+  readConcurrency?: number;
 }): Promise<ReconcilePlan[]> {
-  const prepared: PreparedRemoteTarget[] = [];
+  const tasks: RemoteReadTask[] = [];
 
-  // Phase 1: preflight every selected target before any write occurs.
+  // Phase 1a: select targets and validate credentials in manifest order BEFORE any remote read.
   for (const target of options.manifest.targets.values()) {
     const def = target.definition;
     if (def.kind === 'worker' || def.kind === 'local') continue;
@@ -369,18 +440,17 @@ export async function reconcileRemoteTargets(options: {
       if (!token) {
         throw new Error(`GITHUB_TOKEN is required to reconcile target '${target.id}'`);
       }
-      const deps = {
-        token,
-        apiBase: options.auth.githubApiBase,
-        retry: options.auth.retry,
-      };
-      const current = await readGithubVariables(def, deps);
-      const plan = computeReconcilePlan({
-        targetId: target.id,
+      tasks.push({
+        kind: 'github',
+        target,
         desired,
-        current,
+        scope: def,
+        deps: {
+          token,
+          apiBase: options.auth.githubApiBase,
+          retry: options.auth.retry,
+        },
       });
-      prepared.push({ kind: 'github', target, scope: def, plan, deps });
       continue;
     }
 
@@ -389,19 +459,17 @@ export async function reconcileRemoteTargets(options: {
       if (!token) {
         throw new Error(`VERCEL_TOKEN is required to reconcile target '${target.id}'`);
       }
-      const deps = {
-        token,
-        apiBase: options.auth.vercelApiBase,
-        retry: options.auth.retry,
-      };
-      const { current, records, skippedProtected } = await readVercelProductionPlainVars(def, deps);
-      const plan = computeReconcilePlan({
-        targetId: target.id,
+      tasks.push({
+        kind: 'vercel',
+        target,
         desired,
-        current,
-        skippedSecrets: skippedProtected,
+        scope: def,
+        deps: {
+          token,
+          apiBase: options.auth.vercelApiBase,
+          retry: options.auth.retry,
+        },
       });
-      prepared.push({ kind: 'vercel', target, scope: def, plan, records, deps });
       continue;
     }
 
@@ -410,22 +478,61 @@ export async function reconcileRemoteTargets(options: {
       if (!expoToken) {
         throw new Error(`EXPO_TOKEN is required to reconcile target '${target.id}'`);
       }
-      const deps = {
-        expoToken,
-        apiUrl: options.auth.expoApiUrl,
-        allowDelete: options.auth.allowEasPrune,
-        retry: options.auth.retry,
-      };
-      const state = await readEasPlainVars(def, deps);
-      const plan = computeReconcilePlan({
-        targetId: target.id,
+      tasks.push({
+        kind: 'eas',
+        target,
         desired,
-        current: state.current,
-        skippedSecrets: state.skippedProtected,
+        scope: def,
+        deps: {
+          expoToken,
+          apiUrl: options.auth.expoApiUrl,
+          allowDelete: options.auth.allowEasPrune,
+          retry: options.auth.retry,
+        },
       });
-      prepared.push({ kind: 'eas', scope: def, plan, state, deps });
     }
   }
+
+  if (tasks.length === 0) return [];
+
+  // Phase 1b: read live state concurrently with a bounded worker pool, preserving manifest order.
+  const requested = options.readConcurrency ?? DEFAULT_READ_CONCURRENCY;
+  const concurrency = Number.isFinite(requested)
+    ? Math.max(1, Math.floor(requested))
+    : DEFAULT_READ_CONCURRENCY;
+  const results: Array<PreparedRemoteTarget | undefined> = Array.from(
+    { length: tasks.length },
+    () => undefined
+  );
+  let nextTaskIndex = 0;
+  let earliestFailureIndex = Number.POSITIVE_INFINITY;
+  let earliestFailure: unknown;
+
+  const runWorker = async (): Promise<void> => {
+    while (earliestFailureIndex === Number.POSITIVE_INFINITY) {
+      const index = nextTaskIndex;
+      const task = tasks[index];
+      if (task === undefined) return;
+      nextTaskIndex += 1;
+      try {
+        results[index] = await readRemoteTask(task);
+      } catch (error) {
+        if (index < earliestFailureIndex) {
+          earliestFailureIndex = index;
+          earliestFailure = error;
+        }
+        return;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, tasks.length) }, () => runWorker()));
+
+  if (earliestFailureIndex !== Number.POSITIVE_INFINITY) {
+    throw earliestFailure;
+  }
+
+  const prepared = results as PreparedRemoteTarget[];
 
   // Command-wide conflict and quota gate BEFORE any mutation runs.
   if (options.apply) {

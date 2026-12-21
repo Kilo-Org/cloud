@@ -158,6 +158,7 @@ describe('OIDC OP Back-Channel Logout durable outbox sweeper', () => {
       },
     ];
 
+    const releasedIds: string[] = [];
     let claimedOnce = false;
     const outbox: BackchannelLogoutOutboxAccess = async work =>
       work({
@@ -177,6 +178,9 @@ describe('OIDC OP Back-Channel Logout durable outbox sweeper', () => {
           // Advance clock past the sweep deadline after slice 1 settles so slice 2 does not start.
           if (claimed.id === 'row-ok') currentMs += 30_000;
           return { status: outcome.status === 'sent' ? 'sent' : 'failed' };
+        },
+        release: async unprocessed => {
+          releasedIds.push(...unprocessed.map(r => r.id));
         },
         prune: async () => 0,
       });
@@ -204,7 +208,8 @@ describe('OIDC OP Back-Channel Logout durable outbox sweeper', () => {
       { id: 'row-changed', status: 'refused', reason: 'logout_uri_changed' },
       { id: 'row-ok', status: 'sent' },
     ]);
-    expect(summary).toEqual({ claimed: 5, sent: 1, retried: 0, failed: 2, pruned: 0 });
+    expect(releasedIds).toEqual(['row-after-deadline']);
+    expect(summary).toEqual({ claimed: 4, sent: 1, retried: 0, failed: 2, pruned: 0 });
   });
 
   it('retries transient 503 failures with backoff, succeeds on retry, and permanently fails 400/SSRF rows', async () => {

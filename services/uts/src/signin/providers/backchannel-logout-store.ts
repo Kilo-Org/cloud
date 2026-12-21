@@ -138,6 +138,33 @@ export async function applyBackchannelLogout(
         await lockSubject(tx, subject);
       }
 
+      // Revoke bound OIDC families BEFORE updating browser_sessions so family row locks precede
+      // `browser_session_end_feed`'s global `uts.revocation_feed_meta` lock and audit counts stay exact.
+      const pendingBrowsers = await tx
+        .select({ id: browserSessions.id, accountId: browserSessions.accountId })
+        .from(browserSessions)
+        .where(browserPredicate);
+      const revokedFamiliesByAccount = new Map<string, number>();
+      if (pendingBrowsers.length > 0) {
+        const browsersByAccount = new Map<string, string[]>();
+        for (const row of pendingBrowsers) {
+          const list = browsersByAccount.get(row.accountId) ?? [];
+          list.push(row.id);
+          browsersByAccount.set(row.accountId, list);
+        }
+        for (const accountId of [...browsersByAccount.keys()].sort()) {
+          const sessionIds = browsersByAccount.get(accountId);
+          if (sessionIds === undefined) continue;
+          const revokedFamilyIds = await revokeBackchannelOidcFamiliesForSessions(
+            tx,
+            accountId,
+            sessionIds,
+            'session_ended'
+          );
+          revokedFamiliesByAccount.set(accountId, revokedFamilyIds.length);
+        }
+      }
+
       const revokedBrowsers = await tx
         .update(browserSessions)
         .set({ status: 'revoked', revokedAt: now, revokeReason: 'session_ended' })
@@ -181,20 +208,12 @@ export async function applyBackchannelLogout(
             browserSessions: revokedBrowsers.filter(row => row.accountId === accountId).length,
             deviceGrants: revokedGrants.filter(row => row.accountId === accountId && row.root)
               .length,
+            thirdPartyFamilies: revokedFamiliesByAccount.get(accountId) ?? 0,
           },
         });
       }
 
       if (revokedBrowsers.length > 0) {
-        const browsersByAccount = new Map<string, string[]>();
-        for (const row of revokedBrowsers) {
-          const list = browsersByAccount.get(row.accountId) ?? [];
-          list.push(row.id);
-          browsersByAccount.set(row.accountId, list);
-        }
-        for (const [accountId, sessionIds] of browsersByAccount) {
-          await revokeBackchannelOidcFamiliesForSessions(tx, accountId, sessionIds);
-        }
         const browserIds = revokedBrowsers.map(row => row.id);
         await tx
           .update(deviceCodes)

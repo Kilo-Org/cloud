@@ -3290,11 +3290,16 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
     expect(scopedClaim[0].clientActive).toBe(true);
     expect(scopedClaim[0].currentLogoutUri).toBe(scopedClaim[0].backchannelLogoutUri);
 
-    // Release scopedClaim by letting the 120s lease elapse, then claim remaining rows with perClientLimit: 1.
+    // While scopedClaim is still leased at t0, a global claim skips it and returns the other 3 rows.
     const fairClaim = await outbox.claim(10, t0, { perClientLimit: 1 });
     const rest = fairClaim.filter(row => allFamilyIds.includes(row.sid));
     expect(rest).toHaveLength(3);
-    const mine = [...scopedClaim, ...rest];
+    // After the 120s claim lease elapses, scopedClaim is reclaimable.
+    const tLeaseExpired = new Date(t0.getTime() + 121_000);
+    const reclaimedScoped = await outbox.claim(10, tLeaseExpired, { sids: [fEndOne.familyId] });
+    expect(reclaimedScoped.map(r => r.sid)).toEqual([fEndOne.familyId]);
+    expect(reclaimedScoped[0].claimId).not.toBe(scopedClaim[0].claimId);
+    const mine = [...reclaimedScoped, ...rest];
     expect(mine).toHaveLength(4);
 
     // Live pending row cannot be deleted by uts_app (23514 trigger guard).
@@ -3345,7 +3350,9 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
          ($2, $3, $6, 'https://rp.example.com/bcl', now() - interval '1 minute')`,
       [fEndOne.clientId, fEndAll.clientId, accountId, fairSid1, fairSid2, fairSid3]
     );
-    const fairnessClaim = await outbox.claim(2, t1, { perClientLimit: 1 });
+    // With limit=3 across 2 clients (client 1 has 2 due rows, client 2 has 1), perClientLimit=1 caps
+    // client 1 to 1 row so only 2 rows are returned (fairSid1 and fairSid3), not 3.
+    const fairnessClaim = await outbox.claim(3, t1, { perClientLimit: 1 });
     expect(fairnessClaim.map(r => r.sid).sort()).toEqual([fairSid1, fairSid3].sort());
 
     // Aged completed row (>7 days) is pruned cleanly by uts_app.

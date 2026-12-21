@@ -3949,7 +3949,7 @@ describe('loopback-only dynamic client registration (POST /register)', () => {
           code_challenge: 'a'.repeat(43),
           code_challenge_method: 'S256',
           state: 'st-1',
-        })}`
+        }).toString()}`
       ),
       {
         ...oauthDeps(),

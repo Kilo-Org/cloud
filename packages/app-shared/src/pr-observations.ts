@@ -1,6 +1,7 @@
 import * as z from 'zod';
 
 export const PR_OBSERVATION_LIMIT = 200;
+export const PR_OBSERVATION_SUMMARY_VERSION = 1;
 const id = z
   .union([z.number().int().nonnegative(), z.string().max(20).regex(/^\d+$/)])
   .transform(String);
@@ -75,8 +76,13 @@ export type PrObservationSummary = z.infer<typeof prObservationSummarySchema>;
  * Precomputed, head-independent inputs for `getPrObservationSummary`. Stored
  * inside `pr_observations.summary`; mergeability is deliberately kept outside
  * because webhooks can update it with a mergeability-only `jsonb_set`.
+ *
+ * The version literal gates both the SQL envelope projection (which discards
+ * the full payload) and the envelope parse so an incompatible future schema
+ * falls back to reading the full observations instead of trusting stale counts.
  */
 export const prObservationSummaryCacheSchema = z.object({
+  version: z.literal(PR_OBSERVATION_SUMMARY_VERSION),
   headSha: sha.nullable(),
   checks: summaryCheckSchema.nullable(),
   checksTruncated: z.boolean(),
@@ -150,6 +156,7 @@ export function summarizePrObservations(state: PrObservations): PrObservationSum
   const unavailable =
     state.unavailable && state.unavailable.length > 0 ? state.unavailable : undefined;
   return {
+    version: PR_OBSERVATION_SUMMARY_VERSION,
     headSha: state.headSha,
     checks,
     checksTruncated: state.checksTruncated,

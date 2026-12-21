@@ -1,6 +1,7 @@
 import * as z from 'zod';
 import {
   PR_OBSERVATION_LIMIT,
+  PR_OBSERVATION_SUMMARY_VERSION,
   getPrObservationSummary,
   type prCheckSchema,
   prMergeabilitySchema,
@@ -21,6 +22,7 @@ import {
 
 export {
   PR_OBSERVATION_LIMIT,
+  PR_OBSERVATION_SUMMARY_VERSION,
   getPrObservationSummary,
   prMergeabilitySchema,
   prObservationEnvelopeSchema,

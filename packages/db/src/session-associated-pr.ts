@@ -4,12 +4,15 @@ import { cli_sessions_v2, cloud_agent_worktrees, github_branch_pull_requests } f
 
 /**
  * Project only the compact `{ summary, mergeability }` envelope when the
- * persisted observations carry a precomputed summary, falling back to the full
- * JSONB for legacy rows until their next write.
+ * persisted observations carry a precomputed summary with a compatible schema
+ * version, falling back to the full JSONB for legacy or future-versioned rows
+ * until their next write.
  */
 export function compactPrObservationEnvelopeSql(column: SQL): SQL {
   return sql`CASE
-    WHEN jsonb_typeof(${column}) = 'object' AND jsonb_exists(${column}, 'summary')
+    WHEN jsonb_typeof(${column}) = 'object'
+      AND jsonb_typeof(${column} -> 'summary') = 'object'
+      AND ${column} -> 'summary' ->> 'version' = '1'
     THEN CASE
       WHEN jsonb_exists(${column}, 'mergeability')
       THEN jsonb_build_object(

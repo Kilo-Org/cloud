@@ -184,7 +184,10 @@ describe('github_branch_pull_requests tenant-scoped branch indexes', () => {
     const mixedQuery = compiledLateralQuery(sessionAssociatedPr);
     expect(mixedQuery.params).toEqual([1]);
     expect(mixedQuery.sql).toContain(
-      `jsonb_exists("github_branch_pull_requests"."pr_observations", 'summary')`
+      `jsonb_typeof("github_branch_pull_requests"."pr_observations" -> 'summary') = 'object'`
+    );
+    expect(mixedQuery.sql).toContain(
+      `"github_branch_pull_requests"."pr_observations" -> 'summary' ->> 'version' = '1'`
     );
     expect(mixedQuery.sql).toContain(
       `'summary', "github_branch_pull_requests"."pr_observations" -> 'summary'`
@@ -198,7 +201,7 @@ describe('github_branch_pull_requests tenant-scoped branch indexes', () => {
   it('keeps full raw observations for the refresh lateral query', () => {
     const refreshQuery = compiledLateralQuery(sessionAssociatedPrForRefresh);
     expect(refreshQuery.params).toEqual([1]);
-    expect(refreshQuery.sql).not.toContain('jsonb_exists');
+    expect(refreshQuery.sql).not.toContain('jsonb_typeof');
     expect(refreshQuery.sql).not.toContain('jsonb_build_object');
     expect(refreshQuery.sql).toContain(`"pr_observations"`);
   });

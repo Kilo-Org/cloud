@@ -3,6 +3,7 @@ import {
   getPrObservationSummary,
   normalizePrObservationEvent,
   PR_OBSERVATION_LIMIT,
+  PR_OBSERVATION_SUMMARY_VERSION,
   prMergeabilitySchema,
   reducePrObservation,
   withPrObservationSummary,
@@ -699,5 +700,46 @@ describe('compact PR observation summaries', () => {
       truncated: false,
       mergeability,
     });
+  });
+
+  it('versions the persisted summary cache', () => {
+    const state: PrObservations = {
+      ...createEmptyPrObservations(),
+      headSha: head,
+      threadsObserved: true,
+      threads: [{ rootId: '50', threadId: null, state: 'unresolved' }],
+    };
+    const stored = withPrObservationSummary(state);
+    expect(stored.summary.version).toBe(PR_OBSERVATION_SUMMARY_VERSION);
+    expect(getPrObservationSummary({ summary: stored.summary }, head)).toEqual(
+      getPrObservationSummary(state, head)
+    );
+  });
+
+  it('falls back to full observations when the stored summary version is stale', () => {
+    const state: PrObservations = {
+      ...createEmptyPrObservations(),
+      headSha: head,
+      checksObserved: true,
+      checksComplete: true,
+      checks: [
+        {
+          key: 'check:1:ci',
+          id: '1',
+          attempt: 1,
+          at: null,
+          phase: 2,
+          failed: false,
+          outcome: 'passed',
+        },
+      ],
+    };
+    const stored = withPrObservationSummary(state);
+    const staleSummary = { ...stored.summary, version: 999 };
+    const expected = getPrObservationSummary(state, head);
+    // A stale version alongside the full payload still reads the full payload.
+    expect(getPrObservationSummary({ ...state, summary: staleSummary }, head)).toEqual(expected);
+    // A compact envelope with an incompatible version is not trusted.
+    expect(getPrObservationSummary({ summary: staleSummary }, head)).toBeNull();
   });
 });

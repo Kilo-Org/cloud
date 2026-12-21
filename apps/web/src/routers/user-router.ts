@@ -6,6 +6,7 @@ import {
   describePasskeyAuthenticator,
   utsAppReturnPath,
 } from '@kilocode/uts-contracts';
+import type { NotificationCategoryKey } from '@kilocode/notifications/schemas';
 import { startUtsBrowserMethodAdd } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   baseProcedure,
@@ -798,21 +799,6 @@ async function enrichDeductionsWithInstanceNames(
   });
 }
 
-// The eight notification category keys are owned by the mobile app:
-// `NOTIFICATION_CATEGORY_KEYS` / `NotificationCategoryKey` in
-// `apps/mobile/src/lib/hooks/agent-push-preference.ts`. The server hard-codes
-// the same string literals; do not define a duplicate server category-key type.
-const NOTIFICATION_CATEGORY_KEYS = [
-  'chatMessages',
-  'agentAttention',
-  'agentUpdates',
-  'sessionStatus',
-  'kiloclawActivity',
-  'balanceAlerts',
-  'spendAlerts',
-  'securityFindings',
-] as const;
-
 /** Machine-readable reason a gated category is unavailable. The client owns the
  *  wording: it maps each code to a catalog key, so the row reads in the reader's
  *  language. A server sentence rendered in English on every locale. */
@@ -825,10 +811,7 @@ type NotificationCapability = {
   available: boolean;
   unavailableReasonCode: NotificationCapabilityReason | null;
 };
-type NotificationCapabilities = Record<
-  (typeof NOTIFICATION_CATEGORY_KEYS)[number],
-  NotificationCapability
->;
+type NotificationCapabilities = Record<NotificationCategoryKey, NotificationCapability>;
 
 const ALWAYS_AVAILABLE_CAPABILITY: NotificationCapability = {
   available: true,

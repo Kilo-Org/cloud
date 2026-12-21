@@ -1,3 +1,7 @@
+import {
+  NOTIFICATION_CATEGORY_KEYS,
+  type NotificationCategoryKey,
+} from './notification-categories';
 import { classifyCloudAgentSessionPush, type PushData } from './push-data';
 
 /**
@@ -5,15 +9,16 @@ import { classifyCloudAgentSessionPush, type PushData } from './push-data';
  * per-category keys the settings screen toggles, so a history row filters by
  * exactly the category whose switch governs that push.
  */
-export const NOTIFICATION_HISTORY_CATEGORIES = [
-  'agentAttention',
-  'sessionStatus',
-  'balanceAlerts',
-  'spendAlerts',
-  'securityFindings',
-] as const;
+export type NotificationHistoryCategory = Exclude<
+  NotificationCategoryKey,
+  'chatMessages' | 'agentUpdates' | 'kiloclawActivity'
+>;
 
-export type NotificationHistoryCategory = (typeof NOTIFICATION_HISTORY_CATEGORIES)[number];
+export const NOTIFICATION_HISTORY_CATEGORIES: readonly NotificationHistoryCategory[] =
+  NOTIFICATION_CATEGORY_KEYS.filter(
+    (key): key is NotificationHistoryCategory =>
+      key !== 'chatMessages' && key !== 'agentUpdates' && key !== 'kiloclawActivity'
+  );
 
 /**
  * How long a history row stays readable and stored. The worker prune and the

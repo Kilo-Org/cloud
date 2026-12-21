@@ -3,20 +3,18 @@ import {
   INTERNAL_BOT_ORGANIZATION_ROLES,
   isGatewayCiBotAccountId,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
-  UTS_BOT_ACCOUNT_PATTERN,
+  UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+  UtsAudienceSchema,
+  UtsBotAccountSchema,
+  UtsScopeSchema,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
-import {
-  IdentityStoreError,
-  type IdentityStore,
-  type UtsDb,
-  type WaitUntil,
-  withIdentityStore,
-} from '../db/client';
+import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, authorityHolds, subjectOperations } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
+import { dbInputError } from '../signin/identity-settlement';
 import { orgMembershipOf, type OrgsDirectory } from '../sso-authority/ports';
 import { lockSubjectShared } from '../subjects/authority-locks';
 import { orgAuthorityUnavailable } from '../subjects/selected-sso';
@@ -50,17 +48,12 @@ function botTokenStore(orgs: OrgsDirectory, runTransaction: RunBotTokenTransacti
       if (
         !Number.isInteger(input.lifetimeSeconds) ||
         input.lifetimeSeconds < 60 ||
-        input.lifetimeSeconds > 3600 ||
-        !/^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/.test(input.scope) ||
-        !UTS_BOT_ACCOUNT_PATTERN.test(input.accountId) ||
-        !/^[a-z][a-z0-9-]{0,62}$/.test(input.workload)
+        input.lifetimeSeconds > UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS ||
+        !UtsScopeSchema.safeParse(input.scope).success ||
+        !UtsBotAccountSchema.safeParse(input.accountId).success ||
+        !UtsAudienceSchema.safeParse(input.workload).success
       )
-        throw new IdentityStoreError('permanent', {
-          sqlState: '22023',
-          constraint: undefined,
-          table: undefined,
-          systemCode: undefined,
-        });
+        throw dbInputError('22023');
       const ciBot = isGatewayCiBotAccountId(input.accountId);
       const orgId = input.orgId.toLowerCase();
       // Gateway CI bots have no membership row: their registered workload and payer confer

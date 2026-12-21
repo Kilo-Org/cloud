@@ -1086,6 +1086,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `O11Y_ENVIRONMENT` | `worker:o11y-local` | — | `local` | Cloudflare Worker Wrangler non-secret variable `O11Y_ENVIRONMENT`. |
 | `O11Y_SERVICE_URL_AI_GATEWAY` | `vercel:kilocode-ai-gateway` (`O11Y_SERVICE_URL`) | — | `https://o11y.kiloapps.io` | Production non-secret Vercel config for O11Y_SERVICE_URL (kilocode-ai-gateway). |
 | `O11Y_SERVICE_URL_APP` | `vercel:kilocode-app` (`O11Y_SERVICE_URL`) | — | `https://o11y.kiloapps.io` | Production non-secret Vercel config for O11Y_SERVICE_URL (kilocode-app). |
+| `O11Y_SIGNALS_ENABLED` | `worker:o11y`, `worker:o11y-local` | — | `false` | Cloudflare Worker Wrangler non-secret variable `O11Y_SIGNALS_ENABLED`. |
 | `OIDC_AUDIENCE_BASE` | `worker:gmail-push` | — | `https://kiloclaw-gmail.kiloapps.io` | Cloudflare Worker Wrangler non-secret variable `OIDC_AUDIENCE_BASE`. |
 | `OPENAI_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `oaiapp_Abz1xcqSQAvvIwtxyemZbXBJ` | Production OpenAI OAuth client identifier. |
 | `OPENCLAW_ALLOWED_ORIGINS` | `worker:kiloclaw` | — | `https://claw.kilosessions.ai,https://kilo.ai,https://www.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `OPENCLAW_ALLOWED_ORIGINS`. |
@@ -1166,6 +1167,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `SESSION_INGEST_WS_URL` | `eas:shared` | — | `wss://ingest.kilosessions.ai` | Session ingest WebSocket URL for the mobile app. |
 | `SESSION_SHARE_TOKEN_MIN_IAT` | `worker:session-ingest` | — | `0` | Cloudflare Worker Wrangler non-secret variable `SESSION_SHARE_TOKEN_MIN_IAT`. |
 | `SESSION_SYNC_LOCAL_SECRET_BINDINGS` | `worker:session-sync-local` | — | `true` | Cloudflare Worker Wrangler non-secret variable `SESSION_SYNC_LOCAL_SECRET_BINDINGS`. |
+| `SIGNALS_DISPATCH_MODE` | `worker:o11y`, `worker:o11y-local` | — | `shadow` | Cloudflare Worker Wrangler non-secret variable `SIGNALS_DISPATCH_MODE`. |
 | `SIGNIN_ANACONDA_CLIENT_ID` | `worker:uts` | — | `e71c4d81-129a-483b-aacc-706bfa923035` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_ANACONDA_CLIENT_ID`. |
 | `SIGNIN_ANTHROPIC_ASSERTION_AUDIENCE` | `worker:uts` | — | `https://auth.claude.com` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_ANTHROPIC_ASSERTION_AUDIENCE`. |
 | `SIGNIN_ANTHROPIC_ASSERTION_ISSUER` | `worker:uts` | — | `https://app.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `SIGNIN_ANTHROPIC_ASSERTION_ISSUER`. |

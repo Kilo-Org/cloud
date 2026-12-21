@@ -553,15 +553,31 @@ describe('SSF transmitter configuration and discovery', () => {
     expect(await badClaimsRes.json()).toMatchObject({ err: 'invalid_request' });
     expect(badClaims.applied).toHaveLength(0);
 
-    // RISC 1.0 §2.5 phone_number subjects on identifier-changed are accepted and ignored (202).
-    const phone = harness({ accounts: ['acc-risc'] });
-    const phoneToken = await signSet({
-      sub_id: { format: 'phone_number', phone_number: '+12065550100' },
-      events: { [RISC_IDENTIFIER_CHANGED]: { 'new-value': '+12065550199' } },
+    // Malformed RISC payload (non-string reason) is rejected as 400 invalid_request.
+    const badRisc = harness({ accounts: ['acc-risc'] });
+    const badRiscToken = await signSet({
+      sub_id: { format: 'opaque', id: 'ext-1' },
+      events: { [RISC_ACCOUNT_DISABLED]: { reason: 123 } },
     });
-    const phoneRes = await handleSsfEvents(post(phoneToken), phone.deps);
-    expect(phoneRes.status).toBe(202);
-    expect(phone.applied).toHaveLength(0);
+    const badRiscRes = await handleSsfEvents(post(badRiscToken), badRisc.deps);
+    expect(badRiscRes.status).toBe(400);
+    expect(await badRiscRes.json()).toMatchObject({ err: 'invalid_request' });
+    expect(badRisc.applied).toHaveLength(0);
+
+    // RISC 1.0 §2.5 phone_number subjects (top-level or complex.user) on identifier-changed are ignored (202).
+    for (const subId of [
+      { format: 'phone_number', phone_number: '+12065550100' },
+      { format: 'complex', user: { format: 'phone_number', phone_number: '+12065550100' } },
+    ]) {
+      const phone = harness({ accounts: ['acc-risc'] });
+      const phoneToken = await signSet({
+        sub_id: subId,
+        events: { [RISC_IDENTIFIER_CHANGED]: { 'new-value': '+12065550199' } },
+      });
+      const phoneRes = await handleSsfEvents(post(phoneToken), phone.deps);
+      expect(phoneRes.status).toBe(202);
+      expect(phone.applied).toHaveLength(0);
+    }
   });
 
   it('publishes receiver metadata at /ssf/receiver (not transmitter /.well-known/ssf-configuration) with CAEP + RISC events', () => {
@@ -578,11 +594,11 @@ describe('SSF transmitter configuration and discovery', () => {
         RISC_ACCOUNT_DISABLED,
         RISC_ACCOUNT_PURGED,
         RISC_ACCOUNT_CREDENTIAL_CHANGE_REQUIRED,
-        RISC_SESSIONS_REVOKED,
         RISC_IDENTIFIER_CHANGED,
         SSF_VERIFICATION,
       ]),
     });
+    expect(meta.events_supported).not.toContain(RISC_SESSIONS_REVOKED);
     expect('issuer' in meta).toBe(false);
   });
 });

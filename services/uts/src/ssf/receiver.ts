@@ -130,9 +130,13 @@ const RiscIdentifierChangedSchema = z.object({
   'new-value': z.string().min(1).max(320).optional(),
 });
 
-const PhoneNumberSubjectSchema = z.object({
-  format: z.literal('phone_number'),
-});
+const PhoneNumberSubjectSchema = z.union([
+  z.object({ format: z.literal('phone_number') }),
+  z.object({
+    format: z.literal('complex'),
+    user: z.object({ format: z.literal('phone_number') }),
+  }),
+]);
 const VerificationSchema = z.object({ state: z.string().max(1024).optional() });
 
 type Action = { kind: 'end_sessions' } | { kind: 'ignore'; why: string } | { kind: 'invalid' };
@@ -141,10 +145,12 @@ const END_SESSIONS: Action = { kind: 'end_sessions' };
 const INVALID: Action = { kind: 'invalid' };
 
 /**
- * What an event asks of UTS. A revoked session, a changed or removed credential, a lowered
- * assurance level and a device out of compliance end the subject's sessions; a new credential, a
- * raised level, a compliant device, the stream verification event and any other event type are
- * accepted and change nothing.
+ * What an event asks of UTS. CAEP `session-revoked`, changed or removed credentials, lowered
+ * assurance level, non-compliant devices, `token-claims-change`, and RISC 1.0 `account-disabled`,
+ * `account-purged`, `account-credential-change-required`, `sessions-revoked` (accept-only), and
+ * `identifier-changed` (non-phone subjects) end the subject's sessions; a new credential, a raised
+ * level, a compliant device, `phone_number` identifier changes, the stream verification event, and
+ * any other event type are accepted and change nothing.
  */
 function actionOf({ eventType, event, subId }: VerifiedSet): Action {
   switch (eventType) {
@@ -413,7 +419,6 @@ export function ssfReceiverMetadata(issuer: string) {
       RISC_ACCOUNT_DISABLED,
       RISC_ACCOUNT_PURGED,
       RISC_ACCOUNT_CREDENTIAL_CHANGE_REQUIRED,
-      RISC_SESSIONS_REVOKED,
       RISC_IDENTIFIER_CHANGED,
       SSF_VERIFICATION,
     ],

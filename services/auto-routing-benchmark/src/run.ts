@@ -155,6 +155,7 @@ import {
   buildRoutingTable,
   computeRegistryRoutingTableVersion,
   filterSummariesByProvenance,
+  routingTablePolicyKnobs,
 } from './routing-table-builder';
 import { syncRoutingTableVersionPointer } from './routing-table-response';
 import {
@@ -1040,21 +1041,12 @@ export async function publishPlatformRoutingTable(
     reasoningEffort: null,
   }));
   const policy = resolveEffectivePolicy(config);
-  const minAccuracy = Math.min(
-    1,
-    policy.minAccuracy + (router === 'frontier' ? policy.frontierMinAccuracyDelta : 0)
-  );
+  const policyKnobs = routingTablePolicyKnobs(config, router);
   const table = buildRoutingTable({
     version: generatedAt,
     generatedAt,
-    minAccuracy,
-    accuracyNoiseBand: policy.accuracyNoiseBand,
     accuracyShrinkK: policy.accuracyShrinkK,
-    switchCostFactor: policy.switchCostFactor,
-    bestAccuracySwitchThreshold: policy.bestAccuracySwitchThreshold,
-    productionTokenProfile: policy.productionTokenProfile,
-    switchHorizonTurns: policy.switchHorizonTurns,
-    lowConfidenceThreshold: policy.lowConfidenceThreshold,
+    ...policyKnobs,
     prices,
     deciderModels,
     summaries: tableSummaries,
@@ -1068,17 +1060,9 @@ export async function publishPlatformRoutingTable(
   table.version = `${computeRegistryRoutingTableVersion(
     readyEntries.map(r => ({ runId: r.runId, model: r.entry.model, variant: r.entry.variant })),
     {
-      router,
       engineIdentity: current.engineIdentity,
-      accuracyNoiseBand: policy.accuracyNoiseBand,
       accuracyShrinkK: policy.accuracyShrinkK,
-      frontierMinAccuracyDelta: policy.frontierMinAccuracyDelta,
-      minAccuracy,
-      switchCostFactor: policy.switchCostFactor,
-      bestAccuracySwitchThreshold: policy.bestAccuracySwitchThreshold,
-      productionTokenProfile: policy.productionTokenProfile,
-      switchHorizonTurns: policy.switchHorizonTurns,
-      lowConfidenceThreshold: policy.lowConfidenceThreshold,
+      ...policyKnobs,
       prices,
       summaries: tableSummaries,
       effortByComplexity: table.effortByComplexity,

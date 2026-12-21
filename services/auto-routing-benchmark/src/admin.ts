@@ -69,6 +69,7 @@ import {
 import { formatError, zodJsonValidator } from '@kilocode/worker-utils';
 import type { Context, Hono } from 'hono';
 import { getBenchmarkConfig, getBenchmarkConfigPolicy, saveBenchmarkConfig } from './config';
+import { routingTablePolicyKnobs } from './routing-table-builder';
 import { requestContext } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
@@ -268,19 +269,16 @@ function routingPolicyProjection(
   config: BenchmarkConfig,
   router: AutoRouter
 ): RoutingPolicyProjection {
-  const policy = resolveEffectivePolicy(config);
+  const knobs = routingTablePolicyKnobs(config, router);
   return {
     // The table stores the router-adjusted threshold, so compare what is stored.
-    minAccuracy: Math.min(
-      1,
-      policy.minAccuracy + (router === 'frontier' ? policy.frontierMinAccuracyDelta : 0)
-    ),
-    accuracyNoiseBand: policy.accuracyNoiseBand,
-    switchCostFactor: policy.switchCostFactor,
-    bestAccuracySwitchThreshold: policy.bestAccuracySwitchThreshold,
-    productionTokenProfile: JSON.stringify(policy.productionTokenProfile ?? null),
-    switchHorizonTurns: policy.switchHorizonTurns,
-    lowConfidenceThreshold: policy.lowConfidenceThreshold,
+    minAccuracy: knobs.minAccuracy,
+    accuracyNoiseBand: knobs.accuracyNoiseBand,
+    switchCostFactor: knobs.switchCostFactor,
+    bestAccuracySwitchThreshold: knobs.bestAccuracySwitchThreshold,
+    productionTokenProfile: JSON.stringify(knobs.productionTokenProfile ?? null),
+    switchHorizonTurns: knobs.switchHorizonTurns,
+    lowConfidenceThreshold: knobs.lowConfidenceThreshold,
   };
 }
 

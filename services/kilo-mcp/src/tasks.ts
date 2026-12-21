@@ -887,7 +887,15 @@ export async function cancelMcpTaskModern(
 ): Promise<Record<string, never>> {
   const current = await getMcpTask(options, taskId);
   if (!isTerminalTaskStatus(current.status)) {
-    await fetchChildProcedure(options, 'interruptSession', { sessionId: taskId });
+    const raw = await fetchChildProcedure(options, 'interruptSession', { sessionId: taskId });
+    const parsed = InterruptSessionOutputSchema.safeParse(raw);
+    if (!parsed.success || parsed.data.success !== true) {
+      throw new JsonRpcFailure(
+        -32000,
+        (parsed.success ? parsed.data.message : undefined) ??
+          `Could not interrupt child session "${taskId}".`
+      );
+    }
   }
   return {};
 }

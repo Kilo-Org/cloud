@@ -172,6 +172,7 @@ describe('MCP Apps (io.modelcontextprotocol/ui, SEP-1865)', () => {
       expect(content.text).toContain('ResizeObserver');
       expect(content.text).toContain('--color-text-primary');
       expect(content.text).toContain('containerDimensions');
+      expect(content.text).toContain("document.documentElement.style.maxHeight = ''");
       expect(content.text).toContain('structuredContent');
       // Regression guard: initialized handshake must NOT require optional hostContext.
       expect(content.text).not.toContain('msg.result && msg.result.hostContext');

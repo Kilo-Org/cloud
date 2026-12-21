@@ -121,12 +121,17 @@ const BRIDGE_BOOTSTRAP = `
     }
     var dims = ctx.containerDimensions;
     if (dims && typeof dims === 'object') {
+      document.documentElement.style.height = '';
+      document.documentElement.style.maxHeight = '';
+      document.documentElement.style.overflowY = '';
       if (typeof dims.height === 'number') {
         document.documentElement.style.height = '100vh';
       } else if (typeof dims.maxHeight === 'number') {
         document.documentElement.style.maxHeight = dims.maxHeight + 'px';
         document.documentElement.style.overflowY = 'auto';
       }
+      document.documentElement.style.width = '';
+      document.documentElement.style.maxWidth = '';
       if (typeof dims.width === 'number') {
         document.documentElement.style.width = '100vw';
       } else if (typeof dims.maxWidth === 'number') {

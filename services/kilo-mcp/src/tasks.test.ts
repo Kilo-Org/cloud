@@ -504,6 +504,36 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
         )
       ).json()) as { error?: { code: number } };
       expect(res.error?.code).toBe(-32000);
+
+      // Modern 2026-07-28 tasks/cancel also fails closed when interruptSession returns success:false or bad shape
+      const modernRes = (await (
+        await handler(
+          new Request('https://mcp.kiloapps.io/mcp', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'MCP-Protocol-Version': MODERN_PROTOCOL_VERSION,
+              'Mcp-Method': 'tasks/cancel',
+              'Mcp-Name': CHILD_ID_1,
+            },
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              id: 2,
+              method: 'tasks/cancel',
+              params: {
+                taskId: CHILD_ID_1,
+                _meta: {
+                  [META_PROTOCOL_VERSION]: MODERN_PROTOCOL_VERSION,
+                  [META_CLIENT_INFO]: { name: 'modern-tasks-client', version: '1.0.0' },
+                  [META_CLIENT_CAPABILITIES]: { extensions: { [TASKS_EXTENSION_ID]: {} } },
+                },
+              },
+            }),
+          }),
+          CHILD_AUTH
+        )
+      ).json()) as { error?: { code: number } };
+      expect(modernRes.error?.code).toBe(-32000);
     }
   });
 

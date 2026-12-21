@@ -36,6 +36,7 @@ import { devOrgsDirectory, setDevOrganizations } from '../../src/sso-authority/d
 import { resolveOrgAuthorityOrNull } from '../../src/sso-authority/ports';
 import { selectedOrganizationMcpCurrent } from '../../src/subjects/selected-organization-mcp';
 import { withdrawConsent } from '../../src/third-party/consent-store';
+import { clientRegistrationBudget, handleClientRegistration } from '../../src/third-party/register';
 import { type ThirdPartyStore, identityStoreThirdParty } from '../../src/third-party/store';
 import {
   TestDatabase,
@@ -2922,5 +2923,62 @@ describe('the development organization directory', () => {
     } finally {
       setDevOrganizations([]);
     }
+  });
+});
+
+describe('dynamic client registration storage and 24h unconsented cleanup', () => {
+  it('persists DCR rows as uts_app, prunes expired unconsented rows, and retains consented rows', async () => {
+    const accountId = await insertAccount(owner);
+    const gatePass = await insertGatePass(owner, accountId, 'third_party_approve');
+    const storeAccess = <R>(work: (store: ThirdPartyStore) => Promise<R>) => work(thirdParty);
+
+    const registerOne = async (name: string) => {
+      const response = await handleClientRegistration(
+        new Request('https://uts.kiloapps.io/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            client_name: name,
+            redirect_uris: ['http://127.0.0.1:19876/mcp/oauth/callback'],
+          }),
+        }),
+        {
+          store: storeAccess,
+          budget: clientRegistrationBudget(),
+          registerRetryAfter: () => null,
+        }
+      );
+      expect(response.status).toBe(201);
+      const body = (await response.json()) as { client_id: string };
+      return body.client_id;
+    };
+
+    const unconsentedId = await registerOne('Ephemeral Unconsented');
+    const consentedId = await registerOne('Consented Harness');
+
+    // Attach an active consent to consentedId.
+    await owner.query(
+      `INSERT INTO uts.third_party_consents
+         (account_id, client_id, scopes, gate_pass_id)
+       VALUES ($1, $2, ARRAY['kilo-mcp:catalog.invoke']::text[], $3)`,
+      [accountId, consentedId, gatePass]
+    );
+
+    // Age both rows past the 1-day maintenance retention grace period.
+    await owner.query(
+      `UPDATE uts.third_party_clients
+          SET fetched_at = now() - interval '2 days',
+              cache_expires_at = now() - interval '25 hours'
+        WHERE client_id = ANY($1::text[])`,
+      [[unconsentedId, consentedId]]
+    );
+
+    await new IdentityStore(app).drizzle(tx => maintainThirdPartyClients(tx));
+
+    const remaining = await owner.query<{ client_id: string }>(
+      `SELECT client_id FROM uts.third_party_clients WHERE client_id = ANY($1::text[])`,
+      [[unconsentedId, consentedId]]
+    );
+    expect(remaining.rows.map(r => r.client_id)).toEqual([consentedId]);
   });
 });

@@ -40,8 +40,30 @@ const PI_LANES = [
 ] as const;
 
 const RHO_OFFSETS = [
-  1n, 3n, 6n, 10n, 15n, 21n, 28n, 36n, 45n, 55n, 2n, 14n, 27n, 41n, 56n, 8n, 25n, 43n, 62n, 18n,
-  39n, 61n, 20n, 44n,
+  1n,
+  3n,
+  6n,
+  10n,
+  15n,
+  21n,
+  28n,
+  36n,
+  45n,
+  55n,
+  2n,
+  14n,
+  27n,
+  41n,
+  56n,
+  8n,
+  25n,
+  43n,
+  62n,
+  18n,
+  39n,
+  61n,
+  20n,
+  44n,
 ] as const;
 
 function rotl64(value: bigint, shift: bigint): bigint {

@@ -125,7 +125,32 @@ it.each([
     queryOrgPendingInteractions(grant, grant.subject, authorization, input)
   ).rejects.toMatchObject({ code });
   expect(fetchMock).toHaveBeenCalledTimes(1);
-  expect(queryOrgPendingInteractionsTarget).not.toHaveBeenCalled();
+});
+
+it('starts the session lookup concurrently with the UTS current-grant check', async () => {
+  const dbLookup = Promise.withResolvers<typeof target>();
+  jest.mocked(queryOrgPendingInteractionsTarget).mockReturnValueOnce(dbLookup.promise);
+  fetchMock.mockImplementationOnce(async () => {
+    expect(queryOrgPendingInteractionsTarget).toHaveBeenCalledTimes(1);
+    return Response.json({ current: true });
+  });
+  const pending = { questions: [] };
+  fetchMock.mockImplementationOnce(async () => Response.json({ result: { data: pending } }));
+
+  const result = queryOrgPendingInteractions(grant, grant.subject, authorization, input);
+  await nextTick();
+  dbLookup.resolve(target);
+  await expect(result).resolves.toEqual(pending);
+});
+
+it('reports a stale grant before a concurrent session lookup rejection', async () => {
+  jest.mocked(queryOrgPendingInteractionsTarget).mockRejectedValueOnce(new Error('db down'));
+  fetchMock.mockResolvedValueOnce(Response.json({ current: false }));
+
+  await expect(
+    queryOrgPendingInteractions(grant, grant.subject, authorization, input)
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  expect(queryOrgPendingInteractionsTarget).toHaveBeenCalledTimes(1);
 });
 
 it('throws FORBIDDEN for a stale grant even when the forward mint rejects', async () => {
@@ -140,7 +165,6 @@ it('throws FORBIDDEN for a stale grant even when the forward mint rejects', asyn
     queryOrgPendingInteractions(grant, grant.subject, authorization, input)
   ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   expect(fetchMock).toHaveBeenCalledTimes(1);
-  expect(queryOrgPendingInteractionsTarget).not.toHaveBeenCalled();
 });
 
 it('enforces the shared request deadline when only the forward mint stalls', async () => {

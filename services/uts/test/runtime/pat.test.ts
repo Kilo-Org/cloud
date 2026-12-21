@@ -328,7 +328,12 @@ describe('unified POST /internal/pats/lookup workload dispatch', () => {
 
     expect((await callAs('ai-gateway')).status).toBe(200);
     expect((await callAs('cloud-agent-next')).status).toBe(200);
-    expect((await callAs('other-worker')).status).toBe(403);
+    const refused = await callAs('other-worker');
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get('WWW-Authenticate')).toBe(
+      'Bearer realm="uts", error="insufficient_scope"'
+    );
+    await expect(refused.json()).resolves.toEqual({ error: 'insufficient_scope' });
     expect(seenTargets).toEqual([INFERENCE_TARGET, SANDBOX_V1_PAT_TARGET]);
   });
 });

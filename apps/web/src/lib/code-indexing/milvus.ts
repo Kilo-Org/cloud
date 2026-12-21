@@ -1,5 +1,6 @@
 import { MILVUS_ADDRESS } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { DEFAULT_EMBEDDING_DIMENSIONS } from '../embeddings/embedding-providers';
 import { MilvusRestClient } from './milvus-rest-client';
 
 export type { DataType } from './milvus-rest-client';
@@ -26,7 +27,7 @@ export async function deleteCollectionIfExists(collectionName: string): Promise<
 
 export async function ensureCollectionExists(
   collectionName: string,
-  vectorSize: number = 256
+  vectorSize: number = DEFAULT_EMBEDDING_DIMENSIONS
 ): Promise<void> {
   const client = await getMilvusClient();
   console.log('checking collection exists');

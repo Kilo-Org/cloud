@@ -136,6 +136,28 @@ describe('classifyTerminalCreateError', () => {
     });
   });
 
+  it('stops retrying legacy permanent codes even with retryable message wording', () => {
+    expect(
+      classifyTerminalCreateError({
+        data: { code: 'FORBIDDEN' },
+        message: 'Terminal is unavailable',
+      })
+    ).toEqual({
+      kind: 'final-error',
+      statusText: 'Terminal is unavailable',
+    });
+
+    expect(
+      classifyTerminalCreateError({
+        data: { code: 'NOT_FOUND' },
+        message: 'Sandbox is not available',
+      })
+    ).toEqual({
+      kind: 'final-error',
+      statusText: 'Terminal session was not found',
+    });
+  });
+
   it('stops retrying for permanent access and session errors', () => {
     expect(
       classifyTerminalCreateError({

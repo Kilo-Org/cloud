@@ -166,10 +166,10 @@ export type TerminalLegacyErrorInput = {
 export function classifyTerminalLegacyError(
   input: TerminalLegacyErrorInput
 ): TerminalErrorCode | undefined {
-  const messageCode = classifyTerminalErrorMessage(input.message);
-  if (messageCode !== undefined) return messageCode;
   if (input.trpcCode === 'NOT_FOUND') return TERMINAL_ERROR_CODES.SESSION_NOT_FOUND;
   if (input.trpcCode === 'FORBIDDEN') return TERMINAL_ERROR_CODES.ACCESS_DENIED;
+  const messageCode = classifyTerminalErrorMessage(input.message);
+  if (messageCode !== undefined) return messageCode;
   return input.answeredByServer ? TERMINAL_ERROR_CODES.REQUEST_FAILED : undefined;
 }
 

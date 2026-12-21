@@ -1,13 +1,15 @@
-import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import {
+  GOOGLE_PLAY_INTEGRITY_ENDPOINTS,
+  type PlayIntegrityEndpoints,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import type { UtsSecrets } from '../secrets';
 import { APPLE_APP_ATTEST_ROOT, type AppAttestSettings } from './app-attest';
 import {
-  GOOGLE_PLAY_INTEGRITY_ENDPOINTS,
   type PlayExpectation,
   type PlayIntegrityAuth,
-  type PlayIntegrityEndpoints,
   type PlayIntegrityFederatedBinding,
   ServiceAccountKeySchema,
   parseCertificateDigest,

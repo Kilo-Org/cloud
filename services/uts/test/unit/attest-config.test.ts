@@ -1,4 +1,4 @@
-import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import { GOOGLE_PLAY_INTEGRITY_ENDPOINTS, type UtsEnvironment } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { exportPKCS8, generateKeyPair } from 'jose';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -6,7 +6,6 @@ import { APPLE_APP_ATTEST_ROOT } from '../../src/attest/app-attest';
 import { type AttestEnv, attestationPolicy, readAttestationConfig } from '../../src/attest/config';
 import type { UtsSecrets } from '../../src/secrets';
 import { secretsOf } from '../secrets-support';
-import { GOOGLE_PLAY_INTEGRITY_ENDPOINTS } from '../../src/attest/play-integrity';
 
 /**
  * Refuse by default: `kilo-mobile` is served only where every attestation value is set and valid,

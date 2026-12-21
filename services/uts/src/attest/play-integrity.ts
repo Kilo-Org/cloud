@@ -1,8 +1,21 @@
 import { Buffer } from 'node:buffer';
+import {
+  GOOGLE_PLAY_INTEGRITY_ENDPOINTS,
+  PLAY_INTEGRITY_APP_RECOGNIZED,
+  PLAY_INTEGRITY_DECODE_BODY_MAX_BYTES,
+  PLAY_INTEGRITY_REQUIRED_DEVICE_LABEL,
+  PLAY_INTEGRITY_SCOPE,
+  PLAY_INTEGRITY_TOKEN_BODY_MAX_BYTES,
+  PLAY_INTEGRITY_TOKEN_REFRESH_MARGIN_MS,
+  type PlayIntegrityEndpoints,
+  isPlayIntegrityVerdictFresh,
+} from '@kilocode/uts-contracts';
 import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { SignJWT, importPKCS8 } from 'jose';
 import { z } from 'zod';
 import { readBoundedText } from '../request-body';
+
+export { GOOGLE_PLAY_INTEGRITY_ENDPOINTS, type PlayIntegrityEndpoints };
 
 /**
  * Google Play Integrity (design 5.5): UTS sends the app's integrity token to Google's
@@ -11,15 +24,6 @@ import { readBoundedText } from '../request-body';
  * decodes each code's token once (src/attest/gate.ts). Google's answers are read through zod; a
  * refusal names the rule that failed, never a value from the verdict.
  */
-
-/** Where the decode and the service account's token exchange go. */
-export type PlayIntegrityEndpoints = { tokenUri: string; apiBase: string };
-
-/** Google's endpoints, the only ones a deployed environment uses. */
-export const GOOGLE_PLAY_INTEGRITY_ENDPOINTS: PlayIntegrityEndpoints = {
-  tokenUri: 'https://oauth2.googleapis.com/token',
-  apiBase: 'https://playintegrity.googleapis.com/v1',
-};
 
 /** The fields UTS uses of a Google service-account key file (JSON). */
 export const ServiceAccountKeySchema = z
@@ -45,14 +49,8 @@ export type PlayIntegrityAuth =
   | { kind: 'federated'; binding: PlayIntegrityFederatedBinding }
   | { kind: 'service_account_key'; key: ServiceAccountKey };
 
-const PLAY_INTEGRITY_SCOPE = 'https://www.googleapis.com/auth/playintegrity';
 /** Each Google call is given up after this long. */
 const GOOGLE_CALL_TIMEOUT_MS = 4_000;
-/** Google's answers are small documents; a larger body is never held whole in memory. */
-const GOOGLE_TOKEN_MAX_BYTES = 16 * 1024;
-const GOOGLE_DECODE_MAX_BYTES = 64 * 1024;
-/** A cached access token is replaced this long before it expires. */
-const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
 
 const AccessTokenResponseSchema = z.looseObject({
   access_token: z.string().min(1),
@@ -151,12 +149,12 @@ async function exchangeAccessToken(
     await response.body?.cancel().catch(() => undefined);
     throw new Error(`token endpoint answered ${response.status}`);
   }
-  const text = await readBoundedText(response.body, GOOGLE_TOKEN_MAX_BYTES);
+  const text = await readBoundedText(response.body, PLAY_INTEGRITY_TOKEN_BODY_MAX_BYTES);
   if (text === null) throw new Error('token endpoint answered an oversized body');
   const body = AccessTokenResponseSchema.parse(JSON.parse(text));
   return {
     token: body.access_token,
-    refreshAt: nowMs + body.expires_in * 1000 - TOKEN_REFRESH_MARGIN_MS,
+    refreshAt: nowMs + body.expires_in * 1000 - PLAY_INTEGRITY_TOKEN_REFRESH_MARGIN_MS,
   };
 }
 
@@ -342,7 +340,7 @@ export function playIntegrityDecoder(deps: {
     // is an invalid token.
     let body: string;
     try {
-      const bounded = await readBoundedText(response.body, GOOGLE_DECODE_MAX_BYTES);
+      const bounded = await readBoundedText(response.body, PLAY_INTEGRITY_DECODE_BODY_MAX_BYTES);
       if (bounded === null) {
         console.error(
           JSON.stringify({ event: 'uts.attestation.play_decode_status', status: 'oversized' })
@@ -388,10 +386,6 @@ export type PlayRefusal =
   | 'certificate_mismatch'
   | 'device_integrity';
 
-/** How old a verdict may be, and how far ahead of this clock. */
-const VERDICT_MAX_AGE_MS = 5 * 60 * 1000;
-const VERDICT_MAX_SKEW_MS = 60 * 1000;
-
 /**
  * A SHA-256 digest as configured or as Google sends it: 64 hex digits (with or without colons, as
  * the Play Console shows them) or base64 (Google's base64url, with or without padding). Null for
@@ -425,9 +419,10 @@ export function checkPlayVerdict(
   ) {
     return refused('package_mismatch');
   }
-  const age = nowMs - verdict.requestDetails.timestampMillis;
-  if (age > VERDICT_MAX_AGE_MS || age < -VERDICT_MAX_SKEW_MS) return refused('stale');
-  if (verdict.appIntegrity.appRecognitionVerdict !== 'PLAY_RECOGNIZED') {
+  if (!isPlayIntegrityVerdictFresh(verdict.requestDetails.timestampMillis, nowMs)) {
+    return refused('stale');
+  }
+  if (verdict.appIntegrity.appRecognitionVerdict !== PLAY_INTEGRITY_APP_RECOGNIZED) {
     return refused('app_not_recognized');
   }
   const accepted = new Set(
@@ -438,7 +433,11 @@ export function checkPlayVerdict(
     return digest !== null && accepted.has(Buffer.from(digest).toString('hex'));
   });
   if (!signedWithAccepted) return refused('certificate_mismatch');
-  if (!verdict.deviceIntegrity.deviceRecognitionVerdict?.includes('MEETS_DEVICE_INTEGRITY')) {
+  if (
+    !verdict.deviceIntegrity.deviceRecognitionVerdict?.includes(
+      PLAY_INTEGRITY_REQUIRED_DEVICE_LABEL
+    )
+  ) {
     return refused('device_integrity');
   }
   return { status: 'verified' };

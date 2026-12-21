@@ -2,6 +2,18 @@ import 'server-only';
 import { createHash, createSign } from 'node:crypto';
 import { captureMessage } from '@sentry/nextjs';
 import {
+  GOOGLE_PLAY_INTEGRITY_ENDPOINTS,
+  PLAY_INTEGRITY_APP_RECOGNIZED,
+  PLAY_INTEGRITY_APP_UNEVALUATED,
+  PLAY_INTEGRITY_APP_UNRECOGNIZED_VERSION,
+  PLAY_INTEGRITY_DECODE_BODY_MAX_BYTES,
+  PLAY_INTEGRITY_KNOWN_DEVICE_LABELS,
+  PLAY_INTEGRITY_REQUIRED_DEVICE_LABEL,
+  PLAY_INTEGRITY_SCOPE,
+  PLAY_INTEGRITY_TOKEN_REFRESH_MARGIN_MS,
+  isPlayIntegrityVerdictFresh,
+} from '@kilocode/uts-contracts';
+import {
   GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME,
   GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS,
   isConfirmedProductionRuntime,
@@ -19,12 +31,10 @@ import { countAdmissionCondition } from './native-admission-counters';
  * surfaces the infrastructure fault as a 5xx instead of refusing the device.
  */
 
-const PLAY_INTEGRITY_API_BASE = 'https://playintegrity.googleapis.com/v1';
 const PLAY_INTEGRITY_ENV_NAME = 'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY';
 /** The service account production impersonates through Vercel OIDC. */
 const PLAY_INTEGRITY_SERVICE_ACCOUNT =
   'play-integrity-server@kilo-app-integrity.iam.gserviceaccount.com';
-const PLAY_INTEGRITY_SCOPE = 'https://www.googleapis.com/auth/playintegrity';
 const PLAY_INTEGRITY_WIF = {
   serviceAccountEmail: PLAY_INTEGRITY_SERVICE_ACCOUNT,
   scopes: [PLAY_INTEGRITY_SCOPE],
@@ -32,9 +42,6 @@ const PLAY_INTEGRITY_WIF = {
 
 /** Abort budget for both outbound Google calls. */
 const GOOGLE_FETCH_TIMEOUT_MS = 10_000;
-
-/** Play verdicts are small JSON documents; a larger body is refused unread. */
-const MAX_VERDICT_BYTES = 64 * 1024;
 
 /**
  * Reads a response body under a byte cap before any JSON parsing, cancelling
@@ -50,7 +57,7 @@ async function readBoundedVerdict(response: Response): Promise<unknown> {
     const { done, value } = await reader.read();
     if (done) break;
     total += value.length;
-    if (total > MAX_VERDICT_BYTES) {
+    if (total > PLAY_INTEGRITY_DECODE_BODY_MAX_BYTES) {
       await reader.cancel().catch(() => undefined);
       throw new Error('Play Integrity verdict exceeded the size budget');
     }
@@ -58,9 +65,6 @@ async function readBoundedVerdict(response: Response): Promise<unknown> {
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
 }
-
-/** Refresh the cached access token this long before its actual expiry. */
-const TOKEN_EXPIRY_MARGIN_MS = 5 * 60 * 1000;
 
 /**
  * Access-token cache keyed by service-account email. Google tokens are
@@ -110,11 +114,9 @@ export function resetAccessTokenCacheForTests(): void {
   serviceAccountKeyCache = null;
 }
 
-// Required integrity labels per the plan
-const REQUIRED_INTEGRITY_LABEL = 'MEETS_DEVICE_INTEGRITY';
-
 export type PlayIntegrityError =
   | 'INVALID_TOKEN'
+  | 'STALE'
   | 'DEVICE_NOT_RECOGNIZED'
   | 'APP_NOT_RECOGNIZED'
   | 'NONCE_MISMATCH'
@@ -147,26 +149,13 @@ export type PlayIntegrityDiagnostics = {
   deviceIntegrity: PlayIntegrityDeviceIntegrity;
 };
 
-/** Google's `appRecognitionVerdict` values this module distinguishes by name. */
-const PLAY_RECOGNIZED = 'PLAY_RECOGNIZED';
-const UNRECOGNIZED_VERSION = 'UNRECOGNIZED_VERSION';
-const UNEVALUATED = 'UNEVALUATED';
-
-/** Integrity labels Google may put in `deviceRecognitionVerdict`. */
-const KNOWN_INTEGRITY_LABELS = [
-  REQUIRED_INTEGRITY_LABEL,
-  'MEETS_BASIC_INTEGRITY',
-  'MEETS_STRONG_INTEGRITY',
-  'MEETS_VIRTUAL_INTEGRITY',
-] as const;
-
 function classifyAppRecognition(verdict: string | undefined): PlayIntegrityAppRecognition {
   switch (verdict) {
-    case PLAY_RECOGNIZED:
+    case PLAY_INTEGRITY_APP_RECOGNIZED:
       return 'play_recognized';
-    case UNRECOGNIZED_VERSION:
+    case PLAY_INTEGRITY_APP_UNRECOGNIZED_VERSION:
       return 'unrecognized_version';
-    case UNEVALUATED:
+    case PLAY_INTEGRITY_APP_UNEVALUATED:
       return 'unevaluated';
     case undefined:
       return 'missing';
@@ -178,8 +167,10 @@ function classifyAppRecognition(verdict: string | undefined): PlayIntegrityAppRe
 function classifyDeviceIntegrity(verdicts: string[] | undefined): PlayIntegrityDeviceIntegrity {
   if (!Array.isArray(verdicts)) return 'missing';
   if (verdicts.length === 0) return 'empty';
-  if (verdicts.includes(REQUIRED_INTEGRITY_LABEL)) return 'meets_device_integrity';
-  if (verdicts.some(verdict => KNOWN_INTEGRITY_LABELS.some(label => label === verdict))) {
+  if (verdicts.includes(PLAY_INTEGRITY_REQUIRED_DEVICE_LABEL)) return 'meets_device_integrity';
+  if (
+    verdicts.some(verdict => PLAY_INTEGRITY_KNOWN_DEVICE_LABELS.some(label => label === verdict))
+  ) {
     return 'other_integrity_label';
   }
   return 'no_known_label';
@@ -253,7 +244,7 @@ async function getAccessToken(
         // verify call that follows.
         accessTokenCache.set(clientEmail, {
           token,
-          refreshAt: refreshAt - TOKEN_EXPIRY_MARGIN_MS,
+          refreshAt: refreshAt - PLAY_INTEGRITY_TOKEN_REFRESH_MARGIN_MS,
         });
       }
       return token;
@@ -375,7 +366,7 @@ export async function verifyPlayIntegrity(
       accessToken = await getAccessToken(
         clientEmail,
         saKey.private_key,
-        saKey.token_uri || 'https://oauth2.googleapis.com/token'
+        saKey.token_uri || GOOGLE_PLAY_INTEGRITY_ENDPOINTS.tokenUri
       );
     }
   } catch (err) {
@@ -386,7 +377,7 @@ export async function verifyPlayIntegrity(
   // Google requires the app's package name as the resource path on the decode
   // endpoint; the project number alone is rejected.
   const response = await fetch(
-    `${PLAY_INTEGRITY_API_BASE}/${encodeURIComponent(config.expectedPackageName)}:decodeIntegrityToken`,
+    `${GOOGLE_PLAY_INTEGRITY_ENDPOINTS.apiBase}/${encodeURIComponent(config.expectedPackageName)}:decodeIntegrityToken`,
     {
       method: 'POST',
       headers: {
@@ -430,7 +421,7 @@ export async function verifyPlayIntegrity(
         requestHash?: string;
         /** Classic requests only. */
         nonce?: string;
-        timestampMillis?: string;
+        timestampMillis?: string | number;
       };
       appIntegrity?: {
         appRecognitionVerdict?: string;
@@ -485,9 +476,26 @@ export async function verifyPlayIntegrity(
     return { ok: false, error: 'PACKAGE_MISMATCH', diagnostics };
   }
 
+  // ── Verdict freshness ───────────────────────────────────────────────────
+  const rawTimestamp = payload.requestDetails?.timestampMillis;
+  const timestampMillis =
+    typeof rawTimestamp === 'number'
+      ? rawTimestamp
+      : typeof rawTimestamp === 'string' && /^[0-9]{1,16}$/.test(rawTimestamp)
+        ? Number(rawTimestamp)
+        : null;
+  if (
+    timestampMillis === null ||
+    !Number.isFinite(timestampMillis) ||
+    !isPlayIntegrityVerdictFresh(timestampMillis, Date.now())
+  ) {
+    countAdmissionCondition('play_integrity_verdict_stale');
+    return { ok: false, error: 'STALE', diagnostics };
+  }
+
   // ── App recognition ─────────────────────────────────────────────────────
   const appVerdict = payload.appIntegrity?.appRecognitionVerdict;
-  if (appVerdict !== PLAY_RECOGNIZED) {
+  if (appVerdict !== PLAY_INTEGRITY_APP_RECOGNIZED) {
     countAdmissionCondition('play_integrity_app_unrecognized');
     return { ok: false, error: 'APP_NOT_RECOGNIZED', diagnostics };
   }
@@ -510,7 +518,7 @@ export async function verifyPlayIntegrity(
     return { ok: false, error: 'DEVICE_NOT_RECOGNIZED', diagnostics };
   }
 
-  if (!deviceVerdicts.includes(REQUIRED_INTEGRITY_LABEL)) {
+  if (!deviceVerdicts.includes(PLAY_INTEGRITY_REQUIRED_DEVICE_LABEL)) {
     countAdmissionCondition('play_integrity_device_verdict_insufficient');
     return { ok: false, error: 'DEVICE_NOT_RECOGNIZED', diagnostics };
   }

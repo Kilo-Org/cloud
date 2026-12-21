@@ -324,6 +324,7 @@ describe('verifyPlayIntegrity decode endpoint', () => {
           requestDetails: {
             requestPackageName: 'com.kilocode.kiloapp',
             nonce: expectedNonce,
+            timestampMillis: String(Date.now()),
           },
           appIntegrity: {
             appRecognitionVerdict: 'PLAY_RECOGNIZED',
@@ -370,6 +371,7 @@ describe('verifyPlayIntegrity decode endpoint', () => {
           requestDetails: {
             requestPackageName: 'com.kilocode.kiloapp',
             requestHash: expectedHash,
+            timestampMillis: String(Date.now()),
           },
           appIntegrity: {
             appRecognitionVerdict: 'PLAY_RECOGNIZED',
@@ -386,6 +388,46 @@ describe('verifyPlayIntegrity decode endpoint', () => {
     expect(result).toEqual({ ok: true, packageName: 'com.kilocode.kiloapp' });
   });
 
+  test.each([
+    ['older than 5 minutes', String(Date.now() - 6 * 60_000)],
+    ['more than 60 seconds ahead', String(Date.now() + 2 * 60_000)],
+    ['missing', undefined],
+  ])('refuses a verdict timestamp %s as STALE', async (_name, timestampMillis) => {
+    mockFetch.mockResolvedValueOnce(Response.json({ access_token: 'test-access-token' }));
+    const requestHash = createHash('sha256').update('challenge-value').digest('base64');
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
+        tokenPayloadExternal: {
+          requestDetails: {
+            requestPackageName: 'com.kilocode.kiloapp',
+            requestHash,
+            ...(timestampMillis === undefined ? {} : { timestampMillis }),
+          },
+          appIntegrity: {
+            appRecognitionVerdict: 'PLAY_RECOGNIZED',
+            certificateSha256Digest: ['test-cert-digest'],
+            packageName: 'com.kilocode.kiloapp',
+          },
+          deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_DEVICE_INTEGRITY'] },
+        },
+      })
+    );
+
+    const result = await verifyPlayIntegrity('test-integrity-token', 'challenge-value');
+
+    expect(result).toEqual({
+      ok: false,
+      error: 'STALE',
+      diagnostics: {
+        appRecognition: 'play_recognized',
+        certificatePresent: true,
+        deviceIntegrity: 'meets_device_integrity',
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain(timestampMillis ?? 'timestampMillis');
+    expect(mockCaptureMessage).not.toHaveBeenCalled();
+  });
+
   test('counts a standard request whose requestHash binds another challenge', async () => {
     mockFetch.mockResolvedValueOnce({
       ok: true,
@@ -399,6 +441,7 @@ describe('verifyPlayIntegrity decode endpoint', () => {
           requestDetails: {
             requestPackageName: 'com.kilocode.kiloapp',
             requestHash: otherHash,
+            timestampMillis: String(Date.now()),
           },
           appIntegrity: {
             appRecognitionVerdict: 'PLAY_RECOGNIZED',
@@ -440,7 +483,10 @@ describe('verifyPlayIntegrity decode endpoint', () => {
       ok: true,
       json: async () => ({
         tokenPayloadExternal: {
-          requestDetails: { requestPackageName: 'com.kilocode.kiloapp' },
+          requestDetails: {
+            requestPackageName: 'com.kilocode.kiloapp',
+            timestampMillis: String(Date.now()),
+          },
           appIntegrity: {
             appRecognitionVerdict: 'PLAY_RECOGNIZED',
             certificateSha256Digest: ['test-cert-digest'],
@@ -477,7 +523,11 @@ describe('verifyPlayIntegrity decode endpoint', () => {
     mockFetch.mockResolvedValueOnce(
       Response.json({
         tokenPayloadExternal: {
-          requestDetails: { requestPackageName: 'com.kilocode.kiloapp', requestHash },
+          requestDetails: {
+            requestPackageName: 'com.kilocode.kiloapp',
+            requestHash,
+            timestampMillis: String(Date.now()),
+          },
           appIntegrity: { appRecognitionVerdict: 'UNEVALUATED' },
         },
       })
@@ -584,7 +634,11 @@ describe('verifyPlayIntegrity decode endpoint', () => {
     mockFetch.mockResolvedValueOnce(
       Response.json({
         tokenPayloadExternal: {
-          requestDetails: { requestPackageName: 'com.kilocode.kiloapp', requestHash },
+          requestDetails: {
+            requestPackageName: 'com.kilocode.kiloapp',
+            requestHash,
+            timestampMillis: String(Date.now()),
+          },
           appIntegrity: {
             appRecognitionVerdict: 'PLAY_RECOGNIZED',
             certificateSha256Digest: ['some-other-signer-digest'],
@@ -618,7 +672,11 @@ describe('verifyPlayIntegrity decode endpoint', () => {
     mockFetch.mockResolvedValueOnce(
       Response.json({
         tokenPayloadExternal: {
-          requestDetails: { requestPackageName: 'com.kilocode.kiloapp', requestHash },
+          requestDetails: {
+            requestPackageName: 'com.kilocode.kiloapp',
+            requestHash,
+            timestampMillis: String(Date.now()),
+          },
           appIntegrity: { appRecognitionVerdict: 'UNEVALUATED' },
           deviceIntegrity: { deviceRecognitionVerdict: [] },
         },
@@ -644,7 +702,11 @@ describe('verifyPlayIntegrity decode endpoint', () => {
     mockFetch.mockResolvedValueOnce(
       Response.json({
         tokenPayloadExternal: {
-          requestDetails: { requestPackageName: 'com.kilocode.kiloapp', requestHash },
+          requestDetails: {
+            requestPackageName: 'com.kilocode.kiloapp',
+            requestHash,
+            timestampMillis: String(Date.now()),
+          },
           appIntegrity: {
             appRecognitionVerdict: 'UNRECOGNIZED_VERSION',
             certificateSha256Digest: ['test-cert-digest'],
@@ -674,7 +736,11 @@ describe('verifyPlayIntegrity decode endpoint', () => {
     mockFetch.mockResolvedValueOnce(
       Response.json({
         tokenPayloadExternal: {
-          requestDetails: { requestPackageName: 'com.kilocode.kiloapp', requestHash },
+          requestDetails: {
+            requestPackageName: 'com.kilocode.kiloapp',
+            requestHash,
+            timestampMillis: String(Date.now()),
+          },
           appIntegrity: {
             appRecognitionVerdict: 'PLAY_RECOGNIZED',
             certificateSha256Digest: ['test-cert-digest'],
@@ -712,6 +778,7 @@ function verdictWithAppVerdict(appRecognitionVerdict: string) {
         requestDetails: {
           requestPackageName: 'com.kilocode.kiloapp',
           requestHash: createHash('sha256').update('challenge-value', 'utf8').digest('base64'),
+          timestampMillis: String(Date.now()),
         },
         appIntegrity: {
           appRecognitionVerdict,
@@ -736,6 +803,7 @@ function verdictWithDeviceVerdicts(deviceRecognitionVerdict: string[]) {
         requestDetails: {
           requestPackageName: 'com.kilocode.kiloapp',
           requestHash: createHash('sha256').update('challenge-value', 'utf8').digest('base64'),
+          timestampMillis: String(Date.now()),
         },
         appIntegrity: {
           appRecognitionVerdict: 'PLAY_RECOGNIZED',
@@ -780,6 +848,7 @@ describe('verifyPlayIntegrity access token cache', () => {
         requestDetails: {
           requestPackageName: 'com.kilocode.kiloapp',
           requestHash: hash,
+          timestampMillis: String(Date.now()),
         },
         appIntegrity: {
           appRecognitionVerdict: 'PLAY_RECOGNIZED',

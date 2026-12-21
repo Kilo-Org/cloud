@@ -389,6 +389,7 @@ export type AdmissionRefusalReason =
   | 'integrity_app_not_recognized'
   | 'integrity_cert_digest_mismatch'
   | 'integrity_device_not_recognized'
+  | 'integrity_stale'
   | 'integrity_kind_unsupported';
 
 /**
@@ -871,6 +872,7 @@ async function verifyAppleAdmission(
  */
 const INTEGRITY_REFUSAL_REASONS: Record<PlayIntegrityError, AdmissionRefusalReason> = {
   INVALID_TOKEN: 'integrity_token_invalid',
+  STALE: 'integrity_stale',
   NONCE_MISMATCH: 'integrity_nonce_mismatch',
   PACKAGE_MISMATCH: 'integrity_package_mismatch',
   APP_NOT_RECOGNIZED: 'integrity_app_not_recognized',

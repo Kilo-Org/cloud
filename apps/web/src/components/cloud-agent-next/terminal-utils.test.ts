@@ -136,6 +136,157 @@ describe('classifyTerminalCreateError', () => {
     });
   });
 
+  it('prefers typed terminal codes over conflicting legacy messages and tRPC codes', () => {
+    expect(
+      classifyTerminalCreateError({
+        data: { code: 'SERVICE_UNAVAILABLE', error: 'TERMINAL_WORKSPACE_NOT_READY' },
+        message: 'PTY allocation failed',
+      })
+    ).toEqual({ kind: 'retry', statusText: 'Waiting for workspace' });
+
+    expect(
+      classifyTerminalCreateError({
+        data: { code: 'SERVICE_UNAVAILABLE' },
+        message: 'Terminal is only available after the workspace is prepared',
+      })
+    ).toEqual({ kind: 'retry', statusText: 'Waiting for workspace' });
+
+    expect(
+      classifyTerminalCreateError({
+        data: { code: 'SERVICE_UNAVAILABLE', error: 'TERMINAL_WRAPPER_NOT_READY' },
+        message: 'PTY allocation failed',
+      })
+    ).toEqual({ kind: 'retry', statusText: 'Waiting for terminal' });
+
+    expect(
+      classifyTerminalCreateError({
+        data: { code: 'SERVICE_UNAVAILABLE', error: 'TERMINAL_SANDBOX_SLEEPING' },
+        message: 'PTY allocation failed',
+      })
+    ).toEqual({ kind: 'sleeping', statusText: 'PTY allocation failed' });
+
+    expect(
+      classifyTerminalCreateError({
+        data: {
+          code: 'SERVICE_UNAVAILABLE',
+          clientError: { code: 'TERMINAL_WORKSPACE_NOT_READY' },
+        },
+        message: 'PTY allocation failed',
+      })
+    ).toEqual({ kind: 'retry', statusText: 'Waiting for workspace' });
+  });
+
+  it('lets non-retryable typed codes override legacy retryable messages', () => {
+    expect(
+      classifyTerminalCreateError({
+        data: { code: 'SERVICE_UNAVAILABLE', error: 'TERMINAL_PROTOCOL_ERROR' },
+        message: 'Terminal is unavailable',
+      })
+    ).toEqual({ kind: 'final-error', statusText: 'Terminal is unavailable' });
+
+    expect(
+      classifyTerminalCreateError({
+        data: { code: 'SERVICE_UNAVAILABLE', error: 'TERMINAL_REQUEST_FAILED' },
+        message: 'Terminal is only available after the workspace is prepared',
+      })
+    ).toEqual({
+      kind: 'final-error',
+      statusText: 'Terminal is only available after the workspace is prepared',
+    });
+
+    expect(
+      classifyTerminalCreateError({
+        data: { code: 'PRECONDITION_FAILED', error: 'TERMINAL_ACCESS_DENIED' },
+        message: 'Terminal is unavailable',
+      })
+    ).toEqual({ kind: 'final-error', statusText: 'Terminal is unavailable' });
+
+    expect(
+      classifyTerminalCreateError({
+        data: { code: 'PRECONDITION_FAILED', error: 'TERMINAL_SESSION_NOT_FOUND' },
+        message: 'Terminal is unavailable',
+      })
+    ).toEqual({ kind: 'final-error', statusText: 'Terminal session was not found' });
+  });
+
+  it('falls back to default status text when the error message is empty or non-string', () => {
+    expect(
+      classifyTerminalCreateError({
+        data: { error: 'TERMINAL_SANDBOX_SLEEPING' },
+        message: '',
+      })
+    ).toEqual({
+      kind: 'sleeping',
+      statusText: 'The sandbox is sleeping. Send a message to resume.',
+    });
+
+    expect(
+      classifyTerminalCreateError({
+        data: { error: 'TERMINAL_SANDBOX_SLEEPING' },
+        message: 42,
+      })
+    ).toEqual({
+      kind: 'sleeping',
+      statusText: 'The sandbox is sleeping. Send a message to resume.',
+    });
+
+    expect(
+      classifyTerminalCreateError({
+        data: { error: 'TERMINAL_ACCESS_DENIED' },
+        message: '',
+      })
+    ).toEqual({ kind: 'final-error', statusText: 'Terminal is not available for this session' });
+
+    expect(
+      classifyTerminalCreateError({
+        data: { error: 'TERMINAL_PROTOCOL_ERROR' },
+        message: '',
+      })
+    ).toEqual({ kind: 'final-error', statusText: 'Terminal is unavailable' });
+  });
+
+  it('reads typed signals and legacy tRPC codes from shape.data envelopes', () => {
+    expect(
+      classifyTerminalCreateError({
+        shape: { data: { error: 'TERMINAL_SANDBOX_SLEEPING' } },
+        message: '',
+      })
+    ).toEqual({
+      kind: 'sleeping',
+      statusText: 'The sandbox is sleeping. Send a message to resume.',
+    });
+
+    expect(
+      classifyTerminalCreateError({
+        shape: { data: { clientError: { code: 'TERMINAL_ACCESS_DENIED' } } },
+        message: '',
+      })
+    ).toEqual({ kind: 'final-error', statusText: 'Terminal is not available for this session' });
+
+    expect(
+      classifyTerminalCreateError({
+        shape: { data: { code: 'NOT_FOUND' } },
+        message: 'unexpected transport wording',
+      })
+    ).toEqual({ kind: 'final-error', statusText: 'Terminal session was not found' });
+
+    expect(
+      classifyTerminalCreateError({
+        shape: { data: { code: 'FORBIDDEN' } },
+        message: 'unexpected transport wording',
+      })
+    ).toEqual({ kind: 'final-error', statusText: 'unexpected transport wording' });
+
+    expect(
+      classifyTerminalCreateError({
+        shape: {
+          data: { code: 'SERVICE_UNAVAILABLE' },
+          message: 'PTY allocation failed',
+        },
+      })
+    ).toEqual({ kind: 'final-error', statusText: 'PTY allocation failed' });
+  });
+
   it('stops retrying for permanent access and session errors', () => {
     expect(
       classifyTerminalCreateError({

@@ -64,9 +64,17 @@ export type TerminalConnectionDecision =
 
 function readErrorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
-  if (error && typeof error === 'object' && 'message' in error) {
+  if (!error || typeof error !== 'object') return '';
+  if ('message' in error) {
     const message = (error as { message?: unknown }).message;
-    return typeof message === 'string' ? message : '';
+    if (typeof message === 'string') return message;
+  }
+  if ('shape' in error) {
+    const shape = (error as { shape?: unknown }).shape;
+    if (shape && typeof shape === 'object' && 'message' in shape) {
+      const message = (shape as { message?: unknown }).message;
+      if (typeof message === 'string') return message;
+    }
   }
   return '';
 }
@@ -110,9 +118,10 @@ function decisionForTerminalError(
 
 export function classifyTerminalCreateError(error: unknown): TerminalConnectionDecision {
   const message = readErrorMessage(error);
-  const signal = readTerminalErrorSignal(error);
-  if (signal.code !== undefined) {
-    return decisionForTerminalError(signal.code, message);
+  // Typed terminal codes take precedence over legacy message and tRPC-code matching.
+  const { code: typedCode } = readTerminalErrorSignal(error);
+  if (typedCode !== undefined) {
+    return decisionForTerminalError(typedCode, message);
   }
 
   const trpcCode = readTerminalErrorTrpcCode(error);

@@ -1,5 +1,6 @@
 import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
 import type * as UsagePublisher from './usage-publisher';
+import type * as UsagePublicationOutcome from './usage-publication-outcome';
 import type * as UsageProcessing from './processUsage';
 import type * as NextServer from 'next/server';
 import type * as NextUnit from 'next/dist/server/app-render/work-unit-async-storage.external';
@@ -110,6 +111,9 @@ const {
   processTokenData,
   saveUsageRelatedDataLocally,
 } = jest.requireActual<typeof UsageProcessing>('./processUsage');
+const { isNothingSentOutcome } = jest.requireActual<typeof UsagePublicationOutcome>(
+  './usage-publication-outcome'
+);
 const publisher = jest.requireMock<typeof UsagePublisher>('./usage-publisher');
 const config = jest.requireMock<typeof ServerConfig>('@kilocode/web-shared/lib/config.server') as {
   USAGE_INGEST_URL: string;
@@ -360,6 +364,29 @@ const personalContext: MicrodollarUsageContext = {
   ...context,
   bouncer: personalBouncer,
 };
+
+describe('shared nothing-sent publication classification', () => {
+  test('classifies only pre-send outcomes as safe for direct fallback', () => {
+    expect(
+      (
+        [
+          { kind: 'not_sent', reason: 'sts_token_denied' },
+          { kind: 'unavailable', reason: 'publisher_not_configured' },
+          { kind: 'unavailable', reason: 'registration_failed' },
+        ] as const
+      ).map(isNothingSentOutcome)
+    ).toEqual([true, true, true]);
+    expect(
+      (
+        [
+          { kind: 'accepted' },
+          { kind: 'unavailable', reason: 'http_401' },
+          { kind: 'unavailable', reason: 'unexpected_rejection', errorName: 'Error' },
+        ] as const
+      ).map(isNothingSentOutcome)
+    ).toEqual([false, false, false]);
+  });
+});
 
 describe('production queued accounting eligibility', () => {
   test.each([

@@ -34,6 +34,8 @@ import {
   enqueueEnkryptUsageBatch,
 } from '@kilocode/web-shared/lib/ai-gateway/usage-publisher';
 import {
+  isNothingSentOutcome,
+  registrationFailedOutcome,
   unexpectedRejection,
   type PublicationOutcome,
 } from '@kilocode/web-shared/lib/ai-gateway/usage-publication-outcome';
@@ -138,7 +140,7 @@ async function recordUsageWrite(
     usageWrite.id
   );
   if (outcome.kind === 'accepted') return;
-  if (outcome.kind !== 'not_sent' && !NOTHING_SENT_REASONS.has(outcome.reason)) {
+  if (!isNothingSentOutcome(outcome)) {
     console.error('[enkrypt-guardrail] usage queue publication failed; record dropped', {
       usage_id: usageWrite.id,
       reason: outcome.reason,
@@ -185,7 +187,7 @@ async function recordEnkryptUsageBatchChunk(usageRecords: EnkryptUsageRecord[]):
     await recordSingles();
     return;
   }
-  if (outcome.kind !== 'not_sent' && !NOTHING_SENT_REASONS.has(outcome.reason)) {
+  if (!isNothingSentOutcome(outcome)) {
     console.error('[enkrypt-guardrail] usage batch queue publication failed; records dropped', {
       usage_id: usageWrites[0].id,
       record_count: usageWrites.length,
@@ -219,11 +221,6 @@ function boundedRequestedModel(requestedModel: string): string | undefined {
   );
 }
 
-const NOTHING_SENT_REASONS: ReadonlySet<string> = new Set([
-  'publisher_not_configured',
-  'registration_failed',
-]);
-
 /**
  * A body rejected before enqueue by an ingress deployed before batches: 400 for the unknown batch
  * shape, or 413 from its old 8,192-byte cap. Neither queued anything, so single writes are safe.
@@ -249,7 +246,7 @@ async function enqueueWithinRequestLifetime(
       usage_id: usageId,
       error: error instanceof Error ? error.message : String(error),
     });
-    return { kind: 'unavailable', reason: 'registration_failed' };
+    return registrationFailedOutcome();
   }
   registered.resolve();
   return publication;

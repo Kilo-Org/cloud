@@ -32,8 +32,14 @@ import { env } from './test-env';
 const config = readConfig(env);
 const FLY_ISSUER = 'https://oidc.fly.io/acme';
 
-const TEST_POLICIES = loadPolicies({
-  'fly-app.yaml': `
+const TEST_SCOPES = {
+  gateway: { scopes: ['gateway:models.read', 'gateway:models.write'] },
+  other: { scopes: ['other:read'] },
+} as const;
+
+const TEST_POLICIES = loadPolicies(
+  {
+    'fly-app.yaml': `
 workload: fly-app
 environments: [development]
 identity:
@@ -42,17 +48,12 @@ identity:
   orgId: '1111'
   app: fly-app
   appId: '2222'
-secrets: [APP_SECRET]
-audiences: [gateway]
-scopes:
-  - gateway:models.read
+secrets: []
+scopes: ['gateway:models.read']
 `,
-});
-
-const TEST_SCOPES = {
-  gateway: { scopes: ['gateway:models.read', 'gateway:models.write'] },
-  other: { scopes: ['other:read'] },
-} as const;
+  },
+  { scopeRegistry: TEST_SCOPES }
+);
 
 const AUTHORITY: MintAuthority = {
   policies: TEST_POLICIES,

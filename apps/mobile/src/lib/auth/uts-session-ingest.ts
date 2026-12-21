@@ -1,8 +1,12 @@
-import { audienceOfScope, resourceOriginOf } from '@kilocode/uts-contracts';
+import {
+  audienceOfScope,
+  resourceOriginOf,
+  SESSION_INGEST_DIFF_SCOPE,
+} from '@kilocode/uts-contracts';
 
 import { SESSION_INGEST_WS_URL } from '@/lib/config';
 import { mobileAccessToken } from './uts-session';
-import { mobileUtsConfig, SESSION_INGEST_DIFF_SCOPE } from './uts-config';
+import { mobileUtsConfig } from './uts-config';
 import { MobileUtsError } from './uts-error';
 
 const SESSION_INGEST_AUDIENCE = audienceOfScope(SESSION_INGEST_DIFF_SCOPE);

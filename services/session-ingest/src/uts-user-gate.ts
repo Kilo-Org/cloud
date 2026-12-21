@@ -8,12 +8,17 @@ import {
   SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
   SESSION_INGEST_DELETE_SCOPE,
   SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
+  SESSION_INGEST_DIFF_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
-  SESSION_INGEST_LIVE_CONNECT_SCOPE,
   SESSION_INGEST_LIVE_COMMAND_SCOPE,
+  SESSION_INGEST_LIVE_CONNECT_SCOPE,
+  SESSION_INGEST_LIVE_REGISTER_SCOPE,
   SESSION_INGEST_RENAME_NOTIFY_SCOPE,
   SESSION_INGEST_RUNTIME_ACTOR,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
+  SESSION_INGEST_SESSIONS_READ_SCOPE,
+  SESSION_INGEST_SESSIONS_SHARE_SCOPE,
+  SESSION_INGEST_SESSIONS_WRITE_SCOPE,
 } from '@kilocode/uts-contracts';
 import type {
   BrowserSessionCheckContext,
@@ -34,9 +39,6 @@ import type { Env } from './env';
  * `runtime` is a runtime writer's one root session (`src/runtime-ingest.ts`): a token the Cloud
  * Agent workload holds for the session's owner, minted from a live runtime lease.
  */
-/** The native app's cumulative diff scope: the one route `diff` serves, personal sessions only. */
-export const SESSION_INGEST_DIFF_SCOPE = 'session-ingest:sessions.diff';
-
 export type SessionIngestUserRoute =
   | 'read'
   | 'write'
@@ -57,13 +59,13 @@ export type SessionIngestUtsRoute = SessionIngestUserRoute | 'dev-cli';
 const userGateConfig: UtsUserGateConfig<SessionIngestUserRoute> = {
   audience: 'session-ingest',
   routes: {
-    read: { scope: 'session-ingest:sessions.read', requiresSession: true, org: 'forbidden' },
-    write: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'forbidden' },
-    ingest: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'optional' },
+    read: { scope: SESSION_INGEST_SESSIONS_READ_SCOPE, requiresSession: true, org: 'forbidden' },
+    write: { scope: SESSION_INGEST_SESSIONS_WRITE_SCOPE, requiresSession: true, org: 'forbidden' },
+    ingest: { scope: SESSION_INGEST_SESSIONS_WRITE_SCOPE, requiresSession: true, org: 'optional' },
     // The reported title of the caller's own personal session: the same row a `sessions.write`
     // ingest already titles. The handler restricts a UTS bearer to personal rows.
-    title: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'forbidden' },
-    share: { scope: 'session-ingest:sessions.share', requiresSession: true, org: 'forbidden' },
+    title: { scope: SESSION_INGEST_SESSIONS_WRITE_SCOPE, requiresSession: true, org: 'forbidden' },
+    share: { scope: SESSION_INGEST_SESSIONS_SHARE_SCOPE, requiresSession: true, org: 'forbidden' },
     diff: { scope: SESSION_INGEST_DIFF_SCOPE, requiresSession: true, org: 'forbidden' },
     'active-sessions': {
       scope: SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
@@ -71,7 +73,7 @@ const userGateConfig: UtsUserGateConfig<SessionIngestUserRoute> = {
       org: 'optional',
     },
     'live-register': {
-      scope: 'session-ingest:live.register',
+      scope: SESSION_INGEST_LIVE_REGISTER_SCOPE,
       requiresSession: true,
       org: 'optional',
     },

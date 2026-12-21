@@ -49,6 +49,14 @@ export const THIRD_PARTY_CLIENTS = 'third_party';
 
 /** The scoped browser permission to delete the caller's own personal session tree. */
 export const SESSION_INGEST_DELETE_SCOPE = 'session-ingest:sessions.delete-personal';
+/** The caller's own Session Ingest sessions: transcript read/write, share and cumulative diff. */
+export const SESSION_INGEST_SESSIONS_READ_SCOPE = 'session-ingest:sessions.read';
+export const SESSION_INGEST_SESSIONS_WRITE_SCOPE = 'session-ingest:sessions.write';
+export const SESSION_INGEST_SESSIONS_SHARE_SCOPE = 'session-ingest:sessions.share';
+/** The native app's cumulative diff of one personal session. */
+export const SESSION_INGEST_DIFF_SCOPE = 'session-ingest:sessions.diff';
+/** The CLI's live connection registration for one personal or organization session. */
+export const SESSION_INGEST_LIVE_REGISTER_SCOPE = 'session-ingest:live.register';
 
 /** The roles of an organization membership (`uts.org_role`); canonical in `./subjects`. */
 export { UTS_ORG_ROLES, type UtsOrgRole };
@@ -957,17 +965,17 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   }),
   // Phase 4 Batch B (2026-11-26): the caller's own sessions in session ingest. Each token comes
   // from a CLI or web grant, so it names its session in `sid`.
-  'session-ingest:sessions.read': firstPartyScope('session-ingest', [CLI, BFF], {
+  [SESSION_INGEST_SESSIONS_READ_SCOPE]: firstPartyScope('session-ingest', [CLI, BFF], {
     requiresSession: true,
   }),
-  'session-ingest:sessions.write': firstPartyScope('session-ingest', [CLI, BFF], {
+  [SESSION_INGEST_SESSIONS_WRITE_SCOPE]: firstPartyScope('session-ingest', [CLI, BFF], {
     requiresSession: true,
   }),
   [SESSION_INGEST_LIVE_CONNECT_SCOPE]: firstPartyScope('session-ingest', [CLI, BFF], {
     requiresSession: true,
     accountOnly: true,
   }),
-  'session-ingest:live.register': firstPartyScope('session-ingest', [CLI], {
+  [SESSION_INGEST_LIVE_REGISTER_SCOPE]: firstPartyScope('session-ingest', [CLI], {
     requiresSession: true,
   }),
   [SESSION_INGEST_LIVE_COMMAND_SCOPE]: firstPartyScope('session-ingest', [BFF], {
@@ -988,12 +996,12 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   }),
   // Sharing the caller's own personal session: the web app and the CLI. Session Ingest treats a UTS
   // bearer on the share routes as personal-only.
-  'session-ingest:sessions.share': firstPartyScope('session-ingest', [BFF, CLI], {
+  [SESSION_INGEST_SESSIONS_SHARE_SCOPE]: firstPartyScope('session-ingest', [BFF, CLI], {
     requiresSession: true,
   }),
   // The cumulative diff of one personal session, minted only for the mobile app's managed
   // Agents view. The scope is personal no matter how the grant was bound.
-  'session-ingest:sessions.diff': {
+  [SESSION_INGEST_DIFF_SCOPE]: {
     ...firstPartyScope('session-ingest', [MOBILE], { requiresSession: true }),
     forbidsOrgClaim: true,
   },

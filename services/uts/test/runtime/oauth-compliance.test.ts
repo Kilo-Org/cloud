@@ -361,7 +361,10 @@ describe('OAuth 2.1 standards compliance', () => {
     expect(badResource.status).toBe(400);
     expect(await errorOf(badResource)).toBe('invalid_target');
 
-    const capturedInputs: Array<{ resources?: readonly string[] | null; authorizationDetails?: unknown }> = [];
+    const capturedInputs: Array<{
+      resources?: readonly string[] | null;
+      authorizationDetails?: unknown;
+    }> = [];
     const capturingDeviceDeps = {
       ...deviceDeps,
       signIn: async <T>(

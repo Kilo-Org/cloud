@@ -340,8 +340,12 @@ export function utsCredentialIssuanceReceipt(input: {
     flow: receipt.data.attributes.flow,
     change: receipt.data.attributes.change,
   };
-  if (receipt.data.attributes.scope !== undefined) attributes.scope = receipt.data.attributes.scope;
-  if (receipt.data.attributes.retry !== undefined) attributes.retry = receipt.data.attributes.retry;
+  if (receipt.data.attributes.scope !== undefined) {
+    attributes['scope'] = receipt.data.attributes.scope;
+  }
+  if (receipt.data.attributes.retry !== undefined) {
+    attributes['retry'] = receipt.data.attributes.retry;
+  }
   return {
     ...receipt,
     data: {

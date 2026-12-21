@@ -1,9 +1,16 @@
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { NextRequest, NextResponse } from 'next/server';
 import { POST } from './route';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users, cliSessions } from '@kilocode/db/schema';
+import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  cliSessions,
+  organization_memberships,
+  organization_sso_domains,
+  organizations,
+} from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type * as CliSessionsModule from '@/lib/r2/cli-sessions';
@@ -35,10 +42,7 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
   });
 
   afterEach(async () => {
-    // eslint-disable-next-line drizzle/enforce-delete-with-where
-    await db.delete(cliSessions);
-    // eslint-disable-next-line drizzle/enforce-delete-with-where
-    await db.delete(kilocode_users);
+    await cleanupDbForTest();
   });
 
   test('returns 401 when user is not authenticated', async () => {
@@ -327,7 +331,7 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
     expect(unchangedSession.task_metadata_blob_url).toBeNull();
   });
 
-  test('uses one conditional update without a select and never signs on 404', async () => {
+  test('authorizes the session tenant before a conditional update and never signs on 404', async () => {
     const user = await insertTestUser();
     mockedGetUserFromAuth.mockResolvedValue({
       user,
@@ -349,8 +353,8 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
       expect(missingResponse.status).toBe(404);
       expect(await missingResponse.json()).toEqual({ error: 'Session not found' });
       expect(mockedGenerateSignedUploadUrl).not.toHaveBeenCalled();
-      expect(selectSpy).not.toHaveBeenCalled();
-      expect(transactionSpy).toHaveBeenCalledTimes(1);
+      expect(selectSpy).toHaveBeenCalledTimes(1);
+      expect(transactionSpy).not.toHaveBeenCalled();
 
       const [session] = await db
         .insert(cliSessions)
@@ -381,8 +385,8 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
         session_id: session.session_id,
         updated_at: expect.any(String),
       });
-      expect(selectSpy).not.toHaveBeenCalled();
-      expect(transactionSpy).toHaveBeenCalledTimes(2);
+      expect(selectSpy).toHaveBeenCalledTimes(2);
+      expect(transactionSpy).toHaveBeenCalledTimes(1);
       expect(mockedGenerateSignedUploadUrl).toHaveBeenCalledTimes(1);
     } finally {
       selectSpy.mockRestore();
@@ -515,6 +519,258 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
       'api_conversation_history',
       5000
     );
+  });
+
+  describe('organization tenant authorization', () => {
+    async function insertSession(userId: string, organizationId: string | null) {
+      const [session] = await db
+        .insert(cliSessions)
+        .values({
+          kilo_user_id: userId,
+          organization_id: organizationId,
+          title: 'Test Session',
+          created_on_platform: 'test',
+        })
+        .returning({ session_id: cliSessions.session_id });
+      return session;
+    }
+
+    async function expectDenied(
+      sessionId: string,
+      response: NextResponse,
+      status: number,
+      error: string
+    ) {
+      expect(response.status).toBe(status);
+      expect(await response.json()).toEqual({ error });
+      expect(mockedGenerateSignedUploadUrl).not.toHaveBeenCalled();
+      const [session] = await db
+        .select({ task_metadata_blob_url: cliSessions.task_metadata_blob_url })
+        .from(cliSessions)
+        .where(eq(cliSessions.session_id, sessionId));
+      expect(session.task_metadata_blob_url).toBeNull();
+    }
+
+    test('allows an active organization member to upload an organization session blob', async () => {
+      const user = await insertTestUser();
+      const organization = await createTestOrganization('Upload blob org', user.id, 0);
+      const session = await insertSession(user.id, organization.id);
+      mockedGetUserFromAuth.mockResolvedValue({
+        user,
+        authFailedResponse: null,
+      });
+      mockedGenerateSignedUploadUrl.mockResolvedValue({
+        signedUrl: 'https://r2.example.com/signed-upload-url',
+        key: `sessions/${session.session_id}/task_metadata.json`,
+      });
+
+      const response = await POST(
+        makeRequest({
+          session_id: session.session_id,
+          blob_type: 'task_metadata',
+          content_length: 1024,
+        })
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockedGenerateSignedUploadUrl).toHaveBeenCalledTimes(1);
+      const [updated] = await db
+        .select({ task_metadata_blob_url: cliSessions.task_metadata_blob_url })
+        .from(cliSessions)
+        .where(eq(cliSessions.session_id, session.session_id));
+      expect(updated.task_metadata_blob_url).toBe(
+        `sessions/${session.session_id}/task_metadata.json`
+      );
+    });
+
+    test('refuses an offboarded member of the session organization', async () => {
+      const user = await insertTestUser();
+      const organization = await createTestOrganization('Upload blob org', user.id, 0);
+      const session = await insertSession(user.id, organization.id);
+      await db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, organization.id));
+      mockedGetUserFromAuth.mockResolvedValue({
+        user,
+        authFailedResponse: null,
+      });
+
+      const response = await POST(
+        makeRequest({
+          session_id: session.session_id,
+          blob_type: 'task_metadata',
+          content_length: 1024,
+        })
+      );
+
+      await expectDenied(
+        session.session_id,
+        response,
+        401,
+        'You do not have access to this organization'
+      );
+    });
+
+    test('refuses a member of a soft-deleted organization', async () => {
+      const user = await insertTestUser();
+      const organization = await createTestOrganization('Deleted upload org', user.id, 0);
+      const session = await insertSession(user.id, organization.id);
+      await db
+        .update(organizations)
+        .set({ deleted_at: new Date().toISOString() })
+        .where(eq(organizations.id, organization.id));
+      mockedGetUserFromAuth.mockResolvedValue({
+        user,
+        authFailedResponse: null,
+      });
+
+      const response = await POST(
+        makeRequest({
+          session_id: session.session_id,
+          blob_type: 'task_metadata',
+          content_length: 1024,
+        })
+      );
+
+      await expectDenied(session.session_id, response, 404, 'Organization not found');
+    });
+
+    test('refuses a browser session that violates the live organization SSO policy', async () => {
+      const user = await insertTestUser();
+      const organization = await createTestOrganization('SSO upload org', user.id, 0);
+      const session = await insertSession(user.id, organization.id);
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: `sso-${crypto.randomUUID()}.example.test`,
+      });
+      mockedGetUserFromAuth.mockResolvedValue({
+        user,
+        authFailedResponse: null,
+        webSessionId: 'test-browser-session',
+      });
+
+      const response = await POST(
+        makeRequest({
+          session_id: session.session_id,
+          blob_type: 'task_metadata',
+          content_length: 1024,
+        })
+      );
+
+      await expectDenied(
+        session.session_id,
+        response,
+        403,
+        'This organization requires SSO sign-in'
+      );
+    });
+
+    test('refuses an organization-scoped token on a personal session', async () => {
+      const user = await insertTestUser();
+      const organization = await createTestOrganization('Bound upload org', user.id, 0);
+      const session = await insertSession(user.id, null);
+      mockedGetUserFromAuth.mockResolvedValue({
+        user,
+        authFailedResponse: null,
+        signedOrganizationId: organization.id,
+      });
+
+      const response = await POST(
+        makeRequest({
+          session_id: session.session_id,
+          blob_type: 'task_metadata',
+          content_length: 1024,
+        })
+      );
+
+      await expectDenied(
+        session.session_id,
+        response,
+        403,
+        'Organization does not match the credential'
+      );
+    });
+
+    test('refuses an organization-scoped token on another organization session', async () => {
+      const user = await insertTestUser();
+      const organization = await createTestOrganization('Upload org A', user.id, 0);
+      const boundOrganization = await createTestOrganization('Upload org B', user.id, 0);
+      const session = await insertSession(user.id, organization.id);
+      mockedGetUserFromAuth.mockResolvedValue({
+        user,
+        authFailedResponse: null,
+        signedOrganizationId: boundOrganization.id,
+      });
+
+      const response = await POST(
+        makeRequest({
+          session_id: session.session_id,
+          blob_type: 'task_metadata',
+          content_length: 1024,
+        })
+      );
+
+      await expectDenied(
+        session.session_id,
+        response,
+        403,
+        'Organization does not match the credential'
+      );
+    });
+
+    test('refuses a personal-only delegated token on an organization session', async () => {
+      const user = await insertTestUser();
+      const organization = await createTestOrganization('Personal-only upload org', user.id, 0);
+      const session = await insertSession(user.id, organization.id);
+      mockedGetUserFromAuth.mockResolvedValue({
+        user,
+        authFailedResponse: null,
+        utsPersonalScopeOnly: true,
+      });
+
+      const response = await POST(
+        makeRequest({
+          session_id: session.session_id,
+          blob_type: 'task_metadata',
+          content_length: 1024,
+        })
+      );
+
+      await expectDenied(
+        session.session_id,
+        response,
+        403,
+        'Organization does not match the credential'
+      );
+    });
+
+    test('allows an organization-scoped token to upload to its own organization session', async () => {
+      const user = await insertTestUser();
+      const organization = await createTestOrganization('Bound upload org', user.id, 0);
+      const member = await insertTestUser();
+      await addUserToOrganization(organization.id, member.id, 'member');
+      const session = await insertSession(member.id, organization.id);
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: member,
+        authFailedResponse: null,
+        signedOrganizationId: organization.id,
+      });
+      mockedGenerateSignedUploadUrl.mockResolvedValue({
+        signedUrl: 'https://r2.example.com/signed-upload-url',
+        key: `sessions/${session.session_id}/task_metadata.json`,
+      });
+
+      const response = await POST(
+        makeRequest({
+          session_id: session.session_id,
+          blob_type: 'task_metadata',
+          content_length: 1024,
+        })
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockedGenerateSignedUploadUrl).toHaveBeenCalledTimes(1);
+    });
   });
 
   test('works with all valid blob types', async () => {

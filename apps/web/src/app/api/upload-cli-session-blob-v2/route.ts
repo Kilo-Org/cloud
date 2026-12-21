@@ -4,10 +4,34 @@ import * as z from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { eq, and } from 'drizzle-orm';
+import { TRPCError } from '@trpc/server';
+import { eq, and, isNull } from 'drizzle-orm';
 import { cliSessions } from '@kilocode/db/schema';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+  organizationRestAccessContext,
+  StaffRequestRefusal,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { generateSignedUploadUrl, getBlobKey } from '@/lib/r2/cli-sessions';
 import { BLOB_TYPES, CLI_SESSION_BLOB_MAX_BYTES } from '@/lib/cli-sessions/session-copies';
+
+function trpcErrorResponse(error: unknown): NextResponse | null {
+  if (!(error instanceof TRPCError)) return null;
+  if (error.cause instanceof StaffRequestRefusal) return error.cause.response;
+  const status =
+    error.code === 'UNAUTHORIZED'
+      ? 401
+      : error.code === 'FORBIDDEN'
+        ? 403
+        : error.code === 'NOT_FOUND'
+          ? 404
+          : 500;
+  return NextResponse.json(
+    { error: status === 500 ? 'Internal Server Error' : error.message },
+    { status }
+  );
+}
 
 const BodySchema = z.object({
   session_id: z.uuid(),
@@ -23,11 +47,17 @@ const BodySchema = z.object({
 });
 
 export async function POST(request: NextRequest) {
-  const { user, authFailedResponse } = await getUserFromAuth({
+  const auth = await getUserFromAuth({
     adminOnly: false,
     uts: { scope: KILO_API_UTS_SCOPES.sessionsWrite },
   });
-  if (authFailedResponse) return authFailedResponse;
+  if (!auth.user || auth.authFailedResponse) {
+    return (
+      auth.authFailedResponse ??
+      NextResponse.json({ error: 'Authentication required' }, { status: 401 })
+    );
+  }
+  const { user } = auth;
 
   let body: unknown;
   try {
@@ -52,36 +82,73 @@ export async function POST(request: NextRequest) {
 
   const blobKey = getBlobKey(session_id, 'sessions', blob_type);
 
-  const result = await db.transaction(async tx => {
-    const [updatedSession] = await tx
-      .update(cliSessions)
-      .set({ [`${blob_type}_blob_url`]: blobKey })
+  try {
+    const [existingSession] = await db
+      .select({ organization_id: cliSessions.organization_id })
+      .from(cliSessions)
       .where(and(eq(cliSessions.session_id, session_id), eq(cliSessions.kilo_user_id, user.id)))
-      .returning({
-        session_id: cliSessions.session_id,
-        updated_at: cliSessions.updated_at,
-      });
+      .limit(1);
 
-    if (!updatedSession) return null;
+    if (!existingSession) {
+      return NextResponse.json({ error: 'Session not found' }, { status: 404 });
+    }
 
-    const { signedUrl } = await generateSignedUploadUrl(
-      session_id,
-      user.id,
-      'sessions',
-      blob_type,
-      content_length
-    );
+    const organizationId = existingSession.organization_id;
+    assertSignedOrganizationScope(auth, organizationId ?? undefined);
 
-    return { updatedSession, signedUrl };
-  });
+    if (organizationId !== null) {
+      await ensureOrganizationAccess(
+        organizationRestAccessContext(auth, { headers: request.headers, method: request.method }),
+        organizationId
+      );
+    }
 
-  if (!result) {
-    return NextResponse.json({ error: 'Session not found' }, { status: 404 });
+    const result = await db.transaction(async tx => {
+      const tenantCondition =
+        organizationId === null
+          ? isNull(cliSessions.organization_id)
+          : eq(cliSessions.organization_id, organizationId);
+
+      const [updatedSession] = await tx
+        .update(cliSessions)
+        .set({ [`${blob_type}_blob_url`]: blobKey })
+        .where(
+          and(
+            eq(cliSessions.session_id, session_id),
+            eq(cliSessions.kilo_user_id, user.id),
+            tenantCondition
+          )
+        )
+        .returning({
+          session_id: cliSessions.session_id,
+          updated_at: cliSessions.updated_at,
+        });
+
+      if (!updatedSession) return null;
+
+      const { signedUrl } = await generateSignedUploadUrl(
+        session_id,
+        user.id,
+        'sessions',
+        blob_type,
+        content_length
+      );
+
+      return { updatedSession, signedUrl };
+    });
+
+    if (!result) {
+      return NextResponse.json({ error: 'Session not found' }, { status: 404 });
+    }
+
+    return NextResponse.json({
+      signed_url: result.signedUrl,
+      session_id: result.updatedSession.session_id,
+      updated_at: result.updatedSession.updated_at,
+    });
+  } catch (error) {
+    const response = trpcErrorResponse(error);
+    if (response) return response;
+    throw error;
   }
-
-  return NextResponse.json({
-    signed_url: result.signedUrl,
-    session_id: result.updatedSession.session_id,
-    updated_at: result.updatedSession.updated_at,
-  });
 }

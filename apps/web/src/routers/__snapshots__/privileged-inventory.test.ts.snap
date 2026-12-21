@@ -81,6 +81,7 @@ exports[`privileged inventory covers discovered route handlers the privileged ro
   "/api/organizations/[id]/modes read -> rest.orgRoutes",
   "/api/organizations/[id]/user-tokens write -> rest.organizationTokens",
   "/api/private/users read -> rest.private.users",
+  "/api/upload-cli-session-blob-v2 write -> rest.uploadCliSessionBlob",
   "/app-shell/handoff/start read -> rest.appShell.handoffStart",
   "/organizations/[id]/integrations/linear/reinstall read -> rest.orgPages",
   "/organizations/[id]/integrations/slack/reinstall read -> rest.orgPages",

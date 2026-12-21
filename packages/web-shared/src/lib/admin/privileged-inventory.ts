@@ -705,6 +705,13 @@ const restEntries: PrivilegedInventoryEntry[] = [
     target: 'organization',
   },
   {
+    id: 'rest.uploadCliSessionBlob',
+    surface: 'rest',
+    route: '/api/upload-cli-session-blob-v2',
+    write: 'support_write',
+    target: 'organization',
+  },
+  {
     id: 'rest.stepUp',
     surface: 'rest',
     route: '/api/auth/step-up',
@@ -1315,6 +1322,15 @@ export const organizationElevationWriteSites: readonly OrganizationElevationWrit
     route: '/api/organizations/[id]/user-tokens',
     method: 'POST',
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY_ORG_CONTEXT },
+  },
+  {
+    route: '/api/upload-cli-session-blob-v2',
+    method: 'POST',
+    audit: {
+      kind: 'skipped',
+      reason:
+        'writes only the caller’s own cli session blob URL; organization access is checked for tenant authorization, not to write organization data',
+    },
   },
   {
     route: '/payments/topup',

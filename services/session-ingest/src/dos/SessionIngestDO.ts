@@ -31,7 +31,10 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_session_ingest_publications, cli_sessions_v2 } from '@kilocode/db/schema';
-import { readCommittedSessionRetirement } from '../services/session-creation-fence';
+import {
+  isSessionRetired,
+  readCommittedSessionRetirement,
+} from '../services/session-creation-fence';
 import { persistWorkspaceActivityForWorktree } from '../services/workspace-activity';
 import { ingestItems, ingestMeta, agentNotificationDispatch } from '../db/sqlite-schema';
 import type { Env } from '../env';
@@ -793,7 +796,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     r2References?: Record<string, string>,
     personalUpload?: true | { uploadKey: string }
   ): Promise<IngestResult> {
-    if ((await this.isRetired(kiloUserId, sessionId)) || this.isDeleted()) {
+    if (this.isDeleted()) {
       return { accepted: false, reason: 'deleted', changes: [] };
     }
     const manifestSha256 = await sha256Hex(
@@ -808,6 +811,13 @@ export class SessionIngestDO extends DurableObject<Env> {
         sessionId,
         expectedOrganizationId
       );
+      // The row lock above serializes against a delete committing its retirement
+      // rows, so this read on the transaction's own connection cannot miss a
+      // retirement that committed while this ingest waited for the lock. It runs
+      // before the authorization rejection because a completed delete already
+      // removed the session row the lock looks for, leaving only the retirement
+      // row: that batch is 'deleted', not 'scope_changed'.
+      if (await isSessionRetired(tx, kiloUserId, sessionId)) return 'retired' as const;
       if (!authorization) return false;
       const manifest = {
         publication_id: crypto.randomUUID(),
@@ -826,31 +836,42 @@ export class SessionIngestDO extends DurableObject<Env> {
         });
       return authorization;
     });
+    if (published === 'retired') {
+      writeIngestMetaValue(this.db, 'deleted', 'true');
+    }
     // An acknowledged writer commit authorizes this exact in-memory batch. A failed or
     // ambiguous commit cannot fall through to the live transcript.
     // Reacquire the same row revision and hold its lock through the synchronous SQLite write.
-    const result: IngestResult = published
-      ? await this.ingestBatch(
-          payload,
-          kiloUserId,
-          sessionId,
-          ingestVersion,
-          ingestedAt,
-          r2References,
-          expectedOrganizationId,
-          published.personalDiffEligible ? personalUpload : undefined,
-          apply =>
-            db.transaction(async tx => {
-              const current = await lockScopedUploadAccess(
-                tx,
-                kiloUserId,
-                sessionId,
-                expectedOrganizationId
-              );
-              return current !== false && current.revision === published.revision && apply();
-            })
-        )
-      : { accepted: false, reason: 'scope_changed', changes: [] };
+    const result: IngestResult =
+      published === 'retired'
+        ? { accepted: false, reason: 'deleted', changes: [] }
+        : published
+          ? await this.ingestBatch(
+              payload,
+              kiloUserId,
+              sessionId,
+              ingestVersion,
+              ingestedAt,
+              r2References,
+              expectedOrganizationId,
+              published.personalDiffEligible ? personalUpload : undefined,
+              apply =>
+                db.transaction(async tx => {
+                  const current = await lockScopedUploadAccess(
+                    tx,
+                    kiloUserId,
+                    sessionId,
+                    expectedOrganizationId
+                  );
+                  if (await isSessionRetired(tx, kiloUserId, sessionId)) {
+                    writeIngestMetaValue(this.db, 'deleted', 'true');
+                    return false;
+                  }
+                  if (current === false || current.revision !== published.revision) return false;
+                  return apply();
+                })
+            )
+          : { accepted: false, reason: 'scope_changed', changes: [] };
 
     if (!result.accepted && r2References) {
       const keys = Object.values(r2References);
@@ -936,7 +957,14 @@ export class SessionIngestDO extends DurableObject<Env> {
         ? await personalDiffVersion(ingestedAt, candidateBody ?? '{}', candidateR2Key)
         : null;
     let personalDiff: { receipt: string; version: string } | undefined;
-    if ((await this.isRetired(kiloUserId, sessionId)) || this.isDeleted()) {
+    // A live write lock re-checks retirement inside its own transaction, after
+    // its row lock, and gates the only side-effecting step (`applyLiveRows`)
+    // below. Everything before that call is in-memory, so a scoped batch
+    // needs only the local deletion marker here, not a standalone read.
+    if (
+      (withLiveWriteLock === undefined && (await this.isRetired(kiloUserId, sessionId))) ||
+      this.isDeleted()
+    ) {
       // Clean up any R2 blobs the caller uploaded for this now-deleted session
       if (r2References && expectedOrganizationId === undefined) {
         const keys = Object.values(r2References);

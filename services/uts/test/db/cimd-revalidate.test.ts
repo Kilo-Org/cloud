@@ -54,12 +54,25 @@ async function stored(name = 'Example MCP client'): Promise<string> {
 describe('client metadata revalidation', () => {
   it('extends the cache time only for the revalidated ETag', async () => {
     const clientId = await stored();
+    expect(await thirdParty.readClient(clientId)).toMatchObject({
+      status: 'active',
+      cacheSeconds: 600,
+    });
     expect(await thirdParty.extendClient(clientId, 900, '"v1"')).toMatchObject({
       status: 'active',
       etag: '"v1"',
+      cacheSeconds: 900,
       fresh: true,
     });
-    expect(await thirdParty.readClient(clientId)).toMatchObject({ fresh: true });
+    expect(await thirdParty.readClient(clientId)).toMatchObject({
+      cacheSeconds: 900,
+      fresh: true,
+    });
+    await expect(
+      owner.query(`UPDATE uts.third_party_clients SET cache_seconds = 299 WHERE client_id = $1`, [
+        clientId,
+      ])
+    ).rejects.toMatchObject({ code: '23514' });
 
     // A 304 for another ETag leaves the row alone: `extendClient` answers what it read.
     expect(await thirdParty.extendClient(clientId, 1800, '"other"')).toMatchObject({
@@ -126,6 +139,11 @@ describe('client metadata revalidation', () => {
       [clientId]
     );
     expect(await thirdParty.extendClient(clientId, 600, '"v1"')).toEqual({ status: 'blocked' });
+    await expect(
+      owner.query(`UPDATE uts.third_party_clients SET cache_seconds = 1200 WHERE client_id = $1`, [
+        clientId,
+      ])
+    ).rejects.toMatchObject({ code: '23514' });
   });
 
   it('answers a document replaced while the 304 was in flight with its current name and redirects', async () => {

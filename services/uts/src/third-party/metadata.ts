@@ -551,10 +551,11 @@ function isJsonContentType(value: string | null): boolean {
 export async function fetchClientMetadata(
   clientId: string,
   etag: string | null,
-  fetcher: MetadataFetcher
+  fetcher: MetadataFetcher,
+  cachedCacheSeconds: number | null = null
 ): Promise<MetadataFetchOutcome> {
   return await withTimeoutSignal(CLIENT_METADATA_TIMEOUT_MS, signal =>
-    fetchClientMetadataWithSignal(clientId, etag, fetcher, signal)
+    fetchClientMetadataWithSignal(clientId, etag, fetcher, cachedCacheSeconds, signal)
   );
 }
 
@@ -562,6 +563,7 @@ async function fetchClientMetadataWithSignal(
   clientId: string,
   etag: string | null,
   fetcher: MetadataFetcher,
+  cachedCacheSeconds: number | null,
   signal: AbortSignal
 ): Promise<MetadataFetchOutcome> {
   let response: Response;
@@ -582,6 +584,11 @@ async function fetchClientMetadataWithSignal(
   if (response.status === 304) {
     void response.body?.cancel().catch(() => undefined);
     if (etag === null) return { kind: 'refused', reason: 'unexpected 304' };
+    // RFC 9111 section 4.3.4: a 304 without replacement Cache-Control leaves the stored
+    // freshness directive in place instead of reverting to the default cache time.
+    if (cacheControl === null && cachedCacheSeconds !== null) {
+      return { kind: 'not_modified', cacheSeconds: cachedCacheSeconds, omitEtag: false };
+    }
     const cachePolicy = cachePolicyOf(cacheControl);
     const cacheSeconds = cachePolicy.seconds;
     return cacheSeconds === null

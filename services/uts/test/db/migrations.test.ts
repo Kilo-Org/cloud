@@ -125,6 +125,45 @@ describe('identity-store migrations', () => {
     }
   }, 60_000);
 
+  it('clamps cache_seconds during the third-party client backfill, even past integer range dates', async () => {
+    const index = migrations.findIndex(migration =>
+      migration.name.endsWith('_third_party_client_cache_seconds.sql')
+    );
+    expect(index).toBeGreaterThan(0);
+    const empty = await TestDatabase.create('empty');
+    try {
+      const admin = await empty.connect();
+      await applyMigrations(admin, migrations.slice(0, index));
+      const owner = await empty.connectAsOwner();
+      await owner.query(
+        `INSERT INTO uts.third_party_clients
+            (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at)
+           VALUES
+            ('https://client.example.test/long/client.json', 'Long', ARRAY['https://client.example.test/cb'],
+             '{}'::jsonb, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'::timestamptz + interval '100 years'),
+            ('https://client.example.test/short/client.json', 'Short', ARRAY['https://client.example.test/cb'],
+             '{}'::jsonb, '2026-01-01T00:00:00Z', '2026-01-01T00:10:00Z'),
+            ('https://client.example.test/forever/client.json', 'Forever', ARRAY['https://client.example.test/cb'],
+             '{}'::jsonb, '2026-01-01T00:00:00Z', 'infinity'::timestamptz)`
+      );
+      expect(await applyMigrations(admin, migrations.slice(0, index + 1))).toMatchObject({
+        applied: [migrations[index].name],
+      });
+      const rows = await owner.query<{ client_id: string; cache_seconds: number }>(
+        `SELECT client_id, cache_seconds FROM uts.third_party_clients
+         WHERE client_id LIKE 'https://client.example.test/%'
+         ORDER BY client_id`
+      );
+      expect(rows.rows).toEqual([
+        { client_id: 'https://client.example.test/forever/client.json', cache_seconds: 3600 },
+        { client_id: 'https://client.example.test/long/client.json', cache_seconds: 86400 },
+        { client_id: 'https://client.example.test/short/client.json', cache_seconds: 600 },
+      ]);
+    } finally {
+      await empty.drop();
+    }
+  }, 60_000);
+
   it('set the 10-second idle limit for every session and take TEMP from PUBLIC', async () => {
     const admin = await db.connect();
     const settings = await admin.query<{ setconfig: string[] }>(

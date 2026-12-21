@@ -6,8 +6,6 @@ classification remain.
 """
 
 import json
-from pathlib import Path
-import sqlite3
 
 import modern_eval
 import study
@@ -33,15 +31,4 @@ class NativeInputBound:
 
 
 def classify(ledger_out, run, result, timed_out):
-    with sqlite3.connect(Path(ledger_out) / "budget.sqlite") as db:
-        rows = [row for row in study.request_rows(db) if row["run"] == run]
-    unknown = [row for row in rows if row["state"] == "accounted_unknown"]
-    if any(row["state"] not in {"settled", "accounted_unknown"} for row in rows):
-        return "transport_unknown"
-    if unknown:
-        return "provider_unavailable" if all(modern_eval.route_unavailable(study.load(row["receipt"])) for row in unknown) else "transport_unknown"
-    if result.get("exit_status") == "ProviderRefused":
-        return "provider_refused"
-    if timed_out or result.get("exit_status") in {"BudgetLimited", "LimitsExceeded", "TimeExceeded"}:
-        return "budget_limited"
-    return "completed" if result.get("exit_status") in {"Submitted", "RepeatedFormatError"} else "infra_invalid"
+    return study.classify_rollout(ledger_out, run, result, timed_out, modern_eval.route_unavailable)

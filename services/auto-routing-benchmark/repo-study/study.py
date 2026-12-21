@@ -1062,6 +1062,22 @@ def evidence_manifest(out):
     return {str(path.relative_to(out)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
 
 
+def classify_rollout(ledger_out, run, result, timed_out, route_unavailable=lambda receipt: False):
+    """Single rollout outcome classifier over the durable request ledger."""
+    with sqlite3.connect(Path(ledger_out) / "budget.sqlite") as db:
+        rows = request_rows(db)
+    if any(row["state"] not in {"settled", "accounted_unknown"} for row in rows):
+        return "transport_unknown"
+    unknown = [row for row in rows if row["run"] == run and row["state"] == "accounted_unknown"]
+    if unknown:
+        return "provider_unavailable" if all(route_unavailable(load(row["receipt"])) for row in unknown) else "transport_unknown"
+    if result.get("exit_status") == "ProviderRefused":
+        return "provider_refused"
+    if timed_out or result.get("exit_status") in {"BudgetLimited", "LimitsExceeded", "TimeExceeded"}:
+        return "budget_limited"
+    return "completed" if result.get("exit_status") in {"Submitted", "RepeatedFormatError"} else "infra_invalid"
+
+
 def rollout(out, task, candidate, repetition, approval, run, *, cfg=None, ledger_out=None, metadata_extra=None):
     from minisweagent.agents.default import DefaultAgent
 
@@ -1097,12 +1113,10 @@ def rollout(out, task, candidate, repetition, approval, run, *, cfg=None, ledger
             result = agent.run(task=task["problem_statement"])
         except Exception as error:
             result = {"exit_status": type(error).__name__, "message": str(error), "resource_limit": getattr(error, "diagnostics", None)}
-        with sqlite3.connect(ledger_out / "budget.sqlite") as db:
-            stopped = db.execute("SELECT COUNT(*) FROM requests WHERE state NOT IN ('settled','accounted_unknown') OR (run=? AND state='accounted_unknown')", (run,)).fetchone()[0] > 0
         timed_out = result.get("exit_status") == "TimeoutError" or time.monotonic() >= deadline
-        limited = timed_out or result.get("exit_status") in {"BudgetLimited", "LimitsExceeded", "TimeExceeded"}
         refused = result.get("exit_status") == "ProviderRefused"
-        status = "transport_unknown" if stopped else "provider_refused" if refused else "budget_limited" if limited else "completed" if result.get("exit_status") in {"Submitted", "RepeatedFormatError"} else "infra_invalid"
+        status = classify_rollout(ledger_out, run, result, timed_out)
+        stopped = status == "transport_unknown"
         patch = None
         if not timed_out and not stopped and not refused:
             patch_result = original_execute({"command": f"git add -N . && git diff --binary {env.study_base_tree}"})

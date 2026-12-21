@@ -47,7 +47,7 @@ import {
 } from '@/lib/cloud-agent-next/sandbox-allocation-offers';
 import { DEFAULT_WORKSPACE_ORDER, workspaceOrderSchema } from '@/lib/cloud-agent/workspace-folders';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { webSearchPreferenceSchema } from '@cloud-agent-shared/web-search-provider';
+import { webSearchPreferenceSchema } from '@kilocode/app-shared/cloud-agent';
 
 const RepositoryPlatformSchema = z.enum(['github', 'gitlab']);
 

@@ -8,6 +8,7 @@
  * to avoid circular dependencies. It serves as the base types file.
  */
 
+import type { BuiltinAgentMode } from '@kilocode/app-shared/agent-profile';
 import * as z from 'zod';
 
 import type { AssociatedPr } from './utils/github-pr-link';
@@ -158,11 +159,7 @@ export function isMessageStreaming(message: StoredMessage): boolean {
  * accepting custom slugs.
  */
 export type AgentMode =
-  | 'code'
-  | 'plan'
-  | 'debug'
-  | 'orchestrator'
-  | 'ask'
+  | BuiltinAgentMode
   // eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents
   | (string & {});
 

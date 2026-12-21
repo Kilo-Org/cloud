@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BUILTIN_AGENT_MODES as SHARED_BUILTIN_AGENT_MODES,
+  CLOUD_AGENT_MODES,
+  INTERNAL_CLOUD_AGENT_MODES,
+} from '@kilocode/app-shared/agent-profile';
+import {
   AgentModes,
+  BUILTIN_AGENT_MODES,
+  InternalAgentModes,
   allowsRepositoryAgentMode,
   isBuiltinMode,
   isMappedAgentMode,
@@ -10,6 +17,24 @@ import {
   resolveRuntimeAgent,
   validateModeForRuntimeAgents,
 } from './agent-modes';
+
+describe('shared agent mode parity', () => {
+  it('keeps accepted modes aligned with @kilocode/app-shared', () => {
+    expect([...AgentModes]).toEqual([...CLOUD_AGENT_MODES]);
+  });
+
+  it('keeps internal modes aligned with @kilocode/app-shared', () => {
+    expect([...InternalAgentModes]).toEqual([...INTERNAL_CLOUD_AGENT_MODES]);
+  });
+
+  it('keeps the wrapper built-in set aligned with the shared accepted modes', () => {
+    expect([...BUILTIN_AGENT_MODES].sort()).toEqual([...CLOUD_AGENT_MODES].sort());
+  });
+
+  it('recognizes every shared picker built-in mode', () => {
+    for (const mode of SHARED_BUILTIN_AGENT_MODES) expect(isBuiltinMode(mode)).toBe(true);
+  });
+});
 
 describe('normalizeAgentMode', () => {
   it.each([

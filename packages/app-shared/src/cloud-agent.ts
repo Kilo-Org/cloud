@@ -3,6 +3,7 @@ import {
   CLOUD_AGENT_WORKSPACE_KIND_PATTERN,
   KILO_SESSION_ID_PREFIX_PATTERN,
 } from '@kilocode/session-ingest-contracts';
+import * as z from 'zod';
 
 /**
  * Cloud agent attachment reference shared by the web and mobile apps.
@@ -73,6 +74,29 @@ export function cloudAgentFileLabel(path: string): string {
  * schemas so every surface enforces the same cap.
  */
 export const CLOUD_AGENT_PROMPT_MAX_LENGTH = 100_000;
+
+/** Web search providers a Cloud Agent workspace may select. */
+export const WEB_SEARCH_PROVIDERS = ['exa', 'firecrawl', 'parallel', 'tavily', 'tinyfish'] as const;
+
+export type WebSearchProvider = (typeof WEB_SEARCH_PROVIDERS)[number];
+
+export const webSearchProviderSchema = z.enum(WEB_SEARCH_PROVIDERS);
+
+export const webSearchProviders = {
+  exa: 'Exa',
+  firecrawl: 'Firecrawl',
+  parallel: 'Parallel',
+  tavily: 'Tavily',
+  tinyfish: 'TinyFish',
+} satisfies Record<WebSearchProvider, string>;
+
+export const webSearchPreferenceSchema = z.union([
+  z.literal('default'),
+  webSearchProviderSchema,
+  z.literal('off'),
+]);
+
+export type WebSearchPreference = z.infer<typeof webSearchPreferenceSchema>;
 
 export const SANDBOX_UNREACHABLE_MESSAGE = 'The sandbox service did not respond. Try again.';
 

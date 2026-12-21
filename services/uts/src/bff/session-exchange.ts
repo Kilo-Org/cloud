@@ -3,6 +3,7 @@ import { and, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm';
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import type { UtsDb } from '../db/client';
+import { accountActiveSql, preparedHoldAccountMaskSql } from '../db/predicates';
 import { accounts, authorizationCodes, browserSessions, stepUps } from '../db/schema';
 import { roleAllowsScopes, selectTokenScopes } from '../grants/refresh-queries';
 import { needsPerSessionMint } from '../scopes/policy';
@@ -13,7 +14,6 @@ import {
   lockSelectedOrgAuthority,
   orgAuthorityRole,
   originalConnectionLive,
-  preparedHoldAccountMaskSql,
 } from '../subjects/selected-sso';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { writeSessionAudit } from './session-audit';
@@ -357,7 +357,7 @@ export async function exchangeWebCode(
           AND ${stepUps.completedAt} <= ${code.createdAt})`;
   const [account] = await tx
     .select({
-      accountActive: sql<boolean>`${accounts.status} = 'active'`,
+      accountActive: accountActiveSql(accounts.status),
       accountHeld: accountHeldSql,
       stepAt: stepAtSql,
     })

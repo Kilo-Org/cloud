@@ -2,6 +2,7 @@ import { UTS_BOT_KEY_FLAGGED_GRACE_HOURS } from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, isNotNull, ne, notExists, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../db/client';
+import { accountActiveSql, refreshGrantLiveSql } from '../db/predicates';
 import { authMethod } from '../db/tables';
 import {
   accounts,
@@ -97,11 +98,8 @@ export function accountSession(db: UtsDb, { accountId, grantId, kid }: AccountSe
       and(
         eq(refreshGrants.id, grantId),
         eq(refreshGrants.accountId, accountId),
-        eq(refreshGrants.status, 'active'),
-        gt(refreshGrants.expiresAt, now),
-        gt(refreshGrants.idleExpiresAt, now),
-        eq(deviceSessions.status, 'active'),
-        eq(accounts.status, 'active'),
+        refreshGrantLiveSql(refreshGrants, deviceSessions),
+        accountActiveSql(accounts.status),
         ...tokenKidLive(db, kid)
       )
     )
@@ -132,7 +130,7 @@ export function accountSession(db: UtsDb, { accountId, grantId, kid }: AccountSe
             eq(browserSessions.status, 'active'),
             gt(browserSessions.idleExpiresAt, now),
             gt(browserSessions.expiresAt, now),
-            eq(accounts.status, 'active'),
+            accountActiveSql(accounts.status),
             sql`(${accounts.revokedBefore} >= ${browserSessions.handleIssuedAt}) IS NOT TRUE`,
             notExists(
               db

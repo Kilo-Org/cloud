@@ -1,6 +1,7 @@
 import { KILO_GATEWAY_INFERENCE_SCOPE } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
+import { accountActiveSql, refreshGrantLiveSql } from '../db/predicates';
 import {
   accounts,
   deviceSessions,
@@ -29,13 +30,7 @@ export const grantIdentity = (input: Pick<Exchange, 'grantId' | 'accountId' | 'c
     eq(refreshGrants.clientId, input.clientId)
   );
 
-export const activeGrant = () =>
-  and(
-    eq(refreshGrants.status, 'active'),
-    gt(refreshGrants.expiresAt, sql`now()`),
-    gt(refreshGrants.idleExpiresAt, sql`now()`),
-    eq(deviceSessions.status, 'active')
-  );
+export const activeGrant = () => refreshGrantLiveSql(refreshGrants, deviceSessions);
 
 export async function leaseAuthority(
   tx: UtsDb,
@@ -65,7 +60,7 @@ export async function grantAuthority(
   const [grant] = await tx
     .select({
       boundOrg: refreshGrants.orgId,
-      live: sql<boolean>`(${activeGrant()}) and ${accounts.status} = 'active'
+      live: sql<boolean>`(${activeGrant()}) and ${accountActiveSql(accounts.status)}
       and ${refreshGrants.orgId} is not distinct from ${input.orgId}::uuid`,
       scopeHeld: sql<boolean>`${input.subjectScope} = any(${refreshGrants.allowedScopes})`,
       connection: refreshGrants.selectedSsoConnection,

@@ -8,9 +8,10 @@ import {
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
+import { accountActiveSql, preparedHoldAccountMaskSql } from '../db/predicates';
 import { accounts, type browserSessions, dpopProofs, revocations } from '../db/schema';
 import type { OrgAuthority } from '../sso-authority/ports';
-import { originalConnectionLive, preparedHoldAccountMaskSql } from '../subjects/selected-sso';
+import { originalConnectionLive } from '../subjects/selected-sso';
 
 export const byteaParameter = (bytes: Uint8Array): Buffer =>
   Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -43,7 +44,7 @@ export const browserSessionLiveSql = sql`(bs.status = 'active'
       AND r.subject_id = bs.account_id
       AND r.revoked_before >= bs.handle_issued_at
   ))`;
-export const browserAccountActiveSql = sql`(a.status = 'active')`;
+export const browserAccountActiveSql = accountActiveSql(sql`a.status`);
 export const browserAccountHeldSql = preparedHoldAccountMaskSql(sql`a.status`, sql`a.id`);
 
 export async function acceptClientAssertion(

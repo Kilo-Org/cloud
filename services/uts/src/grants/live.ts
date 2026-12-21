@@ -6,8 +6,13 @@ import {
   UTS_GRANTS_LIVE_WORKLOADS,
   type GrantPair,
 } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { IdentityStoreError, type WaitUntil, withIdentityStore } from '../db/client';
+import {
+  accountActiveSql,
+  preparedHoldAccountMaskSql,
+  refreshGrantLiveSql,
+} from '../db/predicates';
 import { accounts, deviceSessions, refreshGrants } from '../db/schema';
 import { readBoundedJsonResult } from '../request-body';
 import { jsonResponse } from '../responses';
@@ -17,7 +22,6 @@ import {
   refuseServiceWorkload,
   type ServiceTokenVerifier,
 } from '../subjects/service-tokens';
-import { preparedHoldAccountMaskSql } from '../subjects/selected-sso';
 
 /**
  * `POST /internal/grants/live`, scope `uts:grants.live.read`: the positive check that a mobile
@@ -73,12 +77,13 @@ export function identityStoreGrantsLive(
           const grantIds = sql.param(pairs.map(pair => pair.sid));
           // A prepared authority hold masks an otherwise active account as blocked while a
           // removal is in flight. The grant is still the user's: the hold clears on its own.
+          const accountActive = accountActiveSql(accounts.status);
           const accountHeld = preparedHoldAccountMaskSql(accounts.status, accounts.id);
           const rows = await db
             .selectDistinct({
               user_id: refreshGrants.accountId,
               sid: refreshGrants.id,
-              accountActive: sql<boolean>`${accounts.status} = 'active'`,
+              accountActive,
               accountHeld,
             })
             .from(
@@ -96,11 +101,8 @@ export function identityStoreGrantsLive(
             .where(
               and(
                 eq(refreshGrants.clientId, 'kilo-mobile'),
-                eq(refreshGrants.status, 'active'),
-                eq(deviceSessions.status, 'active'),
-                sql`(${accounts.status} = 'active' OR ${accountHeld})`,
-                gt(refreshGrants.idleExpiresAt, sql`now()`),
-                gt(refreshGrants.expiresAt, sql`now()`)
+                refreshGrantLiveSql(refreshGrants, deviceSessions),
+                sql`(${accountActive} OR ${accountHeld})`
               )
             );
           // One snapshot decides both answers: a masked grant is `held`, never `live`, so the

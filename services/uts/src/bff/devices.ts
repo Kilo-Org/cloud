@@ -1,6 +1,7 @@
 import { UTS_DEVICE_LIST_MAX, type DeviceGrant } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
+import { refreshGrantLiveSql } from '../db/predicates';
 import { accounts, browserSessions, deviceSessions, refreshGrants } from '../db/schema';
 import type { OrgAuthority } from '../sso-authority/ports';
 import { originalConnectionLive } from '../subjects/selected-sso';
@@ -77,11 +78,15 @@ export async function listWebDevices(
       INNER JOIN ${deviceSessions} AS ds ON ds.id = rg.device_session_id
       WHERE s.session_live
         AND s.account_active
-        AND rg.status = 'active'
         AND rg.parent_grant_id IS NULL
-        AND rg.idle_expires_at > now()
-        AND rg.expires_at > now()
-        AND ds.status = 'active'
+        AND ${refreshGrantLiveSql(
+          {
+            status: sql`rg.status`,
+            expiresAt: sql`rg.expires_at`,
+            idleExpiresAt: sql`rg.idle_expires_at`,
+          },
+          { status: sql`ds.status` }
+        )}
       ORDER BY rg.last_used_at DESC, rg.id ASC
       LIMIT ${UTS_DEVICE_LIST_MAX}
     ),

@@ -4,10 +4,15 @@ import {
   isOidcScope,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
+import {
+  accountActiveSql,
+  preparedHoldAccountMaskSql,
+  refreshGrantLiveSql,
+} from '../db/predicates';
 import {
   accounts,
   deviceSessions,
@@ -29,7 +34,6 @@ import {
   orgAuthorityIsMember,
   orgAuthorityRole,
   orgAuthorityUnavailable,
-  preparedHoldAccountMaskSql,
 } from '../subjects/selected-sso';
 import { allowsRefreshGrant } from '../third-party/store';
 
@@ -201,13 +205,8 @@ export async function readFirstPartyRefresh(
        * nothing about the account, so a read can compare it with `accountActive` and `accountHeld`
        * from the same snapshot instead of treating a prepared hold's masked account as ended.
        */
-      grantLive: sql<boolean>`(${and(
-        eq(refreshGrants.status, 'active'),
-        eq(deviceSessions.status, 'active'),
-        gt(refreshGrants.expiresAt, sql`now()`),
-        gt(refreshGrants.idleExpiresAt, sql`now()`)
-      )})`,
-      accountActive: sql<boolean>`${accounts.status} = 'active'`,
+      grantLive: refreshGrantLiveSql(refreshGrants, deviceSessions),
+      accountActive: accountActiveSql(accounts.status),
       /**
        * A prepared hold that began on an active account masks it as blocked while the removal is
        * in flight. The hold clears without the account being blocked, so a caller answers a
@@ -277,7 +276,7 @@ export async function readThirdPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
       AND ${thirdPartyGrantFamilies.status} = 'active'
       AND ${thirdPartyGrantFamilies.expiresAt} > now()
       AND ${thirdPartyConsents.status} = 'active'
-      AND ${accounts.status} = 'active'
+      AND ${accountActiveSql(accounts.status)}
       AND ${thirdPartyClients.status} = 'active'
       AND ${allowsRefreshGrant})`,
     })

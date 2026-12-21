@@ -16,6 +16,10 @@ import {
   type SignInMethodChallenge,
 } from '@/components/profile/SignInMethodCodeDialog';
 import {
+  PENDING_LINK_FAILURE_REASONS,
+  type PendingLinkFailureReason,
+} from '@kilocode/app-shared/auth';
+import {
   SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES,
   SIGN_IN_METHOD_REAUTH_REQUIRED_ERROR,
   SignInMethodChangeRefusedError,
@@ -65,23 +69,24 @@ function isTerminalError(error: string | undefined): error is TerminalError {
   return TERMINAL_ERRORS.some(code => code === error);
 }
 
+/** The message shown for each shared pending-link failure reason. */
+const PENDING_LINK_FAILURE_MESSAGES: Readonly<Record<PendingLinkFailureReason, string>> = {
+  EXPIRED: 'This request has expired. Start again from sign-in.',
+  WRONG_ACCOUNT: 'You signed in with a different account.',
+  'ACCOUNT-ALREADY-LINKED': 'This account is already linked to another user.',
+  'PROVIDER-ALREADY-LINKED': 'This account already has this type of sign-in method linked.',
+  'LINKING-FAILED': 'The sign-in method could not be added. Try again.',
+};
+
 /** The message shown for each error code the pending-link routes return. */
 export function pendingLinkErrorMessage(error: string): string {
+  const pendingReason = PENDING_LINK_FAILURE_REASONS.find(reason => reason === error);
+  if (pendingReason) return PENDING_LINK_FAILURE_MESSAGES[pendingReason];
   switch (error) {
     case 'SESSION_REQUIRED':
       return 'Sign in first, then come back to finish adding this method.';
     case SESSION_UNAVAILABLE:
       return 'Your sign-in could not be checked. Nothing changed and this request is kept. Try again.';
-    case 'WRONG_ACCOUNT':
-      return 'You signed in with a different account.';
-    case 'LINKING-FAILED':
-      return 'The sign-in method could not be added. Try again.';
-    case 'ACCOUNT-ALREADY-LINKED':
-      return 'This account is already linked to another user.';
-    case 'PROVIDER-ALREADY-LINKED':
-      return 'This account already has this type of sign-in method linked.';
-    case 'EXPIRED':
-      return 'This request has expired. Start again from sign-in.';
     case 'CODE_NOT_REQUESTED':
       return 'Request a code first, then enter it here.';
     case 'CODE_IN_PROGRESS':

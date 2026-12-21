@@ -1,3 +1,5 @@
+import type { AuthErrorType } from './auth-error-codes';
+
 /**
  * Shared native-auth wire contracts for the admission recovery hint and the
  * pending-link failure reasons.
@@ -28,12 +30,16 @@ export function parseAdmissionRecoveryHint(value: unknown): AdmissionRecoveryHin
   return ADMISSION_RECOVERY_HINTS.find(hint => hint === value);
 }
 
-export const PENDING_LINK_FAILURE_REASONS = [
-  'EXPIRED',
-  'WRONG_ACCOUNT',
+const PENDING_LINK_AUTH_ERROR_REASONS = [
   'ACCOUNT-ALREADY-LINKED',
   'PROVIDER-ALREADY-LINKED',
   'LINKING-FAILED',
+] as const satisfies readonly AuthErrorType[];
+
+export const PENDING_LINK_FAILURE_REASONS = [
+  'EXPIRED',
+  'WRONG_ACCOUNT',
+  ...PENDING_LINK_AUTH_ERROR_REASONS,
 ] as const;
 
 export type PendingLinkFailureReason = (typeof PENDING_LINK_FAILURE_REASONS)[number];

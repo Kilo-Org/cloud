@@ -621,6 +621,20 @@ describe('useSignInFlow discovery cancellation', () => {
     expect(mounted.container.querySelector('#error')?.textContent).toBe('UNKNOWN_CALLBACK_ERROR');
   });
 
+  it.each([
+    'TURNSTILE_REQUIRED',
+    'INVALID_VERIFICATION',
+    'IP_MISMATCH',
+    'ADMISSION_REQUIRED',
+    'USER-NOT-FOUND',
+    'SSO_ERROR',
+    'SYSTEM_ERROR',
+  ])('preserves the server-emitted callback error %s', code => {
+    mounted = mountFlow({ searchParams: {}, error: code });
+
+    expect(mounted.container.querySelector('#error')?.textContent).toBe(code);
+  });
+
   it('does not auto-verify an invite email before its SSO CTA is selected', async () => {
     mounted = mountFlow({
       searchParams: { email: 'invited@example.com', org: 'org-1' },

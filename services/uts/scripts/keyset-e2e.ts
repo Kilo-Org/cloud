@@ -501,7 +501,7 @@ async function verifiedKid(token: string): Promise<string> {
     issuer,
     audience: 'gateway',
     typ: 'at+jwt',
-    algorithms: ['EdDSA'],
+    algorithms: ['ML-DSA-87', 'EdDSA'],
   });
   return protectedHeader.kid ?? 'none';
 }

@@ -18,6 +18,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
+import { UTS_NOTICE_ATTEMPT_OUTCOMES, UTS_NOTICE_KINDS } from '@kilocode/uts-contracts';
 import {
   accountId,
   audience,
@@ -103,13 +104,7 @@ export const gatedAction = uts.enum('gated_action', [
   'oidc_policy_create',
 ]);
 export const grantStatus = uts.enum('grant_status', ['active', 'revoked']);
-export const noticeAttemptOutcome = uts.enum('notice_attempt_outcome', [
-  'sent',
-  'no_target',
-  'not_configured',
-  'retryable_failure',
-  'permanent_failure',
-]);
+export const noticeAttemptOutcome = uts.enum('notice_attempt_outcome', UTS_NOTICE_ATTEMPT_OUTCOMES);
 export const noticeChannel = uts.enum('notice_channel', ['push', 'email', 'in_app']);
 export const noticeDelivery = uts.enum('notice_delivery', [
   'pending',
@@ -117,20 +112,7 @@ export const noticeDelivery = uts.enum('notice_delivery', [
   'delivered',
   'failed',
 ]);
-export const noticeKind = uts.enum('notice_kind', [
-  'new_device_network',
-  'sign_in_method_changed',
-  'primary_email_changed',
-  'credential_created',
-  'device_sign_in_approved',
-  'ci_trust_policy_changed',
-  'third_party_client_approved',
-  'sessions_revoked',
-  'suspicious_sign_in',
-  'sign_in_code_stopped',
-  'bot_key_flagged',
-  'credential_leaked',
-]);
+export const noticeKind = uts.enum('notice_kind', UTS_NOTICE_KINDS);
 export const revocationKind = uts.enum('revocation_kind', [
   'subject',
   'session',

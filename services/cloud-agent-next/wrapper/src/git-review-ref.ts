@@ -349,7 +349,13 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
       FULL_COMMIT_SHA_PATTERN.test(expectedHeadSha)
     ) {
       const fallbackFetch = await options.runGit(
-        ['fetch', '--no-tags', '--filter=blob:none', 'origin', '+refs/heads/*:refs/remotes/origin/*'],
+        [
+          'fetch',
+          '--no-tags',
+          '--filter=blob:none',
+          'origin',
+          '+refs/heads/*:refs/remotes/origin/*',
+        ],
         longGitOptions(
           options.workspacePath,
           options.signal,

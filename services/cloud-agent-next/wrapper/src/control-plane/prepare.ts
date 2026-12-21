@@ -1112,7 +1112,11 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
             return checked;
           };
           let remoteBranch = await checkRemoteBranch();
-          if (remoteBranch.exitCode === 1 && mayUseSingleBranchClone && spec.branchMode !== 'default') {
+          if (
+            remoteBranch.exitCode === 1 &&
+            mayUseSingleBranchClone &&
+            spec.branchMode !== 'default'
+          ) {
             const fetchedBranch = await runWorkspaceNetworkGit(
               root,
               ['fetch', '--no-tags', 'origin', branch],

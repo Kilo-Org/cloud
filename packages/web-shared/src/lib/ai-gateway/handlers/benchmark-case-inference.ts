@@ -112,7 +112,7 @@ async function authenticateCaseInference(
           retryable: false,
         },
       },
-      { status, headers: { ...headers, 'x-kilo-benchmark-admission': 'refused' } }
+      { status, headers: { ...headers, [BENCHMARK_ADMISSION_HEADER]: 'refused' } }
     );
   const metadata = `resource_metadata="${metadataUrl}"`;
   const result = await route.authenticate(request, {

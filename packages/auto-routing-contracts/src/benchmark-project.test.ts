@@ -13,9 +13,12 @@ import {
   BENCHMARK_CASE_STOP_HEADER,
   BENCHMARK_CASE_STOP_REASONS,
   BENCHMARK_INFERENCE_APIS,
+  BENCHMARK_PAYER_TYPES,
   BenchmarkCaseStopReasonSchema,
   BenchmarkGatewayAssignmentSchema,
   BenchmarkInferenceApiSchema,
+  BenchmarkPayerSchema,
+  BenchmarkPayerTypeSchema,
   isBenchmarkCaseStopReason,
 } from './benchmark-inference';
 
@@ -52,6 +55,20 @@ describe('benchmark inference wire contract', () => {
     expect(BenchmarkInferenceApiSchema.options).toEqual([...BENCHMARK_INFERENCE_APIS]);
     expect(BENCHMARK_CASE_INFERENCE_PATH).toBe('/case-inference');
     expect(BENCHMARK_CASE_INFERENCE_GATEWAY_PATH).toBe('/internal/benchmark/case-inference');
+  });
+
+  it('keeps the payer type enum canonical across assignment and receipt schemas', () => {
+    expect([...BENCHMARK_PAYER_TYPES]).toEqual(['user', 'organization']);
+    expect(BenchmarkPayerTypeSchema.options).toEqual([...BENCHMARK_PAYER_TYPES]);
+    for (const type of BENCHMARK_PAYER_TYPES) {
+      expect(BenchmarkPayerTypeSchema.parse(type)).toBe(type);
+      expect(BenchmarkPayerSchema.parse({ type, id: 'payer-1' })).toEqual({
+        type,
+        id: 'payer-1',
+      });
+    }
+    expect(BenchmarkPayerTypeSchema.safeParse('platform').success).toBe(false);
+    expect(BenchmarkPayerSchema.safeParse({ type: 'platform', id: 'payer-1' }).success).toBe(false);
   });
 });
 

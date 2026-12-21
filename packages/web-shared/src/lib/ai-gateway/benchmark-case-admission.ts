@@ -3,6 +3,7 @@ import 'server-only';
 import { isConfirmedVercelProductionSts } from '../sts-deployment';
 
 import {
+  BENCHMARK_ADMISSION_HEADER,
   BENCHMARK_ASSIGNMENT_HEADER,
   BENCHMARK_CASE_ADMIT_PATH,
   BENCHMARK_CASE_INFERENCE_GATEWAY_PATH,
@@ -75,7 +76,7 @@ export function benchmarkRefusalResponse(
       status,
       headers: {
         // Proven: no provider call was made for this reason.
-        'x-kilo-benchmark-admission': 'refused',
+        [BENCHMARK_ADMISSION_HEADER]: 'refused',
       },
     }
   );

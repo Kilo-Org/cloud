@@ -152,9 +152,9 @@ describe('bot attachment uploads against the pending-upload ledger', () => {
 
     await discardUploadedAttachments(kiloUserId, uploaded);
 
-    // The released claim keeps each key until the presigned URL expires, so a
-    // late object stays attributable and the reaper deletes it afterwards.
-    expect((await rowsFor(kiloUserId)).map(row => row.status)).toEqual(['released', 'released']);
+    // Server-only uploads never issue presigned PUT URLs, so their rows are
+    // reclaimed as soon as the object delete succeeds.
+    expect((await rowsFor(kiloUserId)).map(row => row.status)).toEqual(['reaped', 'reaped']);
     const deletedKeys = mockSend.mock.calls
       .filter(([command]) => command.name === 'DeleteObjectsCommand')
       .flatMap(([command]) => (command.input.Delete?.Objects ?? []).map(object => object.Key))
@@ -298,7 +298,7 @@ describe('bot attachment uploads against the pending-upload ledger', () => {
     expect(rows.filter(row => row.status === 'pending')).toHaveLength(
       CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT
     );
-    expect(rows.filter(row => row.status === 'released')).toHaveLength(1);
+    expect(rows.filter(row => row.status === 'reaped')).toHaveLength(1);
     expect(rows.find(row => row.object_key === uploaded?.objectKeys[0])).toEqual({
       object_key: uploaded?.objectKeys[0],
       status: 'pending',

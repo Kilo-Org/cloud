@@ -16,7 +16,6 @@ import {
 } from '@kilocode/worker-utils/aws-client';
 import {
   createAwsKmsClient,
-  KMS_ED25519_KEY_SPEC,
   KMS_P384_KEY_SPEC,
   parseKmsKeyArn,
   type AwsKmsClient,
@@ -193,8 +192,9 @@ function kmsErrorFromAws(error: unknown): GitHubSigningKeyKmsError {
 export function createGitHubSigningKeyManager(
   options: { fetch?: AwsFetch; keySpec?: KmsSigningKeySpec } = {}
 ): GitHubSigningKeyManager {
-  // Keep generation on Ed25519 until all serving git-token-service versions support P-384.
-  const keySpec = options.keySpec ?? KMS_ED25519_KEY_SPEC;
+  // Step 2 CNSA 1.0 default flip (#17926 P-384 signing support is live in production).
+  // Existing Ed25519 user keys keep signing via git-token-service without rotation disruption.
+  const keySpec = options.keySpec ?? KMS_P384_KEY_SPEC;
   let region: string;
   try {
     region = awsRegion(getEnvVariable('GITHUB_COMMIT_SIGNING_KMS_REGION').trim());

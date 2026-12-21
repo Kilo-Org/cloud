@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'bun:test';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { ControlPlaneSetupEvent } from '../../../src/shared/control-plane-protocol.js';
-import type { ExecResult } from '../utils.js';
+import { git, type ExecResult } from '../utils.js';
 import { createRepositoryPreparation } from './repository-preparation.js';
 
 function result(exitCode: number): ExecResult {
@@ -163,5 +167,121 @@ describe('createRepositoryPreparation setup command output logging', () => {
     expect(outputEvents.map(event => event.properties.command)).toEqual([
       1, 1, 1, 1, 1, 2, 2, 2, 2, 2,
     ]);
+  });
+});
+
+describe('createRepositoryPreparation real-git single-branch refspec restoration', () => {
+  it('skips unrelated branches and tags during clone while restoring full fetch and tag behavior afterwards', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'repo-prep-single-branch-'));
+    const env = {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Fixture',
+      GIT_AUTHOR_EMAIL: 'fixture@example.com',
+      GIT_COMMITTER_NAME: 'Fixture',
+      GIT_COMMITTER_EMAIL: 'fixture@example.com',
+      GIT_TERMINAL_PROMPT: '0',
+    };
+    const run = async (cwd: string, args: string[]) => {
+      const res = await git(args, { cwd, env, inheritEnv: false });
+      if (res.exitCode !== 0) {
+        throw new Error(`git ${args.join(' ')} failed: ${res.stderr}`);
+      }
+      return res.stdout.trim();
+    };
+    try {
+      const bare = path.join(tmp, 'remote.git');
+      const seed = path.join(tmp, 'seed');
+      const target = path.join(tmp, 'target');
+      await fs.mkdir(bare, { recursive: true });
+      await fs.mkdir(seed, { recursive: true });
+      await run(bare, ['init', '--bare', '--initial-branch=main']);
+      await run(bare, ['config', 'uploadpack.allowFilter', 'true']);
+      await run(seed, ['init', '--initial-branch=main']);
+      await fs.writeFile(path.join(seed, 'README.md'), 'main-1\n');
+      await run(seed, ['add', '.']);
+      await run(seed, ['commit', '-m', 'commit 1']);
+      await fs.writeFile(path.join(seed, 'README.md'), 'main-2\n');
+      await run(seed, ['add', '.']);
+      await run(seed, ['commit', '-m', 'commit 2']);
+      await fs.writeFile(path.join(seed, 'README.md'), 'main-3\n');
+      await run(seed, ['add', '.']);
+      await run(seed, ['commit', '-m', 'commit 3']);
+      await run(seed, ['tag', 'v1.0.0']);
+      await run(seed, ['remote', 'add', 'origin', pathToFileURL(bare).href]);
+      await run(seed, ['push', 'origin', 'main', 'v1.0.0']);
+      await run(seed, ['checkout', '-b', 'kwf/unrelated']);
+      await fs.writeFile(path.join(seed, 'other.txt'), 'other\n');
+      await run(seed, ['add', '.']);
+      await run(seed, ['commit', '-m', 'other branch']);
+      await run(seed, ['push', 'origin', 'kwf/unrelated']);
+
+      const repository = createRepositoryPreparation({
+        runGit: (args, options) => git(args, options),
+        runSetup: async () => result(0),
+        sleep: async () => undefined,
+        mkdir: async dir => {
+          await fs.mkdir(dir, { recursive: true });
+        },
+        hasGit: async dir => {
+          try {
+            await fs.stat(path.join(dir, '.git'));
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        log: () => undefined,
+      });
+
+      const cloned = await repository.cloneRepository({
+        git: { url: pathToFileURL(bare).href, platform: 'github' },
+        sessionId: 'ses_real_git_test',
+        createdOnPlatform: 'webhook',
+        branch: 'session/resumed',
+        branchMode: 'working',
+        directory: target,
+        cloneCwd: tmp,
+        env,
+        redact: text => text,
+        signal: new AbortController().signal,
+        onProgress: () => undefined,
+      });
+
+      expect(cloned.singleBranch).toBe(true);
+      // Two-step bitmap clone + bounded blobless deepen fetches recent commits with promisor set.
+      expect(await run(target, ['rev-parse', '--is-shallow-repository'])).toBe('false');
+      expect(await run(target, ['rev-list', '--count', 'HEAD'])).toBe('3');
+      expect(await run(target, ['config', '--get', 'remote.origin.promisor'])).toBe('true');
+      // Unrelated branch and tag were NOT downloaded during clone or single-branch deepen.
+      expect(
+        (
+          await git(['show-ref', '--verify', '--quiet', 'refs/remotes/origin/kwf/unrelated'], {
+            cwd: target,
+            env,
+            inheritEnv: false,
+          })
+        ).exitCode
+      ).toBe(1);
+      expect(await run(target, ['tag'])).toBe('');
+
+      // Restored refspec & tagOpt allow subsequent fetches to populate tracking refs and tags.
+      expect(await run(target, ['config', '--get', 'remote.origin.fetch'])).toBe(
+        '+refs/heads/*:refs/remotes/origin/*'
+      );
+      await run(target, ['fetch', '--no-tags', 'origin', 'kwf/unrelated']);
+      expect(
+        (
+          await git(['show-ref', '--verify', '--quiet', 'refs/remotes/origin/kwf/unrelated'], {
+            cwd: target,
+            env,
+            inheritEnv: false,
+          })
+        ).exitCode
+      ).toBe(0);
+      await run(target, ['fetch', 'origin', '--tags']);
+      expect(await run(target, ['tag'])).toBe('v1.0.0');
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
   });
 });

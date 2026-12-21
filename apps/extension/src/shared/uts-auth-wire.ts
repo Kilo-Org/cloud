@@ -28,14 +28,24 @@ const nonce = () => encodeBase64Url(crypto.getRandomValues(new Uint8Array(32)));
 const digest = async (text: string) =>
   encodeBase64Url(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(text))));
 const encodeJson = (data: unknown) => encodeBase64Url(encoder.encode(JSON.stringify(data)));
-const publicJwkSchema = z.object({
-  crv: z.literal('P-256'),
-  kty: z.literal('EC'),
-  // eslint-disable-next-line id-length -- RFC 7518 JWK member.
-  x: z.base64url().length(43),
-  // eslint-disable-next-line id-length -- RFC 7518 JWK member.
-  y: z.base64url().length(43),
-});
+const publicJwkSchema = z.discriminatedUnion('crv', [
+  z.object({
+    crv: z.literal('P-384'),
+    kty: z.literal('EC'),
+    // eslint-disable-next-line id-length -- RFC 7518 JWK member.
+    x: z.base64url().length(64),
+    // eslint-disable-next-line id-length -- RFC 7518 JWK member.
+    y: z.base64url().length(64),
+  }),
+  z.object({
+    crv: z.literal('P-256'),
+    kty: z.literal('EC'),
+    // eslint-disable-next-line id-length -- RFC 7518 JWK member.
+    x: z.base64url().length(43),
+    // eslint-disable-next-line id-length -- RFC 7518 JWK member.
+    y: z.base64url().length(43),
+  }),
+]);
 const callbackSchema = z.union([
   z.strictObject({ code: z.base64url().length(43), iss: z.string(), state: z.string() }),
   OAuthErrorSchema.extend({ iss: z.string(), state: z.string() }),
@@ -76,7 +86,7 @@ interface IdentityApi {
 }
 
 export function generateDeviceKey(): Promise<DeviceKeys> {
-  return crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, [
+  return crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-384' }, false, [
     'sign',
     'verify',
   ]);
@@ -187,7 +197,10 @@ async function tokenProof(
   keys: DeviceKeys,
   serverNonce?: string
 ): Promise<string> {
-  const header = encodeJson({ alg: 'ES256', jwk: await publicJwk(keys), typ: 'dpop+jwt' });
+  const jwk = await publicJwk(keys);
+  const alg = jwk.crv === 'P-384' ? 'ES384' : 'ES256';
+  const hash = jwk.crv === 'P-384' ? 'SHA-384' : 'SHA-256';
+  const header = encodeJson({ alg, jwk, typ: 'dpop+jwt' });
   const claims = encodeJson({
     htm: 'POST',
     htu: `${target.issuer}${UTS_TOKEN_PATH}`,
@@ -197,7 +210,7 @@ async function tokenProof(
   });
   const payload = `${header}.${claims}`;
   const signature = await crypto.subtle.sign(
-    { hash: 'SHA-256', name: 'ECDSA' },
+    { hash, name: 'ECDSA' },
     keys.privateKey,
     encoder.encode(payload)
   );

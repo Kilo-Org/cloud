@@ -950,6 +950,96 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     ]);
     expect(new Headers(upstream[1].init.headers).get('authorization')).toBe(`token ${leakedToken}`);
     expect(JSON.stringify(logs)).not.toContain(leakedToken);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]?.reason).toBe('sts_upstream_invalid_response');
+    expect(logs[0]?.detail).toEqual({
+      check: 'extra_permission',
+      selection: 'selected',
+      reposCount: 1,
+      hasMetadataRead: true,
+      permissionCount: 3,
+    });
+  });
+
+  it('logs sanitized validation detail independently of early returns for unverified access-token replies', async () => {
+    const cases = [
+      {
+        label: 'org-only selection all without repositories or metadata',
+        upstreamBody: JSON.stringify({
+          token: ['ghs', 'unverified_org_only_01'].join('_'),
+          expires_at: STS_EXPIRY,
+          repository_selection: 'all',
+          permissions: { members: 'read' },
+        }),
+        expectedDetail: {
+          check: 'selection_not_selected',
+          selection: 'all',
+          reposCount: null,
+          hasMetadataRead: false,
+          permissionCount: 1,
+        },
+      },
+      {
+        label: 'selected with omitted repositories still reports hasMetadataRead',
+        upstreamBody: JSON.stringify({
+          token: ['ghs', 'unverified_org_only_02'].join('_'),
+          expires_at: STS_EXPIRY,
+          repository_selection: 'selected',
+          permissions: { members: 'read', metadata: 'read' },
+        }),
+        expectedDetail: {
+          check: 'repositories_missing',
+          selection: 'selected',
+          reposCount: null,
+          hasMetadataRead: true,
+          permissionCount: 2,
+        },
+      },
+      {
+        label: 'non-JSON upstream 201 body',
+        upstreamBody: '<html>bad gateway</html>',
+        expectedDetail: {
+          check: 'invalid_json',
+          selection: 'absent',
+          reposCount: null,
+          hasMetadataRead: false,
+          permissionCount: null,
+        },
+      },
+    ] as const;
+
+    for (const testCase of cases) {
+      const { relay, logs } = setup(
+        async (_url, init) => {
+          if (init.method === 'DELETE') return new Response(null, { status: 204 });
+          return new Response(testCase.upstreamBody, {
+            status: 201,
+            headers: { 'content-type': 'application/json' },
+          });
+        },
+        { now: () => STS_NOW }
+      );
+      const response = await relay(
+        request(
+          STS_MINT_PATH,
+          {
+            [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+            authorization: stsAppAssertion(),
+          },
+          {
+            method: 'POST',
+            ...jsonBody({ repositories: ['kilocode'], permissions: { members: 'read' } }),
+          }
+        )
+      );
+      expect(response.status, testCase.label).toBe(502);
+      expect(logs, testCase.label).toHaveLength(1);
+      expect(logs[0]?.reason, testCase.label).toBe('sts_upstream_invalid_response');
+      expect(logs[0]?.detail, testCase.label).toEqual(testCase.expectedDetail);
+      expect(JSON.stringify(logs)).not.toContain('unverified_org_only');
+      expect(JSON.stringify(logs)).not.toContain('kilocode');
+      expect(JSON.stringify(logs)).not.toContain('members');
+    }
   });
 
   it('passes through GitHub 403 IP allow list with only message and no relay-error header', async () => {

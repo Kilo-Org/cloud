@@ -69,7 +69,7 @@ type VercelOnlyProviderMetadata = {
   privacyPolicyURL: string;
 };
 
-/** Vercel's API has no provider metadata, so known providers are listed here. */
+/** Vercel's API does not provide terms and privacy links. */
 const vercelOnlyProviderMetadata = new Map<string, VercelOnlyProviderMetadata>(
   Object.entries({
     boundless: {
@@ -463,6 +463,20 @@ export async function injectVercelModels({
   providerModelData.push(
     ...[...vercelOnlyProviders.values()].map(({ providerData }) => providerData)
   );
+  // Prefer Vercel because it accounts for parent-company ownership, making it
+  // less susceptible to “Singapore washing”. Fall back to OpenRouter when absent.
+  const vercelHeadquarters = new Map<string, string>();
+  for (const { endpoints } of Object.values(vercelModels)) {
+    for (const endpoint of endpoints) {
+      const id = getVercelEndpointProviderId(endpoint);
+      if (id && endpoint.headquarters_country)
+        vercelHeadquarters.set(id, endpoint.headquarters_country);
+    }
+  }
+  for (const { provider } of providerModelData) {
+    const id = openRouterToVercelInferenceProviderId(provider.slug);
+    provider.headquarters = vercelHeadquarters.get(id) ?? provider.headquarters;
+  }
   if (vercelOnlyOfferings.length > 0 || vercelOnlyProviders.size > 0) {
     console.warn(
       '[injectVercelModels] Added %d Vercel-only models and %d Vercel-only providers: %s',

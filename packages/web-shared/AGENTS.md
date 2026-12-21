@@ -23,6 +23,19 @@ The usage wire contract lives in `@kilocode/usage-contracts`. Import it directly
   `next` and `@sentry/nextjs` instances as `apps/web`. Two instances of `next`
   break request-scoped APIs such as `headers()`.
 
+## AI gateway request compatibility
+
+Accept unknown request fields by default for forward compatibility: SDKs and
+providers can add options before the gateway knows about them. Validate the
+fields the gateway relies on. On proxy paths, preserve other fields, including
+nested ones, when forwarding. For example, `src/lib/ai-gateway/provider-privacy.ts`
+validates selected `provider` options but forwards the original object with
+policy overrides so parsing does not silently strip new options.
+
+Keep stricter checks local to the contract that needs them, such as isolated
+inference or bounded spending. An upstream provider may still reject a field
+the gateway accepts.
+
 ## AI gateway database and Redis access
 
 AI gateway handlers (`src/lib/ai-gateway/**` and everything they call) also run
@@ -118,7 +131,7 @@ truth for which function regions actually run those deployments.
 `disable_openrouter` and `data_region` (`providers/organization-gateway-settings.ts`)
 apply only to Kilo-paid routes for enterprise organizations. A region pins Kilo's
 Vercel route, refuses other routes, and implies
-OpenRouter off. BYOK, ChatGPT and Claude billing routes and FIM are exempt.
+OpenRouter off. BYOK, ChatGPT and Claude billing routes are exempt.
 OpenRouter off also lifts the Vercel opt-out list.
 
 With OpenRouter off, directly or through a region, the classifier tiers and custom routers
@@ -182,12 +195,6 @@ refusal (organization model or provider policy, gateway settings, inference regi
 400. `makeErrorReadable` never forwards an upstream provider's 401 or 403 as is, nor its error
 codes: a rejected credential the caller can fix (BYOK key, ChatGPT or Claude connection) answers
 422, one the caller cannot fix (Kilo's, a partner's, a custom LLM's) 502, and a 403 422.
-
-## Autocomplete routes
-
-The FIM (autocomplete) handler intentionally skips the account rate
-limit and Enkrypt guardrails: its small models are not attack targets in
-practice, and the added latency makes no sense for autocomplete.
 
 ## Data collection versus ZDR
 

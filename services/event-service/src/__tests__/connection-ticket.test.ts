@@ -1028,6 +1028,132 @@ describe('event-service WebSocket connection tickets', () => {
     }
   });
 
+  it.each([
+    {
+      name: 'direct query timeout',
+      reason: 'account_query_timeout',
+      makeError: () => new Error('Query read timeout'),
+      secretMarker: 'Query read timeout',
+    },
+    {
+      name: 'wrapped connect timeout',
+      reason: 'account_connect_timeout',
+      makeError: () =>
+        new Error('private wrapped account detail', {
+          cause: new Error('timeout exceeded when trying to connect'),
+        }),
+      secretMarker: 'private wrapped account detail',
+    },
+    {
+      name: 'wrapped connection-terminated timeout',
+      reason: 'account_connect_timeout',
+      makeError: () =>
+        new Error('private wrapped account detail', {
+          cause: new Error('Connection terminated due to connection timeout'),
+        }),
+      secretMarker: 'private wrapped account detail',
+    },
+    {
+      name: 'wrapped timeout expired',
+      reason: 'account_connect_timeout',
+      makeError: () =>
+        new Error('private wrapped account detail', {
+          cause: new Error('timeout expired'),
+        }),
+      secretMarker: 'private wrapped account detail',
+    },
+    {
+      name: 'wrapped ETIMEDOUT',
+      reason: 'account_connect_timeout',
+      makeError: () =>
+        new Error('private wrapped account detail', {
+          cause: Object.assign(new Error('private socket detail'), { code: 'ETIMEDOUT' }),
+        }),
+      secretMarker: 'private socket detail',
+    },
+  ])(
+    'answers retryable 503 for legacy account lookup $name',
+    async ({ reason, makeError, secretMarker }) => {
+      const token = await chatToken('user-ticket-account-timeout');
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const allocate = vi.spyOn(ticketNamespace(), 'newUniqueId');
+      selectAccountRows.mockClear();
+      selectAccountRows.mockRejectedValueOnce(makeError());
+      try {
+        const res = await SELF.fetch('https://events.test/connect-ticket', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}` },
+        });
+        expect(res.status).toBe(503);
+        expect(res.headers.get('retry-after')).toBe('5');
+        expect(res.headers.get('cache-control')).toBe('no-store');
+        await expect(res.text()).resolves.toBe('{"error":"Ticket mint failed"}');
+        expect(selectAccountRows).toHaveBeenCalledTimes(1);
+        expect(allocate).not.toHaveBeenCalled();
+        expect(log).toHaveBeenCalledWith(
+          expect.stringContaining(
+            `"outcome":"auth_unavailable","stage":"legacy_auth","reason":"${reason}"`
+          )
+        );
+        expect(JSON.stringify(log.mock.calls)).not.toContain(secretMarker);
+      } finally {
+        allocate.mockRestore();
+        log.mockRestore();
+      }
+    }
+  );
+
+  it('keeps an unknown legacy account lookup error at 500', async () => {
+    const token = await chatToken('user-ticket-account-unknown-error');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const allocate = vi.spyOn(ticketNamespace(), 'newUniqueId');
+    selectAccountRows.mockClear();
+    selectAccountRows.mockRejectedValueOnce(
+      new Error('relation "private_relation" does not exist')
+    );
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(res.status).toBe(500);
+      expect(res.headers.get('retry-after')).toBeNull();
+      await expect(res.text()).resolves.toBe('{"error":"Ticket mint failed"}');
+      expect(selectAccountRows).toHaveBeenCalledTimes(1);
+      expect(allocate).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('"outcome":"auth_failed","stage":"legacy_auth"')
+      );
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private_relation');
+    } finally {
+      allocate.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  it.each(['constructor', 'toString'])(
+    'keeps a prototype-key account lookup error (%s) at 500',
+    async message => {
+      const token = await chatToken('user-ticket-account-prototype-key');
+      const allocate = vi.spyOn(ticketNamespace(), 'newUniqueId');
+      selectAccountRows.mockClear();
+      selectAccountRows.mockRejectedValueOnce(new Error(message));
+      try {
+        const res = await SELF.fetch('https://events.test/connect-ticket', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}` },
+        });
+        expect(res.status).toBe(500);
+        expect(res.headers.get('retry-after')).toBeNull();
+        await expect(res.text()).resolves.toBe('{"error":"Ticket mint failed"}');
+        expect(selectAccountRows).toHaveBeenCalledTimes(1);
+        expect(allocate).not.toHaveBeenCalled();
+      } finally {
+        allocate.mockRestore();
+      }
+    }
+  );
+
   it('answers 500 when the object itself rejects the mint', async () => {
     // The object answered, so the failure is not transient: reporting it as
     // retryable would hide a real defect behind an infinite reconnect loop.

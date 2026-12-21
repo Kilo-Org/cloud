@@ -1074,6 +1074,88 @@ describe('provider routes', () => {
     expect(calls).toEqual([]);
   });
 
+  it('renders prefilled SSO continuation when a local Google method hits sso_required with SSO on', async () => {
+    const state = 'T'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const { methods } = methodsWith({
+      readFlow: async () => ({
+        intent: 'sign_in',
+        returnTo: '/device',
+        connection: null,
+        organization: null,
+        appOrganizationId: null,
+      }),
+      localSignInOwner: async () => 'existing-account-id',
+      completeFlow: async () => ({
+        outcome: 'sso_required',
+        returnTo: '/device',
+      }),
+    });
+    const response = await finishFlow(
+      new Request(`${ISSUER}/signin/oauth/google/callback`, {
+        headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+      }),
+      methods,
+      'google',
+      state,
+      async () => ({
+        status: 'ok',
+        identity: {
+          subject: 'google-subject',
+          email: 'member@sso.example.test',
+          emailProven: true,
+          workosConnectionId: null,
+          workosOrganizationId: null,
+        },
+      })
+    );
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain('action="/signin/sso/start"');
+    expect(html).toContain('value="member@sso.example.test"');
+    expect(html).toContain('href="/device"');
+  });
+
+  it('keeps 403 refusal when WorkOS callback itself returns sso_required', async () => {
+    const state = 'U'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const { methods } = methodsWith({
+      readFlow: async () => ({
+        intent: 'sign_in',
+        returnTo: '/authorize?client_id=kilo-web',
+        connection: 'conn_expected',
+        organization: 'org_expected',
+        appOrganizationId: null,
+      }),
+      localSignInOwner: async () => 'existing-account-id',
+      completeFlow: async () => ({
+        outcome: 'sso_required',
+        returnTo: '/authorize?client_id=kilo-web',
+      }),
+    });
+    const response = await finishFlow(
+      new Request(`${ISSUER}/signin/sso/callback`, {
+        headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+      }),
+      methods,
+      'workos',
+      state,
+      async () => ({
+        status: 'ok',
+        identity: {
+          subject: 'prof_wrong',
+          email: 'member@sso.example.test',
+          emailProven: true,
+          workosConnectionId: 'conn_expected',
+          workosOrganizationId: 'org_expected',
+        },
+      })
+    );
+    expect(response.status).toBe(403);
+    const html = await response.text();
+    expect(html).not.toContain('action="/signin/sso/start"');
+  });
+
   it('resolves a missing local email owner only after finishResolvedEmail reports account_missing', async () => {
     const email = 'matched-user@example.test';
     const id = 'web-account-id';

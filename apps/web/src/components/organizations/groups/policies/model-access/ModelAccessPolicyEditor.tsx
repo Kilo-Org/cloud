@@ -14,6 +14,10 @@ import type {
   ProviderRow,
 } from '@/components/organizations/providers-and-models/providersAndModels.types';
 import { normalizeProviderIconUrl } from '@/components/organizations/providers-and-models/providerIconUrl';
+import {
+  providerLocations,
+  sortedCountries,
+} from '@/components/organizations/providers-and-models/ProviderCountry';
 import type { ProviderPolicyFilter } from '@/components/organizations/providers-and-models/useProvidersAndModelsAllowListsState';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -112,14 +116,10 @@ export function ModelAccessPolicyEditor({
       .sort((a, b) => a.providerDisplayName.localeCompare(b.providerDisplayName));
   }, [providers]);
 
-  const locationOptions = useMemo(() => {
-    const values = new Set<string>();
-    providerRows.forEach(row => {
-      if (row.headquarters) values.add(row.headquarters);
-      row.datacenters?.forEach(location => values.add(location));
-    });
-    return [...values].sort();
-  }, [providerRows]);
+  const locationOptions = useMemo(
+    () => sortedCountries(providerRows.flatMap(providerLocations)),
+    [providerRows]
+  );
 
   const filteredProviders = useMemo(() => {
     const search = providerSearch.trim().toLowerCase();
@@ -127,12 +127,7 @@ export function ModelAccessPolicyEditor({
       if (selectedProvidersOnly && !selectedProviders.has(row.providerSlug)) return false;
       if (trainsFilter !== 'all' && row.trains !== (trainsFilter === 'yes')) return false;
       if (retainsFilter !== 'all' && row.retainsPrompts !== (retainsFilter === 'yes')) return false;
-      if (
-        locations.length > 0 &&
-        ![row.headquarters, ...(row.datacenters ?? [])].some(
-          location => location && locations.includes(location)
-        )
-      )
+      if (locations.length > 0 && !providerLocations(row).some(code => locations.includes(code)))
         return false;
       return (
         !search ||

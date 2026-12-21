@@ -91,7 +91,11 @@ const committedEffects = new WeakMap<DrizzleTransaction, string[]>();
  */
 export async function withWebAuthorityWriter<T>(
   work: (tx: DrizzleTransaction) => Promise<T>,
-  { signal, database = db }: { signal?: AbortSignal; database?: typeof db } = {}
+  {
+    signal,
+    database = db,
+    awaitDelivery = false,
+  }: { signal?: AbortSignal; database?: typeof db; awaitDelivery?: boolean } = {}
 ): Promise<T> {
   const fenced = fencedWebAuthorityWriters();
   const copy = webAccountCopyEnabled();
@@ -118,14 +122,26 @@ export async function withWebAuthorityWriter<T>(
       // Invalidate any in-flight same-request auth reuse at the DB commit boundary.
       bumpBrowserSessionReadEpoch();
       if (attempt.operations.length > 0) {
-        // The outbox rows are committed and the cron drain backs delivery, so remote UTS latency
-        // must not stall this request. Keep a rejection handler so background failures never
-        // surface as unhandled rejections.
-        waitUntil(
-          pushCommittedWebAuthority(attempt.operations).catch(error =>
-            console.warn('[uts-web-authority] background committed effects delivery failed', error)
-          )
-        );
+        if (awaitDelivery) {
+          // Callers that immediately follow with a mirror settle (e.g. first-time WorkOS relink)
+          // await the bounded 2s push so queued effects clear before `settleMirror` checks
+          // `pending_authority`, avoiding a spurious 503 retry on first SSO login.
+          await pushCommittedWebAuthority(attempt.operations).catch(error =>
+            console.warn('[uts-web-authority] committed effects delivery failed', error)
+          );
+        } else {
+          // The outbox rows are committed and the cron drain backs delivery, so remote UTS latency
+          // must not stall this request. Keep a rejection handler so background failures never
+          // surface as unhandled rejections.
+          waitUntil(
+            pushCommittedWebAuthority(attempt.operations).catch(error =>
+              console.warn(
+                '[uts-web-authority] background committed effects delivery failed',
+                error
+              )
+            )
+          );
+        }
       }
       return attempt.value;
     }

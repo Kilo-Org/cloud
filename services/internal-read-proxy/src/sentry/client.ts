@@ -22,7 +22,7 @@ import {
 } from '../upstream';
 
 export const SENTRY_ORG = 'anaconda-nq';
-const SENTRY_API_BASE = 'https://sentry.io/api/0';
+export const SENTRY_API_BASE = 'https://sentry.io/api/0';
 const SENTRY_MAX_BYTES = 2 * 1024 * 1024;
 /** Upstream read cap for `full` issue events, whose payloads far exceed the projected response. */
 export const SENTRY_FULL_UPSTREAM_MAX_BYTES = 8 * 1024 * 1024;
@@ -43,7 +43,7 @@ export type SentryResponseMetadata = {
 /** Response key of an array route; its envelope is built in `pageMetadata` key order. */
 export type SentryArrayKey = 'projects' | 'issues' | 'events';
 
-function nextCursor(link: string | null): string | null {
+export function nextSentryCursor(link: string | null): string | null {
   if (link === null) return null;
   // Read only attributes of the same Link entry. The URL is never followed or returned.
   for (const match of link.matchAll(/<[^>]*>([^,]*)/g)) {
@@ -169,7 +169,9 @@ export async function connectSentry<Payload>(
       buildResult(parsed.data, {
         status: 'ok',
         durationMs: Date.now() - startedAt,
-        nextCursor: Array.isArray(parsed.data) ? nextCursor(response.headers.get('Link')) : null,
+        nextCursor: Array.isArray(parsed.data)
+          ? nextSentryCursor(response.headers.get('Link'))
+          : null,
       }),
       SENTRY_MAX_BYTES
     );
@@ -213,7 +215,7 @@ export async function connectSentryArray<Payload>(
       if (!Array.isArray(value)) {
         return encodeRouteOutput(UPSTREAM_UNAVAILABLE, SENTRY_MAX_BYTES);
       }
-      const cursor = nextCursor(response.headers.get('Link'));
+      const cursor = nextSentryCursor(response.headers.get('Link'));
       const prefixHead = '{"status":"ok","durationMs":';
       const prefixTail = `,"nextCursor":${JSON.stringify(cursor)},"rowCount":`;
       const mid = `,"${key}":[`;

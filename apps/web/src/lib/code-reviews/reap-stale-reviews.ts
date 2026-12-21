@@ -8,8 +8,11 @@ import { captureException } from '@sentry/nextjs';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { settleCodeReviewLedgerRowOn } from '@/lib/code-reviews/code-review-ledger';
-import { NON_TERMINAL_CODE_REVIEW_STATUSES } from '@/lib/code-reviews/dispatch/dispatch-constants';
-import { CRON_PENDING_CODE_REVIEW_MAX_AGE_HOURS } from '@/lib/code-reviews/dispatch/dispatch-constants';
+import {
+  codeReviewActivityTimestampSql,
+  CRON_PENDING_CODE_REVIEW_MAX_AGE_HOURS,
+  NON_TERMINAL_CODE_REVIEW_STATUSES,
+} from '@/lib/code-reviews/dispatch/dispatch-constants';
 import { closeReviewProviderGate } from '@/lib/code-reviews/provider-gate';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
@@ -75,10 +78,7 @@ export type ReapStaleReviewsSummary = {
 };
 
 /**
- * Reviews whose last sign of life is older than the reap threshold.
- *
- * The COALESCE mirrors the one the dispatcher uses for staleness, so a row that
- * was updated recently is not reaped purely because it was created long ago.
+ * Reviews older than the reap threshold by the shared review activity timestamp.
  *
  * Oldest first: with no notification attached to a reap, there is no freshness
  * window to protect, and the rows that have been spinning a provider-side check
@@ -87,11 +87,7 @@ export type ReapStaleReviewsSummary = {
 function staleReviewCondition() {
   return and(
     inArray(cloud_agent_code_reviews.status, [...NON_TERMINAL_CODE_REVIEW_STATUSES]),
-    sql`COALESCE(
-      ${cloud_agent_code_reviews.started_at},
-      ${cloud_agent_code_reviews.updated_at},
-      ${cloud_agent_code_reviews.created_at}
-    ) < now() - interval '${sql.raw(String(REAP_STALE_REVIEW_HOURS))} hours'`
+    sql`${codeReviewActivityTimestampSql()} < now() - interval '${sql.raw(String(REAP_STALE_REVIEW_HOURS))} hours'`
   );
 }
 

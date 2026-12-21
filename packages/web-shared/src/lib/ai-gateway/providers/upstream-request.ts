@@ -83,7 +83,6 @@ export const MIN_RETRY_BUDGET_MS = 30_000;
 const POOL_TIER_BY_PROVIDER_TYPE: Readonly<Record<ProviderType, UpstreamPoolTier>> = {
   openrouter: 'platform-primary',
   vercel: 'platform-secondary',
-  mistral: 'default',
   'openai-chatgpt': 'default',
   'claude-billing': 'default',
   'direct-byok': 'default',

@@ -7,7 +7,7 @@ import { openFactoryDatabase, type FactoryDatabase } from './database';
 import { hasFactoryGrant } from './grants';
 import { readFactoryInstructions } from './instructions';
 
-function factoryEnabled() {
+export function factoryEnabled() {
   return (
     process.env.FACTORY_ENABLED === 'true' &&
     (process.env.VERCEL !== '1' ||

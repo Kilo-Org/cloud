@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, getTableColumns } from 'drizzle-orm';
 import {
   cliSessions,
   sharedCliSessions,
@@ -12,6 +12,10 @@ import {
 } from '@kilocode/db/schema-types';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { deleteBlobsBatch } from '@/lib/r2/cli-sessions';
+import {
+  CLI_SESSION_BLOB_COLUMNS,
+  CLI_SESSION_BLOB_COLUMN_NAMES,
+} from '@/lib/cli-sessions/session-copies';
 import { handleCliV1Blobs } from '@/lib/user/deletion-queue/handlers/cli-v1';
 import type { DeletionHandlerContext } from '@/lib/user/deletion-queue/deletion-types';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -26,6 +30,17 @@ jest.mock('@/lib/r2/cli-sessions', () => ({
 const deleteBlobsBatchMock = jest.mocked(deleteBlobsBatch);
 
 describe('handleCliV1Blobs', () => {
+  it('keeps the canonical blob column mapping aligned with the schema', () => {
+    const schemaBlobColumns = Object.keys(getTableColumns(cliSessions))
+      .filter(column => column.endsWith('_blob_url'))
+      .sort();
+
+    expect([...CLI_SESSION_BLOB_COLUMN_NAMES].sort()).toEqual(schemaBlobColumns);
+    for (const column of CLI_SESSION_BLOB_COLUMN_NAMES) {
+      expect(column).toBe(`${CLI_SESSION_BLOB_COLUMNS[column]}_blob_url`);
+    }
+  });
+
   beforeEach(async () => {
     await cleanupDbForTest();
     deleteBlobsBatchMock.mockReset();

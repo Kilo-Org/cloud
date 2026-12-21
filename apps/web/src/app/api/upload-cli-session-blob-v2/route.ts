@@ -25,6 +25,7 @@ const BodySchema = z.object({
 export async function POST(request: NextRequest) {
   const { user, authFailedResponse } = await getUserFromAuth({
     adminOnly: false,
+    requestPathname: '/api/upload-cli-session-blob-v2',
     uts: { scope: KILO_API_UTS_SCOPES.sessionsWrite },
   });
   if (authFailedResponse) return authFailedResponse;

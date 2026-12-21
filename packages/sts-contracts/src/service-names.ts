@@ -245,6 +245,10 @@ export const STS_INTERNAL_READ_PROXY_PYLON_READ = stsScope(
   INTERNAL_READ_PROXY_AUDIENCE,
   'pylon.read'
 );
+export const STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ = stsScope(
+  INTERNAL_READ_PROXY_AUDIENCE,
+  'perf-profile.read'
+);
 
 export const STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ = stsScope(
   'web',

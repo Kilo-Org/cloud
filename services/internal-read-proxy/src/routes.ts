@@ -21,6 +21,7 @@ import {
 } from './db/query';
 import { analyzeSingleStatementSql, type AnalyzedSql } from './db/sql-sanitize';
 import type { Env } from './env';
+import { perfProfileRoutes } from './perf-profile/routes';
 import { posthogRoutes } from './posthog/routes';
 import { r2Routes } from './r2/routes';
 import { pylonRoutes } from './pylon/routes';
@@ -272,6 +273,7 @@ const ROUTES: ReadonlyMap<string, ProxyRoute> = new Map<string, ProxyRoute>([
   ...billingRoutes(defineRoute),
   ...posthogRoutes(defineRoute),
   ...pylonRoutes(defineRoute),
+  ...perfProfileRoutes(defineRoute),
 ]);
 
 /** The data-plane route registered at exactly `pathname`. */

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import * as schema from '@kilocode/db/schema';
-import { db, pool, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db, pool, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { drizzle } from 'drizzle-orm/node-postgres';
 
 const {
@@ -651,48 +651,117 @@ describe('named organization policy storage', () => {
   });
 
   it('does not mix revision or memberships with a concurrent link change', async () => {
-    const access = await createOrganization();
-    const { organizationId } = access;
-    await enableFor(organizationId);
-    const scope = await createGroup(organizationId, 'Concurrent group');
-    const { result: policy } = await createNamedOrganizationPolicy(access, {
-      ...agentPermissions,
-      name: 'Linked policy',
+    const seedConcurrentFixture = async () => {
+      const access = await createOrganization();
+      const { organizationId } = access;
+      await enableFor(organizationId);
+      const scope = await createGroup(organizationId, 'Concurrent group');
+      const { result: policy } = await createNamedOrganizationPolicy(access, {
+        ...agentPermissions,
+        name: 'Linked policy',
+      });
+      const { policyRevision } = await setNamedOrganizationPolicyLink(access, {
+        scope,
+        kind: 'agent_permissions',
+        policyId: policy.id,
+      });
+      await db.insert(organization_group_memberships).values({
+        organization_id: organizationId,
+        group_id: scope.groupId,
+        kilo_user_id: member,
+      });
+      return { organizationId, scope, policyRevision };
+    };
+    type ConcurrentFixture = {
+      organizationId: string;
+      scope: { type: 'group'; groupId: string };
+      policyRevision: number;
+    };
+    const startWriter = (
+      fixture: ConcurrentFixture,
+      lockMode: 'ROW EXCLUSIVE' | 'ACCESS EXCLUSIVE'
+    ) => {
+      const hold = Promise.withResolvers<number>();
+      const release = Promise.withResolvers<void>();
+      const writer = db.transaction(async tx => {
+        if (lockMode === 'ROW EXCLUSIVE') {
+          await tx.execute(
+            sql`LOCK TABLE ${organization_group_policy_links} IN ROW EXCLUSIVE MODE`
+          );
+        } else {
+          await tx.execute(
+            sql`LOCK TABLE ${organization_group_policy_links} IN ACCESS EXCLUSIVE MODE`
+          );
+        }
+        await tx
+          .delete(organization_group_policy_links)
+          .where(eq(organization_group_policy_links.group_id, fixture.scope.groupId));
+        await tx
+          .delete(organization_group_memberships)
+          .where(eq(organization_group_memberships.group_id, fixture.scope.groupId));
+        await tx
+          .update(organization_group_policy_settings)
+          .set({ policy_revision: fixture.policyRevision + 1 })
+          .where(eq(organization_group_policy_settings.organization_id, fixture.organizationId));
+        const result = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+        hold.resolve(result.rows[0].pid);
+        await release.promise;
+      });
+      return { hold, release, writer };
+    };
+    const preCommitEnvelope = (fixture: ConcurrentFixture) => ({
+      schema_version: 2,
+      organization_id: fixture.organizationId,
+      managed: true,
+      revision: fixture.policyRevision,
+      max_age_seconds: 300,
+      policy: {
+        agent_permissions: { layers: [{ schema_version: 2, ...agentPermissions.document }] },
+      },
     });
-    const { policyRevision } = await setNamedOrganizationPolicyLink(access, {
-      scope,
-      kind: 'agent_permissions',
-      policyId: policy.id,
+    const postCommitEnvelope = (fixture: ConcurrentFixture) => ({
+      schema_version: 2,
+      organization_id: fixture.organizationId,
+      managed: true,
+      revision: fixture.policyRevision + 1,
+      max_age_seconds: 300,
+      policy: {},
     });
-    await db
-      .insert(organization_group_memberships)
-      .values({ organization_id: organizationId, group_id: scope.groupId, kilo_user_id: member });
-    const hold = Promise.withResolvers<number>();
-    const release = Promise.withResolvers<void>();
-    const writer = db.transaction(async tx => {
-      await tx.execute(sql`LOCK TABLE ${organization_group_policy_links} IN ACCESS EXCLUSIVE MODE`);
-      await tx
-        .delete(organization_group_policy_links)
-        .where(eq(organization_group_policy_links.group_id, scope.groupId));
-      await tx
-        .delete(organization_group_memberships)
-        .where(eq(organization_group_memberships.group_id, scope.groupId));
-      await tx
-        .update(organization_group_policy_settings)
-        .set({ policy_revision: policyRevision + 1 })
-        .where(eq(organization_group_policy_settings.organization_id, organizationId));
-      const result = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
-      hold.resolve(result.rows[0].pid);
-      await release.promise;
-    });
-    const holderPid = await Promise.race([
-      hold.promise,
-      writer.then(() => {
+
+    const compatibleFixture = await seedConcurrentFixture();
+    const compatibleInput = {
+      organizationId: compatibleFixture.organizationId,
+      kiloUserId: member,
+    };
+    const compatibleWriter = startWriter(compatibleFixture, 'ROW EXCLUSIVE');
+    await Promise.race([
+      compatibleWriter.hold.promise,
+      compatibleWriter.writer.then(() => {
         throw new Error('Writer finished before holding lock.');
       }),
     ]);
-    const input = { organizationId, kiloUserId: member };
-    const reading = getNamedPolicyV2MemberSnapshot(input);
+    try {
+      await expect(getNamedPolicyV2MemberSnapshot(compatibleInput)).resolves.toEqual(
+        preCommitEnvelope(compatibleFixture)
+      );
+    } finally {
+      compatibleWriter.release.resolve();
+      await compatibleWriter.writer;
+    }
+    await expect(getNamedPolicyV2MemberSnapshot(compatibleInput)).resolves.toEqual(
+      postCommitEnvelope(compatibleFixture)
+    );
+
+    const exclusiveFixture = await seedConcurrentFixture();
+    const exclusiveInput = { organizationId: exclusiveFixture.organizationId, kiloUserId: member };
+    const exclusiveWriter = startWriter(exclusiveFixture, 'ACCESS EXCLUSIVE');
+    const holderPid = await Promise.race([
+      exclusiveWriter.hold.promise,
+      exclusiveWriter.writer.then(() => {
+        throw new Error('Writer finished before holding lock.');
+      }),
+    ]);
+    const reading = getNamedPolicyV2MemberSnapshot(exclusiveInput);
     try {
       let blocked = false;
       for (let i = 0; i < 2000 && !blocked; i++) {
@@ -704,28 +773,13 @@ describe('named organization policy storage', () => {
       }
       expect(blocked).toBe(true);
     } finally {
-      release.resolve();
-      await writer;
-      await reading;
+      exclusiveWriter.release.resolve();
+      await exclusiveWriter.writer;
     }
-    await expect(reading).resolves.toEqual({
-      schema_version: 2,
-      organization_id: organizationId,
-      managed: true,
-      revision: policyRevision,
-      max_age_seconds: 300,
-      policy: {
-        agent_permissions: { layers: [{ schema_version: 2, ...agentPermissions.document }] },
-      },
-    });
-    await expect(getNamedPolicyV2MemberSnapshot(input)).resolves.toEqual({
-      schema_version: 2,
-      organization_id: organizationId,
-      managed: true,
-      revision: policyRevision + 1,
-      max_age_seconds: 300,
-      policy: {},
-    });
+    await expect(reading).resolves.toEqual(postCommitEnvelope(exclusiveFixture));
+    await expect(getNamedPolicyV2MemberSnapshot(exclusiveInput)).resolves.toEqual(
+      postCommitEnvelope(exclusiveFixture)
+    );
   }, 20_000);
 });
 
@@ -791,7 +845,7 @@ describe('named policy v2 member snapshot', () => {
     await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
   });
 
-  it('issues combined snapshot queries for managed members and single-query outcomes otherwise', async () => {
+  it('resolves member snapshot in a single primary snapshot statement without transaction control', async () => {
     const { organizationId } = await createOrganization();
     await enableFor(organizationId);
     const [policy] = await seedPolicies(organizationId, {
@@ -802,57 +856,87 @@ describe('named policy v2 member snapshot', () => {
     await db.insert(organization_default_policy_links).values(policyLink(policy));
     await db.insert(organization_group_policy_links).values({ ...policyLink(policy), ...group });
 
-    const captureSnapshotSelects = async (params: {
-      organizationId: string;
-      kiloUserId: string;
-    }) => {
+    const captureSnapshot = async (params: { organizationId: string; kiloUserId: string }) => {
       const statements: string[] = [];
-      const countingDb = drizzle(pool, {
-        schema,
-        logger: { logQuery: query => statements.push(query) },
-      });
-      const capture = (callback: (tx: DrizzleTransaction) => Promise<unknown>, config?: unknown) =>
-        countingDb.transaction(callback as never, config as never);
-      const transaction = jest.spyOn(db, 'transaction').mockImplementation(capture as never);
+      const original = Client.prototype.query as unknown as (
+        this: InstanceType<typeof Client>,
+        ...args: unknown[]
+      ) => unknown;
+      const recordingQuery = function (
+        this: InstanceType<typeof Client>,
+        ...args: unknown[]
+      ): unknown {
+        const [config] = args;
+        if (typeof config === 'string') statements.push(config);
+        else if (config && typeof config === 'object' && 'text' in config) {
+          if (typeof config.text === 'string') statements.push(config.text);
+        }
+        return original.apply(this, args);
+      };
+      const spy = jest
+        .spyOn(Client.prototype, 'query')
+        .mockImplementation(recordingQuery as unknown as typeof Client.prototype.query);
       let error: unknown;
+      let result: unknown;
       try {
-        await getNamedPolicyV2MemberSnapshot(params);
+        result = await getNamedPolicyV2MemberSnapshot(params);
       } catch (caught) {
         error = caught;
       } finally {
-        transaction.mockRestore();
+        spy.mockRestore();
       }
+      const normalized = statements.map(statement => statement.trim().toLowerCase());
       return {
-        selects: statements.filter(statement => statement.trimStart().startsWith('select')),
+        result,
         error,
+        statements: normalized,
+        transactionControl: normalized.filter(statement =>
+          /^(begin|commit|rollback)\b/.test(statement)
+        ),
       };
     };
 
-    const managed = await captureSnapshotSelects({ organizationId, kiloUserId: member });
+    const managed = await captureSnapshot({ organizationId, kiloUserId: member });
     expect(managed.error).toBeUndefined();
-    expect(managed.selects).toHaveLength(2);
-    expect(managed.selects[0]).toContain('organization_group_policy_settings');
-    expect(managed.selects[0]).toContain('ai_gateway_config');
-    expect(managed.selects[1]).toContain('union');
-    expect(managed.selects[1]).toContain('left join');
-    expect(managed.selects[1]).toContain('organization_named_policies');
+    expect(managed.statements).toHaveLength(1);
+    expect(managed.transactionControl).toEqual([]);
+    expect(managed.statements[0]).toContain('organization_group_policy_settings');
+    expect(managed.statements[0]).toContain('ai_gateway_config');
+    expect(managed.statements[0]).toContain('union');
+    expect(managed.statements[0]).toContain('organization_named_policies');
+    expect(managed.result).toEqual({
+      ...managedEnvelope(organizationId),
+      policy: {
+        agent_permissions: { layers: [{ schema_version: 2, ...agentPermissions.document }] },
+      },
+    });
 
     const { organizationId: unmanagedOrganizationId } = await createOrganization('teams');
-    const unmanaged = await captureSnapshotSelects({
+    const unmanaged = await captureSnapshot({
       organizationId: unmanagedOrganizationId,
       kiloUserId: member,
     });
     expect(unmanaged.error).toBeUndefined();
-    expect(unmanaged.selects).toHaveLength(1);
-    expect(unmanaged.selects[0]).not.toContain('organization_named_policies');
+    expect(unmanaged.statements).toHaveLength(1);
+    expect(unmanaged.transactionControl).toEqual([]);
+    expect(unmanaged.result).toEqual({
+      schema_version: 1,
+      organization_id: unmanagedOrganizationId,
+      revision: 0,
+      managed: false,
+      max_age_seconds: 300,
+      policy: {},
+    });
 
-    const unauthorized = await captureSnapshotSelects({
+    const unauthorized = await captureSnapshot({
       organizationId,
       kiloUserId: 'missing-snapshot-member',
     });
+    expect(unauthorized.result).toBeUndefined();
     expect(unauthorized.error).toBeInstanceOf(TRPCError);
     expect(unauthorized.error).toMatchObject({ code: 'UNAUTHORIZED' });
-    expect(unauthorized.selects).toHaveLength(1);
+    expect(unauthorized.statements).toHaveLength(1);
+    expect(unauthorized.transactionControl).toEqual([]);
   });
 
   it('reports diagnostics from default and group links with parsed policy metadata and lock state', async () => {

@@ -19,6 +19,7 @@ scopes:
   - internal-read-proxy:sentry.read
   - internal-read-proxy:posthog.read
   - internal-read-proxy:pylon.read
+  - internal-read-proxy:perf-profile.read
 
 # Three disjoint single-repo entries so STS mechanically requires `repositories` in every request
 # and never mints a multi-repo token.

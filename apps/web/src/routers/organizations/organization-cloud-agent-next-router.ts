@@ -168,7 +168,10 @@ import {
   WORKER_CALL_REPLAY_DEADLINE_MS,
   type WorkerCallBudget,
 } from '@/lib/cloud-agent-next/worker-call-scope';
-import { WORKER_SESSION_NOT_FOUND_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  readCloudAgentErrorFields,
+  WORKER_SESSION_NOT_FOUND_MESSAGE,
+} from '@kilocode/app-shared/cloud-agent-error';
 import { observeArtifactPathRefusal } from '@kilocode/web-shared/lib/trpc/artifact-path-refusal';
 import {
   passiveSessionReadTrpcError,
@@ -189,6 +192,23 @@ const WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE =
   'Workspace artifacts are temporarily unavailable. Try again.';
 const WORKSPACE_ARTIFACT_NOT_FOUND_MESSAGE = 'Workspace artifact not found';
 const SESSION_NOT_FOUND_MESSAGE = WORKER_SESSION_NOT_FOUND_MESSAGE;
+const SESSION_ACCESS_DENIED_MESSAGE = 'Session access denied';
+
+/**
+ * The fixed 403 for an ordinary organization read the Worker refused, or
+ * undefined for any other failure. Delegated authority keeps its existing
+ * handling, and the Worker's own message never reaches the client.
+ */
+function organizationWorkerForbiddenError(
+  error: unknown,
+  delegated: boolean
+): TRPCError | undefined {
+  if (delegated || !(error instanceof TRPCClientError)) return undefined;
+  const { code, httpStatus } = readCloudAgentErrorFields(error);
+  if (code !== 'FORBIDDEN' || httpStatus !== 403) return undefined;
+  return new TRPCError({ code: 'FORBIDDEN', message: SESSION_ACCESS_DENIED_MESSAGE, cause: error });
+}
+
 const BRANCH_LISTING_UNAVAILABLE_MESSAGE = 'Repository branches took too long to load. Try again.';
 const GITLAB_PROJECT_VALIDATION_UNAVAILABLE_MESSAGE =
   'GitLab is temporarily unavailable or rate limiting requests. Try again in a moment.';
@@ -992,7 +1012,13 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         input.organizationId
       );
       const client = createCloudAgentNextClient(authToken);
-      return await client.getWorktreeChanges(input.cloudAgentSessionId);
+      try {
+        return await client.getWorktreeChanges(input.cloudAgentSessionId);
+      } catch (error) {
+        throw (
+          organizationWorkerForbiddenError(error, ctx.cloudAgentAuthority !== undefined) ?? error
+        );
+      }
     }),
 
   refreshWorktreeChanges: organizationMemberProcedure
@@ -1123,6 +1149,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         );
       } catch (error) {
         throw (
+          organizationWorkerForbiddenError(error, ctx.cloudAgentAuthority !== undefined) ??
           sessionReadNotRegisteredError(error, WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE, {
             path: ctx.trpcPath,
             startedAt: readStartedAt,
@@ -1768,6 +1795,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         });
       } catch (error) {
         throw (
+          organizationWorkerForbiddenError(error, ctx.cloudAgentAuthority !== undefined) ??
           sessionReadTrpcError(
             error,
             {
@@ -1775,7 +1803,8 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
               unavailable: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
             },
             { path: ctx.trpcPath, startedAt: readStartedAt }
-          ) ?? error
+          ) ??
+          error
         );
       }
     }),
@@ -1823,10 +1852,12 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
         };
         throw (
+          organizationWorkerForbiddenError(error, ctx.cloudAgentAuthority !== undefined) ??
           passiveSessionReadTrpcError(error, messages, {
             path: ctx.trpcPath,
             startedAt: readStartedAt,
-          }) ?? error
+          }) ??
+          error
         );
       }
     }),
@@ -1874,10 +1905,12 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
         };
         throw (
+          organizationWorkerForbiddenError(error, ctx.cloudAgentAuthority !== undefined) ??
           passiveSessionReadTrpcError(error, messages, {
             path: ctx.trpcPath,
             startedAt: readStartedAt,
-          }) ?? error
+          }) ??
+          error
         );
       }
     }),
@@ -1935,6 +1968,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         });
       } catch (error) {
         throw (
+          organizationWorkerForbiddenError(error, ctx.cloudAgentAuthority !== undefined) ??
           sessionReadTrpcError(
             error,
             {
@@ -1942,7 +1976,8 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
               unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
             },
             { path: ctx.trpcPath, startedAt: readStartedAt }
-          ) ?? error
+          ) ??
+          error
         );
       }
     }),

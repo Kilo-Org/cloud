@@ -116,6 +116,8 @@ import {
   user_sign_in_contexts,
   auto_top_up_configs,
   auto_routing_custom_routers,
+  manual_request_labels,
+  manual_request_label_attempts,
   platform_integrations,
   platform_oauth_credentials,
   platform_access_token_credentials,
@@ -795,7 +797,7 @@ export type MailboxProofQuarantine = {
 };
 
 /** Reads the UTS mailbox-proof quarantine state the settlement paths enforce. */
-async function readMailboxProofQuarantine(
+export async function readMailboxProofQuarantine(
   executor: typeof db | DrizzleTransaction,
   userId: string
 ): Promise<MailboxProofQuarantine> {
@@ -2268,6 +2270,7 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  *   slack_bot_requests, bot_requests,
  *   cloud_agent_code_reviews, review memory feedback/proposals,
  *   device_auth_requests, auto_top_up_configs, auto_routing_custom_routers,
+ *   manual_request_labels, manual_request_label_attempts,
  *   user_github_app_tokens, kiloclaw_instances/inbound_email_aliases/access_codes,
  *   kilo_pass_scheduled_changes, coding_plan_availability_intents,
  *   user_notification_preferences)
@@ -3004,6 +3007,12 @@ export async function anonymizeCloudUserData(
   await tx
     .delete(auto_routing_custom_routers)
     .where(eq(auto_routing_custom_routers.owned_by_user_id, userId));
+  await tx
+    .delete(manual_request_label_attempts)
+    .where(eq(manual_request_label_attempts.user_numeric_id, user.user_numeric_id));
+  await tx
+    .delete(manual_request_labels)
+    .where(eq(manual_request_labels.user_numeric_id, user.user_numeric_id));
   await tx.delete(kiloclaw_access_codes).where(eq(kiloclaw_access_codes.kilo_user_id, userId));
   await tx
     .update(kiloclaw_cli_runs)

@@ -188,7 +188,6 @@ function generateGatewayOpenApiDocument() {
     tags: [
       { name: 'Inference', description: 'Chat, responses, messages, and Gemini inference.' },
       { name: 'Embeddings', description: 'Embedding inference and models.' },
-      { name: 'Completions', description: 'Fill-in-the-middle completions.' },
       { name: 'Audio', description: 'Audio transcription and transcription models.' },
       { name: 'SystemOne', description: 'SystemOne prompt classification endpoint.' },
       { name: 'Models', description: 'Model catalog, providers, endpoints, and validation.' },
@@ -430,36 +429,6 @@ function generateGatewayOpenApiDocument() {
                 additionalProperties: true,
               },
             },
-            usage: { type: 'object', additionalProperties: true },
-          },
-          additionalProperties: true,
-        },
-        FimCompletionRequest: {
-          type: 'object',
-          required: ['model', 'prompt', 'max_tokens'],
-          properties: {
-            model: { type: 'string' },
-            prompt: { type: 'string' },
-            suffix: { type: 'string' },
-            max_tokens: {
-              type: 'integer',
-              minimum: 1,
-              maximum: 1000,
-              description:
-                'Maximum number of tokens to generate. Required, and must be at most 1000; requests missing it or exceeding 1000 return 503.',
-            },
-            min_tokens: { type: 'integer' },
-            stop: { type: 'array', items: { type: 'string' } },
-            stream: { type: 'boolean' },
-          },
-          additionalProperties: true,
-        },
-        FimCompletionResponse: {
-          type: 'object',
-          properties: {
-            id: { type: 'string' },
-            object: { type: 'string' },
-            choices: { type: 'array', items: { type: 'object', additionalProperties: true } },
             usage: { type: 'object', additionalProperties: true },
           },
           additionalProperties: true,
@@ -1510,43 +1479,6 @@ function generateGatewayOpenApiDocument() {
           },
         },
       },
-      '/api/v1/fim/completions': {
-        post: {
-          operationId: 'createFimCompletion',
-          tags: ['Completions'],
-          summary: 'Create a fill-in-the-middle completion',
-          description: 'Fill-in-the-middle completions endpoint.',
-          security: bearerSecurity,
-          requestBody: {
-            required: true,
-            content: {
-              'application/json': { schema: schemaRef('FimCompletionRequest') },
-            },
-          },
-          responses: {
-            '200': {
-              description: 'FIM completion JSON or server-sent event stream.',
-              content: {
-                'application/json': { schema: schemaRef('FimCompletionResponse') },
-                'text/event-stream': {
-                  schema: { type: 'string', description: 'Server-sent event stream.' },
-                },
-              },
-            },
-            ...errorResponses(
-              'BadRequest',
-              'Unauthorized',
-              'PaymentRequired',
-              'Forbidden',
-              'NotFound',
-              'TooManyRequests',
-              'InternalError',
-              'BadGateway',
-              'ServiceUnavailable'
-            ),
-          },
-        },
-      },
       '/api/v1/audio/transcriptions': {
         post: {
           operationId: 'createAudioTranscription',
@@ -1947,10 +1879,6 @@ function generateGatewayOpenApiDocument() {
           'getAudioTranscriptionsOAuthProtectedResourceMetadata',
           'Get RFC 9728 protected-resource metadata for audio transcriptions'
         ),
-      '/.well-known/oauth-protected-resource/api/v1/fim/completions': oauthEndpointMetadataPath(
-        'getFimCompletionsOAuthProtectedResourceMetadata',
-        'Get RFC 9728 protected-resource metadata for FIM completions'
-      ),
       '/.well-known/oauth-protected-resource/api/v1/systemone': oauthEndpointMetadataPath(
         'getSystemOneOAuthProtectedResourceMetadata',
         'Get RFC 9728 protected-resource metadata for SystemOne'

@@ -104,7 +104,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { findVercelOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/find-vercel-only-models';
 import { isAutoSmallFreeModel } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
-import { CODESTRAL_FIM_MODEL_ID } from '@kilocode/web-shared/lib/ai-gateway/supported-fim-models';
 import type { NonChatVercelModelType } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
 import { getKiloEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
 import {
@@ -123,7 +122,7 @@ import {
   offersCatalogMode,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { isByokPrivateProvidersEnabled } from '@/lib/byok/private-provider-feature';
-import { ADD_BYOK_PROVIDERS, getByokProviderDisplayName } from '@/lib/byok/provider-names';
+import { BYOK_PROVIDERS, getByokProviderDisplayName } from '@/lib/byok/provider-names';
 import { sortByokKeysInRouteOrder } from '@kilocode/web-shared/lib/ai-gateway/byok/route-order';
 import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
 import {
@@ -207,12 +206,6 @@ function testResultWithLegacyCopy(
         ...result,
         success: false,
         message: 'API key test failed: the stored key could not be read. Try again later.',
-      };
-    case 'deprecated-provider':
-      return {
-        ...result,
-        success: false,
-        message: 'Codestral is deprecated and its API key can no longer be tested.',
       };
     case 'rejected':
       return {
@@ -573,10 +566,7 @@ async function fetchSupportedModels(): Promise<ModelsByProvider> {
     );
   }
 
-  const result: ModelsByProvider = {
-    codestral: [{ id: CODESTRAL_FIM_MODEL_ID, name: 'Codestral', costTracking: true }],
-    mistral: [{ id: CODESTRAL_FIM_MODEL_ID, name: 'Codestral, FIM', costTracking: true }],
-  };
+  const result: ModelsByProvider = {};
 
   // OpenRouter and Vercel report costs, including for provider keys routed through Vercel.
   const addSupportedModel = (providerId: string, { id, name }: { id: string; name: string }) => {
@@ -763,7 +753,7 @@ export const byokRouter = createTRPCRouter({
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
-      return [...ADD_BYOK_PROVIDERS];
+      return [...BYOK_PROVIDERS];
     }),
 
   /**
@@ -1374,13 +1364,6 @@ export const byokRouter = createTRPCRouter({
           });
           return testResultWithLegacyCopy({ outcome: 'failed' });
         }
-      }
-
-      // Codestral is deprecated and its key only authenticates against codestral.mistral.ai,
-      // which the gateway test path below cannot reach (it routes codestral to api.mistral.ai).
-      // Decline to test it rather than returning a misleading failure for a still-valid key.
-      if (decryptedKey.providerId === 'codestral') {
-        return testResultWithLegacyCopy({ outcome: 'deprecated-provider' });
       }
 
       const platformCredentialUnavailable = new Error('Gateway platform credential is unavailable');

@@ -149,6 +149,12 @@ export const SERVED_AUTO_MODEL_IDS: readonly string[] = [
   ORG_AUTO_MODEL.id,
 ];
 
+const isAutoEfficientModel = (id: string | null) =>
+  id === KILO_AUTO_EFFICIENT_MODEL.id || id === KILO_AUTO_BALANCED_MODEL.id;
+
+export const autoModelTier = (id: string | null): 'efficient' | 'frontier' | null =>
+  id === KILO_AUTO_FRONTIER_MODEL.id ? 'frontier' : isAutoEfficientModel(id) ? 'efficient' : null;
+
 export function customRouterAutoModel(router: {
   scope: OwnerType;
   slug: string;

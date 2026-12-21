@@ -2,13 +2,39 @@ import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { NextRequest, NextResponse } from 'next/server';
 import { POST } from './route';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import type * as DrizzleModule from '@kilocode/web-shared/lib/drizzle';
+import { signTestApiToken } from '@kilocode/web-shared/tests/helpers/api-token.helper';
+import { KILO_TOKEN_MAX_LIFETIME_SECONDS } from '@kilocode/worker-utils/kilo-token';
 import { kilocode_users, cliSessions } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import type * as AuthModule from '@kilocode/web-shared/lib/user/server';
 import type * as CliSessionsModule from '@/lib/r2/cli-sessions';
 import { generateSignedUploadUrl } from '@/lib/r2/cli-sessions';
 import { eq } from 'drizzle-orm';
+
+const mockHeaders = jest.fn<Promise<Headers>, []>();
+jest.mock('next/headers', () => ({ headers: () => mockHeaders(), cookies: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => {
+  const actual = jest.requireActual<typeof DrizzleModule>('@kilocode/web-shared/lib/drizzle');
+  const query = {
+    ...actual.readDb.query,
+    kilocode_users: {
+      findFirst: async () => {
+        throw new Error('Replica account read unavailable');
+      },
+    },
+  };
+  return {
+    ...actual,
+    readDb: new Proxy(actual.readDb, {
+      get(target, property) {
+        return property === 'query' ? query : Reflect.get(target, property, target);
+      },
+    }),
+  };
+});
 
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@/lib/r2/cli-sessions', () => ({
@@ -425,12 +451,14 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
     expect(unchangedSession.task_metadata_blob_url).toBeNull();
   });
 
-  test('returns 200 with signed_url when successful', async () => {
-    const user = await insertTestUser();
-    mockedGetUserFromAuth.mockResolvedValue({
-      user,
-      authFailedResponse: null,
+  test('signs and persists an owned upload with a legacy bearer and no replica account read', async () => {
+    const user = await insertTestUser({ api_token_pepper: 'current' });
+    const token = signTestApiToken(user, undefined, {
+      expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS,
     });
+    mockHeaders.mockResolvedValueOnce(new Headers({ authorization: `Bearer ${token}` }));
+    const auth = jest.requireActual<typeof AuthModule>('@kilocode/web-shared/lib/user/server');
+    mockedGetUserFromAuth.mockImplementationOnce(auth.getUserFromAuth);
 
     const [session] = await db
       .insert(cliSessions)

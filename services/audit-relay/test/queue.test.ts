@@ -1351,6 +1351,7 @@ describe('audit-relay direct hot path', () => {
       'analytics-engine',
       'pylon',
       'posthog',
+      'perf-profile',
     ] as const;
     for (const [index, service] of services.entries()) {
       const ledgerBatch: AuditBatch = {

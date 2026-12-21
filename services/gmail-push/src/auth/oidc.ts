@@ -35,6 +35,7 @@ export async function verifyOidcToken(
     const { payload } = await jwtVerify(token, getJwks(), {
       issuer: GOOGLE_ISSUER,
       audience: expectedAudience,
+      algorithms: ['RS256'],
     });
 
     const email = payload.email as string | undefined;

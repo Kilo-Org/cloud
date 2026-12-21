@@ -202,6 +202,66 @@ describe('withWebAuthorityWriter', () => {
     expect(pushCommittedWebAuthority).not.toHaveBeenCalled();
     expect(waitUntil).not.toHaveBeenCalled();
   });
+
+  it('awaits pushCommittedWebAuthority before resolving when awaitDelivery is true', async () => {
+    let delivered = false;
+    let settled = false;
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    jest.mocked(pushCommittedWebAuthority).mockImplementation(async () => {
+      started.resolve();
+      await gate.promise;
+      delivered = true;
+    });
+    const { database } = enqueueingTransactor();
+
+    const pending = withWebAuthorityWriter(
+      async tx => {
+        await enqueueUserAuthorities(tx, [event]);
+        return 'committed';
+      },
+      { database, awaitDelivery: true }
+    ).then(value => {
+      settled = true;
+      return value;
+    });
+
+    await started.promise;
+    const turn = Promise.withResolvers<void>();
+    setImmediate(turn.resolve);
+    await turn.promise;
+    expect(settled).toBe(false);
+    expect(delivered).toBe(false);
+    expect(waitUntil).not.toHaveBeenCalled();
+
+    gate.resolve();
+    await expect(pending).resolves.toBe('committed');
+    expect(settled).toBe(true);
+    expect(delivered).toBe(true);
+    expect(pushCommittedWebAuthority).toHaveBeenCalledWith(['op-1']);
+  });
+
+  it('logs a warning instead of throwing when awaitDelivery fails', async () => {
+    const warning = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    jest.mocked(pushCommittedWebAuthority).mockRejectedValue(new Error('UTS unavailable'));
+    const { database } = enqueueingTransactor();
+
+    await expect(
+      withWebAuthorityWriter(
+        async tx => {
+          await enqueueUserAuthorities(tx, [event]);
+          return 'committed';
+        },
+        { database, awaitDelivery: true }
+      )
+    ).resolves.toBe('committed');
+
+    expect(waitUntil).not.toHaveBeenCalled();
+    expect(warning).toHaveBeenCalledWith(
+      '[uts-web-authority] committed effects delivery failed',
+      expect.any(Error)
+    );
+  });
 });
 
 describe('readAuthoritySourceVersion', () => {

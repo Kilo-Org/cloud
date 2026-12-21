@@ -65,7 +65,7 @@ export const MAX_KILO_SDK_HISTORY_MATERIALIZATION_BYTES = 8 * 1024 * 1024;
 export const MAX_KILO_SDK_SESSION_SNAPSHOT_BYTES = 8 * 1024 * 1024;
 export const KILO_SDK_HISTORY_CANDIDATE_OVERHEAD_BYTES = 256;
 const KILO_SDK_HISTORY_ENUMERATION_BATCH_SIZE = 64;
-const COMPACT_INLINE_PART_MAX_BYTES = 1024;
+const COMPACT_INLINE_MAX_BYTES = 1024;
 // Bound cold positive-limit scans to two SQLite batches before failing unsafe continuation.
 export const KILO_SDK_HISTORY_BOUNDED_MESSAGE_SCAN_ROW_WORK_CAP =
   2 * KILO_SDK_HISTORY_ENUMERATION_BATCH_SIZE;
@@ -534,12 +534,21 @@ async function enumerateBoundedKiloSdkMessageInfos(
   // page returns resumes ordinary paging.
   const cursorRowId = before === undefined ? undefined : messageRowIdForCursor(db, before);
   let scanBeforeRowId = cursorRowId;
+  let compactInlineEligible = true;
   while (
     pageNewestFirst.length < limit &&
     consumedRowCount < KILO_SDK_HISTORY_BOUNDED_MESSAGE_SCAN_ROW_WORK_CAP
   ) {
     const pageRows = db
-      .select({ id: ingestItems.id, item_id: ingestItems.item_id })
+      .select({
+        id: ingestItems.id,
+        item_id: ingestItems.item_id,
+        compact_item_data: compactInlineEligible
+          ? sql<
+              string | null
+            >`CASE WHEN ${ingestItems.item_data_r2_key} IS NULL AND length(CAST(${ingestItems.item_data} AS BLOB)) <= ${COMPACT_INLINE_MAX_BYTES} THEN ${ingestItems.item_data} END`
+          : sql<string | null>`NULL`,
+      })
       .from(ingestItems)
       .where(
         and(
@@ -563,13 +572,26 @@ async function enumerateBoundedKiloSdkMessageInfos(
       if (!storageIdentity) {
         return { kind: 'invalid_data' };
       }
+      const compactItemData =
+        compactInlineEligible && row.compact_item_data !== null ? row.compact_item_data : null;
+      let compactItemDataConsumed = false;
+      let awaitedExternalIo = false;
       const materialized = await readKiloSdkHistoryCandidate(
         row.id,
-        rowId => readItemReference(db, rowId),
+        rowId => {
+          if (compactItemData !== null && !compactItemDataConsumed) {
+            compactItemDataConsumed = true;
+            return { item_data: compactItemData, item_data_r2_key: null };
+          }
+          const reference = readItemReference(db, rowId);
+          if (reference?.item_data_r2_key) awaitedExternalIo = true;
+          return reference;
+        },
         r2,
         budget,
         'message_scan'
       );
+      if (awaitedExternalIo) compactInlineEligible = false;
       if (materialized.kind === 'too_large') {
         if (pageNewestFirst.length === 0) {
           return materialized;
@@ -829,7 +851,7 @@ async function hydrateKiloSdkMessageParts(
           compact_item_data: compactInlineEligible
             ? sql<
                 string | null
-              >`CASE WHEN ${ingestItems.item_data_r2_key} IS NULL AND length(CAST(${ingestItems.item_data} AS BLOB)) <= ${COMPACT_INLINE_PART_MAX_BYTES} THEN ${ingestItems.item_data} END`
+              >`CASE WHEN ${ingestItems.item_data_r2_key} IS NULL AND length(CAST(${ingestItems.item_data} AS BLOB)) <= ${COMPACT_INLINE_MAX_BYTES} THEN ${ingestItems.item_data} END`
             : sql<string | null>`NULL`,
         })
         .from(ingestItems)

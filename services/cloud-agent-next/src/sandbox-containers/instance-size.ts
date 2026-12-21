@@ -1,4 +1,5 @@
 import type { CloudflareContainersInstance } from '@kilocode/worker-utils/sandbox-allocation';
+import { SANDBOX_CLASS_CAPACITIES } from '@kilocode/worker-utils/cloud-agent-compute';
 export const CODE_REVIEW_CONTAINERS_INSTANCE = 'code-review' as const;
 export type ContainerInstanceSize =
   | CloudflareContainersInstance
@@ -11,14 +12,14 @@ export type ContainerInstanceResources = {
 };
 
 /**
- * The Cloudflare Sandbox code-review class is 1 vCPU / 4 GiB / 8 GB. Cloudflare
- * custom instance types allow at most 2 GB disk per GiB of memory, so 4 GiB
- * cannot pair with the containment class's 20 GB disk.
+ * Cloudflare custom instance types allow at most 2 GB disk per GiB of memory, so
+ * the code-review class's 4 GiB memory cannot pair with the containment class's
+ * 20 GB disk.
  */
 export const CODE_REVIEW_CONTAINERS_RESOURCES: ContainerInstanceResources = {
-  vcpu: 1,
-  memoryMib: 4_096,
-  diskMb: 8_000,
+  vcpu: SANDBOX_CLASS_CAPACITIES.SandboxContainersCodeReview.vcpu,
+  memoryMib: SANDBOX_CLASS_CAPACITIES.SandboxContainersCodeReview.memoryMiB,
+  diskMb: SANDBOX_CLASS_CAPACITIES.SandboxContainersCodeReview.diskMB,
 };
 
 export function containerInstanceStartValue(

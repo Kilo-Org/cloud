@@ -12,23 +12,26 @@ import { z } from 'zod';
 import type { CloudflareContainersInstance } from '@kilocode/worker-utils/sandbox-allocation';
 import { isIsolatedSandboxId, isValidSandboxId, type SandboxIdClass } from './sandbox-id.js';
 import { resolveSandboxIdClass, sandboxKindSchema, type SandboxKind } from './sandbox-placement.js';
-import {
-  CODE_REVIEW_CONTAINERS_INSTANCE,
-  CODE_REVIEW_CONTAINERS_RESOURCES,
-} from './sandbox-containers/instance-size.js';
+import { CODE_REVIEW_CONTAINERS_INSTANCE } from './sandbox-containers/instance-size.js';
 import type { SessionMetadata } from './persistence/session-metadata.js';
 import type { SandboxId } from './types.js';
 import {
   CLOUD_AGENT_CONTAINER_CLASSES,
   CODE_REVIEW_CONTAINERS_BILLING_SERVICE,
+  SANDBOX_CLASS_CAPACITIES,
   SANDBOX_USAGE_SKUS,
   usageServiceForSandboxClass,
+  type SandboxCapacity,
+  type SandboxClassName,
 } from '@kilocode/worker-utils/cloud-agent-compute';
-export { CODE_REVIEW_CONTAINERS_BILLING_SERVICE, SANDBOX_USAGE_SKUS, usageServiceForSandboxClass };
-
-export type SandboxClassName = keyof typeof SANDBOX_USAGE_SKUS;
-
-export type SandboxCapacity = { vcpu: number; memoryMiB: number; diskMB: number };
+export {
+  CODE_REVIEW_CONTAINERS_BILLING_SERVICE,
+  SANDBOX_CLASS_CAPACITIES,
+  SANDBOX_USAGE_SKUS,
+  usageServiceForSandboxClass,
+  type SandboxCapacity,
+  type SandboxClassName,
+};
 
 export type ContainersBillingClassName =
   | 'SandboxContainersStandard3'
@@ -37,24 +40,17 @@ export type ContainersBillingClassName =
 
 export type LegacySandboxClassName = Exclude<SandboxClassName, ContainersBillingClassName>;
 
-// Production values mirror this service's top-level wrangler.jsonc entries and
-// apps/web/src/lib/cloudflare/container-capacity.ts. Keep all three in sync manually.
-// Development intentionally uses different named instance types and does not query Analytics.
-export const SANDBOX_CAPACITIES: Record<LegacySandboxClassName, SandboxCapacity> = {
-  SandboxContainment: { vcpu: 4, memoryMiB: 12_288, diskMB: 20_000 },
-  SandboxSmallContainment: { vcpu: 2, memoryMiB: 6_144, diskMB: 20_000 },
-};
-
 // One `SandboxContainers` Durable Object serves every instance size, so there is no per-size
 // wrangler class; these billing classes carry the instance-keyed metering capacity.
+export const SANDBOX_CAPACITIES: Record<LegacySandboxClassName, SandboxCapacity> = {
+  SandboxContainment: SANDBOX_CLASS_CAPACITIES.SandboxContainment,
+  SandboxSmallContainment: SANDBOX_CLASS_CAPACITIES.SandboxSmallContainment,
+};
+
 export const CONTAINERS_BILLING_CAPACITIES: Record<ContainersBillingClassName, SandboxCapacity> = {
-  SandboxContainersStandard3: { vcpu: 2, memoryMiB: 8_192, diskMB: 16_000 },
-  SandboxContainersStandard4: { vcpu: 4, memoryMiB: 12_288, diskMB: 20_000 },
-  SandboxContainersCodeReview: {
-    vcpu: CODE_REVIEW_CONTAINERS_RESOURCES.vcpu,
-    memoryMiB: CODE_REVIEW_CONTAINERS_RESOURCES.memoryMib,
-    diskMB: CODE_REVIEW_CONTAINERS_RESOURCES.diskMb,
-  },
+  SandboxContainersStandard3: SANDBOX_CLASS_CAPACITIES.SandboxContainersStandard3,
+  SandboxContainersStandard4: SANDBOX_CLASS_CAPACITIES.SandboxContainersStandard4,
+  SandboxContainersCodeReview: SANDBOX_CLASS_CAPACITIES.SandboxContainersCodeReview,
 };
 
 const USAGE_SERVICE_ROOT = 'cloud-agent-next';

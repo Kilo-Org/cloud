@@ -13,6 +13,8 @@ import {
   containersBillingIdentity,
   isContainersBillingClassName,
   SANDBOX_CAPACITIES,
+  SANDBOX_CLASS_CAPACITIES,
+  SANDBOX_USAGE_SKUS,
   type SandboxClassName,
 } from './container-usage-context.js';
 
@@ -84,6 +86,17 @@ describe('container usage context', () => {
     );
     expect(billingCapacityForSandboxClass('SandboxSmallContainment')).toEqual(
       SANDBOX_CAPACITIES.SandboxSmallContainment
+    );
+  });
+
+  it('resolves every sandbox class capacity from the shared canonical table', () => {
+    for (const sandboxClassName of Object.keys(SANDBOX_USAGE_SKUS) as SandboxClassName[]) {
+      expect(billingCapacityForSandboxClass(sandboxClassName)).toBe(
+        SANDBOX_CLASS_CAPACITIES[sandboxClassName]
+      );
+    }
+    expect(CONTAINERS_BILLING_CAPACITIES.SandboxContainersCodeReview).toBe(
+      SANDBOX_CLASS_CAPACITIES.SandboxContainersCodeReview
     );
   });
 

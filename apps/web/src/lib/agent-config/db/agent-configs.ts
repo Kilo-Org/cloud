@@ -502,8 +502,9 @@ function createDeferredSettlementController(
 export function gitLabReviewProjectSelected(projectId: number | SQLWrapper) {
   const target = sql`(${projectId})::numeric`;
   const parsedEntryId = (entry: SQL) => sql`CASE
-    WHEN jsonb_typeof(${entry}) IN ('number', 'string')
-      AND (${entry} #>> '{}') ~ '^[1-9][0-9]*$'
+    WHEN jsonb_typeof(${entry}) = 'number' THEN (${entry} #>> '{}')::numeric
+    WHEN jsonb_typeof(${entry}) = 'string'
+      AND (${entry} #>> '{}') ~ '^[1-9][0-9]{0,15}$'
     THEN (${entry} #>> '{}')::numeric
     ELSE NULL
   END`;

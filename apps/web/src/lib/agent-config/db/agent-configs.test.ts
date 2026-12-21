@@ -5,7 +5,7 @@ import { computeDatabaseUrl } from '@kilocode/db';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { agent_configs, kilocode_users, work_grant_root_retirements } from '@kilocode/db/schema';
 import type { ReviewWorkGrantConsent } from '@/lib/code-reviews/work-grant-consent';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import { UTS_WORK_GRANT_REVOKE_PATH } from '@kilocode/uts-contracts';
 import {
@@ -618,6 +618,29 @@ it('matches numeric and canonical decimal-string GitLab selection ids in SQL', a
         and(eq(agent_configs.owned_by_user_id, user.id), eq(agent_configs.platform, 'gitlab'))
       );
     await expect(getGitLabReviewProjectConfig(owner, 42)).resolves.toMatchObject({
+      projectSelected: true,
+    });
+    await expect(getGitLabReviewProjectConfig(owner, 43)).resolves.toMatchObject({
+      projectSelected: false,
+    });
+
+    const oversizedDigits = '9'.repeat(200000);
+    await db
+      .update(agent_configs)
+      .set({
+        config: sql`jsonb_build_object(
+          'repository_selection_mode', 'selected',
+          'selected_repository_ids', jsonb_build_array(42.0, ${oversizedDigits}::text),
+          'manually_added_repositories', jsonb_build_array(jsonb_build_object('id', 44.0))
+        )`,
+      })
+      .where(
+        and(eq(agent_configs.owned_by_user_id, user.id), eq(agent_configs.platform, 'gitlab'))
+      );
+    await expect(getGitLabReviewProjectConfig(owner, 42)).resolves.toMatchObject({
+      projectSelected: true,
+    });
+    await expect(getGitLabReviewProjectConfig(owner, 44)).resolves.toMatchObject({
       projectSelected: true,
     });
     await expect(getGitLabReviewProjectConfig(owner, 43)).resolves.toMatchObject({

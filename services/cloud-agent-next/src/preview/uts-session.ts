@@ -28,6 +28,8 @@ type Answer<T> = { status: 'ok'; value: T } | { status: 'denied' | 'unavailable'
  * cannot keep authorizing HTTP requests through the remaining TTL window.
  */
 export const UTS_PREVIEW_SESSION_VERIFY_TTL_MS = 2_000;
+/** Above the longest legitimate STS mint plus UTS fetch, so a cancelled caller cannot leak. */
+export const UTS_PREVIEW_SESSION_VERIFY_INFLIGHT_TTL_MS = 20_000;
 export const UTS_PREVIEW_SESSION_VERIFY_MAX_ENTRIES = 256;
 
 export type VerifyUtsPreviewSessionOptions = { bypassCache?: boolean };
@@ -114,11 +116,28 @@ type InflightVerification = {
   targetId: string | null;
   globalEpoch: number;
   targetEpoch: number;
+  expiresAtMs: number;
+  isInvalidated: () => boolean;
   markInvalidated: () => void;
 };
 
 const verificationCache = new Map<string, CachedVerification>();
-const verificationInflight = new Map<string, InflightVerification>();
+/**
+ * In-flight verification promises are scoped to the invocation context that started them:
+ * Cloudflare Workers reject awaiting another request's I/O promise, so coalescing must never
+ * cross execution contexts. Callers without a context share a bounded default registry for
+ * backward compatibility.
+ *
+ * Non-empty context registries are tracked so invalidation can reach them. Each registry and
+ * the tracked set are bounded, with expired-entry pruning and oldest-entry eviction, so hung
+ * promises cannot grow memory without bound.
+ */
+const verificationInflightDefault = new Map<string, InflightVerification>();
+const verificationInflightByContext = new WeakMap<
+  SecretsExecutionContext,
+  Map<string, InflightVerification>
+>();
+const verificationInflightContexts = new Set<Map<string, InflightVerification>>();
 let verificationGlobalEpoch = 0;
 let verificationUntargetedEpoch = 0;
 const verificationTargetEpochs = new Map<string, number>();
@@ -127,6 +146,117 @@ function verificationTargetEpoch(targetId: string | null): number {
   return targetId === null
     ? verificationUntargetedEpoch
     : (verificationTargetEpochs.get(targetId) ?? 0);
+}
+
+function verificationInflightRegistry(
+  ctx: SecretsExecutionContext | undefined
+): Map<string, InflightVerification> {
+  if (ctx === undefined) return verificationInflightDefault;
+  let registry = verificationInflightByContext.get(ctx);
+  if (registry === undefined) {
+    registry = new Map();
+    verificationInflightByContext.set(ctx, registry);
+  }
+  return registry;
+}
+
+function detachEmptyInflightRegistry(registry: Map<string, InflightVerification>): void {
+  if (registry.size === 0) verificationInflightContexts.delete(registry);
+}
+
+function forEachInflightRegistry(
+  visit: (registry: Map<string, InflightVerification>) => void
+): void {
+  visit(verificationInflightDefault);
+  for (const registry of verificationInflightContexts) visit(registry);
+}
+
+function inflightVerificationValid(entry: InflightVerification, now: number): boolean {
+  return (
+    !entry.isInvalidated() &&
+    entry.expiresAtMs > now &&
+    entry.globalEpoch === verificationGlobalEpoch &&
+    entry.targetEpoch === verificationTargetEpoch(entry.targetId)
+  );
+}
+
+function pruneInflightRegistry(registry: Map<string, InflightVerification>, now: number): void {
+  for (const [key, entry] of registry) {
+    if (!inflightVerificationValid(entry, now)) {
+      entry.markInvalidated();
+      registry.delete(key);
+    }
+  }
+  detachEmptyInflightRegistry(registry);
+}
+
+function pruneActiveInflightContexts(now: number): void {
+  for (const registry of verificationInflightContexts) pruneInflightRegistry(registry, now);
+}
+
+function clearInflightVerifications(): void {
+  forEachInflightRegistry(registry => {
+    for (const entry of registry.values()) entry.markInvalidated();
+    registry.clear();
+  });
+  verificationInflightContexts.clear();
+}
+
+function evictInflightVerification(key: string): void {
+  forEachInflightRegistry(registry => {
+    const entry = registry.get(key);
+    if (entry === undefined) return;
+    entry.markInvalidated();
+    registry.delete(key);
+    detachEmptyInflightRegistry(registry);
+  });
+}
+
+function invalidateTargetedInflightVerifications(targetId: string): void {
+  forEachInflightRegistry(registry => {
+    for (const [key, entry] of registry) {
+      if (entry.targetId === null || entry.targetId === targetId) {
+        entry.markInvalidated();
+        registry.delete(key);
+      }
+    }
+    detachEmptyInflightRegistry(registry);
+  });
+}
+
+function evictOldestInflightContext(): void {
+  const oldest = verificationInflightContexts.values().next().value;
+  if (oldest === undefined) return;
+  for (const entry of oldest.values()) entry.markInvalidated();
+  oldest.clear();
+  verificationInflightContexts.delete(oldest);
+}
+
+function trackInflightVerification(
+  scoped: boolean,
+  registry: Map<string, InflightVerification>,
+  key: string,
+  entry: InflightVerification,
+  now: number
+): void {
+  pruneInflightRegistry(registry, now);
+  if (scoped && !verificationInflightContexts.has(registry)) {
+    if (verificationInflightContexts.size >= UTS_PREVIEW_SESSION_VERIFY_MAX_ENTRIES) {
+      pruneActiveInflightContexts(now);
+      while (verificationInflightContexts.size >= UTS_PREVIEW_SESSION_VERIFY_MAX_ENTRIES) {
+        evictOldestInflightContext();
+      }
+    }
+    verificationInflightContexts.add(registry);
+  }
+  while (registry.size >= UTS_PREVIEW_SESSION_VERIFY_MAX_ENTRIES) {
+    const oldestKey = registry.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = registry.get(oldestKey);
+    if (oldest !== undefined) oldest.markInvalidated();
+    registry.delete(oldestKey);
+  }
+  registry.set(key, entry);
 }
 
 /**
@@ -138,7 +268,7 @@ export function invalidateUtsPreviewSessionCache(targetId?: string): void {
     verificationGlobalEpoch += 1;
     verificationTargetEpochs.clear();
     verificationCache.clear();
-    verificationInflight.clear();
+    clearInflightVerifications();
     return;
   }
   if (
@@ -148,7 +278,7 @@ export function invalidateUtsPreviewSessionCache(targetId?: string): void {
     verificationGlobalEpoch += 1;
     verificationTargetEpochs.clear();
     verificationCache.clear();
-    verificationInflight.clear();
+    clearInflightVerifications();
   }
   verificationTargetEpochs.set(targetId, verificationTargetEpoch(targetId) + 1);
   // An entry that cannot be attributed to a target must not survive a targeted
@@ -157,9 +287,7 @@ export function invalidateUtsPreviewSessionCache(targetId?: string): void {
   for (const [key, entry] of verificationCache) {
     if (entry.targetId === null || entry.targetId === targetId) verificationCache.delete(key);
   }
-  for (const [key, entry] of verificationInflight) {
-    if (entry.targetId === null || entry.targetId === targetId) verificationInflight.delete(key);
-  }
+  invalidateTargetedInflightVerifications(targetId);
 }
 
 function verificationKey(
@@ -203,11 +331,7 @@ function readCachedVerification(key: string, now: number): OkVerification | unde
 
 function evictCachedVerification(key: string): void {
   verificationCache.delete(key);
-  const inflight = verificationInflight.get(key);
-  if (inflight !== undefined) {
-    inflight.markInvalidated();
-    verificationInflight.delete(key);
-  }
+  evictInflightVerification(key);
 }
 
 function writeCachedVerification(
@@ -304,20 +428,28 @@ export async function verifyUtsPreviewSession(
 ): Promise<Answer<BoundPreviewClaims>> {
   const bypassCache = options?.bypassCache === true;
   const key = verificationKey(env, credential, host, match);
+  const now = Date.now();
   if (!bypassCache) {
-    const cached = readCachedVerification(key, Date.now());
+    const cached = readCachedVerification(key, now);
     if (cached !== undefined) return cached;
   }
   // Live rechecks coalesce with other live rechecks for the same key, but stay separate from
   // cacheable requests so a live recheck cannot inherit an older in-flight answer.
   const inflightKey = bypassCache ? verificationKey(env, credential, host, match, true) : key;
-  const existing = verificationInflight.get(inflightKey);
-  if (existing !== undefined) return existing.promise;
+  const registry = verificationInflightRegistry(ctx);
+  const existing = registry.get(inflightKey);
+  if (existing !== undefined) {
+    if (inflightVerificationValid(existing, now)) return existing.promise;
+    existing.markInvalidated();
+    registry.delete(inflightKey);
+    detachEmptyInflightRegistry(registry);
+  }
   const targetId = previewTargetId(match);
   const captured = {
     globalEpoch: verificationGlobalEpoch,
     targetEpoch: verificationTargetEpoch(targetId),
   };
+  const expiresAtMs = now + UTS_PREVIEW_SESSION_VERIFY_INFLIGHT_TTL_MS;
   let created = verifyUtsPreviewSessionLive(env, credential, host, match, ctx);
   const invalidation = { invalidated: false };
   if (bypassCache) {
@@ -328,7 +460,7 @@ export async function verifyUtsPreviewSession(
   } else {
     created = created.then(result => {
       if (result.status === 'ok') {
-        if (!invalidation.invalidated) {
+        if (!invalidation.invalidated && Date.now() < expiresAtMs) {
           writeCachedVerification(key, targetId, result, captured);
         }
       } else if (result.status === 'denied') {
@@ -341,14 +473,19 @@ export async function verifyUtsPreviewSession(
     promise: created,
     targetId,
     ...captured,
+    expiresAtMs,
+    isInvalidated: () => invalidation.invalidated,
     markInvalidated: () => {
       invalidation.invalidated = true;
     },
   };
-  verificationInflight.set(inflightKey, entry);
+  trackInflightVerification(ctx !== undefined, registry, inflightKey, entry, now);
   created
     .finally(() => {
-      if (verificationInflight.get(inflightKey) === entry) verificationInflight.delete(inflightKey);
+      if (registry.get(inflightKey) === entry) {
+        registry.delete(inflightKey);
+        detachEmptyInflightRegistry(registry);
+      }
     })
     .catch(() => {});
   return created;

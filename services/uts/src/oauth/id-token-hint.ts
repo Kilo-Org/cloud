@@ -54,22 +54,16 @@ export async function verifyIdTokenHint(
   if (found.status === 'unavailable') return { status: 'unavailable' };
   if (found.status === 'unknown') return { status: 'retired' };
   if (header.alg !== found.key.alg) return { status: 'invalid' };
-  let key: CryptoKey;
+  let payload: unknown;
   try {
-    key = await importKeyCached(kid.data, found.key);
+    const verified = await compactVerify(hint, await importKeyCached(kid.data, found.key), {
+      algorithms: [found.key.alg],
+    });
+    payload = JSON.parse(new TextDecoder().decode(verified.payload));
   } catch (err) {
     if (err instanceof Error && err.name === 'NotSupportedError') {
       return { status: 'unavailable' };
     }
-    return { status: 'invalid' };
-  }
-  let payload: unknown;
-  try {
-    const verified = await compactVerify(hint, key, {
-      algorithms: [found.key.alg],
-    });
-    payload = JSON.parse(new TextDecoder().decode(verified.payload));
-  } catch {
     return { status: 'invalid' };
   }
   const claims = HintClaimsSchema.safeParse(payload);

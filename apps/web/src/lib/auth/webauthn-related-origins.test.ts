@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { NextRequest } from 'next/server';
 import type * as RouteModule from '@/app/.well-known/webauthn/route';
 import { type RelatedOriginsInput, webAuthnRelatedOrigins } from './webauthn-related-origins';
@@ -30,7 +31,10 @@ const staging: RelatedOriginsInput = {
 
 describe('webAuthnRelatedOrigins', () => {
   test('production lists exactly its own UTS origin', () => {
-    expect(webAuthnRelatedOrigins(production)).toEqual({ origins: [UTS_PRODUCTION.origin] });
+    expect(UTS_ENDPOINTS.production.issuer).toBe(UTS_PRODUCTION.origin);
+    expect(webAuthnRelatedOrigins(production)).toEqual({
+      origins: [UTS_ENDPOINTS.production.issuer],
+    });
     expect(production.requestHost).toBe(UTS_PRODUCTION.rpId);
   });
 

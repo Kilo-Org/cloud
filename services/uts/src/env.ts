@@ -21,6 +21,11 @@ import type { SignInEnv } from './signin/providers/config';
 import type { SecretsEnv } from './secrets';
 import type { SecretCrudChallengeBinding } from './signin/secret-crud-confirm';
 import type { PrincipalMintBinding } from './workflow-grants/security-principal';
+import {
+  personalDomainSsoModeSchema,
+  resolvePersonalDomainSsoMode,
+  type PersonalDomainSsoMode,
+} from './grants/personal-sso-mode';
 import { DEFAULT_ROTATION_PERIOD_MS } from './rotation/config';
 
 const HostSchema = z
@@ -59,7 +64,7 @@ const EnvVarsSchema = z
      * Personal grants whose primary-email domain requires SSO they do not prove:
      * `observe` (the default) only logs the cohort, `enforce` refuses the grant.
      */
-    UTS_PERSONAL_DOMAIN_SSO_MODE: z.enum(['observe', 'enforce']).optional(),
+    UTS_PERSONAL_DOMAIN_SSO_MODE: personalDomainSsoModeSchema.optional(),
     UTS_ACCOUNT_IMPORT_BULK_RECEIVER: z.enum(['on', 'off']).optional(),
     UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE: z.enum(['on', 'off']).optional(),
     /** The one app user id production's account import and read admit; the same one Web pins. */
@@ -194,7 +199,7 @@ export type UtsConfig = {
   /** Serves the mobile organization pending-interactions scope; absent keeps it unserved. */
   mobileOrgPendingInteractions?: true;
   /** Personal-grant domain-SSO handling; absent means `observe` (log only, never refuse). */
-  personalDomainSsoMode?: 'observe' | 'enforce';
+  personalDomainSsoMode?: PersonalDomainSsoMode;
   /** Admits mirror imports through the bulk writer; absent keeps the on-demand writer. */
   accountImportBulkReceiver?: true;
   /** Enforces the synced SSO domain policy at the account import boundary. */
@@ -405,7 +410,7 @@ export function readConfig(env: Env): UtsConfig {
     ...(vars.UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE === 'on'
       ? { mobileOrgPendingInteractions: true as const }
       : {}),
-    personalDomainSsoMode: vars.UTS_PERSONAL_DOMAIN_SSO_MODE ?? 'observe',
+    personalDomainSsoMode: resolvePersonalDomainSsoMode(vars.UTS_PERSONAL_DOMAIN_SSO_MODE),
     ...(vars.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on'
       ? { accountImportBulkReceiver: true as const }
       : {}),

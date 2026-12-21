@@ -27,6 +27,7 @@ import {
   type PersonalDomainSsoMode,
   type PersonalGrantSso,
 } from '../grants/personal-sso';
+import { resolvePersonalDomainSsoMode } from '../grants/personal-sso-mode';
 import {
   type IdentityStore,
   type IdentityStoreRun,
@@ -597,7 +598,7 @@ export function identityStoreSignIn(
 ): SignInStore {
   const freshSso = ports.freshSso ?? sso;
   const orgs = ports.freshOrgs ?? null;
-  const personalMode = ports.personalDomainSsoMode ?? 'observe';
+  const personalMode = resolvePersonalDomainSsoMode(ports.personalDomainSsoMode);
   const personalSsoOf = (binding: OrgBinding | null): Promise<PersonalGrantSso> =>
     freshSso === null
       ? Promise.resolve({

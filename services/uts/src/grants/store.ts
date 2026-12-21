@@ -35,6 +35,7 @@ import {
   type PersonalDomainSsoMode,
   type PersonalGrantSso,
 } from './personal-sso';
+import { resolvePersonalDomainSsoMode } from './personal-sso-mode';
 import { consumeJtiUse, REFRESH_GRANT_LOCK_TIMEOUT_MS } from './refresh-queries';
 import { refreshThirdParty, revokeRefresh } from './third-party-refresh';
 import { exchangeWidget } from './widget';
@@ -337,7 +338,7 @@ export function identityStoreGrants(
   ports: AuthorityPorts,
   options: GrantStoreOptions = {}
 ): GrantStore {
-  const mode = options.personalDomainSsoMode ?? 'observe';
+  const mode = resolvePersonalDomainSsoMode(options.personalDomainSsoMode);
   const authorityOf = (binding: OrgBinding | null) =>
     binding === null
       ? Promise.resolve<OrgAuthorityAnswer | null>(null)

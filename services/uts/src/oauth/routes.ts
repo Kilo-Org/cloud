@@ -37,6 +37,7 @@ import type { Env, UtsConfig } from '../env';
 import type { ExchangeService } from '../exchange/endpoint';
 import { newExchangeWindows } from '../exchange/limits';
 import { grantsAccess, identityStoreBinding } from '../grants/binding';
+import { resolvePersonalDomainSsoMode } from '../grants/personal-sso-mode';
 import type { GrantsAccess } from '../grants/store';
 import { createIdentityStoreSession, withIdentityStore } from '../db/client';
 import { handleHomeWidgetExchange } from '../home-widget/exchange';
@@ -290,7 +291,7 @@ export function oauthService(
   const signInOptions = {
     freshSso: liveSso,
     freshOrgs,
-    personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe',
+    personalDomainSsoMode: resolvePersonalDomainSsoMode(config.personalDomainSsoMode),
   };
   const signInStore = signInAccess(binding.connectionString, ctx, sso, signInOptions, session);
   const methodStore = providerSignInAccess(
@@ -420,7 +421,9 @@ export function oauthService(
     dpopNonceState ??= readDpopNonce(env, config);
     return dpopNonceState;
   };
-  const grantOptions = { personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe' };
+  const grantOptions = {
+    personalDomainSsoMode: resolvePersonalDomainSsoMode(config.personalDomainSsoMode),
+  };
   const service: Extract<OAuthService, { kind: 'ready' }> = {
     kind: 'ready',
     deps: {
@@ -443,7 +446,12 @@ export function oauthService(
       workloadOidc: work => withIdentityStore(binding.connectionString, ctx, work),
       tickets: {
         config,
-        tickets: ticketAccess(binding.connectionString, ctx, ports, config.personalDomainSsoMode),
+        tickets: ticketAccess(
+          binding.connectionString,
+          ctx,
+          ports,
+          resolvePersonalDomainSsoMode(config.personalDomainSsoMode)
+        ),
         dpopNonce,
       },
       clientAttesters: () => clientAttesters(env),
@@ -495,7 +503,7 @@ export function oauthService(
               },
               runtime: {
                 store: runtimeDelegations(binding.connectionString, ctx, ports, {
-                  personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe',
+                  personalDomainSsoMode: resolvePersonalDomainSsoMode(config.personalDomainSsoMode),
                 }),
                 pepper: (id: string) => delegationPepper(secrets, id),
                 publish,

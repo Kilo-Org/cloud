@@ -8,6 +8,7 @@ import {
   resolvePersonalGrantSso,
   type PersonalDomainSsoMode,
 } from '../grants/personal-sso';
+import { resolvePersonalDomainSsoMode } from '../grants/personal-sso-mode';
 import type { DpopProof } from '../oauth/dpop';
 import { ticketAuthorityTarget } from '../sso-authority/prefetch';
 import {
@@ -127,8 +128,9 @@ async function presentedGrant(db: UtsDb, input: IssueTicketInput) {
 export function identityStoreTickets(
   store: IdentityStore,
   ports: AuthorityPorts,
-  mode: PersonalDomainSsoMode = 'observe'
+  mode?: PersonalDomainSsoMode
 ): TicketStore {
+  const personalMode = resolvePersonalDomainSsoMode(mode);
   async function issueAuthority(input: IssueTicketInput, requestedOrgId: string | null) {
     const presented = await store.drizzle(db => presentedGrant(db, input));
     if (presented === null) return null;
@@ -136,7 +138,7 @@ export function identityStoreTickets(
     const [authority, personal] = await Promise.all([
       resolveOrgAuthorityOrNull(ports, presented.accountId, presented.orgId ?? requestedOrgId),
       presented.orgId === null
-        ? resolvePersonalGrantSso(ports, presented, mode)
+        ? resolvePersonalGrantSso(ports, presented, personalMode)
         : noPersonalGrantSso,
     ]);
     return { authority, personal };

@@ -4,6 +4,11 @@ import {
   personalGrantSsoAllows,
   personalOriginalConnectionAllows,
 } from '../../src/grants/personal-sso';
+import {
+  DEFAULT_PERSONAL_DOMAIN_SSO_MODE,
+  personalDomainSsoModeSchema,
+  resolvePersonalDomainSsoMode,
+} from '../../src/grants/personal-sso-mode';
 import type { OrgAuthority } from '../../src/sso-authority/ports';
 
 /**
@@ -147,6 +152,17 @@ describe('personalGrantSsoAllows original connection', () => {
         meta
       )
     ).toBe(true);
+  });
+});
+
+describe('personal domain SSO mode', () => {
+  it('validates only the supported modes and resolves an absent value to the default', () => {
+    expect(personalDomainSsoModeSchema.safeParse('observe').success).toBe(true);
+    expect(personalDomainSsoModeSchema.safeParse('enforce').success).toBe(true);
+    expect(personalDomainSsoModeSchema.safeParse('off').success).toBe(false);
+    expect(DEFAULT_PERSONAL_DOMAIN_SSO_MODE).toBe('observe');
+    expect(resolvePersonalDomainSsoMode(undefined)).toBe(DEFAULT_PERSONAL_DOMAIN_SSO_MODE);
+    expect(resolvePersonalDomainSsoMode('enforce')).toBe('enforce');
   });
 });
 

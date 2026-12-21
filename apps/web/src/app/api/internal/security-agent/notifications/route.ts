@@ -7,7 +7,7 @@ import {
 } from '@/lib/internal-api-auth';
 import { after, NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, or } from 'drizzle-orm';
 import {
   agent_configs,
   kilocode_users,
@@ -130,31 +130,17 @@ async function recipientStillAuthorized(row: {
   return Boolean(membership);
 }
 
-async function loadCurrentConfig(row: {
-  ownedByOrganizationId: string | null;
-  ownedByUserId: string | null;
+// The dispatch query LEFT JOINs the GitHub security-scan config onto the
+// notification row. The UQ_agent_configs_org_agent_platform and
+// UQ_agent_configs_user_agent_platform unique constraints allow at most one
+// config per owner/agent_type/platform, so the join cannot multiply rows.
+// A null isEnabled means no config matched (absent or ownerless finding).
+function currentConfig(row: {
+  configIsEnabled: boolean | null;
+  configConfig: (typeof agent_configs.$inferSelect)['config'] | null;
 }) {
-  const ownerFilter = row.ownedByOrganizationId
-    ? eq(agent_configs.owned_by_organization_id, row.ownedByOrganizationId)
-    : row.ownedByUserId
-      ? eq(agent_configs.owned_by_user_id, row.ownedByUserId)
-      : undefined;
-  if (!ownerFilter) return { kind: 'missing' as const };
-
-  const [config] = await db
-    .select({ isEnabled: agent_configs.is_enabled, config: agent_configs.config })
-    .from(agent_configs)
-    .where(
-      and(
-        eq(agent_configs.agent_type, 'security_scan'),
-        eq(agent_configs.platform, 'github'),
-        ownerFilter
-      )
-    )
-    .limit(1);
-
-  if (!config || !config.isEnabled) return { kind: 'disabled' as const };
-  const parsed = SecurityNotificationPolicySchema.safeParse(config.config ?? {});
+  if (!row.configIsEnabled) return { kind: 'disabled' as const };
+  const parsed = SecurityNotificationPolicySchema.safeParse(row.configConfig ?? {});
   if (!parsed.success) return { kind: 'malformed' as const };
   return { kind: 'enabled' as const, policy: parsed.data };
 }
@@ -287,6 +273,8 @@ export async function POST(req: NextRequest) {
       cvssScore: security_findings.cvss_score,
       slaDueAt: security_findings.sla_due_at,
       ignoredReason: security_findings.ignored_reason,
+      configIsEnabled: agent_configs.is_enabled,
+      configConfig: agent_configs.config,
     })
     .from(security_finding_notifications)
     .innerJoin(
@@ -297,6 +285,25 @@ export async function POST(req: NextRequest) {
       kilocode_users,
       eq(kilocode_users.id, security_finding_notifications.recipient_user_id)
     )
+    // Organization ownership takes precedence, mirroring the former serial
+    // lookup; a user-owned finding matches on the user column only.
+    .leftJoin(
+      agent_configs,
+      and(
+        eq(agent_configs.agent_type, 'security_scan'),
+        eq(agent_configs.platform, 'github'),
+        or(
+          and(
+            isNotNull(security_findings.owned_by_organization_id),
+            eq(agent_configs.owned_by_organization_id, security_findings.owned_by_organization_id)
+          ),
+          and(
+            isNull(security_findings.owned_by_organization_id),
+            eq(agent_configs.owned_by_user_id, security_findings.owned_by_user_id)
+          )
+        )
+      )
+    )
     .where(eq(security_finding_notifications.id, parsedBody.data.notificationId))
     .limit(1);
 
@@ -304,7 +311,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ outcome: 'cancelled', reason: 'not_sending' }, { status: 200 });
   }
 
-  const config = await loadCurrentConfig(row);
+  const config = currentConfig(row);
   if (config.kind === 'malformed') {
     return NextResponse.json(
       { outcome: 'deferred', reason: 'invalid_notification_config' },

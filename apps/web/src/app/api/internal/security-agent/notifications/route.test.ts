@@ -1,6 +1,6 @@
 import { after, NextRequest } from 'next/server';
 import { and, eq, sql } from 'drizzle-orm';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import { RawHtml, send as sendEmail } from '@kilocode/web-shared/lib/email';
 import {
   agent_configs,
@@ -92,18 +92,22 @@ async function insertPersonalNotification(params: {
   kind?: SecurityFindingNotificationKind;
   status?: SecurityFindingNotificationStatus;
   config?: Record<string, unknown>;
+  configEnabled?: boolean;
+  omitConfig?: boolean;
   finding?: Partial<typeof security_findings.$inferInsert>;
   user?: Partial<typeof kilocode_users.$inferInsert>;
 }) {
   const user = await insertTestUser(params.user);
-  await db.insert(agent_configs).values({
-    owned_by_user_id: user.id,
-    agent_type: 'security_scan',
-    platform: 'github',
-    config: params.config ?? { new_finding_notifications_enabled: true },
-    is_enabled: true,
-    created_by: user.id,
-  });
+  if (!params.omitConfig) {
+    await db.insert(agent_configs).values({
+      owned_by_user_id: user.id,
+      agent_type: 'security_scan',
+      platform: 'github',
+      config: params.config ?? { new_finding_notifications_enabled: true },
+      is_enabled: params.configEnabled ?? true,
+      created_by: user.id,
+    });
+  }
   const [finding] = await db
     .insert(security_findings)
     .values({
@@ -323,6 +327,62 @@ describe('POST /api/internal/security-agent/notifications', () => {
       reason: 'finding_ineligible',
     });
     expect(mockSendEmail).not.toHaveBeenCalled();
+  });
+
+  it('cancels when the security-agent config is disabled', async () => {
+    const { notification } = await insertPersonalNotification({ configEnabled: false });
+
+    const response = await POST(createRequest(notification.id));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      outcome: 'cancelled',
+      reason: 'security_agent_disabled',
+    });
+    expect(mockSendEmail).not.toHaveBeenCalled();
+  });
+
+  it('cancels when the security-agent config is absent', async () => {
+    const { notification } = await insertPersonalNotification({ omitConfig: true });
+
+    const response = await POST(createRequest(notification.id));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      outcome: 'cancelled',
+      reason: 'security_agent_disabled',
+    });
+    expect(mockSendEmail).not.toHaveBeenCalled();
+  });
+
+  it('loads the security-agent config in the primary dispatch query', async () => {
+    const { notification } = await insertPersonalNotification({});
+
+    const clientQuerySpy = jest.spyOn(Client.prototype, 'query');
+    let response: Response;
+    let queryTexts: string[] = [];
+    try {
+      response = await POST(createRequest(notification.id));
+    } finally {
+      queryTexts = clientQuerySpy.mock.calls.map(call => {
+        const arg: unknown = call[0];
+        if (typeof arg === 'string') return arg;
+        if (arg != null && typeof arg === 'object' && 'text' in arg) return String(arg.text);
+        return '';
+      });
+      clientQuerySpy.mockRestore();
+    }
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ outcome: 'sent' });
+    expect(mockSendEmail).toHaveBeenCalledTimes(1);
+    // Personal dispatch runs no membership query, so the joined primary
+    // SELECT is its only SQL statement; the unjoined version ran a second
+    // serial SELECT against agent_configs.
+    expect(queryTexts).toHaveLength(1);
+    expect(queryTexts[0]).toContain('security_finding_notifications');
+    expect(queryTexts[0]).toContain('agent_configs');
+    await drainAfterCallbacks();
   });
 
   it('defers when current notification config is malformed', async () => {

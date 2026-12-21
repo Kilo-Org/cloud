@@ -972,25 +972,28 @@ describe('computeDecision', () => {
       expect(decision?.model).toBe('cheap/chat');
     });
 
-    it('excludes candidates that lack the required input modality', () => {
-      const decision = computeDecision(
-        classification,
-        configuredTable,
-        null,
-        new Set(),
-        'cost_per_accuracy',
-        {
-          confidence: 0.1,
-          constraints: { requiredInputModalities: ['image'] },
-          capabilityMap: makeCaps({
-            'cheap/chat': { inputModalities: ['image'] },
-            'mid/chat': { inputModalities: ['image'] },
-            'pricey/chat': { inputModalities: ['text'] },
-          }),
-        }
-      );
-      expect(decision?.model).toBe('cheap/chat');
-    });
+    it.each(['image', 'file'] as const)(
+      'excludes candidates that lack the required %s modality',
+      modality => {
+        const decision = computeDecision(
+          classification,
+          configuredTable,
+          null,
+          new Set(),
+          'cost_per_accuracy',
+          {
+            confidence: 0.1,
+            constraints: { requiredInputModalities: [modality] },
+            capabilityMap: makeCaps({
+              'cheap/chat': { inputModalities: [modality] },
+              'mid/chat': { inputModalities: [modality] },
+              'pricey/chat': { inputModalities: ['text'] },
+            }),
+          }
+        );
+        expect(decision?.model).toBe('cheap/chat');
+      }
+    );
 
     it('excludes candidates whose known context cannot fit the prompt', () => {
       const decision = computeDecision(

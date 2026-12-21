@@ -94,6 +94,9 @@ describe('poolModalityWarningMessage', () => {
     expect(poolModalityWarningMessage(['image'])).toBe(
       'No model in this pool accepts image input. Requests with image input fall back to the default model.'
     );
+    expect(poolModalityWarningMessage(['file'])).toBe(
+      'No model in this pool accepts file input. Requests with file input fall back to the default model.'
+    );
   });
 
   it('omits the fallback claim for modalities the router does not enforce', () => {

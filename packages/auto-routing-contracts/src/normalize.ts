@@ -577,7 +577,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 // ---------- Capability-aware routing helpers ----------
 
-export type MediaPartModality = 'image' | 'file';
+// Enforced by both the worker gate and the web pool-coverage warning.
+export const ENFORCED_INPUT_MODALITIES = ['image', 'file'] as const;
+export type MediaPartModality = (typeof ENFORCED_INPUT_MODALITIES)[number];
 
 // Walks OpenAI chat completions, OpenAI Responses, Anthropic Messages, and Gemini generateContent
 // bodies looking for multimodal content parts. Returns the deduped, sorted

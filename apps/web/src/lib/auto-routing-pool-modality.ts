@@ -1,14 +1,13 @@
+import { ENFORCED_INPUT_MODALITIES as SHARED_ENFORCED_INPUT_MODALITIES } from '@kilocode/auto-routing-contracts';
+
 export const INPUT_MODALITY_VOCABULARY = ['text', 'image', 'file', 'audio', 'video'] as const;
 
 export type InputModality = (typeof INPUT_MODALITY_VOCABULARY)[number];
 
-// The auto-routing worker fails closed on these only
-// (services/auto-routing/src/decision-engine.ts ENFORCED_MODALITIES). A request
-// that needs one of them and finds no supporting pool model gets no decision
-// and the gateway falls back to the default model. Required modalities outside
-// this set are ignored by the router, so a gap there means the pool cannot
-// serve the input but does not by itself change routing.
-export const ENFORCED_INPUT_MODALITIES: ReadonlyArray<InputModality> = ['image', 'file'];
+// Modalities the router enforces: a request needing one without a pool model
+// that supports it falls back to the default model.
+export const ENFORCED_INPUT_MODALITIES: ReadonlyArray<InputModality> =
+  SHARED_ENFORCED_INPUT_MODALITIES;
 
 export type ModalityCatalogModel = {
   id: string;

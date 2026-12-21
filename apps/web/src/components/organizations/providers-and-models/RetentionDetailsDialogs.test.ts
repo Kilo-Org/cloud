@@ -5,7 +5,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { ModelDetailsDialog as ModelDetailsDialogComponent } from './ModelDetailsDialog';
 import type { ProviderDetailsDialog as ProviderDetailsDialogComponent } from './ProviderDetailsDialog';
 import type { ProviderModelRow } from './providersAndModels.types';
-import { providerLocations } from './providerLocations';
 
 jest.mock('@/components/ui/dialog', () => {
   // Render the dialog inline so the retention cells can be tested without a portal.
@@ -89,11 +88,8 @@ it('shows retention and OpenRouter requirements per provider in model details', 
       offerings: policies.map((policy, index) => ({
         ...pricing,
         ...policy,
-        ...providerLocations(
-          index === 0
-            ? { headquarters: 'SG', datacenters: ['DE', 'FR'] }
-            : { headquartersCountries: ['CN', 'SG'], datacenters: ['FR'] }
-        ),
+        headquarters: index === 0 ? 'SG' : 'CN',
+        datacenters: index === 0 ? ['DE', 'FR'] : ['FR'],
         providerSlug: `provider-${index}`,
         providerDisplayName: `Provider ${index}`,
         providerIconUrl: null,
@@ -118,11 +114,8 @@ it.each([true, false])(
         ...dialogProps,
         showGatewayAvailability,
         infoProvider: {
-          ...providerLocations({
-            headquarters: 'US',
-            headquartersCountries: ['DE', 'FR', 'US'],
-            datacenters: ['DE', 'FR'],
-          }),
+          headquarters: 'US',
+          datacenters: ['DE', 'FR'],
           providerSlug: 'provider-0',
           providerDisplayName: 'Provider 0',
           providerIconUrl: null,
@@ -147,7 +140,7 @@ it.each([true, false])(
     );
 
     expectRetentionStates(document);
-    expect(document.body.textContent).toContain('Headquarters: France, Germany, United States');
+    expect(document.body.textContent).toContain('Headquarters: United States');
     expect(document.body.textContent).toContain('Datacenters: France, Germany');
     expect(openRouterLabels(document)).toEqual([false, showGatewayAvailability, false]);
     expect([...document.querySelectorAll('span[title]')].map(tag => tag.textContent)).toContain(

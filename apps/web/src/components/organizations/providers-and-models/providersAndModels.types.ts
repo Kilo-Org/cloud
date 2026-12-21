@@ -1,5 +1,4 @@
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
-import type { ProviderLocations } from './providerLocations';
 
 export type ModelRow = {
   modelId: string;
@@ -12,13 +11,15 @@ export type ModelRow = {
 
 export type PolicyPillVariant = 'trains' | 'retainsPrompts';
 
-export type ProviderRow = ProviderLocations & {
+export type ProviderRow = {
   providerSlug: string;
   providerDisplayName: string;
   providerIconUrl: string | null;
   modelCount: number;
   trains: boolean;
   retainsPrompts: boolean;
+  headquarters?: string;
+  datacenters?: string[];
   unavailableReason?: string;
   /** Kilo never routes to this provider; it only serves the organization's own keys. */
   byokOnly?: boolean;
@@ -29,21 +30,22 @@ export type OfferingPricing = {
   completionPrice: string;
 };
 
-export type ProviderOffering = OfferingPricing &
-  ProviderLocations & {
-    openRouterRequired: boolean;
-    providerSlug: string;
-    providerDisplayName: string;
-    providerIconUrl: string | null;
-    trains: boolean;
-    retainsPrompts: boolean;
-    safetyRetention: boolean;
-    byokOnly?: boolean;
-    /** Why the offering is BYOK only, when the provider itself is not (see `IsKiloByokOnlyOffering`). */
-    byokOnlyDescription?: string;
-    /** The regions where inference can be pinned for this model and provider. */
-    inferenceRegions: OrganizationDataRegion[];
-  };
+export type ProviderOffering = OfferingPricing & {
+  openRouterRequired: boolean;
+  providerSlug: string;
+  providerDisplayName: string;
+  providerIconUrl: string | null;
+  headquarters?: string;
+  datacenters?: string[];
+  trains: boolean;
+  retainsPrompts: boolean;
+  safetyRetention: boolean;
+  byokOnly?: boolean;
+  /** Why the offering is BYOK only, when the provider itself is not (see `IsKiloByokOnlyOffering`). */
+  byokOnlyDescription?: string;
+  /** The regions where inference can be pinned for this model and provider. */
+  inferenceRegions: OrganizationDataRegion[];
+};
 
 export type ProviderModelRow = OfferingPricing & {
   openRouterRequired: boolean;

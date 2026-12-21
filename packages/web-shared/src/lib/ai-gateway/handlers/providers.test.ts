@@ -55,9 +55,7 @@ describe('withDirectByokProviders', () => {
 
 describe('handleProvidersRequest', () => {
   const snapshot = {
-    providers: [
-      { ...provider('alpha', 'Alpha'), headquarters: 'US', headquartersCountries: ['SG', 'US'] },
-    ],
+    providers: [provider('alpha', 'Alpha')],
     total_providers: 1,
     total_models: 0,
     generated_at: '2026-01-01T00:00:00.000Z',
@@ -76,10 +74,7 @@ describe('handleProvidersRequest', () => {
     expect(response.headers.get('Vary')).toBe('Authorization');
     expect(response.headers.get('ETag')).toMatch(/^"[0-9a-f]{64}"$/);
     const body = (await response.json()) as { data: Array<{ slug: string }> };
-    expect(body.data.find(entry => entry.slug === 'alpha')).toMatchObject({
-      headquarters: 'US',
-      headquartersCountries: ['SG', 'US'],
-    });
+    expect(body.data.map(entry => entry.slug)).toEqual(expect.arrayContaining(['alpha']));
   });
 
   test('returns 304 for a matching If-None-Match', async () => {

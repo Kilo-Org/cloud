@@ -28,7 +28,6 @@ const OpenRouterProviderSchema = z.object({
     })
     .optional(),
   headquarters: z.string().optional(),
-  headquartersCountries: z.array(z.string()).optional(),
   datacenters: z.array(z.string()).optional(),
   hasChatCompletions: z.boolean().optional(),
   hasCompletions: z.boolean().optional(),

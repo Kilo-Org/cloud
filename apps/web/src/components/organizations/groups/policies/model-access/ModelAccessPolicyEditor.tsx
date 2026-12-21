@@ -14,11 +14,6 @@ import type {
   ProviderRow,
 } from '@/components/organizations/providers-and-models/providersAndModels.types';
 import { normalizeProviderIconUrl } from '@/components/organizations/providers-and-models/providerIconUrl';
-import {
-  locationNames,
-  locationOptions,
-  providerLocations,
-} from '@/components/organizations/providers-and-models/providerLocations';
 import type { ProviderPolicyFilter } from '@/components/organizations/providers-and-models/useProvidersAndModelsAllowListsState';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -109,14 +104,22 @@ export function ModelAccessPolicyEditor({
         modelCount: provider.models.filter(model => model.endpoint).length,
         trains: provider.dataPolicy.training,
         retainsPrompts: provider.dataPolicy.retainsPrompts,
-        ...providerLocations(provider),
+        headquarters: provider.headquarters,
+        datacenters: provider.datacenters,
         byokOnly: provider.byokOnly,
       }))
       .filter(provider => provider.modelCount > 0)
       .sort((a, b) => a.providerDisplayName.localeCompare(b.providerDisplayName));
   }, [providers]);
 
-  const providerLocationOptions = useMemo(() => locationOptions(providerRows), [providerRows]);
+  const locationOptions = useMemo(() => {
+    const values = new Set<string>();
+    providerRows.forEach(row => {
+      if (row.headquarters) values.add(row.headquarters);
+      row.datacenters?.forEach(location => values.add(location));
+    });
+    return [...values].sort();
+  }, [providerRows]);
 
   const filteredProviders = useMemo(() => {
     const search = providerSearch.trim().toLowerCase();
@@ -126,7 +129,9 @@ export function ModelAccessPolicyEditor({
       if (retainsFilter !== 'all' && row.retainsPrompts !== (retainsFilter === 'yes')) return false;
       if (
         locations.length > 0 &&
-        !locationNames(row).some(location => locations.includes(location))
+        ![row.headquarters, ...(row.datacenters ?? [])].some(
+          location => location && locations.includes(location)
+        )
       )
         return false;
       return (
@@ -231,7 +236,7 @@ export function ModelAccessPolicyEditor({
               providerTrainsFilter={trainsFilter}
               providerRetainsPromptsFilter={retainsFilter}
               providerLocationsFilter={locations}
-              providerLocationOptions={providerLocationOptions}
+              providerLocationOptions={locationOptions}
               filteredProviderRows={filteredProviders}
               enabledProviderSlugs={selectedProviders}
               enabledModelCountByProviderSlug={selectedModelCountByProvider}

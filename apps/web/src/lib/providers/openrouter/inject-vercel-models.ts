@@ -8,7 +8,6 @@ import {
   openRouterToVercelInferenceProviderId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import type {
-  NormalizedProvider,
   OpenRouterModel,
   OpenRouterProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
@@ -24,7 +23,7 @@ import { normalizePublicInferenceProvider } from '@/lib/public-inference-provide
 import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 
 export type ProviderModelData = Array<{
-  provider: Omit<NormalizedProvider, 'models'>;
+  provider: OpenRouterProvider;
   models: OpenRouterModel[];
   trainingPolicySource?: 'provider' | 'endpoints';
   mixedTrainingModelIds?: ReadonlySet<string>;
@@ -42,19 +41,6 @@ function getUniqueModels(providerModelData: ProviderModelData) {
 
 function getVercelEndpointProviderId(endpoint: Endpoint) {
   return normalizeVercelInferenceProviderIdForRouting(endpoint.provider_name ?? endpoint.tag);
-}
-
-function mergeProviderHeadquarters(
-  provider: ProviderData['provider'],
-  endpoints: readonly Endpoint[]
-) {
-  const headquarters = new Set(endpoints.flatMap(endpoint => endpoint.headquarters_country ?? []));
-  // Prefer Vercel for the single-country field: it accounts for parent-company
-  // ownership, making it less susceptible to “Singapore washing”.
-  const preferred = [...headquarters].sort()[0];
-  if (provider.headquarters) headquarters.add(provider.headquarters);
-  if (preferred) provider.headquarters = preferred;
-  if (headquarters.size) provider.headquartersCountries = [...headquarters].sort();
 }
 
 function toVercelEndpointModel(
@@ -477,13 +463,19 @@ export async function injectVercelModels({
   providerModelData.push(
     ...[...vercelOnlyProviders.values()].map(({ providerData }) => providerData)
   );
-  const endpointsByProvider = Map.groupBy(
-    Object.values(vercelModels).flatMap(model => model.endpoints),
-    getVercelEndpointProviderId
-  );
+  // Prefer Vercel because it accounts for parent-company ownership, making it
+  // less susceptible to “Singapore washing”. Fall back to OpenRouter when absent.
+  const vercelHeadquarters = new Map<string, string>();
+  for (const { endpoints } of Object.values(vercelModels)) {
+    for (const endpoint of endpoints) {
+      const id = getVercelEndpointProviderId(endpoint);
+      if (id && endpoint.headquarters_country)
+        vercelHeadquarters.set(id, endpoint.headquarters_country);
+    }
+  }
   for (const { provider } of providerModelData) {
     const id = openRouterToVercelInferenceProviderId(provider.slug);
-    mergeProviderHeadquarters(provider, endpointsByProvider.get(id) ?? []);
+    provider.headquarters = vercelHeadquarters.get(id) ?? provider.headquarters;
   }
   if (vercelOnlyOfferings.length > 0 || vercelOnlyProviders.size > 0) {
     console.warn(

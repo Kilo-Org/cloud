@@ -1223,7 +1223,7 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
 describe('injectVercelModels inference regions', () => {
   const policy = { training: false, retainsPrompts: false, canPublish: false };
 
-  test('combines countries by mapped provider and prefers Vercel for a single headquarters', async () => {
+  test('prefers Vercel headquarters by mapped provider without using regions as datacenters', async () => {
     const data: ProviderModelData = [
       {
         provider: {
@@ -1246,7 +1246,6 @@ describe('injectVercelModels inference regions', () => {
           endpoints: [
             {
               provider_name: 'vertex',
-              headquarters_country: 'US',
               inference_regions: [{ geo_region: 'us' }],
             },
             {
@@ -1269,11 +1268,10 @@ describe('injectVercelModels inference regions', () => {
       {
         slug: 'google-vertex',
         headquarters: 'US',
-        headquartersCountries: ['SG', 'US'],
         datacenters: ['SG'],
       },
-      { slug: 'nvidia', headquarters: 'CA', headquartersCountries: ['CA'] },
-      { slug: 'baseten', headquarters: 'CN', headquartersCountries: ['CN'] },
+      { slug: 'nvidia', headquarters: 'CA' },
+      { slug: 'baseten', headquarters: 'CN' },
     ]);
     expect(data[2].provider.datacenters).toBeUndefined();
   });

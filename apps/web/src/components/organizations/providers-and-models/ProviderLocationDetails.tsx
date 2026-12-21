@@ -1,17 +1,22 @@
+import { getCountryDisplayName } from '@/components/models/util';
 import { sortUniqueStrings } from './allowLists.domain';
-import type { ProviderLocations } from './providerLocations';
+import type { ProviderRow } from './providersAndModels.types';
 
 export function ProviderLocationDetails({
   providers,
   forModel = false,
 }: {
-  providers: readonly ProviderLocations[];
+  providers: readonly Pick<ProviderRow, 'headquarters' | 'datacenters'>[];
   forModel?: boolean;
 }) {
   const headquarters = sortUniqueStrings(
-    providers.flatMap(provider => provider.headquarters ?? [])
+    providers.flatMap(provider =>
+      provider.headquarters ? [getCountryDisplayName(provider.headquarters)] : []
+    )
   );
-  const datacenters = sortUniqueStrings(providers.flatMap(provider => provider.datacenters ?? []));
+  const datacenters = sortUniqueStrings(
+    providers.flatMap(provider => provider.datacenters ?? []).map(getCountryDisplayName)
+  );
   return (
     <>
       {headquarters.length > 0 && (

@@ -3255,7 +3255,6 @@ export const NormalizedProvider = z.object({
     privacyPolicyURL: z.string().optional(),
   }),
   headquarters: z.string().optional(),
-  headquartersCountries: z.array(z.string()).optional(),
   datacenters: z.array(z.string()).optional(),
   icon: z
     .object({

@@ -25,7 +25,6 @@ interface OpenRouterProvider {
     retentionDays?: number;
   };
   headquarters?: string;
-  headquartersCountries?: string[];
   datacenters?: string[];
   hasChatCompletions: boolean;
   hasCompletions: boolean;
@@ -58,7 +57,6 @@ interface OpenRouterData {
       canPublish: boolean;
     };
     headquarters?: string;
-    headquartersCountries?: string[];
     datacenters?: string[];
     icon?: {
       url: string;
@@ -208,7 +206,6 @@ export function useOpenRouterModelsAndProviders() {
       baseUrl: '', // Not needed for UI, but required by interface
       dataPolicy: provider.dataPolicy,
       headquarters: provider.headquarters,
-      headquartersCountries: provider.headquartersCountries,
       datacenters: provider.datacenters,
       hasChatCompletions: true, // Default values for fields not needed by UI
       hasCompletions: false,

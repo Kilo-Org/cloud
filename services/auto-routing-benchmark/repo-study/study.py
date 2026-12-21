@@ -431,7 +431,7 @@ def effective_prices(pricing):
     """
     parsed, _ = text_tariffs.parse_pricing(pricing)
     maxima = text_tariffs.component_maxima(parsed)
-    prompt = max(maxima.get(key, Decimal(0)) for key in ("prompt", "input_cache_read", "input_cache_write", "input_cache_write_1h"))
+    prompt = max(maxima.get(key, Decimal(0)) for key in text_tariffs.INPUT_COMPONENTS)
     completion = maxima.get("completion", Decimal(0))
     if prompt <= 0 or completion <= 0:
         raise RuntimeError("Require explicit positive token pricing")

@@ -91,6 +91,12 @@ export const hosted_domain_specials = {
   kilocode_admin: 'kilocode.ai',
 } as const;
 
+/** Trusted corporate email domains shared by platform-admin and sales-demo checks. */
+export const CORPORATE_EMAIL_DOMAINS = [
+  hosted_domain_specials.kilocode_admin,
+  'anaconda.com',
+] as const;
+
 // Development organization constants (only used in dev mode)
 // Uses hosted_domain_specials.kilocode_admin as the SSO domain
 // Note: Must be a valid UUID format (Zod validation requires specific bit patterns)

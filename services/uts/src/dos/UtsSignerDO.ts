@@ -15,7 +15,6 @@ import {
   UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
   UTS_MAX_LOGOUT_TOKEN_LIFETIME_SECONDS,
   UTS_MAX_TOKEN_LIFETIME_SECONDS,
-  UTS_TOKEN_ALG,
   UTS_TOKEN_TYPE,
   type SignableClaims,
 } from '../keys/claims';
@@ -175,7 +174,11 @@ function logEvents(events: readonly SignerKeyEvent[]): void {
 /** A compact JWS over `claims` with header `alg: EdDSA`, `typ: at+jwt` and the current `kid`. */
 async function signWith(loaded: Loaded, claims: SignableClaims): Promise<string> {
   return await new SignJWT(claims)
-    .setProtectedHeader({ alg: UTS_TOKEN_ALG, typ: UTS_TOKEN_TYPE, kid: loaded.state.current.kid })
+    .setProtectedHeader({
+      alg: loaded.state.current.publicJwk.alg,
+      typ: UTS_TOKEN_TYPE,
+      kid: loaded.state.current.kid,
+    })
     .sign(loaded.signingKey);
 }
 
@@ -321,7 +324,7 @@ export class UtsSignerDO extends DurableObject<Env> {
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     const kid = phase.state.current.kid;
     const token = await new SignJWT(admission.claims)
-      .setProtectedHeader({ alg: UTS_TOKEN_ALG, typ: kind.typ, kid })
+      .setProtectedHeader({ alg: phase.state.current.publicJwk.alg, typ: kind.typ, kid })
       .sign(phase.signingKey);
     return await this.#withPublishedKey(kid, () => ({ status: 'signed', kid, token }) as const);
   }

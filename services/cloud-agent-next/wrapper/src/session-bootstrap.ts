@@ -108,8 +108,9 @@ export function isBloblessReviewCloneEligible(
   platform: string | undefined,
   token: string | undefined
 ): boolean {
-  if (origin !== 'code-review' && origin !== 'webhook' && origin !== 'scheduled') return false;
+  if (origin === undefined) return false;
   if (platform === 'github' || platform === 'gitlab') return true;
+  if (origin !== 'code-review' && origin !== 'webhook' && origin !== 'scheduled') return false;
   return (
     platform === 'bitbucket' &&
     token !== undefined &&

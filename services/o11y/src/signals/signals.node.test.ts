@@ -521,6 +521,7 @@ describe('shadow runner', () => {
 
   it('dispatches to the webhook only in webhook mode with a URL', async () => {
     const bodies: string[] = [];
+    const signals: unknown[] = [];
     const summary = await runShadowRunner(
       [sampleFinding()],
       parseSignalConfig({
@@ -530,18 +531,74 @@ describe('shadow runner', () => {
       }),
       {
         log: () => {},
-        fetchImpl: (async (_url: unknown, init?: { body?: unknown }) => {
+        fetchImpl: (async (_url: unknown, init?: { body?: unknown; signal?: unknown }) => {
           bodies.push(String(init?.body));
+          signals.push(init?.signal);
           return new Response('ok');
         }) as typeof fetch,
         nowMs: T0,
       }
     );
     expect(summary.dispatched).toBe(1);
+    expect(signals[0]).toBeInstanceOf(AbortSignal);
     expect(JSON.parse(bodies[0] as string)).toMatchObject({
       version: 'v1',
       kind: 'o11y.signal.episode',
     });
+  });
+
+  it('sends no POST for a non-notify transition in webhook mode', async () => {
+    const finding = sampleFinding();
+    let fetches = 0;
+    const config = parseSignalConfig({
+      O11Y_SIGNALS_ENABLED: 'true',
+      SIGNALS_DISPATCH_MODE: 'webhook',
+      SIGNALS_WEBHOOK_URL: 'https://example.invalid/intake/o11y',
+    });
+    const deps = {
+      log: () => {},
+      fetchImpl: (async () => {
+        fetches += 1;
+        return new Response('ok');
+      }) as typeof fetch,
+    };
+    const first = await runShadowRunner([finding], config, { ...deps, nowMs: T0 });
+    expect(first.dispatched).toBe(1);
+    expect(fetches).toBe(1);
+    // Same open episode again: open -> open does not notify, so no POST.
+    const second = await runShadowRunner([finding], config, {
+      ...deps,
+      nowMs: T0 + 1000,
+      episodeStates: first.episodeStates,
+    });
+    expect(second.dispatched).toBe(0);
+    expect(second.dispatchErrors).toBe(0);
+    expect(fetches).toBe(1);
+    expect(second.episodeStates.get(finding.fingerprint)?.state).toBe('open');
+  });
+
+  it('records a webhook timeout as a dispatch error and never throws', async () => {
+    const timeoutError = new Error('aborted');
+    timeoutError.name = 'TimeoutError';
+    const lines: string[] = [];
+    const summary = await runShadowRunner(
+      [sampleFinding()],
+      parseSignalConfig({
+        O11Y_SIGNALS_ENABLED: 'true',
+        SIGNALS_DISPATCH_MODE: 'webhook',
+        SIGNALS_WEBHOOK_URL: 'https://example.invalid/intake/o11y',
+      }),
+      {
+        log: line => lines.push(line),
+        fetchImpl: (async () => {
+          throw timeoutError;
+        }) as typeof fetch,
+        nowMs: T0,
+      }
+    );
+    expect(summary.dispatched).toBe(0);
+    expect(summary.dispatchErrors).toBe(1);
+    expect(lines.some(line => line.includes('o11y.signal.dispatch_error'))).toBe(true);
   });
 
   it('counts a schema mismatch and sends nothing (never fails open)', async () => {

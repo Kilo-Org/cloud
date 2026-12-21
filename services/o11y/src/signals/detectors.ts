@@ -24,8 +24,11 @@ import {
 
 import {
   filterSignalRows,
+  isEmailLike,
   isFailureStatus,
+  isOpaqueTokenLike,
   isSuccessStatus,
+  isUuidLike,
   normalizeRoute,
   servedKey,
   type SignalEventRow,
@@ -268,12 +271,31 @@ export function detectZeroSuccess(
 // 2. New refusal reason (class B)
 // ---------------------------------------------------------------------------
 
+export const MAX_REFUSAL_SLUG_CHARS = 64;
+const REFUSAL_SLUG_PATTERN = /^[a-z0-9_.:-]+$/;
+
+/**
+ * Reduce a raw refusal component (event, reason, or code) to a bounded slug
+ * safe for a wire payload: lowercase `[a-z0-9_.:-]`, at most 64 chars. A
+ * value that is email-like, UUID-like, an opaque token, too long, or carries
+ * any other character collapses to `other` — never a partial copy that could
+ * leak an identifier into `mechanism`. Absent values stay empty.
+ */
+export function boundedRefusalSlug(value: string | undefined): string {
+  if (value === undefined) return '';
+  const slug = value.trim().toLowerCase();
+  if (slug === '') return '';
+  if (slug.length > MAX_REFUSAL_SLUG_CHARS) return 'other';
+  if (isEmailLike(slug) || isUuidLike(slug) || isOpaqueTokenLike(slug)) return 'other';
+  return REFUSAL_SLUG_PATTERN.test(slug) ? slug : 'other';
+}
+
 /** Canonical refusal key: `(event, reason)` when an event is present, else `(route, status, code)`. */
 export function refusalKey(row: SignalEventRow): string {
   if (row.event !== undefined && row.event !== '') {
-    return `event:${row.event}|reason:${row.reason ?? ''}`;
+    return `event:${boundedRefusalSlug(row.event)}|reason:${boundedRefusalSlug(row.reason)}`;
   }
-  return `route:${normalizeRoute(row.route)}|status:${row.status}|code:${row.code ?? ''}`;
+  return `route:${normalizeRoute(row.route)}|status:${row.status}|code:${boundedRefusalSlug(row.code)}`;
 }
 
 export type NewRefusalContext = DetectorContext & {

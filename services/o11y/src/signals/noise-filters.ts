@@ -71,13 +71,59 @@ export function servedKey(method: string, normalizedRoute: string): string {
   return `${method.toUpperCase()} ${normalizedRoute}`;
 }
 
-/** Strip query/fragment, collapse duplicate slashes, guarantee a leading slash. */
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const NUMERIC_ID_PATTERN = /^\d+$/;
+const OPAQUE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,}$/;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function decodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+export function isUuidLike(value: string): boolean {
+  return UUID_PATTERN.test(decodeSegment(value));
+}
+
+export function isEmailLike(value: string): boolean {
+  return EMAIL_PATTERN.test(decodeSegment(value));
+}
+
+export function isOpaqueTokenLike(value: string): boolean {
+  const decoded = decodeSegment(value);
+  return OPAQUE_TOKEN_PATTERN.test(decoded) && /\d/.test(decoded);
+}
+
+/**
+ * Replace a dynamic path segment with a placeholder so raw identifiers never
+ * reach a wire payload (`mechanism`, `evidence.route`) or a grouping key:
+ * UUIDs and numeric IDs become `[id]`, long opaque tokens `[token]`, and
+ * email-like segments `[email]`. Static segments pass through unchanged.
+ */
+function redactRouteSegment(segment: string): string {
+  if (segment === '') return segment;
+  if (isEmailLike(segment)) return '[email]';
+  if (isUuidLike(segment)) return '[id]';
+  if (NUMERIC_ID_PATTERN.test(decodeSegment(segment))) return '[id]';
+  if (isOpaqueTokenLike(segment)) return '[token]';
+  return segment;
+}
+
+/**
+ * Strip query/fragment, collapse duplicate slashes, guarantee a leading
+ * slash, and redact dynamic path segments (see `redactRouteSegment`).
+ */
 export function normalizeRoute(rawRoute: string): string {
   const withoutQuery = rawRoute.split('?')[0]?.split('#')[0] ?? '';
   const collapsed = withoutQuery.replace(/\/{2,}/g, '/');
   if (collapsed === '') return '/';
   const withSlash = collapsed.startsWith('/') ? collapsed : `/${collapsed}`;
-  return withSlash.length > 1 && withSlash.endsWith('/') ? withSlash.slice(0, -1) : withSlash;
+  const trimmed =
+    withSlash.length > 1 && withSlash.endsWith('/') ? withSlash.slice(0, -1) : withSlash;
+  return trimmed.split('/').map(redactRouteSegment).join('/');
 }
 
 /**

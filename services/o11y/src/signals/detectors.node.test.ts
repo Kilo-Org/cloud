@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  boundedRefusalSlug,
   detectNewRefusalReason,
   detectRepetitionLoop,
   detectZeroSuccess,
@@ -51,6 +52,21 @@ describe('route normalization', () => {
   it('strips query strings and duplicates slashes', () => {
     expect(normalizeRoute('/github/link?code=abc&state=x')).toBe('/github/link');
     expect(normalizeRoute('//github//link/')).toBe('/github/link');
+  });
+
+  it('redacts UUID, numeric ID, opaque token, and email segments', () => {
+    expect(normalizeRoute('/api/users/550e8400-e29b-41d4-a716-446655440000/sessions')).toBe(
+      '/api/users/[id]/sessions'
+    );
+    expect(normalizeRoute('/api/orgs/12345/members')).toBe('/api/orgs/[id]/members');
+    expect(normalizeRoute('/api/chat/tok_9f8e7d6c5b4a3210fedcba98/messages')).toBe(
+      '/api/chat/[token]/messages'
+    );
+    expect(normalizeRoute('/invite/jane.doe@example.com/accept')).toBe('/invite/[email]/accept');
+    expect(normalizeRoute('/invite/jane.doe%40example.com/accept')).toBe('/invite/[email]/accept');
+    // Static and version segments pass through unchanged.
+    expect(normalizeRoute('/v1/chat/completions')).toBe('/v1/chat/completions');
+    expect(normalizeRoute('/api/trpc/auth.signIn')).toBe('/api/trpc/auth.signIn');
   });
 
   it('splits tRPC batch paths into one route per procedure', () => {
@@ -188,7 +204,7 @@ describe('detectNewRefusalReason', () => {
 
   it('uses (route, status, code) when no event is present', () => {
     const sample = row({ status: 401, code: 'TOKEN_REVOKED_V3' });
-    expect(refusalKey(sample)).toBe('route:/github/link|status:401|code:TOKEN_REVOKED_V3');
+    expect(refusalKey(sample)).toBe('route:/github/link|status:401|code:token_revoked_v3');
   });
 
   it('does not fire for a refusal seen in the prior 14d', () => {
@@ -459,5 +475,99 @@ describe('mechanism bound', () => {
     expect(first?.mechanism.length).toBeLessThanOrEqual(MAX_MECHANISM_CHARS);
     expect(first?.mechanism).not.toBe(second?.mechanism);
     expect(first?.fingerprint).not.toBe(second?.fingerprint);
+  });
+});
+
+describe('boundedRefusalSlug', () => {
+  it('lowercases safe values and collapses identifiers to other', () => {
+    expect(boundedRefusalSlug('SSO_Domain_Mismatch')).toBe('sso_domain_mismatch');
+    expect(boundedRefusalSlug('jane.doe@example.com')).toBe('other');
+    expect(boundedRefusalSlug('550e8400-e29b-41d4-a716-446655440000')).toBe('other');
+    expect(boundedRefusalSlug('tok_9f8e7d6c5b4a3210fedcba98')).toBe('other');
+    expect(boundedRefusalSlug('x'.repeat(65))).toBe('other');
+    expect(boundedRefusalSlug('has spaces')).toBe('other');
+    expect(boundedRefusalSlug(undefined)).toBe('');
+    expect(boundedRefusalSlug('')).toBe('');
+  });
+});
+
+describe('wire redaction contract', () => {
+  const UUID = '550e8400-e29b-41d4-a716-446655440000';
+  const EMAIL = 'jane.doe@example.com';
+  const TOKEN = 'tok_9f8e7d6c5b4a3210fedcba98';
+
+  it('no detector finding carries a raw UUID, email, or opaque token', () => {
+    const zeroRoute = `/api/users/${UUID}/sessions`;
+    const zero = detectZeroSuccess(rowsForActors(['a', 'b', 'c'], { route: zeroRoute, status: 500 }), {
+      workedPrior7d: new Set([servedKey('POST', normalizeRoute(zeroRoute))]),
+      windowMinutes: 15,
+      surface: 'api',
+    });
+    const refusalByEvent = detectNewRefusalReason(
+      rowsForActors(['a', 'b', 'c'], {
+        route: `/invite/${EMAIL}/accept`,
+        status: 403,
+        event: EMAIL,
+        reason: TOKEN,
+      }),
+      { priorRefusalKeys: new Set(), windowMinutes: 60 }
+    );
+    const refusalByCode = detectNewRefusalReason(
+      rowsForActors(['a', 'b', 'c'], {
+        route: `/api/chat/${TOKEN}/messages`,
+        status: 401,
+        code: UUID,
+      }),
+      { priorRefusalKeys: new Set(), windowMinutes: 60 }
+    );
+    const loopRoute = `/api/chat/${TOKEN}/messages`;
+    const loopRows = ['a', 'b', 'c'].flatMap(actorId =>
+      Array.from({ length: 35 }, (_, i) =>
+        row({ actorId, route: loopRoute, status: 401, timestampMs: T0 + i * 1000 })
+      )
+    );
+    const loop = detectRepetitionLoop(loopRows, { windowMinutes: 10, surface: 'api' });
+    const release = evaluateReleaseDelta({
+      surface: 'api',
+      route: `/api/invites/${EMAIL}/checkout`,
+      method: 'POST',
+      minutesSinceDeploy: 10,
+      windowMinutes: 60,
+      prior: { okCount: 980, failCount: 20, distinctActors: 100 },
+      current: { okCount: 800, failCount: 200, distinctActors: 50 },
+    });
+
+    const findings = [
+      ...zero,
+      ...refusalByEvent,
+      ...refusalByCode,
+      ...loop,
+      ...(release === null ? [] : [release]),
+    ];
+    expect(findings.map(finding => finding.detectorId).sort()).toEqual([
+      'new_refusal_reason',
+      'new_refusal_reason',
+      'release_delta',
+      'repetition_loop',
+      'zero_success',
+    ]);
+    const uuidPattern = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+    for (const finding of findings) {
+      const wireStrings = [
+        finding.mechanism,
+        finding.evidence.route ?? '',
+        ...(finding.evidence.sampleRoutes ?? []),
+      ];
+      for (const wireString of wireStrings) {
+        expect(wireString, finding.detectorId).not.toContain(UUID);
+        expect(wireString, finding.detectorId).not.toContain(EMAIL);
+        expect(wireString, finding.detectorId).not.toContain(TOKEN);
+        expect(wireString, finding.detectorId).not.toMatch(uuidPattern);
+        expect(wireString, finding.detectorId).not.toContain('@');
+      }
+    }
+    expect(zero[0]?.evidence.route).toBe('/api/users/[id]/sessions');
+    expect(loop[0]?.evidence.route).toBe('/api/chat/[token]/messages');
+    expect(refusalByEvent[0]?.mechanism).toContain('other');
   });
 });

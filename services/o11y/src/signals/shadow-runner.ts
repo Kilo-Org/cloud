@@ -26,6 +26,7 @@ export const SIGNALS_ENV = {
 } as const;
 
 export const MAX_FINDINGS_PER_RUN = 100;
+export const WEBHOOK_TIMEOUT_MS = 5000;
 
 export const SignalRunnerConfigSchema = z
   .object({
@@ -166,6 +167,17 @@ export async function runShadowRunner(
       continue;
     }
 
+    if (!transition.notify) {
+      logJson(deps, {
+        event: 'o11y.signal.webhook.skipped',
+        fingerprint: finding.fingerprint,
+        detectorId: finding.detectorId,
+        reason: 'not_notify',
+        transition: transition.transition,
+      });
+      continue;
+    }
+
     if (config.webhookUrl === undefined || deps.fetchImpl === undefined) {
       summary.dispatchErrors += 1;
       logJson(deps, {
@@ -180,11 +192,26 @@ export async function runShadowRunner(
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
       });
       if (response.ok) summary.dispatched += 1;
-      else summary.dispatchErrors += 1;
+      else {
+        summary.dispatchErrors += 1;
+        logJson(deps, {
+          event: 'o11y.signal.dispatch_error',
+          fingerprint: finding.fingerprint,
+          reason: 'webhook_http_error',
+          status: response.status,
+        });
+      }
     } catch {
+      // Includes the AbortSignal.timeout firing: recorded, never rethrown.
       summary.dispatchErrors += 1;
+      logJson(deps, {
+        event: 'o11y.signal.dispatch_error',
+        fingerprint: finding.fingerprint,
+        reason: 'webhook_fetch_failed',
+      });
     }
   }
   return summary;

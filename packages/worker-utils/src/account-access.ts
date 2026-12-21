@@ -19,7 +19,7 @@ import {
   PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES,
 } from '@kilocode/organization-entitlement';
 import { and, eq, inArray, isNull, not, sql } from 'drizzle-orm';
-import { alias } from 'drizzle-orm/pg-core';
+import { alias, type PgSelect } from 'drizzle-orm/pg-core';
 import {
   activeOrganizationJoinCondition,
   directOrganizationMembershipCondition,
@@ -223,32 +223,47 @@ export type OrganizationMemberBalanceRow = Pick<
     is_bot?: boolean;
   };
 
-// Billing managers manage credits but cannot spend them, so they have no member balance.
-export async function findOrganizationMemberBalanceRow(
-  db: AccountDb,
+/**
+ * The fields a balance display reads: the organization's own ledger totals, its next credit
+ * expiry, the seat rule, the caller's bot status, and the caller's daily/monthly allowance
+ * facts. It carries no payer-family or organization configuration fields.
+ */
+export type OrganizationMemberDisplayBalanceRow = Pick<
+  Organization,
+  | 'total_microdollars_acquired'
+  | 'microdollars_used'
+  | 'require_seats'
+  | 'next_credit_expiration_at'
+> & {
+  microdollar_limit: number | null;
+  microdollar_usage: number | null;
+  monthly_microdollar_limit: number | null;
+  monthly_microdollar_usage: number | null;
+  is_bot: boolean;
+};
+
+const memberDisplayBalanceSelection = {
+  microdollar_limit: organization_user_limits.microdollar_limit,
+  microdollar_usage: organization_user_usage.microdollar_usage,
+  monthly_microdollar_limit: monthlyUserLimits.microdollar_limit,
+  monthly_microdollar_usage: monthlyUserUsage.microdollar_usage,
+  is_bot: kilocode_users.is_bot,
+  total_microdollars_acquired: organizations.total_microdollars_acquired,
+  microdollars_used: organizations.microdollars_used,
+  require_seats: organizations.require_seats,
+  next_credit_expiration_at: organizations.next_credit_expiration_at,
+};
+
+// One member-balance eligibility chain shared by the full and display readers. Billing managers
+// manage credits but cannot spend them, so they have no member balance; a service account counts
+// only while active and not deleted. Only the full reader joins the payer family lateral before
+// passing the query here.
+function withMemberBalanceEligibility<TQuery extends PgSelect>(
+  query: TQuery,
   organizationId: string,
-  userId: string,
-  _limitType: OrganizationUserLimitType = 'daily'
-): Promise<OrganizationMemberBalanceRow | null> {
-  const [row] = await db
-    .select({
-      microdollar_limit: organization_user_limits.microdollar_limit,
-      microdollar_usage: organization_user_usage.microdollar_usage,
-      monthly_microdollar_limit: monthlyUserLimits.microdollar_limit,
-      monthly_microdollar_usage: monthlyUserUsage.microdollar_usage,
-      is_bot: kilocode_users.is_bot,
-      total_microdollars_acquired: organizations.total_microdollars_acquired,
-      microdollars_used: organizations.microdollars_used,
-      settings: organizations.settings,
-      require_seats: organizations.require_seats,
-      plan: organizations.plan,
-      auto_top_up_enabled: organizations.auto_top_up_enabled,
-      next_credit_expiration_at: organizations.next_credit_expiration_at,
-      created_at: organizations.created_at,
-      ...organizationPayerFamily,
-    })
-    .from(organizations)
-    .innerJoinLateral(organizationFamily, sql`true`)
+  userId: string
+) {
+  return query
     .innerJoin(
       organization_memberships,
       eq(organization_memberships.organization_id, organizations.id)
@@ -304,6 +319,48 @@ export async function findOrganizationMemberBalanceRow(
       )
     )
     .limit(1);
+}
+
+export async function findOrganizationMemberBalanceRow(
+  db: AccountDb,
+  organizationId: string,
+  userId: string,
+  _limitType: OrganizationUserLimitType = 'daily'
+): Promise<OrganizationMemberBalanceRow | null> {
+  const [row] = await withMemberBalanceEligibility(
+    db
+      .select({
+        ...memberDisplayBalanceSelection,
+        settings: organizations.settings,
+        plan: organizations.plan,
+        auto_top_up_enabled: organizations.auto_top_up_enabled,
+        created_at: organizations.created_at,
+        ...organizationPayerFamily,
+      })
+      .from(organizations)
+      .innerJoinLateral(organizationFamily, sql`true`)
+      .$dynamic(),
+    organizationId,
+    userId
+  );
+  return row ?? null;
+}
+
+/**
+ * The display-balance counterpart of `findOrganizationMemberBalanceRow`: same member
+ * eligibility in one statement, without the payer-family lateral or organization
+ * configuration fields a display never reads.
+ */
+export async function findOrganizationMemberDisplayBalanceRow(
+  db: AccountDb,
+  organizationId: string,
+  userId: string
+): Promise<OrganizationMemberDisplayBalanceRow | null> {
+  const [row] = await withMemberBalanceEligibility(
+    db.select(memberDisplayBalanceSelection).from(organizations).$dynamic(),
+    organizationId,
+    userId
+  );
   return row ?? null;
 }
 

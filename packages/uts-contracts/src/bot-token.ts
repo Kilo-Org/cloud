@@ -10,7 +10,12 @@ import {
   UTS_BOT_ACCOUNT_PATTERN,
 } from './bot-identities';
 import { GATEWAY_CI_BOT_SLUGS, isGatewayCiBotAccountId } from './ci';
-import { UtsAudienceSchema, UtsScopeSchema, type UtsAccessTokenClaims } from './token';
+import {
+  UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+  UtsAudienceSchema,
+  UtsScopeSchema,
+  type UtsAccessTokenClaims,
+} from './token';
 
 /**
  * The bot-token mint (design 5.3, 6.5): a workload that runs as an internal bot account, such as
@@ -40,13 +45,12 @@ export const UTS_BOT_TOKEN_MINT_SCOPE = STS_UTS_BOT_TOKEN_MINT.scope;
 
 export const UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE = STS_UTS_CI_BOT_ACCOUNT_PROVISION.scope;
 
-/** Design 5.3: a bot token lives at most 1 hour; each policy sets its own lifetime up to it. */
-export const UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS = 3600;
+const BOUNCER_WATCH_SLUG = 'bouncer-watch';
 
 /** The Watch issuer and both receivers bind this exact bot and payer. */
 export const BOUNCER_WATCH_BOT = {
-  workload: 'bouncer-watch',
-  userId: 'bot-internal-bouncer-watch',
+  workload: BOUNCER_WATCH_SLUG,
+  userId: internalBotUserId(BOUNCER_WATCH_SLUG),
   organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
 } as const;
 

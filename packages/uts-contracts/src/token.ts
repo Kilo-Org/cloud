@@ -25,6 +25,9 @@ import { UtsTokenKidSchema } from './jwks';
 /** Design 5.3: a UTS access token lives 10 minutes. */
 export const UTS_ACCESS_TOKEN_LIFETIME_SECONDS = 600;
 
+/** A bot token lives at most 1 hour; each policy sets its own lifetime up to it. */
+export const UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS = 3600;
+
 /** Design 5.3: one token call mints up to 8 access tokens, each with one audience and one scope. */
 export const UTS_MAX_TOKENS_PER_CALL = 8;
 

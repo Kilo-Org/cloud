@@ -20,6 +20,11 @@ import {
   PolicySettingOverridesSchema,
   PolicySettingsStateSchema,
 } from './policy-settings';
+import {
+  DEFAULT_BENCHMARK_ORG_ID,
+  DEFAULT_BENCHMARK_USER_ID,
+  INTERNAL_BOT_USER_ID_PREFIX,
+} from '../../uts-contracts/src/bot-identities';
 
 export const BenchmarkKindSchema = z.enum(['classifier', 'decider']);
 export type BenchmarkKind = z.infer<typeof BenchmarkKindSchema>;
@@ -130,9 +135,7 @@ export const DEFAULT_BENCHMARK_DECIDER_MODEL_IDS: Record<AutoRouter, string> = {
 
 // Decider runs mint short-lived CLI tokens directly at UTS over the Worker's
 // `uts:bot-token.mint` STS token, bound to the default benchmark identity.
-export const INTERNAL_BOT_USER_ID_PREFIX = 'bot-internal-';
-export const DEFAULT_BENCHMARK_USER_ID = 'bot-internal-benchmark';
-export const DEFAULT_BENCHMARK_ORG_ID = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
+export { DEFAULT_BENCHMARK_ORG_ID, DEFAULT_BENCHMARK_USER_ID, INTERNAL_BOT_USER_ID_PREFIX };
 
 // Retired per-config concurrency knobs (maxConcurrency, userMaxConcurrency) are
 // gone from the contract: container lanes come from the shared budget in

@@ -3962,7 +3962,9 @@ describe('loopback-only dynamic client registration (POST /register)', () => {
       {
         ...oauthDeps(fakeGrants().access),
         clients: async id =>
-          id === dcrId ? { kind: 'client', client: record } : { kind: 'refused', reason: 'unknown' },
+          id === dcrId
+            ? { kind: 'client', client: record }
+            : { kind: 'refused', reason: 'unknown' },
         handoff: async () => ({
           status: 'interaction',
           response: new Response('consent-shown', { status: 200 }),

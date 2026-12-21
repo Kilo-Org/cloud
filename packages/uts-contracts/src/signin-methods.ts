@@ -5,6 +5,7 @@ import {
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UTS_ENDPOINTS, type UtsEnvironment } from './environment';
+import { isGmailEmailDomain } from './email-address';
 
 /**
  * Sign-in through OAuth and OpenID Connect providers, WorkOS SSO, and the email link and code, on
@@ -96,7 +97,8 @@ export function providerSubjectKeys(
 
 /** Whether Google is authoritative for a normalized address with `email_verified` already checked. */
 export function googleEmailIsAuthoritative(email: string, hasHostedDomain: boolean): boolean {
-  return email.endsWith('@gmail.com') || email.endsWith('@googlemail.com') || hasHostedDomain;
+  const at = email.lastIndexOf('@');
+  return (at !== -1 && isGmailEmailDomain(email.slice(at + 1))) || hasHostedDomain;
 }
 
 /** Starts a provider sign-in: a redirect to the provider. */

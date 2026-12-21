@@ -58,6 +58,7 @@ import {
   getLowerDomainFromEmail,
   normalizeEmail,
 } from '@kilocode/web-shared/lib/email-address';
+import { isGmailEmailDomain } from '@kilocode/uts-contracts';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import {
   assertHumanEmailEligibleForOrganizationSso,
@@ -803,7 +804,7 @@ export async function hasPendingWorkosRestorationInvite(
       ...(user.normalizedEmail ? [user.normalizedEmail] : []),
     ]),
   ];
-  const isGmail = userDomain === 'gmail.com' || userDomain === 'googlemail.com';
+  const isGmail = isGmailEmailDomain(userDomain);
   const query = executor
     .select({ email: organization_invitations.email })
     .from(organization_invitations)

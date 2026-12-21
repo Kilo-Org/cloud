@@ -11,6 +11,10 @@ import {
 import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 
+// OpenRouter also lists models that require APIs Kilo doesn't serve. Chat models
+// can have additional outputs alongside text. System One uses `decisions`.
+const supportedOutputModalities = new Set(['text', 'embeddings', 'transcription', 'decisions']);
+
 export function openRouterProviderModelsSource(
   providerName: string
 ): MetadataSource<OpenRouterModel[]> {
@@ -28,8 +32,7 @@ export function openRouterProviderModelsSource(
         model =>
           model.endpoint?.variant !== 'batch' &&
           !isLatestAliasId(model.slug) &&
-          // Video-only models require the video generation API, which Kilo doesn't serve.
-          !(model.output_modalities.length === 1 && model.output_modalities[0] === 'video')
+          model.output_modalities.some(output => supportedOutputModalities.has(output))
       ),
   };
 }

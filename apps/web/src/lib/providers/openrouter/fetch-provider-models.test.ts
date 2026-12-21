@@ -73,21 +73,24 @@ describe('fetchModelsForProvider', () => {
     expect(await fetchModelsForProvider(provider)).toEqual([]);
   });
 
-  it('excludes video-only output but keeps video input and mixed output models', async () => {
-    const videoOnly = { ...model('standard'), slug: 'vendor/video', output_modalities: ['video'] };
-    const videoInput = {
+  it('keeps only models with at least one output the gateway can serve', async () => {
+    const card = (...outputs: string[]) => ({
       ...model('standard'),
-      slug: 'vendor/analyze',
-      input_modalities: ['video'],
-    };
-    const mixed = {
-      ...model('standard'),
-      slug: 'vendor/mixed',
-      output_modalities: ['video', 'text'],
-    };
-    mockModels([videoOnly, videoInput, mixed]);
+      slug: `vendor/${outputs.join('-')}`,
+      output_modalities: outputs,
+    });
+    const supported = [
+      { ...card('text'), input_modalities: ['video'] },
+      card('video', 'text'),
+      card('image', 'text'),
+      card('audio', 'text'),
+      card('embeddings'),
+      card('transcription'),
+      card('decisions'),
+    ];
+    mockModels([...supported, card('video'), card('image'), card('speech'), card('rerank')]);
 
-    expect(await fetchModelsForProvider(provider)).toEqual([videoInput, mixed]);
+    expect(await fetchModelsForProvider(provider)).toEqual(supported);
   });
 
   it.each([undefined, null, 'free', 'extended'])('preserves variant %s', async variant => {

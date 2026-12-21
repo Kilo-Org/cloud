@@ -2,9 +2,13 @@ import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { security_findings } from '@kilocode/db/schema';
 import { sql } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
+import {
+  isSecuritySeverity,
+  type SecuritySeverity,
+} from '@kilocode/worker-utils/security-severity';
 import type { SecurityReviewOwner } from '../core/types';
 
-type Severity = 'critical' | 'high' | 'medium' | 'low';
+type Severity = SecuritySeverity;
 
 export type DashboardStats = {
   sla: {
@@ -183,10 +187,6 @@ type GetDashboardStatsParams = {
     slaLowDays: number;
   };
 };
-
-function isSeverity(s: string): s is Severity {
-  return s === 'critical' || s === 'high' || s === 'medium' || s === 'low';
-}
 
 function emptySeverityRecord<T>(defaultValue: () => T): Record<Severity, T> {
   return {
@@ -458,7 +458,7 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
 
     for (const row of stats.sla) {
       const sev = row.severity;
-      if (isSeverity(sev)) {
+      if (isSecuritySeverity(sev)) {
         slaBySeverity[sev] = {
           total: row.total,
           withinSla: row.within_sla,
@@ -475,7 +475,7 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
 
     const severityCounts = emptySeverityRecord(() => 0);
     for (const row of stats.severity) {
-      if (isSeverity(row.severity)) {
+      if (isSecuritySeverity(row.severity)) {
         severityCounts[row.severity] = row.count;
       }
     }
@@ -532,7 +532,7 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
       low: { avgDays: null, medianDays: null, count: 0, slaDays: slaDaysMap.low },
     };
     for (const row of stats.mttr) {
-      if (isSeverity(row.severity)) {
+      if (isSecuritySeverity(row.severity)) {
         mttrBySeverity[row.severity] = {
           avgDays: row.avg_days !== null ? Math.round(row.avg_days * 10) / 10 : null,
           medianDays: row.median_days !== null ? Math.round(row.median_days * 10) / 10 : null,

@@ -3,11 +3,15 @@ import {
   SecurityNotificationSeveritySchema,
   SecurityNotificationWarningDaysSchema,
 } from '@kilocode/worker-utils/security-notification-policy';
+import {
+  SecurityAutomationMinSeveritySchema,
+  SecuritySeveritySchema,
+} from '@kilocode/worker-utils/security-severity';
+
+export { SecuritySeveritySchema };
 
 // 'closed' is a UI-only filter that maps to status IN ('fixed', 'ignored').
 export const SecurityFindingStatusSchema = z.enum(['open', 'fixed', 'ignored', 'closed']);
-
-export const SecuritySeveritySchema = z.enum(['critical', 'high', 'medium', 'low']);
 
 /** Matches GitHub API dismiss reasons. */
 export const DismissReasonSchema = z.enum([
@@ -22,8 +26,8 @@ export type DismissReason = z.infer<typeof DismissReasonSchema>;
 export const RepositorySelectionModeSchema = z.enum(['all', 'selected']);
 export const AutoDismissConfidenceThresholdSchema = z.enum(['high', 'medium', 'low']);
 export const AnalysisModeSchema = z.enum(['auto', 'shallow', 'deep']);
-export const AutoAnalysisMinSeveritySchema = z.enum(['critical', 'high', 'medium', 'all']);
-export const AutoRemediationMinSeveritySchema = z.enum(['critical', 'high', 'medium', 'all']);
+export const AutoAnalysisMinSeveritySchema = SecurityAutomationMinSeveritySchema;
+export const AutoRemediationMinSeveritySchema = SecurityAutomationMinSeveritySchema;
 export const NotificationMinSeveritySchema = SecurityNotificationSeveritySchema;
 export const SecurityAgentUiInteractionSchema = z.enum([
   'finding_detail_opened',

@@ -35,9 +35,9 @@ import {
   like,
 } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
+import { getSecuritySeverityThresholdRank } from '@kilocode/worker-utils/security-severity';
 import type {
   AutoAnalysisMinSeverity,
-  SecuritySeverity,
   SecurityReviewOwner,
   SecurityFindingAnalysis,
   SecurityFindingAnalysisStatus,
@@ -106,26 +106,6 @@ export type AutoAnalysisFailureCode =
   | 'INSUFFICIENT_CREDITS'
   | 'START_CALL_AMBIGUOUS'
   | 'RUN_LOST';
-
-const severityRankBySeverity = {
-  critical: 0,
-  high: 1,
-  medium: 2,
-  low: 3,
-} satisfies Record<SecuritySeverity, number>;
-
-function minSeverityToMaxRank(minSeverity: AutoAnalysisMinSeverity): number {
-  switch (minSeverity) {
-    case 'critical':
-      return severityRankBySeverity.critical;
-    case 'high':
-      return severityRankBySeverity.high;
-    case 'medium':
-      return severityRankBySeverity.medium;
-    case 'all':
-      return severityRankBySeverity.low;
-  }
-}
 
 /**
  * Update the analysis status of a finding.
@@ -821,7 +801,7 @@ export async function enqueueBacklogFindings(params: {
   admittedConfigRevision: number;
 }): Promise<number> {
   const ownerConverted = toOwner(params.owner);
-  const maxRank = minSeverityToMaxRank(params.autoAnalysisMinSeverity);
+  const maxRank = getSecuritySeverityThresholdRank(params.autoAnalysisMinSeverity);
 
   const ownerCondition =
     ownerConverted.type === 'org'

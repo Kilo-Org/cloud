@@ -1,7 +1,10 @@
 import { parseSecurityAgentConfig } from './constants';
 import {
+  AutoAnalysisMinSeveritySchema,
+  AutoRemediationMinSeveritySchema,
   ListFindingsInputSchema,
   SaveSecurityConfigInputSchema,
+  SecuritySeveritySchema,
   SetEnabledInputSchema,
 } from './schemas';
 
@@ -140,5 +143,24 @@ describe('ListFindingsInputSchema page window', () => {
     expect(ListFindingsInputSchema.safeParse({ limit: 0 }).success).toBe(false);
     expect(ListFindingsInputSchema.safeParse({ limit: 101 }).success).toBe(false);
     expect(ListFindingsInputSchema.safeParse({ offset: -1 }).success).toBe(false);
+  });
+});
+
+describe('security severity schemas', () => {
+  it('pins the accepted finding severity vocabulary', () => {
+    expect(SecuritySeveritySchema.options).toEqual(['critical', 'high', 'medium', 'low']);
+    for (const severity of ['critical', 'high', 'medium', 'low'] as const) {
+      expect(SecuritySeveritySchema.safeParse(severity).success).toBe(true);
+    }
+    expect(SecuritySeveritySchema.safeParse('info').success).toBe(false);
+  });
+
+  it('pins the automation threshold vocabulary and rejects low', () => {
+    expect(AutoAnalysisMinSeveritySchema.options).toEqual(['critical', 'high', 'medium', 'all']);
+    expect(AutoRemediationMinSeveritySchema.options).toEqual(['critical', 'high', 'medium', 'all']);
+    for (const schema of [AutoAnalysisMinSeveritySchema, AutoRemediationMinSeveritySchema]) {
+      expect(schema.safeParse('low').success).toBe(false);
+      expect(schema.safeParse('all').success).toBe(true);
+    }
   });
 });

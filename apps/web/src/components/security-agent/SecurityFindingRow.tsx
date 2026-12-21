@@ -20,6 +20,10 @@ import {
   manualAnalysisCapacityFullCopy,
 } from './manual-analysis-admission-copy';
 import {
+  isSecuritySeverity,
+  type SecuritySeverity,
+} from '@kilocode/worker-utils/security-severity';
+import {
   getAnalysisPresentation,
   getDeadlinePresentation,
   getFindingListGridClass,
@@ -27,7 +31,7 @@ import {
   type FindingTone,
 } from './security-finding-list-presentation';
 
-type Severity = 'critical' | 'high' | 'medium' | 'low';
+type Severity = SecuritySeverity;
 
 type SecurityFindingRowProps = {
   finding: SecurityFindingWithRemediation;
@@ -65,10 +69,6 @@ const toneStyles: Record<FindingTone, { status: string; text: string }> = {
     text: 'text-status-neutral',
   },
 };
-
-function isSeverity(value: string): value is Severity {
-  return ['critical', 'high', 'medium', 'low'].includes(value);
-}
 
 function FindingStatusCell({
   label,
@@ -119,7 +119,7 @@ export function SecurityFindingRow({
   isCancellingRemediation,
   slaDisplay = 'visible',
 }: SecurityFindingRowProps) {
-  const severity: Severity = isSeverity(finding.severity) ? finding.severity : 'medium';
+  const severity: Severity = isSecuritySeverity(finding.severity) ? finding.severity : 'medium';
   const showAnalysisAction =
     finding.status === 'open' &&
     (!finding.analysis_status || finding.analysis_status === 'failed') &&

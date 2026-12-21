@@ -1,4 +1,7 @@
+import * as z from 'zod';
 import { SecuritySeverity } from '@kilocode/db/schema-types';
+
+export type { SecuritySeverity } from '@kilocode/db/schema-types';
 
 export const SECURITY_SEVERITIES = [
   SecuritySeverity.CRITICAL,
@@ -6,6 +9,19 @@ export const SECURITY_SEVERITIES = [
   SecuritySeverity.MEDIUM,
   SecuritySeverity.LOW,
 ] as const;
+
+export const SecuritySeveritySchema = z.enum(SECURITY_SEVERITIES);
+
+export const SECURITY_SEVERITY_THRESHOLDS = [
+  SecuritySeverity.CRITICAL,
+  SecuritySeverity.HIGH,
+  SecuritySeverity.MEDIUM,
+  'all',
+] as const;
+
+export const SecurityAutomationMinSeveritySchema = z.enum(SECURITY_SEVERITY_THRESHOLDS);
+
+export type SecurityAutomationMinSeverity = (typeof SECURITY_SEVERITY_THRESHOLDS)[number];
 
 export type SecuritySeverityRank = 0 | 1 | 2 | 3;
 

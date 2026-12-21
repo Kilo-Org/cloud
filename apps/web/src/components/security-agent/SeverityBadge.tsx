@@ -1,8 +1,9 @@
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
+import type { SecuritySeverity } from '@kilocode/worker-utils/security-severity';
 
 type SeverityBadgeProps = {
-  severity: 'critical' | 'high' | 'medium' | 'low';
+  severity: SecuritySeverity;
   size?: 'sm' | 'md';
   className?: string;
 };

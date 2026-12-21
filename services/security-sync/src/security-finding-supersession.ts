@@ -6,6 +6,7 @@ import {
   SecurityAuditLogAction,
   SecurityFindingAuditSourceContext,
 } from '@kilocode/db/schema-types';
+import { SecuritySeveritySchema } from '@kilocode/worker-utils/security-severity';
 import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
   deriveSecurityFindingAuditEventKey,
@@ -20,7 +21,7 @@ export type SecurityFindingSupersessionOwner =
   | { userId: string; organizationId?: never };
 
 const securityFindingStatusSchema = z.enum(['open', 'fixed', 'ignored']);
-export const securitySeveritySchema = z.enum(['critical', 'high', 'medium', 'low']);
+export const securitySeveritySchema = SecuritySeveritySchema;
 
 export const dbTimestampSchema = z
   .union([z.string(), z.date()])

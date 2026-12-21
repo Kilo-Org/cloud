@@ -27,6 +27,11 @@ import {
 } from 'lucide-react';
 import type { DateRange as DayPickerDateRange } from 'react-day-picker';
 import {
+  SECURITY_SEVERITIES,
+  isSecuritySeverity,
+  type SecuritySeverity,
+} from '@kilocode/worker-utils/security-severity';
+import {
   Accordion,
   AccordionContent,
   AccordionItem,
@@ -62,7 +67,7 @@ type DateRange = {
   endDate: string;
 };
 
-type AuditReportSeverityFilter = 'all' | 'critical' | 'high' | 'medium' | 'low';
+type AuditReportSeverityFilter = 'all' | SecuritySeverity;
 type AuditReportStateFilter = 'all' | 'open' | 'fixed' | 'ignored' | 'superseded' | 'deleted';
 
 export type AuditReportFilters = {
@@ -111,7 +116,7 @@ type AuditReportControlsAction =
       type: 'clear-filters';
     };
 
-const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low'] as const;
+const SEVERITY_ORDER = SECURITY_SEVERITIES;
 const FINDING_SUPERSEDED_ACTION = 'security.finding.superseded';
 const MAX_AUDIT_REPORT_DAYS = 90;
 const MAX_AUDIT_REPORT_RANGE_NIGHTS = MAX_AUDIT_REPORT_DAYS - 1;
@@ -1331,10 +1336,7 @@ export function parseAuditReportFilters(searchParams: SearchParamsReader): Audit
 }
 
 function parseAuditReportSeverityFilter(value: string | null): AuditReportSeverityFilter {
-  if (value === 'critical' || value === 'high' || value === 'medium' || value === 'low') {
-    return value;
-  }
-  return 'all';
+  return value !== null && isSecuritySeverity(value) ? value : 'all';
 }
 
 function parseAuditReportStateFilter(value: string | null): AuditReportStateFilter {

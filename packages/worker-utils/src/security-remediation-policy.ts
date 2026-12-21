@@ -4,10 +4,11 @@ import {
   getSecuritySeverityRank,
   getSecuritySeverityThresholdRank,
   type SecuritySeverityRank,
+  type SecurityAutomationMinSeverity,
 } from './security-severity';
 
 export type SecurityRemediationOrigin = 'auto_policy' | 'bulk_existing' | 'manual';
-export type SecurityRemediationMinSeverity = 'critical' | 'high' | 'medium' | 'all';
+export type SecurityRemediationMinSeverity = SecurityAutomationMinSeverity;
 export type SecurityRemediationSeverityRank = SecuritySeverityRank;
 
 export type SecurityRemediationConfig = {

@@ -23,7 +23,12 @@ import type { DependabotAlertsAvailability } from '@/lib/security-agent/core/typ
 import { isGitHubIntegrationError } from '@/lib/security-agent/core/error-display';
 import type { DismissReason } from './DismissFindingDialog';
 import { getRemediationUnavailableCopy } from './remediation-unavailable-copy';
-import type { SlaConfig } from './security-config-types';
+import type {
+  AutoAnalysisMinSeverity,
+  AutoRemediationMinSeverity,
+  NotificationMinSeverity,
+  SlaConfig,
+} from './security-config-types';
 import {
   getSecurityAgentCommandFailureTitle,
   getSecurityAgentDismissalTerminalTitle,
@@ -76,19 +81,19 @@ type SecurityAgentContextValue = {
         autoDismissEnabled: boolean;
         autoDismissConfidenceThreshold: 'high' | 'medium' | 'low';
         autoAnalysisEnabled: boolean;
-        autoAnalysisMinSeverity: 'critical' | 'high' | 'medium' | 'all';
+        autoAnalysisMinSeverity: AutoAnalysisMinSeverity;
         autoAnalysisIncludeExisting: boolean;
         autoRemediationEnabled: boolean;
-        autoRemediationMinSeverity: 'critical' | 'high' | 'medium' | 'all';
+        autoRemediationMinSeverity: AutoRemediationMinSeverity;
         autoRemediationIncludeExisting: boolean;
         autoRemediationRequireApproval: boolean;
         autoRemediationEnabledAt: string | null;
         remediationModelSlug?: string;
         slaNotificationsEnabled: boolean;
-        slaNotificationMinSeverity: 'critical' | 'high' | 'medium' | 'low';
+        slaNotificationMinSeverity: NotificationMinSeverity;
         slaNotificationWarningDays: number;
         newFindingNotificationsEnabled: boolean;
-        newFindingNotificationMinSeverity: 'critical' | 'high' | 'medium' | 'low';
+        newFindingNotificationMinSeverity: NotificationMinSeverity;
       }
     | undefined;
   refetchConfig: () => Promise<unknown>;
@@ -130,18 +135,18 @@ type SecurityAgentContextValue = {
       autoDismissEnabled: boolean;
       autoDismissConfidenceThreshold: 'high' | 'medium' | 'low';
       autoAnalysisEnabled: boolean;
-      autoAnalysisMinSeverity: 'critical' | 'high' | 'medium' | 'all';
+      autoAnalysisMinSeverity: AutoAnalysisMinSeverity;
       autoAnalysisIncludeExisting: boolean;
       autoRemediationEnabled: boolean;
-      autoRemediationMinSeverity: 'critical' | 'high' | 'medium' | 'all';
+      autoRemediationMinSeverity: AutoRemediationMinSeverity;
       autoRemediationIncludeExisting: boolean;
       autoRemediationRequireApproval: boolean;
       remediationModelSlug: string;
       slaNotificationsEnabled: boolean;
-      slaNotificationMinSeverity: 'critical' | 'high' | 'medium' | 'low';
+      slaNotificationMinSeverity: NotificationMinSeverity;
       slaNotificationWarningDays: number;
       newFindingNotificationsEnabled: boolean;
-      newFindingNotificationMinSeverity: 'critical' | 'high' | 'medium' | 'low';
+      newFindingNotificationMinSeverity: NotificationMinSeverity;
     },
     options?: { onSuccess?: () => void; onError?: () => void }
   ) => void;
@@ -1277,18 +1282,18 @@ function useSecurityAgentProviderValue(
         autoDismissEnabled: boolean;
         autoDismissConfidenceThreshold: 'high' | 'medium' | 'low';
         autoAnalysisEnabled: boolean;
-        autoAnalysisMinSeverity: 'critical' | 'high' | 'medium' | 'all';
+        autoAnalysisMinSeverity: AutoAnalysisMinSeverity;
         autoAnalysisIncludeExisting: boolean;
         autoRemediationEnabled: boolean;
-        autoRemediationMinSeverity: 'critical' | 'high' | 'medium' | 'all';
+        autoRemediationMinSeverity: AutoRemediationMinSeverity;
         autoRemediationIncludeExisting: boolean;
         autoRemediationRequireApproval: boolean;
         remediationModelSlug: string;
         slaNotificationsEnabled: boolean;
-        slaNotificationMinSeverity: 'critical' | 'high' | 'medium' | 'low';
+        slaNotificationMinSeverity: NotificationMinSeverity;
         slaNotificationWarningDays: number;
         newFindingNotificationsEnabled: boolean;
-        newFindingNotificationMinSeverity: 'critical' | 'high' | 'medium' | 'low';
+        newFindingNotificationMinSeverity: NotificationMinSeverity;
       },
       options?: { onSuccess?: () => void; onError?: () => void }
     ) => {

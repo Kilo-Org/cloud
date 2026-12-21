@@ -4,7 +4,14 @@ import {
   DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
   DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
 } from '@/lib/security-agent/core/constants';
-import type { DependabotAlertsAvailability } from '@/lib/security-agent/core/types';
+import type {
+  AutoAnalysisMinSeverity,
+  AutoRemediationMinSeverity,
+  DependabotAlertsAvailability,
+  SecuritySeverity,
+} from '@/lib/security-agent/core/types';
+
+export type { AutoAnalysisMinSeverity, AutoRemediationMinSeverity };
 
 export type SlaConfig = {
   critical: number;
@@ -15,9 +22,7 @@ export type SlaConfig = {
 
 export type AnalysisMode = 'auto' | 'shallow' | 'deep';
 export type AutoDismissConfidenceThreshold = 'high' | 'medium' | 'low';
-export type AutoAnalysisMinSeverity = 'critical' | 'high' | 'medium' | 'all';
-export type AutoRemediationMinSeverity = 'critical' | 'high' | 'medium' | 'all';
-export type NotificationMinSeverity = 'critical' | 'high' | 'medium' | 'low';
+export type NotificationMinSeverity = SecuritySeverity;
 export type RepositorySelectionMode = 'all' | 'selected';
 
 export type SecurityRepository = {

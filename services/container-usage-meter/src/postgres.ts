@@ -21,7 +21,10 @@ import type {
   BillingSubject,
   BillingPolicyAdmission,
 } from '@kilocode/container-usage';
-import { heartbeatIdempotencyKey } from '@kilocode/container-usage';
+import {
+  DEFAULT_STALE_INTERVAL_GRACE_SECONDS,
+  heartbeatIdempotencyKey,
+} from '@kilocode/container-usage';
 import { computeMemberId } from '@kilocode/worker-utils/compute-member';
 import { checkContainerCapacity } from './capacity';
 import {
@@ -42,7 +45,7 @@ import {
 } from './billing-config';
 
 const POSTGRES_TIMEOUT_MS = 2_500;
-const STALE_INTERVAL_GRACE_MS = 15 * 60 * 1_000;
+const STALE_INTERVAL_GRACE_MS = DEFAULT_STALE_INTERVAL_GRACE_SECONDS * 1_000;
 const SINGLE_OPEN_INTERVAL_CONSTRAINT = 'UQ_container_usage_interval_single_open';
 
 export class UsageMutationConflictError extends Error {

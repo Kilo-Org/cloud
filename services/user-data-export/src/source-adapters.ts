@@ -38,6 +38,18 @@ export type SourcePage = { records: ExportRecord[]; nextCursor: ExportCursor | n
 export type ReplicaQuery = (text: string, values: unknown[]) => Promise<Record<string, unknown>[]>;
 
 /**
+ * The schema a warehouse source requires, carried by the source's query builder so the
+ * availability probe and `WAREHOUSE_SOURCE_COLUMNS` are derived from one declaration.
+ */
+type WarehouseSourceMetadata = {
+  readonly table: string;
+  readonly requiredColumns: readonly string[];
+  readonly requiresBothScopeColumns: boolean;
+};
+
+type WarehouseQuerySpec = WarehouseSourceMetadata & { readonly query: string };
+
+/**
  * Whose data an export contains, which is not the same as who asked for it.
  *
  * A user subject selects everything that individual owns, across their personal
@@ -130,10 +142,15 @@ export const IDENTITY_FIELDS = [
  * The interpolated column list comes from the module constant above, never from caller
  * input, on the same basis as `singleKeyPageQuery` below. The user id is a bind parameter.
  */
-const warehouseProfileQuery = `SELECT ${IDENTITY_FIELDS.join(', ')}
+const warehouseProfileQuery: WarehouseQuerySpec = {
+  table: 'users',
+  requiredColumns: IDENTITY_FIELDS,
+  requiresBothScopeColumns: false,
+  query: `SELECT ${IDENTITY_FIELDS.join(', ')}
 FROM users
 WHERE user_id = $1
-LIMIT 1`;
+LIMIT 1`,
+};
 
 /**
  * Every warehouse query below is scoped by a single owner column — `kilo_user_id` or
@@ -259,15 +276,20 @@ export const SCOPE_COLUMNS = { user: 'kilo_user_id', organization: 'organization
  */
 function singleKeyPageQuery(input: {
   table: string;
-  columns: string;
+  columns: readonly string[];
   scope: keyof typeof SCOPE_COLUMNS;
-}): string {
-  return `SELECT ${input.columns}
+}): WarehouseQuerySpec {
+  return {
+    table: input.table,
+    requiredColumns: input.columns,
+    requiresBothScopeColumns: false,
+    query: `SELECT ${input.columns.join(', ')}
 FROM ${input.table}
 WHERE ${SCOPE_COLUMNS[input.scope]} = $1
   AND ($2::text IS NULL OR id > $2::text)
 ORDER BY id
-LIMIT $3`;
+LIMIT $3`,
+  };
 }
 
 /**
@@ -276,8 +298,8 @@ LIMIT $3`;
  */
 function subjectPageQueries(input: {
   table: string;
-  columns: string;
-}): Record<ExportSubject['type'], string> {
+  columns: readonly string[];
+}): Record<ExportSubject['type'], WarehouseQuerySpec> {
   return {
     user: singleKeyPageQuery({ ...input, scope: 'user' }),
     organization: singleKeyPageQuery({ ...input, scope: 'organization' }),
@@ -298,12 +320,21 @@ function subjectPageQueries(input: {
  * `SCOPE_COLUMNS` rather than passed as a string. The subject id, both cursor values, and
  * the limit are always bind parameters.
  */
+const POSITION_CURSOR_COLUMNS = [
+  'most_significant_position',
+  'least_significant_position',
+] as const;
+
 function compositePositionPageQuery(input: {
   table: string;
-  columns: string;
+  columns: readonly string[];
   scope: keyof typeof SCOPE_COLUMNS;
-}): string {
-  return `SELECT ${input.columns},
+}): WarehouseQuerySpec {
+  return {
+    table: input.table,
+    requiredColumns: [...input.columns, ...POSITION_CURSOR_COLUMNS],
+    requiresBothScopeColumns: false,
+    query: `SELECT ${input.columns.join(', ')},
   most_significant_position::text AS most_significant_position,
   least_significant_position::text AS least_significant_position
 FROM ${input.table}
@@ -312,14 +343,15 @@ WHERE ${SCOPE_COLUMNS[input.scope]} = $1
     OR (most_significant_position, least_significant_position) > ($2::bigint, $3::bigint))
 ORDER BY ${input.table}.most_significant_position,
   ${input.table}.least_significant_position
-LIMIT $4`;
+LIMIT $4`,
+  };
 }
 
 /** Both subject variants of one composite-position journal source. */
 function compositePositionQueries(input: {
   table: string;
-  columns: string;
-}): Record<ExportSubject['type'], string> {
+  columns: readonly string[];
+}): Record<ExportSubject['type'], WarehouseQuerySpec> {
   return {
     user: compositePositionPageQuery({ ...input, scope: 'user' }),
     organization: compositePositionPageQuery({ ...input, scope: 'organization' }),
@@ -329,13 +361,13 @@ function compositePositionQueries(input: {
 /** No sync metadata in the projection, by request. See `messageQueries` below. */
 const projectQueries = subjectPageQueries({
   table: 'app_builder_projects',
-  columns: 'id, title',
+  columns: ['id', 'title'],
 });
 
 /** No sync metadata in the projection, by request. */
 const messageQueries = subjectPageQueries({
   table: 'app_builder_messages',
-  columns: 'id, data',
+  columns: ['id', 'data'],
 });
 
 /**
@@ -355,7 +387,7 @@ const messageQueries = subjectPageQueries({
  */
 const cliSessionQueries = compositePositionQueries({
   table: 'cli_sessions',
-  columns: 'session_id, title, git_url, git_branch',
+  columns: ['session_id', 'title', 'git_url', 'git_branch'],
 });
 
 /**
@@ -387,7 +419,14 @@ const cliSessionQueries = compositePositionQueries({
  */
 const cloudAgentCodeReviewQueries = compositePositionQueries({
   table: 'cloud_agent_code_reviews',
-  columns: 'payload_id, repo_full_name, pr_url, pr_title, base_ref, previous_summary_body',
+  columns: [
+    'payload_id',
+    'repo_full_name',
+    'pr_url',
+    'pr_title',
+    'base_ref',
+    'previous_summary_body',
+  ],
 });
 
 /**
@@ -461,9 +500,13 @@ function cursorKeyOrSentinel(value: string | null): string {
   return value ?? NULL_CURSOR_SENTINEL;
 }
 
-function systemPromptPageQuery(scope: keyof typeof SCOPE_COLUMNS): string {
+function systemPromptPageQuery(scope: keyof typeof SCOPE_COLUMNS): WarehouseQuerySpec {
   const cursorSecondary = coalescedCursorExpression(oppositeScopeColumn(scope));
-  return `SELECT system_prompt_prefix_id::text AS system_prompt_prefix_id,
+  return {
+    table: 'system_prompt_prefix',
+    requiredColumns: ['system_prompt_prefix_id', 'system_prompt_prefix'],
+    requiresBothScopeColumns: true,
+    query: `SELECT system_prompt_prefix_id::text AS system_prompt_prefix_id,
   ${cursorSecondary} AS cursor_secondary,
   system_prompt_prefix
 FROM system_prompt_prefix
@@ -471,17 +514,18 @@ WHERE ${SCOPE_COLUMNS[scope]} = $1
   AND ($2::bigint IS NULL
     OR (system_prompt_prefix_id, ${cursorSecondary}) > ($2::bigint, $3::text))
 ORDER BY system_prompt_prefix.system_prompt_prefix_id, ${cursorSecondary}
-LIMIT $4`;
+LIMIT $4`,
+  };
 }
 
-const systemPromptQueries: Record<ExportSubject['type'], string> = {
+const systemPromptQueries: Record<ExportSubject['type'], WarehouseQuerySpec> = {
   user: systemPromptPageQuery('user'),
   organization: systemPromptPageQuery('organization'),
 };
 
 const userPromptQueries = subjectPageQueries({
   table: 'microdollar_usage_metadata',
-  columns: 'id, user_prompt_prefix',
+  columns: ['id', 'user_prompt_prefix'],
 });
 
 /**
@@ -510,7 +554,7 @@ const userPromptQueries = subjectPageQueries({
  */
 const codeIndexingQueries = subjectPageQueries({
   table: 'code_indexing_manifest',
-  columns: 'id, project_id, git_branch, file_path',
+  columns: ['id', 'project_id', 'git_branch', 'file_path'],
 });
 
 /**
@@ -533,7 +577,7 @@ const codeIndexingQueries = subjectPageQueries({
  */
 const codeIndexingSearchQueries = subjectPageQueries({
   table: 'code_indexing_search',
-  columns: 'id, project_id, query, metadata',
+  columns: ['id', 'project_id', 'query', 'metadata'],
 });
 
 /**
@@ -570,16 +614,21 @@ const codeIndexingSearchQueries = subjectPageQueries({
  * cursor can drop one copy of a pair if a page boundary falls exactly between the twins.
  * They carry no information the surviving copy does not.
  */
-function deploymentEventPageQuery(scope: keyof typeof SCOPE_COLUMNS): string {
-  return `SELECT build_id, event_id::text AS event_id, deployment_id, payload
+function deploymentEventPageQuery(scope: keyof typeof SCOPE_COLUMNS): WarehouseQuerySpec {
+  return {
+    table: 'deployment_events',
+    requiredColumns: ['build_id', 'event_id', 'deployment_id', 'payload'],
+    requiresBothScopeColumns: false,
+    query: `SELECT build_id, event_id::text AS event_id, deployment_id, payload
 FROM deployment_events
 WHERE ${SCOPE_COLUMNS[scope]} = $1
   AND ($2::text IS NULL OR (build_id, event_id) > ($2::text, $3::bigint))
 ORDER BY deployment_events.build_id, deployment_events.event_id
-LIMIT $4`;
+LIMIT $4`,
+  };
 }
 
-const deploymentEventQueries: Record<ExportSubject['type'], string> = {
+const deploymentEventQueries: Record<ExportSubject['type'], WarehouseQuerySpec> = {
   user: deploymentEventPageQuery('user'),
   organization: deploymentEventPageQuery('organization'),
 };
@@ -608,7 +657,7 @@ const deploymentEventQueries: Record<ExportSubject['type'], string> = {
  */
 const enrichmentQuery = singleKeyPageQuery({
   table: 'enrichment_data',
-  columns: 'id, github_enrichment_data, clay_enrichment_data',
+  columns: ['id', 'github_enrichment_data', 'clay_enrichment_data'],
   scope: 'user',
 });
 
@@ -665,12 +714,17 @@ const USER_AUTH_PROVIDER_COLUMNS = [...USER_AUTH_PROVIDER_KEY, ...USER_AUTH_PROV
  * a cast, so the output and input references are the same column. See `SCOPE_COLUMNS` for
  * the tables where that is not true and the qualifier is load-bearing.
  */
-const userAuthProviderQuery = `SELECT ${USER_AUTH_PROVIDER_COLUMNS.join(', ')}
+const userAuthProviderQuery: WarehouseQuerySpec = {
+  table: 'user_auth_provider',
+  requiredColumns: USER_AUTH_PROVIDER_COLUMNS,
+  requiresBothScopeColumns: false,
+  query: `SELECT ${USER_AUTH_PROVIDER_COLUMNS.join(', ')}
 FROM user_auth_provider
 WHERE ${SCOPE_COLUMNS.user} = $1
   AND ($2::text IS NULL OR (provider, provider_account_id) > ($2::text, $3::text))
 ORDER BY provider, provider_account_id
-LIMIT $4`;
+LIMIT $4`,
+};
 
 /**
  * The marketing view's copy of a person's email. Two columns in the table, one of which is
@@ -692,11 +746,16 @@ LIMIT $4`;
  * state at the cutoff, and the file's single `snapshotAt` does not describe it. There is
  * no column to bound on.
  */
-const audienceQuery = `SELECT email
+const audienceQuery: WarehouseQuerySpec = {
+  table: 'audiences',
+  requiredColumns: ['email'],
+  requiresBothScopeColumns: false,
+  query: `SELECT email
 FROM audiences
 WHERE ${SCOPE_COLUMNS.user} = $1
 ORDER BY email
-LIMIT $2`;
+LIMIT $2`,
+};
 
 /**
  * Where a usage row was attributed to, geographically: the project it belonged to and the
@@ -763,7 +822,7 @@ const USAGE_ENRICHED_COLUMNS = ['id', ...Object.keys(USAGE_ENRICHED_FIELDS)];
 
 const usageEnrichedQueries = subjectPageQueries({
   table: 'int_microdollar_usage_enriched',
-  columns: USAGE_ENRICHED_COLUMNS.join(', '),
+  columns: USAGE_ENRICHED_COLUMNS,
 });
 
 /**
@@ -801,7 +860,7 @@ const ORB_CUSTOMER_COLUMNS = ['id', ...Object.keys(ORB_CUSTOMER_FIELDS)];
 
 const orbCustomerQuery = singleKeyPageQuery({
   table: 'orb_customer',
-  columns: ORB_CUSTOMER_COLUMNS.join(', '),
+  columns: ORB_CUSTOMER_COLUMNS,
   scope: 'user',
 });
 
@@ -826,7 +885,7 @@ const orbCustomerQuery = singleKeyPageQuery({
  */
 const microdollarJournalQueries = compositePositionQueries({
   table: 'microdollar_usage_journal',
-  columns: 'payload_id, project_id',
+  columns: ['payload_id', 'project_id'],
 });
 
 /**
@@ -927,7 +986,7 @@ const SECURITY_FINDING_COLUMNS = ['id', ...Object.keys(SECURITY_FINDING_FIELDS)]
  */
 const sourceEmbeddingQueries = subjectPageQueries({
   table: 'source_embeddings',
-  columns: 'id, project_id, file_path, git_branch',
+  columns: ['id', 'project_id', 'file_path', 'git_branch'],
 });
 
 /**
@@ -953,7 +1012,7 @@ const sourceEmbeddingQueries = subjectPageQueries({
  */
 const platformIntegrationQueries = subjectPageQueries({
   table: 'platform_integrations',
-  columns: 'id, platform, platform_account_login, repositories',
+  columns: ['id', 'platform', 'platform_account_login', 'repositories'],
 });
 
 /**
@@ -975,7 +1034,7 @@ const platformIntegrationQueries = subjectPageQueries({
  * The scope pins one column, so the cursor is the other two. This table does not follow
  * "user or org, never both", so in a personal export the organization column becomes a
  * cursor column, which is why both owner columns must be present whichever subject asks.
- * See `TABLES_NEEDING_BOTH_SCOPE_COLUMNS`.
+ * See `requiresBothScopeColumns` on the source metadata.
  *
  * Every column is nullable text, so both cursor columns are coalesced to the sentinel: a
  * NULL inside a tuple comparison yields NULL rather than false, and an uncoalesced cursor
@@ -996,18 +1055,23 @@ function usageDailyPageQuery(
   table: 'external_usage_daily' | 'usage_daily',
   countryColumn: 'geoip_country_code' | 'country_code',
   scope: keyof typeof SCOPE_COLUMNS
-): string {
+): WarehouseQuerySpec {
   const cursorOwner = oppositeScopeColumn(scope);
   const keyed = [coalescedCursorExpression(cursorOwner), coalescedCursorExpression(countryColumn)];
-  return `SELECT ${cursorOwner} AS cursor_owner, ${countryColumn}
+  return {
+    table,
+    requiredColumns: [countryColumn],
+    requiresBothScopeColumns: true,
+    query: `SELECT ${cursorOwner} AS cursor_owner, ${countryColumn}
 FROM ${table}
 WHERE ${SCOPE_COLUMNS[scope]} = $1
   AND ($2::text IS NULL OR (${keyed.join(', ')}) > ($2::text, $3::text))
 ORDER BY ${keyed.join(', ')}
-LIMIT $4`;
+LIMIT $4`,
+  };
 }
 
-const externalUsageDailyQueries: Record<ExportSubject['type'], string> = {
+const externalUsageDailyQueries: Record<ExportSubject['type'], WarehouseQuerySpec> = {
   user: usageDailyPageQuery('external_usage_daily', 'geoip_country_code', 'user'),
   organization: usageDailyPageQuery('external_usage_daily', 'geoip_country_code', 'organization'),
 };
@@ -1024,7 +1088,7 @@ const externalUsageDailyQueries: Record<ExportSubject['type'], string> = {
  * at the cost of a dedup pass before `LIMIT` applies on each page.
  *
  * The scope pins one owner, so the cursor is the other four columns. Both owner columns
- * must therefore be present whichever subject asks; see `TABLES_NEEDING_BOTH_SCOPE_COLUMNS`.
+ * must therefore be present whichever subject asks; see `requiresBothScopeColumns`.
  *
  * The `COALESCE` sentinels are not a choice, and they are not only about NULL handling.
  * Both warehouse indexes are EXPRESSION indexes over exactly these expressions, so a query
@@ -1036,7 +1100,7 @@ const externalUsageDailyQueries: Record<ExportSubject['type'], string> = {
  * `-1` rather than a text sentinel on `vercel_ip_country_id` keeps the comparison numeric,
  * so the cursor value for it travels as digits and binds as `bigint`.
  */
-function microdollarUsageHourlyPageQuery(scope: keyof typeof SCOPE_COLUMNS): string {
+function microdollarUsageHourlyPageQuery(scope: keyof typeof SCOPE_COLUMNS): WarehouseQuerySpec {
   const cursorOwner = oppositeScopeColumn(scope);
   const keyed = [
     coalescedCursorExpression(cursorOwner),
@@ -1051,7 +1115,11 @@ function microdollarUsageHourlyPageQuery(scope: keyof typeof SCOPE_COLUMNS): str
   // the risk of the cursor's SQL and its reader disagreeing, since the reader now takes
   // the coalesced value rather than recomputing it.
   const keyedSelect = keyed.map((expr, index) => `${expr} AS key_${index}`);
-  return `SELECT DISTINCT ${cursorOwner} AS cursor_owner, project_id,
+  return {
+    table: 'microdollar_usage_hourly',
+    requiredColumns: ['project_id', 'vercel_ip_country_id', 'vercel_ip_country'],
+    requiresBothScopeColumns: true,
+    query: `SELECT DISTINCT ${cursorOwner} AS cursor_owner, project_id,
   vercel_ip_country_id, vercel_ip_country,
   ${keyedSelect.join(', ')}
 FROM microdollar_usage_hourly
@@ -1059,10 +1127,11 @@ WHERE ${SCOPE_COLUMNS[scope]} = $1
   AND ($2::text IS NULL
     OR (${keyed.join(', ')}) > ($2::text, $3::text, $4::bigint, $5::text))
 ORDER BY ${keyed.join(', ')}
-LIMIT $6`;
+LIMIT $6`,
+  };
 }
 
-const microdollarUsageHourlyQueries: Record<ExportSubject['type'], string> = {
+const microdollarUsageHourlyQueries: Record<ExportSubject['type'], WarehouseQuerySpec> = {
   user: microdollarUsageHourlyPageQuery('user'),
   organization: microdollarUsageHourlyPageQuery('organization'),
 };
@@ -1079,7 +1148,7 @@ const microdollarUsageHourlyQueries: Record<ExportSubject['type'], string> = {
  *
  * The scope pins one owner, so the cursor is the other two columns, in the order the
  * indexes were built in. Both owner columns must be present whichever subject asks; see
- * `TABLES_NEEDING_BOTH_SCOPE_COLUMNS`.
+ * `requiresBothScopeColumns`.
  *
  * The `COALESCE` sentinels are mandatory rather than defensive. Both warehouse indexes are
  * EXPRESSION indexes over exactly these forms, so a query comparing the raw columns cannot
@@ -1098,14 +1167,14 @@ const microdollarUsageHourlyQueries: Record<ExportSubject['type'], string> = {
  * all. Nothing here treats the column as an identifier; it is a predicate and a cursor
  * value, and it is not returned.
  */
-const usageDailyQueries: Record<ExportSubject['type'], string> = {
+const usageDailyQueries: Record<ExportSubject['type'], WarehouseQuerySpec> = {
   user: usageDailyPageQuery('usage_daily', 'country_code', 'user'),
   organization: usageDailyPageQuery('usage_daily', 'country_code', 'organization'),
 };
 
 const securityFindingQueries = subjectPageQueries({
   table: 'security_findings',
-  columns: SECURITY_FINDING_COLUMNS.join(', '),
+  columns: SECURITY_FINDING_COLUMNS,
 });
 
 /**
@@ -1433,7 +1502,9 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         // column. An organization export therefore has no identity section; the
         // organization it belongs to is named in the file header instead.
         if (input.subject.type !== 'user') return { records: [], nextCursor: null };
-        const profileRows = await warehouseQuery(warehouseProfileQuery, [input.subject.kiloUserId]);
+        const profileRows = await warehouseQuery(warehouseProfileQuery.query, [
+          input.subject.kiloUserId,
+        ]);
 
         // Terminal, not retryable. The warehouse copy can be genuinely absent — an
         // account created after the load cutoff, or a gap in the load. No retry makes it
@@ -1463,7 +1534,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       warehouseTable: 'app_builder_projects',
       async readPage(input): Promise<SourcePage> {
         const [after] = keyCursorValues(input.cursor, 1);
-        const rows: ProjectRow[] = await warehouseQuery(projectQueries[input.subject.type], [
+        const rows: ProjectRow[] = await warehouseQuery(projectQueries[input.subject.type].query, [
           subjectScopeValue(input.subject),
           after,
           input.limit,
@@ -1490,7 +1561,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       pageSize: MESSAGE_PAGE_SIZE,
       async readPage(input): Promise<SourcePage> {
         const [after] = keyCursorValues(input.cursor, 1);
-        const rows: MessageRow[] = await warehouseQuery(messageQueries[input.subject.type], [
+        const rows: MessageRow[] = await warehouseQuery(messageQueries[input.subject.type].query, [
           subjectScopeValue(input.subject),
           after,
           input.limit,
@@ -1516,12 +1587,10 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       warehouseTable: 'cli_sessions',
       async readPage(input): Promise<SourcePage> {
         const [afterMost, afterLeast] = keyCursorValues(input.cursor, 2);
-        const rows: CliSessionRow[] = await warehouseQuery(cliSessionQueries[input.subject.type], [
-          subjectScopeValue(input.subject),
-          afterMost,
-          afterLeast,
-          input.limit,
-        ]).then(result =>
+        const rows: CliSessionRow[] = await warehouseQuery(
+          cliSessionQueries[input.subject.type].query,
+          [subjectScopeValue(input.subject), afterMost, afterLeast, input.limit]
+        ).then(result =>
           result.map(row => ({
             session_id: nullableString(row.session_id, 'session_id'),
             title: nullableString(row.title, 'title'),
@@ -1561,7 +1630,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       async readPage(input): Promise<SourcePage> {
         const [afterMost, afterLeast] = keyCursorValues(input.cursor, 2);
         const rows: CloudAgentCodeReviewRow[] = await warehouseQuery(
-          cloudAgentCodeReviewQueries[input.subject.type],
+          cloudAgentCodeReviewQueries[input.subject.type].query,
           [subjectScopeValue(input.subject), afterMost, afterLeast, input.limit]
         ).then(result =>
           result.map(row => ({
@@ -1623,7 +1692,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       async readPage(input): Promise<SourcePage> {
         const [afterId, afterSecondary] = keyCursorValues(input.cursor, 2);
         const rows: SystemPromptRow[] = await warehouseQuery(
-          systemPromptQueries[input.subject.type],
+          systemPromptQueries[input.subject.type].query,
           [subjectScopeValue(input.subject), afterId, afterSecondary, input.limit]
         ).then(result =>
           result.map(row => ({
@@ -1658,11 +1727,10 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       warehouseTable: 'microdollar_usage_metadata',
       async readPage(input): Promise<SourcePage> {
         const [after] = keyCursorValues(input.cursor, 1);
-        const rows: UserPromptRow[] = await warehouseQuery(userPromptQueries[input.subject.type], [
-          subjectScopeValue(input.subject),
-          after,
-          input.limit,
-        ]).then(result =>
+        const rows: UserPromptRow[] = await warehouseQuery(
+          userPromptQueries[input.subject.type].query,
+          [subjectScopeValue(input.subject), after, input.limit]
+        ).then(result =>
           result.map(row => ({
             id: requiredString(row.id, 'id'),
             user_prompt_prefix: nullableString(row.user_prompt_prefix, 'user_prompt_prefix'),
@@ -1685,7 +1753,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       async readPage(input): Promise<SourcePage> {
         const [after] = keyCursorValues(input.cursor, 1);
         const rows: CodeIndexingRow[] = await warehouseQuery(
-          codeIndexingQueries[input.subject.type],
+          codeIndexingQueries[input.subject.type].query,
           [subjectScopeValue(input.subject), after, input.limit]
         ).then(result =>
           result.map(row => ({
@@ -1735,7 +1803,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       async readPage(input): Promise<SourcePage> {
         const [after] = keyCursorValues(input.cursor, 1);
         const rows: CodeIndexingSearchRow[] = await warehouseQuery(
-          codeIndexingSearchQueries[input.subject.type],
+          codeIndexingSearchQueries[input.subject.type].query,
           [subjectScopeValue(input.subject), after, input.limit]
         ).then(result =>
           result.map(row => ({
@@ -1787,7 +1855,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       async readPage(input): Promise<SourcePage> {
         const [afterBuild, afterEvent] = keyCursorValues(input.cursor, 2);
         const rows: DeploymentEventRow[] = await warehouseQuery(
-          deploymentEventQueries[input.subject.type],
+          deploymentEventQueries[input.subject.type].query,
           [subjectScopeValue(input.subject), afterBuild, afterEvent, input.limit]
         ).then(result =>
           result.map(row => ({
@@ -1827,7 +1895,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       async readPage(input): Promise<SourcePage> {
         const [after] = keyCursorValues(input.cursor, 1);
         const rows: SourceEmbeddingRow[] = await warehouseQuery(
-          sourceEmbeddingQueries[input.subject.type],
+          sourceEmbeddingQueries[input.subject.type].query,
           [subjectScopeValue(input.subject), after, input.limit]
         ).then(result =>
           result.map(row => ({
@@ -1869,7 +1937,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       async readPage(input): Promise<SourcePage> {
         const [after] = keyCursorValues(input.cursor, 1);
         const rows: SecurityFindingRow[] = await warehouseQuery(
-          securityFindingQueries[input.subject.type],
+          securityFindingQueries[input.subject.type].query,
           [subjectScopeValue(input.subject), after, input.limit]
         ).then(result =>
           result.map(row => ({
@@ -1898,12 +1966,10 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       warehouseTable: 'usage_daily',
       async readPage(input): Promise<SourcePage> {
         const [afterOwner, afterCountry] = keyCursorValues(input.cursor, 2);
-        const rows: UsageDailyRow[] = await warehouseQuery(usageDailyQueries[input.subject.type], [
-          subjectScopeValue(input.subject),
-          afterOwner,
-          afterCountry,
-          input.limit,
-        ]).then(result =>
+        const rows: UsageDailyRow[] = await warehouseQuery(
+          usageDailyQueries[input.subject.type].query,
+          [subjectScopeValue(input.subject), afterOwner, afterCountry, input.limit]
+        ).then(result =>
           result.map(row => ({
             cursor_owner: warehouseText(row.cursor_owner),
             country_code: warehouseText(row.country_code),
@@ -1932,7 +1998,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
           4
         );
         const rows: MicrodollarUsageHourlyRow[] = await warehouseQuery(
-          microdollarUsageHourlyQueries[input.subject.type],
+          microdollarUsageHourlyQueries[input.subject.type].query,
           [
             subjectScopeValue(input.subject),
             afterOwner,
@@ -1983,7 +2049,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       async readPage(input): Promise<SourcePage> {
         const [afterOwner, afterCountry] = keyCursorValues(input.cursor, 2);
         const rows: ExternalUsageDailyRow[] = await warehouseQuery(
-          externalUsageDailyQueries[input.subject.type],
+          externalUsageDailyQueries[input.subject.type].query,
           [subjectScopeValue(input.subject), afterOwner, afterCountry, input.limit]
         ).then(result =>
           result.map(row => ({
@@ -2011,7 +2077,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       async readPage(input): Promise<SourcePage> {
         const [after] = keyCursorValues(input.cursor, 1);
         const rows: PlatformIntegrationRow[] = await warehouseQuery(
-          platformIntegrationQueries[input.subject.type],
+          platformIntegrationQueries[input.subject.type].query,
           [subjectScopeValue(input.subject), after, input.limit]
         ).then(result =>
           result.map(row => ({
@@ -2055,7 +2121,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       async readPage(input): Promise<SourcePage> {
         const [afterMost, afterLeast] = keyCursorValues(input.cursor, 2);
         const rows: MicrodollarJournalRow[] = await warehouseQuery(
-          microdollarJournalQueries[input.subject.type],
+          microdollarJournalQueries[input.subject.type].query,
           [subjectScopeValue(input.subject), afterMost, afterLeast, input.limit]
         ).then(result =>
           result.map(row => ({
@@ -2110,7 +2176,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
           throw new Error('orb_customer has no organization scope');
         }
         const [after] = keyCursorValues(input.cursor, 1);
-        const rows: OrbCustomerRow[] = await warehouseQuery(orbCustomerQuery, [
+        const rows: OrbCustomerRow[] = await warehouseQuery(orbCustomerQuery.query, [
           subjectScopeValue(input.subject),
           after,
           input.limit,
@@ -2142,7 +2208,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       async readPage(input): Promise<SourcePage> {
         const [after] = keyCursorValues(input.cursor, 1);
         const rows: UsageEnrichedRow[] = await warehouseQuery(
-          usageEnrichedQueries[input.subject.type],
+          usageEnrichedQueries[input.subject.type].query,
           [subjectScopeValue(input.subject), after, input.limit]
         ).then(result =>
           result.map(row => ({
@@ -2176,7 +2242,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         if (input.subject.type !== 'user') {
           throw new Error('audiences has no organization scope');
         }
-        const rows: AudienceRow[] = await warehouseQuery(audienceQuery, [
+        const rows: AudienceRow[] = await warehouseQuery(audienceQuery.query, [
           subjectScopeValue(input.subject),
           input.limit,
         ]).then(result => result.map(row => ({ email: warehouseText(row.email) })));
@@ -2205,7 +2271,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
           throw new Error('enrichment_data has no organization scope');
         }
         const [after] = keyCursorValues(input.cursor, 1);
-        const rows: EnrichmentRow[] = await warehouseQuery(enrichmentQuery, [
+        const rows: EnrichmentRow[] = await warehouseQuery(enrichmentQuery.query, [
           subjectScopeValue(input.subject),
           after,
           input.limit,
@@ -2251,7 +2317,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
           throw new Error('user_auth_provider has no organization scope');
         }
         const [afterProvider, afterAccountId] = keyCursorValues(input.cursor, 2);
-        const rows: UserAuthProviderRow[] = await warehouseQuery(userAuthProviderQuery, [
+        const rows: UserAuthProviderRow[] = await warehouseQuery(userAuthProviderQuery.query, [
           subjectScopeValue(input.subject),
           afterProvider,
           afterAccountId,
@@ -2319,7 +2385,7 @@ export const SCOPE_PREDICATES = [
 ] as const;
 export type ScopePredicate = (typeof SCOPE_PREDICATES)[number];
 
-export type SourceQueryDefinition = {
+export type SourceQueryDefinition = WarehouseSourceMetadata & {
   readonly query: string;
   readonly scope: ScopePredicate;
 };
@@ -2333,96 +2399,96 @@ export type SourceQueryDefinition = {
  * requester, which is the failure these definitions are here to make visible.
  */
 const warehouseSourceDefinitions = {
-  projectUserQuery: { query: projectQueries.user, scope: 'kilo_user_id = $1' },
-  projectOrgQuery: { query: projectQueries.organization, scope: 'organization_id = $1' },
-  messageUserQuery: { query: messageQueries.user, scope: 'kilo_user_id = $1' },
-  messageOrgQuery: { query: messageQueries.organization, scope: 'organization_id = $1' },
-  cliSessionUserQuery: { query: cliSessionQueries.user, scope: 'kilo_user_id = $1' },
-  cliSessionOrgQuery: { query: cliSessionQueries.organization, scope: 'organization_id = $1' },
+  projectUserQuery: { ...projectQueries.user, scope: 'kilo_user_id = $1' },
+  projectOrgQuery: { ...projectQueries.organization, scope: 'organization_id = $1' },
+  messageUserQuery: { ...messageQueries.user, scope: 'kilo_user_id = $1' },
+  messageOrgQuery: { ...messageQueries.organization, scope: 'organization_id = $1' },
+  cliSessionUserQuery: { ...cliSessionQueries.user, scope: 'kilo_user_id = $1' },
+  cliSessionOrgQuery: { ...cliSessionQueries.organization, scope: 'organization_id = $1' },
   cloudAgentCodeReviewUserQuery: {
-    query: cloudAgentCodeReviewQueries.user,
+    ...cloudAgentCodeReviewQueries.user,
     scope: 'kilo_user_id = $1',
   },
   cloudAgentCodeReviewOrgQuery: {
-    query: cloudAgentCodeReviewQueries.organization,
+    ...cloudAgentCodeReviewQueries.organization,
     scope: 'organization_id = $1',
   },
-  systemPromptUserQuery: { query: systemPromptQueries.user, scope: 'kilo_user_id = $1' },
-  systemPromptOrgQuery: { query: systemPromptQueries.organization, scope: 'organization_id = $1' },
-  userPromptUserQuery: { query: userPromptQueries.user, scope: 'kilo_user_id = $1' },
-  userPromptOrgQuery: { query: userPromptQueries.organization, scope: 'organization_id = $1' },
-  codeIndexingUserQuery: { query: codeIndexingQueries.user, scope: 'kilo_user_id = $1' },
-  codeIndexingOrgQuery: { query: codeIndexingQueries.organization, scope: 'organization_id = $1' },
+  systemPromptUserQuery: { ...systemPromptQueries.user, scope: 'kilo_user_id = $1' },
+  systemPromptOrgQuery: { ...systemPromptQueries.organization, scope: 'organization_id = $1' },
+  userPromptUserQuery: { ...userPromptQueries.user, scope: 'kilo_user_id = $1' },
+  userPromptOrgQuery: { ...userPromptQueries.organization, scope: 'organization_id = $1' },
+  codeIndexingUserQuery: { ...codeIndexingQueries.user, scope: 'kilo_user_id = $1' },
+  codeIndexingOrgQuery: { ...codeIndexingQueries.organization, scope: 'organization_id = $1' },
   codeIndexingSearchUserQuery: {
-    query: codeIndexingSearchQueries.user,
+    ...codeIndexingSearchQueries.user,
     scope: 'kilo_user_id = $1',
   },
   codeIndexingSearchOrgQuery: {
-    query: codeIndexingSearchQueries.organization,
+    ...codeIndexingSearchQueries.organization,
     scope: 'organization_id = $1',
   },
-  deploymentEventUserQuery: { query: deploymentEventQueries.user, scope: 'kilo_user_id = $1' },
+  deploymentEventUserQuery: { ...deploymentEventQueries.user, scope: 'kilo_user_id = $1' },
   deploymentEventOrgQuery: {
-    query: deploymentEventQueries.organization,
+    ...deploymentEventQueries.organization,
     scope: 'organization_id = $1',
   },
   // No org counterpart, deliberately. See `enrichmentQuery` and `USER_ONLY_SOURCES`.
-  enrichmentUserQuery: { query: enrichmentQuery, scope: 'kilo_user_id = $1' },
+  enrichmentUserQuery: { ...enrichmentQuery, scope: 'kilo_user_id = $1' },
   // No org counterpart either. See `audienceQuery` and `USER_ONLY_SOURCES`.
-  audienceUserQuery: { query: audienceQuery, scope: 'kilo_user_id = $1' },
-  usageEnrichedUserQuery: { query: usageEnrichedQueries.user, scope: 'kilo_user_id = $1' },
+  audienceUserQuery: { ...audienceQuery, scope: 'kilo_user_id = $1' },
+  usageEnrichedUserQuery: { ...usageEnrichedQueries.user, scope: 'kilo_user_id = $1' },
   usageEnrichedOrgQuery: {
-    query: usageEnrichedQueries.organization,
+    ...usageEnrichedQueries.organization,
     scope: 'organization_id = $1',
   },
   // No org counterpart: Orb has no notion of a Kilo organization.
-  orbCustomerUserQuery: { query: orbCustomerQuery, scope: 'kilo_user_id = $1' },
+  orbCustomerUserQuery: { ...orbCustomerQuery, scope: 'kilo_user_id = $1' },
   microdollarJournalUserQuery: {
-    query: microdollarJournalQueries.user,
+    ...microdollarJournalQueries.user,
     scope: 'kilo_user_id = $1',
   },
   microdollarJournalOrgQuery: {
-    query: microdollarJournalQueries.organization,
+    ...microdollarJournalQueries.organization,
     scope: 'organization_id = $1',
   },
-  securityFindingUserQuery: { query: securityFindingQueries.user, scope: 'kilo_user_id = $1' },
+  securityFindingUserQuery: { ...securityFindingQueries.user, scope: 'kilo_user_id = $1' },
   securityFindingOrgQuery: {
-    query: securityFindingQueries.organization,
+    ...securityFindingQueries.organization,
     scope: 'organization_id = $1',
   },
-  sourceEmbeddingUserQuery: { query: sourceEmbeddingQueries.user, scope: 'kilo_user_id = $1' },
+  sourceEmbeddingUserQuery: { ...sourceEmbeddingQueries.user, scope: 'kilo_user_id = $1' },
   sourceEmbeddingOrgQuery: {
-    query: sourceEmbeddingQueries.organization,
+    ...sourceEmbeddingQueries.organization,
     scope: 'organization_id = $1',
   },
   platformIntegrationUserQuery: {
-    query: platformIntegrationQueries.user,
+    ...platformIntegrationQueries.user,
     scope: 'kilo_user_id = $1',
   },
   platformIntegrationOrgQuery: {
-    query: platformIntegrationQueries.organization,
+    ...platformIntegrationQueries.organization,
     scope: 'organization_id = $1',
   },
   externalUsageDailyUserQuery: {
-    query: externalUsageDailyQueries.user,
+    ...externalUsageDailyQueries.user,
     scope: 'kilo_user_id = $1',
   },
   externalUsageDailyOrgQuery: {
-    query: externalUsageDailyQueries.organization,
+    ...externalUsageDailyQueries.organization,
     scope: 'organization_id = $1',
   },
   microdollarUsageHourlyUserQuery: {
-    query: microdollarUsageHourlyQueries.user,
+    ...microdollarUsageHourlyQueries.user,
     scope: 'kilo_user_id = $1',
   },
   microdollarUsageHourlyOrgQuery: {
-    query: microdollarUsageHourlyQueries.organization,
+    ...microdollarUsageHourlyQueries.organization,
     scope: 'organization_id = $1',
   },
-  usageDailyUserQuery: { query: usageDailyQueries.user, scope: 'kilo_user_id = $1' },
-  usageDailyOrgQuery: { query: usageDailyQueries.organization, scope: 'organization_id = $1' },
+  usageDailyUserQuery: { ...usageDailyQueries.user, scope: 'kilo_user_id = $1' },
+  usageDailyOrgQuery: { ...usageDailyQueries.organization, scope: 'organization_id = $1' },
   // No org counterpart, deliberately. See `userAuthProviderQuery` and `USER_ONLY_SOURCES`.
-  userAuthProviderUserQuery: { query: userAuthProviderQuery, scope: 'kilo_user_id = $1' },
+  userAuthProviderUserQuery: { ...userAuthProviderQuery, scope: 'kilo_user_id = $1' },
 } as const satisfies Record<string, SourceQueryDefinition>;
 
 /**
@@ -2431,7 +2497,7 @@ const warehouseSourceDefinitions = {
  */
 export const sourceQueryDefinitions = {
   ...warehouseSourceDefinitions,
-  warehouseProfileQuery: { query: warehouseProfileQuery, scope: 'user_id = $1' },
+  warehouseProfileQuery: { ...warehouseProfileQuery, scope: 'user_id = $1' },
 } as const satisfies Record<string, SourceQueryDefinition>;
 
 function pickDefinitionField<
@@ -2497,11 +2563,39 @@ WHERE table_schema = 'public' AND table_name = ANY($1::text[])`;
 
 export type WarehouseTableRequirement = { table: string; requiredColumns: readonly string[] };
 
+function buildWarehouseSourceMetadata(
+  definitions: Record<string, SourceQueryDefinition>
+): Map<string, WarehouseSourceMetadata> {
+  const metadata = new Map<string, WarehouseSourceMetadata>();
+  for (const definition of Object.values(definitions)) {
+    const existing = metadata.get(definition.table);
+    if (existing) {
+      if (
+        existing.requiredColumns.length !== definition.requiredColumns.length ||
+        existing.requiredColumns.some(
+          (column, index) => column !== definition.requiredColumns[index]
+        ) ||
+        existing.requiresBothScopeColumns !== definition.requiresBothScopeColumns
+      ) {
+        throw new Error(`Warehouse source metadata disagrees for ${definition.table}`);
+      }
+      continue;
+    }
+    metadata.set(definition.table, {
+      table: definition.table,
+      requiredColumns: definition.requiredColumns,
+      requiresBothScopeColumns: definition.requiresBothScopeColumns,
+    });
+  }
+  return metadata;
+}
+
+const warehouseSourceMetadataByTable = buildWarehouseSourceMetadata(sourceQueryDefinitions);
+
 /**
  * Every warehouse column each source reads, including the ones it only filters or
- * orders on. Declared rather than parsed out of the query text, because the probe has to
- * be exact: a column omitted here is one the export will select from a table it has just
- * declared present.
+ * orders on, derived from the source query definitions so the compatibility map cannot
+ * drift from what the probe and the queries require.
  *
  * The scope column is deliberately NOT listed here. It is added per subject below,
  * because requiring both would let a table missing `organization_id` be withheld from
@@ -2511,96 +2605,9 @@ export type WarehouseTableRequirement = { table: string; requiredColumns: readon
  * `users` is scoped by `user_id`, which is one of its own columns rather than a scope
  * column, so it takes no addition.
  */
-export const WAREHOUSE_SOURCE_COLUMNS: Record<string, readonly string[]> = {
-  users: [...IDENTITY_FIELDS],
-  app_builder_projects: ['id', 'title'],
-  app_builder_messages: ['id', 'data'],
-  cli_sessions: [
-    'session_id',
-    'title',
-    'git_url',
-    'git_branch',
-    'most_significant_position',
-    'least_significant_position',
-  ],
-  // The position pair is declared because the query orders and pages on it.
-  cloud_agent_code_reviews: [
-    'payload_id',
-    'repo_full_name',
-    'pr_url',
-    'pr_title',
-    'base_ref',
-    'previous_summary_body',
-    'most_significant_position',
-    'least_significant_position',
-  ],
-  system_prompt_prefix: ['system_prompt_prefix_id', 'system_prompt_prefix'],
-  microdollar_usage_metadata: ['id', 'user_prompt_prefix'],
-  // Every column the query reads, and only those. The two owner columns are covered by
-  // `sourceQueryScopes` instead, which is what pairs each subject with its predicate.
-  code_indexing_manifest: ['id', 'project_id', 'git_branch', 'file_path'],
-  code_indexing_search: ['id', 'project_id', 'query', 'metadata'],
-  // The owner columns are covered by `sourceQueryScopes` rather than declared here.
-  deployment_events: ['build_id', 'event_id', 'deployment_id', 'payload'],
-  // The whole of the narrowed table bar its owner column, which `sourceQueryScopes`
-  // covers.
-  enrichment_data: ['id', 'github_enrichment_data', 'clay_enrichment_data'],
-  // Two columns in the table, one of which is the scope.
-  audiences: ['email'],
-  // Derived from the same constant the SELECT list is.
-  int_microdollar_usage_enriched: USAGE_ENRICHED_COLUMNS,
-  // Derived from the same constant the SELECT list is, so the probe cannot fall behind a
-  // column the query started reading.
-  orb_customer: ORB_CUSTOMER_COLUMNS,
-  // The position pair is declared because the query orders and pages on it. A column only
-  // filtered or ordered on still has to be probed: a table the probe calls present must
-  // not then fail at read time on a missing column.
-  microdollar_usage_journal: [
-    'payload_id',
-    'project_id',
-    'most_significant_position',
-    'least_significant_position',
-  ],
-  // Derived from the same constant the SELECT list is, so the probe cannot fall behind a
-  // column the query started reading.
-  security_findings: SECURITY_FINDING_COLUMNS,
-  // Narrowed to six columns, which took the `embedding` vector with it — that was
-  // almost all of this table's size.
-  source_embeddings: ['id', 'project_id', 'file_path', 'git_branch'],
-  // Three of the table's 29 columns, plus the cursor. The rest is integration plumbing
-  // the export deliberately leaves behind.
-  platform_integrations: ['id', 'platform', 'platform_account_login', 'repositories'],
-  // The whole table bar its two owner columns, which `sourceQueryScopes` covers and
-  // `TABLES_NEEDING_BOTH_SCOPE_COLUMNS` requires both of.
-  external_usage_daily: ['geoip_country_code'],
-  // Both owner columns are required whichever subject asks; see
-  // `TABLES_NEEDING_BOTH_SCOPE_COLUMNS`.
-  microdollar_usage_hourly: ['project_id', 'vercel_ip_country_id', 'vercel_ip_country'],
-  usage_daily: ['country_code'],
-  // Derived from the same constant the SELECT list is, so the probe cannot fall behind a
-  // column the query started reading. The scope column `kilo_user_id` is added per
-  // subject below; the cursor pair needs no addition, being two of the fields already.
-  user_auth_provider: [...USER_AUTH_PROVIDER_COLUMNS],
-};
-
-/**
- * Tables whose query names BOTH owner columns whichever subject is asking, so the probe
- * has to require both or the read fails on a column it was never asked about.
- *
- * Both are here for the same structural reason: their cursor needs a column the scope has
- * not already pinned, and the only one left is the other owner. `system_prompt_prefix`
- * pages on `(prefix id, the other owner)`; `external_usage_daily` pages on all three of
- * its columns, one of which the scope fixes and one of which is the other owner.
- *
- * This does couple a personal export to a column only an organization export filters on,
- * which is deliberate — the alternative is a cursor that repeats and drops rows.
- */
-const TABLES_NEEDING_BOTH_SCOPE_COLUMNS = new Set([
-  'system_prompt_prefix',
-  'external_usage_daily',
-  'microdollar_usage_hourly',
-  'usage_daily',
-]);
+export const WAREHOUSE_SOURCE_COLUMNS: Record<string, readonly string[]> = Object.fromEntries(
+  [...warehouseSourceMetadataByTable].map(([table, metadata]) => [table, metadata.requiredColumns])
+);
 
 /** Sources filtered by a scope column, as opposed to one of their own keys. */
 const SUBJECT_SCOPED_TABLES = new Set(
@@ -2632,9 +2639,10 @@ export function warehouseRequirements(
     .map(adapter => adapter.warehouseTable)
     .filter((table): table is string => table !== undefined)
     .map(table => {
-      const declared = WAREHOUSE_SOURCE_COLUMNS[table] ?? [];
+      const metadata = warehouseSourceMetadataByTable.get(table);
+      const declared = metadata?.requiredColumns ?? [];
       if (!SUBJECT_SCOPED_TABLES.has(table)) return { table, requiredColumns: declared };
-      const scopeColumns = TABLES_NEEDING_BOTH_SCOPE_COLUMNS.has(table)
+      const scopeColumns = metadata?.requiresBothScopeColumns
         ? [SCOPE_COLUMNS.user, SCOPE_COLUMNS.organization]
         : [SCOPE_COLUMNS[subjectType]];
       return { table, requiredColumns: [...scopeColumns, ...declared] };

@@ -266,6 +266,30 @@ describe('warehouse scoping guard', () => {
     }
   );
 
+  // Probe metadata lives on each source definition, once per table. The subject variants
+  // must agree, and the compatibility map must be exactly that derived metadata.
+  it('derives one consistent probe requirement per table from source definitions', () => {
+    const byTable = new Map<
+      string,
+      { requiredColumns: readonly string[]; requiresBothScopeColumns: boolean }
+    >();
+    for (const definition of Object.values(sourceQueryDefinitions)) {
+      const existing = byTable.get(definition.table);
+      if (existing) {
+        expect(definition.requiredColumns).toEqual(existing.requiredColumns);
+        expect(definition.requiresBothScopeColumns).toBe(existing.requiresBothScopeColumns);
+      } else {
+        byTable.set(definition.table, {
+          requiredColumns: definition.requiredColumns,
+          requiresBothScopeColumns: definition.requiresBothScopeColumns,
+        });
+      }
+    }
+    expect(WAREHOUSE_SOURCE_COLUMNS).toEqual(
+      Object.fromEntries([...byTable].map(([table, metadata]) => [table, metadata.requiredColumns]))
+    );
+  });
+
   // The column the export used to label deleted rows with. Rows prod has deleted are still
   // returned; nothing in the file says which they are, and no query reads the column that
   // would say. Asserted across every query so it cannot return one source at a time.
@@ -333,13 +357,18 @@ describe('warehouse availability probe', () => {
     expect(requirementFor('organization', 'app_builder_projects')).not.toContain('kilo_user_id');
   });
 
-  // The exception: this source's cursor reads the opposite scope column as its second
-  // key, so it genuinely needs both whichever subject is asking.
-  it('requires both scope columns for the source whose cursor spans them', () => {
+  // These cursors read the opposite scope column as a key, so the source genuinely needs
+  // both owner columns whichever subject is asking.
+  it.each([
+    'system_prompt_prefix',
+    'external_usage_daily',
+    'microdollar_usage_hourly',
+    'usage_daily',
+  ])('requires both scope columns for %s whichever subject asks', table => {
     const { adapters } = harness();
     for (const subject of ['user', 'organization'] as const) {
       const columns =
-        warehouseRequirements(adapters, subject).find(item => item.table === 'system_prompt_prefix')
+        warehouseRequirements(adapters, subject).find(item => item.table === table)
           ?.requiredColumns ?? [];
       expect(columns).toContain('kilo_user_id');
       expect(columns).toContain('organization_id');

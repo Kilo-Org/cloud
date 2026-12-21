@@ -280,6 +280,27 @@ describe('sanitizeAnalyticsUrl', () => {
     expect(sanitizeAnalyticsPathname('/cloud/sessions')).toBe('/cloud/sessions');
   });
 
+  it('redacts percent-encoded capability paths without crossing query boundaries', () => {
+    expect(sanitizeAnalyticsText('%2Fs%2Fshare-secret')).toBe('%2Fs%2F:share_token');
+    expect(sanitizeAnalyticsText('%2fshare%2fshare-secret')).toBe('%2fshare%2f:share_id');
+    expect(sanitizeAnalyticsText('%2Fusers%2Faccept-invite%2Finvite-secret')).toBe(
+      '%2Fusers%2Faccept-invite%2F:token'
+    );
+    expect(sanitizeAnalyticsText('%2Fapi%2Fdevice-auth%2Fcodes%2FFAKE-CODE')).toBe(
+      '%2Fapi%2Fdevice-auth%2Fcodes%2F:code'
+    );
+    expect(sanitizeAnalyticsText('%2Fs%2Fshare-secret%3Ftab=usage')).toBe(
+      '%2Fs%2F:share_token%3Ftab=usage'
+    );
+    expect(sanitizeAnalyticsText('/s/share-secret%26next=1')).toBe('/s/:share_token%26next=1');
+    expect(sanitizeAnalyticsText('/s/share-secret&next=1')).toBe('/s/:share_token&next=1');
+    const callbackPath = encodeURIComponent('/users/accept-invite/invite-secret');
+    const sanitized = sanitizeAnalyticsUrlValue(
+      `https://app.kilo.ai/users/sign_in?${new URLSearchParams({ callbackPath }).toString()}`
+    );
+    expect(sanitized).not.toContain('invite-secret');
+  });
+
   it('redacts the device-auth user code from the legacy poll path', () => {
     expect(sanitizeAnalyticsPathname('/api/device-auth/codes/FAKE-CODE')).toBe(
       '/api/device-auth/codes/:code'

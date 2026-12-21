@@ -1,6 +1,7 @@
 import { describe, test, expect } from '@jest/globals';
 import type { Event } from '@sentry/nextjs';
 import { sanitizeSentryRequestData } from '@kilocode/web-shared/lib/observability/sentry-server';
+import { scrubSentryEvent } from '@kilocode/web-shared/lib/observability/sentry-event-scrub';
 import {
   SENSITIVE_PATHS,
   SENSITIVE_QUERY_PARAMS,
@@ -10,6 +11,7 @@ const SHARED_QUERY_KEYS = Array.from(SENSITIVE_QUERY_PARAMS);
 const SHARED_PATHS = Array.from(SENSITIVE_PATHS);
 
 const CALLBACK_URL = 'https://app.kilo.sh/api/integrations/github/callback?installation_id=12345';
+const FAKE_JWT = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJmYWtlIn0', 'fakesignature0000'].join('.');
 
 describe('sanitizeSentryRequestData', () => {
   test.each(SHARED_QUERY_KEYS)(
@@ -446,6 +448,65 @@ describe('sanitizeSentryRequestData', () => {
     );
   });
 
+  test.each([
+    ['/s/share-secret', 'share-secret'],
+    ['/share/share-secret', 'share-secret'],
+    ['/users/accept-invite/invite-secret', 'invite-secret'],
+    ['/api/device-auth/codes/FAKE-CODE', 'FAKE-CODE'],
+  ])(
+    'drops callbackPath carrying capability path %s from every request location',
+    (capabilityPath, token) => {
+      const encodedForms = [
+        capabilityPath,
+        encodeURIComponent(capabilityPath),
+        encodeURIComponent(encodeURIComponent(capabilityPath)),
+      ];
+
+      for (const value of encodedForms) {
+        const query = new URLSearchParams({ callbackPath: value, plan: 'pro' }).toString();
+        const event: Event = {
+          request: {
+            url: `https://app.kilo.sh/users/sign_in?${query}`,
+            query_string: query,
+            headers: { referer: `https://app.kilo.sh/users/sign_in?${query}` },
+          },
+          contexts: {
+            nextjs: {
+              request_path: `/users/sign_in?${query}`,
+            },
+          },
+        };
+
+        const result = sanitizeSentryRequestData(event);
+
+        expect(result.request?.url).toBe('https://app.kilo.sh/users/sign_in?plan=pro');
+        expect(result.request?.query_string).toBe('plan=pro');
+        expect(result.request?.headers?.referer).toBe('https://app.kilo.sh/users/sign_in?plan=pro');
+        expect(result.contexts?.nextjs?.request_path).toBe('/users/sign_in?plan=pro');
+        expect(JSON.stringify(result)).not.toContain(token);
+      }
+    }
+  );
+
+  test('keeps a benign callbackPath in every request location', () => {
+    const query = new URLSearchParams({ callbackPath: '/cloud/chat', plan: 'pro' }).toString();
+    const event: Event = {
+      request: {
+        url: `https://app.kilo.sh/users/sign_in?${query}`,
+        query_string: query,
+        headers: { referer: `https://app.kilo.sh/users/sign_in?${query}` },
+      },
+      contexts: { nextjs: { request_path: `/users/sign_in?${query}` } },
+    };
+
+    const result = sanitizeSentryRequestData(event);
+
+    expect(result.request?.url).toBe(`https://app.kilo.sh/users/sign_in?${query}`);
+    expect(result.request?.query_string).toBe(query);
+    expect(result.request?.headers?.referer).toBe(`https://app.kilo.sh/users/sign_in?${query}`);
+    expect(result.contexts?.nextjs?.request_path).toBe(`/users/sign_in?${query}`);
+  });
+
   test('filters every request header that is not on the allowlist', () => {
     const event: Event = {
       request: {
@@ -528,5 +589,59 @@ describe('sanitizeSentryRequestData', () => {
     const result = sanitizeSentryRequestData(event);
 
     expect(result.request).toEqual({ url: 'https://app.kilo.sh/api/profile' });
+  });
+});
+
+describe('scrubSentryEvent scrubs every request.query_string representation', () => {
+  test('scrubs secrets and sensitive keys in a string query_string', () => {
+    const event: Event = {
+      request: {
+        query_string: `page=2&note=${FAKE_JWT}&client_secret=plain-credential-value`,
+      },
+    };
+
+    const result = scrubSentryEvent(event);
+
+    expect(result.request?.query_string).toBe('page=2&note=[Filtered]&client_secret=[Filtered]');
+  });
+
+  test('scrubs secrets and sensitive keys in a tuple-array query_string', () => {
+    const event: Event = {
+      request: {
+        query_string: [
+          ['page', '2'],
+          ['note', FAKE_JWT],
+          ['client_secret', 'plain-credential-value'],
+        ],
+      },
+    };
+
+    const result = scrubSentryEvent(event);
+
+    expect(result.request?.query_string).toEqual([
+      ['page', '2'],
+      ['note', '[Filtered]'],
+      ['client_secret', '[Filtered]'],
+    ]);
+  });
+
+  test('scrubs secrets and sensitive keys in a record query_string', () => {
+    const event: Event = {
+      request: {
+        query_string: {
+          page: '2',
+          note: FAKE_JWT,
+          client_secret: 'plain-credential-value',
+        },
+      },
+    };
+
+    const result = scrubSentryEvent(event);
+
+    expect(result.request?.query_string).toEqual({
+      page: '2',
+      note: '[Filtered]',
+      client_secret: '[Filtered]',
+    });
   });
 });

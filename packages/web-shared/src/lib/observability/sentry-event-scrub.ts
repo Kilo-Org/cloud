@@ -57,6 +57,26 @@ export function dropTraceTransactionName(dsc: { transaction?: string }): void {
   delete dsc.transaction;
 }
 
+type SentryRequest = NonNullable<Event['request']>;
+type SentryQueryString = NonNullable<SentryRequest['query_string']>;
+
+function scrubQueryString(queryString: SentryQueryString): SentryQueryString {
+  if (typeof queryString === 'string') {
+    return redactSecretValues(queryString);
+  }
+  if (Array.isArray(queryString)) {
+    return queryString.map(([key, value]): [string, string] => [
+      key,
+      isSensitiveEntry(key, value) ? FILTERED_VALUE : redactSecretValues(value),
+    ]);
+  }
+  const scrubbed: Record<string, string> = {};
+  for (const [key, value] of Object.entries(queryString)) {
+    scrubbed[key] = isSensitiveEntry(key, value) ? FILTERED_VALUE : redactSecretValues(value);
+  }
+  return scrubbed;
+}
+
 // The request policy keeps the URL path and the allowed header values. A path
 // can hold a capability token and a kept query value can hold a credential, so
 // those values get the free-text scrub too. The referer keeps its origin and
@@ -64,6 +84,9 @@ export function dropTraceTransactionName(dsc: { transaction?: string }): void {
 function scrubRequest(request: NonNullable<Event['request']>): void {
   if (typeof request.url === 'string') {
     request.url = redactSecretValues(request.url);
+  }
+  if (request.query_string !== undefined) {
+    request.query_string = scrubQueryString(request.query_string);
   }
   const headers = request.headers;
   if (!headers) {

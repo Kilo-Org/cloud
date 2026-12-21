@@ -30,14 +30,35 @@ function decodeQueryComponent(raw: string): string {
 // whole value is dropped rather than parsed against the key deny list.
 const NESTED_QUERY_VALUE = /[?&=]/;
 
+// A path-shaped value can carry a capability token, in a literal or a
+// percent-encoded path, so it is dropped as well.
+const CAPABILITY_PATH_VALUE =
+  /(?:^|\/)(?:s|share|users\/accept-invite|device-auth\/codes)\/[^/?#&\s"']+/;
+
+// A nested URL can be percent-encoded more than once. Decode a bounded number of
+// times so every encoded form is matched without accepting arbitrary input depth.
+const MAX_QUERY_VALUE_DECODE_DEPTH = 4;
+
+function decodeQueryValue(raw: string): string {
+  let decoded = raw;
+  for (let depth = 0; depth < MAX_QUERY_VALUE_DECODE_DEPTH; depth++) {
+    const next = decodeQueryComponent(decoded);
+    if (next === decoded) break;
+    decoded = next;
+  }
+  return decoded;
+}
+
 // One predicate for every query form: URL, string, array, and object. Keys are
 // matched after URL-decoding and case-folding.
 function isRedactedQueryParam(rawKey: string, rawValue: string): boolean {
   const key = decodeQueryComponent(rawKey).toLowerCase();
+  const value = decodeQueryValue(rawValue);
   return (
     SENSITIVE_QUERY_PARAMS.has(key) ||
     EXTRA_REDACTED_QUERY_KEYS.has(key) ||
-    NESTED_QUERY_VALUE.test(decodeQueryComponent(rawValue))
+    NESTED_QUERY_VALUE.test(value) ||
+    CAPABILITY_PATH_VALUE.test(value)
   );
 }
 

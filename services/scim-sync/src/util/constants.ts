@@ -5,6 +5,13 @@
 import type { EventName } from '@workos-inc/node';
 
 /**
+ * The deployed Worker name. It is also the STS broker proof caller and the STS policy workload,
+ * so this is the single source of truth for all three. The wrangler config name, its STS binding
+ * `props.caller`, and the shipped policy YAML must match it.
+ */
+export const SCIM_SYNC_WORKER_NAME = 'cloudflare-scim-sync';
+
+/**
  * The WorkOS Events API is scoped to the environment its API key belongs to,
  * and WorkOS prescribes a single serial consumer of the stream, so the
  * namespace holds exactly one instance under this name.

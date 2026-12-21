@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import { readScimSyncSecret, type ScimSyncSecretName } from './secrets';
+import { SCIM_SYNC_WORKER_NAME } from './util/constants';
 
 const NAMES: ScimSyncSecretName[] = ['WORKOS_API_KEY'];
 const ETAG = '"0123456789abcdef"';
@@ -8,7 +9,7 @@ const ETAG = '"0123456789abcdef"';
 function okBundle(secrets: Record<string, string>, missing: string[] = []) {
   return {
     status: 'ok' as const,
-    workload: 'cloudflare-scim-sync',
+    workload: SCIM_SYNC_WORKER_NAME,
     environment: 'production' as const,
     etag: ETAG,
     stale: false,

@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
 import { policyIndex } from '../../src/policy';
 import { bundleFolder, policyFileProblems } from '../../src/policy/schema';
+import { SCIM_SYNC_WORKER_NAME } from '../../../scim-sync/src/util/constants';
 
 // The cloudflare-scim-sync Worker holds its own WorkOS API key, distinct from the shared Web/UTS
 // key in /shared, so that name never falls back. The public WORKOS_CLIENT_ID reads from `vars`.
-const WORKLOAD = 'cloudflare-scim-sync';
+const WORKLOAD = SCIM_SYNC_WORKER_NAME;
 
 describe('shipped cloudflare-scim-sync policy', () => {
   it('keeps WORKOS_API_KEY local to its own folder and never approves a /shared fallback', () => {

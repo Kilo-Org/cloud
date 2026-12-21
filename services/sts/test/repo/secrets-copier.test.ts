@@ -14,6 +14,7 @@ import {
 import { stsBinding as routingSts } from '../../../auto-routing/src/test-support/sts-bundle';
 import { readCodeReviewInfraSecret } from '../../../code-review-infra/src/secrets';
 import { readScimSyncSecret } from '../../../scim-sync/src/secrets';
+import { SCIM_SYNC_WORKER_NAME } from '../../../scim-sync/src/util/constants';
 import { readSessionSyncSecret } from '../../../session-sync/src/secrets';
 import {
   BINDINGS as exportBindings,
@@ -159,6 +160,16 @@ async function proveWorker<N extends string>(worker: {
   }
   return rows;
 }
+
+describe('the cloudflare-scim-sync Worker identity', () => {
+  it('matches the wrangler name, STS caller binding, and shipped policy workload', () => {
+    const { config } = readWorkerConfig('services/scim-sync/wrangler.jsonc');
+    expect(config.name).toBe(SCIM_SYNC_WORKER_NAME);
+    const sts = config.services?.find(binding => binding.binding === 'STS');
+    expect(sts?.props).toMatchObject({ caller: SCIM_SYNC_WORKER_NAME });
+    expect(shippedPolicies().get(SCIM_SYNC_WORKER_NAME)).toBeDefined();
+  });
+});
 
 describe('the secrets copier table for the Workers that read STS', () => {
   it('maps every policy secret to one binding and one store name in its wrangler manifest', async () => {

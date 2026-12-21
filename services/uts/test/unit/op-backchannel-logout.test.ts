@@ -59,7 +59,7 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
     const posted: Array<{
       url: string;
       method?: string;
-      redirect?: RequestRedirect;
+      redirect?: string;
       body: string;
     }> = [];
     const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {

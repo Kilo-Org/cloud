@@ -25,6 +25,7 @@ import {
   type CheckoutSessionLike,
   isKiloOwnedAutoTopUpInvoice,
   isWithinServiceFeeActivationBoundaryWindow,
+  KILO_OWNED_AUTO_TOP_UP_INVOICE_TYPES,
   prepareAutoTopUpInvoiceFee,
   prepareTopUpCheckoutFee,
   resolveFixedUsdPriceDetails,
@@ -36,6 +37,13 @@ import {
   type ServiceFeeCheckoutDependencies,
 } from '@kilocode/web-shared/lib/service-fees/checkout';
 import { buildInheritedInlineServiceFeeTaxInput } from '@kilocode/web-shared/lib/service-fees/tax';
+import {
+  AUTO_TOP_UP_METADATA_TYPE,
+  AUTO_TOP_UP_SETUP_METADATA_TYPE,
+  ORG_AUTO_TOP_UP_METADATA_TYPE,
+  ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE,
+  STRIPE_CHECKOUT_TOP_UP_METADATA_TYPE,
+} from '@kilocode/web-shared/lib/autoTopUpConstants';
 
 function createMemoryAssessmentStore(): ServiceFeeAssessmentStore {
   const rows = new Map<string, ServiceFeeAssessmentRecord>();
@@ -146,6 +154,15 @@ function deps(
 }
 
 describe('checkout service-fee helpers', () => {
+  test('auto top-up Stripe metadata type constants preserve wire values', () => {
+    expect(STRIPE_CHECKOUT_TOP_UP_METADATA_TYPE).toBe('stripe-checkout-topup');
+    expect(AUTO_TOP_UP_SETUP_METADATA_TYPE).toBe('auto-topup-setup');
+    expect(ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE).toBe('org-auto-topup-setup');
+    expect(AUTO_TOP_UP_METADATA_TYPE).toBe('auto-topup');
+    expect(ORG_AUTO_TOP_UP_METADATA_TYPE).toBe('org-auto-topup');
+    expect(KILO_OWNED_AUTO_TOP_UP_INVOICE_TYPES).toEqual(['auto-topup', 'org-auto-topup']);
+  });
+
   test('assessment keys and kilo-owned invoice skip', () => {
     expect(createCheckoutServiceFeeAssessmentKey('11111111-1111-4111-8111-111111111111')).toBe(
       'checkout:11111111-1111-4111-8111-111111111111'

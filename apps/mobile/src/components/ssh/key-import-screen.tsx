@@ -19,6 +19,7 @@ import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { setCreatedKeyId } from '@/lib/ssh/created-key';
 import { importedKeyInput } from '@/lib/ssh/key-input';
 import { nativeErrorCode, sshPackage } from '@/lib/ssh/native';
+import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
 import { useSshKeyMutations } from '@/lib/ssh/use-ssh';
 
@@ -41,6 +42,7 @@ type ImportState =
 export function SshKeyImportScreen() {
   const { t } = useTranslation();
   const router = useRouter();
+  const stackSafeRouter = useStackSafeReplace();
   const { create } = useSshKeyMutations();
   const pemRef = useRef('');
   const labelRef = useRef('');
@@ -56,7 +58,7 @@ export function SshKeyImportScreen() {
       router.back();
       return;
     }
-    router.replace(SSH_HOSTS_ROUTE);
+    stackSafeRouter.replace(SSH_HOSTS_ROUTE);
   }
 
   async function pickFile() {
@@ -154,7 +156,7 @@ export function SshKeyImportScreen() {
                 textAlignVertical="top"
                 autoCapitalize="none"
                 autoCorrect={false}
-                className="min-h-[140px] rounded-md border border-input bg-background text-sm text-foreground dark:bg-[#FFFFFF0A]"
+                className="min-h-40 rounded-md border border-input bg-background text-sm text-foreground dark:bg-[#FFFFFF0A]"
                 onChangeText={value => {
                   pemRef.current = value;
                   setHasText(value.trim().length > 0);

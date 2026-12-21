@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { ChoiceRow } from '@/components/ui/choice-row';
+import { Eyebrow } from '@/components/ui/eyebrow';
 import { Text } from '@/components/ui/text';
 import { type SshConfigHostDraft, type SshConfigWarning } from '@/lib/ssh/config-import';
 import { hostTarget } from '@/lib/ssh/host-target';
@@ -52,9 +53,7 @@ export function ImportPreviewRow({ draft, checked, onToggle }: ImportPreviewRowP
             </Text>
             {needsKey ? (
               <View className="rounded-full bg-warn px-2 py-0.5">
-                <Text className="text-[10px] font-semibold uppercase leading-[normal] text-warn-foreground">
-                  {t('ssh.import.needsKey')}
-                </Text>
+                <Eyebrow className="text-warn-foreground">{t('ssh.import.needsKey')}</Eyebrow>
               </View>
             ) : null}
           </View>

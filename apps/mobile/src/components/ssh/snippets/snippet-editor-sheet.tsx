@@ -8,11 +8,15 @@ import { SwitchField } from '@/components/ssh/switch-field';
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { MenuSheet, type MenuSheetOption } from '@/components/ui/menu-sheet';
+import { SheetHeader } from '@/components/sheet-header';
 import { Sheet } from '@/components/ui/sheet';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { type SshHost } from '@/lib/ssh/hosts';
 import { type SshSnippet } from '@/lib/ssh/snippets';
+
+/** The gap the form keeps past the bottom safe-area inset. */
+const BOTTOM_GAP = 16;
 
 export type SnippetValues = Readonly<{
   label: string;
@@ -77,10 +81,13 @@ export function SnippetEditorSheet({
 
   return (
     <Sheet visible={visible} onClose={onClose} dismissGestures={false}>
-      <View className="gap-5 px-4 pb-4 pt-2" style={{ paddingBottom: bottom + 16 }}>
-        <Text className="text-center text-base font-semibold text-foreground">
-          {snippet === null ? t('ssh.snippets.newTitle') : t('ssh.snippets.edit')}
-        </Text>
+      <SheetHeader
+        title={snippet === null ? t('ssh.snippets.newTitle') : t('ssh.snippets.edit')}
+        variant="close"
+        onDone={onClose}
+        underHandle
+      />
+      <View className="gap-5 px-4 pb-4 pt-2" style={{ paddingBottom: bottom + BOTTOM_GAP }}>
         <View className="gap-4">
           <FormField
             label={t('ssh.snippets.name')}
@@ -101,7 +108,7 @@ export function SnippetEditorSheet({
             numberOfLines={3}
             autoCapitalize="none"
             autoCorrect={false}
-            className="min-h-[88px]"
+            className="min-h-25"
             error={missing.command ? t('ssh.editor.fieldRequired') : undefined}
             onChangeText={value => {
               commandRef.current = value;

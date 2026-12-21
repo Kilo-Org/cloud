@@ -44,6 +44,9 @@ type HostEditorFormProps = Readonly<{
 
 type OpenPicker = 'key' | 'jump' | null;
 
+/** The gap the save bar keeps past the bottom safe-area inset. */
+const BOTTOM_GAP = 16;
+
 export function HostEditorForm({
   host,
   hosts,
@@ -259,7 +262,7 @@ export function HostEditorForm({
         ) : null}
       </DetailScreenScrollView>
 
-      <View className="gap-2 px-4 pt-3" style={{ paddingBottom: bottom + 16 }}>
+      <View className="gap-2 px-4 pt-3" style={{ paddingBottom: bottom + BOTTOM_GAP }}>
         <AccessibleStatus
           message={saveError === undefined || jumpCycle ? null : t('ssh.editor.saveFailed')}
           className="text-sm"

@@ -935,6 +935,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   createTerminal: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseCreateTerminalNextSchema)
     .output(baseCreateTerminalNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -1099,6 +1100,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   refreshTerminalTicket: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseRefreshTerminalTicketNextSchema)
     .output(baseRefreshTerminalTicketNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -1114,6 +1116,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   resizeTerminal: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseResizeTerminalNextSchema)
     .output(baseResizeTerminalNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -1128,6 +1131,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   closeTerminal: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseCloseTerminalNextSchema)
     .output(baseCloseTerminalNextOutputSchema)
     .mutation(async ({ ctx, input }) => {

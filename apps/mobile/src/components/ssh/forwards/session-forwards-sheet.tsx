@@ -3,11 +3,13 @@ import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { Pressable, ScrollView, View } from 'react-native';
 
-import { EmptyState } from '@/components/empty-state';
+import { EmptyState, StateAction } from '@/components/empty-state';
+import { SheetHeader } from '@/components/sheet-header';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
-import { Globe, Plug, PlugZap, Square } from '@/components/ui/icons';
+import { Card } from '@/components/ui/card';
+import { Globe, Plug, Square } from '@/components/ui/icons';
 import { IconButton } from '@/components/ui/icon-button';
 import { Sheet } from '@/components/ui/sheet';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -50,7 +52,6 @@ export function SessionForwardsSheet({
 }: SessionForwardsSheetProps) {
   const { t } = useTranslation();
   const router = useRouter();
-  const colors = useThemeColors();
   const forwards = useSshForwards(hostId);
   const statuses = useForwardStatuses(sessionId);
   const connected = nativeSessionId !== null;
@@ -66,7 +67,7 @@ export function SessionForwardsSheet({
     );
   } else if (forwards.isError) {
     body = (
-      <View className="items-center gap-3 px-6 pb-4">
+      <View className="items-center gap-3 px-4 pb-4">
         <AccessibleStatus message={t('ssh.forwards.loadFailed')} className="text-sm" />
         <Button
           variant="outline"
@@ -85,22 +86,21 @@ export function SessionForwardsSheet({
         title={t('ssh.forwards.emptyTitle')}
         description={t('ssh.forwards.emptyDescription')}
         action={
-          <Button
-            variant="outline"
-            className={STATE_ACTION_CLASS}
+          <StateAction
+            label={t('ssh.forwards.manage')}
+            icon={Plug}
+            emphasis="quiet"
             onPress={() => {
               onClose();
               router.push(sshHostPath(hostId));
             }}
-          >
-            <Text>{t('ssh.forwards.manage')}</Text>
-          </Button>
+          />
         }
       />
     );
   } else {
     body = (
-      <ScrollView className="max-h-[420px]" contentContainerClassName="gap-2 px-4 pb-3">
+      <ScrollView className="max-h-120" contentContainerClassName="gap-2 px-4 pb-3">
         {forwards.data.map(forward => (
           <ForwardRow
             key={forward.id}
@@ -124,15 +124,8 @@ export function SessionForwardsSheet({
 
   return (
     <Sheet visible={visible} onClose={onClose}>
-      <View className="gap-3 pb-4">
-        <View className="flex-row items-center gap-2 px-4 pt-1">
-          <PlugZap size={16} color={colors.foreground} />
-          <Text accessibilityRole="header" className="text-base font-semibold text-foreground">
-            {t('ssh.forwards.title')}
-          </Text>
-        </View>
-        {body}
-      </View>
+      <SheetHeader title={t('ssh.forwards.title')} variant="close" onDone={onClose} underHandle />
+      <View className="gap-3 pb-4">{body}</View>
     </Sheet>
   );
 }
@@ -207,38 +200,44 @@ function ForwardRow({
       accessibilityLabel={name}
       accessibilityHint={openable ? t('ssh.forwards.openHint') : undefined}
       disabled={!openable}
-      className="flex-row items-center gap-3 rounded-xl border border-border bg-card px-3 py-2.5 active:opacity-70"
+      className="active:opacity-70"
       onPress={() => {
         if (status.kind === 'listening') {
           onOpen(status.port);
         }
       }}
     >
-      <View className="min-w-0 flex-1">
-        <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
-          {name}
-        </Text>
-        <Text
-          className={
-            status.kind === 'failed' ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'
-          }
-          numberOfLines={2}
-        >
-          {forward.direction === 'local'
-            ? t('ssh.forwards.localLine')
-            : t('ssh.forwards.remoteLine')}
-          {' · '}
-          {forwardStatusLine(status, t)}
-        </Text>
-      </View>
-      {openable ? <Globe size={16} color={colors.mutedForeground} /> : null}
-      <ForwardAction
-        status={status}
-        name={name}
-        connected={connected}
-        onStart={onStart}
-        onStop={onStop}
-      />
+      <Card padding="none">
+        <View className="flex-row items-center gap-3 px-3 py-2.5">
+          <View className="min-w-0 flex-1">
+            <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
+              {name}
+            </Text>
+            <Text
+              className={
+                status.kind === 'failed'
+                  ? 'text-xs text-destructive'
+                  : 'text-xs text-muted-foreground'
+              }
+              numberOfLines={2}
+            >
+              {forward.direction === 'local'
+                ? t('ssh.forwards.localLine')
+                : t('ssh.forwards.remoteLine')}
+              {' · '}
+              {forwardStatusLine(status, t)}
+            </Text>
+          </View>
+          {openable ? <Globe size={16} color={colors.mutedForeground} /> : null}
+          <ForwardAction
+            status={status}
+            name={name}
+            connected={connected}
+            onStart={onStart}
+            onStop={onStop}
+          />
+        </View>
+      </Card>
     </Pressable>
   );
 }

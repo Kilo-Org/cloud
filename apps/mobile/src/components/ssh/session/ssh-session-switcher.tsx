@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
 import { Check, Plus } from '@/components/ui/icons';
+import { SheetHeader } from '@/components/sheet-header';
 import { Sheet } from '@/components/ui/sheet';
 import { Text } from '@/components/ui/text';
 import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
@@ -38,10 +39,13 @@ export function SshSessionSwitcher({
 
   return (
     <Sheet visible={visible} onClose={onClose}>
+      <SheetHeader
+        title={t('ssh.session.switcherTitle')}
+        variant="close"
+        onDone={onClose}
+        underHandle
+      />
       <View className="gap-1 px-3 pb-4">
-        <Text className="px-2 pb-3 text-center text-base font-semibold text-foreground">
-          {t('ssh.session.switcherTitle')}
-        </Text>
         {sessions.map(session => {
           const active = session.id === activeId;
           const state = sessionStateLabel(t, session.phase);

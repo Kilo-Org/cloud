@@ -3,16 +3,17 @@ import { Pressable, ScrollView, View } from 'react-native';
 
 import { Button } from '@/components/ui/button';
 import { Settings2 } from '@/components/ui/icons';
+import { SheetHeader } from '@/components/sheet-header';
 import { Sheet } from '@/components/ui/sheet';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
-import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import { ROW_TARGET_CLASS, STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { type SshSnippet } from '@/lib/ssh/snippets';
 import { useSshSnippets } from '@/lib/ssh/use-ssh';
 
 /** The tallest the list may grow before it scrolls: six rows and their gaps. */
-const LIST_MAX_HEIGHT_CLASS = 'max-h-[356px]';
+const LIST_MAX_HEIGHT_CLASS = 'max-h-102';
 const SKELETON_ROWS = [0, 1, 2];
 
 type SnippetsSheetProps = Readonly<{
@@ -62,7 +63,7 @@ export function SnippetsSheet({
     }
     if (offered.length === 0) {
       return (
-        <View className="items-center gap-3 px-6 py-6">
+        <View className="items-center gap-3 px-4 py-6">
           <Text className="text-center text-base font-semibold text-foreground">
             {t('ssh.snippets.emptyTitle')}
           </Text>
@@ -106,16 +107,14 @@ export function SnippetsSheet({
 
   return (
     <Sheet visible={visible} onClose={onClose}>
+      <SheetHeader title={t('ssh.snippets.title')} variant="close" onDone={onClose} underHandle />
       <View className="gap-3 px-3 pb-4">
-        <Text className="px-2 pb-1 text-center text-base font-semibold text-foreground">
-          {t('ssh.snippets.title')}
-        </Text>
         {renderBody()}
         <Pressable
           onPress={onManage}
           accessibilityRole="button"
           accessibilityLabel={t('ssh.snippets.manage')}
-          className="min-h-[48px] flex-row items-center gap-2 rounded-md px-2 active:opacity-70"
+          className={`${ROW_TARGET_CLASS} flex-row items-center gap-2 rounded-md px-2 active:opacity-70`}
         >
           <Settings2 size={16} color={colors.foreground} />
           <Text className="text-sm text-foreground">{t('ssh.snippets.manage')}</Text>

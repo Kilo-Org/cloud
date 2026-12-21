@@ -3,21 +3,20 @@ import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
 import { DetailScreenScrollView } from '@/components/detail-screen';
-import { EmptyState } from '@/components/empty-state';
+import { EmptyState, StateAction } from '@/components/empty-state';
 import { ScreenHeader } from '@/components/screen-header';
 import {
   SnippetEditorSheet,
   type SnippetValues,
 } from '@/components/ssh/snippets/snippet-editor-sheet';
 import { SshStorageError } from '@/components/ssh/ssh-storage-error';
-import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import { useConfirmDialog } from '@/components/ui/dialog';
 import { IconButton } from '@/components/ui/icon-button';
 import { Code, Plus } from '@/components/ui/icons';
 import { MenuSheet, type MenuSheetOption } from '@/components/ui/menu-sheet';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
-import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
 import { type SshSnippet } from '@/lib/ssh/snippets';
@@ -127,7 +126,7 @@ export function SnippetsScreen() {
       return (
         <View className="gap-2 px-4 pt-4">
           {SKELETON_ROWS.map(row => (
-            <Skeleton key={row} className="h-[64px] rounded-lg" />
+            <Skeleton key={row} className="h-18 rounded-lg" />
           ))}
         </View>
       );
@@ -148,14 +147,13 @@ export function SnippetsScreen() {
           title={t('ssh.snippets.emptyTitle')}
           description={t('ssh.snippets.emptyDescription')}
           action={
-            <Button
-              className={STATE_ACTION_CLASS}
+            <StateAction
+              label={t('ssh.snippets.add')}
+              icon={Plus}
               onPress={() => {
                 setEditor({ snippet: null });
               }}
-            >
-              <Text>{t('ssh.snippets.add')}</Text>
-            </Button>
+            />
           }
         />
       );
@@ -178,22 +176,26 @@ export function SnippetsScreen() {
             accessibilityRole="button"
             accessibilityLabel={t('ssh.snippets.rowActions', { label: snippet.label })}
             accessibilityHint={snippet.command}
-            className="min-h-[64px] justify-center gap-0.5 rounded-lg border border-border bg-card px-3 py-2 active:opacity-70"
+            className="active:opacity-70"
           >
-            <View className="flex-row items-center gap-2">
-              <Text
-                className="min-w-0 shrink text-sm font-medium text-foreground"
-                numberOfLines={1}
-              >
-                {snippet.label}
-              </Text>
-              <Text className="shrink-0 text-xs text-muted-foreground" numberOfLines={1}>
-                {scopeLabel(snippet)}
-              </Text>
-            </View>
-            <Text variant="mono" className="text-xs text-muted-foreground" numberOfLines={1}>
-              {snippet.command}
-            </Text>
+            <Card padding="none">
+              <View className="min-h-18 justify-center gap-0.5 px-3 py-2">
+                <View className="flex-row items-center gap-2">
+                  <Text
+                    className="min-w-0 shrink text-sm font-medium text-foreground"
+                    numberOfLines={1}
+                  >
+                    {snippet.label}
+                  </Text>
+                  <Text className="shrink-0 text-xs text-muted-foreground" numberOfLines={1}>
+                    {scopeLabel(snippet)}
+                  </Text>
+                </View>
+                <Text variant="mono" className="text-xs text-muted-foreground" numberOfLines={1}>
+                  {snippet.command}
+                </Text>
+              </View>
+            </Card>
           </Pressable>
         ))}
       </DetailScreenScrollView>

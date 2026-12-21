@@ -18,6 +18,7 @@ import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { planSshConfigImport, type SshConfigPlan } from '@/lib/ssh/config-import';
+import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
 import { useSshConfigImport, useSshHosts } from '@/lib/ssh/use-ssh';
 import { cn } from '@/lib/utils';
@@ -28,6 +29,7 @@ const SOURCE_LINES = 8;
 export function SshConfigImportScreen() {
   const { t } = useTranslation();
   const router = useRouter();
+  const stackSafeRouter = useStackSafeReplace();
   const hosts = useSshHosts();
   const importHosts = useSshConfigImport();
   const textRef = useRef('');
@@ -42,7 +44,7 @@ export function SshConfigImportScreen() {
       router.back();
       return;
     }
-    router.replace(SSH_HOSTS_ROUTE);
+    stackSafeRouter.replace(SSH_HOSTS_ROUTE);
   };
 
   async function pickFile() {
@@ -118,7 +120,7 @@ export function SshConfigImportScreen() {
             textAlignVertical="top"
             autoCapitalize="none"
             autoCorrect={false}
-            className="min-h-[168px] rounded-md border border-input bg-background text-sm text-foreground dark:bg-[#FFFFFF0A]"
+            className="min-h-48 rounded-md border border-input bg-background text-sm text-foreground dark:bg-[#FFFFFF0A]"
             onChangeText={value => {
               textRef.current = value;
               setHasText(value.trim().length > 0);

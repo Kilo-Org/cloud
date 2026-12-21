@@ -7,6 +7,7 @@ import { DetailScreenScrollView } from '@/components/detail-screen';
 import { EmptyState } from '@/components/empty-state';
 import { ScreenHeader } from '@/components/screen-header';
 import { SshStorageError } from '@/components/ssh/ssh-storage-error';
+import { Card } from '@/components/ui/card';
 import { useConfirmDialog } from '@/components/ui/dialog';
 import { IconButton } from '@/components/ui/icon-button';
 import { KeyRound, Trash2 } from '@/components/ui/icons';
@@ -33,30 +34,32 @@ function KnownHostRow({ entry, disabled, onDelete }: KnownHostRowProps) {
   const added = formatDate(new Date(entry.addedAt), i18n.language);
 
   return (
-    <View className="flex-row items-center gap-3 rounded-lg bg-secondary px-4 py-3">
-      <View className="min-w-0 flex-1">
-        <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
-          {hostPatternDisplay(entry.hostPattern)}
-        </Text>
-        <Text variant="mono" className="mt-0.5 text-xs text-muted-foreground" numberOfLines={1}>
-          {entry.fingerprintSha256}
-        </Text>
-        <View className="mt-0.5 flex-row items-center gap-1.5">
-          <Text className="text-xs text-muted-foreground">{entry.keyAlgorithm}</Text>
-          <Text className="text-xs text-muted-foreground">·</Text>
-          <Text className="text-xs text-muted-foreground" numberOfLines={1}>
-            {t('ssh.knownHosts.firstTrustedOn', { date: added })}
+    <Card padding="none">
+      <View className="flex-row items-center gap-3 px-4 py-3">
+        <View className="min-w-0 flex-1">
+          <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
+            {hostPatternDisplay(entry.hostPattern)}
           </Text>
+          <Text variant="mono" className="mt-0.5 text-xs text-muted-foreground" numberOfLines={1}>
+            {entry.fingerprintSha256}
+          </Text>
+          <View className="mt-0.5 flex-row items-center gap-1.5">
+            <Text className="text-xs text-muted-foreground">{entry.keyAlgorithm}</Text>
+            <Text className="text-xs text-muted-foreground">·</Text>
+            <Text className="text-xs text-muted-foreground" numberOfLines={1}>
+              {t('ssh.knownHosts.firstTrustedOn', { date: added })}
+            </Text>
+          </View>
         </View>
+        <IconButton
+          accessibilityLabel={t('ssh.knownHosts.deleteLabel', { pattern: entry.hostPattern })}
+          disabled={disabled}
+          onPress={onDelete}
+        >
+          <Trash2 size={16} color={colors.mutedForeground} />
+        </IconButton>
       </View>
-      <IconButton
-        accessibilityLabel={t('ssh.knownHosts.deleteLabel', { pattern: entry.hostPattern })}
-        disabled={disabled}
-        onPress={onDelete}
-      >
-        <Trash2 size={16} color={colors.mutedForeground} />
-      </IconButton>
-    </View>
+    </Card>
   );
 }
 
@@ -87,7 +90,7 @@ export function SshKnownHostsScreen() {
     body = (
       <View className="gap-2 px-4 pt-4">
         {SKELETON_ROWS.map(row => (
-          <Skeleton key={row} className="h-[86px] rounded-lg" />
+          <Skeleton key={row} className="h-24 rounded-lg" />
         ))}
       </View>
     );

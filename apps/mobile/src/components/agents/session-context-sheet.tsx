@@ -12,14 +12,14 @@ import { SheetHeader } from '@/components/sheet-header';
 import { Card } from '@/components/ui/card';
 import { ConfigureRow } from '@/components/ui/configure-row';
 import { Bot, ChevronDown, ChevronUp, Copy, FileDiff, History } from '@/components/ui/icons';
-import { DirectionalChevronRight } from '@/components/ui/directional-icons';
+import { RowChevron } from '@/components/ui/row-chevron';
 import { KvRow } from '@/components/ui/kv-row';
 import { RowGroup } from '@/components/ui/row-group';
 import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { formatNumber, formatPercent } from '@/lib/format';
-import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
+import { ROW_TARGET_CLASS, TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { resolveRunningOnLabel } from '@/lib/instance-target-label';
 import { cn } from '@/lib/utils';
@@ -724,7 +724,6 @@ function SandboxTerminalRow({
   onClose: () => void;
 }>) {
   const { t } = useTranslation();
-  const colors = useThemeColors();
   return (
     <Pressable
       onPress={() => {
@@ -742,11 +741,14 @@ function SandboxTerminalRow({
       }}
       accessibilityRole="button"
       accessibilityLabel={t('ssh.sandbox.title')}
-      className="min-h-[44px] flex-row items-center justify-between gap-3 active:opacity-70"
+      className={cn(
+        TOUCH_TARGET_CLASS,
+        'flex-row items-center justify-between gap-3 active:opacity-70'
+      )}
       testID="session-context-sheet-terminal"
     >
       <Text className="text-base font-medium text-foreground">{t('ssh.sandbox.title')}</Text>
-      <DirectionalChevronRight size={16} color={colors.mutedForeground} />
+      <RowChevron />
     </Pressable>
   );
 }

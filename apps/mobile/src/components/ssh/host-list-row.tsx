@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
+import { Card } from '@/components/ui/card';
 import { IconTile } from '@/components/ui/icon-tile';
 import { Server } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
@@ -27,22 +28,26 @@ export function HostListRow({ host, jumpHost, onPress, onLongPress }: HostListRo
       onLongPress={onLongPress}
       accessibilityRole="button"
       accessibilityLabel={t('ssh.hosts.rowActions', { label: host.label, target })}
-      className="flex-row items-center gap-3 rounded-lg bg-secondary px-4 py-3 active:opacity-70"
+      className="active:opacity-70"
     >
-      <IconTile icon={Server} tint={NEUTRAL_TINT} />
-      <View className="min-w-0 flex-1">
-        <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
-          {host.label}
-        </Text>
-        <Text variant="mono" className="mt-0.5 text-xs text-muted-foreground" numberOfLines={1}>
-          {target}
-        </Text>
-        {jumpHost === null ? null : (
-          <Text className="mt-0.5 text-xs text-muted-foreground" numberOfLines={1}>
-            {t('ssh.hosts.viaJump', { label: jumpHost.label })}
-          </Text>
-        )}
-      </View>
+      <Card padding="none">
+        <View className="flex-row items-center gap-3 px-4 py-3">
+          <IconTile icon={Server} tint={NEUTRAL_TINT} />
+          <View className="min-w-0 flex-1">
+            <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
+              {host.label}
+            </Text>
+            <Text variant="mono" className="mt-0.5 text-xs text-muted-foreground" numberOfLines={1}>
+              {target}
+            </Text>
+            {jumpHost === null ? null : (
+              <Text className="mt-0.5 text-xs text-muted-foreground" numberOfLines={1}>
+                {t('ssh.hosts.viaJump', { label: jumpHost.label })}
+              </Text>
+            )}
+          </View>
+        </View>
+      </Card>
     </Pressable>
   );
 }

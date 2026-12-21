@@ -7,6 +7,7 @@ import { useConfirmDialog } from '@/components/ui/dialog';
 import { FormField } from '@/components/ui/form-field';
 import { FormFieldLabel } from '@/components/ui/form-field-label';
 import { SegmentedControl } from '@/components/ui/segmented-control';
+import { SheetHeader } from '@/components/sheet-header';
 import { Sheet } from '@/components/ui/sheet';
 import { SwitchField } from '@/components/ssh/switch-field';
 import { Text } from '@/components/ui/text';
@@ -140,13 +141,15 @@ function ForwardDraft({ hostId, forward, onClose }: Omit<ForwardEditorSheetProps
 
   return (
     <>
+      <SheetHeader
+        title={forward === null ? t('ssh.forwards.addTitle') : t('ssh.forwards.editTitle')}
+        variant="close"
+        onDone={onClose}
+        underHandle
+      />
       <View className="gap-4 px-4 pb-6">
-        <Text accessibilityRole="header" className="text-base font-semibold text-foreground">
-          {forward === null ? t('ssh.forwards.addTitle') : t('ssh.forwards.editTitle')}
-        </Text>
-
         <ScrollView
-          className="max-h-[420px]"
+          className="max-h-120"
           contentContainerClassName="gap-4"
           automaticallyAdjustKeyboardInsets
           keyboardShouldPersistTaps="handled"

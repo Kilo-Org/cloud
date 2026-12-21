@@ -2,9 +2,8 @@ import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, ScrollView, type ScrollViewInstance } from 'react-native';
 
-import { ChevronRight } from '@/components/ui/icons';
+import { RowChevron } from '@/components/ui/row-chevron';
 import { Text } from '@/components/ui/text';
-import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { type Breadcrumb } from '@/lib/ssh/files/paths';
 import { cn } from '@/lib/utils';
 
@@ -19,7 +18,6 @@ type BreadcrumbBarProps = Readonly<{
  */
 export function BreadcrumbBar({ trail, onOpen }: BreadcrumbBarProps) {
   const { t } = useTranslation();
-  const colors = useThemeColors();
   const scroller = useRef<ScrollViewInstance | null>(null);
 
   useEffect(() => {
@@ -46,8 +44,8 @@ export function BreadcrumbBar({ trail, onOpen }: BreadcrumbBarProps) {
             disabled={current}
             hitSlop={6}
             className={cn(
-              'max-w-[180px] flex-row items-center gap-0.5 rounded-md px-1.5 py-1',
-              current ? undefined : 'active:bg-secondary'
+              'max-w-52 flex-row items-center gap-0.5 rounded-md px-1.5 py-1',
+              current ? undefined : 'active:opacity-70'
             )}
             onPress={() => {
               onOpen(crumb.path);
@@ -62,7 +60,7 @@ export function BreadcrumbBar({ trail, onOpen }: BreadcrumbBarProps) {
             >
               {crumb.label}
             </Text>
-            {current ? null : <ChevronRight size={14} color={colors.mutedForeground} />}
+            {current ? null : <RowChevron />}
           </Pressable>
         );
       })}

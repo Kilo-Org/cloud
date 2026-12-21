@@ -3,9 +3,12 @@ import { type TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
-import { ChevronRight, FileIcon, FolderOpen, ImageIcon } from '@/components/ui/icons';
+import { Card } from '@/components/ui/card';
+import { IconTile } from '@/components/ui/icon-tile';
+import { FileIcon, FolderOpen, ImageIcon } from '@/components/ui/icons';
+import { RowChevron } from '@/components/ui/row-chevron';
 import { Text } from '@/components/ui/text';
-import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { NEUTRAL_TINT } from '@/lib/agent-color';
 import { formatDate, formatFileSize } from '@/lib/format';
 import { type PreviewKind, previewKindOf } from '@/lib/ssh/files/paths';
 
@@ -18,7 +21,6 @@ type FileRowProps = Readonly<{
 /** One directory entry: what it is, its size and when it changed. */
 export function FileRow({ entry, onPress, onLongPress }: FileRowProps) {
   const { t, i18n } = useTranslation();
-  const colors = useThemeColors();
   const directory = entry.kind === 'directory';
   const preview = previewKindOf(entry);
   const Icon = iconOf(directory, preview);
@@ -34,22 +36,24 @@ export function FileRow({ entry, onPress, onLongPress }: FileRowProps) {
       accessibilityRole="button"
       accessibilityLabel={[entry.name, meaning, ...details].join(', ')}
       accessibilityHint={directory ? t('ssh.files.openFolderHint') : t('ssh.files.openFileHint')}
-      className="flex-row items-center gap-3 rounded-xl border border-border bg-card px-3 py-2.5 active:opacity-70"
+      className="active:opacity-70"
       onPress={onPress}
       onLongPress={onLongPress}
     >
-      <View className="h-9 w-9 items-center justify-center rounded-lg bg-secondary">
-        <Icon size={18} color={colors.mutedForeground} />
-      </View>
-      <View className="min-w-0 flex-1">
-        <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
-          {entry.name}
-        </Text>
-        <Text className="text-xs text-muted-foreground" numberOfLines={1}>
-          {details.length === 0 ? meaning : details.join(' · ')}
-        </Text>
-      </View>
-      {directory ? <ChevronRight size={16} color={colors.mutedForeground} /> : null}
+      <Card padding="none">
+        <View className="flex-row items-center gap-3 px-3 py-2.5">
+          <IconTile icon={Icon} tint={NEUTRAL_TINT} />
+          <View className="min-w-0 flex-1">
+            <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
+              {entry.name}
+            </Text>
+            <Text className="text-xs text-muted-foreground" numberOfLines={1}>
+              {details.length === 0 ? meaning : details.join(' · ')}
+            </Text>
+          </View>
+          {directory ? <RowChevron /> : null}
+        </View>
+      </Card>
     </Pressable>
   );
 }

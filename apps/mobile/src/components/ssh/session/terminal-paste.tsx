@@ -6,6 +6,7 @@ import { View } from 'react-native';
 
 import { pasteToShell } from '@/components/ssh/session/terminal-input';
 import { Button } from '@/components/ui/button';
+import { SheetHeader } from '@/components/sheet-header';
 import { Sheet } from '@/components/ui/sheet';
 import { Text } from '@/components/ui/text';
 
@@ -44,8 +45,15 @@ export function useTerminalPaste(terminalRef: RefObject<TerminalViewHandle | nul
         setPending(null);
       }}
     >
+      <SheetHeader
+        title={t('ssh.session.pasteTitle')}
+        variant="close"
+        onDone={() => {
+          setPending(null);
+        }}
+        underHandle
+      />
       <View className="gap-4 px-4 pb-4">
-        <Text className="text-sm font-medium text-foreground">{t('ssh.session.pasteTitle')}</Text>
         <Text className="text-sm text-muted-foreground">{t('ssh.session.pasteMultiLine')}</Text>
         <View className="flex-row gap-2">
           <Button

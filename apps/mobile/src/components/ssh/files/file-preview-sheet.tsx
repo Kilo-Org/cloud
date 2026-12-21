@@ -5,6 +5,7 @@ import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
 import { ImageViewer } from '@/components/ui/image-viewer';
+import { SheetHeader } from '@/components/sheet-header';
 import { Sheet } from '@/components/ui/sheet';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
@@ -52,26 +53,18 @@ export function FilePreviewSheet({ preview, onClose, onShare, onRetry }: FilePre
 
   return (
     <Sheet visible snapPoints={['75%']} onClose={onClose}>
+      <SheetHeader
+        title={preview.name}
+        titleEllipsis="middle"
+        onDone={onClose}
+        onShare={() => {
+          if (!preview.loading) {
+            onShare();
+          }
+        }}
+        underHandle
+      />
       <View className="flex-1 gap-2 px-4 pb-2">
-        <View className="flex-row items-center gap-2">
-          <Text
-            accessibilityRole="header"
-            className="min-w-0 flex-1 text-base font-semibold text-foreground"
-            numberOfLines={1}
-          >
-            {preview.name}
-          </Text>
-          <Button
-            variant="outline"
-            size="sm"
-            className={STATE_ACTION_CLASS}
-            disabled={preview.loading}
-            onPress={onShare}
-          >
-            <Text>{t('common.share', { title: preview.name })}</Text>
-          </Button>
-        </View>
-
         {preview.loading ? (
           <View className="flex-1 items-center justify-center gap-3">
             <ActivityIndicator />

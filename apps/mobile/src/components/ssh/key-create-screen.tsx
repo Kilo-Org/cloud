@@ -13,6 +13,7 @@ import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { setCreatedKeyId } from '@/lib/ssh/created-key';
 import { generatedKeyInput } from '@/lib/ssh/key-input';
 import { sshPackage } from '@/lib/ssh/native';
+import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
 import { useSshKeyMutations } from '@/lib/ssh/use-ssh';
 
@@ -26,6 +27,7 @@ type GeneratedState =
 export function SshKeyCreateScreen() {
   const { t } = useTranslation();
   const router = useRouter();
+  const stackSafeRouter = useStackSafeReplace();
   const label = useRef('');
   const { create } = useSshKeyMutations();
   const [state, setState] = useState<GeneratedState>({ kind: 'idle' });
@@ -46,7 +48,7 @@ export function SshKeyCreateScreen() {
       router.back();
       return;
     }
-    router.replace(SSH_HOSTS_ROUTE);
+    stackSafeRouter.replace(SSH_HOSTS_ROUTE);
   }
 
   async function generate() {

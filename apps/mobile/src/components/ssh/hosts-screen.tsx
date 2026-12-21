@@ -5,19 +5,17 @@ import { View } from 'react-native';
 import { toast } from 'sonner-native';
 
 import { DetailScreenScrollView } from '@/components/detail-screen';
-import { EmptyState } from '@/components/empty-state';
+import { EmptyState, StateAction } from '@/components/empty-state';
 import { ScreenHeader } from '@/components/screen-header';
 import { HostListRow } from '@/components/ssh/host-list-row';
 import { SshHostsActions } from '@/components/ssh/hosts-actions';
 import { SandboxListRow } from '@/components/ssh/sandbox-list-row';
 import { SshStorageError } from '@/components/ssh/ssh-storage-error';
-import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/dialog';
-import { Plus, Server } from '@/components/ui/icons';
+import { Eyebrow } from '@/components/ui/eyebrow';
+import { Download, Plus, Server } from '@/components/ui/icons';
 import { MenuSheet, type MenuSheetOption } from '@/components/ui/menu-sheet';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Text } from '@/components/ui/text';
-import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { CLOUD_AGENT_CONNECTION_ID } from '@/lib/active-sessions-live';
 import { useActiveSessions } from '@/lib/active-sessions-query';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -131,7 +129,7 @@ export function SshHostsScreen() {
     body = (
       <View className="gap-2 px-4 pt-4">
         {SKELETON_ROWS.map(row => (
-          <Skeleton key={row} className="h-[74px] rounded-lg" />
+          <Skeleton key={row} className="h-21 rounded-lg" />
         ))}
       </View>
     );
@@ -150,25 +148,22 @@ export function SshHostsScreen() {
         title={t('ssh.hosts.emptyTitle')}
         description={t('ssh.hosts.emptyDescription')}
         action={
-          <View className="gap-2 self-stretch px-6">
-            <Button
-              className={STATE_ACTION_CLASS}
+          <View className="gap-2">
+            <StateAction
+              label={t('ssh.hosts.addHost')}
+              icon={Plus}
               onPress={() => {
                 router.push(SSH_HOST_NEW_ROUTE);
               }}
-            >
-              <Plus size={16} color={colors.primaryForeground} />
-              <Text>{t('ssh.hosts.addHost')}</Text>
-            </Button>
-            <Button
-              variant="outline"
-              className={STATE_ACTION_CLASS}
+            />
+            <StateAction
+              label={t('ssh.hosts.importConfig')}
+              icon={Download}
+              emphasis="quiet"
               onPress={() => {
                 router.push(SSH_HOST_IMPORT_ROUTE);
               }}
-            >
-              <Text>{t('ssh.hosts.importConfig')}</Text>
-            </Button>
+            />
           </View>
         }
       />
@@ -182,9 +177,7 @@ export function SshHostsScreen() {
       >
         {sshEnabled && sandboxes.length > 0 ? (
           <View className="gap-2 pb-2">
-            <Text className="text-xs uppercase tracking-wide text-muted-foreground">
-              {t('ssh.sandboxes.title')}
-            </Text>
+            <Eyebrow>{t('ssh.sandboxes.title')}</Eyebrow>
             {sandboxes.map(({ session, cloudAgentSessionId }) => {
               const title = session.title.length > 0 ? session.title : session.id;
               return (
@@ -215,15 +208,13 @@ export function SshHostsScreen() {
             title={t('ssh.hosts.emptyTitle')}
             description={t('ssh.hosts.emptyDescription')}
             action={
-              <Button
-                className={STATE_ACTION_CLASS}
+              <StateAction
+                label={t('ssh.hosts.addHost')}
+                icon={Plus}
                 onPress={() => {
                   router.push(SSH_HOST_NEW_ROUTE);
                 }}
-              >
-                <Plus size={16} color={colors.primaryForeground} />
-                <Text>{t('ssh.hosts.addHost')}</Text>
-              </Button>
+              />
             }
           />
         ) : (

@@ -15,6 +15,9 @@ vi.mock('expo-router', () => ({
   usePathname: () => '/ssh/session/session',
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
 }));
+vi.mock('@/lib/navigation/stack-safe-replace', () => ({
+  useStackSafeReplace: () => ({ replace: vi.fn() }),
+}));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, options?: object) => (options ? `${key} ${JSON.stringify(options)}` : key),

@@ -5,6 +5,7 @@ import { Pressable, View } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
 
 import { ArrowUp, CheckCircle2, Download, RotateCcw, Share2, X } from '@/components/ui/icons';
+import { Eyebrow } from '@/components/ui/eyebrow';
 import { IconButton } from '@/components/ui/icon-button';
 import { Text } from '@/components/ui/text';
 import { formatFileSize } from '@/lib/format';
@@ -44,12 +45,7 @@ export function TransfersTray({
   return (
     <View className="border-t border-hair-soft bg-background px-4 pt-2 pb-1">
       <View className="flex-row items-center justify-between gap-2">
-        <Text
-          accessibilityRole="header"
-          className="text-xs font-semibold uppercase tracking-wide text-muted-foreground"
-        >
-          {t('ssh.files.transfers.title')}
-        </Text>
+        <Eyebrow accessibilityRole="header">{t('ssh.files.transfers.title')}</Eyebrow>
         {finished ? (
           <Pressable
             accessibilityRole="button"

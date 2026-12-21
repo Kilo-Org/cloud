@@ -5,6 +5,7 @@ import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { FormFieldLabel } from '@/components/ui/form-field-label';
 import { ChevronDown } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
+import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { cn } from '@/lib/utils';
 
@@ -45,7 +46,8 @@ export function PickerField({
         accessibilityLabel={t('ssh.field.value', { label, value: value ?? placeholder })}
         accessibilityState={{ disabled: Boolean(disabled) }}
         className={cn(
-          'min-h-[44px] flex-row items-center gap-2 rounded-md border border-input bg-background px-3 active:opacity-70 dark:bg-[#FFFFFF0A]',
+          TOUCH_TARGET_CLASS,
+          'flex-row items-center gap-2 rounded-md border border-input bg-background px-3 active:opacity-70 dark:bg-[#FFFFFF0A]',
           error && 'border-destructive',
           disabled && 'opacity-50'
         )}
@@ -59,7 +61,7 @@ export function PickerField({
         >
           {value ?? placeholder}
         </Text>
-        <View className="size-[18px] shrink-0 items-center justify-center">
+        <View className="size-5 shrink-0 items-center justify-center">
           <ChevronDown size={16} color={colors.mutedForeground} />
         </View>
       </Pressable>

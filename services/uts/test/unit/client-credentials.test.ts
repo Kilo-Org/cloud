@@ -15,6 +15,7 @@ import { exchangeClientCredentialsAssertion } from '../../src/oidc-exchange/clie
 import { exchangeWorkloadOidcToken } from '../../src/oidc-exchange/endpoint';
 import { handleClientCredentialsGrant } from '../../src/oidc-exchange/http-handler';
 import { clearOidcJwksCache, type JwkKey } from '../../src/oidc-exchange/ssrf-jwks';
+import { OIDC_JWT_CLOCK_SKEW_SECONDS } from '../../src/oidc-exchange/verify-jwt';
 import {
   clearOidcPolicyTouchCache,
   exchangeWorkloadOidcDelegated,
@@ -270,7 +271,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
     });
     expect(recorded).toHaveLength(1);
     expect(recorded[0]!.jti.length).toBe(64);
-    expect(Date.parse(recorded[0]!.expiresAt)).toBeGreaterThanOrEqual((exp + 30) * 1000);
+    expect(Date.parse(recorded[0]!.expiresAt)).toBe((exp + OIDC_JWT_CLOCK_SKEW_SECONDS + 5) * 1000);
   });
 
   it('refuses gateway inference when the trust policy only opts into an MCP scope', async () => {

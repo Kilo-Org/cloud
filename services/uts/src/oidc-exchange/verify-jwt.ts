@@ -23,7 +23,8 @@ export type VerifiedOidcJwt = {
   };
 };
 
-const CLOCK_SKEW_SECONDS = 30;
+/** Clock tolerance shared by `jwtVerify` and client-assertion verification (seconds). */
+export const OIDC_JWT_CLOCK_SKEW_SECONDS = 30;
 /** The asymmetric JWS algorithms an external issuer may sign with; never `none` or an HMAC. */
 export const SUPPORTED_ALGS = [
   'RS256',
@@ -116,7 +117,7 @@ export async function verifyExternalOidcJwtDetailed(
       algorithms: SUPPORTED_ALGS,
       issuer: [normalizedExpectedIssuer, `${normalizedExpectedIssuer}/`],
       audience: expected.audience,
-      clockTolerance: CLOCK_SKEW_SECONDS,
+      clockTolerance: OIDC_JWT_CLOCK_SKEW_SECONDS,
       ...(expected.typ !== undefined ? { typ: expected.typ } : {}),
       ...(expected.nowSeconds !== undefined
         ? { currentDate: new Date(expected.nowSeconds * 1000) }

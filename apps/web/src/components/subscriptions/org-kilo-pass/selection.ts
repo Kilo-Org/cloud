@@ -1,8 +1,9 @@
 import { z } from 'zod';
+import { KILO_PASS_TIERS } from '@kilocode/app-shared/commerce';
 import type { OrgKiloPassAllocation, OrgKiloPassTier } from './types';
 
 const orgKiloPassSelectionSchema = z.object({
-  tier: z.enum(['tier_19', 'tier_49', 'tier_199']),
+  tier: z.enum(KILO_PASS_TIERS),
   allocations: z.array(
     z.object({
       organizationId: z.string(),

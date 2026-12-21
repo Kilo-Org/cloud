@@ -1,4 +1,8 @@
-import { KILO_PASS_TITLE } from '@kilocode/app-shared/commerce';
+import {
+  KILO_PASS_TITLE,
+  type KiloPassCadence,
+  type KiloPassTier,
+} from '@kilocode/app-shared/commerce';
 
 import { i18n } from '@/i18n';
 import { formatDate, formatPrefixedMoney } from '@/lib/format';
@@ -11,8 +15,8 @@ import { parseTimestamp } from '@/lib/utils';
  * while the mapper stays a pure function a node test can call.
  */
 export type KiloPassSubscription = {
-  tier: 'tier_19' | 'tier_49' | 'tier_199';
-  cadence: 'monthly' | 'yearly';
+  tier: KiloPassTier;
+  cadence: KiloPassCadence;
   /** The provider reports statuses as an open set. */
   status: string;
   cancelAtPeriodEnd: boolean;

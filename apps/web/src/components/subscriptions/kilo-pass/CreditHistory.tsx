@@ -10,15 +10,13 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { formatDollars, formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
-
-const TIER_DISPLAY_NAMES: Record<string, string> = {
-  tier_19: 'Starter',
-  tier_49: 'Pro',
-  tier_199: 'Expert',
-};
+import { KILO_PASS_TIER_DISPLAY_NAMES, type KiloPassTier } from '@kilocode/app-shared/commerce';
 
 function humanizeCreditDescription(description: string): string {
-  return description.replace(/tier_\d+/g, match => TIER_DISPLAY_NAMES[match] ?? match);
+  return description.replace(
+    /tier_\d+/g,
+    match => KILO_PASS_TIER_DISPLAY_NAMES[match as KiloPassTier] ?? match
+  );
 }
 
 type CreditHistoryEntry = {

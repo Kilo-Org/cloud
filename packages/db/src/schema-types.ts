@@ -13,6 +13,7 @@ import {
   RESERVED_AGENT_SLUGS,
 } from '@kilocode/app-shared/agent-profile';
 import { AUDIT_REGION_TAGS, ENKRYPT_PII_GROUPS } from '@kilocode/app-shared/organizations';
+import { KiloPassCadence, KiloPassTier } from '@kilocode/app-shared/commerce';
 import {
   CUSTOM_ROUTER_MODEL_PREFIX,
   KILO_AUTO_MODEL_NAMESPACE_PREFIX,
@@ -97,16 +98,10 @@ export type WatchPrStatus = 'watching' | 'paused' | 'finished';
 
 // --- KiloPass enums ---
 
-export enum KiloPassTier {
-  Tier19 = 'tier_19',
-  Tier49 = 'tier_49',
-  Tier199 = 'tier_199',
-}
-
-export enum KiloPassCadence {
-  Monthly = 'monthly',
-  Yearly = 'yearly',
-}
+// Canonical tier/cadence definitions live in the shared commerce catalog so the
+// DB schema, workers, web, and mobile cannot drift; re-exported here to keep
+// existing schema-types consumers and enum-member access working.
+export { KiloPassCadence, KiloPassTier };
 
 export enum KiloPassPaymentProvider {
   Stripe = 'stripe',

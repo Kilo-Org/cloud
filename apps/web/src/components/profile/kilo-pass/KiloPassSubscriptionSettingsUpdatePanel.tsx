@@ -4,7 +4,12 @@ import Link from 'next/link';
 import { Badge } from '@/components/ui/badge';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import {
+  getKiloPassCadenceDisplayName,
+  KILO_PASS_CADENCES,
+  KILO_PASS_TIERS,
+} from '@kilocode/app-shared/commerce';
+import type { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { cn } from '@/lib/utils';
 
 import { getTierName } from './utils';
@@ -13,9 +18,9 @@ import {
   usePaidCreditPolicyReady,
 } from '@/components/payment/CreditExpiryNotice';
 
-const TIERS: KiloPassTier[] = [KiloPassTier.Tier19, KiloPassTier.Tier49, KiloPassTier.Tier199];
+const TIERS: readonly KiloPassTier[] = KILO_PASS_TIERS;
 
-const CADENCES: KiloPassCadence[] = [KiloPassCadence.Monthly, KiloPassCadence.Yearly];
+const CADENCES: readonly KiloPassCadence[] = KILO_PASS_CADENCES;
 
 type UpdateSummary = {
   title: string;
@@ -253,5 +258,5 @@ function CadenceOptionButton(props: {
 }
 
 export function getCadenceLabel(cadence: KiloPassCadence) {
-  return cadence === KiloPassCadence.Monthly ? 'Monthly' : 'Yearly';
+  return getKiloPassCadenceDisplayName(cadence);
 }

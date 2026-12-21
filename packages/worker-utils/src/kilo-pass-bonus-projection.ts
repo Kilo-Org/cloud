@@ -1,9 +1,23 @@
 import {
+  KILO_PASS_MONTHLY_RAMP_BASE_BONUS_PERCENT,
+  KILO_PASS_MONTHLY_RAMP_CAP_BONUS_PERCENT,
+  KILO_PASS_MONTHLY_RAMP_STEP_BONUS_PERCENT,
+  KILO_PASS_TIER_CONFIG,
+  KILO_PASS_YEARLY_MONTHLY_BONUS_PERCENT,
   KiloPassCadence,
   type KiloPassTier,
-  type StripeSubscriptionStatus,
-} from '@kilocode/db/schema-types';
+} from '@kilocode/app-shared/commerce';
+import type { StripeSubscriptionStatus } from '@kilocode/db/schema-types';
 import { MICRODOLLARS_PER_DOLLAR, toMicrodollars } from './microdollars';
+
+export {
+  KILO_PASS_MONTHLY_RAMP_BASE_BONUS_PERCENT,
+  KILO_PASS_MONTHLY_RAMP_CAP_BONUS_PERCENT,
+  KILO_PASS_MONTHLY_RAMP_STEP_BONUS_PERCENT,
+  KILO_PASS_TIER_CONFIG,
+  KILO_PASS_YEARLY_MONTHLY_BONUS_PERCENT,
+};
+export type { KiloPassTierConfig } from '@kilocode/app-shared/commerce';
 
 export type KiloPassBonusProjectionSubscription = {
   tier: KiloPassTier;
@@ -19,38 +33,8 @@ export type KiloPassSubscriptionProjectionCandidate = {
   createdAt: string;
 };
 
-export type KiloPassTierConfig = {
-  monthlyPriceUsd: number;
-  monthlyBaseBonusPercent: number;
-  monthlyStepBonusPercent: number;
-  monthlyCapBonusPercent: number;
-};
-
-export const KILO_PASS_YEARLY_MONTHLY_BONUS_PERCENT = 0.5;
-export const KILO_PASS_MONTHLY_RAMP_BASE_BONUS_PERCENT = 0.05;
-export const KILO_PASS_MONTHLY_RAMP_STEP_BONUS_PERCENT = 0.05;
-export const KILO_PASS_MONTHLY_RAMP_CAP_BONUS_PERCENT = 0.4;
-
-export const KILO_PASS_TIER_CONFIG = {
-  tier_19: {
-    monthlyPriceUsd: 19,
-    monthlyBaseBonusPercent: KILO_PASS_MONTHLY_RAMP_BASE_BONUS_PERCENT,
-    monthlyStepBonusPercent: KILO_PASS_MONTHLY_RAMP_STEP_BONUS_PERCENT,
-    monthlyCapBonusPercent: KILO_PASS_MONTHLY_RAMP_CAP_BONUS_PERCENT,
-  },
-  tier_49: {
-    monthlyPriceUsd: 49,
-    monthlyBaseBonusPercent: KILO_PASS_MONTHLY_RAMP_BASE_BONUS_PERCENT,
-    monthlyStepBonusPercent: KILO_PASS_MONTHLY_RAMP_STEP_BONUS_PERCENT,
-    monthlyCapBonusPercent: KILO_PASS_MONTHLY_RAMP_CAP_BONUS_PERCENT,
-  },
-  tier_199: {
-    monthlyPriceUsd: 199,
-    monthlyBaseBonusPercent: KILO_PASS_MONTHLY_RAMP_BASE_BONUS_PERCENT,
-    monthlyStepBonusPercent: KILO_PASS_MONTHLY_RAMP_STEP_BONUS_PERCENT,
-    monthlyCapBonusPercent: KILO_PASS_MONTHLY_RAMP_CAP_BONUS_PERCENT,
-  },
-} satisfies Record<KiloPassTier, KiloPassTierConfig>;
+// Tier pricing and bonus-ramp configuration come from @kilocode/app-shared/commerce
+// and are re-exported above so this module and the web bonus logic share one table.
 
 export function getEffectiveKiloPassThreshold(
   kiloPassThresholdMicrodollars: number | null

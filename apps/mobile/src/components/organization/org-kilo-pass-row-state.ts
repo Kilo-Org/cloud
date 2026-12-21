@@ -1,3 +1,4 @@
+import { KILO_PASS_TIER_CONFIG, type KiloPassTier } from '@kilocode/app-shared/commerce';
 import { i18n } from '@/i18n';
 import { formatDate, formatNumber, formatPrefixedUsd } from '@/lib/format';
 import { parseTimestamp } from '@/lib/utils';
@@ -30,7 +31,7 @@ export type OrgKiloPassSummary = {
     | 'suspended_for_review'
     | null;
   agreement: {
-    tier: 'tier_19' | 'tier_49' | 'tier_199';
+    tier: KiloPassTier;
     paidSeatCount: number;
     planVersion: number;
     paidThrough: string | null;
@@ -68,8 +69,6 @@ export type OrgKiloPassRowState = {
   loading: boolean;
 };
 
-const TIER_PRICES = { tier_19: 19, tier_49: 49, tier_199: 199 } as const;
-
 function paidSeatsLabel(count: number): string {
   return i18n.t('organization.kiloPass.paidSeat', {
     count,
@@ -78,10 +77,14 @@ function paidSeatsLabel(count: number): string {
 }
 
 function activeSubtitle(agreement: NonNullable<OrgKiloPassSummary['agreement']>): string {
-  const tierPrice = formatPrefixedUsd(TIER_PRICES[agreement.tier], i18n.language, {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  });
+  const tierPrice = formatPrefixedUsd(
+    KILO_PASS_TIER_CONFIG[agreement.tier].monthlyPriceUsd,
+    i18n.language,
+    {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 0,
+    }
+  );
   return `${tierPrice} · ${paidSeatsLabel(agreement.paidSeatCount)}`;
 }
 

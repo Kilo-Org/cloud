@@ -14,21 +14,25 @@ export type CredentialNotice = {
  */
 export type CredentialNotices = (notice: CredentialNotice) => Promise<void>;
 
+const CREDENTIAL_FOR_NOTICE = {
+  pat_created: 'pat',
+  bot_key_created: 'bot_key',
+  oidc_policy_created: 'oidc_policy',
+} as const satisfies Record<CredentialNotice['kind'], 'pat' | 'bot_key' | 'oidc_policy'>;
+
 /**
  * The account API's notice port: claims the `credential_created` notice that the create statement
  * wrote for this credential and delivers it. A notice that another round already claimed or
  * delivered is left alone. A provider failure leaves the notice pending for the background pass;
  * an identity-store failure rejects, and the account route logs it without failing the create.
+ * Covers personal access tokens, bot keys, and OIDC trust policies.
  */
 export function credentialNotices(deps: NoticeDeps): CredentialNotices {
   return async notice => {
-    const credential =
-      notice.kind === 'pat_created'
-        ? 'pat'
-        : notice.kind === 'bot_key_created'
-          ? 'bot_key'
-          : 'oidc_policy';
-    const key = credentialCreatedKey(credential, notice.credentialId);
+    if (!Object.hasOwn(CREDENTIAL_FOR_NOTICE, notice.kind)) {
+      throw new Error(`unknown credential notice kind: ${String(notice.kind)}`);
+    }
+    const key = credentialCreatedKey(CREDENTIAL_FOR_NOTICE[notice.kind], notice.credentialId);
     const claimed = await deps.notices(store => store.claimCredentialNotice(notice.accountId, key));
     if (claimed !== null) await deliverClaimed(deps, claimed);
   };

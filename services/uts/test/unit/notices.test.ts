@@ -1,3 +1,5 @@
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   SecurityNoticeAttemptSchema,
   UTS_NOTICE_ATTEMPT_OUTCOMES,
@@ -13,6 +15,7 @@ import {
   IdentityStoreError,
   OPERATION_DEADLINE_MS,
   TRANSACTION_LOCK_TIMEOUT,
+  type UtsDb,
 } from '../../src/db/client';
 import { noticeAttemptOutcome, noticeKind } from '../../src/db/tables';
 import { credentialNotices } from '../../src/notices/credential';
@@ -43,6 +46,7 @@ import {
 } from '../../src/notices/kinds';
 import {
   type ClaimedNotice,
+  type CredentialCreatedKey,
   type FinishInput,
   type FinishResult,
   KNOWN_SIGN_IN_CONTEXT_DAYS,
@@ -268,6 +272,35 @@ describe('notice kinds', () => {
     expect(rendered.text.split('\n')[0]).toBe(
       'One or more sessions or devices of your Kilo account were signed out by Kilo support.'
     );
+  });
+
+  it('renders an OIDC trust policy creation without its identifiers or links', () => {
+    const policyId = '00000000-0000-4000-8000-0000000000cc';
+    const org = 'acme.example';
+    const rendered = renderNotice(
+      'credential_created',
+      { credential: 'oidc_policy', policyId, org },
+      CREATED_AT
+    );
+    expect(rendered.title).toBe('New OIDC trust policy');
+    expect(rendered.text.split('\n')[0]).toBe(
+      'Your Kilo account added an OIDC trust policy for an organization service account.'
+    );
+    const email = noticeEmail(rendered, 2026);
+    const push = noticePush(rendered);
+    for (const text of [
+      rendered.title,
+      rendered.text,
+      email.subject,
+      email.text,
+      email.html.replace(/<head>[\s\S]*<\/head>/, '').replace(/<[^>]+>/g, ' '),
+      push.title,
+      push.body,
+    ]) {
+      expect(text).not.toContain(policyId);
+      expect(text).not.toContain(org);
+      expect(text).not.toMatch(LINK_LIKE);
+    }
   });
 
   it('tells the owner which kind of leaked credential was revoked, and nothing about the value', () => {
@@ -693,6 +726,174 @@ describe('notice delivery', () => {
     };
     const result = await sweepNotices(deps(store, ALWAYS_SENT, []));
     expect(result.retention).toEqual({ status: 'failed' });
+  });
+
+  it('maps each credential notice kind to its created key for the claim', async () => {
+    const claims: { accountId: string; key: CredentialCreatedKey }[] = [];
+    const store: NoticeStore = {
+      ...memoryStore([]).store,
+      claimCredentialNotice: async (accountId, key) => {
+        claims.push({ accountId, key });
+        return null;
+      },
+    };
+    const send = credentialNotices(deps(store, ALWAYS_SENT, []));
+    const ids = {
+      pat_created: '00000000-0000-4000-8000-0000000000aa',
+      bot_key_created: '00000000-0000-4000-8000-0000000000bb',
+      oidc_policy_created: '00000000-0000-4000-8000-0000000000cc',
+    };
+    for (const [kind, credentialId] of Object.entries(ids)) {
+      await send({
+        kind: kind as 'pat_created' | 'bot_key_created' | 'oidc_policy_created',
+        accountId: 'oauth/user-1',
+        credentialId,
+      });
+    }
+    expect(claims).toEqual([
+      { accountId: 'oauth/user-1', key: { credential: 'pat', patId: ids.pat_created } },
+      {
+        accountId: 'oauth/user-1',
+        key: { credential: 'bot_key', botKeyId: ids.bot_key_created },
+      },
+      {
+        accountId: 'oauth/user-1',
+        key: { credential: 'oidc_policy', policyId: ids.oidc_policy_created },
+      },
+    ]);
+  });
+
+  it('claims and delivers an OIDC trust policy notice only for its account and key, once', async () => {
+    const policyId = '00000000-0000-4000-8000-0000000000cc';
+    const pending = claimed('credential_created', {
+      accountId: 'oauth/user-1',
+      details: { credential: 'oidc_policy', policyId, org: 'acme.example' },
+    });
+    let waiting: ClaimedNotice | null = pending;
+    const finished: FinishInput[] = [];
+    const store: NoticeStore = {
+      ...memoryStore([]).store,
+      claimCredentialNotice: async (accountId, key) => {
+        if (waiting === null || waiting.accountId !== accountId) return null;
+        const matches = Object.entries(key).every(
+          ([name, value]) => waiting!.details[name] === value
+        );
+        if (!matches) return null;
+        const claimedNotice = waiting;
+        waiting = null;
+        return claimedNotice;
+      },
+      finishNotice: async input => {
+        finished.push(input);
+        return { outcome: 'finished', delivery: 'delivered' };
+      },
+    };
+    const outbox: RecordedMessage[] = [];
+    const send = credentialNotices(deps(store, ALWAYS_SENT, outbox));
+
+    await send({ kind: 'pat_created', accountId: 'oauth/user-1', credentialId: policyId });
+    await send({ kind: 'bot_key_created', accountId: 'oauth/user-1', credentialId: policyId });
+    await send({ kind: 'oidc_policy_created', accountId: 'oauth/user-2', credentialId: policyId });
+    expect(outbox).toEqual([]);
+    expect(finished).toEqual([]);
+
+    await send({ kind: 'oidc_policy_created', accountId: 'oauth/user-1', credentialId: policyId });
+    expect(outbox.map(entry => entry.channel)).toEqual(['push', 'email']);
+    expect(outbox[0].message).toMatchObject({ title: 'New OIDC trust policy' });
+    expect(finished).toEqual([
+      {
+        noticeId: pending.noticeId,
+        claimId: pending.claimId,
+        planned: ['push', 'email'],
+        attempts: [
+          { channel: 'push', outcome: 'sent', attemptedAt: CREATED_AT },
+          { channel: 'email', outcome: 'sent', attemptedAt: CREATED_AT },
+        ],
+      },
+    ]);
+
+    await send({ kind: 'oidc_policy_created', accountId: 'oauth/user-1', credentialId: policyId });
+    expect(outbox).toHaveLength(2);
+    expect(finished).toHaveLength(1);
+  });
+
+  it('claims the OIDC trust policy notice by account, credential and policy id in SQL', async () => {
+    const dialect = new PgDialect();
+    const accountId = 'oauth/user-1';
+    const policyId = '00000000-0000-4000-8000-0000000000cc';
+    const noticeId = '00000000-0000-4000-8000-000000000001';
+    const claimId = '00000000-0000-4000-8000-0000000000c1';
+    const queries: { sql: string; params: unknown[] }[] = [];
+    const row = {
+      notice_id: noticeId,
+      claim_id: claimId,
+      account_id: accountId,
+      kind: 'credential_created',
+      details: { credential: 'oidc_policy', policyId, org: 'acme.example' },
+      created_at: CREATED_AT.toISOString(),
+      round: 1,
+      recipient_email: 'user@example.com',
+      primary_email: 'user@example.com',
+      old_email: null,
+      settled_channels: '{}',
+    };
+    const db = {
+      execute: async (query: SQL) => {
+        const compiled = dialect.sqlToQuery(query);
+        queries.push({ sql: compiled.sql, params: [...compiled.params] });
+        const rows =
+          queries.length === 1 ? [row] : [{ outcome: 'finished', delivery: 'delivered' }];
+        return { rows, rowCount: rows.length };
+      },
+    } as unknown as UtsDb;
+    const identityStore = {
+      transaction: async <Result>(work: (tx: UtsDb) => Promise<Result>): Promise<Result> =>
+        work(db),
+    } as unknown as IdentityStore;
+    const outbox: RecordedMessage[] = [];
+    await credentialNotices({
+      notices: work => work(identityStoreNotices(identityStore)),
+      transports: fakeTransports(ALWAYS_SENT, outbox),
+      now: () => CREATED_AT,
+    })({ kind: 'oidc_policy_created', accountId, credentialId: policyId });
+
+    expect(queries).toHaveLength(2);
+    expect(queries[0].sql).toContain('details @> jsonb_build_object');
+    expect(queries[0].params).toEqual([
+      accountId,
+      'credential',
+      'oidc_policy',
+      'policyId',
+      policyId,
+      UTS_NOTICE_DELIVERY_MAX_ROUNDS,
+    ]);
+    expect(queries[1].params).toContainEqual(['push', 'email']);
+    expect(queries[1].params).toContainEqual(['sent', 'sent']);
+    expect(outbox.map(entry => entry.channel)).toEqual(['push', 'email']);
+    expect(outbox[0].message).toMatchObject({ title: 'New OIDC trust policy' });
+  });
+
+  it('refuses an unknown credential notice kind instead of claiming an OIDC policy notice', async () => {
+    const claims: CredentialCreatedKey[] = [];
+    const store: NoticeStore = {
+      ...memoryStore([]).store,
+      claimCredentialNotice: async (_accountId, key) => {
+        claims.push(key);
+        return null;
+      },
+    };
+    const outbox: RecordedMessage[] = [];
+    const send = credentialNotices(deps(store, ALWAYS_SENT, outbox));
+
+    await expect(
+      send({
+        kind: 'unknown_credential_created',
+        accountId: 'oauth/user-1',
+        credentialId: '00000000-0000-4000-8000-0000000000cc',
+      } as never)
+    ).rejects.toThrow(/unknown credential notice kind/);
+    expect(claims).toEqual([]);
+    expect(outbox).toEqual([]);
   });
 
   it('delivers the credential notice the create statement wrote, once', async () => {

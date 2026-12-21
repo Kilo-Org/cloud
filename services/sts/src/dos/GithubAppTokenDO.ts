@@ -106,7 +106,7 @@ const GithubAppTokenMintRequestSchema = z.strictObject({
   repositories: z.array(GithubRepositoryNameSchema).min(1).max(32),
   permissions: GithubAppPermissionMapSchema,
   attestationJti: z.string().min(1).max(256).optional(),
-  attestationExp: z.number().int().positive().optional(),
+  attestationExp: z.number().positive().optional(),
   requestedAt: z.number().int().positive(),
 });
 

@@ -125,7 +125,7 @@ const DeployTokenMintRequestSchema = z.strictObject({
   grant: CloudflareDeployGrantSchema,
   script: CloudflareDeployScriptSchema.optional(),
   attestationJti: z.string().min(1).max(256).optional(),
-  attestationExp: z.number().int().positive().optional(),
+  attestationExp: z.number().positive().optional(),
   requestedAt: z.number().int().positive(),
 });
 

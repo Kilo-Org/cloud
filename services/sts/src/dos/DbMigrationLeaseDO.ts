@@ -130,7 +130,7 @@ const DbMigrationLeaseIssueRequestSchema = z
       .max(DB_MIGRATION_LEASE_MAX_TTL_SECONDS),
     statementTimeoutMs: DbOperatorStatementTimeoutMsSchema.optional(),
     attestationJti: z.string().min(1).max(256).optional(),
-    attestationExp: z.number().int().positive().optional(),
+    attestationExp: z.number().positive().optional(),
     requestedAt: z.number().int().positive(),
   })
   .refine(req => req.ttlSeconds <= req.grant.ttlSeconds, {

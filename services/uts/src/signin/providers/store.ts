@@ -7,6 +7,7 @@ import {
   type IdentityStore,
   type IdentityStoreRun,
   type IdentityStoreSession,
+  type UtsDb,
   type WaitUntil,
   withIdentityStore,
 } from '../../db/client';
@@ -608,6 +609,29 @@ async function importedMembership(
 }
 
 /**
+ * The stored WorkOS connection of the browser session a live flow links, when that flow is a link
+ * flow with an issued sign-in row. A sign-in flow has no link session and answers null.
+ */
+async function linkSessionConnection(
+  db: UtsDb,
+  input: { stateHash: Uint8Array; binderHash: Uint8Array; provider: FlowProvider }
+): Promise<string | null> {
+  const [row] = await db
+    .select({ connection: browserSessions.ssoConnectionId })
+    .from(signInFlows)
+    .innerJoin(browserSessions, eq(browserSessions.id, signInFlows.linkSessionId))
+    .where(
+      and(
+        eq(signInFlows.stateHash, Buffer.from(input.stateHash)),
+        eq(signInFlows.binderHash, Buffer.from(input.binderHash)),
+        eq(signInFlows.provider, input.provider),
+        eq(signInFlows.status, 'issued')
+      )
+    );
+  return row?.connection ?? null;
+}
+
+/**
  * A redeem-only email statement consumes the proof and never settles a sign-in, so it reads no
  * live SSO policy: the resolved settlement that follows reads its own.
  */
@@ -655,21 +679,7 @@ export function identityStoreProviderSignIn(
     claimWebLink: async input => {
       let sessionSso: OrgAuthority | null | undefined;
       if (freshSso !== null) {
-        const connection = await store.drizzle(async db => {
-          const [row] = await db
-            .select({ connection: browserSessions.ssoConnectionId })
-            .from(signInFlows)
-            .innerJoin(browserSessions, eq(browserSessions.id, signInFlows.linkSessionId))
-            .where(
-              and(
-                eq(signInFlows.stateHash, Buffer.from(input.stateHash)),
-                eq(signInFlows.binderHash, Buffer.from(input.binderHash)),
-                eq(signInFlows.provider, input.provider),
-                eq(signInFlows.status, 'issued')
-              )
-            );
-          return row?.connection ?? null;
-        });
+        const connection = await store.drizzle(db => linkSessionConnection(db, input));
         sessionSso =
           connection === null ? null : await ssoAuthorityForConnection(freshSso, connection);
       }
@@ -704,13 +714,16 @@ export function identityStoreProviderSignIn(
             : Promise.resolve(null);
       const cliSessionTokenHash = input.cliOrgSso?.sessionTokenHash ?? null;
       const needsSession = freshSso !== null && cliSessionTokenHash !== null;
+      const needsLinkSession =
+        freshSso !== null && input.cliOrgSso === undefined && input.sessionSso === undefined;
       const prefetchedMethod = input.prefetchedMethod;
       const prefetch: Promise<{
         method: { id: string; email: string | null; importedAt: string | null } | null;
         session: Awaited<ReturnType<typeof sessionAuthorityTarget>> | null;
+        linkConnection: string | null;
       }> =
-        prefetchedMethod !== undefined && !needsSession
-          ? Promise.resolve({ method: prefetchedMethod, session: null })
+        prefetchedMethod !== undefined && !needsSession && !needsLinkSession
+          ? Promise.resolve({ method: prefetchedMethod, session: null, linkConnection: null })
           : store.drizzle(async db => {
               const method =
                 prefetchedMethod !== undefined
@@ -736,7 +749,10 @@ export function identityStoreProviderSignIn(
                 freshSso !== null && cliSessionTokenHash !== null
                   ? await sessionAuthorityTarget(db, cliSessionTokenHash)
                   : null;
-              return { method, session };
+              const linkConnection = needsLinkSession
+                ? await linkSessionConnection(db, input)
+                : null;
+              return { method, session, linkConnection };
             });
       const ssoDecisionPromise = prefetch.then(({ method }) =>
         ssoDecisionForAccount(freshSso, method)
@@ -755,11 +771,15 @@ export function identityStoreProviderSignIn(
           ? null
           : resolveOrgAuthorityOrNull({ orgs, sso: freshSso }, session.accountId, binding.orgId);
       });
-      const sessionSsoPromise = prefetch.then(({ session }) => {
+      const sessionSsoPromise = prefetch.then(({ session, linkConnection }) => {
         if (freshSso === null) return undefined;
-        if (cliSessionTokenHash === null) return null;
-        const connection = session?.connection ?? null;
-        return connection === null ? null : ssoAuthorityForConnection(freshSso, connection);
+        if (input.sessionSso !== undefined) return input.sessionSso;
+        if (cliSessionTokenHash !== null) {
+          const connection = session?.connection ?? null;
+          return connection === null ? null : ssoAuthorityForConnection(freshSso, connection);
+        }
+        if (input.cliOrgSso !== undefined) return null;
+        return linkConnection === null ? null : ssoAuthorityForConnection(freshSso, linkConnection);
       });
       const [authority, ssoDecision, membership, cliAuthority, sessionSso] = await Promise.all([
         authorityPromise,

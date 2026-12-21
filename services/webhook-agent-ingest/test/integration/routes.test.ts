@@ -680,7 +680,7 @@ describe('Hono Routes', () => {
       expect(secondBody.data.message).toBe('Webhook already captured');
 
       const stored = await stub.listRequests();
-      expect(stored).toHaveLength(1);
+      expect(stored.requests).toHaveLength(1);
     });
   });
 

@@ -3,6 +3,15 @@ import { callerLabel, observeInternalAuth } from './internal-auth-observation';
 type Version = 'v1' | 'v2';
 const CALLBACK_TOKEN_HEX_PATTERN = /^(?:[0-9a-f]{64}|v2\.[0-9a-f]{96})$/;
 
+/** HTTP header carrying a shared-secret callback token. */
+export const CALLBACK_TOKEN_HEADER = 'X-Callback-Token';
+/** Scope of the derived callback token that authorizes a code-review status write. */
+export const CODE_REVIEW_STATUS_CALLBACK_SCOPE = 'code-review-status-callback';
+/** Scope of the per-attempt proof token that accompanies a code-review status write. */
+export const CODE_REVIEW_ATTEMPT_PROOF_SCOPE = 'code-review-attempt-proof';
+/** HTTP header carrying the per-attempt proof token. */
+export const CODE_REVIEW_ATTEMPT_PROOF_HEADER = 'X-Code-Review-Attempt-Proof';
+
 export type CallbackTokenParams = {
   secret: string | null | undefined;
   scope: string;

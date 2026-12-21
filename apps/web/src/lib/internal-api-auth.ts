@@ -63,6 +63,7 @@ import {
   stsEnvironmentOfRuntime,
   stsIssuerOfDeployment,
 } from '@kilocode/web-shared/lib/sts-deployment';
+import { CALLBACK_TOKEN_HEADER } from '@kilocode/worker-utils/callback-token';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 
 // Both headers carry the same shared secret; the two spellings come from
@@ -353,9 +354,13 @@ function isStsServiceTokenCandidate(token: string | null): boolean {
  * Every header that carries a legacy internal credential on some web route. An STS bearer beside
  * any of them is two credential families, refused with 400 whatever the route reads.
  */
+const CALLBACK_TOKEN_LOWER_HEADER = CALLBACK_TOKEN_HEADER.toLowerCase() as Lowercase<
+  typeof CALLBACK_TOKEN_HEADER
+>;
+
 const LEGACY_CREDENTIAL_HEADERS = [
   ...SECRET_HEADERS,
-  'x-callback-token',
+  CALLBACK_TOKEN_LOWER_HEADER,
   'x-bot-callback-token',
 ] as const;
 
@@ -369,11 +374,11 @@ const RECEIVER_EDGES = {
     grants: [{ scope: STS_WEB_BOT_SESSION_CALLBACK.scope, ...CLOUD_AGENT_NEXT }],
   },
   security_analysis_callback: {
-    legacyHeaders: ['x-callback-token'],
+    legacyHeaders: [CALLBACK_TOKEN_LOWER_HEADER],
     grants: [{ scope: STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope, ...CLOUD_AGENT_NEXT }],
   },
   code_review_status: {
-    legacyHeaders: ['x-callback-token'],
+    legacyHeaders: [CALLBACK_TOKEN_LOWER_HEADER],
     grants: [
       {
         scope: STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,

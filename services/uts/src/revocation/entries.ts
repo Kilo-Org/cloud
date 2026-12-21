@@ -191,12 +191,24 @@ function mergeSame(entries: FeedEntries, entry: FeedEntry): boolean {
 }
 
 /**
+ * The id-list fields of the wire object, in the exact order `emitList` writes them. Every
+ * accumulation, merge, canonicalization, and emission path iterates this one tuple, so the field
+ * set cannot drift between paths.
+ */
+const LIST_FIELDS = [
+  'revoked_sids',
+  'revoked_kids',
+  'revoked_pat_ids',
+  'blocked_accounts',
+] as const satisfies readonly Exclude<keyof RevocationListWire, 'revoked_before'>[];
+
+type ListField = (typeof LIST_FIELDS)[number];
+
+/**
  * Which list field each entry kind feeds; a token's `sid` names a grant, family or session. An
  * unblock feeds none: it only takes a block away (`mergeEntry`).
  */
-const LIST_FIELD: Readonly<
-  Record<Exclude<IdKind, 'unblocked_account'>, Exclude<keyof RevocationListWire, 'revoked_before'>>
-> = {
+const LIST_FIELD: Readonly<Record<Exclude<IdKind, 'unblocked_account'>, ListField>> = {
   session: 'revoked_sids',
   grant: 'revoked_sids',
   third_party_family: 'revoked_sids',
@@ -214,19 +226,13 @@ export type SerializedList = { text: string; hash: string; bytes: number };
 
 type RawFields = {
   revokedBefore: Map<string, number>;
-  ids: Record<Exclude<keyof RevocationListWire, 'revoked_before'>, Set<string>>;
+  ids: Record<ListField, Set<string>>;
 };
 
 function emptyRawFields(): RawFields {
-  return {
-    revokedBefore: new Map<string, number>(),
-    ids: {
-      revoked_sids: new Set<string>(),
-      revoked_kids: new Set<string>(),
-      revoked_pat_ids: new Set<string>(),
-      blocked_accounts: new Set<string>(),
-    },
-  };
+  const ids = {} as Record<ListField, Set<string>>;
+  for (const field of LIST_FIELDS) ids[field] = new Set<string>();
+  return { revokedBefore: new Map<string, number>(), ids };
 }
 
 function collectFields(entries: Iterable<FeedEntry>): ListFields {
@@ -256,26 +262,21 @@ export function serializeList(entries: Iterable<FeedEntry>): SerializedList {
 /** One canonical list's fields, already sorted: what `emitList` writes and `mergeListFields` merges. */
 export type ListFields = {
   revokedBefore: readonly { id: string; seconds: number }[];
-  revoked_sids: readonly string[];
-  revoked_kids: readonly string[];
-  revoked_pat_ids: readonly string[];
-  blocked_accounts: readonly string[];
-};
+} & { [K in ListField]: readonly string[] };
 
 /** Sorts and deduplicates the raw fields one list or shard holds into its canonical form. */
 function canonicalFields(
   revokedBefore: ReadonlyMap<string, number>,
-  ids: Readonly<Record<Exclude<keyof RevocationListWire, 'revoked_before'>, ReadonlySet<string>>>
+  ids: Readonly<Record<ListField, ReadonlySet<string>>>
 ): ListFields {
+  const listFields = {} as Record<ListField, readonly string[]>;
+  for (const field of LIST_FIELDS) listFields[field] = [...ids[field]].sort();
   return {
     revokedBefore: [...revokedBefore.keys()].sort().map(id => ({
       id,
       seconds: revokedBefore.get(id) ?? 0,
     })),
-    revoked_sids: [...ids.revoked_sids].sort(),
-    revoked_kids: [...ids.revoked_kids].sort(),
-    revoked_pat_ids: [...ids.revoked_pat_ids].sort(),
-    blocked_accounts: [...ids.blocked_accounts].sort(),
+    ...listFields,
   };
 }
 
@@ -288,9 +289,7 @@ export function serializeFields(entries: Iterable<FeedEntry>): {
   return { fields, list: emitList(fields) };
 }
 
-type IdFields = Readonly<
-  Record<Exclude<keyof RevocationListWire, 'revoked_before'>, Iterable<string>>
->;
+type IdFields = Readonly<Record<ListField, Iterable<string>>>;
 
 /** Merges one shard's canonical fields into a whole-list accumulator. */
 function mergeFields(
@@ -301,10 +300,9 @@ function mergeFields(
   for (const { id, seconds } of revokedBefore) {
     target.revokedBefore.set(id, Math.max(target.revokedBefore.get(id) ?? 0, seconds));
   }
-  for (const id of source.revoked_sids) target.ids.revoked_sids.add(id);
-  for (const id of source.revoked_kids) target.ids.revoked_kids.add(id);
-  for (const id of source.revoked_pat_ids) target.ids.revoked_pat_ids.add(id);
-  for (const id of source.blocked_accounts) target.ids.blocked_accounts.add(id);
+  for (const field of LIST_FIELDS) {
+    for (const id of source[field]) target.ids[field].add(id);
+  }
 }
 
 /** Merges the canonical fields of shards into the canonical fields of their whole list. */
@@ -319,12 +317,11 @@ export function emitList(fields: ListFields): SerializedList {
   const members = fields.revokedBefore.map(
     ({ id, seconds }) => `${JSON.stringify(id)}:${String(seconds)}`
   );
-  const text =
-    `{"revoked_before":{${members.join(',')}}` +
-    `,"revoked_sids":${JSON.stringify(fields.revoked_sids)}` +
-    `,"revoked_kids":${JSON.stringify(fields.revoked_kids)}` +
-    `,"revoked_pat_ids":${JSON.stringify(fields.revoked_pat_ids)}` +
-    `,"blocked_accounts":${JSON.stringify(fields.blocked_accounts)}}`;
+  let text = `{"revoked_before":{${members.join(',')}}`;
+  for (const field of LIST_FIELDS) {
+    text += `,${JSON.stringify(field)}:${JSON.stringify(fields[field])}`;
+  }
+  text += '}';
   return {
     text,
     hash: createHash('sha256').update(text, 'utf8').digest('base64url'),

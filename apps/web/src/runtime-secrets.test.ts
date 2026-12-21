@@ -269,11 +269,9 @@ it('keeps enrolled credentials behind a runtime reader outside explicitly approv
   const exceptions: Record<string, true> = {
     // The local DB reset command must validate its explicitly supplied target.
     'apps/web/src/db/require-reset-target.ts: POSTGRES_URL': true,
-    // Environment-only availability checks; selected arms check enrollment instead.
-    'apps/web/src/lib/coding-plans/inventory-validation.ts: BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID': true,
-    'apps/web/src/lib/coding-plans/inventory-validation.ts: BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY': true,
-    'apps/web/src/lib/coding-plans/usage.ts: BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID': true,
-    'apps/web/src/lib/coding-plans/usage.ts: BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY': true,
+    // Environment-only availability check; selected arms check enrollment instead.
+    'apps/web/src/lib/coding-plans/byteplus-control-plane.ts: BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID': true,
+    'apps/web/src/lib/coding-plans/byteplus-control-plane.ts: BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY': true,
     'apps/web/src/lib/impact/advocate.ts: IMPACT_ADVOCATE_ACCOUNT_SID': true,
     'apps/web/src/lib/impact/advocate.ts: IMPACT_ADVOCATE_AUTH_TOKEN': true,
     'apps/web/src/lib/impact/index.ts: IMPACT_ACCOUNT_SID': true,

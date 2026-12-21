@@ -300,6 +300,10 @@ export const OAUTH_ERROR_CODES = [
   'unmet_authentication_requirements',
   /** RFC 9396 section 5: `authorization_details` is malformed or names an unsupported type. */
   'invalid_authorization_details',
+  /** RFC 7591 section 3.2.2: dynamic client registration rejected a redirect URI. */
+  'invalid_redirect_uri',
+  /** RFC 7591 section 3.2.2: dynamic client registration rejected client metadata. */
+  'invalid_client_metadata',
 ] as const;
 export type OAuthErrorCode = (typeof OAUTH_ERROR_CODES)[number];
 

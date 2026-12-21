@@ -2929,9 +2929,8 @@ describe('the development organization directory', () => {
 describe('dynamic client registration storage and 24h unconsented cleanup', () => {
   it('persists DCR rows as uts_app, prunes expired unconsented rows, and retains consented rows', async () => {
     const accountId = await insertAccount(owner);
-    const gatePass = await insertGatePass(owner, accountId);
-    const storeAccess = <R>(work: (store: ThirdPartyStore) => Promise<R>) =>
-      work(identityStoreThirdParty(app, null, null));
+    const gatePass = await insertGatePass(owner, accountId, 'third_party_approve');
+    const storeAccess = <R>(work: (store: ThirdPartyStore) => Promise<R>) => work(thirdParty);
 
     const registerOne = async (name: string) => {
       const response = await handleClientRegistration(
@@ -2957,7 +2956,7 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
     await owner.query(
       `INSERT INTO uts.third_party_consents
          (account_id, client_id, scopes, gate_pass_id, gate_pass_action)
-       VALUES ($1, $2, ARRAY['kilo-mcp:catalog.invoke']::text[], $3, 'third_party_consent')`,
+       VALUES ($1, $2, ARRAY['kilo-mcp:catalog.invoke']::text[], $3, 'third_party_approve')`,
       [accountId, consentedId, gatePass]
     );
 
@@ -2970,7 +2969,7 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
       [[unconsentedId, consentedId]]
     );
 
-    await app.transaction(tx => maintainThirdPartyClients(tx));
+    await new IdentityStore(app).drizzle(tx => maintainThirdPartyClients(tx));
 
     const remaining = await owner.query<{ client_id: string }>(
       `SELECT client_id FROM uts.third_party_clients WHERE client_id = ANY($1::text[])`,

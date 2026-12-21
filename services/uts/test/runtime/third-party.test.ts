@@ -3929,22 +3929,16 @@ describe('loopback-only dynamic client registration (POST /register)', () => {
       client: { kind: 'third_party', clientId: dcrId, name: record.name, redirectKind: 'loopback' },
       redirectUri: 'http://127.0.0.1:49999/mcp/oauth/callback',
       scopes: [KILO_MCP_CATALOG_INVOKE_SCOPE, KILO_MCP_CATALOG_READ_SCOPE],
-      state: 'state-1',
-      codeChallenge: 'a'.repeat(43),
+      audiences: ['kilo-mcp'],
       orgHint: null,
-      nonce: null,
-      prompt: null,
-      maxAge: null,
-      acrValues: [],
-      idTokenHint: null,
     };
     const handed = await step(
       new Request(`${ORIGIN}/authorize?client_id=${encodeURIComponent(dcrId)}`),
       pending,
       session
     );
-    expect(handed.status).toBe('respond');
-    if (handed.status === 'respond') {
+    expect(handed.status).toBe('interaction');
+    if (handed.status === 'interaction') {
       const html = await handed.response.text();
       expect(html).toContain('Unverified local app (dynamically registered)');
       expect(html).toContain('registered without domain verification');
@@ -3966,13 +3960,11 @@ describe('loopback-only dynamic client registration (POST /register)', () => {
         }).toString()}`
       ),
       {
-        ...oauthDeps(),
+        ...oauthDeps(fakeGrants().access),
         clients: async id =>
-          id === dcrId
-            ? { kind: 'client', client: record }
-            : { kind: 'refused', reason: 'unknown' },
+          id === dcrId ? { kind: 'client', client: record } : { kind: 'refused', reason: 'unknown' },
         handoff: async () => ({
-          status: 'respond',
+          status: 'interaction',
           response: new Response('consent-shown', { status: 200 }),
         }),
       }

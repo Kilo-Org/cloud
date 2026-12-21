@@ -14,6 +14,7 @@ import {
   type ServiceSenderAuth,
   type VercelRuntime,
 } from '@kilocode/web-shared/lib/service-sender-auth';
+import { untilAborted } from './bounded-service-fetch';
 
 /**
  * The web app's auto-routing sender (`auto-routing-sender.ts` in web-shared), installed by
@@ -37,25 +38,6 @@ const RECEIVER_URLS: Record<WebReceiver, string> = {
   'auto-routing': AUTO_ROUTING_WORKER_URL,
   'auto-routing-benchmark': AUTO_ROUTING_BENCHMARK_WORKER_URL,
 };
-
-/** `work`, or `'aborted'` when `signal` aborts first; always removes its listener. */
-async function withinAbort<T>(
-  work: Promise<T>,
-  signal: AbortSignal | undefined
-): Promise<T | 'aborted'> {
-  if (signal === undefined) return work;
-  const ended = Promise.withResolvers<'aborted'>();
-  const onAbort = () => ended.resolve('aborted');
-  if (signal.aborted) onAbort();
-  else signal.addEventListener('abort', onAbort, { once: true });
-  // A work that rejects after the abort won must not surface as an unhandled rejection.
-  void work.catch(() => undefined);
-  try {
-    return await Promise.race([work, ended.promise]);
-  } finally {
-    signal.removeEventListener('abort', onAbort);
-  }
-}
 
 /** Refusals already reported: a refused receiver logs once per process, not per request. */
 const reported = new Set<string>();
@@ -106,18 +88,16 @@ export function createWebAutoRoutingSender(
       return refusedOnce(receiver, 'origin_mismatch', 'destination is not the receiver origin');
     }
     try {
-      const headers = await withinAbort(
-        serviceSenderHeaders({
-          sender,
-          variable: receiver,
-          label: 'auto-routing sender',
-          request: AUTO_ROUTING_SENDER_SCOPES[route],
-          // Unreachable: both receivers admit only STS and have no legacy arm.
-          legacyHeaders: async () => ({}),
-        }),
-        signal
-      );
-      return headers === 'aborted' || headers.Authorization === undefined
+      const minted = serviceSenderHeaders({
+        sender,
+        variable: receiver,
+        label: 'auto-routing sender',
+        request: AUTO_ROUTING_SENDER_SCOPES[route],
+        // Unreachable: both receivers admit only STS and have no legacy arm.
+        legacyHeaders: async () => ({}),
+      });
+      const headers = await (signal === undefined ? minted : untilAborted(minted, signal));
+      return headers.Authorization === undefined
         ? { kind: 'unavailable', reason: 'token_unavailable' }
         : { kind: 'sts', authorization: headers.Authorization };
     } catch {

@@ -10,7 +10,7 @@ import {
   SNAPSHOT_KEY_PREFIX,
   TokenKeySetDO,
 } from '../../src/dos/TokenKeySetDO';
-import type { Env } from '../../src/env';
+import { EnvVarsSchema, type Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import {
   JWKS_SNAPSHOT_LIFETIME_MS,
@@ -533,5 +533,21 @@ describe('signed key-set snapshot', () => {
     expect(parseJwksSnapshotPins(`${signing.x},,${pqPub}`)).toBeNull();
     expect(parseJwksSnapshotPins(`${signing.x},${signing.x}`)).toBeNull();
     expect(parseJwksSnapshotPins(pqPub, pqPub)).toBeNull();
+
+    // EnvVarsSchema validates JWKS_SNAPSHOT_PUBLIC_KEY and JWKS_SNAPSHOT_PUBLIC_KEY_NEXT together.
+    expect(
+      EnvVarsSchema.safeParse({
+        ...env,
+        JWKS_SNAPSHOT_PUBLIC_KEY: pqPub,
+        JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: pqPub,
+      }).success
+    ).toBe(false);
+    expect(
+      EnvVarsSchema.safeParse({
+        ...env,
+        JWKS_SNAPSHOT_PUBLIC_KEY: `${signing.x},${pqPub}`,
+        JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: pqPubNext,
+      }).success
+    ).toBe(false);
   });
 });

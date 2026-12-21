@@ -268,6 +268,25 @@ export const EnvVarsSchema = z.object({
       ),
     ])
     .optional(),
+}).superRefine((vars, ctx) => {
+  const next = vars.JWKS_SNAPSHOT_PUBLIC_KEY_NEXT;
+  if (next === undefined || next === '') return;
+  if (vars.JWKS_SNAPSHOT_PUBLIC_KEY === undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['JWKS_SNAPSHOT_PUBLIC_KEY_NEXT'],
+      message: 'JWKS_SNAPSHOT_PUBLIC_KEY_NEXT requires JWKS_SNAPSHOT_PUBLIC_KEY',
+    });
+    return;
+  }
+  if (parseJwksSnapshotPins(vars.JWKS_SNAPSHOT_PUBLIC_KEY, next) === null) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['JWKS_SNAPSHOT_PUBLIC_KEY_NEXT'],
+      message:
+        'JWKS_SNAPSHOT_PUBLIC_KEY and JWKS_SNAPSHOT_PUBLIC_KEY_NEXT together must hold at most 2 distinct pins',
+    });
+  }
 });
 
 /**

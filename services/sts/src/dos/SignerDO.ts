@@ -182,16 +182,14 @@ export class SignerDO extends DurableObject<Env> {
     const storedRing: unknown = this.ctx.storage.kv.get(KEY_RING_NAME);
     if (storedRing !== undefined) {
       this.#ring = ManagerKeyRingSchema.parse(storedRing);
-      if (this.ctx.storage.kv.get(LEGACY_SIGNING_KEY_NAME) !== undefined) {
-        this.ctx.storage.kv.delete(LEGACY_SIGNING_KEY_NAME);
-      }
     } else {
       const legacyRaw: unknown = this.ctx.storage.kv.get(LEGACY_SIGNING_KEY_NAME);
       if (legacyRaw !== undefined) {
         const legacy = StoredSigningKeySchema.parse(legacyRaw);
+        // Keep `manager-signing-key` while this adopted key remains `current` so a Worker rollback
+        // reuses the same key without a JWKS cache mismatch; `#advanceRing` wipes it on retirement.
         this.#ring = adoptLegacyManagerKey(legacy, now);
         this.ctx.storage.kv.put(KEY_RING_NAME, this.#ring);
-        this.ctx.storage.kv.delete(LEGACY_SIGNING_KEY_NAME);
       }
     }
     await this.#advanceRing(now);
@@ -234,6 +232,15 @@ export class SignerDO extends DurableObject<Env> {
     if (changed) {
       this.ctx.storage.kv.put(KEY_RING_NAME, ring);
       this.#ring = ring;
+    }
+    // Once a rotated key replaces an adopted legacy key, wipe the legacy KV entry immediately so
+    // retired private material never lingers in storage.
+    const legacyRaw: unknown = this.ctx.storage.kv.get(LEGACY_SIGNING_KEY_NAME);
+    if (legacyRaw !== undefined) {
+      const legacy = StoredSigningKeySchema.safeParse(legacyRaw);
+      if (!legacy.success || legacy.data.kid !== current.kid) {
+        this.ctx.storage.kv.delete(LEGACY_SIGNING_KEY_NAME);
+      }
     }
     this.#signing = nextSigning;
     const dueAt = managerKeyRingDueAt(this.#ring);

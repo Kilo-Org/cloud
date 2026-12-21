@@ -16,7 +16,7 @@ import {
 } from '../../src/tokens/manager-key-ring';
 import { config, env } from './test-env';
 
-it('adopts a legacy manager-signing-key entry and deletes the legacy KV record', async () => {
+it('adopts a legacy manager-signing-key entry for rollback safety and wipes it on rotation', async () => {
   const pair = await generateKeyPair('ES256', { extractable: true });
   const publicJwk = await exportJWK(pair.publicKey);
   const legacyKid = await calculateJwkThumbprint(publicJwk);
@@ -36,10 +36,26 @@ it('adopts a legacy manager-signing-key entry and deletes the legacy KV record',
   const migrated = getSignerStub(env, config);
   const { keys } = await migrated.getJwks();
   expect(keys.map(k => k.kid)).toEqual([legacyKid]);
-  const legacyAfter = await runInDurableObject(migrated, (_instance, state) =>
-    state.storage.kv.get('manager-signing-key')
+  // Legacy key stays during expand while still `current` so rollbacks do not flip the JWKS kid.
+  const legacyWhileCurrent = await runInDurableObject(migrated, (_instance, state) =>
+    state.storage.kv.get<{ kid: string }>('manager-signing-key')
   );
-  expect(legacyAfter).toBeUndefined();
+  expect(legacyWhileCurrent?.kid).toBe(legacyKid);
+
+  // Once a newer ring key replaces it (simulated by seeding a different current ring key),
+  // SignerDO wipes the retired legacy KV entry immediately on load.
+  await runInDurableObject(migrated, (_instance, state) => {
+    state.storage.kv.put('manager-signing-key', { ...legacyRecord, kid: 'retired-legacy-kid' });
+  });
+  await runInDurableObject(migrated, (_instance, state) => {
+    state.abort('restart-for-wipe');
+  }).catch(() => {});
+  await getSignerStub(env, config).getJwks();
+  const legacyAfterRetire = await runInDurableObject(
+    getSignerStub(env, config),
+    (_instance, state) => state.storage.kv.get('manager-signing-key')
+  );
+  expect(legacyAfterRetire).toBeUndefined();
 });
 
 it('signs the same versioned assertion claims across repeated requests', async () => {
